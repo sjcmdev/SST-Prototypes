@@ -81,6 +81,6 @@ then retry. These guarantees cover process interruption; a storage-device power 
 requires an independent backup policy.
 
 
-ScapsLab additionally supports `--tutorial-verify <id> [--tutorial-report <path.json>]`, without GUI bootstrap. Tutorial arguments cannot be combined with other actions; unsupported or incomplete options exit 2. Help ? About ScapsLab opens the shared dialog with an explicit scaps_core SHA256 row. Its source identity includes the solver's include/src/apps and CMake build recipe. Recovery uses the existing ScapsLab project file writer and shared immutable result references.
+ScapsLab additionally supports `--tutorial-verify <id> [--tutorial-report <path.json>]`, without GUI bootstrap. Tutorial arguments cannot be combined with other actions; unsupported or incomplete options exit 2. Help > About ScapsLab opens the shared dialog with an explicit scaps_core SHA256 row. Its source identity includes the solver's include/src/apps and CMake build recipe. Recovery uses the existing ScapsLab project file writer and shared immutable result references.
 
 The standalone `scaps_batch` file adapter evaluates typed member outcomes before encoding output. Partial JSON/CSV is written before a nonzero exit. `--timeout-ms <positive integer>` cooperatively stops a batch with exit 124; Ctrl+C/Break requests cancellation (130). Completed member results remain available.

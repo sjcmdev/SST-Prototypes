@@ -270,4 +270,4 @@ Python uses the same command/job path: `Session.parameter_bounds()` returns a JS
 
 See [the shared runtime contract](../../docs/PROFESSIONAL_RUNTIME.md) for logs, local dumps, diagnostics export, settings and recovery. Help, version, diagnostics export and tutorial verification are headless. `--tutorial-verify <id> [--tutorial-report <path.json>]` validates and consumes all tutorial arguments before the shared parser; incompatible/unknown arguments exit 2 before bootstrap. Existing positional project paths and `--open <path>` are supported.
 
-Help ? About ScapsLab opens the shared BuildInfo dialog, including scaps_core SHA256. Dirty projects checkpoint through the project writer; recovery restores an unsaved copy and preserves the original. Verify it and use Save As. Keep EXE, private PDB and `.build.json` together for local crash diagnosis.
+Help > About ScapsLab opens the shared BuildInfo dialog, including scaps_core SHA256. Dirty projects checkpoint through the project writer; recovery restores an unsaved copy and preserves the original. Verify it and use Save As. Keep EXE, private PDB and `.build.json` together for local crash diagnosis.

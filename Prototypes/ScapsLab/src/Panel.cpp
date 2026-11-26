@@ -723,7 +723,7 @@ bool DrawBoundValue(const char* id,double& native,std::string_view key,double sc
         }
         TrackGesture();SweepMenu(address,std::string(key).c_str(),scale,label,SweepComponent::Mantissa);ImGui::SameLine();
         double exponent=e;ImGui::SetNextItemWidth(-1);
-        if(ImGui::SliderScalar("##exponent",ImGuiDataType_Double,&exponent,&emin,&emax,zero?"0":(showUnit?"x 10^%.0f "+bounds.displayUnit:std::string("10^%.0f")).c_str())) {
+        if(Slide("##exponent",exponent,{emin,emax,false,1.},zero?"0":(showUnit?"x 10^%.0f "+bounds.displayUnit:std::string("10^%.0f")).c_str())) {
             changed=true;v=m*std::pow(10.,exponent);
         }
         TrackGesture();SweepMenu(address,std::string(key).c_str(),scale,label,SweepComponent::Exponent);ImGui::EndDisabled();

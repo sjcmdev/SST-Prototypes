@@ -38,16 +38,24 @@ TEST(ScapsLabRecovery, ProjectWriterRestoresCopyAndSkipsUnchangedRevision) {
     const auto original=root/"original.scapslab";
     auto save=state.CaptureProjectSave(original);JobContext context({}, {}, {}, {}, []{return false;});save->Execute(context);
     const auto before=contents(original);
+    auto privateLibrary=CreateRef<Library::State>(*state.library.state);
+    privateLibrary->libraries.emplace("recovery-private",Library::Mounted{Library::Empty("recovery-private","Recovery private"),{}});
+    state.library.state=privateLibrary;state.library.browser.library="recovery-private";
     state.path=original.Utf8();state.project.name="unsaved copy";state.projectDirty=true;state.RefreshDirty();++state.recoveryRevision;
     {
         ProjectRecovery recovery(root/"checkpoints");writeRecovery(state,recovery);
         ProjectRecoveryPlan unchanged(recovery);state.PrepareRecovery(unchanged);
         ASSERT_EQ(unchanged.writes.size(),1u);EXPECT_FALSE(unchanged.writes.front().write);
         EXPECT_TRUE(ProjectRecovery::Candidates(root/"checkpoints").empty());
+        state.project.name="new checkpoint";state.projectDirty=true;state.RefreshDirty();
+        ProjectRecoveryPlan changed(recovery);state.PrepareRecovery(changed);
+        ASSERT_EQ(changed.writes.size(),1u);EXPECT_TRUE(changed.writes.front().write);
+        writeRecovery(state,recovery);
     }
     const auto candidates=ProjectRecovery::Candidates(root/"checkpoints");ASSERT_EQ(candidates.size(),1u);
     Workflow restored(CreateRef<JobSystem>(nullptr,1));restored.RestoreRecovery(candidates.front());
-    EXPECT_EQ(restored.project.name,"unsaved copy");EXPECT_TRUE(restored.path.empty());EXPECT_TRUE(restored.dirty);
+    EXPECT_EQ(restored.project.name,"new checkpoint");
+    EXPECT_TRUE(restored.library.state->libraries.contains("recovery-private"));EXPECT_EQ(restored.library.browser.library,"recovery-private");EXPECT_TRUE(restored.path.empty());EXPECT_TRUE(restored.dirty);
     EXPECT_EQ(contents(original),before);EXPECT_TRUE(std::filesystem::exists(candidates.front().snapshot.Native()));
     ProjectRecovery::Discard(candidates.front());
 }

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased ? ScapsLab professional runtime
+## Unreleased - ScapsLab professional runtime
 
 - Shared session/run logs, private Windows crash dumps, reviewed diagnostics export and typed terminal errors.
 - Strict headless CLI validation; ScapsLab tutorial verification/report flags and positional project paths remain available.

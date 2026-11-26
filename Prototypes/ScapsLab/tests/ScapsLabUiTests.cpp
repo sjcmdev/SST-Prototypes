@@ -464,6 +464,13 @@ TEST(ScapsLab,LayerLogParameterIsTwoSlidersAndCtrlClickTypesValueOrMantissa) {
     type(m,"3.2e15");EXPECT_NEAR(nd()/3.2e21,1.,1e-9)<<"a full value typed into the mantissa is taken as the value";
     const auto m2=hover(mantissaId);ASSERT_GE(m2.x,0);type(m2,"5");EXPECT_NEAR(nd()/5e21,1.,1e-9)<<"a plain mantissa keeps the exponent";
     const auto e2=hover(exponentId);ASSERT_GE(e2.x,0);type(e2,"16");EXPECT_NEAR(nd()/5e22,1.,1e-9)<<"typed exponent keeps the mantissa";
+    const auto held=hover(exponentId);ASSERT_GE(held.x,0);
+    io.AddMousePosEvent(held.x,held.y);frame();w.dragSeen=false;
+    io.AddMouseButtonEvent(0,true);frame();EXPECT_EQ(GImGui->ActiveId,exponentId);
+    EXPECT_TRUE(w.dragSeen)<<"held exponent must schedule live previews";
+    w.dragSeen=false;io.AddMousePosEvent(held.x+30,held.y);frame();
+    EXPECT_TRUE(w.dragSeen)<<"live dragging continues after activation";
+    io.AddMouseButtonEvent(0,false);frame();settle();
     ImPlot::DestroyContext();ImGui::DestroyContext();
 }
 TEST(ScapsLab,LiveBandRefreshesOnDraftChangeIsCoalescedAndKeepsHistoryClean) {

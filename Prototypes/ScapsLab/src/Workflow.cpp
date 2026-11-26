@@ -1412,6 +1412,9 @@ void Workflow::RestoreRecovery(const RecoveryCandidate& candidate) {
     Operation snapshot(Current().draft,{{"operation","project_load"},{"path",candidate.snapshot.Utf8()}});
     JobContext context({}, {}, {}, {}, []{return false;});snapshot.Execute(context);
     SetWorkspace(snapshot.workspace,true,&snapshot.loaded,&snapshot.loadedDrafts);
+    library.state=snapshot.assetState?snapshot.assetState:Library::Builtins();library.browser=snapshot.assetBrowser;
+    library.drafts=snapshot.assetDrafts?snapshot.assetDrafts:std::make_shared<const Library::DraftMap>();
+    library.dirty.clear();library.undo.Clear();library.preview.reset();library.selected.reset();
     for(auto& device:project.devices) device->undo.Clear();
     projectUndo.Clear();++epoch;++recoveryRevision;path.clear();projectDirty=true;RefreshDirty();
     status="Recovered a project copy. Use Save As after checking it.";

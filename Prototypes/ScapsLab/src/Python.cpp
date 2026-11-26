@@ -10,7 +10,7 @@
 namespace nb=nanobind;
 namespace {
 void CanonicalFailure(SST::ScapsLab::Json& response,const std::optional<SST::StructuredError>& terminal) {
-    if(response.value("ok",true))return;
+    if(!response.is_object() || response.value("ok",true))return;
     const auto legacy=response.value("error",SST::ScapsLab::Json::object());
     auto canonical=SST::PythonBoundary::Failure(terminal.value_or(SST::MakeOperationError(SST::ErrorCategory::Validation,legacy.value("message",std::string{}),"ScapsLab")));
     canonical["error"].update(legacy);response.update(canonical);
