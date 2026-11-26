@@ -278,12 +278,13 @@ namespace SST::Prototypes::JFM
             if (settings.preferGpu && JFMGpuAvailable() && layout.n_free > 0) {
                 GpuMonteCarloRequest request; request.model_type = model.gpuType; request.layout = layout;
                 request.nm_config = config; request.use_lm = settings.fitMethod == "lm";
+                request.warp_cooperative = settings.gpuWarpCooperative;
                 request.voltages = data.voltage; request.true_current = data.current;
                 request.generate_noise = false; request.sigma = data.sigma; request.n_samples = 1; request.noise_pct = 0; request.noise_seed = static_cast<unsigned int>(seed);
                 request.start_perturbation_pct = perturb;
                 auto gpu = gpuRunMonteCarlo(request);
                 if (gpu.success && gpu.results.size() == 1) {
-                    const auto &r = gpu.results.front(); out.backend = "cuda";
+                    const auto &r = gpu.results.front(); out.backend = request.warp_cooperative ? "cuda_warp" : "cuda";
                     std::copy_n(r.best_free_params, layout.n_free, out.outcome.result.p);
                     out.outcome.result.chi = r.objective_chi2; out.outcome.result.status = r.stop_status;
                     out.outcome.result.iterations = r.iterations; out.outcome.lm_status = r.lm_status;
@@ -566,6 +567,7 @@ namespace SST::Prototypes::JFM
 			request.noise_seed = settings.monteCarloSeed;
 			request.start_perturbation_pct = settings.monteCarloStartPerturbationPercent;
 			request.use_lm = settings.fitMethod == "lm";
+            request.warp_cooperative = settings.gpuWarpCooperative;
             request.layout = Layout(*model, *characteristic.info.temperatureK, prefitValues, fitValues, freeMask, settings, static_cast<int>(output.result.voltage.size()));
             request.layout.objective = source.objective.objective; request.layout.shift = source.objective.shift;
             request.layout.sigma_rel = source.objective.sigma_rel; request.layout.sigma_abs = source.objective.sigma_abs;
@@ -614,7 +616,7 @@ namespace SST::Prototypes::JFM
 				{ output.state.warnings.push_back(gpu.message + "; CPU fallback used."); gpuFailed=true; break; }
 			else
 			{
-				output.state.backend = "cuda";
+				output.state.backend = request.warp_cooperative ? "cuda_warp" : "cuda";
 				output.state.totalMilliseconds += gpu.total_ms;
 				const auto keep=std::min(gpu.noisy_current.size(),retainedCurves*output.result.voltage.size()-output.result.noisyCurrent.size());
                 output.result.noisyCurrent.insert(output.result.noisyCurrent.end(),gpu.noisy_current.begin(),gpu.noisy_current.begin()+keep);

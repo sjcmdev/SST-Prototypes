@@ -75,17 +75,26 @@ namespace SST::Prototypes::JFM
 			settings.monteCarloSeed = static_cast<std::uint32_t>(std::max(seed, 0));
 			changed = true;
 		}
-		const char *backend = settings.preferGpu ? "CUDA" : "CPU";
+		const char *backend = settings.preferGpu ? (settings.gpuWarpCooperative ? "CUDA warp (experimental)" : "CUDA") : "CPU";
 		if (sst::ui::widgets::BeginCombo("Backend", backend))
 		{
-			if (ImGui::Selectable("CUDA", settings.preferGpu))
+			if (ImGui::Selectable("CUDA", settings.preferGpu && !settings.gpuWarpCooperative))
 			{
 				settings.preferGpu = true;
+				settings.gpuWarpCooperative = false;
 				changed = true;
 			}
+			if (ImGui::Selectable("CUDA warp (experimental)", settings.preferGpu && settings.gpuWarpCooperative))
+			{
+				settings.preferGpu = true;
+				settings.gpuWarpCooperative = true;
+				changed = true;
+			}
+			if (ImGui::IsItemHovered()) ImGui::SetTooltip("For large NM Monte Carlo batches. LM may be slower; individual convergence labels can differ.");
 			if (ImGui::Selectable("CPU", !settings.preferGpu))
 			{
 				settings.preferGpu = false;
+				settings.gpuWarpCooperative = false;
 				changed = true;
 			}
 			sst::ui::widgets::EndCombo();

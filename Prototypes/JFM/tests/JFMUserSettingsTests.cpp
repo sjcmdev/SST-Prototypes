@@ -24,6 +24,8 @@ namespace SST::Prototypes::JFM
 		store.SetTunedCurveDefaults(true, {0.7f, 0.8f, 0.9f, 1.0f}, 5.5f, true);
 		store.SetAutoRangeAnalysis(true, false);
 		JFMFitMonteCarloSettings solverSettings = store.GetSnapshot().fitMonteCarlo;
+		EXPECT_FALSE(solverSettings.gpuWarpCooperative);
+		solverSettings.gpuWarpCooperative = true;
 		solverSettings.monteCarloSamples = 2048;
 		solverSettings.monteCarloNoisePercent = 2.5;
         solverSettings.objectiveMode="signed_sigma";solverSettings.objectiveSwitchK=4.;solverSettings.sigmaAbsolute=1e-8;
@@ -65,6 +67,7 @@ namespace SST::Prototypes::JFM
 		EXPECT_FLOAT_EQ(settings.hoveredCurveLineWeight, 5.0f);
 		EXPECT_EQ(settings.defaultColorPresetName, "Green/Yellow");
 		EXPECT_EQ(settings.fitMonteCarlo.monteCarloSamples, 2048);
+		EXPECT_TRUE(settings.fitMonteCarlo.gpuWarpCooperative);
 		EXPECT_DOUBLE_EQ(settings.fitMonteCarlo.monteCarloNoisePercent, 2.5);
         EXPECT_EQ(settings.fitMonteCarlo.objectiveMode,"signed_sigma");EXPECT_DOUBLE_EQ(settings.fitMonteCarlo.objectiveSwitchK,4.);EXPECT_DOUBLE_EQ(settings.fitMonteCarlo.sigmaAbsolute,1e-8);
 		EXPECT_DOUBLE_EQ(settings.fitMonteCarlo.monteCarloStartPerturbationPercent, 12.0);

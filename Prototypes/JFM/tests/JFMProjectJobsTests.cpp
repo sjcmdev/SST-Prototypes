@@ -571,16 +571,20 @@ namespace SST::Prototypes::JFM
         ASSERT_TRUE(runtime) << runtime.Error().technicalDetails;
         std::string text, error;
         ASSERT_TRUE(TextFileIO::Load(root / Path("Prototypes/JFM/JFM-projects/HZB-project.yaml.jfm.yaml"), text, error)) << error;
-        const auto loaded = JFMProjectYamlSerializer::Deserialize(text);
+        auto loaded = JFMProjectYamlSerializer::Deserialize(text);
         ASSERT_TRUE(loaded);
+        auto project=std::move(loaded.Value());
+        // The curated fixture records absolute paths from the owner's main checkout.
+        const auto dataRoot=root/Path("Prototypes/JFM/example-data/real-measurement/dat");
+        for (auto& info:project.characteristics) info.sourcePath=dataRoot/info.sourcePath.filename();
         auto store = CreateRef<JFMWorkspaceStore>();
-        auto handle = store->AttachProject(loaded.Value(), Path("HZB.jfm.yaml"));
+        auto handle = store->AttachProject(project, Path("HZB.jfm.yaml"));
         auto bus = CreateRef<EventBus>();
         IOLayer io(bus);
         RegisterJFMIOHandlers(io, {bus, store, {}, {}, {}, ResolveJFMPythonRoot(ApplicationConfig{}, root)});
         std::optional<PlotRequested> plotted;
         auto subscription = bus->Subscribe<PlotRequested>([&](const auto &event) { plotted = event; });
-        MaterializeProjectDataJob job(bus, loaded.Value(), ResolveJFMPythonRoot(ApplicationConfig{}, root), handle);
+        MaterializeProjectDataJob job(bus, project, ResolveJFMPythonRoot(ApplicationConfig{}, root), handle);
         auto context = MakeTestJobContext();
         std::optional<PythonGilAcquireScope> gil{std::in_place};
         job.Execute(context);
@@ -899,6 +903,7 @@ TEST_F(UnicodePaths, EmbeddedPythonPathAndImport) {
 #if DS_PYTHON_CAPI_AVAILABLE
         auto runtime=EnsurePythonRuntimeForBridgeTests(); ASSERT_TRUE(runtime);
         std::optional<PythonGilAcquireScope> gil{std::in_place};
+        ASSERT_EQ(PyRun_SimpleString(JFMGpuAvailable() ? "jfm_cuda_available=True" : "jfm_cuda_available=False"),0);
         const int status=PyRun_SimpleString(R"PY(
 import json, math, sst_jfm
 q = dict(voltage_V=[.1+i*.02 for i in range(30)], temperature_K=300.,
@@ -916,6 +921,13 @@ mc=sst_jfm.fit(dict(q,samples=2,noise_percent=0.,start_perturbation_percent=0.,
 assert mc["ok"], mc
 assert mc["parameter_names"] == ["I0_A","ideality_factor"], mc
 assert all(sample["accepted"] for sample in mc["samples"]), mc
+for backend in ("cuda", "cuda_warp"):
+    single=sst_jfm.fit(dict(q,backend=backend,max_iterations=80),method="lm")
+    assert single["ok"] and single["backend"] == (backend if jfm_cuda_available else "cpu"), single
+    selected=sst_jfm.fit(dict(q,backend=backend,samples=2,max_iterations=80),method="nm")
+    assert selected["ok"] and selected["backend"] == (backend if jfm_cuda_available else "cpu"), selected
+    json.dumps(selected,allow_nan=False)
+assert sst_jfm.fit(dict(q,backend="invalid"))["error"]["code"] == "jfm.fit.validation"
 for mode in ("signed_sigma","isc_shift"):
     light=dict(q,model_id="SD-0-I_ph",parameters=dict(I0_A=1e-10,ideality_factor=1.5,Iph_A=.03),objective_mode=mode,sigma_abs_A=1e-5)
     light["voltage_V"]=[-.1+i*.02 for i in range(45)]

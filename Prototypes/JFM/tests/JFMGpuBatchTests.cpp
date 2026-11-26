@@ -96,9 +96,10 @@ void ExpectSameGpuResult(const GpuMcResult& a, const GpuMcResult& b) {
 
 TEST(JFMGpuBatch, BackendInitializesEveryResultFieldAndPadding) {
     if (!gpuQueryDevice().available) GTEST_SKIP() << gpuQueryDevice().message;
-    for (const bool useLm : {false,true}) for (const int budget : {0,40}) for (const bool reject : {false,true}) {
+    for (const bool warp : {false,true}) for (const bool useLm : {false,true}) for (const int budget : {0,40}) for (const bool reject : {false,true}) {
         SCOPED_TRACE(::testing::Message() << "LM=" << useLm << " budget=" << budget << " reject=" << reject);
         auto q=GpuRequest(); q.use_lm=useLm; q.nm_config.max_iter=budget; q.start_perturbation_pct=3.;
+        q.warp_cooperative=warp;
         if (reject) q.true_current[0]=0.;
         const auto whole=gpuRunMonteCarlo(q); ASSERT_TRUE(whole.success); ASSERT_EQ(whole.results.size(),17u);
         for (const auto& result : whole.results) {
@@ -139,6 +140,8 @@ TEST(JFMGpuBatch, PlanUsesDeviceAndBoundsOverridesByMemory) {
     if (!device.available) GTEST_SKIP() << device.message;
     GpuMonteCarloRequest request; request.n_samples = 100000; request.voltages.resize(96);
     ChunkOverride automatic("");
+    for (const bool warp : {false,true}) {
+    request.warp_cooperative=warp;
     auto plan = gpuPlanMonteCarlo(request);
     ASSERT_GT(plan.chunk_size,128); EXPECT_LE(plan.chunk_size,65536);
     EXPECT_GT(device.multiprocessors,0); EXPECT_GT(device.max_threads_per_multiprocessor,0);
@@ -153,6 +156,8 @@ TEST(JFMGpuBatch, PlanUsesDeviceAndBoundsOverridesByMemory) {
     request.n_samples=17; EXPECT_EQ(gpuPlanMonteCarlo(request).chunk_size,17);
     request.voltages.resize(1000000);
     plan=gpuPlanMonteCarlo(request); EXPECT_LE(plan.chunk_size,8);
+    request.n_samples=100000;request.voltages.resize(96);
+    }
 }
 
 TEST(JFMGpuBatch, ChunkSizeAndRetentionPreserveEverySample) {
@@ -160,15 +165,17 @@ TEST(JFMGpuBatch, ChunkSizeAndRetentionPreserveEverySample) {
     auto r = GpuRecord(); auto f = FitFor(r);
     JFMFitMonteCarloSettings s; s.monteCarloSamples = 641; s.monteCarloMaxIterations = 80;
     s.monteCarloStartPerturbationPercent = 3.; s.saveSamples = false;
-    for (const auto* method : {"lm", "nm"}) {
+    for (const bool warp : {false,true}) for (const auto* method : {"lm", "nm"}) {
+        s.gpuWarpCooperative=warp;
+        const auto* backend=warp ? "cuda_warp" : "cuda";
         s.fitMethod = method; s.simplexCalibrationRuns = 129;
         ChunkOverride old("64");
         const auto a = RunJFMMonteCarlo(r, *r.info.prefit, f, s); ASSERT_TRUE(a);
-        ASSERT_EQ(a->state.backend, "cuda"); EXPECT_TRUE(a->result.noisyCurrent.empty());
+        ASSERT_EQ(a->state.backend, backend); EXPECT_TRUE(a->result.noisyCurrent.empty());
         for (const auto* size : {"257", ""}) {
             ChunkOverride batch(size); s.saveSamples = true; s.savedSampleLimit = 3;
             const auto b = RunJFMMonteCarlo(r, *r.info.prefit, f, s); ASSERT_TRUE(b);
-            ASSERT_EQ(b->state.backend, "cuda"); ExpectSame(*a, *b);
+            ASSERT_EQ(b->state.backend, backend); ExpectSame(*a, *b);
             EXPECT_EQ(b->result.noisyCurrent.size(), 3*r.data->voltage.size());
             for (const auto i : {0u, 2u, 63u, 64u, 256u, 640u})
                 EXPECT_EQ(JFMMonteCarloNoisyCurve(a->result, i), JFMMonteCarloNoisyCurve(b->result, i));
@@ -181,8 +188,11 @@ TEST(JFMGpuBatch, InvalidOverrideKeepsCpuFallback) {
     if (!gpuQueryDevice().available) GTEST_SKIP() << gpuQueryDevice().message;
     auto r=GpuRecord();auto f=FitFor(r);ChunkOverride invalid("0");
     JFMFitMonteCarloSettings s;s.monteCarloSamples=3;s.monteCarloMaxIterations=40;
-    const auto result=RunJFMMonteCarlo(r,*r.info.prefit,f,s);
-    ASSERT_TRUE(result);EXPECT_EQ(result->state.backend,"cpu");EXPECT_FALSE(result->state.warnings.empty());
+    for (const bool warp : {false,true}) {
+        s.gpuWarpCooperative=warp;
+        const auto result=RunJFMMonteCarlo(r,*r.info.prefit,f,s);
+        ASSERT_TRUE(result);EXPECT_EQ(result->state.backend,"cpu");EXPECT_FALSE(result->state.warnings.empty());
+    }
 }
 
 TEST(JFMGpuBatch, CpuGpuParityIncludesRemainderAndSignedObjective) {
@@ -210,17 +220,28 @@ TEST(JFMGpuBatch, CancelAtChunkBoundaryNeverPublishesPartialResult) {
     if (!gpuQueryDevice().available) GTEST_SKIP() << gpuQueryDevice().message;
     auto r = GpuRecord(); auto f = FitFor(r); ChunkOverride chunk("64");
     JFMFitMonteCarloSettings s; s.monteCarloSamples = 65; s.monteCarloMaxIterations = 40;
-    for (const auto [method, calibration] : {std::pair{"lm",false},std::pair{"nm",false},std::pair{"nm",true}}) {
+    for (const bool warp : {false,true}) for (const auto [method, calibration] : {std::pair{"lm",false},std::pair{"nm",false},std::pair{"nm",true}}) {
+        s.gpuWarpCooperative=warp;
+        const auto* backend=warp ? "cuda_warp" : "cuda";
         s.fitMethod = method; s.autoCalibrateGpuSimplexIterations=calibration;
         const auto expected=RunJFMMonteCarlo(r,*r.info.prefit,f,s); ASSERT_TRUE(expected);
-        ASSERT_EQ(expected->state.backend,"cuda");
+        ASSERT_EQ(expected->state.backend,backend);
         bool cancel = false; int progress = 0;
         JobContext ctx([&](float done,float total){ EXPECT_GT(done,0); EXPECT_LT(done,total); ++progress; cancel=true; },
             {}, {}, {}, [&]{return cancel;});
         EXPECT_THROW((void)RunJFMMonteCarlo(r,*r.info.prefit,f,s,&ctx),JobCancelledException);
         EXPECT_EQ(progress,1);
         const auto repeated=RunJFMMonteCarlo(r,*r.info.prefit,f,s); ASSERT_TRUE(repeated);
-        ASSERT_EQ(repeated->state.backend,"cuda"); ExpectSame(*expected,*repeated);
+        ASSERT_EQ(repeated->state.backend,backend); ExpectSame(*expected,*repeated);
     }
+}
+TEST(JFMGpuBatch, WarpBackendRequiresExplicitSelectionForSingleFit) {
+    EXPECT_FALSE(JFMFitMonteCarloSettings{}.gpuWarpCooperative);
+    EXPECT_FALSE(GpuMonteCarloRequest{}.warp_cooperative);
+    if (!gpuQueryDevice().available) GTEST_SKIP() << gpuQueryDevice().message;
+    const auto r=GpuRecord();JFMFitMonteCarloSettings s;s.gpuWarpCooperative=true;
+    s.fitMaxIterations=80;
+    const auto fit=RunJFMSimplexFit(r,s);
+    ASSERT_TRUE(fit);EXPECT_EQ(fit->state.backend,"cuda_warp");
 }
 } // namespace SST::Prototypes::JFM

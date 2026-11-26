@@ -81,9 +81,11 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
         settings.objectiveSwitchK = request.value("objective_switch_k", 3.0);
         if (!std::isfinite(settings.sigmaAbsolute) || settings.sigmaAbsolute < 0 || !std::isfinite(settings.objectiveSwitchK) || settings.objectiveSwitchK <= 0)
             throw std::invalid_argument("sigma_abs_A must be nonnegative and objective_switch_k positive, both finite");
-        settings.fitMethod = method; settings.preferGpu = request.value("backend", "cpu") == "cuda";
-        if (request.value("backend", "cpu") != "cpu" && request.value("backend", "cpu") != "cuda")
-            throw std::invalid_argument("backend must be cpu or cuda");
+        const auto backend = request.value("backend", "cpu");
+        if (backend != "cpu" && backend != "cuda" && backend != "cuda_warp")
+            throw std::invalid_argument("backend must be cpu, cuda or cuda_warp");
+        settings.fitMethod = method; settings.preferGpu = backend != "cpu";
+        settings.gpuWarpCooperative = backend == "cuda_warp";
         settings.fitMaxIterations = settings.monteCarloMaxIterations = request.value("max_iterations", 2500);
         if (settings.fitMaxIterations < 1) throw std::invalid_argument("max_iterations must be positive");
         settings.monteCarloSamples = request.value("samples", 0);

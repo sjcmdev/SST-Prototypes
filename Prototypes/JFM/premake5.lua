@@ -49,6 +49,7 @@ project "JFM"
         files {
             jfmSolverRoot .. "/gpu/diode_model_device.cuh",
             jfmSolverRoot .. "/gpu/gpu_backend.cu",
+            jfmSolverRoot .. "/gpu/warp_fit.cuh",
             jfmSolverRoot .. "/lambertw-gpu/lambert_w_device.cuh"
         }
         includedirs { jfmCudaPath .. "/include" }
@@ -97,6 +98,8 @@ project "JFM"
         filter { "files:**.cu" }
             buildmessage "NVCC: %{file.relpath}"
             buildoutputs { "$(IntDir)%{file.basename}.obj" }
+            buildinputs (os.matchfiles(jfmSolverRoot .. "/**.hpp"))
+            buildinputs (os.matchfiles(jfmSolverRoot .. "/**.cuh"))
 
         filter { "files:**.cu", "configurations:Debug" }
             buildcommands {

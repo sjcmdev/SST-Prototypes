@@ -1,5 +1,6 @@
 #include "gpu_backend.hpp"
 #include "solver/fit_solver.hpp"
+#include "warp_fit.cuh"
 
 #include "diode_model_device.cuh"
 
@@ -594,17 +595,29 @@ __global__ void simplexOneStepKernel(
     }
 }
 
+template<bool cooperative>
 __global__ void sharedFitKernel(GpuModelType model, GpuParamLayout layout, GpuNmConfig config,
     const double* voltages, const double* measured, const double* reference_current,
     int point_count, int sample_count, uint64_t seed, double perturb, double noise, bool use_lm, GpuMcResult* result)
 {
-    const int run = blockIdx.x*blockDim.x+threadIdx.x;
+    const int run = cooperative ? blockIdx.x*(blockDim.x/32)+threadIdx.x/32 : blockIdx.x*blockDim.x+threadIdx.x;
     if (run >= sample_count) return;
     auto &out = result[run];
     // The whole result is copied to the host, including padding and unused fields.
-    memset(&out, 0, sizeof(out));
-    const auto fit = lm::fitSample(model, layout, config, voltages, measured+size_t(run)*point_count,
-        point_count, seed, run, perturb, use_lm);
+    if constexpr (!cooperative) memset(&out, 0, sizeof(out));
+    lm::FitOutcome fit;
+    if constexpr (cooperative) {
+        __shared__ __align__(16) unsigned char memory[4*sizeof(warp_fit::State)];
+        auto& state = reinterpret_cast<warp_fit::State*>(memory)[threadIdx.x/32];
+        warp_fit::fit(state, model, layout, config, voltages, measured+size_t(run)*point_count,
+            point_count, seed, run, perturb, use_lm);
+        if (!warp_fit::leader()) return;
+        fit = state.out;
+        memset(&out, 0, sizeof(out));
+    } else {
+        fit = lm::fitSample(model, layout, config, voltages, measured+size_t(run)*point_count,
+            point_count, seed, run, perturb, use_lm);
+    }
     for (int j = 0; j < layout.n_free; ++j) out.best_free_params[j] = fit.result.p[j];
     double full[8]; lm::full(layout, fit.result.p, full);
     double chi = 0;
@@ -962,22 +975,26 @@ GpuMonteCarloBatchPlan gpuPlanMonteCarlo(const GpuMonteCarloRequest& request)
     if (request.n_samples <= 0 || request.voltages.empty() || request.voltages.size() > INT_MAX) {
         plan.message = "GPU MC: invalid sample or point count"; return plan;
     }
+    const auto kernel = request.warp_cooperative ? sharedFitKernel<true> : sharedFitKernel<false>;
     auto error = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
-        &plan.active_blocks_per_multiprocessor, sharedFitKernel, 128, 0);
+        &plan.active_blocks_per_multiprocessor, kernel, 128, 0);
     cudaFuncAttributes attributes{};
-    if (error == cudaSuccess) error = cudaFuncGetAttributes(&attributes, sharedFitKernel);
+    if (error == cudaSuccess) error = cudaFuncGetAttributes(&attributes, kernel);
     if (error == cudaSuccess) error = cudaMemGetInfo(&plan.free_bytes, &plan.total_bytes);
     if (error != cudaSuccess) { plan.message = "GPU MC planning failed: " + cudaErrorMessage(error); return plan; }
 
     const std::size_t pointBytes = request.voltages.size()*sizeof(double);
-    plan.bytes_per_sample = pointBytes + sizeof(GpuMcResult) + attributes.localSizeBytes;
+    plan.bytes_per_sample = pointBytes + sizeof(GpuMcResult)
+        + std::size_t(request.warp_cooperative ? 32 : 1)*attributes.localSizeBytes;
     const auto reserve = std::max(std::size_t{256}*1024*1024, plan.free_bytes/4);
     const auto fixedBytes = 3*pointBytes;
     // Leave room for the desktop, other CUDA jobs and runtime stack allocation.
     const auto budget = plan.free_bytes > reserve + fixedBytes ? (plan.free_bytes-reserve-fixedBytes)/2 : 0;
     const auto memoryLimit = std::min(budget/plan.bytes_per_sample, std::size_t{64}*1024*1024/(pointBytes+sizeof(GpuMcResult)));
     const auto residentThreads = std::min(device.max_threads_per_multiprocessor, plan.active_blocks_per_multiprocessor*128);
-    std::size_t target = std::size_t(device.multiprocessors)*residentThreads*2;
+    const auto residentFits = residentThreads/(request.warp_cooperative ? 32 : 1);
+    // Coarse warp batches retain the measured NM gain; budget every lane's local frame.
+    std::size_t target = std::size_t(device.multiprocessors)*residentFits*(request.warp_cooperative ? 64 : 2);
     if (const auto* value = std::getenv("JFM_GPU_MC_CHUNK_SIZE")) {
         int size = 0; const auto end = value + std::strlen(value);
         const auto parsed = std::from_chars(value, end, size);
@@ -992,7 +1009,8 @@ GpuMonteCarloBatchPlan gpuPlanMonteCarlo(const GpuMonteCarloRequest& request)
         + ", SMs=" + std::to_string(device.multiprocessors) + ", threads/SM=" + std::to_string(device.max_threads_per_multiprocessor)
         + ", active blocks/SM=" + std::to_string(plan.active_blocks_per_multiprocessor)
         + ", free/total bytes=" + std::to_string(plan.free_bytes) + "/" + std::to_string(plan.total_bytes)
-        + ", bytes/sample=" + std::to_string(plan.bytes_per_sample) + ", chunk=" + std::to_string(plan.chunk_size);
+        + ", bytes/sample=" + std::to_string(plan.bytes_per_sample) + ", chunk=" + std::to_string(plan.chunk_size)
+        + (request.warp_cooperative ? ", backend=cuda_warp" : "");
     if (!plan.chunk_size) plan.message += "; insufficient memory for one sample";
     return plan;
 }
@@ -1744,9 +1762,15 @@ GpuMonteCarloOutput gpuRunMonteCarlo(const GpuMonteCarloRequest& request)
     stageStartMs = hostTimeMs();
     {
     auto layout = request.layout; layout.point_sigma = deviceSigma;
-    sharedFitKernel<<<1+(sampleCount-1)/128, 128>>>(request.model_type, layout, request.nm_config,
-        deviceVoltages, deviceNoisy, deviceTrueCurrent, pointCount, sampleCount, request.noise_seed,
-        request.start_perturbation_pct, noiseFactor, request.use_lm, deviceResults);
+    if (request.warp_cooperative) {
+        sharedFitKernel<true><<<1+(sampleCount-1)/4, 128>>>(request.model_type, layout, request.nm_config,
+            deviceVoltages, deviceNoisy, deviceTrueCurrent, pointCount, sampleCount, request.noise_seed,
+            request.start_perturbation_pct, noiseFactor, request.use_lm, deviceResults);
+    } else {
+        sharedFitKernel<false><<<1+(sampleCount-1)/128, 128>>>(request.model_type, layout, request.nm_config,
+            deviceVoltages, deviceNoisy, deviceTrueCurrent, pointCount, sampleCount, request.noise_seed,
+            request.start_perturbation_pct, noiseFactor, request.use_lm, deviceResults);
+    }
     }
     error = cudaGetLastError();
     if (error != cudaSuccess)

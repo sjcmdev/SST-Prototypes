@@ -44,6 +44,7 @@ struct GpuMonteCarloRequest
     GpuModelType model_type = GpuModelType::Diode4P;
     GpuParamLayout layout;
     bool use_lm = true;
+    bool warp_cooperative = false;
     bool generate_noise = true;
     GpuNmConfig nm_config;
     std::vector<double> voltages;
