@@ -1,5 +1,4 @@
-newoption { trigger = "scaps-core", value = "PATH", description = "Read-only scaps_core checkout (default ../scaps_core)" }
-local scaps = path.getabsolute(_OPTIONS["scaps-core"] or "../scaps_core", _SST_ROOT)
+local scaps = _SCAPS_CORE_ROOT
 local root = _SST_ROOT .. "/Prototypes/ScapsLab"
 -- One versioned source for shipped config and the emergency compiled fallback.
 local boundsFile = assert(io.open(root .. "/config/parameter_bounds.yaml", "rb"))

@@ -1,4 +1,6 @@
 #include "Core/dspch.hpp"
+#include "Core/Diagnostics/OperationOutcome.hpp"
+#include "Core/Diagnostics/LocalDiagnostics.hpp"
 
 #include <functional>
 #include <map>
@@ -51,7 +53,7 @@ namespace SST
 	int Application::Run()
 	{
 		if (!m_Runtime.lifecycle.IsRunning())
-			return 1;
+			return CliExitCode(MakeOperationError(ErrorCategory::Internal));
 
 		ApplicationDetail::SetCrashStage("main loop");
 		try
@@ -64,7 +66,7 @@ namespace SST
 			Logger::Flush();
 			ApplicationDetail::AppendCrashMarker("[CRASH] unhandled C++ exception in main loop");
 			shutdownInternal();
-			return 1;
+			return CliExitCode(MakeOperationError(ErrorCategory::Internal));
 		}
 		catch (...)
 		{
@@ -72,7 +74,7 @@ namespace SST
 			Logger::Flush();
 			ApplicationDetail::AppendCrashMarker("[CRASH] unhandled unknown exception in main loop");
 			shutdownInternal();
-			return 1;
+			return CliExitCode(MakeOperationError(ErrorCategory::Internal));
 		}
 
 		ApplicationDetail::SetCrashStage("shutdown");
@@ -282,6 +284,9 @@ namespace SST
 	Application::Application(int argc, char **argv, ApplicationSetup setup)
 		: m_ProjectSetup(std::move(setup))
 	{
+		const auto spec = ApplicationDetail::ParseApplicationArguments(argc, argv);
+		try { InitializeLocalDiagnostics(); }
+		catch(const std::exception& error) { std::cerr<<"Local crash diagnostics unavailable: "<<error.what()<<'\n'; }
 		ApplicationDetail::InstallCrashFallbackHandlers();
 		Threading::SetMainThread();
 		ApplicationDetail::SetCrashStage("construct application");
@@ -291,7 +296,6 @@ namespace SST
 		m_Runtime.argc = argc;
 		m_Runtime.argv = argv;
 
-		ApplicationSpecification spec = ApplicationDetail::ParseApplicationArguments(m_Runtime.argc,m_Runtime.argv);
 		bool created = createFromSpecification(spec);
 		if (!created)
 			DS_LOG_ERROR("Application creation failed");
@@ -301,6 +305,7 @@ namespace SST
 	Application::~Application()
 	{
 		shutdownInternal();
+		FinishLocalDiagnostics();
 		if (s_Instance.has_value() && &s_Instance->get() == this)
 			s_Instance.reset();
 	}

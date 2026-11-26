@@ -28,7 +28,7 @@ class TutorialUi final : public Layer {
     std::string focusedStep;
     HostedWindows tutorialWindows,layerWindows;
     std::map<std::string,Ref<Panel>> layerPanels; // extra pinned Layers editors, keyed by layer ID
-    bool about=false,clear=false,reportOpen=true,lessons=false;
+    bool clear=false,reportOpen=true,lessons=false;
     Json savedRecent;
     const Json catalog=TutorialCatalog();
     // Basic mode: a lesson is listed only if every panel it targets is shown (hidden lessons stay in code).
@@ -105,7 +105,7 @@ public:
         for(WindowId i=1;i<=top;++i) if(auto panel=editor.FindPanel(i).lock();panel && panel->GetTitle()=="Settings") {
             menu("scapslab.preferences","Tools/Preferences...",[panel]{panel->SetVisible(true);});break;
         }
-        menu("scapslab.about","Help/About ScapsLab",[this]{about=true;});
+        menu("scapslab.about","Help/About ScapsLab",[&editor]{editor.ShowAbout();});
         menu("scapslab.lessons","Tutorials/Lessons...",[this]{lessons=true;},"",[&w]{return !w.Busy() && !w.tutorial.Active();});
         for(const auto &lesson:catalog) { // automated self-check, for developers only
             const std::string id=lesson.at("tutorial_id"),title=lesson.at("title");
@@ -190,7 +190,6 @@ public:
         }
         tutorialWindows.EndFrame();
         DrawLayerWindows();
-        if(about) {if(ImGui::Begin("About ScapsLab",&about,ImGuiWindowFlags_AlwaysAutoResize))ImGui::TextUnformatted("ScapsLab\nSemiconductor Studio\nDevice simulation with scaps_core");ImGui::End();}
         if(clear) {if(ImGui::Begin("Clear history",&clear))DrawHistory(w,true);ImGui::End();}
     }
 };

@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/IO/ProjectRecovery.hpp"
 #include "Core/Layer.hpp"
 #include "Core/EventSystem/BusEventSystem/EventBus.hpp"
 #include "Core/Notifications/Notifier.hpp"
@@ -354,7 +355,8 @@ public:
     bool bindingBoundsReply=false; // the binding keeps file diagnostics scoped to its current request
     std::string boundsFileDiagnostic;
     void BoundsFileTyped(BoundsFileAction action) override;
-    template<class E> void Emit(E e) {bus->Publish(e);}
+    std::uint64_t recoveryRevision=0;
+    template<class E> void Emit(E e) {++recoveryRevision;bus->Publish(e);}
     void WatchPlots(); // UI thread: start bumping plotGen on plot-affecting events
     std::uint64_t docGen=0;  // bumped by DocumentEdited only: result plots are keyed by plotGen (result data), so a drag does not rebuild them
     std::uint64_t plotGen=0; // S3: bumped by RunCompleted/HistoryChanged/SelectionChanged/DocumentEdited/DeviceListChanged/ProjectLoaded; panel plot caches compare it (no per-frame hashing/conversion)
@@ -394,6 +396,7 @@ public:
     int focusView = -1, focusPanel = -1, pendingDefect = -1;
     bool dirty = false, projectDirty = false, preferProjectUndo = false, includeResults = true, lightResponse = false;
     UndoStack projectUndo;
+    std::optional<StructuredError> operationError;
     Json batchResponse;
     std::size_t batchTotal = 0, batchCompleted = 0;
     Json recent = Json::array();
@@ -429,7 +432,10 @@ public:
     std::chrono::steady_clock::time_point autosavedAt=std::chrono::steady_clock::now();
     void Changed();
     // Save/autosave run as their own Core job (saveLane) beside the calculation lanes; one at a time, the next request is coalesced.
-    bool savingAuto = false;
+    bool savingAuto = false, professionalRecovery = false;
+    Ref<Operation> CaptureProjectSave(const Path& target,bool includeResults=true);
+    void PrepareRecovery(::SST::ProjectRecoveryPlan& plan);
+    void RestoreRecovery(const ::SST::RecoveryCandidate& candidate);
     unsigned epoch = 0, saveEpoch = 0; // bumped when a project is loaded/new
     bool Saving() const { return saveLane.active != 0 || !saveLane.queue.empty(); }
     void StartSave(const Json &request) override;

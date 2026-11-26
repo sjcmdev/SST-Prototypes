@@ -4,6 +4,18 @@ from pathlib import Path
 import subprocess
 import tempfile
 import scapslab
+import sst_application
+_runtime_identity=sst_application.version_info()
+assert len(_runtime_identity['scaps_core_sha256'])==64
+_contract=sst_application.exit_contract()
+assert _contract['version']==1 and _contract['partial']==3 and _contract['cancelled']==130
+assert sst_application.reset_settings('interface')['ok']
+_bad_reset=sst_application.reset_settings('missing')
+assert not _bad_reset['ok'] and _bad_reset['error']['category']=='invalid_input'
+_bad_command=scapslab.Session().execute({'operation':'missing-operation'})
+assert not _bad_command['ok'] and _bad_command['error']['code']=='command_rejected'
+assert _bad_command['error']['canonical_code'] and _bad_command['error']['suggestion']
+print('Professional runtime: solver identity, exit contract, typed reset and canonical Python errors PASS')
 
 # Bounds inspection and Reload use the same typed command/job entry as Preferences.
 _bounds_session = scapslab.Session()

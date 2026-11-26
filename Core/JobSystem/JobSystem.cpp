@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include "Core/JobSystem/JobOutcome.hpp"
 
 #include "Core/Utils/Time.hpp"
 #include "Core/Utils/Memory.hpp"
@@ -6,6 +7,7 @@
 #include "Core/JobSystem/JobSystem.hpp"
 #include "Core/JobSystem/JobContext.hpp"
 #include "Core/JobSystem/JobEvents.hpp"
+#include "Core/Logging/Logger.hpp"
 
 #include "Core/EventSystem/BusEventSystem/EventBus.hpp"
 
@@ -28,6 +30,7 @@ namespace SST
 	{
 		thread_local const JobSystem *g_CurrentJobSystem = nullptr;
 		thread_local JobId g_CurrentJobId = 0;
+		std::atomic<std::uint64_t> g_NextRunId{1};
 
 		struct WorkerContextGuard
 		{
@@ -192,6 +195,7 @@ namespace SST
 				it->second.snapshot.startedAt = Time::TimePoint{};
 				it->second.snapshot.finishedAt = Time::TimePoint{};
 				it->second.snapshot.errorMessage.clear();
+            it->second.snapshot.error.reset();
 				it->second.snapshot.completedWork = 0.0f;
 				it->second.snapshot.currentStage.clear();
 				it->second.snapshot.currentMessage.clear();
@@ -233,6 +237,7 @@ namespace SST
 		it->second.snapshot.startedAt = Time::TimePoint{};
 		it->second.snapshot.finishedAt = Time::TimePoint{};
 		it->second.snapshot.errorMessage.clear();
+            it->second.snapshot.error.reset();
 		it->second.snapshot.cancellationRequested = false;
 		it->second.snapshot.completedWork = 0.0f;
 		it->second.snapshot.currentStage.clear();
@@ -266,6 +271,7 @@ namespace SST
 			it->second.snapshot.startedAt = Time::TimePoint{};
 			it->second.snapshot.finishedAt = Time::TimePoint{};
 			it->second.snapshot.errorMessage.clear();
+            it->second.snapshot.error.reset();
 			it->second.snapshot.cancellationRequested = false;
 			it->second.snapshot.completedWork = 0.0f;
 			it->second.snapshot.currentStage.clear();
@@ -468,6 +474,20 @@ namespace SST
 		record.snapshot.priority = priority;
 		record.snapshot.createdAt = now;
 		record.job = job;
+		record.logContext = job->GetLogContext();
+		if(record.logContext.runId.empty()) {
+			if(parentId != 0) {
+				const auto& parent=m_Records.at(parentId).logContext;
+				record.logContext.runId=parent.runId;
+				if(record.logContext.outputDirectory.Empty()) record.logContext.outputDirectory=parent.outputDirectory;
+			}
+			else record.logContext.runId = Logger::SessionId() + "-" + std::to_string(g_NextRunId.fetch_add(1));
+		}
+		record.logContext.jobId = id;
+		record.logContext.attempt = 0;
+		if(record.logContext.operation.empty()) record.logContext.operation = job->GetType();
+		if(record.logContext.engine.empty()) record.logContext.engine = job->GetType();
+		if(record.logContext.code.empty()) record.logContext.code = "job.lifecycle";
 		record.logs.push_back(JobLogEntry{JobLogLevel::Info, "Queued", now});
 		m_Records.emplace(id, std::move(record));
 	}
@@ -475,6 +495,11 @@ namespace SST
 	void JobSystem::runJob(JobId id, Ref<IJob> job)
 	{
 		ZoneScoped;
+		(void)Logger::Get();
+		LogContext logContext;
+		{ std::lock_guard lock(m_RecordsMutex); auto& stored=m_Records.at(id).logContext; ++stored.attempt; logContext=stored; }
+		ScopedLogContext logging(std::move(logContext));
+		DS_LOG_INFO("Job started");
 		const auto startedAt = Time::Now();
 		markRunning(id, startedAt);
 		publishStartedEvent(id, *job, startedAt);
@@ -514,6 +539,7 @@ namespace SST
 
 		JobStatus finalStatus = JobStatus::Completed;
 		std::string errorMessage;
+        std::optional<StructuredError> error;
 
 		try
 		{
@@ -544,6 +570,30 @@ namespace SST
 			finalStatus = JobStatus::Cancelled;
 			errorMessage = ex.what();
 		}
+        catch (const OperationException &ex)
+        {
+            error = ex.error;
+            finalStatus = error->category == ErrorCategory::Cancelled ? JobStatus::Cancelled : JobStatus::Failed;
+            errorMessage = OperationErrorSummary(*error);
+        }
+        catch (const std::invalid_argument &ex)
+        {
+            finalStatus = JobStatus::Failed;
+            errorMessage = ex.what();
+            error = MakeOperationError(ErrorCategory::Validation, errorMessage, job->GetType());
+        }
+        catch (const std::filesystem::filesystem_error &ex)
+        {
+            finalStatus = JobStatus::Failed;
+            errorMessage = ex.what();
+            error = MakeOperationError(ErrorCategory::IO, errorMessage, job->GetType());
+        }
+        catch (const std::bad_alloc &)
+        {
+            finalStatus = JobStatus::Failed;
+            error = MakeOperationError(ErrorCategory::OutOfMemory, {}, job->GetType());
+            errorMessage = error->userMessage;
+        }
 		catch (const std::exception &ex)
 		{
 			finalStatus = JobStatus::Failed;
@@ -556,7 +606,9 @@ namespace SST
 		}
 
 		const auto finishedAt = Time::Now();
-		markFinished(id, finalStatus, errorMessage, finishedAt);
+		if(finalStatus == JobStatus::Failed) DS_LOG_ERROR("Job failed: {}. Review the task details and retry after correcting the input.", errorMessage);
+		else DS_LOG_INFO("Job finished status={}", static_cast<int>(finalStatus));
+		markFinished(id, finalStatus, errorMessage, finishedAt, std::move(error));
 		publishFinishedEvent(id, *job, finalStatus, errorMessage, finishedAt);
 	}
 
@@ -670,6 +722,14 @@ namespace SST
 
 	void JobSystem::appendLog(JobId id, JobLogLevel level, const std::string &message)
 	{
+		std::optional<ScopedLogContext> logging;
+		if(Logger::Context().jobId != id || Logger::Context().runId.empty()) {
+			LogContext context;
+			{ std::lock_guard lock(m_RecordsMutex); const auto it=m_Records.find(id); if(it==m_Records.end()) return; context=it->second.logContext; }
+			logging.emplace(std::move(context));
+		}
+		const auto severity = level == JobLogLevel::Error ? spdlog::level::err : level == JobLogLevel::Warning ? spdlog::level::warn : level == JobLogLevel::Debug ? spdlog::level::debug : spdlog::level::info;
+		Logger::Get()->log(spdlog::source_loc{__FILE__, __LINE__, SPDLOG_FUNCTION}, severity, "{}", JobHistoryText(message));
 		std::lock_guard<std::mutex> lock(m_RecordsMutex);
 		auto it = m_Records.find(id);
 		if (it == m_Records.end()) return;
@@ -687,7 +747,7 @@ namespace SST
 		return it->second.cancellationRequested->stop_requested();
 	}
 
-	void JobSystem::markFinished(JobId id, JobStatus finalStatus, const std::string &errorMessage, const Time::TimePoint &finishedAt)
+	void JobSystem::markFinished(JobId id, JobStatus finalStatus, const std::string &errorMessage, const Time::TimePoint &finishedAt, std::optional<StructuredError> error)
 	{
 		ZoneScoped;
 		std::lock_guard<std::mutex> lock(m_RecordsMutex);
@@ -696,6 +756,16 @@ namespace SST
 			return;
 
 		it->second.snapshot.status = finalStatus;
+        if (finalStatus != JobStatus::Completed) {
+            if (!error) error = MakeOperationError(finalStatus == JobStatus::Cancelled ? ErrorCategory::Cancelled : ErrorCategory::Internal, errorMessage, it->second.snapshot.type);
+            error->jobId = id; error->runId = it->second.logContext.runId;
+            error->technicalDetails = JobHistoryText(error->technicalDetails);
+            error->userMessage = JobHistoryText(error->userMessage);
+            error->suggestion = JobHistoryText(error->suggestion);
+            error->source = JobHistoryText(error->source); error->code = JobHistoryText(error->code);
+            error->fieldPath = JobHistoryText(error->fieldPath); error->runId = JobHistoryText(error->runId);
+        }
+        it->second.snapshot.error = std::move(error);
 		it->second.snapshot.finishedAt = finishedAt;
 		it->second.snapshot.cancellationRequested = it->second.cancellationRequested->stop_requested();
 
@@ -791,7 +861,11 @@ namespace SST
 		else if (status == JobStatus::Cancelled)
 			(*eventBus)->Queue(JobCancelledEvent{id, JobHistoryText(job.GetName()), JobHistoryText(job.GetType()), finishedAt});
 		else
-			(*eventBus)->Queue(JobFailedEvent{id, JobHistoryText(job.GetName()), JobHistoryText(job.GetType()), JobHistoryText(errorMessage), finishedAt});
+			{
+            JobFailedEvent event{id,JobHistoryText(job.GetName()),JobHistoryText(job.GetType()),JobHistoryText(errorMessage),finishedAt};
+            if(const auto snapshot=GetJob(id)) event.error=snapshot->error;
+            (*eventBus)->Queue(std::move(event));
+        }
 	}
 
 	void JobSystem::delayedWorkerLoop(std::stop_token stopToken)

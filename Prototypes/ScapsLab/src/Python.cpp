@@ -1,4 +1,5 @@
 #include "Workflow.hpp"
+#include "Core/ScientificRuntime/Python/OperationErrorJson.hpp"
 #include "Core/ScientificRuntime/Python/PythonApi.hpp"
 #include "Commands/Commands.hpp"
 #include "Library/PythonLibrary.hpp"
@@ -7,6 +8,14 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 namespace nb=nanobind;
+namespace {
+void CanonicalFailure(SST::ScapsLab::Json& response,const std::optional<SST::StructuredError>& terminal) {
+    if(response.value("ok",true))return;
+    const auto legacy=response.value("error",SST::ScapsLab::Json::object());
+    auto canonical=SST::PythonBoundary::Failure(terminal.value_or(SST::MakeOperationError(SST::ErrorCategory::Validation,legacy.value("message",std::string{}),"ScapsLab")));
+    canonical["error"].update(legacy);response.update(canonical);
+}
+}
 NB_MODULE(sst_scapslab, m) {
     using namespace SST; using namespace SST::ScapsLab;
     nb::class_<Workflow>(m,"Session")
@@ -35,10 +44,10 @@ NB_MODULE(sst_scapslab, m) {
                     s.response=response;
                 }
                 if((op=="run_settings" || op=="select_bias") && response.value("ok",false))s.response=s.Snapshot();
-                return response.dump();
+                CanonicalFailure(response,s.operationError);return response.dump();
             }
-            catch(const Assets::Error &e) {return Json{{"ok",false},{"error",{{"code",Assets::CodeName(e.code)},{"message",e.what()}}}}.dump();}
-            catch(const std::exception &e) {return Json{{"ok",false},{"error",{{"code","invalid_request"},{"message",e.what()}}}}.dump();}
+            catch(const Assets::Error &e) {Json reply={{"ok",false},{"error",{{"code",Assets::CodeName(e.code)},{"message",e.what()}}}};CanonicalFailure(reply,{});return reply.dump();}
+            catch(const std::exception &e) {Json reply={{"ok",false},{"error",{{"code","invalid_request"},{"message",e.what()}}}};CanonicalFailure(reply,{});return reply.dump();}
         })
         .def("poll",[](Workflow &s) {
             s.OnUpdate(0); Json j={{"running",s.Pending() || s.boundsFileBusy || s.tutorial.Automatic()},{"auto_recalculate_pending",(s.autoRecalculate && s.Current().needsRecalculate) || (s.autoRecalculateBand && s.Current().needsBand)},{"status",s.status},{"response",s.response}};
@@ -48,7 +57,7 @@ NB_MODULE(sst_scapslab, m) {
             j["paused"]=s.ActiveOp() && s.ActiveOp()->paused.load();
             j["batch_progress"]={{"completed",s.batchCompleted},{"total",s.batchTotal}};
             if(const auto aj=s.ActiveJob()) { const auto p=s.jobs->GetJob(aj); if(p) j["progress"]={{"completed",p->completedWork},{"total",p->totalWork},{"stage",p->currentStage}}; }
-            return j.dump();
+            CanonicalFailure(j["response"],s.operationError);return j.dump();
         });
 }
 #endif

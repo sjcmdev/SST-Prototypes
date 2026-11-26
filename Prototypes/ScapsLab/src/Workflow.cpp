@@ -1,5 +1,7 @@
 #include "Workflow.hpp"
 #include "Core/IO/TextFileIO.hpp"
+#include "Core/JobSystem/JobOutcome.hpp"
+#include "Core/JobSystem/JobContext.hpp"
 #include "Commands/Commands.hpp"
 #include "Commands/UndoOps.hpp"
 #include "Io.hpp"
@@ -61,7 +63,7 @@ YAML::Node ToYaml(const Json &j) {
 }
 std::string Text(const Json &j) { YAML::Emitter e; e.SetDoublePrecision(17); e << ToYaml(j); if (!e.good()) throw std::runtime_error(e.GetLastError()); return e.c_str(); }
 void SaveText(const std::filesystem::path &p,const std::string &text) {
-    std::string error; if (!Io::Save(p,text,error)) throw std::runtime_error(error);
+    std::string error; if (!Io::Save(p,text,error)) throw OperationException(MakeOperationError(ErrorCategory::IO,error,"ScapsLab project/export","scapslab.file.io"));
 }
 void Positive(double v,const char *field,bool zero=false) {
     if (!std::isfinite(v) || (zero ? v<0 : v<=0)) throw std::invalid_argument(std::string("Invalid ")+field);
@@ -989,6 +991,8 @@ void Operation::Execute(JobContext &ctx) try {
     }
     if(op!="save" && op!="project_save" && !op.starts_with("export_")) ctx.ThrowIfCancellationRequested();
 } catch(const scaps_core::ExecutionCancelled&) {throw JobCancelledException();}
+  catch(const YAML::BadFile& error) {throw OperationException(MakeOperationError(ErrorCategory::IO,error.what(),"ScapsLab project","scapslab.file.io"));}
+  catch(const YAML::Exception& error) {throw OperationException(MakeOperationError(ErrorCategory::Validation,error.what(),"ScapsLab project","scapslab.file.invalid_input"));}
 void Workflow::HistoryOp(const Json &request) {
     const auto op=request.at("operation").get<std::string>();
     const auto scope=request.value("scope",std::string("device"));
@@ -1353,6 +1357,35 @@ void Workflow::StartOperation(const Json &r,const std::string &id,Ref<const Proj
     if(op=="run" && !preview) {d.needsRecalculate=false;d.needsBand=false;}if(op=="band" && pending->detailRun.empty())d.needsBand=false;
     L.active=jobs->Submit(pending);if(!r.value("autosave",false) && !liveBand){status=preview?(r.value("stride",1)>1?"Preview (coarse, every "+std::to_string(r.value("stride",1))+". point): "+d.name:"Preview: "+d.name):"Running: "+d.name;response=Json();}
 }
+Ref<Operation> Workflow::CaptureProjectSave(const Path& target,bool includeResults) {
+    auto op=CreateRef<Operation>(Current().draft,Json{{"operation","project_save"},{"path",target.Utf8()},{"include_results",includeResults},{"autosave",true}});op->request["operation"]="project_save";
+    op->assetState=library.state;op->assetBrowser=library.browser;op->assetDrafts=library.drafts;
+    op->workspace=Workspace(false);
+    for(std::size_t i=0;i<project.devices.size();++i) {
+        const auto &d=*project.devices[i];op->workspace["devices"][i]["selected_run"]=d.selectedRun;
+        op->shared.push_back({d.history.share(),d.Results()});
+    }
+    return op;
+}
+void Workflow::PrepareRecovery(ProjectRecoveryPlan& plan) {
+    if(!dirty) return;
+    plan.Save(static_cast<std::uint64_t>(epoch)+1,recoveryRevision,Path{path},".scapslab",[&] {
+        auto snapshot=CaptureProjectSave(Path{});
+        return [snapshot=std::move(snapshot)](const Path& target) {
+            snapshot->request["path"]=target.Utf8();
+            JobContext context({}, {}, {}, {}, []{return false;});snapshot->Execute(context);
+        };
+    });
+}
+void Workflow::RestoreRecovery(const RecoveryCandidate& candidate) {
+    if(Busy() || Saving()) throw std::invalid_argument("Wait for active operations before restoring a project copy.");
+    Operation snapshot(Current().draft,{{"operation","project_load"},{"path",candidate.snapshot.Utf8()}});
+    JobContext context({}, {}, {}, {}, []{return false;});snapshot.Execute(context);
+    SetWorkspace(snapshot.workspace,true,&snapshot.loaded,&snapshot.loadedDrafts);
+    for(auto& device:project.devices) device->undo.Clear();
+    projectUndo.Clear();++epoch;++recoveryRevision;path.clear();projectDirty=true;RefreshDirty();
+    status="Recovered a project copy. Use Save As after checking it.";
+}
 void Workflow::StartSave(const Json &r) {
     const bool autosave=r.value("autosave",false);
     if(saveLane.active) { // one save at a time: remember the newest request (a manual one is not displaced by an autosave)
@@ -1360,13 +1393,7 @@ void Workflow::StartSave(const Json &r) {
         if(!autosave) status="Saving... (queued)";
         return;
     }
-    auto op=CreateRef<Operation>(Current().draft,r);op->request["operation"]="project_save";
-    op->assetState=library.state;op->assetBrowser=library.browser;op->assetDrafts=library.drafts;
-    op->workspace=Workspace(false);
-    for(std::size_t i=0;i<project.devices.size();++i) {
-        const auto &d=*project.devices[i];op->workspace["devices"][i]["selected_run"]=d.selectedRun;
-        op->shared.push_back({d.history.share(),d.Results()});
-    }
+    auto op=CaptureProjectSave(Path{r.at("path").get<std::string>()},r.value("include_results",true));op->request=r;op->request["operation"]="project_save";
     saveLane.pending=op;saveEpoch=epoch;savingAuto=autosave;saveLane.active=jobs->Submit(op);
     if(!autosave) { // what is saved is clean; later edits mark the project dirty again
         status="Saving...";projectDirty=false;
@@ -1392,6 +1419,7 @@ void Workflow::UpdateSave() {
             } else {autosaveFailing=false;recoveryAvailable=true;Emit(ProjectSaved(op->request.value("path",std::string{}),true));}
         } else if(!autosave) {
             if(sameProject) projectDirty=true;
+            operationError=snapshot?JobError(*snapshot):MakeOperationError(ErrorCategory::IO,"Save failed","ScapsLab");
             status=snapshot?snapshot->errorMessage:std::string("Save failed");
             if(!AnyActive()) response=Failure("operation_failed",status);
             Emit(ProjectSaveFailed(op->request.value("path",std::string{}),status,false));notifier->Error("Save failed",status,NotificationCategory::Project);
@@ -1403,16 +1431,17 @@ void Workflow::UpdateSave() {
         RefreshDirty();
     }
     if(!saveLane.active && !saveLane.queue.empty()) {auto next=std::move(saveLane.queue.front().request);saveLane.queue.clear();StartSave(next);return;}
-    if(!saveLane.active && dirty && !recoveryPath.empty() && std::chrono::steady_clock::now()-autosavedAt>=std::chrono::seconds(30)) {
+    if(!professionalRecovery && !saveLane.active && dirty && !recoveryPath.empty() && std::chrono::steady_clock::now()-autosavedAt>=std::chrono::seconds(30)) {
         autosavedAt=std::chrono::steady_clock::now();StartSave({{"operation","project_save"},{"path",recoveryPath},{"autosave",true}});
     }
 }
 Json Workflow::Reply(const std::function<Result<CommandOutcome>()> &run) {
+    operationError.reset();
     try {
         const auto out=run();
-        if(!out) {status=out.Error().technicalDetails; return Failure("command_rejected",status);}
+        if(!out) {operationError=out.Error();status=out.Error().technicalDetails; return Failure("command_rejected",status);}
         return {{"ok",true},{"job_id",ActiveJob()},{"error",nullptr}};
-    } catch(const std::exception &e) {return Failure("invalid_request",e.what());}
+    } catch(const std::exception &e) {operationError=MakeOperationError(ErrorCategory::Validation,e.what(),"ScapsLab");return Failure("invalid_request",e.what());}
 }
 Json Workflow::Dispatch(const Json &r) { // JSON -> typed command: the registry factory of "scapslab.<operation>" parses the request into its Cmd:: type
     return Reply([&]{CommandContext c;c.Set("request",r);return commands->Execute(CommandID{"scapslab."+r.at("operation").get<std::string>()},std::move(c));});
@@ -1863,7 +1892,7 @@ void Workflow::FinishOperation(Lane &L) {
         if(liveBand) d.status=d.result.empty()?"no results":"previous";
         else if(op=="single_shot" && !dropped)d.status=wasCancelled?"stopped":"failed";
         else if(op=="run" || op=="band" || op=="cv" || op=="cf" || op=="qe" || op=="dlcp" || op=="dlts" || op=="laplace_dlts" || op=="capture_dlts" || op=="optical_dlts") d.status=wasCancelled?(d.result.empty()?"no results":"solved"):"failed";
-        if(!dropped && !liveBand) {status=snapshot->errorMessage;response=Failure(wasCancelled?"cancelled":"operation_failed",status);} // a dropped job leaves the undo's own status and snapshot
+        if(!dropped && !liveBand) {operationError=JobError(*snapshot);status=snapshot->errorMessage;response=Failure(wasCancelled?"cancelled":"operation_failed",status);} // a dropped job leaves the undo's own status and snapshot
         {
             const bool cancelled=wasCancelled,isRun=op=="single_shot" || op=="run" || op=="band" || op=="cv" || op=="cf" || op=="qe" || op=="dlcp" || op=="dlts" || op=="laplace_dlts" || op=="capture_dlts" || op=="optical_dlts" || op=="quick_sweep" || op=="run_batch" || op=="retry_batch";
             if(isRun && !liveBand) Emit(RunFailed(d.id,op,status,cancelled));

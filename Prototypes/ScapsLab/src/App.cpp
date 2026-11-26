@@ -2,6 +2,9 @@
 #include "Core/App/Application.hpp"
 #include "Core/Platform/NativeFileDialog.hpp"
 #include "Core/IO/TextFileIO.hpp"
+#include "Core/App/ApplicationInternals.hpp"
+#include "Core/Diagnostics/OperationOutcome.hpp"
+#include "Core/Presentation/ProjectRecoveryLayer.hpp"
 #include <GLFW/glfw3.h>
 #include "Core/Presentation/EditorLayer.hpp"
 #include "Panel.hpp"
@@ -136,7 +139,7 @@ public:
             return this->w.Pending() || this->w.warmJob ? 0.05 : 0.5;});
         app.SetCloseGuard([this] {if(!this->w.dirty && !this->w.Pending()){PersistSession(true);return true;}creating=false;closing=true;requested=true;return false;});
         persistedSettings=w.plotSession.settings;
-        if(const auto config=app.GetConfigManager().lock()) w.SetRecentPath((config->GetConfigDirectory()/Path{"scapslab-recent.json"}).Utf8()); // async read/write; Workflow::OnUpdate persists changes
+        if(const auto config=app.GetConfigManager().lock()) w.SetRecentPath((config->GetPaths().userConfigDirectory/Path{"scapslab-recent.json"}).Utf8()); // async read/write; Workflow::OnUpdate persists changes
     }
     void OnUpdate(float) override {
         if(ImGui::GetFrameCount()>=3 && appliedEpoch!=w.epoch)ApplySession();
@@ -246,7 +249,7 @@ void SetupApplication(Application &app) {
     RegisterPython();
     std::string startupSettings;
     if(const auto config=app.GetConfigManager().lock()) {
-        UiSettingsPath()=(config->GetConfigDirectory()/Path{"scapslab-ui.json"}).Utf8();
+        UiSettingsPath()=(config->GetPaths().userConfigDirectory/Path{"scapslab-ui.json"}).Utf8();
         startupSettings=UiSettingsPath(); // read below, once the Workflow exists (start-up read, before the first frame)
     }
     if(std::getenv("SCAPSLAB_EXPERIMENTAL")) ExperimentalPanels()=std::string(std::getenv("SCAPSLAB_EXPERIMENTAL"))=="1";
@@ -348,25 +351,54 @@ void SetupApplication(Application &app) {
     if(!single) app.InsertLayerBefore(LayerId::ImGui,CreateUnique<DefaultLayout>(panels,gallery!=nullptr));
     app.InsertLayerBefore(LayerId::ImGui,CreateUnique<ScapsCloseGuard>(app,*w,panels));
     InstallTutorialUi(app,*w,panels);
+    w->professionalRecovery=true;
+    const auto recoveryRoot=app.GetConfigManager().lock()->GetPaths().userConfigDirectory/"recovery";
     app.InsertLayerBefore(LayerId::ImGui,std::move(state));
+    app.InsertLayerBefore(LayerId::ImGui,CreateUnique<ProjectRecoveryLayer>(recoveryRoot,app.GetJobSystemHandle().lock(),
+        [w](ProjectRecoveryPlan& plan){w->PrepareRecovery(plan);},
+        [w](const RecoveryCandidate& candidate){w->RestoreRecovery(candidate);}));
 }
 }
 
 
 
 int main(int argc,char **argv) {
-    for(int i=1;i<argc;++i) if(std::string(argv[i])=="--tutorial-verify") {
-        try {
-            if(i+1>=argc || std::string(argv[i+1]).starts_with("--")) throw std::invalid_argument("--tutorial-verify requires a tutorial ID");
-            const std::string id=argv[i+1];
-            std::string reportPath="tutorial-report.json";
-            for(int j=1;j<argc;++j) if(std::string(argv[j])=="--tutorial-report") {if(j+1>=argc)throw std::invalid_argument("--tutorial-report requires a JSON path");reportPath=argv[j+1];}
-            const auto report=SST::ScapsLab::VerifyTutorial(id);
+    if(argc>1 && std::string_view(argv[1])=="--sst-minidump") return SST::RunMinidumpHelper(argc,argv);
+    try {
+        std::vector<char*> arguments{argv[0]};
+        std::string tutorial,reportPath="tutorial-report.json";
+        bool reportSpecified=false;
+        for(int i=1;i<argc;++i) {
+            const std::string_view option=argv[i];
+            if(option=="--tutorial-verify" || option=="--tutorial-report") {
+                if(++i>=argc || !*argv[i] || argv[i][0]=='-') throw std::invalid_argument(std::string(option)+" requires a value");
+                if(option=="--tutorial-verify") {
+                    if(!tutorial.empty()) throw std::invalid_argument("Duplicate --tutorial-verify");
+                    tutorial=argv[i];
+                } else {
+                    if(reportSpecified) throw std::invalid_argument("Duplicate --tutorial-report");
+                    reportSpecified=true;reportPath=argv[i];
+                }
+            } else arguments.push_back(argv[i]);
+        }
+        if(reportSpecified && tutorial.empty()) throw std::invalid_argument("--tutorial-report requires --tutorial-verify");
+        if(arguments.size()>1 && arguments[1][0]!='-') arguments.insert(arguments.begin()+1,const_cast<char*>("--open"));
+        const auto spec=SST::ApplicationDetail::ParseApplicationArguments(static_cast<int>(arguments.size()),arguments.data());
+        if(!tutorial.empty()) {
+            if(arguments.size()!=1) throw std::invalid_argument("Tutorial verification cannot be combined with other actions");
+            const auto report=SST::ScapsLab::VerifyTutorial(tutorial);
             std::string error;
-            if(!SST::TextFileIO::Save(SST::Path{reportPath},report.dump(2),error)) throw std::runtime_error(error);
-            std::cout<<report.dump(2)<<std::endl;return report.value("ok",false)?0:1;
-        } catch(const std::exception &e) {std::cerr<<e.what()<<std::endl;return 2;}
+            if(!SST::TextFileIO::Save(SST::Path{reportPath},report.dump(2),error)) {
+                std::cerr<<error<<std::endl;return SST::CliExitCode(SST::MakeOperationError(SST::ErrorCategory::IO));
+            }
+            std::cout<<report.dump(2)<<std::endl;return report.value("ok",false)?0:3;
+        }
+        startupFile=spec.openPath.Utf8();
+        if(spec.showHelp) std::cout<<"ScapsLab: [--tutorial-verify <tutorial-id> [--tutorial-report <path.json>]]; positional project paths are also accepted.\n";
+        return SST::RunApplication(static_cast<int>(arguments.size()),arguments.data(),SST::SetupApplication);
+    } catch(const std::invalid_argument& error) {
+        std::cerr<<"Invalid arguments: "<<error.what()<<". Use --help for supported options.\n";return 2;
+    } catch(const std::exception& error) {
+        std::cerr<<"ScapsLab startup failed: "<<error.what()<<". Review local diagnostics and retry.\n";return 5;
     }
-    for(int i=1;i<argc;++i) {const std::filesystem::path p=argv[i];if(p.extension()==".scapslab" || p.extension()==".yaml" || p.extension()==".yml") {startupFile=std::filesystem::absolute(p).string();break;}}
-    auto app=SST::Application::Create(argc,argv,SST::SetupApplication);return app.Run();
 }

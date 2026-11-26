@@ -914,24 +914,6 @@
       "reason": "Application startup file settings or CLI report output."
     },
     {
-      "file": "Prototypes/ScapsLab/src/App.cpp",
-      "rule": "text-json",
-      "line": 354,
-      "code": "if(!SST::TextFileIO::Save(SST::Path{reportPath},report.dump(2),error)) throw std::runtime_error(error);",
-      "sha256": "a02cd8899b323657ec11c23b7f8be5903881b90976584434c7d38ad6491b649c",
-      "count": 1,
-      "reason": "Application startup file settings or CLI report output."
-    },
-    {
-      "file": "Prototypes/ScapsLab/src/App.cpp",
-      "rule": "text-json",
-      "line": 355,
-      "code": "std::cout<<report.dump(2)<<std::endl;return report.value(\"ok\",false)?0:1;",
-      "sha256": "0c31e0656c4c789a096850d5885703e9ee97fd52384784fc3b87dae880c345a9",
-      "count": 1,
-      "reason": "Application startup file settings or CLI report output."
-    },
-    {
       "file": "Prototypes/ScapsLab/src/Batch.cpp",
       "rule": "text-stream",
       "line": 68,
@@ -946,24 +928,6 @@
       "line": 12,
       "code": "auto parsed=Json::parse(document);if(parsed.is_null()) parsed=ReadProject(SCAPSLAB_PROJECT);",
       "sha256": "7f0f48dd4691f2ddb638df0e1f5fe3f66d41441227b61c356cdc72bd489f99aa",
-      "count": 1,
-      "reason": "Public embedded ScapsLab Python/headless operation adapter."
-    },
-    {
-      "file": "Prototypes/ScapsLab/src/Python.cpp",
-      "rule": "text-json",
-      "line": 18,
-      "code": "catch(const std::exception &e) {return Json{{\"ok\",false},{\"error\",{{\"code\",\"invalid_request\"},{\"message\",e.what()}}}}.dump();}",
-      "sha256": "637bd34cb11d7ed5970634ff546a1c4fda5a786c0a9b277b27b01b8298a2f366",
-      "count": 1,
-      "reason": "Public embedded ScapsLab Python/headless operation adapter."
-    },
-    {
-      "file": "Prototypes/ScapsLab/src/Python.cpp",
-      "rule": "text-json",
-      "line": 25,
-      "code": "return j.dump();",
-      "sha256": "a9911dade2ad7a05ab36d0702c20af327e89f3713d13656abb07cf872f7ea368",
       "count": 1,
       "reason": "Public embedded ScapsLab Python/headless operation adapter."
     },
@@ -1081,15 +1045,6 @@
       "line": 19,
       "code": "auto value=Json::parse(request);const auto op=value.at(\"operation\").get<std::string>();",
       "sha256": "98ebf74befae4a1a880c39e1f31909d47b4b5c6641a6d8a47e9a72b347dcc0ea",
-      "count": 1,
-      "reason": "Nanobind input/output edge: Python request JSON becomes typed commands; typed command replies become JSON only on return to Python."
-    },
-    {
-      "file": "Prototypes/ScapsLab/src/Python.cpp",
-      "rule": "text-json",
-      "line": 26,
-      "code": "return response.dump();",
-      "sha256": "c4a8994cddcf43d2b60cf8de60222dbf8b8087919190e87ae8e5930e059bcc9d",
       "count": 1,
       "reason": "Nanobind input/output edge: Python request JSON becomes typed commands; typed command replies become JSON only on return to Python."
     },
@@ -1247,13 +1202,247 @@
       "count": 1
     },
     {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "text-json",
+      "line": 228,
+      "code": "auto response=[&](const nlohmann::json& value) { return nanobind::module_::import_(\"json\").attr(\"loads\")(nanobind::str(value.dump().c_str())); };",
+      "sha256": "0cd488c6e6bc1f9b95d198125ef8e2d819bf4668d2ea7d53de55ed174fdc5436",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 221,
+      "code": "nanobind::dict result;result[\"version\"]=SST::CliExitContractVersion;result[\"completed\"]=0;",
+      "sha256": "5cd5d0d576fa623b7c2d07a041d2f15a5c416337dfb0f823d021cf7ca5e8795f",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 223,
+      "code": "result[nanobind::str(SST::ErrorCategoryName(category))]=SST::CliExitCode(SST::MakeOperationError(category));",
+      "sha256": "e374483f8e4b9c9049bb03d942fc3719384671bc820a6d2d4202c98cee71effe",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 228,
+      "code": "auto response=[&](const nlohmann::json& value) { return nanobind::module_::import_(\"json\").attr(\"loads\")(nanobind::str(value.dump().c_str())); };",
+      "sha256": "0cd488c6e6bc1f9b95d198125ef8e2d819bf4668d2ea7d53de55ed174fdc5436",
+      "count": 2,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 244,
+      "code": "},nanobind::arg(\"section\"),nanobind::arg(\"persist\")=false);",
+      "sha256": "4bfda5ebcdc25473ca3770eba3b7974d5d5785430e52e295d15deb9b3461da3f",
+      "count": 2,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 247,
+      "code": "const auto& b=SST::GetBuildInfo(); nanobind::dict info;",
+      "sha256": "2eeee64ecc7c51ad6feeb70c9e20eae5f6f76bcd8d446240f55b61e9dded8d14",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 248,
+      "code": "info[\"version\"]=nanobind::str(b.version.data(),b.version.size());",
+      "sha256": "0d18ac6be828a1f906624a6847e7d04d652d2c286d7ee608ca6b3164e941dcb9",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 249,
+      "code": "info[\"commit\"]=nanobind::str(b.revision.data(),b.revision.size());",
+      "sha256": "ef9630268998d322130f23e6f6785f74a025d8a43bcf094187baf2aac87cb927",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 250,
+      "code": "info[\"build_utc\"]=nanobind::str(b.builtUtc.data(),b.builtUtc.size());",
+      "sha256": "d0bf37462ef72182bd84f16156e2bc0bfed5c439e6312164b4930be7f3154de9",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 251,
+      "code": "info[\"source_sha256\"]=nanobind::str(b.sourceSha256.data(),b.sourceSha256.size());",
+      "sha256": "834dfb68a05414c1f0d80f8b9173449c8b0b8164834bcccc5937b23c1a171e1a",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 252,
+      "code": "info[\"dependency_sha256\"]=nanobind::str(b.dependencySha256.data(),b.dependencySha256.size());",
+      "sha256": "c9ffdfb61200f69f70caa601e1fc1f840b1fb6ceeb7164e0cf258e66f393782b",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 253,
+      "code": "info[\"toolchain\"]=nanobind::str(b.toolchain.data(),b.toolchain.size());",
+      "sha256": "075aa86fd4e00b3267cc4959e348bc4ffd1972991ffe62585ffe08ab513f3645",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 254,
+      "code": "info[\"configuration\"]=nanobind::str(b.configuration.data(),b.configuration.size());",
+      "sha256": "f0754b9dbe739541fda1d6c2aca31fab6b682d746ce5e431fef89e6255fef660",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 262,
+      "code": "nanobind::dict error;error[\"code\"]=\"diagnostics.main_thread_required\";error[\"message\"]=\"Export from the application's main thread or a headless host.\";",
+      "sha256": "6f3826262f6e98f9ec323aa3a48d318de8544d2c3df4f33473342b64d9d42d40",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 263,
+      "code": "nanobind::dict response;response[\"ok\"]=false;response[\"error\"]=error;return response;",
+      "sha256": "0f2b5596180b336951affe564c890f92b1479bd86c88c15bf3aa12d9cf70ac93",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 266,
+      "code": "nanobind::dict response; response[\"ok\"]=result.HasValue();",
+      "sha256": "435c2313d7bac7fdd73c8707ae99fe1604a750bfe009f90798a3aa554e68ba9b",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 268,
+      "code": "nanobind::dict error;",
+      "sha256": "079ab1da3c7f3e872b10d82670daa287a7567ac7de83421afcb598c6651cfacc",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 269,
+      "code": "error[\"code\"]=nanobind::str(result.Error().code.c_str());",
+      "sha256": "11e84c04d233f24a1084be05fe70afe09ec74f4185a22f393dbd57cd5470540c",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 270,
+      "code": "error[\"message\"]=nanobind::str(result.Error().userMessage.c_str());",
+      "sha256": "222f567d4e7342cf6e8dddfa013a9c96397f39cdaa356c484a947bee448820d5",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 274,
+      "code": "},nanobind::arg(\"destination_path\"));",
+      "sha256": "3ddb79ef5eee2a53b7fa72b96d364fbfe0c287517a850de7fad9e5db544f1154",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/App.cpp",
+      "rule": "text-json",
+      "line": 391,
+      "code": "if(!SST::TextFileIO::Save(SST::Path{reportPath},report.dump(2),error)) {",
+      "sha256": "e81a3d77b986d7d368020a8305703a58c426b44e0238283034db25883bd7680d",
+      "count": 1,
+      "reason": "Headless tutorial report file/stdout CLI edge."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/App.cpp",
+      "rule": "text-json",
+      "line": 394,
+      "code": "std::cout<<report.dump(2)<<std::endl;return report.value(\"ok\",false)?0:3;",
+      "sha256": "a3f6d0f59f040539f9336d3a28d03047387ebb8cc94647ebff0d8478c52b9650",
+      "count": 1,
+      "reason": "Headless tutorial report file/stdout CLI edge."
+    },
+    {
       "file": "Prototypes/ScapsLab/src/Python.cpp",
       "rule": "text-json",
-      "line": 40,
-      "code": "catch(const Assets::Error &e) {return Json{{\"ok\",false},{\"error\",{{\"code\",Assets::CodeName(e.code)},{\"message\",e.what()}}}}.dump();}",
-      "sha256": "6322660310d11489decf82754921e3a5e01ec1593ef344c1fe793206eeab54fa",
-      "reason": "Nanobind/Python edge: serialize a typed asset error for the Python caller.",
-      "count": 1
+      "line": 47,
+      "code": "CanonicalFailure(response,s.operationError);return response.dump();",
+      "sha256": "da730c65acf5a9de4b90b88328c5d217a0a14317a86c1621179fc1e65f4781ab",
+      "count": 1,
+      "reason": "nanobind Python response serialization; canonical errors preserve legacy code/message."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "text-json",
+      "line": 60,
+      "code": "CanonicalFailure(j[\"response\"],s.operationError);return j.dump();",
+      "sha256": "41fac6d2ee447bd9184e2f781a21af661a7368ba6957d04a74e83aa8de202464",
+      "count": 1,
+      "reason": "nanobind Python response serialization; canonical errors preserve legacy code/message."
+    },
+    {
+      "file": "Core/Utils/FramebufferScreenshot.cpp",
+      "rule": "python",
+      "line": 256,
+      "code": "info[\"scaps_core_sha256\"]=nanobind::str(b.scapsCoreSha256.data(),b.scapsCoreSha256.size());",
+      "sha256": "7848e200293c1b1eb1d480d95cc31afaa490030b2e732989409932468a59886b",
+      "count": 1,
+      "reason": "nanobind Python boundary: diagnostics, build identity and typed settings reset adapters."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "text-json",
+      "line": 49,
+      "code": "catch(const Assets::Error &e) {Json reply={{\"ok\",false},{\"error\",{{\"code\",Assets::CodeName(e.code)},{\"message\",e.what()}}}};CanonicalFailure(reply,{});return reply.dump();}",
+      "sha256": "39091a9b229e87a8c182d12f6c0817058f35ed736f5bd4aea1c97214c8496500",
+      "count": 1,
+      "reason": "nanobind Python response serialization; canonical errors preserve legacy code/message."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "text-json",
+      "line": 50,
+      "code": "catch(const std::exception &e) {Json reply={{\"ok\",false},{\"error\",{{\"code\",\"invalid_request\"},{\"message\",e.what()}}}};CanonicalFailure(reply,{});return reply.dump();}",
+      "sha256": "1b3625cad2037e91213244337ce7b7029b24f21d92ff1dfdfabdc12a7a2d97a4",
+      "count": 1,
+      "reason": "nanobind Python response serialization; canonical errors preserve legacy code/message."
     }
   ],
   "known-debt": [

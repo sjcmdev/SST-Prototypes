@@ -10,6 +10,7 @@
 #include "App/Window.hpp"
 #include "Core/JobSystem/JobSystemConfig.hpp"
 #include "Core/Logging/Logger.hpp"
+#include "Core/Diagnostics/LocalDiagnostics.hpp"
 #include "Core/Utils/Memory.hpp"
 #include "Core/Utils/Path.hpp"
 #include "App/UiConfig.hpp"
@@ -27,6 +28,10 @@ namespace SST
 		unsigned int screenshotAfterFrames = 30;
 		bool exitAfterScreenshot = false;
 		Path openPath;
+		bool showHelp = false;
+		bool showVersion = false;
+		std::optional<CrashProbeMode> crashProbe;
+		Path diagnosticExportPath;
 		std::optional<LogLevel> logLevelOverride;
 		std::optional<bool> logToFileOverride;
 		std::optional<Path> logFilePathOverride;
@@ -55,6 +60,7 @@ namespace SST
 
 	struct WindowConfig
 	{
+		bool operator==(const WindowConfig &) const = default;
 		int x = -1;
 		int y = -1;
 		int width = 1280;
@@ -65,6 +71,7 @@ namespace SST
 
 	struct LogConfig
 	{
+		bool operator==(const LogConfig &) const = default;
 		LogLevel level = LogLevel::Info;
 		bool toFile = true;
 		Path filePath;
@@ -73,17 +80,20 @@ namespace SST
 
 	struct EventQueueConfig
 	{
+		bool operator==(const EventQueueConfig &) const = default;
 		std::size_t initialCapacity = 32;
 		std::size_t growthStep = 32;
 	};
 
 	struct LayoutConfig
 	{
+		bool operator==(const LayoutConfig &) const = default;
 		std::string imGuiIniPath;
 	};
 
 	struct ApplicationConfig
 	{
+		bool operator==(const ApplicationConfig &) const = default;
 		Path directory;
 		ApplicationPaths paths;
 		WindowConfig window;

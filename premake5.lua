@@ -34,6 +34,12 @@ end
 
 _SST_ROOT = path.getabsolute(".")
 _DS_ROOT = _SST_ROOT
+workspace "SSTPrototypes"
+    filter "system:windows"
+        symbols "On"
+    filter { "system:windows", "kind:WindowedApp or ConsoleApp", "configurations:Release or Dist" }
+        linkoptions { "/DEBUG:FULL" }
+    filter {}
 
 local function trim(value)
     return (value or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -87,6 +93,9 @@ _DS_PYTHON_INCLUDE_DIR = _SST_PYTHON_INCLUDE_DIR
 _DS_PYTHON_LIB_DIR = _SST_PYTHON_LIB_DIR
 _DS_PYTHON_LIB_NAME = _SST_PYTHON_LIB_NAME
 _DS_PYTHON_EMBED_AVAILABLE = _SST_PYTHON_EMBED_AVAILABLE
+
+newoption { trigger = "scaps-core", value = "PATH", description = "scaps_core source checkout" }
+_SCAPS_CORE_ROOT = path.getabsolute(_OPTIONS["scaps-core"] or "../scaps_core", _SST_ROOT)
 
 group "Dependencies"
 include "Vendor/GLFW"
@@ -172,6 +181,8 @@ project "Core"
     files {
         "Core/dspch.hpp",
         "Core/dspch.cpp",
+        "Core/BuildInfo.hpp",
+        "Core/BuildInfo.cpp",
         "Core/CoreLayer.hpp",
         "Core/CoreLayer.cpp",
         "Core/EntryPoint.hpp",
@@ -181,6 +192,7 @@ project "Core"
         "Core/LayerStack.cpp",
         "Core/App/Application.hpp",
         "Core/App/Application.cpp",
+        "Core/App/ApplicationArguments.cpp",
         "Core/App/ApplicationBootstrap.cpp",
         "Core/App/ApplicationInternals.hpp",
         "Core/App/ApplicationLifecycle.hpp",
@@ -233,6 +245,8 @@ project "Core"
         "Core/Presentation/Tutorial*.cpp",
         "Core/Presentation/CommandMenu.hpp",
         "Core/Presentation/CommandMenu.cpp",
+        "Core/Presentation/ProjectRecoveryLayer.hpp",
+        "Core/Presentation/ProjectRecoveryLayer.cpp",
         "Core/Presentation/EditorUiState.hpp",
         "Core/Presentation/EditorLayer.hpp",
         "Core/Presentation/EditorLayer.cpp",
@@ -286,9 +300,11 @@ project "Core"
         "Vendor/yaml-cpp/include"
     }
 
+    includedirs { _SST_ROOT .. "/build/generated/build-info" }
+    prebuildcommands { '"' .. _SST_PYTHON_CONFIG_EXE .. '" "' .. _SST_ROOT .. '/scripts/generate_build_info.py" --scaps-core "' .. _SCAPS_CORE_ROOT .. '" --output "' .. _SST_ROOT .. '/build/generated/build-info/BuildInfo.generated.hpp"' }
     if _SST_PYTHON_EMBED_AVAILABLE == true then
-        includedirs { _SST_PYTHON_INCLUDE_DIR }
-        defines { "DS_PYTHON_CAPI_AVAILABLE=1", "Py_NO_LINK_LIB" }
+        includedirs { _SST_PYTHON_INCLUDE_DIR, "Vendor/nanobind/include" }
+        defines { "DS_PYTHON_CAPI_AVAILABLE=1", "Py_NO_LINK_LIB", "NB_STATIC" }
     else
         defines { "DS_PYTHON_CAPI_AVAILABLE=0" }
     end
@@ -362,8 +378,46 @@ include (_SST_ROOT .. "/../SST-Libraries/sst_libraries.lua")
 
     group "Prototypes"
 for _, projectScript in ipairs(os.matchfiles("Prototypes/*/premake5.lua")) do
-    include(projectScript)
+    local name = path.getname(path.getdirectory(projectScript))
+    local selected = os.getenv("SST_BUILD_PROTOTYPES")
+    if not selected or ("," .. selected .. ","):find("," .. name .. ",", 1, true) then include(projectScript) end
 end
 group ""
 
 
+
+project "CoreProfessionalTests"
+    location (_SST_ROOT .. "/build/generated/%{_ACTION}/%{prj.name}")
+    kind "ConsoleApp"
+    language "C++"
+    cppdialect "C++latest"
+    staticruntime "off"
+    targetdir (_SST_ROOT .. "/build/bin/" .. outputdir .. "/%{prj.name}")
+    objdir (_SST_ROOT .. "/build/bin-int/" .. outputdir .. "/%{prj.name}")
+    files { _SST_ROOT .. "/Core/tests/**.cpp" }
+    includedirs { _SST_ROOT, _SST_ROOT .. "/Core", _SST_ROOT .. "/Vendor/GoogleTest/googletest/include", _SST_ROOT .. "/Vendor/spdlog/include", _SST_ROOT .. "/Vendor/thread-pool/include", _SST_ROOT .. "/Vendor/json/include", _SST_ROOT .. "/Vendor/yaml-cpp/include" }
+    links { "Core", "GoogleTest", "GoogleTestMain" }
+    if _SST_PYTHON_EMBED_AVAILABLE then
+        libdirs { _SST_PYTHON_LIB_DIR }
+        links { "nanobind", _SST_PYTHON_LIB_NAME }
+        postbuildcommands { '{COPYFILE} "' .. _SST_PYTHON_DLL_PATH .. '" "%{cfg.targetdir}"' }
+    end
+
+    sst_link_plotlab()
+    defines { "YAML_CPP_STATIC_DEFINE" }
+    sst_link_libraries()
+    filter "system:windows"
+        defines { "DS_PLATFORM_WINDOWS" }
+        buildoptions { "/utf-8" }
+    filter "configurations:Debug"
+        runtime "Debug"
+    filter "configurations:Release or Dist"
+        runtime "Release"
+        optimize "On"
+    filter {}
+
+workspace "SSTPrototypes"
+    filter { "system:windows", "kind:ConsoleApp or WindowedApp" }
+        files { _SST_ROOT .. "/build/generated/build-info/BuildInfo.generated.rc" }
+        postbuildcommands { '"' .. _SST_PYTHON_CONFIG_EXE .. '" "' .. _SST_ROOT .. '/scripts/write_artifact_manifest.py" --artifact "%{cfg.buildtarget.abspath}" --pdb "%{cfg.targetdir}/%{prj.name}.pdb" --identity "' .. _SST_ROOT .. '/build/generated/build-info/BuildInfo.generated.json"' }
+    filter {}
