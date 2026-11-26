@@ -277,6 +277,7 @@ namespace SST::Prototypes::JFM
             SolverOutput out;
             if (settings.preferGpu && JFMGpuAvailable() && layout.n_free > 0) {
                 GpuMonteCarloRequest request; request.model_type = model.gpuType; request.layout = layout;
+                request.mixed_precision_w = settings.gpuMixedPrecisionW;
                 request.nm_config = config; request.use_lm = settings.fitMethod == "lm";
                 request.voltages = data.voltage; request.true_current = data.current;
                 request.generate_noise = false; request.sigma = data.sigma; request.n_samples = 1; request.noise_pct = 0; request.noise_seed = static_cast<unsigned int>(seed);
@@ -567,6 +568,7 @@ namespace SST::Prototypes::JFM
 			request.start_perturbation_pct = settings.monteCarloStartPerturbationPercent;
 			request.use_lm = settings.fitMethod == "lm";
             request.layout = Layout(*model, *characteristic.info.temperatureK, prefitValues, fitValues, freeMask, settings, static_cast<int>(output.result.voltage.size()));
+            request.mixed_precision_w = settings.gpuMixedPrecisionW;
             request.layout.objective = source.objective.objective; request.layout.shift = source.objective.shift;
             request.layout.sigma_rel = source.objective.sigma_rel; request.layout.sigma_abs = source.objective.sigma_abs;
             request.layout.switch_k = source.objective.switch_k; request.sigma = output.result.currentSigma;

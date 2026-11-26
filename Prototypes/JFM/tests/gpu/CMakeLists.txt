@@ -13,7 +13,7 @@ set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 add_subdirectory("${ROOT}/Vendor/GoogleTest" googletest EXCLUDE_FROM_ALL)
-add_executable(JFMGpuTests ../JFMGpuBatchTests.cpp
+add_executable(JFMGpuTests ../JFMGpuBatchTests.cpp ../JFMWpolishTests.cpp
     "${ROOT}/Prototypes/JFM/src/Analysis/JFMFitEngine.cpp"
     "${ROOT}/Core/JobSystem/JobContext.cpp"
     "${SOLVER}/gpu/gpu_backend.cu" "${SOLVER}/solver/objective.cpp" "${SOLVER}/solver/diode_objective.cpp")

@@ -5,11 +5,12 @@ namespace lm {
 JFM_HD inline double logfloor(const GpuParamLayout& l,int j) {
  return l.min_bounds[j]>0?0:fmax(fabs(l.fixed_values[l.free_to_total[j]])*1e-12,1e-30);
 }
+template<bool MixedW=false>
 JFM_HD inline Result fit_variant(GpuModelType model,const GpuParamLayout& l,const double* initial,const double* v,const double* y,int count,int limit=300) {
 
  constexpr bool shared=true;
  Result out;for(int j=0;j<l.n_free;++j)out.p[j]=initial[j];
- double mu=1e-3,h[64],g[8],scale[8]={};int polish_steps=0;out.chi=objective(model,l,out.p,v,y,count,h,g,true,shared);
+ double mu=1e-3,h[64],g[8],scale[8]={};int polish_steps=0;out.chi=objective<MixedW>(model,l,out.p,v,y,count,h,g,true,shared);
  if(!isfinite(out.chi)){out.status=2;return out;}
  for(int it=0;it<limit;++it) {
   out.iterations=it+1;out.gradient=gradient(l,out.p,out.chi,h,g);
@@ -46,13 +47,13 @@ JFM_HD inline Result fit_variant(GpuModelType model,const GpuParamLayout& l,cons
     step=fmax(step,fabs(candidate[j]-out.p[j])/norm);
    }
    double ch[64],cg[8];
-   double chi=objective(model,l,candidate,v,y,count,ch,cg,true,shared);
+   double chi=objective<MixedW>(model,l,candidate,v,y,count,ch,cg,true,shared);
    double candidate_gradient=gradient(l,candidate,chi,ch,cg);
    bool rounding_polish=chi<=out.chi*(1+2e-14)&&candidate_gradient<out.gradient;
    if(chi<out.chi||rounding_polish) {
     out.relative_change=fabs(out.chi-chi)/fmax(out.chi,l.objective==JfmObjective::LogLegacy?1e-300:double(l.dof));out.step=step;
     for(int j=0;j<l.n_free;++j)out.p[j]=candidate[j];
-    out.chi=objective(model,l,out.p,v,y,count,h,g,true,shared);mu=fmax(mu/(10),1e-15);accepted=true;break;
+    out.chi=objective<MixedW>(model,l,out.p,v,y,count,h,g,true,shared);mu=fmax(mu/(10),1e-15);accepted=true;break;
    }
    if(out.gradient<=target&&step<=xtol){out.step=step;out.relative_change=0;out.status=1;return out;}
    mu*=2;

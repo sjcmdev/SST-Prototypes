@@ -160,7 +160,8 @@ TEST(JFMGpuBatch, ChunkSizeAndRetentionPreserveEverySample) {
     auto r = GpuRecord(); auto f = FitFor(r);
     JFMFitMonteCarloSettings s; s.monteCarloSamples = 641; s.monteCarloMaxIterations = 80;
     s.monteCarloStartPerturbationPercent = 3.; s.saveSamples = false;
-    for (const auto* method : {"lm", "nm"}) {
+    for (const bool mixedW : {false,true}) for (const auto* method : {"lm", "nm"}) {
+        s.gpuMixedPrecisionW=mixedW;
         s.fitMethod = method; s.simplexCalibrationRuns = 129;
         ChunkOverride old("64");
         const auto a = RunJFMMonteCarlo(r, *r.info.prefit, f, s); ASSERT_TRUE(a);
@@ -210,7 +211,8 @@ TEST(JFMGpuBatch, CancelAtChunkBoundaryNeverPublishesPartialResult) {
     if (!gpuQueryDevice().available) GTEST_SKIP() << gpuQueryDevice().message;
     auto r = GpuRecord(); auto f = FitFor(r); ChunkOverride chunk("64");
     JFMFitMonteCarloSettings s; s.monteCarloSamples = 65; s.monteCarloMaxIterations = 40;
-    for (const auto [method, calibration] : {std::pair{"lm",false},std::pair{"nm",false},std::pair{"nm",true}}) {
+    for (const bool mixedW : {false,true}) for (const auto [method, calibration] : {std::pair{"lm",false},std::pair{"nm",false},std::pair{"nm",true}}) {
+        s.gpuMixedPrecisionW=mixedW;
         s.fitMethod = method; s.autoCalibrateGpuSimplexIterations=calibration;
         const auto expected=RunJFMMonteCarlo(r,*r.info.prefit,f,s); ASSERT_TRUE(expected);
         ASSERT_EQ(expected->state.backend,"cuda");

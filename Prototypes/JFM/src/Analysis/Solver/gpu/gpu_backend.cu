@@ -594,6 +594,7 @@ __global__ void simplexOneStepKernel(
     }
 }
 
+template<bool MixedW=false>
 __global__ void sharedFitKernel(GpuModelType model, GpuParamLayout layout, GpuNmConfig config,
     const double* voltages, const double* measured, const double* reference_current,
     int point_count, int sample_count, uint64_t seed, double perturb, double noise, bool use_lm, GpuMcResult* result)
@@ -603,7 +604,7 @@ __global__ void sharedFitKernel(GpuModelType model, GpuParamLayout layout, GpuNm
     auto &out = result[run];
     // The whole result is copied to the host, including padding and unused fields.
     memset(&out, 0, sizeof(out));
-    const auto fit = lm::fitSample(model, layout, config, voltages, measured+size_t(run)*point_count,
+    const auto fit = lm::fitSample<MixedW>(model, layout, config, voltages, measured+size_t(run)*point_count,
         point_count, seed, run, perturb, use_lm);
     for (int j = 0; j < layout.n_free; ++j) out.best_free_params[j] = fit.result.p[j];
     double full[8]; lm::full(layout, fit.result.p, full);
@@ -962,10 +963,11 @@ GpuMonteCarloBatchPlan gpuPlanMonteCarlo(const GpuMonteCarloRequest& request)
     if (request.n_samples <= 0 || request.voltages.empty() || request.voltages.size() > INT_MAX) {
         plan.message = "GPU MC: invalid sample or point count"; return plan;
     }
+    const auto kernel = request.mixed_precision_w ? sharedFitKernel<true> : sharedFitKernel<false>;
     auto error = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
-        &plan.active_blocks_per_multiprocessor, sharedFitKernel, 128, 0);
+        &plan.active_blocks_per_multiprocessor, kernel, 128, 0);
     cudaFuncAttributes attributes{};
-    if (error == cudaSuccess) error = cudaFuncGetAttributes(&attributes, sharedFitKernel);
+    if (error == cudaSuccess) error = cudaFuncGetAttributes(&attributes, kernel);
     if (error == cudaSuccess) error = cudaMemGetInfo(&plan.free_bytes, &plan.total_bytes);
     if (error != cudaSuccess) { plan.message = "GPU MC planning failed: " + cudaErrorMessage(error); return plan; }
 
@@ -1744,7 +1746,8 @@ GpuMonteCarloOutput gpuRunMonteCarlo(const GpuMonteCarloRequest& request)
     stageStartMs = hostTimeMs();
     {
     auto layout = request.layout; layout.point_sigma = deviceSigma;
-    sharedFitKernel<<<1+(sampleCount-1)/128, 128>>>(request.model_type, layout, request.nm_config,
+    const auto kernel = request.mixed_precision_w ? sharedFitKernel<true> : sharedFitKernel<false>;
+    kernel<<<1+(sampleCount-1)/128, 128>>>(request.model_type, layout, request.nm_config,
         deviceVoltages, deviceNoisy, deviceTrueCurrent, pointCount, sampleCount, request.noise_seed,
         request.start_perturbation_pct, noiseFactor, request.use_lm, deviceResults);
     }

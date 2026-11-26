@@ -48,6 +48,28 @@ JFM_HD inline double wlog(double L,bool shared=false) {
  for(int k=0;k<60;++k) { double n=w-(w+mlog(w,shared)-L)/(1+1/w); if(fabs(n-w)<=4e-16*fabs(n))return n; w=n; }
  return w;
 }
+// FP32 supplies only the seed; the equation and the stopping check remain FP64.
+JFM_HD inline double wlogMixed(double L,bool shared=true) {
+ if(!isfinite(L)||L < -40||L > 1e30)return wlog(L,shared);
+ float f=float(L),s=f>3?f-logf(f):f<=1?log1pf(expf(f)):1.f;
+ for(int k=0;k<5;++k)s-=(s+logf(s)-f)/(1+1/s);
+ double w=s,x=L<=1?mexp(L,shared):0;
+ for(int k=0;k<6;++k) {
+  double n;
+  if(L<=1) {
+   double ew=mexp(w,shared),r=w*ew-x;
+   n=w-r/(ew*(w+1)-(w+2)*r/(2*w+2));
+  } else n=w-(w+mlog(w,shared)-L)/(1+1/w);
+  if(!(n>0)||!isfinite(n))break;
+  if(fabs(n-w)<=4e-16*fabs(n)) {
+   double r=L<=1?n*mexp(n,shared)-x:n+mlog(n,shared)-L;
+   if(fabs(r)<=4e-16*(L<=1?x:fmax(1.,fabs(L))))return n;
+   break;
+  }
+  w=n;
+ }
+ return wlog(L,shared);
+}
 // Expansion summation preserves the small current after cancellation with Iph.
 JFM_HD inline double sum4(const double* x,int count) {
  double partial[4]; int n=0;
@@ -68,6 +90,7 @@ JFM_HD inline double sum4(const double* x,int count) {
  } return hi;
 }
 // Drobiazg (31)-(32): no -I0; shunts follow the Lambert-W diode.
+template<bool MixedW=false>
 JFM_HD inline double current(GpuModelType model,double v,const double* p,double T,double* jac=nullptr,bool shared=false) {
  bool series=model==GpuModelType::SDRs||model==GpuModelType::SDRsIph||model==GpuModelType::SDRsRsh||model==GpuModelType::SDRsRshIph||int(model)>=8;
  bool shunt=model==GpuModelType::SDRsh||model==GpuModelType::SDRshIph||model==GpuModelType::SDRsRsh||model==GpuModelType::SDRsRshIph||int(model)>=8;
@@ -76,7 +99,7 @@ JFM_HD inline double current(GpuModelType model,double v,const double* p,double 
  if(!(i0>0&&n>0&&T>0&&rs>=0&&rsh>0))return NAN;
  bool light=(int(model)>=4&&int(model)<=7)||model==GpuModelType::SDRsRshAlphaRsh2Iph;
  double a=n*K*T,w=0,d,u;
- if(rs>0) { double c=mlog(i0,shared)+mlog(rs,shared)-mlog(a,shared);w=wlog(c+v/a,shared); d=a/rs*w;u=w>0?a*(mlog(w,shared)-c):v-rs*d; }
+ if(rs>0) { double c=mlog(i0,shared)+mlog(rs,shared)-mlog(a,shared);w=MixedW?wlogMixed(c+v/a,shared):wlog(c+v/a,shared); d=a/rs*w;u=w>0?a*(mlog(w,shared)-c):v-rs*d; }
  else { d=i0*mexp(v/a,shared);u=v; }
  // Near u=0, log(w)-c cancels; solve u+b*expm1(u/a)=v-b instead.
  if(rs>0 && fabs(u)<.1*a && isfinite(rs*i0)) {
@@ -87,6 +110,8 @@ JFM_HD inline double current(GpuModelType model,double v,const double* p,double 
  if(nonlinear&&(!(alpha>0&&rsh2>0)||(u<0&&alpha!=floor(alpha))))return NAN;
  double s2=nonlinear?mpow(u,alpha,shared)/rsh2:0;
  double terms[4]={d,u/rsh,s2,light?-p[6]:0},val=sum4(terms,4);
+ if(MixedW&&fabs(val)<1e-6*(fabs(d)+fabs(u/rsh)+fabs(s2)+(light?fabs(p[6]):0)))
+  return current<false>(model,v,p,T,jac,shared);
  if(jac) {
   double slope=1/rsh+(nonlinear?alpha*mpow(u,alpha-1,shared)/rsh2:0);
   double dd[3]={d/i0/(1+w),-d*u/(a*n*(1+w)),-d*d/(a*(1+w))};
@@ -140,11 +165,12 @@ JFM_HD inline double iscShift(const double* v,const double* y,int count) {
   return -(y[i-1]+(y[i]-y[i-1])*(-v[i-1])/(v[i]-v[i-1]));
  return NAN;
 }
+template<bool MixedW=false>
 JFM_HD inline double objective(GpuModelType model,const GpuParamLayout& l,const double* p,const double* v,const double* y,int count,double* h=nullptr,double* g=nullptr,bool precise=false,bool shared=false) {
  double params[8];full(l,p,params);double chi=0;
  if(g)for(int j=0;j<l.n_free;++j){g[j]=0;for(int k=0;k<l.n_free;++k)h[j*8+k]=0;}
  for(int i=0;i<count;++i) {
-  double dj[8],I=current(model,v[i],params,l.T,g?dj:nullptr,shared);
+  double dj[8],I=current<MixedW>(model,v[i],params,l.T,g?dj:nullptr,shared);
   double r;
   if(l.objective==JfmObjective::LogLegacy) {
    if(!(y[i]>0&&I>0)||!isfinite(I)||y[i]==1)return inf;

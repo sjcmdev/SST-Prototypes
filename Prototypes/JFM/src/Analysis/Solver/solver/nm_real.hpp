@@ -9,6 +9,7 @@ JFM_HD inline void buildFullParams_d_b(const GpuParamLayout& layout, const doubl
         full[layout.free_to_total[j]] = free_values[j];
 }
 
+template<bool MixedW=false>
 JFM_HD inline double evaluateChi2Serial_d_b(
     GpuModelType model,
     const GpuParamLayout& layout,
@@ -19,7 +20,7 @@ JFM_HD inline double evaluateChi2Serial_d_b(
     int count)
 {
     (void)sigma;
-    return lm::objective(model, layout, free_values, voltages, measured, count, nullptr, nullptr, true, true);
+    return lm::objective<MixedW>(model, layout, free_values, voltages, measured, count, nullptr, nullptr, true, true);
 }
 
 JFM_HD inline void clipToBounds_d_b(const GpuParamLayout& layout, double* values)
@@ -53,6 +54,7 @@ JFM_HD inline void sortOrder_d_b(const double* chi2, int count, int* order)
     }
 }
 
+template<bool MixedW=false>
 JFM_HD inline void initSimplexFromStart_d_b(
     GpuModelType model,
     const GpuParamLayout& layout,
@@ -84,11 +86,12 @@ JFM_HD inline void initSimplexFromStart_d_b(
     }
 
     for (int vertex = 0; vertex < n_vertices; ++vertex)
-        chi2[vertex] = evaluateChi2Serial_d_b(model, layout, vertices[vertex], voltages, measured, sigma, point_count);
+        chi2[vertex] = evaluateChi2Serial_d_b<MixedW>(model, layout, vertices[vertex], voltages, measured, sigma, point_count);
 }
 
 }
 namespace gpu3b_nm {
+template<bool MixedW=false>
 JFM_HD inline lm::Result fit(GpuModelType model,GpuParamLayout layout,GpuNmConfig config,
  const double* voltages,const double* measured_run,const double* reference_current,
  const double* sigma,int point_count,uint64_t start_seed,double start_perturbation_pct,
@@ -111,7 +114,7 @@ JFM_HD inline lm::Result fit(GpuModelType model,GpuParamLayout layout,GpuNmConfi
         const double centered = lm::unit(bits) * 2.0 - 1.0;
         vertices[0][j] = fmin(fmax(start + centered * start_perturbation_pct * 0.01 * scale, layout.min_bounds[j]), layout.max_bounds[j]);
     }
-    initSimplexFromStart_d_b(model, layout, vertices[0], voltages, measured_run, sigma, point_count, vertices, chi2);
+    initSimplexFromStart_d_b<MixedW>(model, layout, vertices[0], voltages, measured_run, sigma, point_count, vertices, chi2);
 
 
     for (; iteration < config.max_iter; ++iteration)
@@ -121,7 +124,7 @@ JFM_HD inline lm::Result fit(GpuModelType model,GpuParamLayout layout,GpuNmConfi
 
         if (real_stop && iteration % 25 == 0) {
             double h[64], g[8];
-            double f=lm::objective(model,layout,vertices[best],voltages,measured_run,point_count,h,g,true,true);
+            double f=lm::objective<MixedW>(model,layout,vertices[best],voltages,measured_run,point_count,h,g,true,true);
             double gn=lm::gradient(layout,vertices[best],f,h,g), span=0, size=0;
             for(int k=1;k<n_vertices;++k) {
                 span=fmax(span,fabs(chi2[order[k]]-f)/fmax(f,layout.objective==JfmObjective::LogLegacy?1e-300:double(layout.dof)));
@@ -156,7 +159,7 @@ JFM_HD inline lm::Result fit(GpuModelType model,GpuParamLayout layout,GpuNmConfi
             double bestPoint[GpuSimplexStepResult::MAX_FREE] = {};
             for (int j = 0; j < n_free; ++j)
                 bestPoint[j] = vertices[best][j];
-            initSimplexFromStart_d_b(model, layout, bestPoint, voltages, measured_run, sigma, point_count, vertices, chi2);
+            initSimplexFromStart_d_b<MixedW>(model, layout, bestPoint, voltages, measured_run, sigma, point_count, vertices, chi2);
             continue;
         }
 
@@ -175,7 +178,7 @@ JFM_HD inline lm::Result fit(GpuModelType model,GpuParamLayout layout,GpuNmConfi
         for (int j = 0; j < n_free; ++j)
             reflected[j] = centroid[j] + config.alpha * (centroid[j] - vertices[worst][j]);
         clipToBounds_d_b(layout, reflected);
-        const double f_reflected = evaluateChi2Serial_d_b(model, layout, reflected, voltages, measured_run, sigma, point_count);
+        const double f_reflected = evaluateChi2Serial_d_b<MixedW>(model, layout, reflected, voltages, measured_run, sigma, point_count);
 
         if (f_reflected < chi2[best])
         {
@@ -183,7 +186,7 @@ JFM_HD inline lm::Result fit(GpuModelType model,GpuParamLayout layout,GpuNmConfi
             for (int j = 0; j < n_free; ++j)
                 expanded[j] = centroid[j] + config.gamma * (reflected[j] - centroid[j]);
             clipToBounds_d_b(layout, expanded);
-            const double f_expanded = evaluateChi2Serial_d_b(model, layout, expanded, voltages, measured_run, sigma, point_count);
+            const double f_expanded = evaluateChi2Serial_d_b<MixedW>(model, layout, expanded, voltages, measured_run, sigma, point_count);
             if (f_expanded < f_reflected)
             {
                 for (int j = 0; j < n_free; ++j)
@@ -209,7 +212,7 @@ JFM_HD inline lm::Result fit(GpuModelType model,GpuParamLayout layout,GpuNmConfi
             for (int j = 0; j < n_free; ++j)
                 contracted[j] = centroid[j] + config.rho * (vertices[worst][j] - centroid[j]);
             clipToBounds_d_b(layout, contracted);
-            const double f_contracted = evaluateChi2Serial_d_b(model, layout, contracted, voltages, measured_run, sigma, point_count);
+            const double f_contracted = evaluateChi2Serial_d_b<MixedW>(model, layout, contracted, voltages, measured_run, sigma, point_count);
             if (f_contracted < chi2[worst])
             {
                 for (int j = 0; j < n_free; ++j)
@@ -225,7 +228,7 @@ JFM_HD inline lm::Result fit(GpuModelType model,GpuParamLayout layout,GpuNmConfi
                     for (int j = 0; j < n_free; ++j)
                         vertices[vertex][j] = vertices[best][j] + config.sigma_shrink * (vertices[vertex][j] - vertices[best][j]);
                     clipToBounds_d_b(layout, vertices[vertex]);
-                    chi2[vertex] = evaluateChi2Serial_d_b(model, layout, vertices[vertex], voltages, measured_run, sigma, point_count);
+                    chi2[vertex] = evaluateChi2Serial_d_b<MixedW>(model, layout, vertices[vertex], voltages, measured_run, sigma, point_count);
                 }
             }
         }
@@ -235,7 +238,7 @@ JFM_HD inline lm::Result fit(GpuModelType model,GpuParamLayout layout,GpuNmConfi
     const int best = order[0];
     for(int j=0;j<n_free;++j)out->p[j]=vertices[best][j];
     out->chi=chi2[best];out->iterations=iteration;
-    double h[64],g[8];lm::objective(model,layout,out->p,voltages,measured_run,point_count,h,g,true,true);
+    double h[64],g[8];lm::objective<MixedW>(model,layout,out->p,voltages,measured_run,point_count,h,g,true,true);
     out->gradient=lm::gradient(layout,out->p,out->chi,h,g);
     out->relative_change=0;out->step=0;
     for(int k=1;k<n_vertices;++k) {

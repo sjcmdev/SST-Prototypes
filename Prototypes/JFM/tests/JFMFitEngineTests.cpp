@@ -637,6 +637,9 @@ namespace SST::Prototypes::JFM
         EXPECT_EQ(result.at("fit_method"),"LM"); EXPECT_TRUE(result.contains("job_id"));
         const auto firstId=result.at("job_id").get<std::uint64_t>();
         auto second=RunJFMFitRequest(q); ASSERT_TRUE(second.at("ok")); EXPECT_GT(second.at("job_id").get<std::uint64_t>(),firstId);
+        q["backend"]="cuda_wpolish"; result=RunJFMFitRequest(q); EXPECT_TRUE(result.at("ok"));
+        q["backend"]="bogus"; result=RunJFMFitRequest(q); EXPECT_FALSE(result.at("ok"));
+        EXPECT_EQ(result.at("error").at("code"),"jfm.fit.validation"); q["backend"]="cpu";
         q["method"]="bogus"; result=RunJFMFitRequest(q); EXPECT_FALSE(result.at("ok"));
         EXPECT_EQ(result.at("error").at("code"),"jfm.fit.validation");
         q["method"]="lm"; q["noise_percent"]=-1.; result=RunJFMFitRequest(q);

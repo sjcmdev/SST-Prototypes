@@ -181,6 +181,7 @@ namespace SST::Prototypes::JFM
 				m_Settings.fitMonteCarlo.monteCarloStartPerturbationPercent = std::clamp(ReadOr<double>(fit, "mc_start_perturbation_percent", m_Settings.fitMonteCarlo.monteCarloStartPerturbationPercent), 0.0, 1000.0);
 				m_Settings.fitMonteCarlo.monteCarloSeed = ReadOr<std::uint32_t>(fit, "mc_seed", m_Settings.fitMonteCarlo.monteCarloSeed);
 				m_Settings.fitMonteCarlo.preferGpu = ReadOr<bool>(fit, "prefer_gpu", m_Settings.fitMonteCarlo.preferGpu);
+				m_Settings.fitMonteCarlo.gpuMixedPrecisionW = ReadOr<bool>(fit, "gpu_mixed_precision_w", false);
 				m_Settings.fitMonteCarlo.saveSamples = ReadOr<bool>(fit, "save_samples", m_Settings.fitMonteCarlo.saveSamples);
 				m_Settings.fitMonteCarlo.savedSampleLimit = std::max(0, ReadOr<int>(fit, "saved_sample_limit", m_Settings.fitMonteCarlo.savedSampleLimit));
 				m_Settings.fitMonteCarlo.scatterZoomOut = std::clamp(ReadOr<float>(fit, "scatter_zoom_out", m_Settings.fitMonteCarlo.scatterZoomOut), 0.0f, 1.0f);
@@ -307,6 +308,7 @@ namespace SST::Prototypes::JFM
 		out << YAML::Key << "mc_start_perturbation_percent" << YAML::Value << snapshot.fitMonteCarlo.monteCarloStartPerturbationPercent;
 		out << YAML::Key << "mc_seed" << YAML::Value << snapshot.fitMonteCarlo.monteCarloSeed;
 		out << YAML::Key << "prefer_gpu" << YAML::Value << snapshot.fitMonteCarlo.preferGpu;
+		out << YAML::Key << "gpu_mixed_precision_w" << YAML::Value << snapshot.fitMonteCarlo.gpuMixedPrecisionW;
 		out << YAML::Key << "save_samples" << YAML::Value << snapshot.fitMonteCarlo.saveSamples;
 		out << YAML::Key << "saved_sample_limit" << YAML::Value << snapshot.fitMonteCarlo.savedSampleLimit;
 		out << YAML::Key << "scatter_zoom_out" << YAML::Value << snapshot.fitMonteCarlo.scatterZoomOut;
