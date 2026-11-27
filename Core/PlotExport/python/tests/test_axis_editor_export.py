@@ -137,3 +137,19 @@ def test_reciprocal_data_matches_native_implot_points(reverse):
     actual[:,1] = fig.bbox.height-actual[:,1]
     actual *= 72/fig.dpi
     assert np.max(np.abs(actual-expected))*25.4/72 <= .2
+
+
+@pytest.mark.parametrize('relative', [(0.2, 0.1), (1.05, -0.15), (-0.15, 0.8)])
+def test_free_legend_uses_layer_relative_position(relative):
+    import matplotlib.pyplot as plt
+    snapshot = cpp_fixture('cpp-axis-snapshot.json')
+    snapshot['legend']['relative_position'] = relative
+    snapshot['legend_geometry'] = None
+    fig = build_figure(snapshot)
+    try:
+        box = next(p for p in fig.artists if p.get_gid() == 'sst-legend-frame')
+        left, bottom, width, height = snapshot['data_frame']
+        assert box.get_x() == pytest.approx(left + relative[0]*width)
+        assert box.get_y() + box.get_height() == pytest.approx(bottom + height - relative[1]*height)
+    finally:
+        plt.close(fig)

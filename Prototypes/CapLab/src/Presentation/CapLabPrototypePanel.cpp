@@ -522,6 +522,8 @@ void CapLabPrototypePanel::RenderPlot() {
         ImGui::PushID(std::to_string(project.graph).c_str());
         auto spec = std::get<pl::Layer>(p.object(layer).data).spec; spec.customAxes = true;
         auto& editor = plotEditors[project.graph];
+        ConfigurePlotLayout(p,layer,editor);
+        editor.layoutEditable=!state->analysisDraft;
         const auto preview=sst::ui::plot::InteractivePreview({ImGui::GetContentRegionAvail().x,ImGui::GetContentRegionAvail().y});
         try {
             ImGui::PushFont(nullptr, 0);

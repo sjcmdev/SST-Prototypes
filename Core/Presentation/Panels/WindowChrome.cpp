@@ -3,6 +3,7 @@
 #include "Presentation/Panels/HostedEditorWindow.hpp"
 #include <imgui.h>
 #include "IconsFontAwesome6.h"
+#include <sst/ui/Plot/Editor.hpp>
 #include <imgui_internal.h>
 #include <nlohmann/json.hpp>
 
@@ -362,8 +363,13 @@ namespace SST
         ImGui::Separator();
         for (auto [label, action] : {std::pair{"Cascade", WindowAction::Cascade},
             std::pair{"Tile horizontally", WindowAction::TileHorizontal}, std::pair{"Tile vertically", WindowAction::TileVertical},
-            std::pair{"Show minimized", WindowAction::ShowMinimized}})
-            if (ImGui::MenuItem(label)) (void)Execute({action});
+            std::pair{"Arrange as Grid", WindowAction::ArrangeGrid}, std::pair{"Minimize All", WindowAction::MinimizeAll},
+            std::pair{"Restore All", WindowAction::RestoreAll}})
+        {
+            const bool arrangement=action==WindowAction::Cascade || action==WindowAction::TileHorizontal || action==WindowAction::TileVertical || action==WindowAction::ArrangeGrid;
+            if (ImGui::MenuItem(label,nullptr,false,!arrangement || !m_Locked)) (void)Execute({action});
+            if(arrangement && m_Locked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Unlock Window > Lock layout to arrange floating windows.");
+        }
         if (ImGui::MenuItem("Reset layout")) (void)Execute({WindowAction::ResetLayout});
         if (ImGui::MenuItem("Lock layout", nullptr, m_Locked)) (void)Execute({WindowAction::LockLayout});
         ImGui::Separator();
@@ -392,6 +398,13 @@ namespace SST
                 if (window->GetId() == m_Active && m_FocusRequested)
                 { ImGui::FocusWindow(gui); m_FocusRequested = false; }
             }
+        }
+        if(m_Locked) {
+            ImGui::SetNextWindowPos({viewport->WorkPos.x+viewport->WorkSize.x-250,viewport->WorkPos.y+4});
+            ImGui::Begin("Layout lock###sst-layout-lock",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoDocking|ImGuiWindowFlags_NoSavedSettings);
+            if(sst::ui::plot::LayoutLockButton("##unlock",true))(void)Execute({WindowAction::LockLayout});
+            ImGui::SameLine();if(ImGui::SmallButton("Layout locked - Unlock"))(void)Execute({WindowAction::LockLayout});
+            ImGui::End();
         }
         // shortcut: one-row minimized strip; add scrolling when apps routinely minimize many views.
         if (std::any_of(windows.begin(), windows.end(), [](const auto &w) { return w->IsVisible() && w->GetState().mode == WindowMode::Minimized; }))

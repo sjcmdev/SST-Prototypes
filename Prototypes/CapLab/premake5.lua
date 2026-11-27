@@ -133,6 +133,9 @@ project "CapLabTests"
 -- Keep app/tests on the same embedding and CRT contract as Core.
 for _, target in ipairs { "CapLab", "CapLabTests" } do
     project(target)
+    filter "system:windows"
+        buildoptions { "/bigobj" }
+    filter {}
     postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/Core/ScientificRuntime/Python/sst_import_metadata" "%{cfg.targetdir}/python/sst_import_metadata"' }
     sst_link_libraries()
     defines { 'SST_CAPLAB_MATERIALS_JSON="' .. _SST_ROOT .. '/../SST-Libraries/SST-Physics/data/caplab-materials.json"' }
@@ -189,6 +192,9 @@ if not os.isdir(circuitRoot) then circuitRoot = _SST_ROOT .. "/../../../CircuitC
 if not os.isdir(circuitUiRoot) then circuitUiRoot = _SST_ROOT .. "/../../../SST-Experiments/CircuitCore-UI/src" end
 for _, target in ipairs { "CapLab", "CapLabTests" } do
     project(target)
+    filter "system:windows"
+        buildoptions { "/bigobj" }
+    filter {}
     includedirs { circuitRoot .. "/include", circuitRoot .. "/src", circuitUiRoot }
     files { circuitRoot .. "/src/**.cpp",
         circuitUiRoot .. "/CircuitDocument.cpp",

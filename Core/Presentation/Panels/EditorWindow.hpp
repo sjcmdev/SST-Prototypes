@@ -43,7 +43,7 @@ namespace SST
         Close, Minimize, Maximize, Restore, Pin, Rename, Duplicate, Float, Dock,
         CloseOthers, CloseType, Reveal, Activate, Next, Previous,
         Cascade, TileHorizontal, TileVertical, ShowMinimized, LockLayout,
-        SaveWorkspace, LoadWorkspace, ResetLayout
+        SaveWorkspace, LoadWorkspace, ResetLayout, ArrangeGrid, MinimizeAll, RestoreAll
     };
     struct WindowRequest
     {

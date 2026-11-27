@@ -166,7 +166,7 @@ namespace SST::Prototypes::PlotLab
                 if (o->data.index() == 4) {
                     const auto layers = document->project->children(id); if (layers.empty()) continue;
                     const auto& layer = std::get<pl::Layer>(document->project->object(layers.front()).data);
-                    views[id] = layer.view; views[id].fitted = views[id].viewport.has_value();for(auto extra:layers)if(extra!=layers.front())views[extra]=std::get<pl::Layer>(document->project->object(extra).data).view;
+                    for(auto layerId:layers){views[layerId]=std::get<pl::Layer>(document->project->object(layerId).data).view;views[layerId].fitted=views[layerId].viewport.has_value();}
                 }
             }
     }
@@ -614,7 +614,7 @@ namespace SST::Prototypes::PlotLab
         else if (action == "help") helpDialog = true;
         else if (action == "about") Application::Get().GetEditorLayer().ShowAbout();
         else if (graph) {
-            auto& editor = state->plotEditors[graph];
+            auto& editor = state->plotEditors[pl::activeLayer(*state->document->project,graph)];
             if (action == "details") { const auto plots = p.children(p.children(graph).front()); if (editor.selected.empty() && !plots.empty()) editor.Select(std::to_string(plots.front()), false); editor.details = true; }
             else if (action == "axes") editor.axisDialog = plot::AxisSide::Bottom;
             else if (action == "legend") editor.legendDialog = true;
@@ -1302,7 +1302,7 @@ namespace SST::Prototypes::PlotLab
     {
         SyncProject();
         auto& doc = *state->document; auto& p = *doc.project;
-        const auto active=pl::activeLayer(p,id);const auto activeKey=active==p.children(id).front()?id:active;auto& editor = state->plotEditors[activeKey];
+        const auto active=pl::activeLayer(p,id);const auto activeKey=active;auto& editor = state->plotEditors[activeKey];
         if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !state->activate) state->selected = id;
         const auto plotsInLayer = p.children(active);
         if(layerPopupGraph==id){ImGui::OpenPopup("Layers / inset");layerPopupGraph=0;}
@@ -1395,23 +1395,90 @@ namespace SST::Prototypes::PlotLab
             }
             if (fontChanged)
                 Attempt([&] { doc.Execute(p.change("Graph font", {graphObject})); });
-            const auto origin=ImGui::GetCursorScreenPos();const auto size=ImGui::GetContentRegionAvail();
             const auto layers=p.children(id);
-            if(layers.size()==1 && std::get<pl::Layer>(p.object(layers.front()).data).frame==std::array<double,4>{0,0,1,1})GraphLayer(id,layers.front());
-            else for(auto layer:layers) {
-                const auto f=std::get<pl::Layer>(p.object(layer).data).frame;
+            if(layers.empty()){ImGui::TextDisabled("No layers");return;}
+            const auto activeView=active;
+            auto& indicator=state->plotEditors[activeView];ConfigurePlotLayout(p,active,indicator,true);
+            ImGui::PushID(static_cast<int>(id));plot::RenderLayerIndicator(indicator);ImGui::PopID();
+            const auto origin=ImGui::GetCursorScreenPos();const auto size=ImGui::GetContentRegionAvail();
+            pl::Id legendTarget=0;bool captureInput=false;
+            const auto mouse=ImGui::GetMousePos();
+            const bool graphHovered=ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows|ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+            for(auto layer:layers) {
+                auto& editor=state->plotEditors[layer];captureInput|=editor.legendDragging || editor.frameGesture.active;
+                if(graphHovered && std::get<pl::Layer>(p.object(layer).data).spec.legend.visible && editor.legendRect){const auto& r=*editor.legendRect;if(mouse.x>=r[0] && mouse.y>=r[1] && mouse.x<=r[2] && mouse.y<=r[3])legendTarget=layer;}
+            }
+            if(legendTarget && (ImGui::IsMouseClicked(0)||ImGui::IsMouseClicked(1))) {
+                plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;edit.targetLayer=legendTarget;
+                state->plotEditors[legendTarget].pending.push_back(edit);
+            }
+            std::set<pl::Id> hoveredLayers;
+            for(auto layer:layers) {
+                auto& editor=state->plotEditors[layer];
+                editor.legendCanvas=std::array<float,4>{origin.x,origin.y,origin.x+size.x,origin.y+size.y};
+                editor.blockPlotInput=captureInput || legendTarget;editor.legendHitEnabled=!legendTarget || legendTarget==layer;
+                auto f=std::get<pl::Layer>(p.object(layer).data).frame;
+                if(editor.frameGesture.active)std::copy(editor.frameGesture.preview.begin(),editor.frameGesture.preview.end(),f.begin());
                 ImGui::SetCursorScreenPos({origin.x+static_cast<float>(f[0])*size.x,origin.y+static_cast<float>(1-f[1]-f[3])*size.y});
                 ImGui::PushID(static_cast<int>(layer));
-                if(ImGui::BeginChild("##layer",{static_cast<float>(f[2])*size.x,static_cast<float>(f[3])*size.y},ImGuiChildFlags_Borders)) {
+                if(ImGui::BeginChild("##layer",{static_cast<float>(f[2])*size.x,static_cast<float>(f[3])*size.y},ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse)) {
                     GraphLayer(id,layer);
-                    if(ImGui::IsWindowHovered() && ImGui::IsMouseClicked(0) && pl::activeLayer(p,id)!=layer)Attempt([&]{auto l=std::get<pl::Layer>(p.object(layer).data);l.active=true;doc.Execute(pl::editLayer(p,layer,std::move(l)));});
+                    if(ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))hoveredLayers.insert(layer);
+                    if(!editor.blockPlotInput && ImGui::IsWindowHovered() && ImGui::IsMouseClicked(0) && pl::activeLayer(p,id)!=layer)Attempt([&]{plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;const auto result=ExecutePlotEdit(*doc.commands,doc.project,layer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
+                    
                 }ImGui::EndChild();ImGui::PopID();
+            }
+            ImGui::SetCursorScreenPos(origin);
+            if(ImGui::BeginChild("##graph-object-overlay",size,ImGuiChildFlags_None,ImGuiWindowFlags_NoInputs|ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoSavedSettings)) {
+                for(auto layer:layers) {
+                    ImGui::PushID(static_cast<int>(layer));auto& editor=state->plotEditors[layer];
+                    plot::RenderCapturedPlotEditor("##graph",std::get<pl::Layer>(p.object(layer).data).spec,state->views[layer],editor,plot::InteractivePreview(size).metrics);
+                    ImGui::PopID();
+                }
+            }
+            ImGui::EndChild();
+            for(auto layer:layers)ApplyPlotEdits(id,layer);
+            for(auto layer:layers) {
+                auto& editor=state->plotEditors[layer];
+                ConfigurePlotLayout(p,layer,editor,true);
+                editor.frameGesture.selected=std::get<pl::Layer>(p.object(layer).data).active;
+                if(!editor.dataRect)continue;
+                const auto& r=*editor.dataRect;const auto& source=std::get<pl::Layer>(p.object(layer).data).frame;
+                std::array<float,4> frame;std::copy(source.begin(),source.end(),frame.begin());
+                ImGui::PushID(static_cast<int>(layer));
+                const bool wasSelected=editor.frameGesture.selected;
+                if(plot::RenderFrameHandles("##page-layer-handles",origin,size,{r[0],r[1]},{r[2],r[3]},frame,editor.frameGesture,editor.layoutLocked,!legendTarget && !captureInput && hoveredLayers.contains(layer))) {
+                    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::LayerFrame;edit.frame=editor.frameGesture.preview;
+                    Attempt([&]{const auto result=ExecutePlotEdit(*doc.commands,doc.project,layer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
+                }
+                if(!wasSelected && editor.frameGesture.selected) {
+                    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;
+                    Attempt([&]{const auto result=ExecutePlotEdit(*doc.commands,doc.project,layer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
+                }
+                ImGui::PopID();
             }
             ImGui::SetCursorScreenPos(origin);ImGui::Dummy(size);
     }
+    void WorkspacePanel::ApplyPlotEdits(pl::Id id,pl::Id layer) {
+        auto& doc=*state->document;auto& p=*doc.project;const auto viewId=layer;
+        auto& editor=state->plotEditors[layer];auto& view=state->views[layer];
+            auto pending = std::move(editor.pending); editor.pending.clear();
+            for (const auto& edit : pending) Attempt([&] {
+                auto saved = p.object(layer); std::get<pl::Layer>(saved.data).view = view;
+                p.change("Graph viewport", {std::move(saved)}).apply(p);
+                const auto result = ExecutePlotEdit(*doc.commands, doc.project, layer, edit, [owner=std::weak_ptr<Session>(state), id, layer, viewId] {
+                    if (auto session=owner.lock()) {
+                        session->views[viewId] = std::get<pl::Layer>(session->document->project->object(layer).data).view;
+                        session->views[viewId].visibility.clear();
+                    }
+                });
+                if (!result) { editor.error = result.Error().technicalDetails; throw std::runtime_error(editor.error); }
+            });
+    }
     void WorkspacePanel::GraphLayer(pl::Id id,pl::Id layer) {
-        auto& doc=*state->document;auto& p=*doc.project;const auto viewId=layer==p.children(id).front()?id:layer;
-        auto& editor=state->plotEditors[viewId];
+        auto& doc=*state->document;auto& p=*doc.project;const auto viewId=layer;
+        auto& editor=state->plotEditors[layer];
+        ConfigurePlotLayout(p,layer,editor,true);editor.deferOverlay=true;
         const auto details=[&]{const auto plots=p.children(layer);if(editor.selected.empty() && !plots.empty())editor.Select(std::to_string(plots.front()),false);editor.details=true;};
             auto spec = std::get<pl::Layer>(p.object(layer).data).spec;
             auto plots = p.children(layer);
@@ -1552,18 +1619,7 @@ namespace SST::Prototypes::PlotLab
                 }
                 ImGui::EndPopup();
             }
-            auto pending = std::move(editor.pending); editor.pending.clear();
-            for (const auto& edit : pending) Attempt([&] {
-                auto saved = p.object(layer); std::get<pl::Layer>(saved.data).view = view;
-                p.change("Graph viewport", {std::move(saved)}).apply(p);
-                const auto result = ExecutePlotEdit(*doc.commands, doc.project, layer, edit, [owner=std::weak_ptr<Session>(state), id, layer, viewId] {
-                    if (auto session=owner.lock()) {
-                        session->views[viewId] = std::get<pl::Layer>(session->document->project->object(layer).data).view;
-                        session->views[viewId].visibility.clear();
-                    }
-                });
-                if (!result) { editor.error = result.Error().technicalDetails; throw std::runtime_error(editor.error); }
-            });
+            ApplyPlotEdits(id,layer);
             for (std::size_t i = 0; i < entryPlots.size(); ++i)
                 if (entries[i].kind != plot::SeriesKind::ErrorBars || entries[i].style.legend)
                     if (view.visibility.contains(entries[i].id))
