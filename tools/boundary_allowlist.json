@@ -6683,6 +6683,24 @@
       "sha256": "566ab6d5eff521ca543e1abd698a3e34e9c60d0cace51ed584d341aaebc2dad5",
       "count": 1,
       "reason": "Embedded Python initialization edge: set the portable bundled interpreter home via the Python C API."
+    },
+    {
+      "file": "Core/PlotExport/PlotEditing.cpp",
+      "rule": "text-json",
+      "line": 22,
+      "code": "const auto defaults=nlohmann::json::parse(text);",
+      "sha256": "30a1c7a1f59f390ac300b57b956403ba312c8567e77c1b549bb34f8459d03034",
+      "count": 1,
+      "reason": "Axis global-default settings file edge: parse only after TextFileIO::Load, serialize only for atomic TextFileIO::Save. Runtime edits pass typed AxisSpec."
+    },
+    {
+      "file": "Core/PlotExport/PlotEditing.cpp",
+      "rule": "text-json",
+      "line": 40,
+      "code": "std::string error;if(!TextFileIO::Save(Path{path},defaults.dump(2),error)) throw std::runtime_error(error);",
+      "sha256": "f357fd7ab0bb027a1bb559ff0ef8bd3497fc6294e5631045513dbdb3606ba1ed",
+      "count": 1,
+      "reason": "Axis global-default settings file edge: parse only after TextFileIO::Load, serialize only for atomic TextFileIO::Save. Runtime edits pass typed AxisSpec."
     }
   ],
   "known-debt": [

@@ -1,6 +1,8 @@
 ﻿#pragma once
 #include "Workflow.hpp"
 #include "Core/Presentation/Panels/EditorWindow.hpp"
+#include <sst/ui/Plot/Editor.hpp>
+#include <implot.h>
 namespace SST::ScapsLab {
 class Panel final : public EditorWindow {
 public:
@@ -14,6 +16,21 @@ private:
     bool absoluteLog=false, placed=false, gallery=false;
     char file[1024]{}, csvFile[1024]="scapslab-ac.csv";
     Json acRequest;
+    struct AxesState {
+        sst::ui::plot::PlotEditorState editor;
+        sst::ui::plot::PlotViewState view;
+        sst::ui::plot::PlotSpec spec;
+        std::optional<sst::ui::plot::Bounds> dataBounds, rightBounds;
+        sst::plotlab::Id layer=0;
+        std::weak_ptr<sst::plotlab::Project> source;
+        std::uint64_t dataRevision=0;
+        bool dataChanged=false;
+    };
+    std::map<std::string,AxesState> axes;
+    AxesState* activeAxes=nullptr;
+    void BeginAxes(const char* key,const char* x,const char* y,sst::ui::plot::AxisScale xs=sst::ui::plot::AxisScale::Linear,sst::ui::plot::AxisScale ys=sst::ui::plot::AxisScale::Linear);
+    void EndAxes(const char* key);
+    void PlotLine(const char* label,const double* x,const double* y,int count,const ImPlotSpec& style={});
     void AC();
     bool Defects(Json &draft,bool interface);
     bool Structure(Json &draft);

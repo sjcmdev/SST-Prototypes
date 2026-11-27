@@ -6,10 +6,42 @@
 #include "Core/Platform/ProcessRunner.hpp"
 #include "Core/Notifications/NotificationEvents.hpp"
 #include "Core/EventSystem/BusEventSystem/EventBus.hpp"
+#include "Core/App/Managers/ConfigManager.hpp"
+#include "Core/IO/TextFileIO.hpp"
+#include <sst/ui/Plot/AxisJson.hpp>
+#include <nlohmann/json.hpp>
 
 namespace SST {
 namespace { WeakRef<EventBus> plotEvents; }
-void ConfigurePlotEditingNotifications(WeakRef<EventBus> events) { plotEvents = std::move(events); }
+void ConfigurePlotEditingNotifications(WeakRef<EventBus> events) {
+    plotEvents = std::move(events);
+    const auto path=ConfigManager::GetUserSettingsPath(Path{}).Native().parent_path()/"axis-defaults.json";
+    if(!std::filesystem::exists(path)) return;
+    try {
+        std::string text,error;if(!TextFileIO::Load(Path{path},text,error)) throw std::runtime_error(error);
+        const auto defaults=nlohmann::json::parse(text);
+        sst::ui::plot::SetDefaultAxisSpecs(sst::ui::plot::DecodeAxis(defaults.at("horizontal")),sst::ui::plot::DecodeAxis(defaults.at("vertical")));
+    } catch(const std::exception& error) {DS_LOG_WARN("Cannot load axis defaults: {}",error.what());}
+}
+Result<void> SavePlotAxisDefault(sst::ui::plot::AxisSide side,const sst::ui::plot::AxisSpec& axis) {
+    namespace plot=sst::ui::plot;
+    try {
+        auto style=axis;
+        style.label.clear();style.unit.clear();style.title.text.clear();style.scale=plot::AxisScale::Linear;
+        style.range.reset();style.restoreRange.reset();style.position.reset();style.alignY.reset();style.offset=0;
+        style.rescale=plot::RescaleMode::Normal;
+        style.formula.clear();style.inverseFormula.clear();style.linked=false;style.referenceLines.clear();style.specialTicks.clear();style.breaks.clear();
+        style.ticks.positions.clear();style.ticks.positionColumnId=0;style.labels.columnLabels.clear();style.labels.labelColumnId=0;
+        if(style.ticks.mode==plot::TickMode::Positions || style.ticks.mode==plot::TickMode::Column) style.ticks.mode=plot::TickMode::Auto;
+        if(style.labels.format==plot::LabelFormat::Column) style.labels.format=plot::LabelFormat::Automatic;
+        auto x=plot::DefaultAxisSpec(true),y=plot::DefaultAxisSpec(false);
+        (side==plot::AxisSide::Bottom || side==plot::AxisSide::Top?x:y)=std::move(style);
+        const auto path=ConfigManager::GetUserSettingsPath(Path{}).Native().parent_path()/"axis-defaults.json";
+        const nlohmann::json defaults={{"horizontal",plot::EncodeAxis(x)},{"vertical",plot::EncodeAxis(y)}};
+        std::string error;if(!TextFileIO::Save(Path{path},defaults.dump(2),error)) throw std::runtime_error(error);
+        plot::SetDefaultAxisSpecs(std::move(x),std::move(y));return {};
+    } catch(const std::exception& error) {return StructuredError{ErrorCategory::IO,Severity::Error,"Cannot save axis defaults",error.what(),{},"PlotEditing","plot.defaults.save"};}
+}
 ImFont* ResolvePlotPreviewFont(const std::string& family, const std::string& file) {
     static std::map<std::string,ImFont*> fonts;
     auto& font=fonts[family+"\n"+file];auto* atlas=ImGui::GetIO().Fonts;
@@ -93,6 +125,7 @@ private:
 Result<void> ExecutePlotEdit(CommandRegistry& commands, Ref<sst::plotlab::Project> project,
                              sst::plotlab::Id layer, const sst::ui::plot::PlotEdit& edit,
                              std::function<void()> changed) {
+    if(edit.kind==sst::ui::plot::PlotEditKind::AxisDefault && edit.axis) return SavePlotAxisDefault(edit.side,*edit.axis);
     const CommandID id{"plot.edit"};
     if (!commands.HasCommand(id)) {
         auto result = commands.Register({id, "Edit axes / legend / series", "Plot", "", {}, CommandFlags::Undoable},

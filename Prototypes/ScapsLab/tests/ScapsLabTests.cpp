@@ -1,6 +1,7 @@
 ﻿#include <gtest/gtest.h>
 #include "Workflow.hpp"
 #include "Core/IO/TextFileIO.hpp"
+#include "Core/PlotExport/PlotEditing.hpp"
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
 #include <scaps_core/api.hpp>
 #include <scaps_core/device_project_yaml.hpp>
@@ -27,6 +28,24 @@ TEST(ScapsLab,YamlFullMappingRoundtrip) {
     EXPECT_EQ(round.layers[0].material.chi_eV,original.layers[0].material.chi_eV);
     EXPECT_EQ(round.left_contact.Sn_mps,original.left_contact.Sn_mps);
     std::filesystem::remove(path);
+}
+TEST(ScapsLab,SharedAxisEditsUndoAndPersistWithProject) {
+    namespace p=sst::ui::plot;namespace pl=sst::plotlab;
+    Workflow w(CreateRef<JobSystem>(nullptr,1));w.Current().document=ReadProject(SCAPSLAB_PROJECT);
+    const auto layer=w.PlotLayer("device-1/I-V");EXPECT_EQ(layer,w.PlotLayer("device-1/I-V"));
+    const auto original=std::get<pl::Layer>(w.plotSettings->object(layer).data).spec.x;
+    p::PlotEdit edit;edit.kind=p::PlotEditKind::Axis;edit.axisBefore=original;edit.axis=original;
+    edit.axis->rescaleMargin=.13;edit.axis->lineColor={.2f,.4f,.6f,1};edit.axis->breaks={{.2,.3}};edit.axis->rugVisible=true;
+    ASSERT_TRUE(ExecutePlotEdit(*w.plotCommands,w.plotSettings,layer,edit));
+    ASSERT_TRUE(w.plotUndo->Undo());EXPECT_EQ(std::get<pl::Layer>(w.plotSettings->object(layer).data).spec.x,original);
+    ASSERT_TRUE(w.plotUndo->Redo());
+    const auto path=Temp("scapslab-axis-roundtrip.scapslab");
+    ASSERT_TRUE(Execute(w,{{"operation","project_save"},{"path",path.string()}}).at("ok").get<bool>());
+    Workflow loaded(CreateRef<JobSystem>(nullptr,1));loaded.Current().document=ReadProject(SCAPSLAB_PROJECT);
+    ASSERT_TRUE(Execute(loaded,{{"operation","project_load"},{"path",path.string()}}).at("ok").get<bool>());
+    const auto restored=loaded.PlotLayer("device-1/I-V");
+    EXPECT_EQ(std::get<pl::Layer>(loaded.plotSettings->object(restored).data).spec.x,*edit.axis);
+    std::filesystem::remove(path);std::filesystem::remove(path.string()+".axes.sstplot");
 }
 TEST(ScapsLab,SolverModesAndContactMapping) {
     auto d=ReadProject(SCAPSLAB_PROJECT);

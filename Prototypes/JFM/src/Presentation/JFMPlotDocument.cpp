@@ -124,7 +124,11 @@ namespace SST::Prototypes::JFM
         auto object = project.object(layer);
         auto& current = std::get<pl::Layer>(object.data).spec;
         auto spec = current;
-        if (!baseSpec && !current.customAxes) spec = requested;
+        if (!baseSpec && !current.customAxes) {
+            spec = requested;
+            spec.x = plot::MergeAxisEdit(spec.x,plot::AxisSpec{},plot::DefaultAxisSpec(true));
+            spec.y = plot::MergeAxisEdit(spec.y,plot::AxisSpec{},plot::DefaultAxisSpec(false));
+        }
         else if (baseSpec) {
             if (requested.x.label != baseSpec->x.label) spec.x.label = requested.x.label;
             if (requested.y.label != baseSpec->y.label) spec.y.label = requested.y.label;

@@ -19,12 +19,12 @@ inline plot::PlotEdit Decode(const Json& request, const pl::Project& project, pl
     const char* actions[]={"axis","legend","style","group_style","visibility","rename","move","remove","rescale","group_colors"};
     const auto action=request.at("action").get<std::string>();
     const auto found=std::find(std::begin(actions),std::end(actions),action);
-    if(found==std::end(actions)) throw std::invalid_argument("plot.edit.action: unknown action");
-    edit.kind=static_cast<plot::PlotEditKind>(found-std::begin(actions));
+    if(found==std::end(actions) && action!="axis_default") throw std::invalid_argument("plot.edit.action: unknown action");
+    edit.kind=action=="axis_default"?plot::PlotEditKind::AxisDefault:static_cast<plot::PlotEditKind>(found-std::begin(actions));
     if(request.contains("series_ids")) for(const auto& id:request.at("series_ids"))
         edit.series.push_back(id.is_string()?id.get<std::string>():std::to_string(id.get<pl::Id>()));
     const auto& spec=std::get<pl::Layer>(project.object(layer).data).spec;
-    if(edit.kind==plot::PlotEditKind::Axis) {
+    if(edit.kind==plot::PlotEditKind::Axis || edit.kind==plot::PlotEditKind::AxisDefault) {
         const char* names[]={"bottom","left","top","right"};
         const auto name=request.value("side",std::string{"bottom"});
         const auto side=std::find(std::begin(names),std::end(names),name);
@@ -32,7 +32,17 @@ inline plot::PlotEdit Decode(const Json& request, const pl::Project& project, pl
         edit.side=static_cast<plot::AxisSide>(side-std::begin(names));
         if(!request.at("axis").is_null()) {
             const auto base=edit.side==plot::AxisSide::Bottom?spec.x:edit.side==plot::AxisSide::Left?spec.y:edit.side==plot::AxisSide::Top?spec.top.value_or(spec.x):spec.right.value_or(spec.y);
+            edit.axisBefore=base;
             auto value=plot::EncodeAxis(base);value.merge_patch(request.at("axis"));edit.axis=plot::DecodeAxis(value);
+        }
+        const char* scopes[]={"axis","layer","window","project"};const auto scope=request.value("apply_to",std::string{"axis"});
+        const auto selected=std::find(std::begin(scopes),std::end(scopes),scope);
+        if(selected==std::end(scopes)) throw std::invalid_argument("plot.edit.scope: expected axis/layer/window/project");
+        edit.scope=static_cast<plot::AxisApplyScope>(selected-std::begin(scopes));
+        if(request.contains("axes")) for(const auto& target:request.at("axes")) {
+            const auto value=target.at("side").get<std::string>();const auto index=std::find(std::begin(names),std::end(names),value);
+            if(index==std::end(names)) throw std::invalid_argument("plot.edit.side: invalid selection");
+            edit.axes.push_back({target.value("layer_id",layer),static_cast<plot::AxisSide>(index-std::begin(names))});
         }
     }
     edit.legend=spec.legend;

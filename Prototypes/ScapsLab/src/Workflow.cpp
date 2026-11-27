@@ -119,7 +119,7 @@ public:
         }
         if (w.Busy()) return StructuredError{ErrorCategory::Validation,Severity::Error,"Busy","A job is still active","Wait or cancel","ScapsLab","busy"};
         if(op=="undo" || op=="redo") {
-            auto &stack=w.preferProjectUndo?w.projectUndo:w.Current().undo;
+            auto &stack=w.preferPlotUndo?*w.plotUndo:w.preferProjectUndo?w.projectUndo:w.Current().undo;
             const auto result=op=="undo"?stack.Undo():stack.Redo();
             if(!result) return result;
             w.status=w.active?"Applying history":"No history available";
@@ -318,10 +318,13 @@ void Operation::Execute(JobContext &ctx) {
         if(raw.contains("devices")) workspace=UnpackResults(raw);
         else { Workflow loaded(CreateRef<JobSystem>(nullptr,1));loaded.Current().document=ReadProject(file);loaded.Current().name=loaded.Current().document.value("case_id",std::string("Device"));workspace=loaded.Workspace();workspace["name"]=std::filesystem::path(file).stem().string(); }
         Workflow checked(CreateRef<JobSystem>(nullptr,1));checked.SetWorkspace(workspace);
+        const auto axes=std::filesystem::path(file+".axes.sstplot");
+        plotSettings=std::filesystem::exists(axes)?CreateRef<sst::plotlab::Project>(sst::plotlab::Project::load(axes)):CreateRef<sst::plotlab::Project>("ScapsLab axes");
     }
     else if(op=="project_save" || (op=="save" && std::filesystem::path(request.at("path").get<std::string>()).extension()==".scapslab")) {
         Workflow checked(CreateRef<JobSystem>(nullptr,1));checked.SetWorkspace(workspace);
         ctx.ThrowIfCancellationRequested();SaveText(Path{request.at("path").get<std::string>()}.Native(),WorkspaceText(PackResults(workspace)));
+        if(plotSettings) plotSettings->save(std::filesystem::path(request.at("path").get<std::string>()+".axes.sstplot"));
     }
     else if(op.starts_with("device_") || op=="project_edit") {
         auto &devices=workspace.at("devices");
@@ -506,6 +509,7 @@ public:
 };
 }
 Workflow::Workflow(Ref<JobSystem> j,Ref<CommandRegistry> registry):Layer("ScapsLab workflow"),jobs(std::move(j)),commands(registry?std::move(registry):CreateRef<CommandRegistry>()) {
+    plotCommands->SetUndoStack(plotUndo);
     auto initial=CreateRef<DeviceState>();initial->id="device-1";initial->name="Device";project.devices.push_back(initial);project.active_device=initial->id;project.compare_set.insert(initial->id);
     for(const auto *op:{"load","save","edit","layer","run","cv","cf","export_ac","inspect","cancel","undo","redo","auto_recalculate","band",
         "project_load","project_save","project_edit","device_list","device_add","device_duplicate","device_remove","device_select","device_update","device_move","run_all"}) {
@@ -518,6 +522,7 @@ Workflow::~Workflow() { runQueue.clear();edits.clear();if(active) { (void)jobs->
 void Workflow::StartOperation(const Json &r,const std::string &id) {
     auto &d=Device(id);pendingDevice=id;pending=CreateRef<Operation>(d.document,r);pending->acResults=d.acResults;
     const std::string op=r.at("operation");
+    if(op=="project_save" || op=="save") pending->plotSettings=Ref<sst::plotlab::Project>(plotSettings->operationSnapshot());
     if(op.starts_with("project_") || op.starts_with("device_") || op=="save" || op=="load") pending->workspace=Workspace();
     if(op=="run" || op=="band" || op=="cv" || op=="cf") d.status="running";
     if(op=="run") {d.needsRecalculate=false;d.needsBand=false;}if(op=="band")d.needsBand=false;
@@ -553,6 +558,8 @@ void Workflow::OnUpdate(float) {
     auto &d=Device(pendingDevice);
     if(snapshot->status==JobStatus::Completed) {
         if(op=="project_load" || op=="load") {
+            if(pending->plotSettings) plotSettings=std::move(pending->plotSettings);
+            plotUndo->Clear();preferPlotUndo=false;
             SetWorkspace(pending->workspace);for(auto &device:project.devices) device->undo.Clear();projectUndo.Clear();projectDirty=false;preferProjectUndo=false;
             path=pending->request.at("path");
             if(std::filesystem::path(path).extension()!=".scapslab") {path=std::filesystem::path(path).replace_extension(".scapslab").string();projectDirty=true;}
@@ -574,7 +581,7 @@ void Workflow::OnUpdate(float) {
             if(op=="run") {d.result=pending->output;d.bandResult=Json::object();}
             if(op=="band") d.bandResult=pending->output;
             if(op=="cv" || op=="cf") d.acResults[op]=pending->output;
-            if(op=="run" || op=="band" || op=="cv" || op=="cf") {d.status=pending->output.value("valid",false)?"solved":"failed";projectDirty=true;}
+            if(op=="run" || op=="band" || op=="cv" || op=="cf") {++d.plotDataRevision;d.status=pending->output.value("valid",false)?"solved":"failed";projectDirty=true;}
             if(op=="edit" || op=="layer") {
                 d.needsRecalculate=true;d.needsBand=true;d.changedAt=std::chrono::steady_clock::now();d.result=Json::object();d.bandResult=Json::object();d.acResults=Json::object();d.status="no results";d.dirty=!d.undo.IsClean();
             }

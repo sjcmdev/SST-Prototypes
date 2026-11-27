@@ -9,6 +9,7 @@
 #include <deque>
 #include <set>
 #include <scaps_core/device_project.hpp>
+#include <sst/plotlab/PlotEditing.hpp>
 namespace SST::ScapsLab {
 using Json = nlohmann::json;
 Json ReadProject(const std::string &path);
@@ -20,6 +21,7 @@ void ChangeSheetDistribution(Json &defect,const std::string &shape,const std::st
 class Operation final : public IJob {
 public:
     Json document, request, output, acResults, workspace;
+    Ref<sst::plotlab::Project> plotSettings;
     Operation(Json d, Json r) : document(std::move(d)), request(std::move(r)) {}
     std::string GetName() const override { return "ScapsLab " + request.at("operation").get<std::string>(); }
     std::string GetType() const override { return "scapslab.operation"; }
@@ -33,6 +35,7 @@ struct DeviceState {
     bool dirty = false, metadataDirty = false, needsBand = false, needsRecalculate = false;
     double biasVoltage_V = 0;
     int selectedLayer = 0, selectedInterface = -1, selectedBias = 0;
+    std::uint64_t plotDataRevision = 0;
     std::chrono::steady_clock::time_point changedAt;
 };
 struct Project {
@@ -70,6 +73,11 @@ public:
     bool autoRecalculateBand = false, autoRecalculate = false, interacting = false, focusLayers = false;
     bool dirty = false, projectDirty = false, preferProjectUndo = false;
     UndoStack projectUndo;
+    Ref<sst::plotlab::Project> plotSettings = CreateRef<sst::plotlab::Project>("ScapsLab axes");
+    Ref<UndoStack> plotUndo = CreateRef<UndoStack>();
+    Ref<CommandRegistry> plotCommands = CreateRef<CommandRegistry>();
+    bool preferPlotUndo = false;
+    sst::plotlab::Id PlotLayer(const std::string& key);
     std::deque<Json> edits;
     std::deque<std::string> runQueue;
     Json batchResponse;
