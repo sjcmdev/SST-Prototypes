@@ -227,6 +227,7 @@ namespace SST::Prototypes::PlotLab
     }
     void Document::New()
     {
+        projectSessionRestored = false;
         Replace(CreateRef<pl::Project>("Untitled"));
         path.clear();
     }
@@ -254,6 +255,13 @@ namespace SST::Prototypes::PlotLab
         }
 #endif
         InstallPythonEvaluator();
+        projectSessionRestored = false;
+        if (auto owner = windows.lock()) {
+            const auto result = owner->LoadProjectSession(source);
+            if (!result) throw std::runtime_error(result.Error().userMessage + ": " + result.Error().technicalDetails);
+            auto session = source; session += L".windows.json";
+            projectSessionRestored = std::filesystem::exists(session);
+        }
     }
     namespace {
     void StoreGraphViews(pl::Project& project,const std::map<pl::Id,plot::PlotViewState>& graphViews) {
@@ -318,6 +326,10 @@ namespace SST::Prototypes::PlotLab
             return saveImports;
         });
         workflowDirty=false;
+        if (auto owner = windows.lock()) {
+            const auto result = owner->SaveProjectSession(destination, owner->CaptureProjectSession());
+            if (!result) throw std::runtime_error(result.Error().userMessage + ": " + result.Error().technicalDetails);
+        }
         importPresetsDirty=false;
         path = destination;
         recovered=false;

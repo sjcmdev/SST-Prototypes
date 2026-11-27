@@ -368,14 +368,71 @@ namespace SST::Prototypes::JFM
 	}
 
 	ArrheniusPlotPanel::ArrheniusPlotPanel(Ref<JFMWorkspaceStore> store)
-		: IPanel("Arrhenius Plots", true), m_Store(std::move(store))
+		: EditorWindow("jfm.arrhenius", "Arrhenius Plots", true, {.duplicable = true}), m_Store(std::move(store))
 	{
 	}
 
-	Ref<IPanel> ArrheniusPlotPanel::Clone() const
+	WindowDuplicate ArrheniusPlotPanel::Duplicate() const
 	{
-		return CreateRef<ArrheniusPlotPanel>(*this);
+		auto copy=CreateRef<ArrheniusPlotPanel>(m_Store);
+        copy->RestoreViewState(CaptureViewState());copy->m_Windows.UseInstanceIdentity();
+        return {copy, {}};
 	}
+
+    std::any ArrheniusPlotPanel::CaptureViewState() const {
+        ViewState state{m_PlotWindows, m_ActivePlotId};
+        for (auto& window : state.windows) window.document = window.document->Clone();
+        return state;
+    }
+    bool ArrheniusPlotPanel::ClearProjectViewSettings() {
+        for(auto& window:m_PlotWindows) {
+            window.document->ClearViewSettings();
+            for(auto& series:window.series) {
+                series.style={};series.tunedStyle={{1.f,.52f,.1f,1.f},5.f,1.5f,2,0,false};
+                for(auto& fit:series.fits) {fit.color=FitLine{}.color;fit.lineWeight=FitLine{}.lineWeight;fit.visible=true;}
+            }
+        }
+        return true;
+    }
+    bool ArrheniusPlotPanel::RestoreViewState(const std::any& value) {
+        if (!value.has_value()) return true;
+        const auto* saved = std::any_cast<ViewState>(&value);
+        if (!saved) return false;
+        auto state = *saved;
+        for (auto& window : state.windows) {
+            window.document = window.document->Clone();
+            m_NextPlotId = std::max(m_NextPlotId, window.id + 1);
+        }
+        m_PlotWindows = std::move(state.windows); m_ActivePlotId = state.active;
+        m_LayoutProject = m_Store->GetActiveProjectHandle(); m_RebuildDockLayout = false;
+        PersistLayout(m_LayoutProject);
+        return true;
+    }
+    std::string ArrheniusPlotPanel::EncodeViewState(const std::any& state) const {
+        return state.has_value() ? nlohmann::json(std::any_cast<const ViewState&>(state)).dump() : std::string{};
+    }
+    std::any ArrheniusPlotPanel::DecodeViewState(const std::string& text) const {
+        if (text.empty()) return {};
+        auto state = nlohmann::json::parse(text).get<ViewState>();
+        std::set<std::uint64_t> ids;
+        for (const auto& window : state.windows) {
+            if (!window.id || window.id == UINT64_MAX || !ids.insert(window.id).second ||
+                window.quantity < 0 || window.quantity >= IM_ARRAYSIZE(QuantityLabels) || window.fitModel < 0 || window.fitModel >= IM_ARRAYSIZE(FitModelLabels) || window.activeSeries < 0 ||
+                (!window.series.empty() && window.activeSeries >= window.series.size())) throw std::invalid_argument("Invalid Arrhenius window state");
+            for (const auto& series : window.series) {
+                ValidateSessionColor(series.style.color);ValidateSessionColor(series.tunedStyle.color);
+                if (series.sourceMode < 0 || series.sourceMode > 1 || series.lower < 0 || series.upper < series.lower ||
+                    !std::isfinite(series.style.pointSize) || !std::isfinite(series.style.lineWeight) || series.style.pointSize < 0 || series.style.lineWeight < 0)
+                    throw std::invalid_argument("Invalid Arrhenius series state");
+                for(const auto& fit:series.fits) {
+                    ValidateSessionColor(fit.color);
+                    if(fit.model<0 || fit.model>=IM_ARRAYSIZE(FitModelLabels) || fit.lower<0 || fit.upper<fit.lower ||
+                        !std::isfinite(fit.lineWeight) || fit.lineWeight<0 || fit.fitX.size()!=fit.fitY.size())throw std::invalid_argument("Invalid Arrhenius fit state");
+                }
+            }
+        }
+        return state;
+    }
 
 	std::vector<JFMCharacteristicRecord> ArrheniusPlotPanel::RecordsForSeries(ProjectHandle project, const JFMSeries &series) const
 	{
@@ -1353,14 +1410,12 @@ namespace SST::Prototypes::JFM
         if (!rendered) for (auto &series : window.series) (void)series.rangeInteraction.Finish();
 	}
 
-	void ArrheniusPlotPanel::Render()
+	void ArrheniusPlotPanel::RenderPlots(bool selector)
 	{
         m_Windows.BeginFrame();
         if (m_Store == nullptr) {
-            if (!IsVisible()) { m_Windows.EndFrame(); return; }
-            bool visible = IsVisible();
-            m_Windows.Render(GetTitle(), visible, 0, [] { ImGui::TextDisabled("Workspace unavailable"); });
-            m_Windows.EndFrame(); SetVisible(visible); return;
+            if (selector) ImGui::TextDisabled("Workspace unavailable");
+            m_Windows.EndFrame(); return;
         }
 
 		const ProjectHandle projectHandle = m_Store->GetActiveProjectHandle();
@@ -1378,9 +1433,7 @@ namespace SST::Prototypes::JFM
 			m_LayoutProject = projectHandle;
 		}
 		const JFMProject snapshot = m_Store->GetProjectSnapshot(projectHandle);
-        if (IsVisible()) {
-            bool visible = IsVisible();
-            m_Windows.Render(GetTitle(), visible, ImGuiWindowFlags_HorizontalScrollbar, [&] {
+        if (selector) {
 				RenderSelector(projectHandle, snapshot);
 				ImGui::Separator();
 				if (m_PlotWindows.empty())
@@ -1410,8 +1463,6 @@ namespace SST::Prototypes::JFM
 					}
 					ImGui::EndTable();
 				}
-            });
-            SetVisible(visible);
         }
 
 		RenderDockspaceHost();

@@ -17,6 +17,7 @@ class DefaultLayout final : public Layer {
     bool done=false, focus=false, force;
 public:
     DefaultLayout(std::vector<Ref<ScapsLab::Panel>> panels,bool force):Layer("ScapsLab layout"),panels(std::move(panels)),force(force) {}
+    void Reset() { done=false;force=true; }
     void OnImGuiRender() override {
         // The deferred Core settings payload must load before the default layout is built.
         if(ImGui::GetFrameCount()<3) return;
@@ -46,7 +47,7 @@ public:
 };
 class ScapsCloseGuard final : public Layer {
     Application &app;ScapsLab::Workflow &w;
-    bool requested=false,saving=false,closing=false;
+    bool requested=false,saving=false,closing=false,startupSession=true;
     std::string opening;
     Path recentPath;
     ScapsLab::Json savedRecent;
@@ -70,6 +71,13 @@ public:
         savedRecent=w.recent;
     }
     void OnImGuiRender() override {
+        if(startupSession && ImGui::GetFrameCount()>=4) {
+            startupSession=false;
+            if(!w.path.empty())if(auto owner=w.windows.lock()) {
+                const auto result=owner->LoadProjectSession(std::filesystem::u8path(w.path));
+                if(!result)w.status=result.Error().userMessage+": "+result.Error().technicalDetails;
+            }
+        }
         w.interacting=ImGui::IsAnyItemActive();
         if(auto *window=glfwGetCurrentContext()) glfwSetWindowTitle(window,(w.project.name+(w.dirty?" *":"")+" - ScapsLab").c_str());
         if(w.recent!=savedRecent) {std::string error;if(TextFileIO::Save(recentPath,w.recent.dump(2),error))savedRecent=w.recent;else w.status=error;}
@@ -143,6 +151,7 @@ void SetupApplication(Application &app) {
         while(w->Busy()) {w->OnUpdate(0);std::this_thread::sleep_for(std::chrono::milliseconds(5));}
     }
     auto &editor=app.GetEditorLayer();
+    w->windows=editor.GetWindows();
     std::vector<std::filesystem::path> examples;if(std::filesystem::exists(ExamplesDirectory())) for(const auto &entry:std::filesystem::directory_iterator(ExamplesDirectory())) if(entry.path().extension()==".scapslab") examples.push_back(entry.path());std::sort(examples.begin(),examples.end());
     const bool galleryMenu=std::getenv("SCAPSLAB_GALLERY_MENU")!=nullptr;
     editor.RegisterMenuRenderer("scapslab.file",[w,examples,galleryMenu](EditorServices &) {
@@ -163,7 +172,11 @@ void SetupApplication(Application &app) {
         auto panel=CreateRef<Panel>(w,v,single); panels.push_back(panel); const auto id=editor.RegisterWindow(panel);
         for(PanelId i=1;i<id;++i) if(auto existing=editor.FindPanel(i).lock();existing && existing->GetTitle()=="Logging Panel") existing->SetVisible(false);
     }
-    if(!single) app.InsertLayerBefore(LayerId::ImGui,CreateUnique<DefaultLayout>(panels,gallery!=nullptr));
+    if(!single) {
+        auto layout=CreateUnique<DefaultLayout>(panels,gallery!=nullptr);
+        editor.GetWindows()->SetDefaultLayout([reset=layout.get()] {reset->Reset();});
+        app.InsertLayerBefore(LayerId::ImGui,std::move(layout));
+    }
     app.InsertLayerBefore(LayerId::ImGui,CreateUnique<ScapsCloseGuard>(app,*w));
     app.InsertLayerBefore(LayerId::ImGui,std::move(state));
 }

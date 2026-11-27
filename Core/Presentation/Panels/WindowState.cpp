@@ -338,39 +338,63 @@ namespace SST
         window->ApplyState(s); return {};
     }
 
-    WindowLayout WindowWorkspace::CaptureLayout() const
+    WindowLayout WindowWorkspace::CaptureLayout() const { return CaptureLayout(true); }
+    WindowLayout WindowWorkspace::CaptureLayout(bool projectViews) const
     {
-        WindowLayout layout; layout.locked = m_Locked;
+        WindowLayout layout; layout.locked = m_Locked; layout.active = m_Active;
         for (const auto &w : Windows()) if (!w->Capabilities().auxiliary)
-            layout.items.push_back({{w->GetId(), w}, w->GetState(), w->CaptureViewState()});
+            layout.items.push_back({{w->GetId(), w}, w->GetState(), projectViews || !w->ProjectViewOnly() ? w->CaptureViewState() : std::any{}});
+        if (std::none_of(layout.items.begin(), layout.items.end(), [&](const auto& item) { return item.entry.id == layout.active; })) layout.active = 0;
         return layout;
     }
-    std::string WindowWorkspace::SaveLayout(const WindowLayout &layout) const
+    bool WindowWorkspace::ClearProjectViewSettings() {
+        bool handled=false;
+        for(const auto& window:Windows()) handled=window->ClearProjectViewSettings() || handled;
+        return handled;
+    }
+    std::string WindowWorkspace::SaveLayout(const WindowLayout &layout, bool projectViews) const
     {
-        nlohmann::json result = {{"version", 1}, {"locked", layout.locked}, {"windows", nlohmann::json::array()}};
+        nlohmann::json result = {{"version", 1}, {"locked", layout.locked}, {"active", layout.active}, {"windows", nlohmann::json::array()}};
         for (const auto &item : layout.items) {
             const auto w = std::static_pointer_cast<EditorWindow>(item.entry.panel);
             result["windows"].push_back({{"id", item.entry.id}, {"type", w->GetType()},
-                {"state", encode(item.state)}, {"view", w->EncodeViewState(item.view)}});
+                {"state", encode(item.state)}, {"view", w->EncodeViewState(projectViews || !w->ProjectViewOnly() ? item.view : std::any{})}});
         }
         return result.dump();
     }
-    std::string WindowWorkspace::Save() const { return SaveLayout(CaptureLayout()); }
-    Result<WindowLayout> WindowWorkspace::ParseLayout(const std::string &json) const
+    std::string WindowWorkspace::Save() const { return SaveLayout(CaptureLayout(false), false); }
+    Result<WindowLayout> WindowWorkspace::ParseLayout(const std::string &json, bool rebind) const
     {
         try {
             const auto document = nlohmann::json::parse(json);
             if (document.at("version") != 1 || !document.at("windows").is_array()) return invalid("Unsupported window layout.").Error();
             WindowLayout layout; layout.locked = document.at("locked").get<bool>();
+            layout.active = document.value("active", WindowId{0});
             std::set<WindowId> ids;
+            std::set<WindowId> runtimeIds;
+            std::map<WindowId,WindowId> rebound;
+            WindowId nextId=1;
+            for(const auto id:m_Panels.GetIds())nextId=std::max(nextId,id+1);
             for (const auto &item : document.at("windows")) {
                 if (!item.at("id").is_number_integer()) return invalid("Window IDs must be integers.").Error();
                 const auto signedId = item.at("id").get<std::int64_t>();
                 if (signedId <= 0 || signedId >= std::numeric_limits<std::int64_t>::max() || !ids.insert(WindowId(signedId)).second)
                     return invalid("Duplicate or invalid window ID in layout.").Error();
-                const auto id = WindowId(signedId);
+                auto id = WindowId(signedId);
                 const auto type = item.at("type").get<std::string>();
                 auto window = Find(id);
+                if(rebind) {
+                    if(window && (window->GetType()!=type || runtimeIds.contains(id)))window.reset();
+                    if(!window)for(const auto& candidate:Windows())if(candidate->GetType()==type && !runtimeIds.contains(candidate->GetId())) {window=candidate;break;}
+                    if(window)id=window->GetId();
+                    else if(m_Panels.Contains(id) || runtimeIds.contains(id)) {
+                        while(m_Panels.Contains(nextId) || runtimeIds.contains(nextId))++nextId;
+                        if(nextId>=std::numeric_limits<std::int64_t>::max())return invalid("Window IDs are exhausted.").Error();
+                        id=nextId++;
+                    }
+                    rebound[WindowId(signedId)]=id;
+                }
+                if(!runtimeIds.insert(id).second)return invalid("Duplicate runtime window ID.").Error();
                 if (window && window->GetType() != type) return invalid("EditorWindow type does not match layout.").Error();
                 if (!window)
                 {
@@ -387,6 +411,8 @@ namespace SST
                 }
                 layout.items.push_back({{id, window}, decode(item.at("state")), window->DecodeViewState(item.at("view").get<std::string>())});
             }
+            if (layout.active && !ids.contains(layout.active)) layout.active = 0;
+            else if(layout.active && rebind)layout.active=rebound.at(layout.active);
             return layout;
         } catch (const std::exception &error) { return invalid(std::string("Invalid window layout: ") + error.what()).Error(); }
     }
@@ -399,7 +425,7 @@ namespace SST
     Result<void> WindowWorkspace::LoadLayout(const WindowLayout &layout)
     {
         try {
-            WindowSnapshot staged; staged.locked = layout.locked;
+            WindowSnapshot staged; staged.locked = layout.locked; staged.active = layout.active;
             std::set<WindowId> ids;
             struct View { Ref<EditorWindow> window; std::any previous, next; };
             std::vector<View> views;

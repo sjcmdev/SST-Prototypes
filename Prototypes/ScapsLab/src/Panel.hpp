@@ -23,6 +23,10 @@ private:
     void Results();
     void Devices();
     void Compare();
+    const char* drawingGraph="";
+    bool BeginGraph(const char*,ImVec2);
+    void ApplyGraphView();
+    void EndGraph();
 };
 }
 

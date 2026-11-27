@@ -3,7 +3,34 @@
 #include "CapLabCommands.hpp"
 #include "Domain/CapLabIS.hpp"
 #include "Domain/CapLabProjectTree.hpp"
+#include "Core/ScientificRuntime/PlotExport/GraphExportUi.hpp"
 namespace SST::Prototypes::CapLab {
+GraphExportSource CapLabGraphExportSource(CapLabWorkflow& state,pl::Id graph) {
+    const auto require=[owner=&state,handle=state.workspace.active]() -> Project& {
+        if(owner->workspace.active!=handle)throw std::invalid_argument("The active project changed; select its graph before exporting");
+        return owner->Document().project;
+    };
+    auto source=EngineGraphExportSource(require().engine,graph);
+    source.settings=[require,graph]{return EngineGraphExportSource(require().engine,graph).settings();};
+    source.snapshot=[require,graph](std::array<double,2> size){return EngineGraphExportSource(require().engine,graph).snapshot(size);};
+    source.validateDestination=[require,graph](const auto& destination){EngineGraphExportSource(require().engine,graph).validateDestination(destination);};
+    source.store=[require,owner=&state](const sst::ui::plot::ExportOptions& options){
+        auto& p=require();const auto& stored=std::get<pl::Folder>(p.engine->object(p.engine->root()).data).exportOptions;
+        if(stored && *stored==options)return;
+        if(p.engine.use_count()>1)p.engine=CloneEngine(*p.engine);
+        StoreGraphExportSettings(*p.engine,options);owner->Document().Changed();
+    };
+    source.clear=[require,owner=&state]{
+        auto& p=require();if(!std::get<pl::Folder>(p.engine->object(p.engine->root()).data).exportOptions)return;
+        if(p.engine.use_count()>1)p.engine=CloneEngine(*p.engine);
+        ClearGraphExportSettings(*p.engine);owner->Document().Changed();
+    };
+    source.clearView=[require,owner=&state]{
+        auto& p=require();if(p.engine.use_count()>1)p.engine=CloneEngine(*p.engine);
+        ClearPlotViewSettings(*p.engine);owner->view={};owner->graphViews.clear();owner->Document().Changed();
+    };
+    return source;
+}
 namespace {
 class RequestCommand final : public ICommand {
 public:

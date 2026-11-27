@@ -80,6 +80,8 @@ namespace SST
         virtual void RevealInProject() {}
         // Captured values are owned C++ view objects; text conversion belongs to layout IO.
         [[nodiscard]] virtual std::any CaptureViewState() const { return {}; }
+        [[nodiscard]] virtual bool ProjectViewOnly() const { return false; }
+        virtual bool ClearProjectViewSettings() { return false; }
         virtual bool RestoreViewState(const std::any &state) { return !state.has_value(); }
         [[nodiscard]] virtual std::string EncodeViewState(const std::any &) const { return {}; }
         [[nodiscard]] virtual std::any DecodeViewState(const std::string &state) const {

@@ -1,5 +1,6 @@
 #include "Presentation/JFMPlotWidgets.hpp"
 #include "Core/PlotExport/PlotEditing.hpp"
+#include "Core/ScientificRuntime/PlotExport/GraphExportUi.hpp"
 #include "IO/JFMPlotExport.hpp"
 #include "Core/ScientificRuntime/PlotExport/PlotExport.hpp"
 #include "Core/Platform/NativeFileDialog.hpp"
@@ -28,6 +29,19 @@ namespace SST::Prototypes::JFM
         auto source=input;source.group=doc.currentGroup;
         const auto id = doc.SetSeries(source, absoluteCurrent);
         (void)id; // Draw once in persisted z-order after all domain series have been refreshed.
+    }
+    bool RenderStoredJFMPlot(JFMPlotDocument& doc) {
+        const auto ids=doc.project.children(doc.layer);if(ids.empty())return false;
+        if(!BeginJFMPlotFrame(doc))return true;
+        std::vector<plot::SeriesEntryView> entries;
+        for(const auto id:ids) {
+            auto entry=doc.project.series(id);entry.id=doc.project.object(id).name+"###"+std::to_string(id);
+            entries.push_back(std::move(entry));
+        }
+        const auto& spec=std::get<pl::Layer>(doc.project.object(doc.layer).data).spec;
+        try {plot::RenderPlot("##stored-jfm-plot",spec,entries.data(),entries.size(),doc.view,doc.preview.metrics,doc.preview.size,&doc.editor);doc.ApplyEdits();}
+        catch(const std::exception& e){ImGui::TextWrapped("Cannot display saved plot: %s",e.what());}
+        ImGui::PopFont();return true;
     }
     void SetupJFMPlotAxes(JFMPlotDocument &doc)
     {
@@ -78,7 +92,8 @@ namespace SST::Prototypes::JFM
             try { if (auto file=OpenFileDialog({"JFM figure", "plotlab"})) doc.Load(file->Native()); }
             catch (const std::exception& e) { doc.exportStatus=e.what(); }
         }
-        if (ImGui::Button("Export SVG/PDF/PNG...")) ImGui::OpenPopup("Publication export");
+        if(ImGui::Button("Export Graph..."))OpenGraphExport(EngineGraphExportSource(doc.engine,doc.graph));
+        ImGui::SameLine();if(ImGui::Button("Figure settings..."))ImGui::OpenPopup("Publication export");
         // Stretch columns need a resolved width inside an auto-sized popup.
         ImGui::SetNextWindowSize({30 * ImGui::GetFontSize(), 0});
         if (ImGui::BeginPopup("Publication export")) {
@@ -100,21 +115,9 @@ namespace SST::Prototypes::JFM
                     }
                 } catch (const std::exception &e) { ImGui::TextWrapped("%s", e.what()); }
             }
-            static int dpi = 300, format = 0;
             auto &status = doc.exportStatus;
-            sst::ui::widgets::Int("Resolution (dpi)", &dpi);
-            sst::ui::widgets::Combo("Format", &format, "SVG\0PDF\0PNG\0");
             try {
                 if (changed) doc.project.change("Publication settings", {o}).apply(doc.project);
-                if (ImGui::Button("Export")) {
-                    const char *formats[] = {"svg", "pdf", "png"};
-                    auto destination = SaveFileDialog({"Publication figure", formats[format]}, (std::string("figure.")+formats[format]).c_str(), JFMPlotExportDirectory());
-                    if (destination) {
-                        auto result = ExportJFMPlot(doc.Snapshot(), destination->Utf8(), formats[format], dpi);
-                        if (result) { doc.exportJob = *result; status = "Export queued"; }
-                        else status = result.Error().userMessage;
-                    }
-                }
             } catch (const std::exception &e) { status = e.what(); }
             if (doc.exportJob) {
                 const auto result = JFMPlotExportStatus(doc.exportJob);

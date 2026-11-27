@@ -58,6 +58,7 @@ namespace SST
             root = SST_PLOTLAB_PYTHON_ROOT;
         if(PythonInterpreter::IsRuntimeInitialized()) InstallWorksheetPython(doc.get(),root);
         auto state = CreateRef<Session>(doc, runtime.jobSystem.lock(), root);
+        doc->windows = application.GetEditorLayer().GetWindows();
         state->selected = doc->project->root();
         auto safe = [state](auto action)
         {

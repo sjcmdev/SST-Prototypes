@@ -164,6 +164,7 @@ namespace SST::Prototypes::JFM
 		void SetProjectPath(Path path);
 		void SetProjectPath(ProjectHandle handle, Path path);
 		void MarkProjectSaved(ProjectHandle handle, Path path, std::uint64_t revision = 0);
+		void MarkProjectUnsaved(ProjectHandle handle);
 		void SetStatusMessage(std::string message);
 		void SetStatusMessage(ProjectHandle handle, std::string message);
 		void SetImportRunning(bool running);

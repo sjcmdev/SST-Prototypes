@@ -1,5 +1,6 @@
 ﻿#include "Presentation/JFMPlotDocument.hpp"
 #include "Core/PlotExport/PlotEditing.hpp"
+#include "Core/ScientificRuntime/PlotExport/GraphExportUi.hpp"
 #include "Presentation/JFMFitMonteCarloWidgets.hpp"
 #include "Analysis/JFMMonteCarloStatistics.hpp"
 #include <algorithm>
@@ -21,7 +22,15 @@ namespace SST::Prototypes::JFM
         project.change("JFM figure", {{graph, project.root(), "Figure", 0, pl::Graph{}},
             {layer, graph, "Axes", 0, pl::Layer{}}, {workbook, project.root(), "Results", 0, pl::Workbook{}}}).apply(project);
     }
-    void JFMPlotDocument::BeginFrame() { active.clear(); rendered.clear(); }
+    void JFMPlotDocument::BeginFrame() {
+        active.clear();rendered.clear();
+        auto source=EngineGraphExportSource(engine,graph,[owner=weak_from_this()](std::array<double,2> size){
+            const auto doc=owner.lock();if(!doc)throw std::invalid_argument("Figure is closed");
+            return pl::snapshotGraph(doc->project,doc->graph,doc->view,size);
+        });
+        source.clearView=[owner=weak_from_this()] { if(auto doc=owner.lock())doc->ClearViewSettings(); };
+        BindGraphExport(editor,std::move(source));
+    }
     pl::Id JFMPlotDocument::SetSeries(const plot::SeriesEntryView &entry, bool absoluteCurrent)
     {
         auto delimiter = entry.id.find("###");
@@ -29,6 +38,25 @@ namespace SST::Prototypes::JFM
         const auto key = delimiter == std::string::npos ? entry.id : entry.id.substr(delimiter);
         const auto name = entry.id.substr(0, delimiter);
         auto found = series.find(key);
+        bool migrated=false;
+        // Older Raw figures included the process-local project handle in each source key.
+        if(legacyRawSources && found==series.end())for(const std::string_view prefix:{"###curve_","##jfm_raw_fit_","##jfm_raw_tuned_","##jfm_raw_prefit_"}) {
+            if(!key.starts_with(prefix))continue;
+            for(auto candidate=series.begin();candidate!=series.end();++candidate) {
+                const std::string_view oldKey=candidate->first;if(!oldKey.starts_with(prefix))continue;
+                const auto rest=oldKey.substr(prefix.size());const auto separator=rest.find('_');
+                if(separator==std::string_view::npos || !separator || rest.substr(separator+1)!=std::string_view(key).substr(prefix.size()) ||
+                    !std::all_of(rest.begin(),rest.begin()+separator,[](unsigned char c){return c>='0' && c<='9';}))continue;
+                bool legacy=false;
+                for(const auto sheet:project.children(workbook))if(project.object(sheet).name==oldKey) {
+                    const auto& metadata=std::get<pl::Worksheet>(project.object(sheet).data).source;
+                    legacy=!metadata.contains("jfm_series_keys") || metadata.at("jfm_series_keys")!="2";break;
+                }
+                if(!legacy)continue;
+                auto node=series.extract(candidate);node.key()=key;found=series.insert(std::move(node)).position;migrated=true;break;
+            }
+            if(migrated)break;
+        }
         pl::Plot source;
         pl::Id id;
         std::vector<pl::Object> changes;
@@ -58,6 +86,7 @@ namespace SST::Prototypes::JFM
         if(!unchanged) {
         pl::Worksheet sheet;
         if (found != series.end()) sheet = std::get<pl::Worksheet>(project.object(source.worksheet).data);
+        if(found==series.end() || migrated)sheet.source["jfm_series_keys"]="2";
         std::vector<double> x, y, error;
         for (std::size_t i = 0; i < entry.data.count; ++i)
         {
@@ -69,7 +98,7 @@ namespace SST::Prototypes::JFM
         const auto oldRows = sheet.rows.size();
         sheet.rows.resize(x.size());
         for (std::size_t i = oldRows; i < sheet.rows.size(); ++i) sheet.rows[i] = project.reserveId();
-        if (found == series.end() || oldRows != sheet.rows.size())
+        if (found == series.end() || oldRows != sheet.rows.size() || migrated)
             changes.push_back({source.worksheet, workbook, key, 0, sheet});
         auto column = [&](pl::Id columnId, const char *label, pl::Role role, std::vector<double> values) {
             if (project.objects().contains(columnId)) {
@@ -86,6 +115,9 @@ namespace SST::Prototypes::JFM
             if (!source.yError) source.yError = project.reserveId();
             column(source.yError, "YError", pl::Role::YError, std::move(error));
         } else { if (source.yError) erase.push_back(source.yError); source.yError = 0; }
+        }
+        if(migrated && unchanged) {
+            auto sheet=project.object(source.worksheet);sheet.name=key;std::get<pl::Worksheet>(sheet.data).source["jfm_series_keys"]="2";changes.push_back(std::move(sheet));
         }
         source.kind = entry.kind;
         const auto previous=lastInput.find(id);
@@ -145,10 +177,33 @@ namespace SST::Prototypes::JFM
             if (!result) editor.error = result.Error().technicalDetails;
         }
     }
-    void JFMPlotDocument::Save(const std::filesystem::path& path) const { project.save(path); }
+    void JFMPlotDocument::Save(const std::filesystem::path& path) const { Clone()->project.save(path); }
     void JFMPlotDocument::Load(const std::filesystem::path& path)
     {
-        auto loaded = pl::Project::load(path);
+        RestoreProject(pl::Project::load(path));
+    }
+    Ref<JFMPlotDocument> JFMPlotDocument::Clone() const
+    {
+        auto copy = CreateRef<JFMPlotDocument>();
+        auto snapshot = project.operationSnapshot();
+        auto object = snapshot->object(layer);
+        std::get<pl::Layer>(object.data).view = view;
+        snapshot->change("Capture plot view", {std::move(object)}).apply(*snapshot);
+        copy->RestoreProject(std::move(*snapshot));
+        copy->lastInput = lastInput; copy->baseSpec = baseSpec;
+        return copy;
+    }
+    void JFMPlotDocument::ClearViewSettings() {
+        ClearPlotViewSettings(project);view={};baseSpec.reset();
+        std::vector<pl::Object> changes;
+        for(const auto& [id,input]:lastInput) if(project.objects().contains(id)) {
+            auto object=project.object(id);auto& plot=std::get<pl::Plot>(object.data);
+            plot.style=input.style;plot.visible=input.visible;changes.push_back(std::move(object));
+        }
+        if(!changes.empty())project.change("Restore domain plot styles",std::move(changes)).apply(project);
+    }
+    void JFMPlotDocument::RestoreProject(pl::Project loaded)
+    {
         pl::Id loadedGraph=0, loadedLayer=0, loadedWorkbook=0;
         for (const auto& [id,object] : loaded.objects()) {
             if (std::holds_alternative<pl::Graph>(object->data)) { if (loadedGraph) throw std::invalid_argument("Expected one JFM figure"); loadedGraph=id; }
@@ -163,6 +218,11 @@ namespace SST::Prototypes::JFM
         }
         for (auto sheet : loaded.children(loadedWorkbook)) if (!sources.contains(loaded.object(sheet).name)) sources[loaded.object(sheet).name]=loaded.reserveId();
         project=std::move(loaded); graph=loadedGraph; layer=loadedLayer; workbook=loadedWorkbook;
+        legacyRawSources=false;
+        for(const auto sheet:project.children(workbook)) {
+            const auto& metadata=std::get<pl::Worksheet>(project.object(sheet).data).source;
+            if(!metadata.contains("jfm_series_keys") || metadata.at("jfm_series_keys")!="2")legacyRawSources=true;
+        }
         series=std::move(sources); lastInput.clear(); baseSpec.reset(); active.clear(); rendered.clear();
         view=std::get<pl::Layer>(project.object(layer).data).view;
         editor={}; editUndo->Clear();

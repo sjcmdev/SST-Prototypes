@@ -692,7 +692,7 @@ namespace SST::Prototypes::JFM
         doc.SetSeries({"Measurement###raw", {x,y,3}});
         doc.SetSeries({"Fit###fit", {x,y,3}});
         doc.EndFrame({});
-        for (const char *format : {"svg", "pdf", "png"}) {
+        for (const char *format : {"svg", "pdf", "png", "eps", "jpeg", "tiff", "bmp", "webp"}) {
             auto destination = FileSystem::TempDirectoryPath() / (std::string("sst-jfm-j2.") + format);
             nlohmann::json request = {{"operation","export"},{"project",nlohmann::json::parse(doc.project.toJson())},
                 {"graph_id",doc.graph},{"ranges",{-1,3,0,4}},{"width_mm",80},{"height_mm",60},
@@ -728,6 +728,8 @@ namespace SST::Prototypes::JFM
             } while (std::chrono::steady_clock::now() < deadline);
             ASSERT_EQ(JFMPlotExportStatus(id.get<JobId>())->status, JobStatus::Completed);
             EXPECT_GT(std::filesystem::file_size(destination), 500);
+            if(const auto* directory=std::getenv("SST_PLOT_EXPORT_ARTIFACT_DIR"))
+                std::filesystem::copy_file(destination,std::filesystem::path(directory)/(std::string("jfm.")+format),std::filesystem::copy_options::overwrite_existing);
             std::filesystem::remove(destination);
         }
 #else

@@ -15,6 +15,8 @@ namespace SST {
 namespace {
 namespace nb = nanobind;
 nb::module_ PreparePython() {
+        // A native app may reach export before any domain module initializes nanobind.
+        nb::module_::import_("sst_application");
         auto paths = nb::module_::import_("sys").attr("path");
         auto append = [&](const std::filesystem::path& path) {
             const auto raw = path.u8string();
@@ -53,7 +55,6 @@ void ExportPlotsJson(JobContext& context, std::span<const PlotExportRequest> req
     context.ThrowIfCancellationRequested();
 #if DS_PYTHON_CAPI_AVAILABLE
     if (!PythonInterpreter::IsRuntimeInitialized()) throw std::runtime_error("Embedded Python is unavailable");
-    // ponytail: PlotLab keeps its paused app copy; migrate it to this exporter when work resumes.
     // Acquire only the GIL: Python callers release it while holding Core's outer scope mutex.
     namespace nb = nanobind;
     nb::gil_scoped_acquire gil;
@@ -63,12 +64,17 @@ void ExportPlotsJson(JobContext& context, std::span<const PlotExportRequest> req
         nb::list exports;
         for (const auto& request : requests) {
             nb::dict item;
-            item["snapshot"] = request.pythonSnapshot ? request.pythonSnapshot() :
-                json.attr("loads")(nb::str(request.snapshotJson.c_str()));
+            // Conversion belongs to this Python renderer binding, never the C++ job path.
+            item["snapshot"] = request.snapshot ? json.attr("loads")(nb::str(sst::plotlab::snapshotJson(*request.snapshot).c_str())) :
+                request.pythonSnapshot ? request.pythonSnapshot() : json.attr("loads")(nb::str(request.snapshotJson.c_str()));
             const auto raw = request.destination.u8string();
             item["destination"] = nb::str(reinterpret_cast<const char*>(raw.c_str()));
             item["format"] = nb::str(request.format.c_str());
             item["dpi"] = nb::float_(request.dpi);
+            nb::dict options;
+            options["quality"]=request.options.quality;options["transparent"]=request.options.transparent;
+            item["options"]=options;
+            item["background"]=nb::make_tuple(request.options.background[0],request.options.background[1],request.options.background[2]);
             exports.append(item);
         }
         const std::function<bool()> cancelled = [&] { return context.IsCancellationRequested(); };
@@ -81,6 +87,21 @@ void ExportPlotsJson(JobContext& context, std::span<const PlotExportRequest> req
 #else
     (void)requests;
     throw std::runtime_error("Rebuild with embedded Python to export graphs");
+#endif
+}
+std::vector<unsigned char> RenderPlotClipboardDib(const sst::plotlab::GraphSnapshot& snapshot,double dpi,const std::array<float,3>& background) {
+#if DS_PYTHON_CAPI_AVAILABLE
+    if(!PythonInterpreter::IsRuntimeInitialized())throw std::runtime_error("Embedded Python is unavailable");
+    nb::gil_scoped_acquire gil;
+    try {
+        const auto exporter=PreparePython();
+        auto value=nb::module_::import_("json").attr("loads")(nb::str(sst::plotlab::snapshotJson(snapshot).c_str()));
+        auto bytes=nb::cast<nb::bytes>(exporter.attr("clipboard_dib")(value,dpi,nb::make_tuple(background[0],background[1],background[2])));
+        const auto* begin=reinterpret_cast<const unsigned char*>(bytes.c_str());
+        return {begin,begin+bytes.size()};
+    }catch(const nb::python_error& error){throw std::runtime_error(error.what());}
+#else
+    (void)snapshot;(void)dpi;(void)background;throw std::runtime_error("Image clipboard requires embedded Python");
 #endif
 }
 }

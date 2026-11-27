@@ -1,11 +1,13 @@
 ﻿#include "Workflow.hpp"
 #include "Core/ScientificRuntime/Python/PythonApi.hpp"
 #if DS_PYTHON_CAPI_AVAILABLE
+#include "Core/PlotExport/PlotEditingPython.hpp"
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 namespace nb=nanobind;
 NB_MODULE(sst_scapslab, m) {
     using namespace SST; using namespace SST::ScapsLab;
+    struct PlotHost {};PlotEditingPython::Bind<PlotHost>(m);
     nb::class_<Workflow>(m,"Session")
         .def("__init__",[](Workflow *self,const std::string &document) {
             auto parsed=Json::parse(document);if(parsed.is_null()) parsed=ReadProject(SCAPSLAB_PROJECT);

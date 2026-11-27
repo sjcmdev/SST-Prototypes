@@ -258,6 +258,58 @@ namespace SST::Prototypes::JFM
         return {copy, {}};
 	}
 
+    std::any RawPlotPanel::CaptureViewState() const {
+        std::vector<PlotArea> areas;
+        const auto project = m_Store->GetActiveProjectHandle();
+        for(const auto& area:m_PlotAreas)if(area.project==project) {
+            auto& saved=areas.emplace_back(area);saved.document=area.document->Clone();
+        }
+        return areas;
+    }
+    bool RawPlotPanel::ClearProjectViewSettings() {
+        const auto defaults=m_Settings?m_Settings->GetSnapshot():JFMUserSettings{};
+        for(auto& area:m_PlotAreas)if(area.project==m_Store->GetActiveProjectHandle()) {
+            area.scale=defaults.defaultPlotSemiLog?PlotScale::SemiLog:PlotScale::Linear;
+            area.showLegend=defaults.defaultPlotShowLegend;area.autoFit=defaults.defaultPlotAutoFit;area.fitPadding=defaults.defaultPlotFitPadding;
+            for(auto& group:area.groups) {group.gradientStart={.15f,.75f,1.f,1.f};group.gradientEnd={1.f,.12f,.55f,1.f};ApplyColorRange(group);}
+            area.document->ClearViewSettings();
+        }
+        return true;
+    }
+    bool RawPlotPanel::RestoreViewState(const std::any& state) {
+        if (!state.has_value()) return true;
+        const auto* areas = std::any_cast<std::vector<PlotArea>>(&state);
+        if (!areas) return false;
+        auto restored = *areas;
+        const auto project = m_Store->GetActiveProjectHandle();
+        std::erase_if(m_PlotAreas, [this,project](const auto& area) { return area.project == project || !m_Store->GetProjectRevision(area.project); });
+        for (auto& area : restored) {
+            area.project = project; area.document = area.document->Clone();
+            if(std::any_of(m_PlotAreas.begin(),m_PlotAreas.end(),[&](const auto& existing){return existing.id==area.id;}))area.id=m_NextPlotAreaId++;
+            m_NextPlotAreaId = std::max(m_NextPlotAreaId, area.id + 1);
+            m_PlotAreas.push_back(std::move(area));
+        }
+        return true;
+    }
+    std::string RawPlotPanel::EncodeViewState(const std::any& state) const {
+        return state.has_value() ? nlohmann::json(std::any_cast<const std::vector<PlotArea>&>(state)).dump() : std::string{};
+    }
+    std::any RawPlotPanel::DecodeViewState(const std::string& text) const {
+        if (text.empty()) return {};
+        auto areas = nlohmann::json::parse(text).get<std::vector<PlotArea>>();
+        std::set<std::uint64_t> ids;
+        for (const auto& area : areas) {
+            if (!area.id || area.id == UINT64_MAX || !ids.insert(area.id).second ||
+                int(area.scale) < 0 || int(area.scale) > 1 || !std::isfinite(area.fitPadding) || area.fitPadding < 0 || area.fitPadding > 1)
+                throw std::invalid_argument("Invalid saved Raw plot state");
+            for(const auto& group:area.groups) {
+                ValidateSessionColor(group.gradientStart);ValidateSessionColor(group.gradientEnd);
+                for(const auto& [id,color]:group.colors)ValidateSessionColor(color);
+            }
+        }
+        return areas;
+    }
+
 	RawPlotPanel::PlotArea RawPlotPanel::CreatePlotArea(ProjectHandle project)
 	{
 		PlotArea area;
@@ -738,7 +790,7 @@ namespace SST::Prototypes::JFM
 			const float top = viewport->WorkPos.y + ImGui::GetFrameHeightWithSpacing();
 			const float height = viewport->WorkSize.y - 2.0f * ImGui::GetFrameHeightWithSpacing();
             // Sibling windows must be submitted even while the plot tab is inactive.
-			const std::string curvesTitle = area.title + " Curves###jfm_raw_plot_curves_" + std::to_string(area.id);
+			const std::string curvesTitle = area.title + " Curves###jfm_raw_plot_curves_" + std::to_string(area.document->project.id());
 			if (area.curvesWindowVisible)
 			{
 				ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x, top), ImGuiCond_FirstUseEver);
@@ -922,7 +974,7 @@ namespace SST::Prototypes::JFM
 
 			ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + listWidth + gap, top), ImGuiCond_FirstUseEver);
 			ImGui::SetNextWindowSize(ImVec2(viewport->WorkSize.x - listWidth - gap, height), ImGuiCond_FirstUseEver);
-			const std::string windowTitle = area.title + "###jfm_raw_plot_window_" + std::to_string(area.id);
+			const std::string windowTitle = area.title + "###jfm_raw_plot_window_" + std::to_string(area.document->project.id());
 			const bool rendered = m_Windows.Render(windowTitle, plotVisible, 0, [&] {
 
 			ImGui::PushID(static_cast<int>(area.id));
@@ -1123,7 +1175,7 @@ namespace SST::Prototypes::JFM
 						if (area.hoveredCharacteristicId == id)
 							rawSpec.LineWeight = plotSettings.hoveredCurveLineWeight;
 						const std::string curveLabel = group.title + " / " + shortName(characteristic->second.info)
-							+ "###curve_" + std::to_string(area.project) + "_" + group.key + "_" + std::to_string(id);
+							+ "###curve_" + group.key + "_" + std::to_string(id);
 						AddJFMPlotSeries(*area.document, {curveLabel.c_str(), {x.data(), rawY.data(), static_cast<std::size_t>(count)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(rawSpec)}, area.scale == PlotScale::SemiLog);
 						const auto fitCurve = m_Store->GetFitCurve({area.project, id});
 						if (plotSettings.showFitCurves && fitCurve)
@@ -1145,7 +1197,7 @@ namespace SST::Prototypes::JFM
 								fitSpec.LineColor = toVec4(plotSettings.fitCurveColor);
 								fitSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.fitCurveLineWeight;
 								fitSpec.Flags = ImPlotItemFlags_NoLegend;
-								const std::string fitLabel = "##jfm_raw_fit_" + std::to_string(area.project) + "_" + group.key + "_" + std::to_string(id);
+								const std::string fitLabel = "##jfm_raw_fit_" + group.key + "_" + std::to_string(id);
 								AddJFMPlotSeries(*area.document, {fitLabel.c_str(), {fitX->data(), fitY->data(), static_cast<std::size_t>(fitCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(fitSpec)}, area.scale == PlotScale::SemiLog);
 							}
 						}
@@ -1178,7 +1230,7 @@ namespace SST::Prototypes::JFM
 								tunedSpec.LineColor = toVec4(plotSettings.tunedCurveColor);
 								tunedSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.tunedCurveLineWeight;
 								tunedSpec.Flags = ImPlotItemFlags_NoLegend;
-								const std::string tunedLabel = "##jfm_raw_tuned_" + std::to_string(area.project) + "_" + group.key + "_" + std::to_string(id);
+								const std::string tunedLabel = "##jfm_raw_tuned_" + group.key + "_" + std::to_string(id);
 								AddJFMPlotSeries(*area.document, {tunedLabel.c_str(), {tunedX.data(), tunedY.data(), static_cast<std::size_t>(tunedCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(tunedSpec)}, area.scale == PlotScale::SemiLog);
 							}
 						}
@@ -1206,7 +1258,7 @@ namespace SST::Prototypes::JFM
 								prefitSpec.LineColor = toVec4(plotSettings.prefitCurveColor);
 								prefitSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.prefitCurveLineWeight;
 								prefitSpec.Flags = ImPlotItemFlags_NoLegend;
-								const std::string prefitLabel = "##jfm_raw_prefit_" + std::to_string(area.project) + "_" + group.key + "_" + std::to_string(id);
+								const std::string prefitLabel = "##jfm_raw_prefit_" + group.key + "_" + std::to_string(id);
 								AddJFMPlotSeries(*area.document, {prefitLabel.c_str(), {prefitX->data(), prefitY->data(), static_cast<std::size_t>(curveCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(prefitSpec)}, area.scale == PlotScale::SemiLog);
 							}
 						}

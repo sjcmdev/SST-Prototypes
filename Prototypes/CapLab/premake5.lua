@@ -43,7 +43,7 @@
         kind "WindowedApp"
         entrypoint "mainCRTStartup"
         systemversion "latest"
-        buildoptions { "/utf-8" }
+        buildoptions { "/utf-8", "/bigobj" }
 
     filter "system:windows"
         defines { "DS_PLATFORM_WINDOWS" }
@@ -104,7 +104,7 @@ project "CapLabTests"
 
     filter { "system:windows", "action:vs2022" }
         systemversion "latest"
-        buildoptions { "/utf-8" }
+        buildoptions { "/utf-8", "/bigobj" }
 
     filter "system:windows"
         defines { "DS_PLATFORM_WINDOWS" }

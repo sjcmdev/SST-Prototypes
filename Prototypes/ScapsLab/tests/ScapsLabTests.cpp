@@ -1,6 +1,7 @@
 ﻿#include <gtest/gtest.h>
 #include "Workflow.hpp"
 #include "Core/IO/TextFileIO.hpp"
+#include "Core/ScientificRuntime/PlotExport/NativeGraphJson.hpp"
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
 #include <scaps_core/api.hpp>
 #include <scaps_core/device_project_yaml.hpp>
@@ -14,6 +15,36 @@ Json Execute(Workflow &w,const Json &r) {
     while(w.Busy()) {w.OnUpdate(0); std::this_thread::sleep_for(std::chrono::milliseconds(1));} return w.response;
 }
 std::filesystem::path Temp(const char *name) {return std::filesystem::temp_directory_path()/name;}
+}
+TEST(ScapsLab,GraphViewAndExportSettingsSurviveProjectSaveAndFreshWorkflow) {
+    Workflow original(CreateRef<JobSystem>(nullptr,1));original.Current().document=ReadProject(SCAPSLAB_PROJECT);
+    NativeGraphState view;view.ranges={-2,3,1e-5,2e-3};view.saved=true;view.xFlags=8;
+    view.visibility={{"Device##stable-device",false}};view.legendLocation=5;
+    original.Current().plotViews["10.I-V compare"]=view;
+    sst::ui::plot::ExportOptions settings;settings.format="tiff";settings.dpi=254;settings.quality=83;settings.transparent=true;
+    original.Current().exportSettings=settings;
+    const auto path=Temp("orp5-view-export-roundtrip.scapslab");
+    ASSERT_TRUE(Execute(original,{{"operation","project_save"},{"path",path.string()}}).at("ok"));
+    Workflow reopened(CreateRef<JobSystem>(nullptr,1));
+    ASSERT_TRUE(Execute(reopened,{{"operation","project_load"},{"path",path.string()}}).at("ok"));
+    ASSERT_TRUE(reopened.Current().exportSettings);EXPECT_EQ(*reopened.Current().exportSettings,settings);
+    const auto& saved=reopened.Current().plotViews.at("10.I-V compare");
+    EXPECT_EQ(saved.ranges,view.ranges);EXPECT_EQ(saved.visibility,view.visibility);EXPECT_EQ(saved.xFlags,8);
+    EXPECT_EQ(saved.legendLocation,5);EXPECT_FALSE(saved.restored);
+    const auto originalId=reopened.Current().id;
+    ASSERT_TRUE(Execute(reopened,{{"operation","device_duplicate"}}).at("ok"));
+    EXPECT_EQ(reopened.Current().plotViews.at("10.I-V compare").ranges,view.ranges);
+    reopened.Current().plotViews.at("10.I-V compare").ranges.minX=-9;
+    EXPECT_EQ(reopened.Device(originalId).plotViews.at("10.I-V compare").ranges.minX,-2);
+    std::filesystem::remove(path);
+}
+TEST(ScapsLab,NativeGraphFileCodecRejectsMalformedRangesAndEnums) {
+    auto encoded=EncodeNativeGraph({});encoded["ranges"]={0,1,0,true};
+    EXPECT_THROW(DecodeNativeGraph(encoded),std::invalid_argument);
+    encoded=EncodeNativeGraph({});encoded["x_scale"]=4;
+    EXPECT_THROW(DecodeNativeGraph(encoded),std::invalid_argument);
+    encoded=EncodeNativeGraph({});encoded["x_flags"]=(std::uint64_t{1}<<32)+8;
+    EXPECT_THROW(DecodeNativeGraph(encoded),std::invalid_argument);
 }
 TEST(ScapsLab,YamlFullMappingRoundtrip) {
     auto d=ReadProject(SCAPSLAB_PROJECT);

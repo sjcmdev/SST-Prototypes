@@ -71,10 +71,11 @@ namespace SST::Prototypes::JFM
         try {
             if (!snapshot) throw std::invalid_argument("Missing graph snapshot");
             const auto publication = size.value_or(JFMPlotSize{snapshot->widthMm, snapshot->heightMm});
-            if ((format != "svg" && format != "pdf" && format != "png") || path.empty()
+            bool supported=false;for(auto name:sst::ui::plot::exportFormats)supported|=format==name;
+            if (!supported || path.empty()
                 || !std::isfinite(dpi) || dpi <= 0 || !std::isfinite(publication.widthMm) || publication.widthMm <= 0
                 || !std::isfinite(publication.heightMm) || publication.heightMm <= 0)
-                throw std::invalid_argument("Expected SVG/PDF/PNG, a destination, positive width_mm, height_mm and dpi");
+                throw std::invalid_argument("Expected a supported image format, a destination, positive width_mm, height_mm and dpi");
             auto jobs = Jobs(); auto commands = Commands();
             auto id = CreateRef<JobId>(0);
             auto job = CreateRef<ExportJob>(); job->snapshot = std::move(snapshot); job->path = path; job->format = format; job->dpi = dpi; job->size = publication;

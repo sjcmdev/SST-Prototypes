@@ -20,6 +20,9 @@ namespace SST::Prototypes::JFM
         void SetSpec(sst::ui::plot::PlotSpec);
         void Save(const std::filesystem::path&) const;
         void Load(const std::filesystem::path&);
+        void RestoreProject(sst::plotlab::Project);
+        [[nodiscard]] Ref<JFMPlotDocument> Clone() const;
+        void ClearViewSettings();
         void ApplyEdits();
         sst::ui::plot::PlotEditorState editor;
         std::string currentGroup;
@@ -41,6 +44,7 @@ namespace SST::Prototypes::JFM
         struct InputStyle { std::string name; sst::ui::plot::SeriesStyle style; bool visible; };
         std::map<sst::plotlab::Id,InputStyle> lastInput;
         std::optional<sst::ui::plot::PlotSpec> baseSpec;
+        bool legacyRawSources = false;
     };
     sst::ui::plot::Bounds PopulateJFMMonteCarloPlot(JFMPlotDocument &,
         const JFMMonteCarloScatterStatistics &, const JFMMonteCarloScatterPlotOptions &,

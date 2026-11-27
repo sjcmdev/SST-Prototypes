@@ -486,12 +486,57 @@ def build_figure(snapshot, dpi=300, _figure=None):
     return fig
 
 
-def export_graph(snapshot, destination, format, dpi=300, background=None):
+def _raster_image(fig, pixels, dpi, background="white", transparent=False):
+    from PIL import Image
+    fig.set_size_inches([(v + 1e-7)/dpi for v in pixels])
+    fig.patch.set_facecolor("none" if transparent else background)
+    if transparent:
+        for axis in fig.axes: axis.patch.set_facecolor("none")
+    fig.canvas.draw()
+    rendered = Image.fromarray(np.asarray(fig.canvas.buffer_rgba()))
+    return rendered if transparent else rendered.convert("RGB")
+
+
+def clipboard_dib(snapshot, dpi=300, background="white"):
+    """Windows CF_DIB bytes from the same publication canvas as file export."""
+    from io import BytesIO
+    pixels = [math.floor(v*dpi/25.4 + 0.5) for v in (snapshot["width_mm"], snapshot["height_mm"])]
+    if not math.isfinite(dpi) or not 0 < dpi <= 9600 or min(pixels) < 1 or max(pixels) > 65500 or math.prod(pixels) > 100000000:
+        raise ValueError("Invalid clipboard image dimensions or DPI")
+    with _export_lock:
+        fig = build_figure(snapshot, dpi)
+        try:
+            image = _raster_image(fig, pixels, dpi, background)
+            stream = BytesIO(); image.save(stream, format="BMP", dpi=(dpi, dpi))
+            return stream.getvalue()[14:]
+        finally: fig.clear()
+
+
+def export_graph(snapshot, destination, format, dpi=300, background=None, *, options=None):
     """Return the rendered limits, useful to verify the embedded C++ boundary."""
+    from PIL import Image, features
+    options = {} if options is None else options
+    if not isinstance(options, dict) or set(options) - {"quality", "transparent"}:
+        raise ValueError("Encoder options must contain only quality and transparent")
+    if not isinstance(options.get("transparent", False), bool):
+        raise ValueError("Transparent must be a boolean")
+    quality = options.get("quality", 95)
+    if isinstance(quality, bool) or not isinstance(quality, int) or not 1 <= quality <= 100:
+        raise ValueError("Image quality must be an integer from 1 to 100")
+    if isinstance(dpi, bool) or not math.isfinite(dpi) or not 0 < dpi <= 9600:
+        raise ValueError("DPI must be finite, positive and at most 9600")
     format = format.lower()
     if format == "jpg": format = "jpeg"
-    if format not in ("svg", "pdf", "png", "jpeg", "eps"):
-        raise ValueError("Supported export formats: SVG, PDF, PNG, JPEG, EPS")
+    if format == "tif": format = "tiff"
+    raster = format in ("png", "jpeg", "tiff", "bmp", "webp")
+    if not raster and format not in ("svg", "pdf", "eps"):
+        raise ValueError("Supported export formats: SVG, PDF, PNG, JPEG, EPS, TIFF, BMP, WebP")
+    if format == "webp" and not features.check("webp"):
+        raise ValueError("This Pillow installation does not support WebP")
+    pixels = [math.floor(v*dpi/25.4 + 0.5) for v in (snapshot["width_mm"], snapshot["height_mm"])]
+    if min(pixels) < 1 or max(pixels) > 65500 or math.prod(pixels) > 100000000:
+        raise ValueError("Graph export must contain 1 to 100 million pixels, at most 65500 per side")
+    transparent = bool(options.get("transparent", False)) and format in ("png", "tiff")
     if format == "jpeg":
         if background is None or not mpl.colors.is_color_like(background):
             raise ValueError("JPEG requires an explicit opaque background")
@@ -502,25 +547,46 @@ def export_graph(snapshot, destination, format, dpi=300, background=None):
                          "savefig.bbox": None, "path.simplify": False}):
         fig = build_figure(snapshot, dpi)
         if format == "eps":
-            # PostScript has no alpha; composite fills against the chosen opaque page.
+            # PostScript has no alpha; composite colors against the chosen opaque page.
             page = np.array(mpl.colors.to_rgb(background or "white"))
+            for line in fig.findobj(Line2D):
+                alpha = line.get_alpha()
+                for getter, setter in ((line.get_color, line.set_color),
+                                       (line.get_markerfacecolor, line.set_markerfacecolor),
+                                       (line.get_markeredgecolor, line.set_markeredgecolor)):
+                    color = getter()
+                    if mpl.colors.is_color_like(color):
+                        rgba = mpl.colors.to_rgba(color, alpha)
+                        if rgba[3] < 1:
+                            setter(rgba[3]*np.array(rgba[:3])+(1-rgba[3])*page)
+                line.set_alpha(None)
             for axis in fig.axes:
                 for artist in axis.patches:
                     alpha = artist.get_alpha()
                     if alpha is not None and alpha < 1:
                         artist.set_facecolor(alpha*np.array(artist.get_facecolor()[:3])+(1-alpha)*page)
                         artist.set_alpha(1)
-        if format in ("png", "jpeg"):
+        if raster:
             # Agg truncates fractional pixels. Round the requested physical size.
-            pixels = [math.floor(v*dpi/25.4 + 0.5) for v in (snapshot["width_mm"], snapshot["height_mm"])]
             fig.set_size_inches([(v + 1e-7)/dpi for v in pixels])
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(prefix=f".{destination.name}.", suffix=f".{format}",
                                              dir=destination.parent, delete=False) as stream:
                 temporary = Path(stream.name)
-                fig.savefig(stream, format=format, dpi=dpi, bbox_inches=None,
-                            **({"facecolor": background, "transparent": False} if format == "jpeg" else {}))
+                if raster:
+                    # Every raster encoder consumes the same Agg pixels, including legends/insets/colorbars.
+                    rendered = _raster_image(fig, pixels, dpi, background or "white", transparent)
+                    encoding = {"dpi": (dpi, dpi)}
+                    if format == "tiff": encoding["compression"] = "tiff_lzw"
+                    if format in ("jpeg", "webp"): encoding["quality"] = quality
+                    if format == "webp":
+                        exif = Image.Exif()
+                        exif[282] = dpi; exif[283] = dpi; exif[296] = 2
+                        encoding["exif"] = exif
+                    rendered.save(stream, format=format.upper(), **encoding)
+                else:
+                    fig.savefig(stream, format=format, dpi=dpi, bbox_inches=None)
                 stream.flush(); os.fsync(stream.fileno())
             os.replace(temporary, destination)
             limits = tuple(snapshot["ranges"]) if fig.axes[0].name == "3d" else (*fig.axes[0].get_xlim(), *fig.axes[0].get_ylim())
@@ -545,7 +611,7 @@ def export_plots(exports, cancelled=lambda: False):
                 fd, name = tempfile.mkstemp(prefix=".sst-plot-", dir=path.parent)
                 os.close(fd)
                 staged.append(Path(name))
-                export_graph(item["snapshot"], name, item["format"], item["dpi"], item.get("background"))
+                export_graph(item["snapshot"], name, item["format"], item["dpi"], item.get("background"), options=item.get("options"))
             commit_files(list(zip(staged, destinations)), cancelled)
     finally:
         for temporary in staged:
