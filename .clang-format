@@ -9,7 +9,7 @@ ColumnLimit: 120
 Standard: Latest
 
 BreakBeforeBraces: Allman
-RemoveBracesLLVM: true
+RemoveBracesLLVM: false
 
 AllowShortIfStatementsOnASingleLine: Never
 AllowShortLoopsOnASingleLine: false
@@ -17,10 +17,6 @@ AllowShortCaseLabelsOnASingleLine: false
 AllowShortBlocksOnASingleLine: Never
 AllowShortFunctionsOnASingleLine: Empty
 
-BreakBeforeBraces: Custom
-BraceWrapping:
-  AfterFunction: true
-  SplitEmptyFunction: false
 
 
 IndentCaseLabels: true
