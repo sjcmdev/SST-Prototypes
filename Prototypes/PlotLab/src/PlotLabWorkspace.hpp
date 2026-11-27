@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <sst/ui/Plot/Editor.hpp>
 #include "Core/JobSystem/JobSystem.hpp"
 #include "Core/Layer.hpp"
@@ -7,6 +7,7 @@
 #include "PlotLabExport.hpp"
 #include "ImportPanel.hpp"
 #include <set>
+#include <sst/ui/Worksheet/ColumnMenu.hpp>
 #include <imgui.h>
 
 namespace SST::Prototypes::PlotLab
@@ -164,9 +165,14 @@ namespace SST::Prototypes::PlotLab
         void SelectColumn(pl::Id, pl::Id, bool extend, bool toggle);
         void SelectCell(pl::Id, pl::Id, pl::Id, bool extend);
         void ColumnMenu(pl::Id);
+        void ColumnAction(pl::Id, sst::ui::worksheet::ColumnMenuResult);
+        void ApplyColumnSettings(const std::vector<pl::Id>&, pl::ColumnSettings);
+        std::vector<pl::Id> metadataColumns, removeColumns, copyColumns;
+        bool formatOnly = false;
+        pl::Id copySource = 0, copyDestination = 0;
+        std::string copyName = "Copied columns";
         void HeaderMenu(pl::Id);
         void MaskSelection(pl::Id, bool);
-        void MoveColumn(pl::Id, int);
         void FillSelection(pl::Id, bool);
         void CopySelection(pl::Id);
         void PasteSelection(pl::Id, const char*);

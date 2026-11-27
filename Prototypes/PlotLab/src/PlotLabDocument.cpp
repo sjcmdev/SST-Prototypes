@@ -377,7 +377,7 @@ namespace SST::Prototypes::PlotLab
             {
                 bool dependent = remove.contains(o->parent);
                 if (const auto *p = std::get_if<pl::Plot>(&o->data))
-                    for (auto input : {p->worksheet, p->x, p->y, p->z, p->yError, p->label})
+                    for (auto input : {p->worksheet, p->x, p->y, p->z, p->yError, p->label, p->xError, p->xErrorPlus, p->yErrorPlus})
                         dependent |= input && remove.contains(input);
                 if (const auto *c = std::get_if<pl::Column>(&o->data))
                 {
@@ -512,7 +512,11 @@ namespace SST::Prototypes::PlotLab
             throw std::invalid_argument("Choose a 2D plot type; use the X/Y/Z gallery for spatial data");
         auto& p = *project; const auto columns = p.children(sheet);
         for (auto column : selected) if (std::find(columns.begin(), columns.end(), column) == columns.end()) throw std::invalid_argument("Selected column belongs to another worksheet");
-        for (auto column : selected) if (std::get<pl::Column>(p.object(column).data).role == pl::Role::X) explicitX = column;
+        for (auto column : selected) {
+            const auto role=std::get<pl::Column>(p.object(column).data).role;
+            if(role==pl::Role::X)explicitX=column;
+            if(role==pl::Role::YError && !error)error=column;
+        }
         auto group = undo->ScopedGroup(graph ? "Add Plot to Layer" : "Plot selected columns");
         bool added = false;
         try {
@@ -526,7 +530,7 @@ namespace SST::Prototypes::PlotLab
                 const auto layer = addedSeries?p.object(addedSeries).parent:pl::activeLayer(p,graph);
                 auto o = p.object(addedSeries ? addedSeries : p.children(layer).front()); auto& series = std::get<pl::Plot>(o.data);
                 series.kind = kind; series.style.color = plot::ScientificColor(p.children(layer).size() - 1);
-                series.style.marker = kind == plot::SeriesKind::Line || kind == plot::SeriesKind::Column ? plot::Marker::None : plot::Marker::Circle;
+                series.style.marker = kind == plot::SeriesKind::Line || kind == plot::SeriesKind::Column || kind >= plot::SeriesKind::HorizontalStep ? plot::Marker::None : plot::Marker::Circle;
                 series.style.markerAuto = false; series.group = "Worksheet selection";
                 if(kind==plot::SeriesKind::Box)series.style.offsetX=static_cast<double>(p.children(layer).size()-1);
                 if(kind==plot::SeriesKind::Waterfall) {const auto& values=std::get<std::vector<double>>(c.values);double lo=0,hi=0;for(double value:values)if(std::isfinite(value)){lo=std::min(lo,value);hi=std::max(hi,value);}series.style.offsetY=(hi>lo?hi-lo:1)*.2*(p.children(layer).size()-1);}
@@ -543,7 +547,7 @@ namespace SST::Prototypes::PlotLab
             const auto result = group.Commit(); if (!result) throw std::runtime_error(result.Error().technicalDetails);
             for(auto column:selected)if(std::get<pl::Column>(p.object(column).data).role!=pl::Role::X) {
                 const auto x=explicitX?explicitX:p.pairedX(column);
-                const char* names[]={"line","scatter","line+symbol","error","surface","scatter3d","line3d","heatmap","column","bar","stacked-column","percent-column","stacked-bar","percent-bar","histogram","box","area","waterfall","error-band"};const char* name=names[static_cast<int>(kind)];
+                const char* names[]={"line","scatter","line+symbol","error","surface","scatter3d","line3d","heatmap","column","bar","stacked-column","percent-column","stacked-bar","percent-bar","histogram","box","area","waterfall","error-band","horizontal-step","vertical-step","spline"};const char* name=names[static_cast<int>(kind)];
                 if(x)RecordPython("plot(project.by_id("+std::to_string(x)+"), project.by_id("+std::to_string(column)+"), kind='"+name+"')");
             }
             return graph;

@@ -404,7 +404,7 @@ def build_figure(snapshot, dpi=300, _figure=None):
         if x.ndim != 1 or y.shape != x.shape:
             raise ValueError("Series must have equal length one-dimensional X/Y data")
         kind = series["kind"]
-        if kind in range(9, 19):
+        if kind in range(9, 22):
             chart = series.get("chart")
             if chart is None:
                 raise ValueError("Chart requires the shared typed geometry")

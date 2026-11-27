@@ -5779,8 +5779,8 @@
       "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
       "rule": "python",
       "line": 191,
-      "code": "RecordPython(\"project.by_id(\"+std::to_string(work->request.column)+\").set_values(\"+PythonString(work->request.source)+\", mode='python')\");",
-      "sha256": "0a7c5130ca9cadd9741ee4f492d380f53b93b070367c6f2297b358b3fdeaecf2",
+      "code": "RecordPython(\"project.by_id(\"+std::to_string(id)+\").set_values(\"+PythonString(work->request.source)+\", mode='python')\");",
+      "sha256": "4f734464d42a38ce087956b3e6e4ebac56a8072ef94782e55daef5cd61327c2f",
       "count": 1,
       "reason": "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
     },

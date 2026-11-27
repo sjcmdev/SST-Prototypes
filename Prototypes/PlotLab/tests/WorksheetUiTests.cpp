@@ -4,6 +4,7 @@
 #include <implot.h>
 #include <implot_internal.h>
 #include <sst/plotlab/PlotEditing.hpp>
+#include <sst/plotlab/GraphTemplates.hpp>
 #include <cmath>
 #include <chrono>
 #include <thread>
@@ -15,6 +16,9 @@ using namespace SST;
 using namespace SST::Prototypes::PlotLab;
 namespace SST::Prototypes::PlotLab {
 struct WorkspaceTestAccess {
+    static void ColumnAction(WorkspacePanel& panel,pl::Id sheet,sst::ui::worksheet::ColumnMenuResult action){panel.ColumnAction(sheet,action);}
+    static const auto& MetadataColumns(const WorkspacePanel& panel){return panel.metadataColumns;}
+    static void CloseDialogs(WorkspacePanel& panel){panel.metadata=panel.remove=panel.copySource=panel.operationsSheet=0;panel.removeColumns.clear();}
     static auto& View(WorkspacePanel& panel, pl::Id sheet) { return panel.sheetViews[sheet]; }
     static void SelectColumn(WorkspacePanel& panel, pl::Id sheet, pl::Id col, bool shift = false, bool ctrl = false) { panel.SelectColumn(sheet, col, shift, ctrl); }
     static void SelectCell(WorkspacePanel& panel, pl::Id sheet, pl::Id col, pl::Id row, bool shift = false) { panel.SelectCell(sheet, col, row, shift); }
@@ -53,9 +57,13 @@ protected:
     WorkspacePanel panel{session};
     pl::Id sheet = 0;
     std::vector<pl::Id> columns, rows;
+    std::string clipboard;
     void SetUp() override {
         ImGui::CreateContext();
         ImPlot::CreateContext();
+        auto& platform=ImGui::GetPlatformIO();platform.Platform_ClipboardUserData=&clipboard;
+        platform.Platform_GetClipboardTextFn=[](ImGuiContext*){return static_cast<std::string*>(ImGui::GetPlatformIO().Platform_ClipboardUserData)->c_str();};
+        platform.Platform_SetClipboardTextFn=[](ImGuiContext*,const char* text){*static_cast<std::string*>(ImGui::GetPlatformIO().Platform_ClipboardUserData)=text;};
         auto& io = ImGui::GetIO(); io.IniFilename = nullptr; io.DisplaySize = {1400, 900}; io.DeltaTime = 1.f / 60;
         io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
         io.ConfigDebugHighlightIdConflicts = true;
@@ -773,4 +781,106 @@ TEST_F(WorksheetUi, PublicationLegendReservesPageSpaceWithoutChangingPreview) {
         EXPECT_GE(box[0],0);EXPECT_LE(box[0]+box[2],width);
         EXPECT_GE(box[1],0);EXPECT_LE(box[1]+box[3],60*72/25.4);
     }
+}
+
+TEST_F(WorksheetUi, ColumnMenuBatchActionsHaveOneUndoAndKeepSelection) {
+    using A=sst::ui::worksheet::ColumnAction;
+    WorkspaceTestAccess::SelectColumn(panel,sheet,columns[1]);WorkspaceTestAccess::SelectColumn(panel,sheet,columns[2],true);
+    const auto perform=[&](A action){WorkspaceTestAccess::ColumnAction(panel,sheet,{action});};
+    for(auto action:{A::X,A::Y,A::Z,A::YError,A::XError,A::Label,A::Disregard,A::Categorical,A::Rows,A::Uniform,A::Normal,A::Alphabet,A::Hide,A::First,A::Last,A::Left,A::Right,A::Insert,A::Clear}) {
+        const bool towardEnd=action==A::Last || action==A::Right;
+        WorkspaceTestAccess::SelectColumn(panel,sheet,columns[towardEnd?0:1]);WorkspaceTestAccess::SelectColumn(panel,sheet,columns[towardEnd?1:2],true);
+        const auto depth=undo->GetUndoDepth();perform(action);EXPECT_EQ(undo->GetUndoDepth(),depth+1)<<static_cast<int>(action);
+        ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc->project->children(sheet),columns);
+        Frame();EXPECT_FALSE(std::get<pl::Column>(doc->project->object(columns[1]).data).hidden);
+        EXPECT_EQ(WorkspaceTestAccess::View(panel,sheet).columns,(std::set<pl::Id>{columns[towardEnd?0:1],columns[towardEnd?1:2]}));
+    }
+    const auto depth=undo->GetUndoDepth();perform(A::Copy);EXPECT_EQ(undo->GetUndoDepth(),depth);
+    perform(A::Cut);EXPECT_EQ(undo->GetUndoDepth(),depth+1);ASSERT_TRUE(undo->Undo());
+    perform(A::Properties);EXPECT_EQ(WorkspaceTestAccess::MetadataColumns(panel).size(),2u);
+    perform(A::Values);EXPECT_TRUE(WorkspaceTestAccess::ValuesDialog(panel));
+}
+TEST_F(WorksheetUi, RightHeaderClickSelectsAndOpensMenuIncludingShiftRange) {
+    auto* table=Table();ASSERT_NE(table,nullptr);
+    const float y=table->OuterRect.Min.y+ImGui::GetTextLineHeight()/2+3;
+    const auto point=[&](int column){return ImVec2((table->Columns[column].MinX+table->Columns[column].MaxX)/2,y);};
+    Click(point(2),1);EXPECT_EQ(WorkspaceTestAccess::View(panel,sheet).columns,(std::set<pl::Id>{columns[1]}));
+    ASSERT_GT(GImGui->OpenPopupStack.Size,0);Click({1280,770});
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift,true);Frame();Click(point(3),1);
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift,false);Frame();
+    EXPECT_EQ(WorkspaceTestAccess::View(panel,sheet).columns,(std::set<pl::Id>{columns[1],columns[2]}));
+    EXPECT_GT(GImGui->OpenPopupStack.Size,0);
+}
+TEST_F(WorksheetUi, MultiColumnPythonFormulaPublishesOneUndoAndRejectsInvalidTargetAtomically) {
+    EnsureWorksheetPython();PythonRequest request;request.action=PythonAction::Formula;request.worksheet=sheet;request.column=columns[1];request.columns={columns[1],columns[2]};request.source="A * 2";
+    const auto depth=undo->GetUndoDepth();const auto result=doc->WaitPython(doc->SubmitPython(request));ASSERT_TRUE(result.ok)<<result.error;doc->project->recompute().wait();
+    EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+    for(auto id:request.columns)EXPECT_EQ(std::get<pl::Column>(doc->project->object(id).data).values,pl::Values(std::vector<double>{2,4,6,8,10}));
+    ASSERT_TRUE(undo->Undo());doc->project->recompute().wait();
+    for(auto id:request.columns)EXPECT_FALSE(std::get<pl::Column>(doc->project->object(id).data).formula);
+    request.columns.push_back(doc->project->root());const auto failed=doc->WaitPython(doc->SubmitPython(request));EXPECT_FALSE(failed.ok);EXPECT_EQ(undo->GetUndoDepth(),depth);
+}
+TEST_F(WorksheetUi, ColumnMenuStepAndSplineProduceUndoableExportGeometry) {
+    using A=sst::ui::worksheet::ColumnAction;
+    WorkspaceTestAccess::SelectColumn(panel,sheet,columns[1]);WorkspaceTestAccess::SelectColumn(panel,sheet,columns[2],true);
+    for(auto kind:{plot::SeriesKind::HorizontalStep,plot::SeriesKind::VerticalStep,plot::SeriesKind::Spline}) {
+        const auto depth=undo->GetUndoDepth();WorkspaceTestAccess::ColumnAction(panel,sheet,{A::Plot,kind});EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+        const auto graph=session->selected;ASSERT_TRUE(std::holds_alternative<pl::Graph>(doc->project->object(graph).data));
+        GraphFrame(graph);GraphFrame(graph);const auto snapshot=doc->SnapshotGraph(graph);ASSERT_EQ(snapshot->series.size(),2u);
+        for(const auto& curve:snapshot->series){ASSERT_TRUE(curve.chart);EXPECT_FALSE(curve.chart->paths.empty());}
+        const auto templateFile=std::filesystem::temp_directory_path()/"orp4-template.json";
+        pl::saveGraphTemplate(pl::captureGraphTemplate(*doc->project,graph),templateFile);
+        const auto restored=pl::loadGraphTemplate(templateFile);ASSERT_FALSE(restored.layers.empty());EXPECT_EQ(restored.layers.front().series.front().kind,kind);std::filesystem::remove(templateFile);
+        ASSERT_TRUE(undo->Undo());EXPECT_FALSE(doc->project->objects().contains(graph));
+    }
+}
+
+TEST_F(WorksheetUi, ColumnDialogActionsRenderWithoutIdConflictsAndMultiPanelIsAtomic) {
+    using A=sst::ui::worksheet::ColumnAction;
+    WorkspaceTestAccess::SelectColumn(panel,sheet,columns[1]);WorkspaceTestAccess::SelectColumn(panel,sheet,columns[2],true);
+    for(auto action:{A::CopyTo,A::Delete,A::Values,A::Properties,A::Format,A::SortColumnAscending,A::SortColumnDescending,A::SortColumnCustom,A::SortSheetAscending,A::SortSheetDescending,A::SortSheetCustom,A::Normalize,A::Frequency,A::Statistics}) {
+        WorkspaceTestAccess::ColumnAction(panel,sheet,{action});Frame(true);Frame(true);Key(ImGuiKey_Escape,false,false,true);WorkspaceTestAccess::CloseDialogs(panel);
+    }
+    const auto depth=undo->GetUndoDepth();WorkspaceTestAccess::ColumnAction(panel,sheet,{A::MultiPanel});EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+    const auto graph=session->selected;const auto layers=doc->project->children(graph);ASSERT_EQ(layers.size(),2u);
+    for(auto layer:layers)EXPECT_EQ(doc->project->children(layer).size(),1u);
+    GraphFrame(graph);GraphFrame(graph);ASSERT_TRUE(undo->Undo());EXPECT_FALSE(doc->project->objects().contains(graph));
+}
+
+TEST_F(WorksheetUi, PasteRespectsDisjointColumnsAndRepeatsOneClipboardColumnAtomically) {
+    WorkspaceTestAccess::SelectColumn(panel,sheet,columns[0]);WorkspaceTestAccess::SelectColumn(panel,sheet,columns[2],false,true);
+    const auto depth=undo->GetUndoDepth();WorkspaceTestAccess::Paste(panel,sheet,"10\t20\n30\t40");EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+    const auto first=[&](pl::Id id){return std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(id).data).values).front();};
+    EXPECT_DOUBLE_EQ(first(columns[0]),10);EXPECT_DOUBLE_EQ(first(columns[2]),20);EXPECT_DOUBLE_EQ(first(columns[1]),1);ASSERT_TRUE(undo->Undo());
+    WorkspaceTestAccess::Paste(panel,sheet,"7\n8");EXPECT_DOUBLE_EQ(first(columns[0]),7);EXPECT_DOUBLE_EQ(first(columns[2]),7);EXPECT_DOUBLE_EQ(first(columns[1]),1);ASSERT_TRUE(undo->Undo());
+    EXPECT_THROW(WorkspaceTestAccess::Paste(panel,sheet,"1\t2\t3"),std::invalid_argument);EXPECT_EQ(undo->GetUndoDepth(),depth);
+}
+
+TEST_F(WorksheetUi, CutCellRangePreservesOtherRowsAndUndoesOnce) {
+    WorkspaceTestAccess::SelectCell(panel,sheet,columns[1],rows[1]);WorkspaceTestAccess::SelectCell(panel,sheet,columns[2],rows[2],true);
+    const auto depth=undo->GetUndoDepth();WorkspaceTestAccess::ColumnAction(panel,sheet,{sst::ui::worksheet::ColumnAction::Cut});EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+    for(auto id:{columns[1],columns[2]}) {
+        const auto& values=std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(id).data).values);
+        EXPECT_DOUBLE_EQ(values[0],1);EXPECT_TRUE(std::isnan(values[1]));EXPECT_TRUE(std::isnan(values[2]));EXPECT_DOUBLE_EQ(values[3],4);
+    }
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(clipboard,"2\t2\n3\t3");
+}
+
+TEST_F(WorksheetUi, DeletingAnAsymmetricErrorColumnIncludesItsPlotAndUndoesOnce) {
+    const auto graph=doc->PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line);
+    const auto plotId=doc->project->children(doc->project->children(graph).front()).front();
+    const auto plus=doc->AddColumn(sheet);doc->Execute(doc->project->setCells(plus,0,std::vector<double>(rows.size(),.5)));
+    auto object=doc->project->object(plotId);auto& curve=std::get<pl::Plot>(object.data);curve.xError=columns[2];curve.xErrorPlus=plus;
+    doc->Execute(doc->project->change("Asymmetric errors",{object}));
+    for(auto id:{columns[2],plus}) {const auto dependents=doc->RemovalIds(id);EXPECT_NE(std::find(dependents.begin(),dependents.end(),plotId),dependents.end());}
+    const auto depth=undo->GetUndoDepth();doc->Delete(plus);EXPECT_EQ(undo->GetUndoDepth(),depth+1);EXPECT_FALSE(doc->project->objects().contains(plotId));
+    ASSERT_TRUE(undo->Undo());EXPECT_TRUE(doc->project->objects().contains(plotId));EXPECT_TRUE(doc->project->objects().contains(plus));
+}
+
+TEST_F(WorksheetUi, FreshNumericColumnPlotsWithAutomaticXWithoutChangingItsDesignation) {
+    const auto column=doc->AddColumn(sheet);doc->Execute(doc->project->setCells(column,0,std::vector<double>{2,4,6,8,10}));
+    WorkspaceTestAccess::SelectColumn(panel,sheet,column);const auto depth=undo->GetUndoDepth();
+    WorkspaceTestAccess::ColumnAction(panel,sheet,{sst::ui::worksheet::ColumnAction::Plot,plot::SeriesKind::Line});EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+    const auto graph=session->selected,curve=doc->project->children(doc->project->children(graph).front()).front();EXPECT_EQ(std::get<pl::Plot>(doc->project->object(curve).data).x,columns[0]);
+    EXPECT_EQ(std::get<pl::Column>(doc->project->object(column).data).role,pl::Role::None);ASSERT_TRUE(undo->Undo());EXPECT_FALSE(doc->project->objects().contains(graph));
 }

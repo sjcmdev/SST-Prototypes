@@ -314,14 +314,21 @@ public:
             } else {
                 Document evaluator(CreateRef<CommandRegistry>(),CreateRef<UndoStack>(),CreateRef<EventBus>());
                 evaluator.Open(snapshot,{});evaluator.pythonTrusted=true;evaluator.InstallPythonEvaluator();
+                const auto targets=request.columns.empty()?std::vector<pl::Id>{request.column}:request.columns;
+                for(auto target:targets) {
+                context.ThrowIfCancellationRequested();
+                if(snapshot->object(target).parent!=request.worksheet || !std::holds_alternative<pl::Column>(snapshot->object(target).data))throw std::invalid_argument("Formula column belongs to another worksheet");
                 formula=request.formula;formula.expression=request.source;formula.language=pl::FormulaLanguage::Python;
-                const auto& previous=std::get<pl::Column>(snapshot->object(request.column).data).formula;
+                const auto& previous=std::get<pl::Column>(snapshot->object(target).data).formula;
                 if(previous && previous->language==pl::FormulaLanguage::Python)formula.parameterBindings=previous->parameterBindings;
                 auto [values,reads,references]=Evaluate(snapshot->objects(),request.worksheet,formula,context.GetStopToken(),request.timeoutSeconds,20,snapshot.get());
                 formula.bindings=std::move(reads);formula.parameterBindings=std::move(references);formula.bindingDiagnostic.clear();
                 result.preview.assign(values.begin(),values.begin()+std::min(values.size(),std::size_t{20}));
                 if(request.action==PythonAction::Formula) {
-                    snapshot->worksheetEdit(pl::SetColumnValues{request.column,formula,false}).apply(*snapshot);
+                    auto operation=snapshot->worksheetEdit(pl::SetColumnValues{target,formula,false});
+                    // Publication needs an unapplied copy on the model-owner thread.
+                    operations.push_back(operation);operation.apply(*snapshot);
+                }
                 }
             }
             context.ThrowIfCancellationRequested();result.ok=true;
@@ -405,15 +412,16 @@ const PythonResult& Document::PollPython(JobId job) {
     if(result.ok && (work->base!=project || work->revision!=project->revision())) {result.ok=false;result.error="Project changed during Python execution; run again";result.errorCode=PythonErrorCode::Conflict;}
     if(result.ok && work->importPresetChanges && importPresets!=work->importPresets){result.ok=false;result.error="Import presets changed during Python execution; run again";result.errorCode=PythonErrorCode::Conflict;}
     if(result.ok)try {
-        if((work->request.action==PythonAction::Script || work->request.action==PythonAction::Console) && !work->operations.empty()) {
+        if(!work->operations.empty()) {
             project->acceptScriptSnapshot(*work->snapshot);
             auto group=undo->ScopedGroup("Python script");const auto automatic=project->autoRecompute();project->setAutoRecompute(false);
             try {for(auto& operation:work->operations)Execute(std::move(operation));auto committed=group.Commit();if(!committed)throw std::runtime_error(committed.Error().technicalDetails);}
             catch(...) {const auto cancelled=group.Cancel();project->setAutoRecompute(automatic);if(!cancelled)throw std::runtime_error(cancelled.Error().technicalDetails);throw;}
             project->setAutoRecompute(automatic);
-        } else if(work->request.action==PythonAction::Formula) {
-            Execute(project->worksheetEdit(pl::SetColumnValues{work->request.column,std::move(work->formula),false}));
-            RecordPython("project.by_id("+std::to_string(work->request.column)+").set_values("+PythonString(work->request.source)+", mode='python')");
+        }
+        if(work->request.action==PythonAction::Formula) {
+            for(auto id:work->request.columns.empty()?std::vector<pl::Id>{work->request.column}:work->request.columns)
+                RecordPython("project.by_id("+std::to_string(id)+").set_values("+PythonString(work->request.source)+", mode='python')");
         }
         if(work->request.action==PythonAction::Script || work->request.action==PythonAction::Console) {
             if(work->importPresetChanges){importPresets=std::move(*work->importPresetChanges);importPresetsDirty=true;}

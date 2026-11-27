@@ -5,7 +5,7 @@ struct Session;
 class PlotWorkflowPanel {
 public:
     explicit PlotWorkflowPanel(Session&);
-    void OpenMap(pl::Id worksheet);
+    void OpenMap(pl::Id worksheet, plot::SeriesKind kind = plot::SeriesKind::Heatmap, std::span<const pl::Id> selected = {});
     void EditMap(pl::Id graph);
     void OpenAnalysis(pl::Id worksheet);
     void OpenTemplates() {templatesOpen=true;}
