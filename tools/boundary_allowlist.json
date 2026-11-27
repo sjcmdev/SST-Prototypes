@@ -4905,11 +4905,11 @@
     {
       "file": "Core/PlotExport/PlotEditingPython.hpp",
       "rule": "python",
-      "line": 80,
-      "code": ".def(\"edit\",&S::Edit,nb::arg(\"layer_id\"),nb::arg(\"request\"))",
-      "sha256": "2f9e9910c94f5032933852bd1e18a0462276aae8675b5a25568280a9ae1dc571",
+      "line": 116,
+      "code": ".def(\"edit\",&S::Edit,nb::arg(\"layer_id\"),nb::arg(\"request\"),",
+      "sha256": "1d883d355bc1ca7106f86bb908043beb611d792a95f28687438ba285ac8594b8",
       "count": 2,
-      "reason": "Nanobind-only PlotSession/edit/snapshot boundary. JSON/dict conversion occurs here; UI and engine edits use typed PlotEdit and Core Commands/Undo."
+      "reason": "Existing nanobind PlotSession entry; orp2 documents the typed page/layer/type requests at the binding edge."
     },
     {
       "file": "Core/PlotExport/PlotEditingPython.hpp",
@@ -6701,6 +6701,24 @@
       "sha256": "f357fd7ab0bb027a1bb559ff0ef8bd3497fc6294e5631045513dbdb3606ba1ed",
       "count": 1,
       "reason": "Axis global-default settings file edge: parse only after TextFileIO::Load, serialize only for atomic TextFileIO::Save. Runtime edits pass typed AxisSpec."
+    },
+    {
+      "file": "Core/PlotExport/PlotEditing.cpp",
+      "rule": "text-json",
+      "line": 28,
+      "code": "sst::ui::plot::SetDefaultPlotDefaults(sst::plotlab::edges::plotDefaults(nlohmann::json::parse(text)));",
+      "sha256": "dda1da6536337a6ae6837e05e03259fe0f95d1f2f2e568fbbb2791a433b54fc6",
+      "count": 1,
+      "reason": "orp2 global plot defaults file edge: TextFileIO load/save only; runtime appearance edits remain typed."
+    },
+    {
+      "file": "Core/PlotExport/PlotEditing.cpp",
+      "rule": "text-json",
+      "line": 63,
+      "code": "if(!TextFileIO::Save(Path{path},sst::plotlab::edges::plotDefaults(next).dump(2),error)) throw std::runtime_error(error);",
+      "sha256": "e533bf04d247c501a8c16d3463452b35cca5fa97dd2a7b9adba5925b138cc04b",
+      "count": 1,
+      "reason": "orp2 global plot defaults file edge: TextFileIO load/save only; runtime appearance edits remain typed."
     }
   ],
   "known-debt": [

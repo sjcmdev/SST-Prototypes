@@ -319,6 +319,9 @@ def build_figure(snapshot, dpi=300):
     font_path, family = resolve_font(snapshot["font_family"], snapshot.get("font_file", ""))
     font = FontProperties(family=family, fname=font_path, size=snapshot["font_pt"])
     fig = Figure(figsize=(width / 25.4, height / 25.4), dpi=dpi)
+    page_background = snapshot.get("page_background", (0, 0, 0, -1))
+    if page_background[3] >= 0:
+        fig.set_facecolor(page_background)
     FigureCanvasAgg(fig)
     three = any(e["kind"] in (4, 5, 6) for e in snapshot["series"])
     heatmap = any(e["kind"] == 7 for e in snapshot["series"])
@@ -329,6 +332,9 @@ def build_figure(snapshot, dpi=300):
         raise ValueError("Use one surface/heatmap grid per plot")
     ax = fig.add_axes(snapshot.get("data_frame", (0.16, 0.20, 0.66 if any(e["kind"] in (4, 7) for e in snapshot["series"]) else 0.78, 0.72)),
                       projection="3d" if three else None)
+    layer_background = snapshot.get("layer_background", (0, 0, 0, -1))
+    if layer_background[3] >= 0:
+        ax.set_facecolor(layer_background)
     if three:
         ax.set_proj_type("ortho")
         ax.set_box_aspect((1, 1, 1))

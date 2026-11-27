@@ -21,8 +21,7 @@ NB_MODULE(sst_scapslab, m) {
         .def("edit_axes",[](Workflow& s,sst::plotlab::Id layer,nb::dict request) {
             try {
                 const auto edit=SST::PlotEditingPython::Decode(SST::PlotEditingPython::Request(request),*s.plotSettings,layer);
-                const auto result=ExecutePlotEdit(*s.plotCommands,s.plotSettings,layer,edit,[&s] {s.projectDirty=true;s.RefreshDirty();});
-                s.preferPlotUndo=true;
+                const auto result=s.EditPlot(layer,edit);
                 return SST::PlotEditingPython::Response(result?Json{{"ok",true},{"error",nullptr}}:Json{{"ok",false},{"error",{{"code",result.Error().code},{"message",result.Error().technicalDetails}}}});
             } catch(const std::exception& e) {return SST::PlotEditingPython::Response(Json{{"ok",false},{"error",{{"code","plot.edit.invalid"},{"message",e.what()}}}});}
         })

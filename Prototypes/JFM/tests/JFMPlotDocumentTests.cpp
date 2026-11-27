@@ -357,3 +357,17 @@ TEST(JFMUIFix, AutoFitUsesCurrentVisibleFinitePointsAcrossLinearAndLogFrames) {
         ImPlot::EndPlot();doc.EndFrame(spec);ImGui::End();ImGui::Render();
     }
 }
+
+namespace SST::Prototypes::JFM {
+TEST(JFMPlotDocumentTests, SharedDetailsTypeStyleAndPageSurviveDomainRefresh) {
+    JFMPlotDocument doc;const double x[]={0,1,2},y[]={1,2,3};
+    doc.BeginFrame();const auto id=doc.SetSeries({"Measured J-V###stable",{x,y,3}});doc.EndFrame({});
+    const auto tree=pl::describePlotDetails(doc.project,doc.layer);
+    auto appearance=tree.layers.front().plots.front().appearance;appearance.kind=plot::SeriesKind::Scatter;appearance.style.lineWidthPt=3;
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Details;edit.details={{id,tree.layers.front().plots.front().appearance,appearance}};
+    doc.editor.pending.push_back(edit);doc.ApplyEdits();
+    doc.BeginFrame();EXPECT_EQ(doc.SetSeries({"Measured J-V###stable",{x,y,3}}),id);doc.EndFrame({});
+    EXPECT_EQ(doc.project.series(id).kind,plot::SeriesKind::Scatter);EXPECT_EQ(doc.project.series(id).style.lineWidthPt,3);
+    EXPECT_TRUE(doc.editUndo->CanUndo());ASSERT_TRUE(doc.editUndo->Undo());EXPECT_EQ(doc.project.series(id).kind,plot::SeriesKind::Line);
+}
+}

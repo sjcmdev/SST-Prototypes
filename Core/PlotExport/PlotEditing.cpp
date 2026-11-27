@@ -9,6 +9,7 @@
 #include "Core/App/Managers/ConfigManager.hpp"
 #include "Core/IO/TextFileIO.hpp"
 #include <sst/ui/Plot/AxisJson.hpp>
+#include <sst/plotlab/edges/PlotDefaultsJson.hpp>
 #include <nlohmann/json.hpp>
 
 namespace SST {
@@ -16,12 +17,16 @@ namespace { WeakRef<EventBus> plotEvents; }
 void ConfigurePlotEditingNotifications(WeakRef<EventBus> events) {
     plotEvents = std::move(events);
     const auto path=ConfigManager::GetUserSettingsPath(Path{}).Native().parent_path()/"axis-defaults.json";
-    if(!std::filesystem::exists(path)) return;
-    try {
+    if(std::filesystem::exists(path)) try {
         std::string text,error;if(!TextFileIO::Load(Path{path},text,error)) throw std::runtime_error(error);
         const auto defaults=nlohmann::json::parse(text);
         sst::ui::plot::SetDefaultAxisSpecs(sst::ui::plot::DecodeAxis(defaults.at("horizontal")),sst::ui::plot::DecodeAxis(defaults.at("vertical")));
     } catch(const std::exception& error) {DS_LOG_WARN("Cannot load axis defaults: {}",error.what());}
+    const auto plotPath=path.parent_path()/"plot-defaults.json";
+    if(std::filesystem::exists(plotPath)) try {
+        std::string text,error;if(!TextFileIO::Load(Path{plotPath},text,error)) throw std::runtime_error(error);
+        sst::ui::plot::SetDefaultPlotDefaults(sst::plotlab::edges::plotDefaults(nlohmann::json::parse(text)));
+    } catch(const std::exception& error) {DS_LOG_WARN("Cannot load plot defaults: {}",error.what());}
 }
 Result<void> SavePlotAxisDefault(sst::ui::plot::AxisSide side,const sst::ui::plot::AxisSpec& axis) {
     namespace plot=sst::ui::plot;
@@ -41,6 +46,23 @@ Result<void> SavePlotAxisDefault(sst::ui::plot::AxisSide side,const sst::ui::plo
         std::string error;if(!TextFileIO::Save(Path{path},defaults.dump(2),error)) throw std::runtime_error(error);
         plot::SetDefaultAxisSpecs(std::move(x),std::move(y));return {};
     } catch(const std::exception& error) {return StructuredError{ErrorCategory::IO,Severity::Error,"Cannot save axis defaults",error.what(),{},"PlotEditing","plot.defaults.save"};}
+}
+Result<void> SavePlotDetailsDefault(const sst::ui::plot::PlotEdit& edit) {
+    namespace plot=sst::ui::plot;
+    const auto before=plot::DefaultPlotDefaults();auto next=before;
+    try {
+        for(const auto& change:edit.details) std::visit([&](const auto& value) {
+            using T=std::decay_t<decltype(value)>;
+            if constexpr(std::is_same_v<T,plot::PageSpec>) next.page=value;
+            else if constexpr(std::is_same_v<T,plot::LayerAppearance>) {next.background=value.background;next.legend=value.legend;next.equalAspect=value.equalAspect;next.frame=value.frame;}
+            else next.style=value.style;
+        },change.after);
+        plot::SetDefaultPlotDefaults(next);plot::SetDefaultPlotDefaults(before);
+        const auto path=ConfigManager::GetUserSettingsPath(Path{}).Native().parent_path()/"plot-defaults.json";
+        std::string error;
+        if(!TextFileIO::Save(Path{path},sst::plotlab::edges::plotDefaults(next).dump(2),error)) throw std::runtime_error(error);
+        plot::SetDefaultPlotDefaults(std::move(next));return {};
+    } catch(const std::exception& error) {return StructuredError{ErrorCategory::IO,Severity::Error,"Cannot save plot defaults",error.what(),{},"PlotEditing","plot.defaults.save"};}
 }
 ImFont* ResolvePlotPreviewFont(const std::string& family, const std::string& file) {
     static std::map<std::string,ImFont*> fonts;
@@ -125,6 +147,7 @@ private:
 Result<void> ExecutePlotEdit(CommandRegistry& commands, Ref<sst::plotlab::Project> project,
                              sst::plotlab::Id layer, const sst::ui::plot::PlotEdit& edit,
                              std::function<void()> changed) {
+    if(edit.kind==sst::ui::plot::PlotEditKind::DetailsDefault) return SavePlotDetailsDefault(edit);
     if(edit.kind==sst::ui::plot::PlotEditKind::AxisDefault && edit.axis) return SavePlotAxisDefault(edit.side,*edit.axis);
     const CommandID id{"plot.edit"};
     if (!commands.HasCommand(id)) {

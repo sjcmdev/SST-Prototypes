@@ -74,9 +74,9 @@ public:
     bool dirty = false, projectDirty = false, preferProjectUndo = false;
     UndoStack projectUndo;
     Ref<sst::plotlab::Project> plotSettings = CreateRef<sst::plotlab::Project>("ScapsLab axes");
-    Ref<UndoStack> plotUndo = CreateRef<UndoStack>();
     Ref<CommandRegistry> plotCommands = CreateRef<CommandRegistry>();
-    bool preferPlotUndo = false;
+    Result<void> EditPlot(sst::plotlab::Id layer, const sst::ui::plot::PlotEdit& edit);
+    Result<void> ApplyHistory(bool redo);
     sst::plotlab::Id PlotLayer(const std::string& key);
     std::deque<Json> edits;
     std::deque<std::string> runQueue;

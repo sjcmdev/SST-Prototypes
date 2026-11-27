@@ -1401,6 +1401,13 @@ namespace SST::Prototypes::PlotLab
                 graphSources.erase(id);
             }
             editor.viewLayer = layer;
+            if(editor.details) editor.context=pl::describePlotDetails(p,layer);
+            else editor.context.graph=0;
+            const auto& page=std::get<pl::Graph>(p.object(id).data);
+            editor.context.page={page.widthMm,page.heightMm,page.background};
+            editor.undo=[history=doc.undo] {(void)history->Undo();};
+            editor.redo=[history=doc.undo] {(void)history->Redo();};
+            editor.workbook=[this](pl::Id sheet) {state->sheets.insert(sheet);state->selected=sheet;state->activate=sheet;};
             std::vector<std::pair<pl::Id, std::uint64_t>> sources;
             for (auto series : plots) {
                 const auto& source = std::get<pl::Plot>(p.object(series).data);

@@ -20,6 +20,9 @@ namespace SST::Prototypes::JFM
             if (available.x<=0 || available.y<=0) available=ImGui::GetContentRegionAvail();
             doc.preview=plot::InteractivePreview(available);
             ImGui::PushFont(nullptr, 0);
+            const auto& page=std::get<pl::Graph>(doc.project.object(doc.graph).data);
+            doc.editor.context.page={page.widthMm,page.heightMm,page.background};
+            if(!doc.editor.details) doc.editor.context.graph=0;
             doc.BeginFrame();return true;
         } catch (const std::exception &e) { ImGui::TextWrapped("Graph font unavailable: %s", e.what()); return false; }
     }
@@ -69,6 +72,17 @@ namespace SST::Prototypes::JFM
             || (currentPlot->Hovered && ImGui::GetIO().MouseWheel != 0);
         ImPlot::EndPlot();
         doc.EndFrame(std::move(requested));
+        doc.editor.layer=doc.layer;
+        if(doc.editor.details) doc.editor.context=pl::describePlotDetails(doc.project,doc.layer);
+        doc.editor.source=[engine=doc.engine,layer=doc.layer](pl::Id sheet) {
+            auto source=pl::describePlotSource(*engine,sheet);const auto& spec=std::get<pl::Layer>(engine->object(layer).data).spec;
+            for(auto& c:source.columns) if(c.unit.empty()) {
+                if(c.name=="X") c.name=plot::AxisLabel(spec.x);else if(c.name=="Y") c.name=plot::AxisLabel(spec.y);
+            }
+            return source;
+        };
+        doc.editor.undo=[history=doc.editUndo] {(void)history->Undo();};
+        doc.editor.redo=[history=doc.editUndo] {(void)history->Redo();};
         plot::RenderPlotEditor(id.c_str(), spec, entries.data(), entries.size(), doc.view, doc.editor, doc.preview.metrics);
         doc.ApplyEdits();
     }

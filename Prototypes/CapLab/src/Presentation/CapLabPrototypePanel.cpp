@@ -522,6 +522,14 @@ void CapLabPrototypePanel::RenderPlot() {
         ImGui::PushID(std::to_string(project.graph).c_str());
         auto spec = std::get<pl::Layer>(p.object(layer).data).spec; spec.customAxes = true;
         auto& editor = plotEditors[project.graph];
+        editor.layer=layer;
+        if(editor.details) editor.context=pl::describePlotDetails(p,layer);
+        else editor.context.graph=0;
+        const auto& page=std::get<pl::Graph>(p.object(project.graph).data);
+        editor.context.page={page.widthMm,page.heightMm,page.background};
+        editor.source=[owner=state](pl::Id sheet) {return pl::describePlotSource(*owner->Document().project.engine,sheet);};
+        editor.undo=[history=state->undo] {(void)history->Undo();};
+        editor.redo=[history=state->undo] {(void)history->Redo();};
         const auto preview=sst::ui::plot::InteractivePreview({ImGui::GetContentRegionAvail().x,ImGui::GetContentRegionAvail().y});
         try {
             ImGui::PushFont(nullptr, 0);
@@ -549,6 +557,7 @@ void CapLabPrototypePanel::RenderPlot() {
 }
 void CapLabPrototypePanel::RenderContent() {
     if (shownProject!=state->workspace.active) {
+        plotEditors.clear();
         savedFormat.clear();
         shownProject=state->workspace.active; compareColors=Json::object(); areaDraft.clear(); treeMeasurements.clear(); compareMeasurements.clear(); compareGraphs.clear(); selectedExportGraphs.clear(); detailsSample=moveTarget=0; selectionSeen=UINT64_MAX;
         selectedCircuit=circuitMeasurement=selectedDefect=fitCircuit=isPlotAnalysis=isPlotGraph=0;

@@ -337,6 +337,7 @@ private:
 };
 }
 Result<void> ExecuteCapLabPlotEdit(CapLabWorkflow& state, pl::Id layer, const sst::ui::plot::PlotEdit& edit) {
+    if(edit.kind==sst::ui::plot::PlotEditKind::DetailsDefault) return SavePlotDetailsDefault(edit);
     if(edit.kind==sst::ui::plot::PlotEditKind::AxisDefault && edit.axis) return SavePlotAxisDefault(edit.side,*edit.axis);
     CommandContext context; context.Set("plot.layer",layer);context.Set("plot.edit",edit);
     auto result=state.commands->Execute(CommandID{"caplab.plot_edit"},std::move(context));

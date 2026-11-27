@@ -39,7 +39,7 @@ namespace SST::Prototypes::JFM
     private:
         std::map<std::string, sst::plotlab::Id> series;
         std::set<sst::plotlab::Id> active;
-        struct InputStyle { std::string name; sst::ui::plot::SeriesStyle style; bool visible; };
+        struct InputStyle { std::string name; sst::ui::plot::SeriesStyle style; bool visible; sst::ui::plot::SeriesKind kind; };
         std::map<sst::plotlab::Id,InputStyle> lastInput;
         std::optional<sst::ui::plot::PlotSpec> baseSpec;
     };

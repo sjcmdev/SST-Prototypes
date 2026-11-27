@@ -1,4 +1,4 @@
-﻿#include "Panel.hpp"
+#include "Panel.hpp"
 #include <imgui.h>
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <implot.h>
@@ -28,7 +28,13 @@ Panel::Panel(Workflow *w,int v,bool gallery):EditorWindow(std::string("scapslab.
 void Panel::BeginAxes(const char* key,const char* x,const char* y,plot::AxisScale xs,plot::AxisScale ys) {
     auto& state=axes[key];const auto layerId=w->PlotLayer(w->project.active_device+"/"+key);
     if(state.layer!=layerId || state.source.lock()!=w->plotSettings) {state=AxesState{};state.source=w->plotSettings;state.layer=layerId;}
-    state.editor.layer=state.layer;
+    state.editor.layer=state.layer;state.entries.clear();state.secondarySeries.clear();
+    if(state.editor.details) state.editor.context=pl::describePlotDetails(*w->plotSettings,state.layer);
+    else state.editor.context.graph=0;
+    const auto& page=std::get<pl::Graph>(w->plotSettings->object(w->plotSettings->object(state.layer).parent).data);
+    state.editor.context.page={page.widthMm,page.heightMm,page.background};
+    state.editor.undo=[owner=w] {(void)owner->ApplyHistory(false);};
+    state.editor.redo=[owner=w] {(void)owner->ApplyHistory(true);};
     state.dataChanged=state.dataRevision!=w->Current().plotDataRevision;state.dataRevision=w->Current().plotDataRevision;
     const auto& layer=std::get<pl::Layer>(w->plotSettings->object(state.layer).data);
     state.spec=layer.spec;state.view=layer.view;
@@ -57,7 +63,7 @@ void Panel::BeginAxes(const char* key,const char* x,const char* y,plot::AxisScal
         if(!layer.spec.customAxes || state.spec.y.rescale==plot::RescaleMode::Auto || state.spec.y.rescale==plot::RescaleMode::Normal) ImPlot::SetupAxisLimits(ImAxis_Y1,b.minY,b.maxY,ImPlotCond_Always);
     }
     plot::SetupPlotEditorAxes(state.spec,state.view,metrics,&state.editor);
-    current->Flags&=~ImPlotFlags_NoLegend;
+    current->Flags|=ImPlotFlags_NoLegend;
     ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding,ImVec2(static_cast<float>(state.spec.x.rescaleMargin.value_or(state.spec.padding)*2),static_cast<float>(state.spec.y.rescaleMargin.value_or(state.spec.padding)*2)));
     plot::PaintPlotEditorAxes(state.spec,state.view,true,metrics);
 }
@@ -68,8 +74,29 @@ void Panel::PlotLine(const char* label,const double* x,const double* y,int count
     const bool secondary=ImPlot::GetCurrentPlot()->CurrentY==ImAxis_Y2 && activeAxes->spec.right;
     std::optional<plot::PlotSpec> secondaryAxes;
     if(secondary) {secondaryAxes=activeAxes->spec;secondaryAxes->y=*activeAxes->spec.right;secondaryAxes->y.rugVisible=false;}
-    entry.style=plot::FromImPlotStyle(style,metrics);plot::RenderSeries(entry,metrics,secondary?&*secondaryAxes:&activeAxes->spec);
-    const auto* item=ImPlot::GetItem(label);
+    entry.style=plot::FromImPlotStyle(style,metrics);
+    auto& project=*w->plotSettings;pl::Id series=0;
+    for(auto id:project.children(activeAxes->layer)) if(std::get<pl::Plot>(project.object(id).data).group==label) {series=id;break;}
+    if(!series) {
+        const auto graph=project.object(activeAxes->layer).parent;
+        pl::Id book=0;
+        for(auto id:project.children(project.root())) if(project.object(id).name=="ScapsLab results") {book=id;break;}
+        std::vector<pl::Object> objects;
+        if(!book) {book=project.reserveId();objects.push_back({book,project.root(),"ScapsLab results",0,pl::Workbook{}});}
+        const auto sheet=project.reserveId(),cx=project.reserveId(),cy=project.reserveId();series=project.reserveId();
+        // Source objects store appearance only; solver arrays remain owned by the domain workflow.
+        pl::Column xColumn,yColumn;xColumn.role=pl::Role::X;yColumn.role=pl::Role::Y;
+        pl::Plot source;source.worksheet=sheet;source.x=cx;source.y=cy;source.style=entry.style;source.group=label;
+        objects.push_back({sheet,book,project.object(graph).name+" / "+label,0,pl::Worksheet{}});
+        objects.push_back({cx,sheet,"X",0,std::move(xColumn)});objects.push_back({cy,sheet,"Y",0,std::move(yColumn)});
+        objects.push_back({series,activeAxes->layer,label,0,std::move(source)});
+        project.change("Register domain plot appearance",std::move(objects)).apply(project);
+    }
+    const auto& appearance=std::get<pl::Plot>(project.object(series).data);
+    entry.id=project.object(series).name+"###"+std::to_string(series);entry.style=appearance.style;entry.kind=appearance.kind;entry.visible=appearance.visible;
+    activeAxes->entries.push_back(entry);activeAxes->secondarySeries[series]=secondary;
+    plot::RenderSeries(entry,metrics,secondary?&*secondaryAxes:&activeAxes->spec);
+    const auto* item=ImPlot::GetItem(entry.id.c_str());
     if(!item || !item->Show) return;
     const auto valid=[](const auto& axis,double v) {try {return std::isfinite(plot::AxisForward(axis,v)) && !plot::InAxisBreak(axis,v);}catch(const std::invalid_argument&) {return false;}};
     for(int i=0;i<count;++i) if(valid(activeAxes->spec.x,x[i]) && valid(secondary?*activeAxes->spec.right:activeAxes->spec.y,y[i])) {
@@ -82,7 +109,25 @@ void Panel::EndAxes(const char* key) {
     const auto metrics=plot::InteractivePreview(ImGui::GetContentRegionAvail()).metrics;
     ImPlot::SetAxes(ImAxis_X1,ImAxis_Y1);plot::PaintPlotEditorAxes(state.spec,state.view,false,metrics);
     ImPlot::EndPlot();ImPlot::PopStyleVar();
-    plot::RenderPlotEditor(key,state.spec,nullptr,0,state.view,state.editor,metrics);
+    if(state.editor.details) {
+        state.editor.context=pl::describePlotDetails(*w->plotSettings,state.layer);
+        for(auto& layer:state.editor.context.layers) for(auto& item:layer.plots)
+            for(const auto& entry:state.entries) if(plot::SeriesKey(entry.id)==std::to_string(item.id)) item.source="ScapsLab / "+item.appearance.name+" [native data, "+std::to_string(entry.data.count)+" points]";
+    }
+    state.editor.source=[owner=w,source=&state](pl::Id sheet) {
+        auto out=pl::describePlotSource(*owner->plotSettings,sheet);
+        for(auto id:owner->plotSettings->children(source->layer)) {
+            const auto& item=std::get<pl::Plot>(owner->plotSettings->object(id).data);if(item.worksheet!=sheet) continue;
+            for(const auto& entry:source->entries) if(plot::SeriesKey(entry.id)==std::to_string(id)) {
+                const auto secondary=source->secondarySeries.find(id);
+                const auto& yAxis=secondary!=source->secondarySeries.end() && secondary->second && source->spec.right?*source->spec.right:source->spec.y;
+                out.columns={{plot::AxisLabel(source->spec.x),"",entry.data.x,nullptr,entry.data.count},
+                    {plot::AxisLabel(yAxis),"",entry.data.y,nullptr,entry.data.count}};
+            }
+        }
+        return out;
+    };
+    plot::RenderPlotEditor(key,state.spec,state.entries.data(),state.entries.size(),state.view,state.editor,metrics);
     auto pending=std::move(state.editor.pending);state.editor.pending.clear();
     auto object=w->plotSettings->object(state.layer);auto& saved=std::get<pl::Layer>(object.data);saved.view=state.view;
     const auto fitBounds=[&](plot::PlotSpec spec,const std::optional<plot::Bounds>& raw)->std::optional<plot::Bounds> {
@@ -113,10 +158,9 @@ void Panel::EndAxes(const char* key) {
             if(const auto bounds=fitBounds(fit,edit.side==plot::AxisSide::Right?state.rightBounds:state.dataBounds))
                 edit.axis->range=edit.side==plot::AxisSide::Bottom?std::array<double,2>{bounds->minX,bounds->maxX}:std::array<double,2>{bounds->minY,bounds->maxY};
         }
-        const auto result=ExecutePlotEdit(*w->plotCommands,w->plotSettings,state.layer,edit,[owner=w] {owner->projectDirty=true;owner->RefreshDirty();});
+        const auto result=w->EditPlot(state.layer,edit);
         state.view=std::get<pl::Layer>(w->plotSettings->object(state.layer).data).view;
         if(!result) state.editor.error=result.Error().technicalDetails;
-        else w->preferPlotUndo=true;
     }
     activeAxes=nullptr;
 }

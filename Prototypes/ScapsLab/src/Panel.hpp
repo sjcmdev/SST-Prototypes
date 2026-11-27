@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "Workflow.hpp"
 #include "Core/Presentation/Panels/EditorWindow.hpp"
 #include <sst/ui/Plot/Editor.hpp>
@@ -25,6 +25,8 @@ private:
         std::weak_ptr<sst::plotlab::Project> source;
         std::uint64_t dataRevision=0;
         bool dataChanged=false;
+        std::vector<sst::ui::plot::SeriesEntryView> entries;
+        std::map<sst::plotlab::Id,bool> secondarySeries;
     };
     std::map<std::string,AxesState> axes;
     AxesState* activeAxes=nullptr;

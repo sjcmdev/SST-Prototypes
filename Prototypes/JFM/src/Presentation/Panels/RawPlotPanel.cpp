@@ -923,11 +923,12 @@ namespace SST::Prototypes::JFM
 			ImGui::PushID(static_cast<int>(area.id));
 			if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
 				(void)HandleUndoShortcuts();
-			if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && area.document->editor.selected.empty() && ImGui::IsKeyPressed(ImGuiKey_F2))
+			if (ImGui::Button("Rename figure..."))
 			{
 				area.renaming = true;
 				std::snprintf(area.renameBuffer.data(), area.renameBuffer.size(), "%s", area.title.c_str());
 			}
+			ImGui::SameLine();
 			if (area.renaming)
 			{
 				ImGui::SetNextItemWidth(260.0f);

@@ -1,5 +1,6 @@
-﻿#include "Presentation/JFMPlotDocument.hpp"
+#include "Presentation/JFMPlotDocument.hpp"
 #include "Core/PlotExport/PlotEditing.hpp"
+#include <sst/ui/Plot/Axis.hpp>
 #include "Presentation/JFMFitMonteCarloWidgets.hpp"
 #include "Analysis/JFMMonteCarloStatistics.hpp"
 #include <algorithm>
@@ -87,15 +88,19 @@ namespace SST::Prototypes::JFM
             column(source.yError, "YError", pl::Role::YError, std::move(error));
         } else { if (source.yError) erase.push_back(source.yError); source.yError = 0; }
         }
-        source.kind = entry.kind;
         const auto previous=lastInput.find(id);
         const bool created=found==series.end();
-        if(created || (previous!=lastInput.end() && !(previous->second.style==entry.style))) source.style=entry.style;
+        if(created || (previous!=lastInput.end() && previous->second.kind!=entry.kind)) source.kind=entry.kind;
+        if(created) {
+            plot::PlotAppearance base,desired;base.style={};desired.style=entry.style;
+            plot::PlotAppearance current;current.style=plot::DefaultPlotDefaults().style;
+            source.style=std::get<plot::PlotAppearance>(plot::MergeDetailsValue(current,base,desired)).style;
+        } else if(previous!=lastInput.end() && !(previous->second.style==entry.style)) source.style=entry.style;
         if(created || (previous!=lastInput.end() && previous->second.visible!=entry.visible)) source.visible=entry.visible;
         source.group=entry.group;
         const auto order=created ? static_cast<std::uint64_t>(project.children(layer).size()) : project.object(id).order;
         const auto displayName=created || !source.legendNameOverridden ? name : project.object(id).name;
-        lastInput[id]={name,entry.style,entry.visible};
+        lastInput[id]={name,entry.style,entry.visible,entry.kind};
         bool changed = found == series.end();
         if (!changed) {
             const auto &o = project.object(id); const auto &old = std::get<pl::Plot>(o.data);
