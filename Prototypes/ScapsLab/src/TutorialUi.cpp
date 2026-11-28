@@ -96,7 +96,8 @@ public:
             const CommandID id{std::string("scapslab.")+op};const auto meta=w.commands->GetMeta(id);
             if(!meta || !w.commands->SetMenu(id,*path?path:meta.Value().menuPath,meta.Value().shortcut,std::move(enabled))) throw std::runtime_error("Cannot configure menu");
         };
-        menu("scapslab.file.new","File/New",[&w]{w.fileAction="new";},"Ctrl+N",idle);
+        menu("scapslab.file.new","File/New",[&w]{w.newTemplate.clear();w.fileAction="new";},"Ctrl+N",idle);
+        for(const auto* name:DeviceTemplates)menu(std::string("scapslab.template.")+name,std::string("File/New from template/")+name,[&w,name]{w.newTemplate=name;w.fileAction="new";},"",idle);
         (void)w.commands->SetMenu(CommandID{"app.layout.reset"},"");
         menu("scapslab.view.plot_settings","View/Plot settings",[&w]{w.plotPreferences=true;});
         menu("scapslab.view.reset","View/Reset layout",[&w]{w.resetLayout=true;});

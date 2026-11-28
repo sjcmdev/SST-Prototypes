@@ -57,6 +57,7 @@ inline std::vector<double> PreviewSamples(std::vector<double> samples,int every)
     return coarse;
 }
 inline void ValidateRunPlan(const RunPlan& plan,const ProjectDraft& draft,bool automatic=false) {
+    if(Requires2D(draft.classification))throw std::invalid_argument("Requires 2D — not simulatable in ScapsLab");
     bool any=false;
     for(std::size_t i=0;i<plan.actions.size();++i) {
         const auto& a=plan.actions[i];

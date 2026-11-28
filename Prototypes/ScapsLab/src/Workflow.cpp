@@ -655,7 +655,9 @@ void Operation::Execute(JobContext &ctx) try {
         output={{"warnings",imported.scaps_native.warnings}};
     } else if(op=="export_def") {export_def(draft->project,request.at("path").get<std::string>());output={{"warnings",draft->project.scaps_native.warnings}};}
     else if(op=="project_new") {
-        workspace=SingleDeviceWorkspace(NewDeviceDocument(),"Untitled project");for(const auto& d:workspace.at("devices"))loadedDrafts.push_back(DraftFromDocument(d.at("document")));loaded=ExtractResults(workspace);
+        workspace=SingleDeviceWorkspace(NewDeviceDocument(),request.value("template",std::string("Untitled project")));
+        if(request.contains("template")){loadedDrafts.push_back(MakeDeviceTemplate(request.at("template")));workspace["devices"][0]["name"]=loadedDrafts.front()->project.case_id;}
+        else for(const auto& d:workspace.at("devices"))loadedDrafts.push_back(DraftFromDocument(d.at("document")));loaded=ExtractResults(workspace);
     }
     else if(op=="project_load" || op=="load") {
         const auto file=request.at("path").get<std::string>();
@@ -1119,7 +1121,8 @@ void Workflow::DeviceOp(const Json &request,Ref<const ProjectDraft> importedDraf
             d=source->Copy();d->name+=" copy";
         } else {
             d->runPlan=Current().runPlan;d->runPlanEdited=Current().runPlanEdited;
-            if(importedDraft)d->SetDraft(std::move(importedDraft));
+            if(request.contains("template"))d->SetDraft(MakeDeviceTemplate(request.at("template")));
+            else if(importedDraft)d->SetDraft(std::move(importedDraft));
             else {const auto doc=request.contains("document")?SelfContained(request.at("document")):NewDeviceDocument();d->SetDocument(NormalizeDocument(doc));}
             d->name=d->draft->project.case_id;d->description=request.value("description",std::string{});
         }
@@ -1328,6 +1331,7 @@ bool Workflow::ReplacingProject() const {
 }
 void Workflow::StartOperation(const Json &r,const std::string &id,Ref<const ProjectDraft> edit,Ref<const BatchDraft> batch,Ref<const RecorderDraft> recorder,Ref<const RunPlan> plan,std::string detailRun,Ref<const AcResult> dlcp,bool automatic) {
     const auto operation=r.at("operation").get<std::string>();
+    if(HasDevice(id) && Device(id).draft && Requires2D(Device(id).draft->classification) && (operation=="run" || operation=="band" || operation=="cv" || operation=="cf" || operation=="qe" || operation=="run_batch" || operation=="quick_sweep" || operation=="dlcp" || operation=="dlts" || operation=="laplace_dlts" || operation=="capture_dlts" || operation=="optical_dlts"))throw std::invalid_argument("Requires 2D — not simulatable in ScapsLab");
     if(operation=="run_batch") {
         const auto settings=batch?batch:r.contains("spec")?ReadBatchDraft(r.at("spec")):Device(id).batch;
         if(!settings->deviceIds.empty()) {
@@ -1548,10 +1552,11 @@ void Workflow::SetRunPlanTyped(Ref<const RunPlan> plan,const std::string& gestur
     autoRecalculate=false;autoRecalculateBand=false; // per-device Actions replace the legacy global toggles
     projectDirty=true;Changed();RefreshDirty();
 }
-void Workflow::StartActions(const std::string& device,Ref<const RunPlan> plan,bool automatic,bool preview) {
-    auto& d=Device(device);Library::ValidateLinks(*d.draft,*library.state);ValidateDraft(*d.draft);ValidateRunPlan(*plan,*d.draft,automatic);
+void Workflow::StartActions(const std::string& device,Ref<const RunPlan> plan,bool automatic,bool preview,Ref<const ProjectDraft> frozen,std::string append) {
+    auto& d=Device(device);const auto source=frozen?std::move(frozen):d.draft;Library::ValidateLinks(*source,*library.state);ValidateDraft(*source);ValidateRunPlan(*plan,*source,automatic);
     auto& lane=LaneOf(device);if(!lane.Idle())throw std::invalid_argument("A job is still active on this device");
-    auto pending=CreateRef<Operation>(d.draft,Json{{"operation","single_shot"},{"preview",preview}});
+    auto pending=CreateRef<Operation>(source,Json{{"operation","single_shot"},{"preview",preview}});
+    pending->appendRun=std::move(append);if(!pending->appendRun.empty())for(const auto& run:d.history)if(run.at("run_id")==pending->appendRun)pending->batchGroup=run.value("group_id",pending->appendRun);
     pending->runPlan=std::move(plan);pending->automatic=automatic;pending->revision=d.revision;pending->detailBias=d.selectedBias;
     if(automatic && preview && d.liveGesture)pending->liveMeshInput=d.liveMesh;
     pending->batch=d.batch;
@@ -1565,6 +1570,55 @@ void Workflow::RunDlcpTyped(std::optional<RunAction> action) {
     for(auto& a:plan->actions)a.include=a.kind==ActionKind::Dlcp;StartActions(project.active_device,std::move(plan));
 }
 void Workflow::SingleShotTyped(Ref<const RunPlan> plan) {StartActions(project.active_device,plan?std::move(plan):Current().runPlan);}
+void Workflow::AddShotSimulation(const std::string& device,const std::string& runId,ActionKind kind) {
+    auto& d=Device(device);const auto run=std::find_if(d.history.begin(),d.history.end(),[&](const auto& r){return r.at("run_id")==runId;});
+    if(run==d.history.end() || run->at("request").value("operation",std::string{})!="single_shot")throw std::invalid_argument("Select a Single shot");
+    const auto result=d.RunResult(runId);if(!result || !result->snapshot)throw std::invalid_argument("Single shot snapshot is unavailable");
+    const auto group=run->value("group_id",std::string{});
+    for(const auto& r:d.history)if((!group.empty()?r.value("group_id",std::string{})==group:r.at("run_id")==runId) && r.at("kind")==ActionId(kind))throw std::invalid_argument("This Single shot already contains the simulation");
+    auto plan=CreateRef<RunPlan>(*d.runPlan);for(auto& action:plan->actions)action.include=action.kind==kind;
+    plan->pauseAfterAction=plan->pauseAfterMember=false;
+    StartActions(device,std::move(plan),false,false,result->snapshot,runId);
+}
+void Workflow::SetDeviceGroupsTyped(DeviceGroups groups,const std::string& gesture) {
+    ValidateDeviceGroups(groups);
+    class GroupEdit final:public ICommand {
+        Workflow& w;DeviceGroups before,after;std::string gesture;std::set<std::string> visibleBefore,visibleAfter;
+        std::map<std::string,std::array<float,4>> coloursBefore,coloursAfter;
+        Result<void> Apply(bool forward){w.project.groups=forward?after:before;w.project.compare_set=forward?visibleAfter:visibleBefore;for(const auto& [id,colour]:forward?coloursAfter:coloursBefore)if(w.HasDevice(id))w.Device(id).colour=colour;w.projectDirty=true;w.RefreshDirty();w.Emit(DeviceListChanged());return {};}
+    public:
+        GroupEdit(Workflow& w,DeviceGroups next,std::string key):w(w),before(w.project.groups),after(std::move(next)),gesture(std::move(key)),visibleBefore(w.project.compare_set),visibleAfter(visibleBefore){
+            for(const auto& [id,folder]:after.membership)if(!folder.empty() && w.HasDevice(id)){
+                bool visible=true;auto group=folder;while(!group.empty()){const auto& g=after.folders.at(group);visible&=g.visible;group=g.parent;}
+                if(visible)visibleAfter.insert(id);else visibleAfter.erase(id);
+                coloursBefore[id]=w.Device(id).colour.get<std::array<float,4>>();coloursAfter[id]=after.folders.at(folder).colour;
+            }
+        }
+        bool CanMerge(const ICommand& next)const noexcept override{const auto* edit=dynamic_cast<const GroupEdit*>(&next);return edit && !gesture.empty() && gesture==edit->gesture;}
+        Result<void> Merge(Unique<ICommand> next)override{auto& edit=static_cast<GroupEdit&>(*next);after=std::move(edit.after);visibleAfter=std::move(edit.visibleAfter);coloursAfter=std::move(edit.coloursAfter);return {};}
+        std::string Description()const override{return "Edit device groups";}
+        bool IsUndoable()const noexcept override{return true;}
+        Result<void> Execute(CommandContext&)override{return Apply(true);}
+        Result<void> Undo(CommandContext&)override{return Apply(false);}
+        std::size_t ByteSize()const noexcept override{return sizeof(*this)+(before.folders.size()+after.folders.size())*sizeof(DeviceGroup);}
+    };
+    auto command=CreateUnique<GroupEdit>(*this,std::move(groups),gesture);CommandContext context;
+    const auto result=command->Execute(context);if(!result)throw std::runtime_error("Cannot edit groups");
+    if(projectUndo.PushExecuted(std::move(command)))preferProjectUndo=true;
+}
+void Workflow::RunDeviceGroup(const std::string& group) {
+    if(!project.groups.folders.contains(group))throw std::invalid_argument("Unknown device group");
+    std::vector<Ref<DeviceState>> targets;
+    for(const auto& device:project.devices){const auto member=project.groups.membership.find(device->id);if(member==project.groups.membership.end())continue;
+        auto ancestor=member->second;while(!ancestor.empty() && ancestor!=group)ancestor=project.groups.folders.at(ancestor).parent;
+        if(ancestor!=group)continue;ValidateRunPlan(*device->runPlan,*device->draft);if(LaneJob(device->id))throw std::invalid_argument("A group device is busy");targets.push_back(device);
+    }
+    for(const auto& device:targets)StartActions(device->id,device->runPlan);
+}
+void Workflow::SetNamedListsTyped(NamedSweepLists lists) {
+    for(const auto& [name,values]:lists){SweepRange range;range.sampling=SweepSampling::List;range.custom=values;(void)SweepValues(range);if(name.empty())throw std::invalid_argument("List name is empty");}
+    project.namedLists=std::move(lists);projectDirty=true;RefreshDirty();
+}
 bool Workflow::CanUpdateSingleShot() const {
     const auto& d=const_cast<Workflow*>(this)->Current();
     for(const auto& run:d.history)if(run.at("run_id")==d.selectedRun)return run.at("request").value("operation",std::string{})=="single_shot" && bool(d.RunResult(d.selectedRun));
@@ -1784,6 +1838,7 @@ void Workflow::PullLive(Lane &lane) {
 // Lanes of different devices run concurrently; project-level requests (a load that cancelled calculations) wait until every lane is idle.
 void Workflow::UpdateOperation() {
     UpdateSave();
+    const bool currentWasActive=bool(LaneJob(project.active_device));
     bool busy=false;
     for(auto &[id,L]:lanes) {
         if(L.active) {
@@ -1803,7 +1858,8 @@ void Workflow::UpdateOperation() {
         }
     }
     for(auto it=lanes.begin();it!=lanes.end();) it=(it->second.Idle() && !std::ranges::any_of(project.devices,[&](const auto &d){return d->id==it->first;}))?lanes.erase(it):std::next(it); // lanes of devices that left the project
-    if(busy) return;
+    if(projectLane.queue.empty())for(const auto& device:project.devices)if(device->id!=project.active_device && device->draft && !Requires2D(device->draft->classification) && device->needsBand && (autoRecalculateBand || device->runPlan->actions[0].onEdit) && LaneOf(device->id).Idle()){device->needsBand=false;++liveBandsStarted;Submit(device->id,{{"operation","band"},{"voltage_V",device->biasVoltage_V},{"live",true},{"rev",device->revision}},"auto-band");}
+    if(currentWasActive || (busy && (!projectLane.queue.empty() || !LaneOf(project.active_device).Idle()))) return;
     if(!projectLane.queue.empty()) {auto next=std::move(projectLane.queue.front());projectLane.queue.clear();StartOperation(next.request,project.active_device);return;}
     {
         auto &d=Current();
@@ -1811,10 +1867,11 @@ void Workflow::UpdateOperation() {
         // Live band + carrier profiles at the working point (d.biasVoltage_V): same lane, <=30/s while dragging, latest wins, alternating with the I-V preview.
         const bool autoIv=autoRecalculate || d.runPlan->actions[1].onEdit,autoBand=autoRecalculateBand || d.runPlan->actions[0].onEdit;
         const bool anyAuto=autoIv || std::any_of(d.runPlan->actions.begin()+2,d.runPlan->actions.end(),[](const auto& a){return a.onEdit;});
-        const bool bandDue=((autoBand && d.needsBand && (dragging || !interacting)) || d.needsBiasDetails) && now-lastBandLive>=std::chrono::milliseconds(16);
-        const bool previewDue=autoIv && (dragging || d.previewRequested) && d.needsRecalculate && d.revision!=d.previewRev && now-lastLive>=std::chrono::milliseconds(16);
+        const bool simulatable=d.draft && !Requires2D(d.draft->classification);
+        const bool bandDue=simulatable && ((autoBand && d.needsBand && (!dragging || now-lastBandLive>=std::chrono::milliseconds(16))) || d.needsBiasDetails);
+        const bool previewDue=simulatable && autoIv && (dragging || d.previewRequested) && d.needsRecalculate && d.revision!=d.previewRev && now-lastLive>=std::chrono::milliseconds(16);
         int ac=-1;for(int i=2;i<5;++i)if(d.runPlan->actions[i].onEdit && (!d.acRevisions.contains(ActionId(ActionKind(i))) || d.acRevisions.at(ActionId(ActionKind(i)))!=d.revision)){ac=i;break;}
-        const bool acDue=(dragging || d.previewRequested) && d.needsRecalculate && ac>=0 && now-lastAcLive>=std::chrono::milliseconds(16);
+        const bool acDue=simulatable && (dragging || d.previewRequested) && d.needsRecalculate && ac>=0 && now-lastAcLive>=std::chrono::milliseconds(16);
         if(acDue && (!bandDue || lastAcLive<=lastBandLive) && (!previewDue || lastAcLive<=lastLive)) {
             auto plan=CreateRef<RunPlan>(*d.runPlan);for(auto& a:plan->actions)a.onEdit=int(a.kind)==ac;
             auto& a=plan->actions[ac];auto coarse=PreviewSamples(ActionSamples(a,d.draft->project),d.liveStride);
@@ -1827,7 +1884,7 @@ void Workflow::UpdateOperation() {
         } else if(previewDue) { // live preview: previous run finished (never queued), <=30/s
             lastLive=now;d.previewRev=d.revision;liveSeen=true;++previewsStarted;
             Submit(d.id,{{"operation","run"},{"preview",true},{"stride",d.liveStride}},"auto");
-        } else if(anyAuto && d.needsRecalculate && !interacting && !dragging && now-d.changedAt>=std::chrono::milliseconds(liveSeen?100:250)) {
+        } else if(simulatable && anyAuto && d.needsRecalculate && !interacting && !dragging && now-d.changedAt>=std::chrono::milliseconds(liveSeen?100:250)) {
             auto plan=CreateRef<RunPlan>(*d.runPlan);plan->actions[0].onEdit=false;plan->actions[1].onEdit=autoIv;
             d.needsRecalculate=false;liveSeen=false;StartActions(d.id,std::move(plan),true);
         }
@@ -1857,13 +1914,13 @@ void Workflow::FinishOperation(Lane &L) {
     const bool outValid=pending->typedOut?pending->outputValid:pending->output.is_object() && pending->output.value("valid",false);
     if(pending->request.value("preview",false) && pending->revision==d.revision && !dropped)d.previewRequested=false;
     const bool replacing=!pending->replaceRun.empty();
-    const std::vector<Undo::DeviceBefore> beforeUpdate=replacing?std::vector<Undo::DeviceBefore>{Undo::DeviceBefore(d)}:std::vector<Undo::DeviceBefore>{};
+    const std::vector<Undo::DeviceBefore> beforeUpdate=(replacing || !pending->appendRun.empty())?std::vector<Undo::DeviceBefore>{Undo::DeviceBefore(d)}:std::vector<Undo::DeviceBefore>{};
     if(!pending->completedActions.empty() && (!dropped || !pending->automatic) && (!replacing || (!dropped && snapshot->status==JobStatus::Completed && outValid && d.RunResult(pending->replaceRun)))) {
         auto runs=CreateRef<RunMap>(*d.runs);
         for(const auto& [kind,result]:pending->completedActions) {
-            if(!dropped && kind==ActionKind::Iv) {d.result.adopt(std::static_pointer_cast<const IvResult>(result));if(!d.BandFresh() && std::none_of(pending->completedActions.begin(),pending->completedActions.end(),[](const auto& a){return a.first==ActionKind::Band;}))d.bandResult.clear();d.resultRevision=d.revision;}
-            else if(!dropped && kind==ActionKind::Band) {d.bandResult.adopt(std::static_pointer_cast<const IvResult>(result));d.bandRevision=d.revision;}
-            else if(!dropped) {d.acResults.set(ActionId(kind),std::static_pointer_cast<const AcResult>(result));d.acRevisions[ActionId(kind)]=d.revision;}
+            if(!dropped && pending->appendRun.empty() && kind==ActionKind::Iv) {d.result.adopt(std::static_pointer_cast<const IvResult>(result));if(!d.BandFresh() && std::none_of(pending->completedActions.begin(),pending->completedActions.end(),[](const auto& a){return a.first==ActionKind::Band;}))d.bandResult.clear();d.resultRevision=d.revision;}
+            else if(!dropped && pending->appendRun.empty() && kind==ActionKind::Band) {d.bandResult.adopt(std::static_pointer_cast<const IvResult>(result));d.bandRevision=d.revision;}
+            else if(!dropped && pending->appendRun.empty()) {d.acResults.set(ActionId(kind),std::static_pointer_cast<const AcResult>(result));d.acRevisions[ActionId(kind)]=d.revision;}
             if(!pending->automatic) {
                 const auto& meta=result->MetaOf().prim;
                 std::string id;
@@ -1879,7 +1936,7 @@ void Workflow::FinishOperation(Lane &L) {
         }
         if(!dropped && !pending->automatic)for(const auto& [kind,result]:pending->completedActions){if(kind==ActionKind::Iv){d.changeIv.reset();d.changeBand.reset();}else if(kind==ActionKind::Band)d.changeBand.reset();else d.changeAc.erase(ActionId(kind));}
         d.runs=std::move(runs);d.SyncRuns();LimitProfiles(d);if(!dropped && std::any_of(pending->completedActions.begin(),pending->completedActions.end(),[](const auto& a){return a.first==ActionKind::Iv;})){d.previewV.clear();d.previewJ.clear();}d.status=outValid?"solved":"failed";if(!pending->automatic)projectDirty=true;
-        if(replacing && projectUndo.PushExecuted(Undo::History(*this,"Update current single shot",Undo::Compare(beforeUpdate,*this,false))))preferProjectUndo=true;
+        if((replacing || !pending->appendRun.empty()) && projectUndo.PushExecuted(Undo::History(*this,pending->appendRun.empty()?"Update current single shot":"Add simulation",Undo::Compare(beforeUpdate,*this,false))))preferProjectUndo=true;
         if(!pending->automatic) {Emit(HistoryChanged(d.id));Emit(SelectionChanged(d.id));FocusResults(d);}
     }
             if(!pending->members.empty() && !dropped) { // members were prepared on the worker; here they only enter the history

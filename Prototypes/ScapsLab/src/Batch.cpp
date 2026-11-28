@@ -97,6 +97,22 @@ std::vector<NumericParameter> ProjectParameters(const ProjectDraft& draft) {
     }
     return result;
 }
+ParameterPresentation PresentParameter(const ProjectDraft& draft,const NumericParameter& p) {
+    ParameterPresentation out;out.unit=p.unit;std::string path=p.path;
+    const auto words=[](std::string s){for(char& c:s)if(c=='_' || c=='.')c=' ';if(!s.empty())s[0]=char(std::toupper(static_cast<unsigned char>(s[0])));return s;};
+    if(path.starts_with("layers["))for(std::size_t i=0;i<draft.layers.size();++i){const auto prefix="layers["+std::to_string(i)+"].";if(path.starts_with(prefix)){out.tree={"Structure",draft.project.layers[i].name+" ("+std::to_string(i+1)+")"};path.erase(0,prefix.size());break;}}
+    if(out.tree.empty()){const auto dot=path.find('.');out.tree.push_back(dot==path.npos?"External":words(path.substr(0,dot)));if(dot!=path.npos)path.erase(0,dot+1);}
+    const auto dot=path.find('.');
+    out.tree.push_back(dot==path.npos?"General":words(path.substr(0,dot)));
+    if(dot!=path.npos){auto at=dot+1;while(true){const auto end=path.find('.',at);if(end==path.npos)break;out.tree.push_back(words(path.substr(at,end-at)));at=end+1;}}
+    const auto leaf=p.path.substr(p.path.find_last_of('.')+1);
+    static const std::map<std::string,std::string> names={{"Na_m3","Na doping"},{"Nd_m3","Nd doping"},{"Nt_m3","Trap density"},{"thickness_m","Thickness"},{"Eg_eV","Band gap"},{"chi_eV","Electron affinity"},{"eps_r","Relative permittivity"},{"Sn_m_s","Electron surface velocity"},{"Sp_m_s","Hole surface velocity"},{"phi_m_eV","Work function"},{"temperature_K","Temperature"},{"mu_n_m2_V_s","Electron mobility"},{"mu_p_m2_V_s","Hole mobility"},{"Nc_ref_m3","Conduction band density"},{"Nv_ref_m3","Valence band density"}};
+    if(const auto it=names.find(leaf);it!=names.end())out.label=it->second;
+    else {auto name=leaf;for(const std::string_view suffix:{"_m2_V_s","_cm6_s","_cm3_s","_m3_s","_m2_s","_m_s","_m3","_m2","_m1","_eV","_Hz","_nm","_K","_V","_m"})if(name.ends_with(suffix)){name.resize(name.size()-suffix.size());break;}out.label=words(name);}
+    const auto table=BoundsTable();if(const auto it=table->find(ParameterBoundsKey(p.path));it!=table->end()){out.unit=it->second.displayUnit;out.scale=it->second.displayScale*ParameterToSI(ParameterBoundsKey(p.path));}
+    if(leaf=="thickness_m")out.tree.back()="Thickness";
+    return out;
+}
 Json BatchParameters(const ProjectDraft& draft) {Json out=Json::array();for(const auto& p:ProjectParameters(draft))out.push_back({{"id",p.id},{"path",p.path},{"pointer",p.pointer},{"label",p.label},{"unit",p.unit},{"value",p.value}});return out;}
 Json BatchPreview(const Json& document,const Json& input) {return BatchPreview(*DraftFromDocument(document),input);}
 Json QuickSweep(const Json& document,const Json& input) {return QuickSweep(*DraftFromDocument(document),input);}
@@ -258,7 +274,7 @@ bool BatchOperation(Operation& o,JobContext& ctx) {
     else if(op=="batch_settings") {
         if(o.request.contains("path")) {
             const auto path=o.request.at("path").get<std::string>();const auto action=o.request.value("file_action",std::string("load"));
-            if(action=="save"){(void)PrepareBatch(*o.draft,*o.batch,*o.recorder);SaveBatchSettings(path,*o.batch);}
+            if(action=="save"){const auto plan=PrepareBatch(*o.draft,*o.batch,*o.recorder);SaveBatchSettings(path,plan.spec);}
             else if(action=="load")o.batch=LoadBatchSettings(path,*o.draft);
             else throw std::invalid_argument("Unknown batch settings file action");
         }

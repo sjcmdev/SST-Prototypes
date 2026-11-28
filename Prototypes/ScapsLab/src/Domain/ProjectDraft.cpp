@@ -14,6 +14,40 @@
 #include <scaps_core/grading.hpp>
 #include <scaps_core/physics.hpp>
 namespace SST::ScapsLab {
+void ValidateDeviceGroups(const DeviceGroups& groups) {
+    for(const auto& [id,group]:groups.folders){
+        if(id.empty() || group.name.empty())throw std::invalid_argument("Group ID and name must not be empty");
+        for(float c:group.colour)if(!std::isfinite(c) || c<0 || c>1)throw std::invalid_argument("Invalid group colour");
+        std::set<std::string> seen{id};auto parent=group.parent;
+        while(!parent.empty()){if(!seen.insert(parent).second)throw std::invalid_argument("Device groups cannot contain cycles");const auto it=groups.folders.find(parent);if(it==groups.folders.end())throw std::invalid_argument("Unknown parent group");parent=it->second.parent;}
+    }
+    for(const auto& [device,group]:groups.membership)if(!group.empty() && !groups.folders.contains(group))throw std::invalid_argument("Unknown device group");
+}
+DeviceGroups ReadDeviceGroups(const nlohmann::json& json) {
+    DeviceGroups groups;
+    const auto folders=json.value("folders",nlohmann::json::object());for(const auto& [id,item]:folders.items()){DeviceGroup g;g.name=item.at("name");g.parent=item.value("parent",std::string{});g.visible=item.value("visible",true);g.colour=item.value("colour",g.colour);groups.folders.emplace(id,std::move(g));}
+    groups.membership=json.value("membership",groups.membership);ValidateDeviceGroups(groups);return groups;
+}
+nlohmann::json DeviceGroupsJson(const DeviceGroups& groups) {
+    nlohmann::json folders=nlohmann::json::object();for(const auto& [id,g]:groups.folders)folders[id]={{"name",g.name},{"parent",g.parent},{"visible",g.visible},{"colour",g.colour}};
+    return {{"folders",folders},{"membership",groups.membership}};
+}
+std::shared_ptr<const ProjectDraft> MakeDeviceTemplate(const std::string& name) {
+    if(std::none_of(std::begin(DeviceTemplates),std::end(DeviceTemplates),[&](const char* t){return name==t;}))throw std::invalid_argument("Unknown device template: "+name);
+    auto project=scaps_core::make_default_device_project();project.case_id=name;project.interface_defects.clear();
+    const auto silicon=project.layers.front();project.layers.clear();
+    const std::string sequence=name=="npn"?"npn":name=="pnp"?"pnp":name=="pin"?"pin":name=="MOS capacitor" || name=="Schottky"?"p":"pn";
+    for(char kind:sequence){auto layer=silicon;layer.name=std::string(1,kind)+"-Si";layer.thickness_m=1e-6;layer.Nd_m3=kind=='n'?1e22:0;layer.Na_m3=kind=='p'?1e22:0;layer.defects.clear();project.layers.push_back(std::move(layer));}
+    if(name=="MOS capacitor"){
+        auto oxide=silicon;oxide.name="SiO2";oxide.thickness_m=10e-9;oxide.Na_m3=oxide.Nd_m3=0;oxide.defects.clear();
+        oxide.material.Eg_eV=9;oxide.material.chi_eV=.95;oxide.material.eps_r=3.9;project.layers.insert(project.layers.begin(),std::move(oxide));
+    }
+    project.illumination.enabled=name=="PV cell";
+    if(name=="Schottky" || name=="MOS capacitor"){project.left_contact.flat_band=false;project.left_contact.phi_m_eV=4.5;}
+    auto out=std::make_shared<ProjectDraft>(*DraftFromProject(std::move(project)));
+    out->classification.type=name=="npn"?"bjt_npn":name=="pnp"?"bjt_pnp":name=="MOS capacitor"?"mis_mos_capacitor":name=="Schottky"?"schottky_diode":name=="PV cell"?"pv_cell":"pn_diode";
+    ValidateDraft(*out);return out;
+}
 void ValidateClassification(const DeviceClassification& c) {
     if(!c.type.empty() && std::none_of(std::begin(DeviceTypes),std::end(DeviceTypes),[&](const char* t){return c.type==t;}))throw std::invalid_argument("Unknown device type: "+c.type);
     for(const auto& tag:c.tags)if(tag.empty() || tag.size()>128)throw std::invalid_argument("Tags require 1..128 characters");

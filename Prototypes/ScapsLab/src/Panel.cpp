@@ -27,6 +27,7 @@
 #include "Vendor/ImGuiNotify/win32Example/fonts/IconsFontAwesome6.h"
 namespace SST {void PerfAdd(const std::string &name, double ms);}
 namespace SST::ScapsLab {
+static const char* simulationLabels[]={"Band / profiles","I-V","C-V","C-f","QE","DLCP","Classic DLTS","Laplace DLTS","Capture / depth / DDLTS","MCTS / ODLTS"};
 static const char *names[]={"Project","Layers","Contacts","Solver","Run","Band diagram & profiles","C-V","Mott-Schottky","C-f","G-omega-f","I-V","Defects","Interfaces","Rs-Rsh","Structure","History","Batch","Recorder","Batch overlay","Illumination","Absorption","Grading","Generation-Recombination","DLCP","Library","DLTS"};
 Panel::Panel(Workflow *w,int v,bool gallery):EditorWindow(std::string("scapslab.")+names[v],v==4?"Control Panel":v==18?"Results":names[v],true,WindowCapabilities{.duplicable=(v>=5 && v<=10) || v==15 || v==17 || v==18 || v==22 || v==23 || v==25}),w(w),view(v),gallery(gallery) {
     auto s=GetState(); s.x=gallery?25.f:10.f+float(v%3)*415.f; s.y=gallery?50.f:45.f+float(v/3)*335.f;
@@ -205,8 +206,8 @@ void SweepMenu(const void* address,const char *key,double scale=1,const char *ti
         ImGui::SameLine();if(ImGui::Button("Add to batch..."))ImGui::OpenPopup("Choose batch row");
         bool added=false;
         if(ImGui::BeginPopup("Choose batch row")) {
-            for(std::size_t i=0;i<base->axes.size();++i)if(ImGui::Selectable(("Replace parameter "+std::to_string(i+1)+": "+base->axes[i].parameter_id).c_str())){auto draft=*base;draft.axes[i]=axis;(void)workflow.Exec(Cmd::SetBatchSettings::Make(CreateRef<const BatchDraft>(std::move(draft))));added=true;ImGui::CloseCurrentPopup();}
-            if((base->mode=="linked" || base->mode=="together" || base->axes.size()<2) && ImGui::Selectable("Append parameter")){auto draft=*base;draft.axes.push_back(axis);(void)workflow.Exec(Cmd::SetBatchSettings::Make(CreateRef<const BatchDraft>(std::move(draft))));added=true;ImGui::CloseCurrentPopup();}
+            for(std::size_t i=0;i<base->axes.size();++i)if(ImGui::Selectable(("Replace parameter "+std::to_string(i+1)+": "+base->axes[i].parameter_id).c_str())){auto draft=*base;axis.group=draft.axes[i].group;draft.axes[i]=axis;(void)workflow.Exec(Cmd::SetBatchSettings::Make(CreateRef<const BatchDraft>(std::move(draft))));added=true;ImGui::CloseCurrentPopup();}
+            if(ImGui::Selectable("Append parameter")){auto draft=*base;axis.group=0;for(const auto& existing:draft.axes)axis.group=std::max(axis.group,existing.group);++axis.group;draft.axes.push_back(axis);(void)workflow.Exec(Cmd::SetBatchSettings::Make(CreateRef<const BatchDraft>(std::move(draft))));added=true;ImGui::CloseCurrentPopup();}
             ImGui::EndPopup();
         }
         if(added)ImGui::CloseCurrentPopup();
@@ -222,6 +223,7 @@ void SweepMenu(const void* address,const char *key,double scale=1,const char *ti
 
 template<class S> bool Is(const Json &j,const S &s) {return j.is_string() && j.template get_ref<const std::string &>()==s;} // Json string == s without building a temporary Json (no allocation)
 // Typed result of a history run; a run whose profiles were dropped is served by the live result when it is the same calculation.
+struct RunDragPayload {char device[128]{},run[256]{};};
 Ref<const ResultBase> HistoryTyped(const DeviceState &device,const Json &run) {
     const auto live=(Is(run.at("kind"),"band")?device.bandResult:device.result).typed();
     if(!run.value("profiles_stored",true) && live && live->Provenance()==run.at("provenance"))return live;
@@ -798,6 +800,7 @@ bool DrawBoundValue(const char* id,double& native,std::string_view key,double sc
     const auto bounds=DisplayBounds(key,scale);const double before=native;double value=native*scale;
     const auto [lo,hi]=bounds.SliderRange(value);const bool logarithmic=bounds.scale==ParameterScale::Log;
     const auto format=bounds.format+(showUnit?" "+bounds.displayUnit:std::string{});
+    const float warningWidth=!bounds.Typical(value) && bounds.Contains(value)?ImGui::GetFontSize()+ImGui::GetStyle().ItemSpacing.x:0;
     bool changed=false;const bool scoped=std::string_view(id)!="##number";if(scoped)ImGui::PushID(id);ImGui::BeginGroup();
     if(logarithmic) {
         bool zero=value==0;
@@ -805,7 +808,7 @@ bool DrawBoundValue(const char* id,double& native,std::string_view key,double sc
         double v=value>0?value:bounds.softMin,m=1;int e=0;SplitMantissaExponent(v,m,e);
         const auto [emin,emax]=bounds.ExponentRange(v);const auto mantissa=BoundsTable()->at("sweep.mantissa");
         ImGui::BeginDisabled(zero);const float gap=ImGui::GetStyle().ItemSpacing.x;
-        const float available=ImGui::GetContentRegionAvail().x;
+        const float available=ImGui::GetContentRegionAvail().x-warningWidth;
         const float valueWidth=ImGui::GetFontSize()*6,exponentWidth=ImGui::GetFontSize()*(showUnit?5:3);
         const bool wrap=available<valueWidth+exponentWidth+gap;
         ImGui::SetNextItemWidth(std::max(valueWidth,wrap?available:(available-gap)*.6f));
@@ -820,7 +823,7 @@ bool DrawBoundValue(const char* id,double& native,std::string_view key,double sc
         TrackGesture();SweepMenu(address,std::string(key).c_str(),scale,label,SweepComponent::Exponent);ImGui::EndDisabled();
         if(changed)value=zero?0:v;
     }else {
-        ImGui::SetNextItemWidth(-1);
+        ImGui::SetNextItemWidth(-1-warningWidth);
         changed=Slide("##value",value,{lo,hi,false,bounds.step},format.c_str());TrackGesture();
         SweepMenu(address,std::string(key).c_str(),scale,label);
     }
@@ -831,7 +834,7 @@ bool DrawBoundValue(const char* id,double& native,std::string_view key,double sc
         ImGui::TextColored({1,.45f,.25f,1},"%s",message.c_str());changed=false;value=before*scale;
     }
     else if(!bounds.Contains(value))ImGui::TextColored({1,.45f,.25f,1},"outside hard limits: %s",bounds.Error(key,value).c_str());
-    if(!bounds.Typical(value) && bounds.Contains(value))ImGui::TextColored({1,.72f,.25f,1},"outside typical range");
+    if(!bounds.Typical(value) && bounds.Contains(value)){ImGui::SameLine(0,2);ImGui::TextColored({1,.72f,.25f,1},"!");if(ImGui::IsItemHovered())ImGui::SetTooltip("Outside typical range [%.6g, %.6g] %s",bounds.softMin,bounds.softMax,bounds.displayUnit.c_str());}
     ImGui::EndGroup();if(scoped)ImGui::PopID();if(changed)native=value/scale;return changed;
 }
 void DrawParameterBoundsPreferences(Workflow& w) {
@@ -917,7 +920,7 @@ bool Panel::DlcpControls(RunAction& a,const ProjectDraft& draft) {
 bool Panel::RunActions(ProjectDraft& draft) {
     const auto source=w->Current().runPlan;auto plan=CreateRef<RunPlan>(*source);bool changed=false;
     plan->actions[1].onEdit |=w->autoRecalculate;plan->actions[0].onEdit |=w->autoRecalculateBand;
-    const char* labels[]={"Band / profiles","I-V","C-V","C-f","QE","DLCP","Classic DLTS","Laplace DLTS","Capture / depth / DDLTS","MCTS / ODLTS"};
+    const auto& labels=simulationLabels;
     const bool conditions=Number("Temperature [K]",draft.project.temperature_K,"temperature_K");w->tutorialOverlay.Item("scapslab.Run","temperature");
     ImGui::TextWrapped("Voltage: left minus right. Include selects Single shot; On edit updates Live without storing Results.");
     if(actionSource.lock()!=source) {
@@ -998,7 +1001,7 @@ bool Panel::RunActions(ProjectDraft& draft) {
     if(a.kind!=ActionKind::Band) {
         auto& state=actionEditors[selectedAction];
         if(SweepRangeControl(state,true)) {a.range=state.editor.range;changed=true;}
-        if(!state.error.empty())ImGui::TextWrapped("%s",state.error.c_str());
+        if(!state.error.empty()){ImGui::TextColored({1,.45f,.25f,1},"!");if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",state.error.c_str());}
         else try {const auto values=SweepValues(state.editor.range);ImGui::Text("Range [%s]: %zu samples; first %.9g, last %.9g",state.editor.displayUnit.c_str(),values.size(),values.front(),values.back());}catch(const std::exception& e){ImGui::TextWrapped("%s",e.what());}
     }
     if(a.kind==ActionKind::Cv)changed|=Number("Frequency [Hz]",a.frequency_Hz,"frequency_Hz");
@@ -1051,6 +1054,13 @@ void Panel::RenderContent() {
         PlotScope(PlotSession& s,std::optional<PlotSession>& o):shared(s),own(o){if(own)std::swap(shared,*own);}
         ~PlotScope(){if(own)std::swap(shared,*own);}
     } plotScope(w->plotSession,independentPlots);
+    struct RunDrop {
+        Workflow& w;int view;
+        ~RunDrop(){if(view!=5 && view!=6 && view!=7 && view!=8 && view!=9 && view!=10 && view!=17 && view!=22 && view!=25)return;
+            auto* window=ImGui::GetCurrentWindow();if(ImGui::BeginDragDropTargetCustom(window->InnerRect,window->GetID("##run-drop"))){
+                if(const auto* payload=ImGui::AcceptDragDropPayload("SCAPSLAB_RUN")){if(payload->DataSize==sizeof(RunDragPayload)){const auto& run=*static_cast<const RunDragPayload*>(payload->Data);if(w.HasDevice(run.device)){std::string selected=run.run,group;const auto& history=w.Device(run.device).history;for(const auto& item:history)if(item.at("run_id")==selected)group=item.value("group_id",std::string{});const char* kind=view==5?"band":view==6?"cv":view==7?"cf":view==8?"qe":view==22?"dlcp":view==25?"dlts":"iv";if(!group.empty())for(const auto& item:history)if(item.value("group_id",std::string{})==group && item.at("kind")==kind)selected=item.at("run_id");(void)w.Exec(Cmd::SelectDevice::With({{"device_id",run.device}}));(void)w.Exec(Cmd::SelectRun::Make(run.device,selected));}}}
+                ImGui::EndDragDropTarget();}}
+    } runDrop{*w,view};
     numericWorkflow=w;numericDraft=nullptr;
     struct ResetNumeric {~ResetNumeric(){numericDraft=nullptr;numericWorkflow=nullptr;}} resetNumeric;
     if(view==24){if(ImGui::GetContentRegionAvail().x<760 && ImGui::Button("Expand Library")){auto state=GetState();state.mode=WindowMode::Maximized;ApplyState(state);}libraryEditor.Draw(*w);return;}
@@ -2155,36 +2165,67 @@ void Panel::Devices() {
         if(ImGui::MenuItem("Duplicate",nullptr,false,kind!=TreeKind::Contact)){CopyTreeRecord();PasteTreeRecord();}
         if(ImGui::MenuItem("Delete",nullptr,false,kind!=TreeKind::Contact))DeleteTreeRecord();
         if(ImGui::MenuItem("Add device"))Do(Cmd::AddDevice::With());
+                    if(ImGui::BeginMenu("Add device from template")){for(const auto* name:DeviceTemplates)if(ImGui::MenuItem(name))Do(Cmd::AddDevice::With({{"template",name}}));ImGui::EndMenu();}
         if(ImGui::MenuItem("Add layer"))Do(Cmd::EditLayer::With({{"action","add"}}));
         if(kind==TreeKind::Contact)HelpMarker("Two terminal contacts are required; Copy/Paste edits the existing contact.");
     };
     const auto groupMenu=[&](const char* id){
         if(ImGui::BeginPopupContextItem(id)) {
             if(ImGui::MenuItem("Add device"))Do(Cmd::AddDevice::With());
+                    if(ImGui::BeginMenu("Add device from template")){for(const auto* name:DeviceTemplates)if(ImGui::MenuItem(name))Do(Cmd::AddDevice::With({{"template",name}}));ImGui::EndMenu();}
             if(ImGui::MenuItem("Add layer"))Do(Cmd::EditLayer::With({{"action","add"}}));
             if(ImGui::MenuItem("Paste",nullptr,false,bool(clipboardDraft)))PasteTreeRecord();
             ImGui::EndPopup();
         }
     };
     static char deviceSearch[256]{};TextInput("Search",deviceSearch,sizeof(deviceSearch));if(ImGui::IsItemHovered())ImGui::SetTooltip("Filter devices by name, type or tags");
+    const auto addGroup=[&](std::string parent){auto next=w->project.groups;std::string id;for(int i=1;;++i){id="group-"+std::to_string(i);if(!next.folders.contains(id))break;}DeviceGroup group;group.parent=std::move(parent);next.folders[id]=std::move(group);Do(Cmd::SetDeviceGroups::Make(std::move(next)));};
+    const auto groupDrop=[&](const std::string& group){if(ImGui::BeginDragDropTarget()){
+        auto next=w->project.groups;bool changed=false;
+        if(const auto* payload=ImGui::AcceptDragDropPayload("SCAPSLAB_DEVICE")){next.membership[static_cast<const char*>(payload->Data)]=group;changed=true;}
+        if(const auto* payload=ImGui::AcceptDragDropPayload("SCAPSLAB_GROUP")){next.folders.at(static_cast<const char*>(payload->Data)).parent=group;changed=true;}
+        if(changed)Do(Cmd::SetDeviceGroups::Make(std::move(next)));ImGui::EndDragDropTarget();}};
     const auto devices=w->project.devices; // commands replace device state: iterate a snapshot
     const bool projectOpen=ImGui::TreeNodeEx("##project",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow);
     text(ICON_FA_FOLDER_OPEN " "+w->project.name+(w->dirty?" *":""));
     if(projectOpen) {
         if(ImGui::BeginPopupContextItem("project-menu")) {
+            if(ImGui::MenuItem("Create device group"))addGroup("");
             if(ImGui::MenuItem("Rename project...")) {renameKind=TreeKind::None;renameId="";std::snprintf(renameBuf,sizeof(renameBuf),"%s",w->project.name.c_str());ImGui::CloseCurrentPopup();openRename=true;}
             if(ImGui::MenuItem("Add device"))Do(Cmd::AddDevice::With());
+                    if(ImGui::BeginMenu("Add device from template")){for(const auto* name:DeviceTemplates)if(ImGui::MenuItem(name))Do(Cmd::AddDevice::With({{"template",name}}));ImGui::EndMenu();}
             if(ImGui::MenuItem("Paste",nullptr,false,bool(clipboardDraft)))PasteTreeRecord();
             if(ImGui::MenuItem("Save")) w->fileAction="save";
             if(ImGui::MenuItem("Open...")) w->fileAction="open";
             ImGui::EndPopup();
         }
         const bool devicesOpen=ImGui::TreeNodeEx("##devices",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow);
+        groupDrop("");
         text("Devices ("+std::to_string(devices.size())+")");
         groupMenu("devices-menu");
         if(devicesOpen) {
+            std::function<void(const std::string&)> drawGroup;
+            drawGroup=[&](const std::string& parent){
+                const auto folders=w->project.groups.folders;
+                for(const auto& [id,group]:folders)if(group.parent==parent){
+                    ImGui::PushID(id.c_str());const bool open=ImGui::TreeNodeEx(group.name.c_str(),ImGuiTreeNodeFlags_DefaultOpen);
+                    if(ImGui::BeginDragDropSource()){ImGui::SetDragDropPayload("SCAPSLAB_GROUP",id.c_str(),id.size()+1);ImGui::TextUnformatted(group.name.c_str());ImGui::EndDragDropSource();}
+                    groupDrop(id);
+                    if(ImGui::BeginPopupContextItem("group-menu")){
+                        auto next=w->project.groups;
+                        static char name[256];if(ImGui::IsWindowAppearing())std::snprintf(name,sizeof(name),"%s",group.name.c_str());
+                        if(ImGui::InputText("Name##group",name,sizeof(name),ImGuiInputTextFlags_EnterReturnsTrue) && name[0]){next.folders[id].name=name;Do(Cmd::SetDeviceGroups::Make(std::move(next)));}
+                        if(ImGui::MenuItem("Create subgroup"))addGroup(id);
+                        if(ImGui::MenuItem("Run all in group"))Do(Cmd::RunAll::With({{"group_id",id}}));
+                        ImGui::EndPopup();
+                    }
+                    ImGui::SameLine();bool visible=group.visible;ImGui::TextUnformatted("Visible");ImGui::SameLine();if(ImGui::Checkbox("##visible",&visible)){auto next=w->project.groups;next.folders[id].visible=visible;Do(Cmd::SetDeviceGroups::Make(std::move(next)));}
+                    ImGui::SameLine();auto colour=group.colour;const bool colourChanged=ImGui::ColorEdit4("##colour",colour.data(),ImGuiColorEditFlags_NoInputs|ImGuiColorEditFlags_NoLabel);TrackGesture();if(colourChanged){auto next=w->project.groups;next.folders[id].colour=colour;if(ImGui::IsItemActivated())++gesture;Do(Cmd::SetDeviceGroups::Make(std::move(next),"group-colour-"+id+"-"+std::to_string(gesture)));}
+                    if(open){drawGroup(id);ImGui::TreePop();}ImGui::PopID();
+                }
             for(const auto &dp:devices) {
                 const auto &d=*dp;
+                const auto member=w->project.groups.membership.find(d.id);if((member==w->project.groups.membership.end()?std::string{}:member->second)!=parent)continue;
                 if(deviceSearch[0]) {
                     std::string searchable=d.name;
                     if(d.draft){searchable+=" "+(d.draft->classification.type.empty()?SuggestedDeviceType(d.draft->project):d.draft->classification.type);for(const auto& tag:d.draft->classification.tags)searchable+=" "+tag;}
@@ -2197,7 +2238,7 @@ void Panel::Devices() {
                 if(clicked) {pick(TreeKind::Device,d);select(d);go(14);}
                 if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s\nStatus: %s",d.name.c_str(),d.status.c_str());
                 if(ImGui::BeginDragDropSource()) {ImGui::SetDragDropPayload("SCAPSLAB_DEVICE",d.id.c_str(),d.id.size()+1);ImGui::TextUnformatted(d.name.c_str());ImGui::EndDragDropSource();}
-                if(ImGui::BeginDragDropTarget()) {if(const auto *payload=ImGui::AcceptDragDropPayload("SCAPSLAB_DEVICE")) Do(Cmd::MoveDevice::With({{"device_id",static_cast<const char*>(payload->Data)},{"index",int(&dp-&devices[0])}}));ImGui::EndDragDropTarget();}
+                if(ImGui::BeginDragDropTarget()) {if(const auto *payload=ImGui::AcceptDragDropPayload("SCAPSLAB_DEVICE")){auto groups=w->project.groups;groups.membership[static_cast<const char*>(payload->Data)]=parent;Do(Cmd::SetDeviceGroups::Make(std::move(groups)));Do(Cmd::MoveDevice::With({{"device_id",static_cast<const char*>(payload->Data)},{"index",int(&dp-&devices[0])}}));}ImGui::EndDragDropTarget();}
                 Library::DropTarget(*w,{d.draft->layers[std::clamp(d.selectedLayer,0,int(d.draft->layers.size())-1)].id,-1,false,false,d.id});
                 if(ImGui::BeginPopupContextItem("device-menu")) {
                     select(d);
@@ -2208,6 +2249,7 @@ void Panel::Devices() {
                     if(ImGui::MenuItem(w->project.compare_set.contains(d.id)?"Hide":"Show"))Do(Cmd::UpdateDevice::With({{"device_id",d.id},{"compare",!w->project.compare_set.contains(d.id)}}));
                     if(ImGui::BeginMenu("Set type...")){for(const auto* type:DeviceTypes)if(ImGui::MenuItem(type,nullptr,d.draft->classification.type==type)){auto draft=CreateRef<ProjectDraft>(*d.draft);draft->classification.type=type;Do(Cmd::EditDocument::Make(std::move(draft)));}ImGui::EndMenu();}
                     if(ImGui::MenuItem("Add device"))Do(Cmd::AddDevice::With());
+                    if(ImGui::BeginMenu("Add device from template")){for(const auto* name:DeviceTemplates)if(ImGui::MenuItem(name))Do(Cmd::AddDevice::With({{"template",name}}));ImGui::EndMenu();}
                     if(ImGui::MenuItem("Duplicate")) Do(Cmd::DuplicateDevice::With({{"device_id",d.id}}));
                     if(ImGui::MenuItem("Delete",nullptr,false,devices.size()>1)) Do(Cmd::RemoveDevice::With({{"device_id",d.id}}));
                     ImGui::Separator();
@@ -2367,8 +2409,10 @@ void Panel::Devices() {
                         std::vector<Json> deferred; // history edits run after the list (they may replace the history under our references)
                         for(int r=int(history.size())-1;r>=0;--r) {
                             const auto &run=history[r];const auto id=run.at("run_id").get<std::string>();
+                            const auto shotGroup=run.value("group_id",std::string{});if(!shotGroup.empty() && run.at("request").value("operation",std::string{})=="single_shot"){bool shown=false;for(int k=int(history.size())-1;k>r;--k)if(history[k].value("group_id",std::string{})==shotGroup)shown=true;if(shown)continue;}
                             ImGui::PushID(id.c_str());
                             const auto [ropen,rclick]=node("##run",ImGuiTreeNodeFlags_Leaf|ImGuiTreeNodeFlags_NoTreePushOnOpen,active && (d.selectedRun==id || multi.contains(id)));(void)ropen;
+                            if(ImGui::BeginDragDropSource()) {RunDragPayload payload;std::snprintf(payload.device,sizeof(payload.device),"%s",d.id.c_str());std::snprintf(payload.run,sizeof(payload.run),"%s",id.c_str());ImGui::SetDragDropPayload("SCAPSLAB_RUN",&payload,sizeof(payload));ImGui::TextUnformatted(RunLabel(run).c_str());ImGui::EndDragDropSource();}
                             const std::string kind=run.value("kind",std::string{});
                             const bool hiddenKind=!PanelShown(18);
                             if(hiddenKind && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("panel disabled in basic mode");
@@ -2387,6 +2431,12 @@ void Panel::Devices() {
                                 if(!multi.contains(id)){multi={id};anchor=id;}
                                 const std::vector<std::string> picked(multi.begin(),multi.end());const std::string count=" ("+std::to_string(picked.size())+")";
                                 const auto each=[&](const Json &change){for(const auto &x:picked){Json u=change;u["operation"]="history_update";u["device_id"]=d.id;u["run_id"]=x;deferred.push_back(u);}};
+                                if(run.at("request").value("operation",std::string{})=="single_shot" && ImGui::BeginMenu("Add simulation...")){
+                                    const auto group=run.value("group_id",std::string{});
+                                    for(int i=0;i<kActionCount;++i){const auto action=ActionKind(i);bool exists=false;for(const auto& other:history)if((group.empty()?other.at("run_id")==id:other.value("group_id",std::string{})==group) && other.at("kind")==ActionId(action))exists=true;
+                                        if(ImGui::MenuItem(simulationLabels[i],nullptr,false,!exists && !w->LaneJob(d.id)))Do(Cmd::AddShotSimulation::Make(d.id,id,action));}
+                                    ImGui::EndMenu();
+                                }
                                 if(ImGui::MenuItem("Rename")){inlineRun=id;focusRun=true;std::snprintf(runName,sizeof(runName),"%s",RunLabel(run).c_str());}
                                 if(ImGui::MenuItem(("Show in plots"+count).c_str()))each({{"visible",true}});
                                 if(ImGui::MenuItem(("Hide in plots"+count).c_str()))each({{"visible",false}});
@@ -2419,6 +2469,11 @@ void Panel::Devices() {
                                     inlineRun=id;focusRun=true;std::snprintf(runName,sizeof(runName),"%s",RunLabel(run).c_str());
                                 }
                             }
+                            if(run.at("request").value("operation",std::string{})=="single_shot"){
+                                std::vector<std::string> tags;const auto group=run.value("group_id",std::string{});
+                                for(const auto& other:history)if(group.empty()?other.at("run_id")==id:other.value("group_id",std::string{})==group){const auto kind=other.at("kind").get<std::string>();for(int i=0;i<kActionCount;++i)if(kind==ActionId(ActionKind(i)) && std::find(tags.begin(),tags.end(),simulationLabels[i])==tags.end())tags.push_back(simulationLabels[i]);}
+                                DeviceTags(tags);
+                            }
                             ImGui::EndDisabled();ImGui::PopID();
                         }
                         for(const auto &request:deferred)(void)w->Dispatch(request);
@@ -2428,8 +2483,10 @@ void Panel::Devices() {
                 }
                 ImGui::PopID();
             }
+            };drawGroup("");
             ImGui::TreePop();
         }
+        if(ImGui::TreeNode("Batches")){for(const auto& device:devices){if(ImGui::TreeNode(device->name.c_str())){if(ImGui::Selectable("Saved batch settings")){(void)w->Exec(Cmd::SelectDevice::With({{"device_id",device->id}}));go(16);}ImGui::Text("%zu parameters",device->batch->axes.size());for(const auto& run:device->history)if(run.at("kind")=="batch"){const auto id=run.at("run_id").get<std::string>();if(ImGui::Selectable((RunLabel(run)+"##"+id).c_str())){(void)w->Exec(Cmd::SelectDevice::With({{"device_id",device->id}}));(void)w->Exec(Cmd::SelectRun::Make(device->id,id));go(17);}}ImGui::TreePop();}}ImGui::TreePop();}
         ImGui::TreePop();
     }
     const bool deleteRequested=std::exchange(w->deleteTreeRecord,false);
@@ -2528,57 +2585,103 @@ std::string MemberLabel(const scaps_core::BatchRow &row,const Json &spec) {
 }
 }
 void Panel::Batch() {
-    auto& d=w->Current();if(!d.draft)return;const bool legacy=!d.runPlanEdited && d.batch->source && !d.actions.value("iv",Json::object()).contains("include") && !w->path.empty();auto spec=*d.batch;bool changed=false;const auto parameters=ProjectParameters(*d.draft);
+    auto& d=w->Current();if(!d.draft)return;const bool legacy=!d.runPlanEdited && d.batch->source && !d.actions.value("iv",Json::object()).contains("include") && !w->path.empty();auto spec=*d.batch;bool changed=false;const auto parameters=ProjectParameters(*d.draft);std::map<std::string,ParameterPresentation> catalog;for(const auto& p:parameters)catalog.emplace(p.id,PresentParameter(*d.draft,p));
     ImGui::TextWrapped("%s | Uses included Run Actions and their own ranges. Ctrl+click for exact values.",d.name.c_str());ImGui::BeginDisabled(w->Busy());
     if(legacy){ImGui::TextUnformatted("Legacy batch sampling (preserved)");if(ImGui::Button("Use included Run Actions"))Do(Cmd::SetRunPlan::Make(d.runPlan));}
     changed|=Toggle("Store curves",spec.include_curves);SameLineFor("Store profiles (selected bias)");changed|=Toggle("Store profiles (selected bias)",spec.include_profiles);
     if(ImGui::Button("Load batch settings..."))try{if(const auto path=OpenFileDialog({"Batch settings","json"}))Do(Cmd::SetBatchSettings::With({{"path",path->Utf8()},{"file_action","load"}}));}catch(const std::exception& e){w->status=e.what();}
-    SameLineFor("Save batch settings...");if(ImGui::Button("Save batch settings..."))try{if(const auto path=SaveFileDialog({"Batch settings","json"},"batch.json"))Do(Cmd::SetBatchSettings::With({{"path",path->Utf8()},{"file_action","save"}}));}catch(const std::exception& e){w->status=e.what();}
+    SameLineFor("Save batch settings...");if(ImGui::Button("Save batch settings..."))try{if(const auto path=SaveFileDialog({"Batch settings","json,sbf"},"batch.json"))Do(Cmd::SetBatchSettings::With({{"path",path->Utf8()},{"file_action","save"}}));}catch(const std::exception& e){w->status=e.what();}
     SameLineFor("Import SCAPS .sbf...");if(ImGui::Button("Import SCAPS .sbf..."))try{if(const auto path=OpenFileDialog({"SCAPS Batch Settings","sbf"}))Do(Cmd::SetBatchSettings::With({{"path",path->Utf8()},{"file_action","load"}}));}catch(const std::exception& e){w->status=e.what();}
     if(sweepSource.lock()!=d.batch || sweepEditors.size()!=spec.axes.size()) {
         sweepEditors.clear();
-        for(auto& axis:spec.axes){SweepControlState state;try{const auto values=BatchAxisValues(axis);axis.start=values.front();axis.stop=values.back();axis.count=int(values.size());if(axis.values)for(double value:values){char text[48];std::snprintf(text,sizeof(text),"%.17g",value);if(!state.customText.empty())state.customText+=", ";state.customText+=text;}}catch(const std::exception& e){state.error=e.what();}sweepEditors.push_back(std::move(state));}
+        for(auto& axis:spec.axes){SweepControlState state;try{const auto values=BatchAxisValues(axis);axis.start=values.front();axis.stop=values.back();axis.count=int(values.size());if(axis.values)for(double value:values){char text[48];const auto p=std::find_if(parameters.begin(),parameters.end(),[&](const auto& p){return p.id==axis.parameter_id || p.path==axis.path;});const double scale=p==parameters.end()?1:catalog.at(p->id).scale;std::snprintf(text,sizeof(text),"%.17g",value*scale);if(!state.customText.empty())state.customText+="; ";state.customText+=text;}}catch(const std::exception& e){state.error=e.what();}sweepEditors.push_back(std::move(state));}
         sweepSource=d.batch;
     }
-    BeginRow("Mode");int mode=spec.mode=="together" || spec.mode=="linked"?1:0;
-    if(ImGui::Combo("##mode",&mode,"All combinations (nested product)\0Together (same index)\0")){spec.mode=mode?"together":"nested";changed=true;}EndRow();
+    for(std::size_t i=0;i<spec.axes.size();++i)if(!spec.axes[i].group)spec.axes[i].group=(spec.mode=="together" || spec.mode=="linked")?1:int(i)+1;
     std::optional<std::size_t> remove;
     const float tableHeight=std::min(std::max(120.f,ImGui::GetContentRegionAvail().y*.5f),ImGui::GetFrameHeightWithSpacing()*float(spec.axes.size()*2+1)+ImGui::GetStyle().ScrollbarSize);
-    if(ImGui::BeginTable("Batch parameter table",7,ImGuiTableFlags_Resizable|ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_ScrollX|ImGuiTableFlags_ScrollY,ImVec2(0,tableHeight),std::max(1200.f,ImGui::GetContentRegionAvail().x))) {
-        ImGui::TableSetupColumn("Remove",ImGuiTableColumnFlags_WidthFixed,60);
-        ImGui::TableSetupColumn("Parameter [unit]",ImGuiTableColumnFlags_WidthStretch,1);
-        for(const auto* label:{"From","To"})ImGui::TableSetupColumn(label,ImGuiTableColumnFlags_WidthFixed,170);
-        ImGui::TableSetupColumn("Steps",ImGuiTableColumnFlags_WidthFixed,80);
+    if(ImGui::BeginTable("Batch parameter table",8,ImGuiTableFlags_SizingFixedFit|ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_ScrollX|ImGuiTableFlags_ScrollY,ImVec2(0,tableHeight))) {
+        ImGui::TableSetupColumn("Group",ImGuiTableColumnFlags_WidthFixed,48);
+        ImGui::TableSetupColumn("Remove",ImGuiTableColumnFlags_WidthFixed,28);
+        ImGui::TableSetupColumn("Parameter [unit]",ImGuiTableColumnFlags_WidthFixed,260);
+        for(const auto* label:{"From","To"})ImGui::TableSetupColumn(label,ImGuiTableColumnFlags_WidthFixed,150);
+        ImGui::TableSetupColumn("Steps",ImGuiTableColumnFlags_WidthFixed,60);
         ImGui::TableSetupColumn("Lin/Log",ImGuiTableColumnFlags_WidthFixed,75);
-        ImGui::TableSetupColumn("Custom list (overrides range)",ImGuiTableColumnFlags_WidthStretch,1.3f);
+        ImGui::TableSetupColumn("Custom",ImGuiTableColumnFlags_WidthFixed,200);
         ImGui::TableSetupScrollFreeze(0,1);
         ImGui::TableHeadersRow();
         for(std::size_t i=0;i<spec.axes.size();++i) {
             ImGui::PushID(int(i));auto& axis=spec.axes[i];auto& state=sweepEditors[i];
-            ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::BeginDisabled(spec.axes.size()==1);if(ImGui::SmallButton(ICON_FA_XMARK))remove=i;ImGui::EndDisabled();
+            ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);
+            if(BoundIndex("##group",axis.group,"sweep.points",10000)){axis.group=std::clamp(axis.group,1,10000);changed=true;}
+            ImGui::TableNextColumn();ImGui::BeginDisabled(spec.axes.size()==1);if(ImGui::SmallButton(ICON_FA_XMARK))remove=i;ImGui::EndDisabled();
             ImGui::TableNextColumn();auto selected=std::find_if(parameters.begin(),parameters.end(),[&](const auto& p){return p.id==axis.parameter_id || (axis.parameter_id.empty() && p.path==axis.path);});
-            const auto title=selected==parameters.end()?axis.parameter_id:selected->label+" ["+selected->unit+"]";
+            const auto presentation=selected==parameters.end()?ParameterPresentation{}:catalog.at(selected->id);
+            const auto title=selected==parameters.end()?axis.parameter_id:presentation.label+" ["+presentation.unit+"]";
             ImGui::SetNextItemWidth(-1);
             if(ImGui::BeginCombo("##parameter",title.c_str(),ImGuiComboFlags_HeightLargest)) {
                 ImGui::InputTextWithHint("##search","Search project tree",parameterSearch,sizeof(parameterSearch));
-                for(const auto& p:parameters)if(!parameterSearch[0] || Assets::Fold(p.label+" "+p.path).find(Assets::Fold(parameterSearch))!=std::string::npos)
-                    if(ImGui::Selectable((p.label+" ["+p.unit+"]##"+p.id).c_str(),p.id==axis.parameter_id)){axis=BatchAxis{};axis.parameter_id=p.id;axis.start=axis.stop=p.value;axis.count=1;InitSweepControl(state,EditSweep(axis,p),p.path);changed=true;}
+                const auto choose=[&](const NumericParameter& p){
+                    const auto& info=catalog.at(p.id);
+                    const bool duplicate=std::any_of(spec.axes.begin(),spec.axes.end(),[&](const auto& a){return &a!=&axis && a.parameter_id==p.id;});
+                    ImGui::BeginDisabled(duplicate);
+                    if(ImGui::Selectable((info.label+" ["+info.unit+"]##"+p.id).c_str(),p.id==axis.parameter_id)){
+                        const int group=axis.group;axis=BatchAxis{};axis.group=group;axis.parameter_id=p.id;axis.start=axis.stop=p.value;axis.count=1;
+                        InitSweepControl(state,EditSweep(axis,p),p.path);changed=true;
+                        std::erase(recentBatchParameters,p.id);recentBatchParameters.insert(recentBatchParameters.begin(),p.id);if(recentBatchParameters.size()>8)recentBatchParameters.pop_back();
+                    }
+                    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s%s",p.path.c_str(),duplicate?" (already in batch)":"");
+                    ImGui::EndDisabled();
+                };
+                if(!recentBatchParameters.empty() && ImGui::TreeNode("Recent")){for(const auto& id:recentBatchParameters)for(const auto& p:parameters)if(p.id==id && (!parameterSearch[0] || Assets::Fold(catalog.at(p.id).label+" "+p.label+" "+p.path).find(Assets::Fold(parameterSearch))!=std::string::npos))choose(p);ImGui::TreePop();}
+                std::function<void(std::vector<std::string>)> tree;
+                tree=[&](std::vector<std::string> prefix){
+                    std::set<std::string> children;
+                    for(const auto& p:parameters){if(std::find(recentBatchParameters.begin(),recentBatchParameters.end(),p.id)!=recentBatchParameters.end())continue;const auto& info=catalog.at(p.id);if(info.tree.size()<prefix.size() || !std::equal(prefix.begin(),prefix.end(),info.tree.begin()))continue;
+                        if(parameterSearch[0] && Assets::Fold(info.label+" "+p.label+" "+p.path).find(Assets::Fold(parameterSearch))==std::string::npos)continue;
+                        if(info.tree.size()==prefix.size())choose(p);else children.insert(info.tree[prefix.size()]);}
+                    for(const auto& child:children){if(parameterSearch[0])ImGui::SetNextItemOpen(true);if(ImGui::TreeNode(child.c_str())){auto next=prefix;next.push_back(child);tree(std::move(next));ImGui::TreePop();}}
+                };
+                if(ImGui::TreeNodeEx(d.name.c_str(),ImGuiTreeNodeFlags_DefaultOpen)){tree({});ImGui::TreePop();}
                 ImGui::EndCombo();
             }
             if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",title.c_str());
-            bool rowChanged=false;ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);rowChanged|=DrawBoundValue("##from",axis.start,selected==parameters.end()?axis.parameter_id:selected->path);
-            ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);rowChanged|=DrawBoundValue("##to",axis.stop,selected==parameters.end()?axis.parameter_id:selected->path);
+            bool rowChanged=false;ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);rowChanged|=DrawBoundValue("##from",axis.start,selected==parameters.end()?axis.parameter_id:selected->path,presentation.scale,nullptr,"",true);
+            ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);rowChanged|=DrawBoundValue("##to",axis.stop,selected==parameters.end()?axis.parameter_id:selected->path,presentation.scale,nullptr,"",true);
             ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);rowChanged|=SweepPoints("##steps",axis.count);
             ImGui::TableNextColumn();int scale=axis.spacing=="log"?1:0;ImGui::SetNextItemWidth(-1);if(ImGui::Combo("##scale",&scale,"Lin\0Log\0")){axis.spacing=scale?"log":"linear";rowChanged=true;}
             ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);
             char valuesText[8192];std::snprintf(valuesText,sizeof(valuesText),"%s",state.customText.c_str());
-            if(ImGui::InputTextWithHint("##values","e.g. 270, 300, 330",valuesText,sizeof(valuesText))) {
+            if(ImGui::InputTextWithHint("##values","e.g. 270; 300; 330",valuesText,sizeof(valuesText))) {
                 state.customText=valuesText;
-                try {if(!state.customText.empty())axis.values=ParseSweepList(state.customText);else axis.values.reset();state.error.clear();rowChanged=true;}catch(const std::exception& e){state.error=e.what();}
+                try {if(!state.customText.empty()){axis.values=ParseSweepList(state.customText);for(double& value:*axis.values)value/=presentation.scale;}else axis.values.reset();state.error.clear();rowChanged=true;}catch(const std::exception& e){state.error=e.what();}
+            }
+            ImGui::SameLine();if(ImGui::SmallButton("..."))ImGui::OpenPopup("Custom list");
+            if(ImGui::BeginPopup("Custom list")) {
+                static char expression[1024]="np.logspace(14,18,9)",name[128]="New list";static bool user=false;
+                static std::vector<double> preview;static std::string expressionError;static NamedSweepLists userLists;
+                std::filesystem::path userPath;
+                if(const auto it=w->library.state->libraries.find("user");it!=w->library.state->libraries.end() && !it->second.source.path.empty())userPath=it->second.source.path.parent_path()/"sweep-lists.json";
+                if(userPath.empty() && !UiSettingsPath().empty())userPath=std::filesystem::path(UiSettingsPath()).parent_path()/"library"/"sweep-lists.json";
+                if(ImGui::IsWindowAppearing()){preview.clear();expressionError.clear();try{if(!userPath.empty())userLists=LoadSweepLists(userPath);}catch(const std::exception& e){expressionError=e.what();}}
+                ImGui::Text("Values [%s]",presentation.unit.c_str());
+                BeginRow("Python expression");ImGui::SetNextItemWidth(330);
+                const bool evaluate=ImGui::InputText("##expression",expression,sizeof(expression));EndRow();
+                if(evaluate || ImGui::Button("Evaluate"))try{const auto response=w->Exec(Cmd::EvaluateSweep::Make(expression));if(!response.value("ok",false))throw std::invalid_argument(response.at("error").at("message").get<std::string>());preview=w->sweepExpressionValues;expressionError.clear();}catch(const std::exception& e){preview.clear();expressionError=e.what();}
+                if(!expressionError.empty())ImGui::TextWrapped("%s",expressionError.c_str());
+                const auto apply=[&](const std::vector<double>& displayed){auto values=displayed;for(double& v:values)v/=presentation.scale;axis.values=std::move(values);state.customText.clear();for(double v:displayed){char text[48];std::snprintf(text,sizeof(text),"%.17g",v);if(!state.customText.empty())state.customText+="; ";state.customText+=text;}state.error.clear();rowChanged=true;};
+                if(!preview.empty()){ImGui::Text("%zu values | %.9g ... %.9g %s",preview.size(),preview.front(),preview.back(),presentation.unit.c_str());if(ImGui::Button("Use values")){apply(preview);ImGui::CloseCurrentPopup();}}
+                BeginRow("Name");ImGui::InputText("##name",name,sizeof(name));EndRow();
+                BeginRow("Library");int location=user?1:0;if(ImGui::Combo("##location",&location,"Project\0User library\0"))user=location==1;EndRow();
+                auto lists=user?userLists:w->project.namedLists;
+                ImGui::BeginDisabled(preview.empty() || !name[0] || (user && userPath.empty()));
+                if(ImGui::Button("Save named list"))try{lists[name]=preview;if(user){SaveSweepLists(userPath,lists);userLists=lists;}else Do(Cmd::SetNamedLists::Make(std::move(lists)));}catch(const std::exception& e){expressionError=e.what();}ImGui::EndDisabled();
+                for(const auto& [listName,values]:lists)if(ImGui::Selectable(listName.c_str())){preview=values;std::snprintf(name,sizeof(name),"%s",listName.c_str());expressionError.clear();}
+                ImGui::EndPopup();
             }
             if(rowChanged){axis.sweep_ui.reset();changed=true;}
-            if(!state.error.empty())ImGui::TextWrapped("%s",state.error.c_str());
-            try {const auto values=BatchAxisValues(axis);std::string list;for(double v:values){char value[48];std::snprintf(value,sizeof(value),"%.6g",v);if(!list.empty())list+=", ";list+=value;}ImGui::TextDisabled("%s",list.size()>70?(list.substr(0,67)+"...").c_str():list.c_str());if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",list.c_str());}catch(const std::exception& e){ImGui::TextWrapped("%s",e.what());}
+            if(!state.error.empty()){ImGui::TextColored({1,.45f,.25f,1},"!");if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",state.error.c_str());}
+            try {const auto values=BatchAxisValues(axis);std::string list;for(double v:values){char value[48];std::snprintf(value,sizeof(value),"%.6g",v*presentation.scale);if(!list.empty())list+=", ";list+=value;}ImGui::TextDisabled("%s",list.size()>70?(list.substr(0,67)+"...").c_str():list.c_str());if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",list.c_str());}catch(const std::exception& e){ImGui::TextWrapped("%s",e.what());}
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -2586,7 +2689,7 @@ void Panel::Batch() {
     if(remove){spec.axes.erase(spec.axes.begin()+*remove);sweepEditors.erase(sweepEditors.begin()+*remove);changed=true;}
     if(ImGui::Button("+ Add parameter")) {
         const auto p=std::find_if(parameters.begin(),parameters.end(),[&](const auto& p){return std::none_of(spec.axes.begin(),spec.axes.end(),[&](const auto& a){return a.parameter_id==p.id;});});
-        if(p!=parameters.end()){BatchAxis axis;axis.parameter_id=p->id;axis.start=axis.stop=p->value;axis.count=1;SweepControlState state;InitSweepControl(state,EditSweep(axis,*p),p->path);spec.axes.push_back(axis);sweepEditors.push_back(std::move(state));changed=true;}
+        if(p!=parameters.end()){BatchAxis axis;for(const auto& a:spec.axes)axis.group=std::max(axis.group,a.group);++axis.group;axis.parameter_id=p->id;axis.start=axis.stop=p->value;axis.count=1;SweepControlState state;InitSweepControl(state,EditSweep(axis,*p),p->path);spec.axes.push_back(axis);sweepEditors.push_back(std::move(state));changed=true;}
     }
     if(ImGui::TreeNode("Vary devices (outer dimension)")) {
         for(const auto& device:w->project.devices){ImGui::PushID(device->id.c_str());bool selected=std::find(spec.deviceIds.begin(),spec.deviceIds.end(),device->id)!=spec.deviceIds.end();ImGui::TextUnformatted(device->name.c_str());ImGui::SameLine();if(ImGui::Checkbox("##vary",&selected)){if(selected)spec.deviceIds.push_back(device->id);else std::erase(spec.deviceIds,device->id);changed=true;}ImGui::PopID();}
@@ -2598,10 +2701,10 @@ void Panel::Batch() {
     ImGui::BeginDisabled(!error.empty() || invalidEditor);if(ImGui::Button(legacy?"Run legacy sampling":"Run batch")){if(!legacy)Do(Cmd::SetRunPlan::Make(d.runPlan));Do(Cmd::RunBatch::With());}ImGui::EndDisabled();ImGui::EndDisabled();ImGui::SameLine();ImGui::BeginDisabled(!w->AnyActive());if(ImGui::Button("Stop"))Do(Cmd::Cancel::With());ImGui::EndDisabled();
     if(w->ActiveJob()){const auto job=w->jobs->GetJob(w->ActiveJob());if(job){ImGui::ProgressBar(job->totalWork>0?job->completedWork/job->totalWork:0);ImGui::TextWrapped("%s",job->currentStage.c_str());}}ImGui::TextWrapped("%s",w->status.c_str());
     if(preview && !legacy){
-        std::size_t samples=0;for(const auto& action:d.runPlan->actions)if(action.include){const auto n=ActionSamples(action,d.draft->project).size();samples+=n;ImGui::Text("%s: %zu samples / member",ActionId(action.kind),n);}
+        std::size_t samples=0;for(const auto& action:d.runPlan->actions)if(action.include){const auto n=ActionSamples(action,d.draft->project).size();samples+=n;}
         ImGui::Text("Preview: %zu members, %zu Action samples",preview->combinations.size()*std::max(std::size_t(1),spec.deviceIds.size()),preview->combinations.size()*std::max(std::size_t(1),spec.deviceIds.size())*samples);
         const auto previous=d.batchResult.typed();const double seconds=previous && !previous->rows.empty()?previous->elapsed_s/previous->rows.size():d.history.empty()?0:d.history.back().value("elapsed_s",0.);
-        if(seconds>0)ImGui::Text("Estimated time: %.3g s (last solve/member)",seconds*preview->combinations.size()*std::max(std::size_t(1),spec.deviceIds.size()));else ImGui::TextUnformatted("Estimated time: unavailable before first solve");
+        ImGui::SameLine();if(seconds>0)ImGui::Text("Estimated time: %.3g s (last solve/member)",seconds*preview->combinations.size()*std::max(std::size_t(1),spec.deviceIds.size()));else ImGui::TextUnformatted("Estimated time: unavailable before first solve");
     }
     if(preview && legacy){const auto& p=*preview;const auto& biases=p.engine.voltages_V;const auto& frequencies=p.engine.frequencies_Hz;
         ImGui::TextWrapped("Preview: %zu members x %zu biases x (DC + %zu AC frequencies) = %zu samples. Polarity: left minus right.",p.combinations.size(),biases.size(),frequencies.size(),p.SampleCount());

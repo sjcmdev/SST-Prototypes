@@ -130,6 +130,7 @@ public:
     int detailBias=0;
     std::string detailRun;
     std::string replaceRun;
+    std::string appendRun;
     Json document, request, output, workspace, batchResult;
     std::vector<ResultRun> exportRuns;
     std::exception_ptr exportError;
@@ -310,6 +311,8 @@ struct DeviceState {
 };
 void LimitProfiles(DeviceState &d,int keep=3);
 struct Project {
+    NamedSweepLists namedLists;
+    DeviceGroups groups;
     int schema_version = 4;
     std::string name = "Untitled project", active_device;
     std::vector<Ref<DeviceState>> devices;
@@ -450,7 +453,7 @@ public:
     void MenuHook(const std::string &root, bool open) {if(open && tutorial.Active())menuOpened.insert(root);tutorialOverlay.Item("scapslab.Menu",root);}
     void TutorialRequest(const Json &request) override;
     void UpdateTutorial();
-    std::string openRequest, fileAction;
+    std::string openRequest, fileAction, newTemplate;
     std::string recoveryPath;
     std::chrono::steady_clock::time_point autosavedAt=std::chrono::steady_clock::now();
     void Changed();
@@ -491,11 +494,17 @@ public:
     void SetRunPlanTyped(Ref<const RunPlan>,const std::string& gesture={}) override;
     void RunDlcpTyped(std::optional<RunAction>) override;
     void SingleShotTyped(Ref<const RunPlan>) override;
+    void SetDeviceGroupsTyped(DeviceGroups,const std::string& gesture={}) override;
+    void SetNamedListsTyped(NamedSweepLists) override;
+    std::vector<double> sweepExpressionValues;
+    void EvaluateSweepTyped(const std::string& expression) override {sweepExpressionValues=EvaluateSweepExpression(expression);}
+    void RunDeviceGroup(const std::string&) override;
+    void AddShotSimulation(const std::string&,const std::string&,ActionKind) override;
     bool CanUpdateSingleShot() const override;
     void UpdateSingleShotTyped() override;
     void CaptureLiveTyped(ActionKind) override;
     void ResumeActions() override;
-    void StartActions(const std::string& device,Ref<const RunPlan>,bool automatic=false,bool preview=false);
+    void StartActions(const std::string& device,Ref<const RunPlan>,bool automatic=false,bool preview=false,Ref<const ProjectDraft> frozen={},std::string append={});
     bool CancelLane(Lane& lane);
     bool DiscardPendingEdits(const std::string &device); // running/queued document-changing jobs of the device are dropped; true when there were any
     void SupersedeJobs(const std::string &device);       // running calculation of the device is cancelled and its result dropped on arrival

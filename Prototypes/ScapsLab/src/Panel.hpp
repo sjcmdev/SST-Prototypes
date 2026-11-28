@@ -63,6 +63,7 @@ private:
     Library::Editor libraryEditor;
     int view;
     std::string pinDevice,pinLayer;
+    std::vector<std::string> recentBatchParameters;
     std::string contactStatus;
     unsigned contactTakeoverId=0;
     std::string contactTakeoverSide;

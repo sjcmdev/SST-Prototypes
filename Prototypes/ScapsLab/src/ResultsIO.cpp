@@ -6,12 +6,44 @@
 #include <cmath>
 #include <sstream>
 namespace SST::ScapsLab {
+NamedSweepLists LoadSweepLists(const std::filesystem::path& path) {
+    if(!std::filesystem::exists(path))return {};
+    std::string text,error;if(!Io::Load(path,text,error))throw std::runtime_error(error);
+    auto lists=Json::parse(text).get<NamedSweepLists>();
+    for(const auto& [name,values]:lists){SweepRange range;range.sampling=SweepSampling::List;range.custom=values;(void)SweepValues(range);if(name.empty())throw std::invalid_argument("List name is empty");}return lists;
+}
+void SaveSweepLists(const std::filesystem::path& path,const NamedSweepLists& lists) {
+    std::filesystem::create_directories(path.parent_path());std::string error;
+    if(!Io::Save(path,Json(lists).dump(2),error))throw std::runtime_error(error);
+}
 std::shared_ptr<const BatchDraft> LoadBatchSettings(const std::filesystem::path& path,const ProjectDraft& project) {
     std::string text,error;if(!Io::Load(path,text,error))throw std::runtime_error(error);
     auto out=Assets::Fold(path.extension().string())==".sbf"?std::make_shared<const BatchDraft>(ImportScapsBatch(text,project)):ReadBatchDraft(nlohmann::json::parse(text));
     (void)PrepareBatch(project,*out,RecorderDraft{});return out;
 }
 void SaveBatchSettings(const std::filesystem::path& path,const BatchDraft& draft) {
+    if(Assets::Fold(path.extension().string())==".sbf") {
+        std::map<int,std::vector<const BatchAxis*>> groups;int index=0;
+        for(const auto& axis:draft.axes){++index;groups[axis.group?axis.group:(draft.mode=="nested"?index:1)].push_back(&axis);}
+        std::ostringstream text; text.precision(17);int row=0;
+        for(const auto& [group,axes]:groups)for(std::size_t i=0;i<axes.size();++i) {
+            const auto& axis=*axes[i];std::string first,second="nihil";double factor=1;
+            if(axis.values)throw std::invalid_argument("SCAPS SBF export requires range sampling; save JSON to preserve custom lists");
+            if(axis.path=="temperature_K")first="T";
+            else if(axis.path.starts_with("layers[")) {
+                const auto end=axis.path.find(']');first="layer "+std::to_string(std::stoi(axis.path.substr(7,end-7))+1);
+                const auto field=axis.path.substr(end+2);
+                const std::map<std::string,std::pair<std::string,double>> labels={{"doping.Nd_m3",{"ND",1e6}},{"doping.Na_m3",{"NA",1e6}},{"thickness_m",{"thickness",1e-6}},{"material.Eg_eV",{"Eg",1}},{"material.chi_eV",{"chi",1}},{"material.eps_r",{"eps",1}}};
+                const auto it=labels.find(field);if(it==labels.end())throw std::invalid_argument("Unsupported SBF parameter: "+axis.path);second=it->second.first;factor=it->second.second;
+            } else if(axis.path.starts_with("contacts.")) {
+                first=axis.path.starts_with("contacts.left.")?"left contact":"right contact";
+                const auto field=axis.path.substr(axis.path.find_last_of('.')+1);
+                if(field=="Sn_m_s"){second="S_n";factor=.01;}else if(field=="Sp_m_s"){second="S_p";factor=.01;}else if(field=="phi_m_eV")second="work function";else throw std::invalid_argument("Unsupported SBF parameter: "+axis.path);
+            } else throw std::invalid_argument("Unsupported SBF parameter: "+axis.path);
+            text<<"Batch parameter "<<row++<<" :\nLabel 1 : "<<first<<"\nLabel 2 : "<<second<<"\nLabel 3 : nihil\nLabel 4 : nihil\nsimultaneous : "<<(i?1:0)<<"\nvalues from a list : 0\nlogarithmic variation : "<<(axis.spacing=="log"?1:0)<<"\nstartvalue : "<<axis.start/factor<<"\nstopvalue : "<<axis.stop/factor<<"\nnumber of steps : "<<axis.count<<"\n";
+        }
+        std::string error;if(!Io::Save(path,text.str(),error))throw std::runtime_error(error);return;
+    }
     std::string error;if(!Io::Save(path,BatchDraftJson(draft).dump(2),error))throw std::runtime_error(error);
 }
 

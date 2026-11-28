@@ -6,6 +6,7 @@
 #include <implot.h>
 #include <limits>
 #include <thread>
+#include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
 using namespace SST;
 using namespace SST::ScapsLab;
 namespace {
@@ -33,6 +34,25 @@ TEST(SweepRange,LinearStepIncludesShortLastIntervalAndSinglePoint) {
     EXPECT_DOUBLE_EQ(samples.front(),-1);EXPECT_DOUBLE_EQ(samples.back(),0);EXPECT_EQ(samples.size(),5u);
     r.minimum=0;r.maximum=.3;r.step=.1;EXPECT_EQ(SweepValues(r).size(),4u);
 }
+TEST(SweepRange,IndependentLinkedGroupsAndLegacyMigration) {
+    const auto project=SweepProject();const auto parameters=ProjectParameters(project);
+    BatchDraft batch;batch.axes.clear();
+    for(int i=0;i<3;++i){BatchAxis a;a.parameter_id=parameters[i].id;a.values=std::vector<double>{parameters[i].value,parameters[i].value};a.group=i<2?1:2;batch.axes.push_back(a);}
+    auto plan=PrepareBatch(project,batch,RecorderDraft{});ASSERT_EQ(plan.combinations.size(),4u);
+    auto saved=BatchDraftJson(batch);auto loaded=ReadBatchDraft(saved);EXPECT_EQ(loaded->axes[2].group,2);EXPECT_EQ(PrepareBatch(project,*loaded,RecorderDraft{}).combinations,plan.combinations);
+    batch.axes[1].values->push_back(parameters[1].value);
+    EXPECT_THROW(PrepareBatch(project,batch,RecorderDraft{}),std::invalid_argument);
+    for(auto& axis:saved["axes"])axis.erase("group");
+    saved["mode"]="together";EXPECT_EQ(PrepareBatch(project,*ReadBatchDraft(saved),RecorderDraft{}).combinations.size(),2u);
+    saved["mode"]="nested";EXPECT_EQ(PrepareBatch(project,*ReadBatchDraft(saved),RecorderDraft{}).combinations.size(),8u);
+    saved["axes"][0]["group"]=-1;
+    EXPECT_THROW(ReadBatchDraft(saved),std::invalid_argument);
+}
+TEST(SweepRange,PickerUsesPanelUnitsAndStableLayerIdentity) {
+    const auto project=SweepProject();const auto p=Parameter(project,"layers[0].doping.Na_m3");const auto info=PresentParameter(project,p);
+    EXPECT_EQ(info.label,"Na doping");EXPECT_EQ(info.tree.front(),"Structure");EXPECT_EQ(info.tree.back(),"Doping");EXPECT_DOUBLE_EQ(info.scale,1e-6);
+    EXPECT_EQ(info.unit,"cm^-3");
+}
 TEST(SweepRange,TenNestedParametersAndLegacySettingsRoundTrip) {
     const auto project=SweepProject();const auto parameters=ProjectParameters(project);BatchDraft settings;settings.axes.clear();
     ASSERT_GE(parameters.size(),10u);
@@ -41,12 +61,14 @@ TEST(SweepRange,TenNestedParametersAndLegacySettingsRoundTrip) {
     const auto saved=BatchDraftJson(settings);EXPECT_EQ(BatchDraftJson(*ReadBatchDraft(saved)),saved);
     const auto legacy=nlohmann::json{{"mode","nested"},{"axes",{{{"parameter_id","temperature_K"},{"start",270},{"stop",330},{"count",3},{"spacing","linear"}}}}};
     const auto migrated=ReadBatchDraft(legacy);EXPECT_EQ(BatchAxisValues(migrated->axes[0]),(std::vector<double>{270,300,330}));EXPECT_EQ(PrepareBatch(project,*migrated,RecorderDraft{}).combinations.size(),3u);
-    settings.mode="together";settings.axes[0].values->push_back(settings.axes[0].values->front());EXPECT_THROW(PrepareBatch(project,settings,RecorderDraft{}),std::invalid_argument);
+    settings.mode="together";settings.axes[0].values->push_back(settings.axes[0].values->front());
+    EXPECT_THROW(PrepareBatch(project,settings,RecorderDraft{}),std::invalid_argument);
 }
 TEST(SweepRange,ScapsBatchLabelsUnitsAndUnknownLabelRejection) {
     const auto project=SweepProject();const std::string text="Batch parameter 0 :\nLabel 1 : layer 1\nLabel 2 : ND\nLabel 3 : nihil\nLabel 4 : nihil\nsimultaneous : 0\nvalues from a list : 0\nlogarithmic variation : 1\nstartvalue : 1e15\nstopvalue : 1e17\nnumber of steps : 3\n";
     const auto imported=ImportScapsBatch(text,project);ASSERT_EQ(imported.axes.size(),1u);EXPECT_EQ(imported.axes[0].path,"layers[0].doping.Nd_m3");const auto values=BatchAxisValues(imported.axes[0]);EXPECT_DOUBLE_EQ(values.front(),1e21);EXPECT_DOUBLE_EQ(values.back(),1e23);
-    auto bad=text;bad.replace(bad.find("ND"),2,"unknown");EXPECT_THROW(ImportScapsBatch(bad,project),std::invalid_argument);
+    auto bad=text;bad.replace(bad.find("ND"),2,"unknown");
+    EXPECT_THROW(ImportScapsBatch(bad,project),std::invalid_argument);
     EXPECT_THROW(ImportScapsBatch("",project),std::invalid_argument);
 }
 TEST(SweepRange,DeviceClassificationPersistenceAndUndoDelta) {
@@ -54,7 +76,8 @@ TEST(SweepRange,DeviceClassificationPersistenceAndUndoDelta) {
     auto edited=old;edited.classification={"pn_diode",{"c-Si","validation"}};ValidateDraft(edited);
     const auto loaded=DraftFromDocument(DraftDocument(edited));EXPECT_EQ(loaded->classification,edited.classification);
     const auto delta=CompareDrafts(old,edited);EXPECT_EQ(delta.Apply(edited,false)->classification,old.classification);EXPECT_EQ(delta.Apply(old,true)->classification,edited.classification);
-    edited.classification.type="unknown";EXPECT_THROW(ValidateDraft(edited),std::invalid_argument);
+    edited.classification.type="unknown";
+    EXPECT_THROW(ValidateDraft(edited),std::invalid_argument);
 }
 TEST(SweepRange,DeviceOuterDimensionUsesExistingLanesAndValidatesBeforeStarting) {
     Workflow w(CreateRef<JobSystem>(nullptr,2));w.lightResponse=true;w.Current().SetDraft(CreateRef<const ProjectDraft>(SweepProject()));const auto first=w.Current().id;
@@ -76,17 +99,27 @@ TEST(SweepRange,LogDecadesAndPointsHaveExactEndpoints) {
 }
 TEST(SweepRange,RejectsInvalidRangesPrecisionAndLimits) {
     SweepRange r;r.sampling=SweepSampling::Step;
-    for(double step:{0.,-1.,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN()}){r.step=step;EXPECT_THROW(SweepValues(r),std::invalid_argument);}
+    for(double step:{0.,-1.,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN()}){r.step=step;
+    EXPECT_THROW(SweepValues(r),std::invalid_argument);}
     r.step=1;r.minimum=1;r.maximum=10000;EXPECT_EQ(SweepValues(r).size(),10000u);
-    r.maximum=10001;EXPECT_THROW(SweepValues(r),std::invalid_argument);
-    r.maximum=2;r.minimum=3;EXPECT_THROW(SweepValues(r),std::invalid_argument);
-    r.minimum=0;r.logarithmic=true;EXPECT_THROW(SweepValues(r),std::invalid_argument);
-    r.minimum=-1;EXPECT_THROW(SweepValues(r),std::invalid_argument);
-    r.minimum=1;r.maximum=std::numeric_limits<double>::infinity();EXPECT_THROW(SweepValues(r),std::invalid_argument);
-    r.logarithmic=false;r.minimum=-1e308;r.maximum=1e308;r.step=1e-308;EXPECT_THROW(SweepValues(r),std::invalid_argument);
-    r.sampling=SweepSampling::Points;r.minimum=1;r.maximum=2;r.points=1;EXPECT_THROW(SweepValues(r),std::invalid_argument);
-    r.points=10001;EXPECT_THROW(SweepValues(r),std::invalid_argument);
-    r.points=3;r.maximum=std::nextafter(1.,2.);EXPECT_THROW(SweepValues(r),std::invalid_argument);
+    r.maximum=10001;
+    EXPECT_THROW(SweepValues(r),std::invalid_argument);
+    r.maximum=2;r.minimum=3;
+    EXPECT_THROW(SweepValues(r),std::invalid_argument);
+    r.minimum=0;r.logarithmic=true;
+    EXPECT_THROW(SweepValues(r),std::invalid_argument);
+    r.minimum=-1;
+    EXPECT_THROW(SweepValues(r),std::invalid_argument);
+    r.minimum=1;r.maximum=std::numeric_limits<double>::infinity();
+    EXPECT_THROW(SweepValues(r),std::invalid_argument);
+    r.logarithmic=false;r.minimum=-1e308;r.maximum=1e308;r.step=1e-308;
+    EXPECT_THROW(SweepValues(r),std::invalid_argument);
+    r.sampling=SweepSampling::Points;r.minimum=1;r.maximum=2;r.points=1;
+    EXPECT_THROW(SweepValues(r),std::invalid_argument);
+    r.points=10001;
+    EXPECT_THROW(SweepValues(r),std::invalid_argument);
+    r.points=3;r.maximum=std::nextafter(1.,2.);
+    EXPECT_THROW(SweepValues(r),std::invalid_argument);
 }
 TEST(SweepRange,CustomListPreservesOrderDuplicatesAndReportsElement) {
     const auto values=ParseSweepList("330; +270\n300 270\t1.5e2");
@@ -94,7 +127,8 @@ TEST(SweepRange,CustomListPreservesOrderDuplicatesAndReportsElement) {
     SweepRange r;r.sampling=SweepSampling::List;r.custom=values;r.logarithmic=true;EXPECT_EQ(SweepValues(r),values);
     for(const auto* text:{"", "1; nan", "1; inf", "1; 2,5", "1; 2bad", "1; 1e9999", "1; +"})EXPECT_THROW(ParseSweepList(text),std::invalid_argument)<<text;
     try{(void)ParseSweepList("1;2;bad");FAIL();}catch(const std::invalid_argument& e){EXPECT_NE(std::string(e.what()).find("element 3"),std::string::npos);}
-    r.custom.assign(10001,1);EXPECT_THROW(SweepValues(r),std::invalid_argument);
+    r.custom.assign(10001,1);
+    EXPECT_THROW(SweepValues(r),std::invalid_argument);
 }
 TEST(SweepRange,QuickAndBatchUseIdenticalNativeSamplesAndValidatePhysicalDomain) {
     auto project=SweepProject();const auto p=Parameter(project,"temperature_K");auto editor=NewSweep(p,SweepComponent::FullValue);
@@ -104,7 +138,8 @@ TEST(SweepRange,QuickAndBatchUseIdenticalNativeSamplesAndValidatePhysicalDomain)
     EXPECT_EQ(BatchAxisValues(axis),(std::vector<double>{270,295,320,330}));
     for(std::size_t i=0;i<batch.combinations.size();++i)EXPECT_DOUBLE_EQ(batch.combinations[i].at(p.path),(*axis.values)[i]);
     EXPECT_EQ(BatchPlanJson(batch),BatchPreview(project,BatchDraftJson(draft)));
-    editor.range.minimum=0;EXPECT_THROW(PrepareSweepAxis(project,p.id,editor),std::invalid_argument);
+    editor.range.minimum=0;
+    EXPECT_THROW(PrepareSweepAxis(project,p.id,editor),std::invalid_argument);
     editor.range.minimum=300;editor.range.maximum=301;editor.range.step=.5;
     EXPECT_THROW(PrepareSweepAxis(project,"mesh.points_per_layer",editor),std::invalid_argument);
     EXPECT_THROW(PrepareSweepAxis(project,"missing-id",editor),std::invalid_argument);
@@ -132,11 +167,16 @@ TEST(SweepRange,ComponentsRejectZeroFractionalExponentAndOverflowWithoutClamping
     EXPECT_THROW(NewSweep(p,SweepComponent::Mantissa),std::invalid_argument);
     EXPECT_THROW(NewSweep(p,SweepComponent::Exponent),std::invalid_argument);
     auto e=NewSweep(Parameter(project,"temperature_K"),SweepComponent::Exponent);
-    e.range.sampling=SweepSampling::List;e.range.custom={1.5};EXPECT_THROW(SweepNativeValues(e),std::invalid_argument);
-    e.range.custom={10000};EXPECT_THROW(SweepNativeValues(e),std::invalid_argument);
-    e.range.custom={-10000};EXPECT_THROW(SweepNativeValues(e),std::invalid_argument);
-    e.component=SweepComponent::Mantissa;e.fixed=0;e.range.custom={0};EXPECT_THROW(SweepNativeValues(e),std::invalid_argument);
-    e.range.custom={10};EXPECT_THROW(SweepNativeValues(e),std::invalid_argument);
+    e.range.sampling=SweepSampling::List;e.range.custom={1.5};
+    EXPECT_THROW(SweepNativeValues(e),std::invalid_argument);
+    e.range.custom={10000};
+    EXPECT_THROW(SweepNativeValues(e),std::invalid_argument);
+    e.range.custom={-10000};
+    EXPECT_THROW(SweepNativeValues(e),std::invalid_argument);
+    e.component=SweepComponent::Mantissa;e.fixed=0;e.range.custom={0};
+    EXPECT_THROW(SweepNativeValues(e),std::invalid_argument);
+    e.range.custom={10};
+    EXPECT_THROW(SweepNativeValues(e),std::invalid_argument);
     e.range.custom={1,9.999};EXPECT_EQ(SweepNativeValues(e),e.range.custom);
 }
 TEST(SweepRange,LegacyDegenerateSamplingAndUnknownMetadataRemainLossless) {
@@ -157,22 +197,27 @@ TEST(SweepRange,LinkedThreePlusParametersAndNestedAxisBInner) {
     auto plan=PrepareBatch(project,config,RecorderDraft{});ASSERT_EQ(plan.combinations.size(),2u);
     EXPECT_EQ(plan.combinations[1],(std::map<std::string,double>{{"temperature_K",310},{"external.area_m2",2e-4},{"mesh.points_per_layer",21},{"solver.max_newton_iterations",120}}));
     EXPECT_EQ(BatchPlanJson(plan),BatchPreview(project,BatchDraftJson(config)));
-    config.axes[2].values=std::vector<double>{11};EXPECT_THROW(PrepareBatch(project,config,RecorderDraft{}),std::invalid_argument);
+    config.axes[2].values=std::vector<double>{11};
+    EXPECT_THROW(PrepareBatch(project,config,RecorderDraft{}),std::invalid_argument);
     for(auto& axis:config.axes)axis.values->resize(1);EXPECT_EQ(PrepareBatch(project,config,RecorderDraft{}).combinations.size(),1u);
-    config.axes[3]=config.axes[2];EXPECT_THROW(PrepareBatch(project,config,RecorderDraft{}),std::invalid_argument);
+    config.axes[3]=config.axes[2];
+    EXPECT_THROW(PrepareBatch(project,config,RecorderDraft{}),std::invalid_argument);
     config.axes.resize(2);config.axes[0].values=std::vector<double>{290,310};config.axes[1].values=std::vector<double>{1e-4,2e-4};config.mode="nested";
     plan=PrepareBatch(project,config,RecorderDraft{});ASSERT_EQ(plan.combinations.size(),4u);
     EXPECT_DOUBLE_EQ(plan.combinations[1].at("temperature_K"),290);EXPECT_DOUBLE_EQ(plan.combinations[1].at("external.area_m2"),2e-4);EXPECT_DOUBLE_EQ(plan.combinations[2].at("temperature_K"),310);
-    config.axes[0].values->assign(101,300);config.axes[1].values->assign(100,1e-4);EXPECT_THROW(PrepareBatch(project,config,RecorderDraft{}),std::invalid_argument);
+    config.axes[0].values->assign(101,300);config.axes[1].values->assign(100,1e-4);
+    EXPECT_THROW(PrepareBatch(project,config,RecorderDraft{}),std::invalid_argument);
     config.mode="linked";config.axes[1].values->assign(101,1e-4);EXPECT_EQ(PrepareBatch(project,config,RecorderDraft{}).combinations.size(),101u);
-    config.axes[0].values->assign(10001,300);config.axes[1].values->assign(10001,1e-4);EXPECT_THROW(PrepareBatch(project,config,RecorderDraft{}),std::invalid_argument);
+    config.axes[0].values->assign(10001,300);config.axes[1].values->assign(10001,1e-4);
+    EXPECT_THROW(PrepareBatch(project,config,RecorderDraft{}),std::invalid_argument);
 }
 TEST(SweepRange,StableTargetsSurviveReorderAndRejectUnresolvedIds) {
     auto project=SweepProject();const auto p=Parameter(project,"layers[0].doping.Nd_m3");auto editor=NewSweep(p,SweepComponent::FullValue);
     editor.range.sampling=SweepSampling::List;editor.range.custom={1e20,2e20};BatchDraft config;config.axes={PrepareSweepAxis(project,p.id,editor)};
     EditLayer(project,"move",project.layers[0].id,1);auto plan=PrepareBatch(project,config,RecorderDraft{});
     EXPECT_EQ(plan.spec.axes[0].path,"layers[1].doping.Nd_m3");EXPECT_EQ(plan.spec.axes[0].parameter_id,p.id);
-    EditLayer(project,"remove",project.layers[1].id);EXPECT_THROW(PrepareBatch(project,config,RecorderDraft{}),std::invalid_argument);
+    EditLayer(project,"remove",project.layers[1].id);
+    EXPECT_THROW(PrepareBatch(project,config,RecorderDraft{}),std::invalid_argument);
 }
 TEST(SweepRange,TypedQuickJobSharesPlanAndRejectsStaleSnapshot) {
     Workflow w(CreateRef<JobSystem>(nullptr,1));w.lightResponse=true;w.autoRecalculate=w.autoRecalculateBand=false;w.Current().SetDraft(CreateRef<const ProjectDraft>(SweepProject()));
@@ -213,3 +258,79 @@ TEST(SweepRange,SliderContextMenusAreSeparateKeyboardAccessibleAndHaveNoIdConfli
     ImPlot::DestroyContext();ImGui::DestroyContext();
 }
 
+TEST(SweepRange,DeviceFoldersValidatePersistAndUndo) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));w.autoRecalculate=w.autoRecalculateBand=false;w.Current().SetDraft(CreateRef<const ProjectDraft>(SweepProject()));
+    DeviceGroups groups;groups.folders["a"].name="Family";groups.folders["b"].parent="a";groups.membership[w.Current().id]="b";
+    ASSERT_TRUE(w.Exec(Cmd::SetDeviceGroups::Make(groups)).value("ok",false));
+    EXPECT_EQ(w.project.groups.folders.size(),2u);
+    Workflow restored(CreateRef<JobSystem>(nullptr,1));restored.SetWorkspace(w.Workspace(false));EXPECT_EQ(restored.project.groups.membership.at(w.Current().id),"b");
+    ASSERT_TRUE(w.Exec(Cmd::Undo::With()).value("ok",false));EXPECT_TRUE(w.project.groups.folders.empty());
+    ASSERT_TRUE(w.Exec(Cmd::Redo::With()).value("ok",false));EXPECT_EQ(w.project.groups.folders.size(),2u);
+    groups.folders["a"].parent="b";
+    EXPECT_THROW(ValidateDeviceGroups(groups),std::invalid_argument);
+    groups.folders["a"].parent="missing";
+    EXPECT_THROW(ValidateDeviceGroups(groups),std::invalid_argument);
+}
+TEST(SweepRange,TemplatesAndTwoDimensionalRunRejection) {
+    for(const auto* name:DeviceTemplates){const auto draft=MakeDeviceTemplate(name);EXPECT_NO_THROW(ValidateDraft(*draft))<<name;EXPECT_FALSE(Requires2D(draft->classification));EXPECT_FALSE(draft->classification.type.empty());}
+    for(const auto* type:{"mosfet_nmos","mosfet_pmos","cmos"}){Workflow w(CreateRef<JobSystem>(nullptr,1));auto draft=CreateRef<ProjectDraft>(SweepProject());draft->classification.type=type;w.Current().SetDraft(draft);EXPECT_FALSE(w.Exec(Cmd::SingleShot::Make()).value("ok",true));EXPECT_FALSE(w.Exec(Cmd::Run::Make()).value("ok",true));EXPECT_FALSE(w.Pending());}
+}
+TEST(SweepRange,MissingSingleShotSimulationUsesFrozenSnapshotAndOneUndo) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));w.lightResponse=true;w.autoRecalculate=w.autoRecalculateBand=false;
+    w.Current().SetDraft(CreateRef<const ProjectDraft>(SweepProject()));auto plan=CreateRef<RunPlan>();for(auto& a:plan->actions)a.include=a.kind==ActionKind::Band;
+    ASSERT_TRUE(w.Exec(Cmd::SingleShot::Make(plan)).value("ok",false));WaitSweep(w);
+    const auto id=w.Current().selectedRun;const auto old=w.Current().RunResult(id);ASSERT_TRUE(old);ASSERT_TRUE(old->snapshot);
+    auto edited=CreateRef<ProjectDraft>(*w.Current().draft);edited->project.temperature_K=310;w.ApplyDraft(w.Current(),edited);
+    ASSERT_TRUE(w.Exec(Cmd::AddShotSimulation::Make(w.Current().id,id,ActionKind::Iv)).value("ok",false));ASSERT_TRUE(w.ActiveOp());EXPECT_EQ(w.ActiveOp()->draft,old->snapshot);WaitSweep(w);
+    EXPECT_EQ(w.Current().history.size(),2u);EXPECT_EQ(w.StoredSimulationCount(),1u);
+    const auto appended=w.Current().RunResult(w.Current().selectedRun);ASSERT_TRUE(appended);EXPECT_DOUBLE_EQ(appended->snapshot->project.temperature_K,old->snapshot->project.temperature_K);
+    ASSERT_TRUE(w.Exec(Cmd::Undo::With()).value("ok",false));EXPECT_EQ(w.Current().history.size(),1u);
+    ASSERT_TRUE(w.Exec(Cmd::Redo::With()).value("ok",false));EXPECT_EQ(w.Current().history.size(),2u);
+    EXPECT_FALSE(w.Exec(Cmd::AddShotSimulation::Make(w.Current().id,id,ActionKind::Iv)).value("ok",true));
+}
+TEST(SweepRange,EveryEditKindSchedulesBandsInOneCycleWhileControlActive) {
+    const std::vector<std::function<void(ProjectDraft&)>> edits={
+        [](auto& d){d.project.temperature_K+=1;},[](auto& d){d.project.left_contact.flat_band=!d.project.left_contact.flat_band.value_or(false);},
+        [](auto& d){d.project.illumination.enabled=!d.project.illumination.enabled;},[](auto& d){d.project.constants_mode=scaps_core::ConstantsMode::ScapsCompat;},
+        [](auto& d){d.project.layers[0].thickness_m*=1.1;},[](auto& d){EditLayer(d,"add");},[](auto& d){d.project.left_contact.phi_m_eV=4.6;}
+    };
+    for(std::size_t i=0;i<edits.size();++i){SCOPED_TRACE(i);Workflow w(CreateRef<JobSystem>(nullptr,1));w.lightResponse=true;w.autoRecalculate=false;w.autoRecalculateBand=true;w.Current().SetDraft(CreateRef<const ProjectDraft>(SweepProject()));
+        auto draft=CreateRef<ProjectDraft>(*w.Current().draft);edits[i](*draft);w.interacting=true;w.lastBandLive=std::chrono::steady_clock::now();
+        ASSERT_TRUE(w.Exec(Cmd::EditDocument::Make(draft)).value("ok",false));w.OnUpdate(0);EXPECT_TRUE(w.Pending());WaitSweep(w);EXPECT_EQ(w.Current().bandRevision,w.Current().revision);EXPECT_TRUE(w.Current().history.empty());}
+}TEST(SweepRange,EmbeddedNumpyListPreviewAndNamedListPersistence) {
+#if DS_PYTHON_CAPI_AVAILABLE
+    RegisterPython();PythonInterpreter python;ASSERT_TRUE(python.Start());
+    const auto gil=PythonInterpreter::AcquireRuntimeGil();
+    auto* module=PyModule_New("sweep_boundary_test");auto* globals=PyModule_GetDict(module);PyDict_SetItemString(globals,"__builtins__",PyEval_GetBuiltins());
+    const char* code="import json, sst_scapslab\nsession=sst_scapslab.Session('null')\nreply=json.loads(session.start(json.dumps({'operation':'evaluate_sweep','expression':'np.logspace(14,18,9)'})))\nassert reply['ok'] and len(reply['values'])==9 and reply['values'][-1]==1e18\nassert json.loads(session.start(json.dumps({'operation':'named_sweep_lists','lists':{'Doping':[1e14,1e18]}})))['ok']\nassert json.loads(session.start(json.dumps({'operation':'device_groups','groups':{'folders':{'a':{'name':'Family'}},'membership':{'device-1':'a'}}})))['ok']\n";
+    auto* result=PyRun_String(code,Py_file_input,globals,globals);const bool boundaryOk=result!=nullptr;if(!boundaryOk)PyErr_Print();Py_XDECREF(result);Py_DECREF(module);PythonInterpreter::ReleaseRuntimeGil(gil);ASSERT_TRUE(boundaryOk);
+    const auto values=EvaluateSweepExpression("np.logspace(14,18,9)");ASSERT_EQ(values.size(),9u);EXPECT_DOUBLE_EQ(values.front(),1e14);EXPECT_DOUBLE_EQ(values.back(),1e18);
+    EXPECT_THROW(EvaluateSweepExpression("np.array([np.nan])"),std::invalid_argument);
+    EXPECT_THROW(EvaluateSweepExpression("np.zeros((2,2))"),std::invalid_argument);
+    EXPECT_THROW(EvaluateSweepExpression("np.arange(10001)"),std::invalid_argument);
+    EXPECT_THROW(EvaluateSweepExpression("np.invalid("),std::invalid_argument);
+    NamedSweepLists lists{{"Doping",values}};Workflow w(CreateRef<JobSystem>(nullptr,1));w.Current().SetDraft(CreateRef<const ProjectDraft>(SweepProject()));ASSERT_TRUE(w.Exec(Cmd::SetNamedLists::Make(lists)).value("ok",false));Workflow restored(CreateRef<JobSystem>(nullptr,1));restored.SetWorkspace(w.Workspace(false));EXPECT_EQ(restored.project.namedLists,lists);
+    const auto path=(std::filesystem::path(std::getenv("SCAPSLAB_TEST_ARTIFACTS")?std::getenv("SCAPSLAB_TEST_ARTIFACTS"):std::filesystem::temp_directory_path().string())/"named-lists.json");SaveSweepLists(path,lists);EXPECT_EQ(LoadSweepLists(path),lists);
+#endif
+}
+TEST(SweepRange,ScapsGroupSettingsFileRoundTrip) {
+    const auto project=SweepProject();BatchDraft batch;batch.axes.clear();
+    for(const auto& path:{"temperature_K","layers[0].doping.Nd_m3","layers[0].doping.Na_m3"}){const auto p=Parameter(project,path);BatchAxis axis;axis.parameter_id=p.id;axis.path=path;axis.group=batch.axes.size()<2?1:2;axis.start=axis.stop=p.value;axis.count=1;batch.axes.push_back(axis);}
+    const auto file=(std::filesystem::path(std::getenv("SCAPSLAB_TEST_ARTIFACTS")?std::getenv("SCAPSLAB_TEST_ARTIFACTS"):std::filesystem::temp_directory_path().string())/"groups.sbf");SaveBatchSettings(file,batch);const auto loaded=LoadBatchSettings(file,project);
+    ASSERT_EQ(loaded->axes.size(),3u);EXPECT_EQ(loaded->axes[0].group,1);EXPECT_EQ(loaded->axes[1].group,1);EXPECT_EQ(loaded->axes[2].group,2);
+    EXPECT_EQ(PrepareBatch(project,*loaded,RecorderDraft{}).combinations,PrepareBatch(project,batch,RecorderDraft{}).combinations);
+}TEST(SweepRange,GroupedTreeAndCompactBatchRenderWithoutIdConflicts) {
+    ImGui::CreateContext();ImPlot::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1400,1000};io.Fonts->AddFontDefault();io.Fonts->Build();io.ConfigDebugHighlightIdConflicts=true;
+    {Workflow w(CreateRef<JobSystem>(nullptr,1));w.autoRecalculate=w.autoRecalculateBand=false;w.Current().SetDraft(CreateRef<const ProjectDraft>(SweepProject()));w.Current().SetDraft(CreateRef<const ProjectDraft>(SweepProject()));
+    DeviceGroups groups;groups.folders["root"].name="Devices";groups.folders["nested"].parent="root";groups.membership[w.Current().id]="nested";w.SetDeviceGroupsTyped(groups);
+    for(const int view:{0,16,14}){Panel panel(&w,view);for(int frame=0;frame<3;++frame){io.DeltaTime=1.f/60;ImGui::NewFrame();ImGui::SetNextWindowSize({1200,900});ImGui::Begin("Grouped UI");panel.RenderContent();ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0)<<view;}}}
+    ImPlot::DestroyContext();ImGui::DestroyContext();
+}TEST(SweepRange,OtherDeviceJobDoesNotDelayEditedDeviceBands) {
+    Workflow w(CreateRef<JobSystem>(nullptr,2));w.lightResponse=true;w.autoRecalculate=w.autoRecalculateBand=false;w.Current().SetDraft(CreateRef<const ProjectDraft>(SweepProject()));const auto first=w.Current().id;
+    ASSERT_TRUE(w.Exec(Cmd::AddDevice::With({{"template","pn"}})).value("ok",false));const auto second=w.Current().id;
+    auto plan=CreateRef<RunPlan>();for(auto& a:plan->actions)a.include=a.kind==ActionKind::Band;
+    ASSERT_TRUE(w.jobs->PauseAllJobs());ASSERT_TRUE(w.Exec(Cmd::SingleShot::Make(plan)).value("ok",false));
+    ASSERT_TRUE(w.Exec(Cmd::SelectDevice::With({{"device_id",first}})).value("ok",false));w.autoRecalculateBand=true;
+    auto draft=CreateRef<ProjectDraft>(*w.Current().draft);draft->project.temperature_K+=1;w.ApplyDraft(w.Current(),draft);w.OnUpdate(0);
+    EXPECT_TRUE(w.LaneJob(first));EXPECT_TRUE(w.LaneJob(second));ASSERT_TRUE(w.jobs->ResumeAllJobs());WaitSweep(w);EXPECT_EQ(w.Device(first).bandRevision,w.Device(first).revision);
+}

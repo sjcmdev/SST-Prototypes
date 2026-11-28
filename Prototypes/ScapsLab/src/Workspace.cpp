@@ -397,7 +397,7 @@ Json Workflow::Workspace(bool withResults) const {
         if(withResults) AttachResults(device,*d->history,d->Results(),!lightResponse);
         devices.push_back(std::move(device));
     }
-    auto out=project.fileExtensions;out.update(Json{{"schema_version",project.schema_version},{"name",project.name},{"devices",devices},{"active_device",project.active_device},{"compare_set",project.compare_set},{"ui",project.ui}});return out;
+    auto out=project.fileExtensions;if(!project.namedLists.empty())out["sweep_lists"]=project.namedLists;if(!project.groups.folders.empty())out["device_groups"]=DeviceGroupsJson(project.groups);out.update(Json{{"schema_version",project.schema_version},{"name",project.name},{"devices",devices},{"active_device",project.active_device},{"compare_set",project.compare_set},{"ui",project.ui}});return out;
 }
 // ui object checks shared by workspace validation and project_edit; returns history_retention
 int ValidateUi(const Json &ui,bool strictPlotRanges) {
@@ -588,7 +588,7 @@ void Workflow::SetWorkspace(const Json &value,bool validated,const std::vector<D
     const auto &devices=value.at("devices");
     std::vector<Ref<const ProjectDraft>> imported;
     if(!drafts){for(const auto& device:devices)imported.push_back(DraftFromDocument(NormalizeDocument(device.at("document"))));drafts=&imported;}
-    Project checked;checked.schema_version=4;checked.fileExtensions=value;for(const auto* key:{"schema_version","name","devices","active_device","compare_set","ui"})checked.fileExtensions.erase(key);checked.name=value.at("name").get<std::string>();checked.active_device=value.at("active_device").get<std::string>();checked.compare_set=value.at("compare_set").get<std::set<std::string>>();checked.ui=value.value("ui",Json::object());
+    Project checked;checked.schema_version=4;checked.fileExtensions=value;for(const auto* key:{"schema_version","name","devices","active_device","compare_set","ui","device_groups","sweep_lists"})checked.fileExtensions.erase(key);checked.namedLists=value.value("sweep_lists",NamedSweepLists{});for(const auto& [name,values]:checked.namedLists){SweepRange r;r.sampling=SweepSampling::List;r.custom=values;(void)SweepValues(r);if(name.empty())throw std::invalid_argument("List name is empty");}checked.groups=ReadDeviceGroups(value.value("device_groups",Json::object()));checked.name=value.at("name").get<std::string>();checked.active_device=value.at("active_device").get<std::string>();checked.compare_set=value.at("compare_set").get<std::set<std::string>>();checked.ui=value.value("ui",Json::object());
     const auto retention=checked.ui.value("history_retention",5);
     std::size_t index=0;
     for(const auto &item:devices) {

@@ -1272,6 +1272,123 @@
       "sha256": "c366f391f814b456a1364fb6de69ce2ad22ce672d823f679a3a3a57f730fa90b",
       "count": 1,
       "reason": "Batch settings file edge: disk JSON is parsed to typed BatchDraft on load and serialized only on save; no in-process round trip."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "python",
+      "line": 62,
+      "code": "if(!PythonInterpreter::IsRuntimeInitialized())throw std::runtime_error(\"Bundled Python runtime is not ready\");",
+      "sha256": "08a7e301961aeda2e49e28a02fe02a432e1856da2b9001ff8f5183fc95bce33b",
+      "reason": "Embedded Python expression boundary; NumPy values convert directly to typed vector<double>.",
+      "count": 1
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "python",
+      "line": 63,
+      "code": "struct Gil {PyGILState_STATE state=PythonInterpreter::AcquireRuntimeGil();~Gil(){PythonInterpreter::ReleaseRuntimeGil(state);}} gil;",
+      "sha256": "cd63e8ad69d2875419bdc04d6a5b19f6b146b753e19760d8a4d2b2e1017a912e",
+      "reason": "Embedded Python expression boundary; NumPy values convert directly to typed vector<double>.",
+      "count": 2
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "python",
+      "line": 66,
+      "code": "{nb::object np=nb::module_::import_(\"numpy\");nb::dict globals;globals[\"np\"]=np;globals[\"__builtins__\"]=nb::dict();",
+      "sha256": "137c979249ffc51f5a39b67c2c4d47699525dcd5dd56682b7f3f7d1bd00c4312",
+      "reason": "Embedded Python expression boundary; NumPy values convert directly to typed vector<double>.",
+      "count": 4
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "python",
+      "line": 67,
+      "code": "nb::object result=nb::steal<nb::object>(PyRun_String(expression.c_str(),Py_eval_input,globals.ptr(),globals.ptr()));",
+      "sha256": "9cda2fca883d921d0b8b1b856faedb9b76ddf398cfcc3c8dcf2019315116c02a",
+      "reason": "Embedded Python expression boundary; NumPy values convert directly to typed vector<double>.",
+      "count": 4
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "python",
+      "line": 68,
+      "code": "if(!result.is_valid())throw nb::python_error();",
+      "sha256": "c31974e15414a50132f3f961bbe734626957e66303946fa85b3618f7ee342baf",
+      "reason": "Embedded Python expression boundary; NumPy values convert directly to typed vector<double>.",
+      "count": 1
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "python",
+      "line": 69,
+      "code": "nb::object sequence=np.attr(\"asarray\")(result,nb::arg(\"dtype\")=\"float64\");",
+      "sha256": "bc2e6a1751fa476e86ed7ac9270b48467845902f186add466f47cb18834dee67",
+      "reason": "Embedded Python expression boundary; NumPy values convert directly to typed vector<double>.",
+      "count": 2
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "python",
+      "line": 70,
+      "code": "if(nb::cast<int>(sequence.attr(\"ndim\"))!=1)throw std::invalid_argument(\"Expression must return a one-dimensional numeric list\");",
+      "sha256": "674f98136fcabbe71700c76178c4d95020fd53f2a73b27546425a521188edfc9",
+      "reason": "Embedded Python expression boundary; NumPy values convert directly to typed vector<double>.",
+      "count": 1
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "python",
+      "line": 71,
+      "code": "const auto count=nb::len(sequence);if(count<1 || count>10000)throw std::invalid_argument(\"List requires 1..10000 values\");",
+      "sha256": "ed8f251d06130d3904fdf25d07b96f8e7f5579a04bf277cb6368184dc324ffe3",
+      "reason": "Embedded Python expression boundary; NumPy values convert directly to typed vector<double>.",
+      "count": 1
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "python",
+      "line": 72,
+      "code": "for(std::size_t i=0;i<count;++i){const double value=nb::cast<double>(sequence[nb::int_(i)]);if(!std::isfinite(value))throw std::invalid_argument(\"List values must be finite\");values.push_back(value);}}",
+      "sha256": "75a3b0cae017f28d029e8fbc92c6d7c7678c568503f70ee3e0fdae6aa24b78d1",
+      "reason": "Embedded Python expression boundary; NumPy values convert directly to typed vector<double>.",
+      "count": 2
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "python",
+      "line": 74,
+      "code": "} catch(const std::exception& e) {const std::string message=e.what();PyErr_Clear();throw std::invalid_argument(message);}",
+      "sha256": "94c66e3ea6d085e19cc50b5d11cde5db5240218882860491b8b72d6d1263292b",
+      "reason": "Embedded Python expression boundary; NumPy values convert directly to typed vector<double>.",
+      "count": 1
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/ResultsIO.cpp",
+      "rule": "text-json",
+      "line": 12,
+      "code": "auto lists=Json::parse(text).get<NamedSweepLists>();",
+      "sha256": "4843fc3e1d710fcfb0c36399ac0f5a3c9551c9007af952cf7d7edb63630cd2d5",
+      "reason": "Named sweep-list and SCAPS SBF disk file adapters only.",
+      "count": 1
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/ResultsIO.cpp",
+      "rule": "text-json",
+      "line": 17,
+      "code": "if(!Io::Save(path,Json(lists).dump(2),error))throw std::runtime_error(error);",
+      "sha256": "78bb401b0e9db3995a99dd21515f5005790cc671a955bd083cc04a3d353a76ce",
+      "reason": "Named sweep-list and SCAPS SBF disk file adapters only.",
+      "count": 1
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/ResultsIO.cpp",
+      "rule": "text-stream",
+      "line": 28,
+      "code": "std::ostringstream text; text.precision(17);int row=0;",
+      "sha256": "2302a5822fe7b0048ee225dd021093fdbe5bee34d5e30b88d7a8429cea4ddbe8",
+      "reason": "Named sweep-list and SCAPS SBF disk file adapters only.",
+      "count": 1
     }
   ],
   "known-debt": [

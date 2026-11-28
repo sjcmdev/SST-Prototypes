@@ -93,6 +93,15 @@ struct UpdateSingleShot : Req<UpdateSingleShot> {
         s.UpdateSingleShotTyped();return {};
     }
 };
+struct AddShotSimulation:Req<AddShotSimulation> {
+    static constexpr Info info{"add_shot_simulation","Add simulation","Compute a missing Action on a frozen Single shot","","",true};
+    std::string device,run;ActionKind kind=ActionKind::Iv;
+    static AddShotSimulation Make(std::string device,std::string run,ActionKind kind){AddShotSimulation c;c.device=std::move(device);c.run=std::move(run);c.kind=kind;return c;}
+    Out Execute(ILabStore& s)const {
+        auto action=kind;if(args.contains("kind")){bool found=false;for(int i=0;i<kActionCount;++i)if(args.at("kind")==ActionId(ActionKind(i))){action=ActionKind(i);found=true;}if(!found)return Reject("invalid_kind","Unknown Action","Unknown simulation kind");}
+        s.AddShotSimulation(args.value("device_id",device),args.value("run_id",run),action);return {};
+    }
+};
 struct SetRunPlan : Req<SetRunPlan> {
     static constexpr Info info{"run_settings","Run settings","Edit Run Actions","","",true};
     std::shared_ptr<const RunPlan> plan;
@@ -231,6 +240,24 @@ struct ClearHistory : Req<ClearHistory> {
     Out Execute(ILabStore &s) const {s.HistoryOp(ToJson());return {};}
 };
 // Devices and project metadata (in place on the UI thread)
+struct SetNamedLists:Req<SetNamedLists> {
+    static constexpr Info info{"named_sweep_lists","Named sweep lists","Save project sweep lists","","",true};
+    NamedSweepLists lists;
+    static SetNamedLists Make(NamedSweepLists value){SetNamedLists c;c.lists=std::move(value);return c;}
+    Out Execute(ILabStore& s)const{s.SetNamedListsTyped(args.contains("lists")?args.at("lists").get<NamedSweepLists>():lists);return {};}
+};
+struct EvaluateSweep:Req<EvaluateSweep> {
+    static constexpr Info info{"evaluate_sweep","Evaluate sweep expression","Evaluate a NumPy list in bundled Python","","",true};
+    std::string expression;
+    static EvaluateSweep Make(std::string text){EvaluateSweep c;c.expression=std::move(text);return c;}
+    Out Execute(ILabStore& s)const{s.EvaluateSweepTyped(args.value("expression",expression));return {};}
+};
+struct SetDeviceGroups:Req<SetDeviceGroups> {
+    static constexpr Info info{"device_groups","Device groups","Organise devices in folders","","",true};
+    DeviceGroups groups;std::string gesture;
+    static SetDeviceGroups Make(DeviceGroups value,std::string gesture={}){SetDeviceGroups c;c.groups=std::move(value);c.gesture=std::move(gesture);return c;}
+    Out Execute(ILabStore& s)const{s.SetDeviceGroupsTyped(args.contains("groups")?ReadDeviceGroups(args.at("groups")):groups,gesture);return {};}
+};
 #define SL_DEVICE(T, ...) struct T : Req<T> {static constexpr Info info{__VA_ARGS__}; Out Execute(ILabStore &s) const;}
 SL_DEVICE(AddDevice, "device_add", "New device", "Add a device (from a file when path is given)", "", "", false, true);
 struct DuplicateDevice:Req<DuplicateDevice> {

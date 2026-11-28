@@ -12,7 +12,7 @@ Out Job(ILabStore &s, Json request) {
 }
 Out RunAll::Execute(ILabStore &s) const {
     if(s.Busy()) return Reject("busy", "Busy", "A job is still active", "Wait or cancel");
-    s.RunAll();
+    if(args.contains("group_id"))s.RunDeviceGroup(args.at("group_id"));else s.RunAll();
     return {};
 }
 Out Cancel::Execute(ILabStore &s) const {

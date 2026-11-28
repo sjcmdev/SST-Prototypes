@@ -134,7 +134,7 @@ class ScapsCloseGuard final : public Layer {
     void Proceed() {
         if(!w.recoveryPath.empty() && opening!=w.recoveryPath) w.DropRecovery(w.path);
         if(closing) {PersistSession(true);w.dirty=false;app.Shutdown();}
-        else if(creating) {(void)w.Dispatch({{"operation","project_new"}});creating=false;}
+        else if(creating) {ScapsLab::Json request={{"operation","project_new"}};if(!w.newTemplate.empty())request["template"]=std::exchange(w.newTemplate,std::string{});(void)w.Dispatch(request);creating=false;}
         else if(!opening.empty()) {app.GetEventBusRef()->PublishNew<ScapsLab::ProjectOpenRequested>(opening);opening.clear();}
     }
 public:

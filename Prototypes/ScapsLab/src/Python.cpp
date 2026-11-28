@@ -3,6 +3,7 @@
 #include "Commands/Commands.hpp"
 #include "Library/PythonLibrary.hpp"
 #include <thread>
+#include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
 #if DS_PYTHON_CAPI_AVAILABLE
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
@@ -21,7 +22,11 @@ NB_MODULE(sst_scapslab, m) {
                 s.bindingBoundsReply=op=="parameter_bounds";
                 s.bindingLibraryReply=op=="library";s.bindingLibraryData=value.value("include_data",false);
                 Json response;
-                if(op=="library")response=s.Exec(Cmd::LibraryOperation::Make(Library::Python::ReadRequest(value)));
+                if(op=="evaluate_sweep"){response=s.Exec(Cmd::EvaluateSweep::Make(value.at("expression")));if(response.value("ok",false))response["values"]=s.sweepExpressionValues;}
+                else if(op=="device_groups")response=s.Exec(Cmd::SetDeviceGroups::Make(ReadDeviceGroups(value.at("groups"))));
+                else if(op=="named_sweep_lists")response=s.Exec(Cmd::SetNamedLists::Make(value.at("lists").get<NamedSweepLists>()));
+                else if(op=="add_shot_simulation"){std::optional<ActionKind> kind;for(int i=0;i<kActionCount;++i)if(value.at("kind")==ActionId(ActionKind(i)))kind=ActionKind(i);if(!kind)throw std::invalid_argument("Unknown simulation kind");response=s.Exec(Cmd::AddShotSimulation::Make(value.at("device_id"),value.at("run_id"),*kind));}
+                else if(op=="library")response=s.Exec(Cmd::LibraryOperation::Make(Library::Python::ReadRequest(value)));
                 else if(op=="batch_load" || op=="batch_import_sbf" || op=="batch_save")response=s.Exec(Cmd::SetBatchSettings::With({{"path",value.at("path")},{"file_action",op=="batch_save"?"save":"load"}}));
                 else if(op=="run_settings")response=s.Exec(Cmd::SetRunPlan::Make(CreateRef<const RunPlan>(ReadRunPlan(value.at("actions")))));
                 else if(op=="single_shot")response=s.Exec(Cmd::SingleShot::Make(value.contains("actions")?CreateRef<const RunPlan>(ReadRunPlan(value.at("actions"))):nullptr));
@@ -56,6 +61,25 @@ NB_MODULE(sst_scapslab, m) {
 }
 #endif
 namespace SST::ScapsLab {
+std::vector<double> EvaluateSweepExpression(const std::string& expression) {
+#if DS_PYTHON_CAPI_AVAILABLE
+    if(!PythonInterpreter::IsRuntimeInitialized())throw std::runtime_error("Bundled Python runtime is not ready");
+    struct Gil {PyGILState_STATE state=PythonInterpreter::AcquireRuntimeGil();~Gil(){PythonInterpreter::ReleaseRuntimeGil(state);}} gil;
+    try {
+        std::vector<double> values;
+        {nb::object np=nb::module_::import_("numpy");nb::dict globals;globals["np"]=np;globals["__builtins__"]=nb::dict();
+        nb::object result=nb::steal<nb::object>(PyRun_String(expression.c_str(),Py_eval_input,globals.ptr(),globals.ptr()));
+        if(!result.is_valid())throw nb::python_error();
+        nb::object sequence=np.attr("asarray")(result,nb::arg("dtype")="float64");
+        if(nb::cast<int>(sequence.attr("ndim"))!=1)throw std::invalid_argument("Expression must return a one-dimensional numeric list");
+        const auto count=nb::len(sequence);if(count<1 || count>10000)throw std::invalid_argument("List requires 1..10000 values");
+        for(std::size_t i=0;i<count;++i){const double value=nb::cast<double>(sequence[nb::int_(i)]);if(!std::isfinite(value))throw std::invalid_argument("List values must be finite");values.push_back(value);}}
+        return values;
+    } catch(const std::exception& e) {const std::string message=e.what();PyErr_Clear();throw std::invalid_argument(message);}
+#else
+    throw std::runtime_error("Bundled Python support is unavailable");
+#endif
+}
 void RegisterPython() {
 #if DS_PYTHON_CAPI_AVAILABLE
     static bool registered=false;

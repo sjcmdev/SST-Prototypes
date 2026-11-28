@@ -1,9 +1,11 @@
-﻿#pragma once
+#pragma once
 #include "Domain/ProjectDraft.hpp"
 #include <scaps_core/batch.hpp>
 #include <filesystem>
 namespace SST::ScapsLab {
 struct NumericParameter {std::string id,path,pointer,label,unit;double value=0;};
+struct ParameterPresentation {std::vector<std::string> tree;std::string label,unit;double scale=1;};
+ParameterPresentation PresentParameter(const ProjectDraft&,const NumericParameter&);
 using IlluminationValue=std::variant<bool,double,std::string,scaps_core::OpticalTable>;
 using IlluminationPatch=std::map<std::string,IlluminationValue>;
 struct InitialStateDraft {
@@ -31,6 +33,7 @@ struct SweepEditor {
     std::string displayUnit;
 };
 struct BatchAxis {
+    int group=0; // Zero preserves the legacy global mode until migrated.
     std::string parameter_id="temperature_K",path,unit,spacing="linear";
     double start=270,stop=330;
     int count=3;
@@ -39,6 +42,10 @@ struct BatchAxis {
 };
 std::vector<double> SweepValues(const SweepRange&);
 std::vector<double> ParseSweepList(std::string_view);
+std::vector<double> EvaluateSweepExpression(const std::string&);
+using NamedSweepLists=std::map<std::string,std::vector<double>>;
+NamedSweepLists LoadSweepLists(const std::filesystem::path&);
+void SaveSweepLists(const std::filesystem::path&,const NamedSweepLists&);
 std::vector<double> SweepNativeValues(const SweepEditor&);
 std::vector<double> BatchAxisValues(const BatchAxis&);
 SweepEditor EditSweep(const BatchAxis&,const NumericParameter&);

@@ -2,6 +2,7 @@
 #include <scaps_core/device_project.hpp>
 #include <nlohmann/json.hpp>
 #include <functional>
+#include <array>
 #include <map>
 #include <memory>
 #include <set>
@@ -11,6 +12,18 @@
 #include "Core/Assets/Library.hpp"
 
 namespace SST::ScapsLab {
+struct DeviceGroup {
+    std::string name="New group",parent;
+    bool visible=true;
+    std::array<float,4> colour{.35f,.65f,.9f,1};
+};
+struct DeviceGroups {
+    std::map<std::string,DeviceGroup> folders;
+    std::map<std::string,std::string> membership;
+};
+void ValidateDeviceGroups(const DeviceGroups&);
+DeviceGroups ReadDeviceGroups(const nlohmann::json&);
+nlohmann::json DeviceGroupsJson(const DeviceGroups&);
 struct DraftIdentity {
     std::string id,name;
     std::vector<DraftIdentity> defects;
@@ -22,7 +35,9 @@ struct DeviceClassification {
     std::vector<std::string> tags;
     bool operator==(const DeviceClassification&) const = default;
 };
-inline constexpr const char* DeviceTypes[]={"pv_cell","pn_diode","schottky_diode","photodetector","led","mis_mos_capacitor","memristor","tandem","other"};
+inline constexpr const char* DeviceTypes[]={"pv_cell","pn_diode","schottky_diode","photodetector","led","mis_mos_capacitor","bjt_npn","bjt_pnp","mosfet_nmos","mosfet_pmos","cmos","memristor","tandem","other"};
+inline bool Requires2D(const DeviceClassification& c){return c.type=="mosfet_nmos" || c.type=="mosfet_pmos" || c.type=="cmos";}
+inline constexpr const char* DeviceTemplates[]={"npn","pnp","MOS capacitor","pn","pin","Schottky","PV cell"};
 std::string SuggestedDeviceType(const scaps_core::DeviceProject&);
 void ValidateClassification(const DeviceClassification&);
 struct ProjectDraft {
@@ -35,6 +50,7 @@ struct ProjectDraft {
     std::vector<std::string> importWarnings; // transient diagnostics; never written into the project
     std::vector<Assets::Use> assetUses;
 };
+std::shared_ptr<const ProjectDraft> MakeDeviceTemplate(const std::string&);
 using ProjectValue = std::variant<std::monostate,bool,std::int64_t,double,std::string,
     scaps_core::ConstantsMode,scaps_core::MobilityTemperatureModel,scaps_core::CarrierStatistics,
     scaps_core::RadiativeLimitMode,scaps_core::TrapChargeType,scaps_core::DefectEnergyReference,
