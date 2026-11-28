@@ -50,6 +50,7 @@ struct SweepControlState {
 class Panel final : public EditorWindow {
 public:
     Panel(Workflow *workflow, int view, bool gallery=false);
+    WindowDuplicate Duplicate() const override;
     void RenderContent() override;
     void OnContentSkipped() override {if(view==0 && w->inputContexts)w->inputContexts->SetActive("scapslab.tree.focused",false);}
     bool IsDirty() const override {return view==0 && w->dirty;}
@@ -58,6 +59,7 @@ public:
     void SelectGradingParameter(const std::string &key) {gradingParameter=key;} // what the user does before a Grading step
 private:
     Workflow *w;
+    std::optional<PlotSession> independentPlots;
     Library::Editor libraryEditor;
     int view;
     std::string pinDevice,pinLayer;
@@ -94,6 +96,9 @@ private:
     void BatchPlots();
     void ResultsBrowser();
     int resultAction=1,resultTab=0;
+    std::string resultRename;
+    char resultRenameBuf[1024]{};
+    bool resultRenameFocus=false;
     WeakRef<const BatchResult> batchPlotSource;
     std::vector<BatchCurve> batchPlotCurves;
     char parameterSearch[128]{};
@@ -108,6 +113,12 @@ private:
     enum class TreeKind {None,Device,Layer,Defect,Interface,InterfaceDefect,Run,Contact};
     TreeKind treeKind=TreeKind::None;
     std::string treeDevice,treeRecord;
+    TreeKind clipboardKind=TreeKind::None;
+    Ref<const ProjectDraft> clipboardDraft;
+    Ref<const DeviceState> clipboardDevice;
+    std::string clipboardRecord;
+    void CopyTreeRecord();
+    void PasteTreeRecord();
     void DeleteTreeRecord();
     void Report(const Json &response);                                  // failed command: status + response
     template<class T> void Do(const T &command) {Report(w->Exec(command));} // typed command (Commands/Commands.hpp)

@@ -27,13 +27,20 @@
 namespace SST {void PerfAdd(const std::string &name, double ms);}
 namespace SST::ScapsLab {
 static const char *names[]={"Project","Layers","Contacts","Solver","Run","Band diagram & profiles","C-V","Mott-Schottky","C-f","G-omega-f","I-V","Defects","Interfaces","Rs-Rsh","Structure","History","Batch","Recorder","Batch overlay","Illumination","Absorption","Grading","Generation-Recombination","DLCP","Library","DLTS"};
-Panel::Panel(Workflow *w,int v,bool gallery):EditorWindow(std::string("scapslab.")+names[v],v==18?"Results":names[v],true),w(w),view(v),gallery(gallery) {
+Panel::Panel(Workflow *w,int v,bool gallery):EditorWindow(std::string("scapslab.")+names[v],v==18?"Results":names[v],true,WindowCapabilities{.duplicable=(v>=5 && v<=10) || v==15 || v==17 || v==18 || v==22 || v==23 || v==25}),w(w),view(v),gallery(gallery) {
     auto s=GetState(); s.x=gallery?25.f:10.f+float(v%3)*415.f; s.y=gallery?50.f:45.f+float(v/3)*335.f;
     if(gallery) s.mode=WindowMode::Maximized;
     s.width=gallery?1100.f:v==24?1050.f:v==23?800.f:v==4?620.f:405.f; s.height=gallery?650.f:v==24?720.f:v==23?700.f:v==4?650.f:325.f;
     if(v==23 && !gallery){s.x=50;s.y=50;}ApplyState(s);
     absoluteLog=w->plotSession.settings.ivAbsoluteLog;
     std::snprintf(file,sizeof(file),"%s",w->path.c_str());
+}
+WindowDuplicate Panel::Duplicate() const {
+    auto copy=CreateRef<Panel>(w,view);
+    copy->independentPlots.emplace();
+    copy->independentPlots->settings=independentPlots?independentPlots->settings:w->plotSession.settings;
+    copy->absoluteLog=absoluteLog;copy->resultAction=resultAction;copy->resultTab=resultTab;
+    return {std::move(copy),{}};
 }
 void Panel::Report(const Json &response) { if(!response.at("ok").get<bool>()) {w->status=response.at("error").at("message");w->response=response;} }
 void OpenLayerWindow(Workflow *w,const std::string &device,const std::string &layer) {
@@ -419,6 +426,41 @@ const Cols& AcCols(const std::vector<AcPoint>& points,int view) {
     return Derived(points,200+view,[&](Cols& c){for(const auto& p:points){if(!p.valid)++c.n;c.a.push_back(view<8?p.voltage_V:p.frequency_Hz);c.b.push_back(p.valid?(view==7?p.inverse_C2_F_minus2:view==9?p.G_over_omega_F:p.capacitance_F):NAN);c.c.push_back(p.valid?p.G_over_omega_F:NAN);}});
 }
 bool Archived(const DeviceState&,const ResultBase&,const std::string&){return false;}
+void RunLegend(Workflow& w,const DeviceState& device,const std::string& id,const char* label) {
+    const bool hovered=ImPlot::IsLegendEntryHovered(label);
+    if(!hovered && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId))return;
+    const auto found=std::find_if(device.history.begin(),device.history.end(),[&](const auto& run){return run.at("run_id")==id;});
+    if(found==device.history.end())return;
+    const auto& run=*found;
+    if(hovered)ImGui::SetTooltip("%s\nDouble-click or F2 to rename",RunDescription(run).c_str());
+    ImGui::PushID(label);
+    static char directName[1024]{};static bool focusName=false;
+    const auto openRename=[&]{std::snprintf(directName,sizeof(directName),"%s",RunLabel(run).c_str());focusName=true;ImGui::OpenPopup("Rename");};
+    if(hovered && (ImGui::IsMouseDoubleClicked(0) || ImGui::IsKeyPressed(ImGuiKey_F2))) {
+        if(auto* item=ImPlot::GetItem(label))item->Show=true;
+        openRename();
+    }
+    bool rename=false;
+    if(hovered) {
+        ImPlot::GetCurrentContext()->OpenContextThisFrame=false;
+        if(ImGui::IsMouseClicked(ImGuiMouseButton_Right))ImGui::OpenPopup("Run menu");
+    }
+    if(ImGui::BeginPopup("Run menu")) {
+        rename=ImGui::MenuItem("Rename");
+        ImGui::EndPopup();
+    }
+    if(rename)openRename();
+    // Double-click opens the same inline editor without requiring the context menu.
+    if(ImGui::BeginPopup("Rename")) {
+        if(focusName && !ImGui::IsMouseDown(0)){ImGui::SetKeyboardFocusHere();focusName=false;}
+        if(ImGui::InputText("##name",directName,sizeof(directName),ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_AutoSelectAll)) {
+            if(directName[0])(void)w.Exec(Cmd::UpdateRun::With({{"device_id",device.id},{"run_id",id},{"name",directName}}));
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+}
 // Live I-V curve (a=V, b=J or |J|, n=invalid points) and AC curve (a=x, b=y of this view, c=G/omega, n=invalid points) of a result's points array.
 const Cols &IvCols(const Json &points,bool absolute) {
     PlotDataScope scope;
@@ -521,7 +563,10 @@ void HistoryLines(Workflow &w,const DeviceState &device,const std::string &kind,
     }
     for(const auto &l:e->lines) {
         DrawPlotLine(l.name.c_str(),l.x.data(),l.y.data(),int(l.x.size()),{ImPlotProp_LineColor,l.colour,ImPlotProp_LineWeight,l.weight});
-        if(auto *item=ImPlot::GetItem(l.name.c_str());item && !item->Show && !w.Busy())(void)w.Exec(Cmd::UpdateRun::With({{"device_id",device.id},{"run_id",l.runId},{"visible",false}}));
+        RunLegend(w,device,l.runId,l.name.c_str());
+        // Keep the entry available for a second click before committing a single-click hide.
+        if(auto *item=ImPlot::GetItem(l.name.c_str());item && !item->Show && !w.Busy() && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId) && ImGui::GetTime()-ImGui::GetIO().MouseClickedTime[0]>ImGui::GetIO().MouseDoubleClickTime)
+            (void)w.Exec(Cmd::UpdateRun::With({{"device_id",device.id},{"run_id",l.runId},{"visible",false}}));
     }
 }
 void HistoryProfiles(Workflow &w,const char *field,double scale=1.,bool gr=false,bool dashed=false) {
@@ -544,12 +589,13 @@ void HistoryProfiles(Workflow &w,const char *field,double scale=1.,bool gr=false
             for(auto &v:l.x)v*=1e6;for(auto &v:l.y){v*=scale;if(gr && v<=0)v=NAN;}
             const auto c=run.at("colour").get<std::vector<float>>();
             l.colour=ImVec4(c[0],c[1],c[2],c[3]); // the selected run is never in this list, so it keeps its run colour
-            l.name=std::string(field)+" / "+RunLabel(run)+"##"+run.at("run_id").get<std::string>();
+            l.runId=run.at("run_id").get<std::string>();l.name=std::string(field)+" / "+RunLabel(run)+"##"+l.runId;
             e->lines.push_back(std::move(l));
         }
     }
     for(const auto &l:e->lines) {
         DrawPlotLine(l.name.c_str(),l.x.data(),l.y.data(),int(l.x.size()),{ImPlotProp_LineColor,ImVec4(l.colour.x,l.colour.y,l.colour.z,dashed?.6f:1.f),ImPlotProp_LineWeight,1.f});
+        RunLegend(w,device,l.runId,l.name.c_str());
         if(dashed){ImPlot::PushPlotClipRect();DashedLine(l.x,l.y,l.colour);ImPlot::PopPlotClipRect();}
     }
 }
@@ -651,7 +697,10 @@ void DrawHistory(Workflow &w,bool global) {
                         else if(ImGui::IsItemDeactivated())rename=0;
                     } else {
                         const bool clicked=ImGui::Selectable((label+"###label").c_str(),run.at("run_id")==device->selectedRun,ImGuiSelectableFlags_AllowDoubleClick,ImVec2(0,size));
-                        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s\nDouble-click to rename",label.c_str());
+                        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s\nDouble-click or F2 to rename",RunDescription(run).c_str());
+                        const auto startRename=[&]{rename=editId;focusRename=true;std::snprintf(name,sizeof(name),"%s",label.c_str());};
+                        if(run.at("run_id")==device->selectedRun && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F2))startRename();
+                        if(ImGui::BeginPopupContextItem("run-name")){if(ImGui::MenuItem("Rename"))startRename();ImGui::EndPopup();}
                         if(clicked) {
                             if(ImGui::IsMouseDoubleClicked(0)){rename=editId;focusRename=true;std::snprintf(name,sizeof(name),"%s",label.c_str());}
                             else (void)w.Exec(Cmd::SelectRun::With({{"device_id",device->id},{"run_id",run.at("run_id")}}));
@@ -759,12 +808,15 @@ bool DrawBoundValue(const char* id,double& native,std::string_view key,double sc
         double v=value>0?value:bounds.softMin,m=1;int e=0;SplitMantissaExponent(v,m,e);
         const auto [emin,emax]=bounds.ExponentRange(v);const auto mantissa=BoundsTable()->at("sweep.mantissa");
         ImGui::BeginDisabled(zero);const float gap=ImGui::GetStyle().ItemSpacing.x;
-        ImGui::SetNextItemWidth(std::max(40.f,(ImGui::GetContentRegionAvail().x-gap)*.58f));
+        const float available=ImGui::GetContentRegionAvail().x;
+        const float valueWidth=ImGui::GetFontSize()*6,exponentWidth=ImGui::GetFontSize()*(showUnit?5:3);
+        const bool wrap=available<valueWidth+exponentWidth+gap;
+        ImGui::SetNextItemWidth(std::max(valueWidth,wrap?available:(available-gap)*.6f));
         if(Slide("##mantissa",m,{mantissa.softMin,mantissa.softMax,false,bounds.step/std::pow(10.,e)},zero?"0":bounds.format.c_str())) {
             changed=true;v=(m<1 || m>=10)?m:m*std::pow(10.,e);
         }
-        TrackGesture();SweepMenu(address,std::string(key).c_str(),scale,label,SweepComponent::Mantissa);ImGui::SameLine();
-        double exponent=e;ImGui::SetNextItemWidth(-1);
+        TrackGesture();SweepMenu(address,std::string(key).c_str(),scale,label,SweepComponent::Mantissa);if(!wrap)ImGui::SameLine();
+        double exponent=e;ImGui::SetNextItemWidth(std::max(exponentWidth,wrap?available:available-gap-std::max(valueWidth,(available-gap)*.6f)));
         if(ImGui::SliderScalar("##exponent",ImGuiDataType_Double,&exponent,&emin,&emax,zero?"0":(showUnit?"x 10^%.0f "+bounds.displayUnit:std::string("10^%.0f")).c_str())) {
             changed=true;v=m*std::pow(10.,exponent);
         }
@@ -881,7 +933,7 @@ bool Panel::RunActions(ProjectDraft& draft) {
         actionSource=source;
     }
     const auto& style=ImGui::GetStyle();
-    const float numeric=std::max(110.f,ImGui::CalcTextSize("-0.5000 V").x+style.FramePadding.x*2);
+    const float numeric=ImGui::GetFontSize()*12+style.ItemInnerSpacing.x+style.FramePadding.x*4;
     const float actionWidth=ImGui::CalcTextSize("Band / profiles").x;
     const float checkWidth=ImGui::CalcTextSize("Include").x;
     const float scaleWidth=ImGui::CalcTextSize("Log").x+ImGui::GetFrameHeight()+style.FramePadding.x*2;
@@ -889,7 +941,7 @@ bool Panel::RunActions(ProjectDraft& draft) {
     const float minimum=actionWidth+2*checkWidth+4*numeric+scaleWidth+moreWidth+18*style.CellPadding.x;
     const bool scroll=ImGui::GetContentRegionAvail().x<minimum;bool more=false;
     if(ImGui::BeginTable("Run Actions",9,ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_RowBg|ImGuiTableFlags_SizingFixedFit|ImGuiTableFlags_NoKeepColumnsVisible|(scroll?ImGuiTableFlags_ScrollX:0),ImVec2(0,scroll?ImGui::GetFrameHeightWithSpacing()*7+style.ScrollbarSize+style.CellPadding.y*12:0),scroll?minimum:0)) {
-        ImGui::TableSetupColumn("Action",ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Action",ImGuiTableColumnFlags_WidthFixed,actionWidth);
         for(const auto* title:{"Include","On edit"})ImGui::TableSetupColumn(title,ImGuiTableColumnFlags_WidthFixed,checkWidth);
         for(const auto* title:{"From","To","Step / Points"})ImGui::TableSetupColumn(title,ImGuiTableColumnFlags_WidthFixed,numeric);
         ImGui::TableSetupColumn("Scale",ImGuiTableColumnFlags_WidthFixed,scaleWidth);
@@ -987,11 +1039,28 @@ void Panel::RenderContent() {
     struct PerfScope {const char *n;std::chrono::steady_clock::time_point t=std::chrono::steady_clock::now();~PerfScope(){static const bool on=std::getenv("SCAPSLAB_PERF")!=nullptr;if(on)SST::PerfAdd(std::string("panel ")+n,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count());}} perfScope{names[view]};
     w->tutorialOverlay.Window(std::string("scapslab.")+names[view]);
     w->WatchPlots();
+    struct PlotScope {
+        PlotSession& shared;std::optional<PlotSession>& own;
+        PlotScope(PlotSession& s,std::optional<PlotSession>& o):shared(s),own(o){if(own)std::swap(shared,*own);}
+        ~PlotScope(){if(own)std::swap(shared,*own);}
+    } plotScope(w->plotSession,independentPlots);
     numericWorkflow=w;numericDraft=nullptr;
     struct ResetNumeric {~ResetNumeric(){numericDraft=nullptr;numericWorkflow=nullptr;}} resetNumeric;
     if(view==24){if(ImGui::GetContentRegionAvail().x<760 && ImGui::Button("Expand Library")){auto state=GetState();state.mode=WindowMode::Maximized;ApplyState(state);}libraryEditor.Draw(*w);return;}
     if(!placed && !gallery) {auto s=GetState();const auto *vp=ImGui::GetMainViewport();s.x+=vp->Pos.x;s.y+=vp->Pos.y;ApplyState(s);placed=true;}
     ImGui::TextDisabled("SCAPSLAB / %s",names[view]);
+    if(view==13) {
+        ImGui::SameLine();ImGui::TextUnformatted(w->Current().name.c_str());
+        BeginRow("Device");
+        const auto c=w->Current().colour.get<std::vector<float>>();
+        ImGui::ColorButton("##device-colour",{c[0],c[1],c[2],c[3]},ImGuiColorEditFlags_NoPicker,{ImGui::GetFrameHeight(),ImGui::GetFrameHeight()});ImGui::SameLine();
+        if(ImGui::BeginCombo("##target",w->Current().name.c_str())) {
+            for(const auto& device:w->project.devices)if(ImGui::Selectable(device->name.c_str(),device->id==w->project.active_device))Do(Cmd::SelectDevice::With({{"device_id",device->id}}));
+            ImGui::EndCombo();
+        }
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("Device whose area and terminal resistances are edited");
+        EndRow();
+    }
     if(w->fineLock || ImGui::GetIO().KeyShift) {ImGui::SameLine();ImGui::TextColored(ImVec4(1.f,.75f,.2f,1.f),"[FINE%s]",w->fineLock?" lock, F":"");}
     {static const std::map<int,const char*> subtitles={{5,"Spatial profiles (bands, carriers) vs. position x at the selected bias point"},{6,"Capacitance vs. DC bias at fixed frequency"},{7,"1/C^2 vs. DC bias (built-in potential, doping)"},{8,"Capacitance and G/omega vs. frequency at fixed bias"},{9,"G/omega vs. frequency at fixed bias"},{10,"J-V curve of the checked devices; marker = selected bias point"},{22,"Generation and recombination rates vs. position x at the selected bias point"}};
      if(const auto it=subtitles.find(view);it!=subtitles.end()) { // compact header: help text is a tooltip on (?), status stays on the same grey line
@@ -1957,6 +2026,48 @@ void Panel::AC() {
         EndSavedPlot(*w,names[view]);
     }
 }
+void Panel::CopyTreeRecord() {
+    if(!w->HasDevice(treeDevice) || treeKind==TreeKind::None || treeKind==TreeKind::Run)return;
+    const auto& device=w->Device(treeDevice);clipboardDraft=device.draft;clipboardKind=treeKind;clipboardRecord=treeRecord;
+    clipboardDevice=treeKind==TreeKind::Device?device.Copy():nullptr;
+}
+void Panel::PasteTreeRecord() {
+    if(!clipboardDraft || w->AnyActive())return;
+    if(clipboardKind==TreeKind::Device){Do(Cmd::DuplicateDevice::Make(clipboardDevice));return;}
+    auto& device=w->Current();auto draft=CreateRef<ProjectDraft>(*device.draft);const auto& source=*clipboardDraft;
+    const int target=std::clamp(device.selectedLayer,0,int(draft->layers.size())-1);
+    const auto copyMetadata=[&](const std::string& from,const std::string& to) {
+        std::erase_if(draft->extensions,[&](const auto& entry){return entry.first.starts_with(to);});
+        std::erase_if(draft->profileFields,[&](const auto& path){return path.starts_with(to);});
+        for(const auto& [path,value]:source.extensions)if(path.starts_with(from))draft->extensions[to+path.substr(from.size())]=value;
+        for(const auto& path:source.profileFields)if(path.starts_with(from))draft->profileFields.insert(to+path.substr(from.size()));
+    };
+    if(clipboardKind==TreeKind::Layer) {
+        const auto layer=std::find_if(source.layers.begin(),source.layers.end(),[&](const auto& l){return l.id==clipboardRecord;});if(layer==source.layers.end())return;
+        const auto from=std::size_t(layer-source.layers.begin());EditLayer(*draft,"add");const auto to=draft->layers.size()-1;
+        draft->project.layers[to]=source.project.layers[from];draft->layers[to].name=source.layers[from].name;draft->layers[to].defects=source.layers[from].defects;
+        for(auto& defect:draft->layers[to].defects)defect.id=draft->layers[to].id+"-"+defect.id;
+        copyMetadata("/layers/"+std::to_string(from)+"/","/layers/"+std::to_string(to)+"/");
+    }else if(clipboardKind==TreeKind::Contact) {
+        const auto contact=clipboardRecord=="right"?source.project.right_contact:source.project.left_contact;
+        const bool right=treeKind==TreeKind::Contact && treeRecord=="right";
+        (right?draft->project.right_contact:draft->project.left_contact)=contact;
+        (right?draft->project.illumination.back_reflection:draft->project.illumination.front_internal_reflection)=clipboardRecord=="right"?source.project.illumination.back_reflection:source.project.illumination.front_internal_reflection;
+    }else if(clipboardKind==TreeKind::Defect) {
+        bool found=false;for(std::size_t i=0;i<source.layers.size();++i)for(std::size_t k=0;k<source.layers[i].defects.size();++k)if(source.layers[i].defects[k].id==clipboardRecord) {
+            const int at=AddDraftDefect(*draft,target,false);draft->project.layers[target].defects[at]=source.project.layers[i].defects[k];draft->layers[target].defects[at].name=source.layers[i].defects[k].name;
+            copyMetadata("/layers/"+std::to_string(i)+"/defects/"+std::to_string(k)+"/","/layers/"+std::to_string(target)+"/defects/"+std::to_string(at)+"/");found=true;
+        }if(!found)return;
+    }else if(clipboardKind==TreeKind::Interface || clipboardKind==TreeKind::InterfaceDefect) {
+        if(target+1>=int(draft->layers.size())){w->status="Select a layer with an internal boundary for pasting an interface.";return;}
+        bool found=false;for(const auto& defect:source.project.interface_defects) {
+            const bool match=clipboardKind==TreeKind::InterfaceDefect?defect.id==clipboardRecord:source.layers.at(defect.left_layer_index).id==clipboardRecord;
+            if(!match)continue;const int at=AddDraftDefect(*draft,target,true);const auto id=draft->project.interface_defects[at].id;
+            draft->project.interface_defects[at]=defect;draft->project.interface_defects[at].id=id;draft->project.interface_defects[at].left_layer_index=target;found=true;
+        }if(!found)return;
+    }else return;
+    Do(Cmd::EditDocument::Make(std::move(draft)));
+}
 void Panel::DeleteTreeRecord() {
     if(!w->HasDevice(treeDevice) || w->AnyActive())return;
     auto& d=w->Device(treeDevice);
@@ -2000,19 +2111,21 @@ void Panel::Devices() {
         const bool open=ImGui::TreeNodeEx(id,flags|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_AllowOverlap|ImGuiTreeNodeFlags_OpenOnArrow|(selected?ImGuiTreeNodeFlags_Selected:0));
         return std::pair{open,ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()};
     };
-    const auto text=[&](const std::string &label,const std::string &dim={}) {ImGui::SameLine(0,4);ImGui::TextUnformatted(label.c_str());if(!dim.empty()){ImGui::SameLine(0,8);ImGui::TextDisabled("%s",dim.c_str());}};
-    static std::string renameId,inlineId;static char renameBuf[256]{};static bool openRename=false,focusInline=false; // OpenPopup must run at the modal's own ID scope, not inside the tree's PushID
+    const auto text=[&](const std::string &label,const std::string &dim={}) {ImGui::SameLine(0,4);ImGui::TextUnformatted(label.c_str());const bool hovered=ImGui::IsItemHovered();if(!dim.empty()){ImGui::SameLine(0,8);ImGui::TextDisabled("%s",dim.c_str());}return hovered;};
+    static std::string renameId,inlineId,inlineRun;static char renameBuf[256]{},runName[1024]{};static bool openRename=false,focusInline=false,focusRun=false; // OpenPopup must run at the modal's own ID scope, not inside the tree's PushID
     const auto devices=w->project.devices; // commands replace device state: iterate a snapshot
-    if(ImGui::TreeNodeEx("##project",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow)) {
-        text(ICON_FA_FOLDER_OPEN " "+w->project.name+(w->dirty?" *":""));
+    const bool projectOpen=ImGui::TreeNodeEx("##project",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow);
+    text(ICON_FA_FOLDER_OPEN " "+w->project.name+(w->dirty?" *":""));
+    if(projectOpen) {
         if(ImGui::BeginPopupContextItem("project-menu")) {
             if(ImGui::MenuItem("Rename project...")) {renameId="";std::snprintf(renameBuf,sizeof(renameBuf),"%s",w->project.name.c_str());ImGui::CloseCurrentPopup();openRename=true;}
             if(ImGui::MenuItem("Save")) w->fileAction="save";
             if(ImGui::MenuItem("Open...")) w->fileAction="open";
             ImGui::EndPopup();
         }
-        if(ImGui::TreeNodeEx("##devices",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow)) {
-            text("Devices ("+std::to_string(devices.size())+")");
+        const bool devicesOpen=ImGui::TreeNodeEx("##devices",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow);
+        text("Devices ("+std::to_string(devices.size())+")");
+        if(devicesOpen) {
             for(const auto &dp:devices) {
                 const auto &d=*dp;const bool active=w->project.active_device==d.id;
                 ImGui::PushID(d.id.c_str());
@@ -2039,6 +2152,9 @@ void Panel::Devices() {
                 const auto c=d.colour.get<std::vector<float>>();bool compare=w->project.compare_set.contains(d.id);
                 ImGui::SameLine(0,4);ImGui::ColorButton("##colour",ImVec4(c[0],c[1],c[2],c[3]),ImGuiColorEditFlags_NoTooltip|ImGuiColorEditFlags_NoPicker,ImVec2(box*.6f,box*.6f));
                 ImGui::SameLine(0,4);
+                ImGui::BeginDisabled(w->Busy());if(ImGui::Checkbox("##compare",&compare)) Do(Cmd::UpdateDevice::With({{"device_id",d.id},{"compare",compare}}));ImGui::EndDisabled();
+                if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Compare: show in plots");
+                ImGui::SameLine(0,4);
                 if(inlineId==d.id) { // inline rename (double-click or F2): Enter/click away commits, Esc cancels
                     if(focusInline){ImGui::SetKeyboardFocusHere();focusInline=false;}
                     ImGui::SetNextItemWidth(std::max(80.f,rowRight-ImGui::GetCursorPosX()-box*2));
@@ -2055,19 +2171,17 @@ void Panel::Devices() {
                     const auto job=w->jobs->GetJob(w->LaneJob(d.id));ImGui::SameLine(0,6);
                     ImGui::ProgressBar(job && job->totalWork>0?float(job->completedWork/job->totalWork):0.f,ImVec2(48,box*.35f),"");
                 }
-                ImGui::SameLine();ImGui::SetCursorPosX(rowRight-box);
-                ImGui::BeginDisabled(w->Busy());if(ImGui::Checkbox("##compare",&compare)) Do(Cmd::UpdateDevice::With({{"device_id",d.id},{"compare",compare}}));ImGui::EndDisabled();
-                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Compare: show in plots");
                 if(open) {
                     const auto &doc=d.Document();
                     const auto layers=doc.is_object() && doc.contains("layers")?doc.at("layers"):Json::array();
                     const auto sheets=doc.is_object()?doc.value("interface_defects",Json::array()):Json::array();
-                    if(ImGui::TreeNodeEx("##layers",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow)) {
-                        text(ICON_FA_LAYER_GROUP " Structure ("+std::to_string(layers.size())+" layers)");
+                    const bool structureOpen=ImGui::TreeNodeEx("##layers",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow);
+                    text(ICON_FA_LAYER_GROUP " Structure ("+std::to_string(layers.size())+" layers)");
+                    if(structureOpen) {
                         if(PanelShown(2)) { // contacts are the first and last items of the stack
                             const auto contact=[&](const char *label,const char *id) {
                                 ImGui::PushID(id);const auto [co,cc]=node("##contact",ImGuiTreeNodeFlags_Leaf|ImGuiTreeNodeFlags_NoTreePushOnOpen,false);(void)co;
-                                if(cc) {pick(TreeKind::Contact,d);select(d);go(2);}
+                                if(cc) {pick(TreeKind::Contact,d,id);select(d);go(2);}
                                 if(ImGui::IsItemHovered())ImGui::SetTooltip("Terminal contacts define the device boundaries and cannot be deleted. Edit them in Contacts.");
                                 text(label);ImGui::PopID();
                             };
@@ -2151,7 +2265,7 @@ void Panel::Devices() {
                                 ImGui::PopID();
                             }
                         }
-                        if(PanelShown(2)) {ImGui::PushID("right");const auto [co,cc]=node("##contact",ImGuiTreeNodeFlags_Leaf|ImGuiTreeNodeFlags_NoTreePushOnOpen,false);(void)co;if(cc) {pick(TreeKind::Contact,d);select(d);go(2);}text(ICON_FA_PLUG " Right contact (back)");ImGui::PopID();}
+                        if(PanelShown(2)) {ImGui::PushID("right");const auto [co,cc]=node("##contact",ImGuiTreeNodeFlags_Leaf|ImGuiTreeNodeFlags_NoTreePushOnOpen,false);(void)co;if(cc) {pick(TreeKind::Contact,d,"right");select(d);go(2);}text(ICON_FA_PLUG " Right contact (back)");ImGui::PopID();}
                         ImGui::TreePop();
                     }
                     for(const auto &[label,target]:{std::pair<const char*,int>{ICON_FA_SUN " Illumination",19}}) {
@@ -2161,8 +2275,9 @@ void Panel::Devices() {
                         text(label);ImGui::PopID();
                     }
                     const auto &history=d.history;
-                    if(ImGui::TreeNodeEx("##results",ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow|(active?ImGuiTreeNodeFlags_DefaultOpen:0))) {
-                        text(ICON_FA_CHART_LINE " Results ("+std::to_string(history.size())+")");
+                    const bool resultsOpen=ImGui::TreeNodeEx("##results",ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow|(active?ImGuiTreeNodeFlags_DefaultOpen:0));
+                    text(ICON_FA_CHART_LINE " Results ("+std::to_string(history.size())+")");
+                    if(resultsOpen) {
                         static std::set<std::string> multi;static std::string anchor; // Ctrl/Shift multi-selection of runs
                         std::vector<Json> deferred; // history edits run after the list (they may replace the history under our references)
                         for(int r=int(history.size())-1;r>=0;--r) {
@@ -2187,6 +2302,7 @@ void Panel::Devices() {
                                 if(!multi.contains(id)){multi={id};anchor=id;}
                                 const std::vector<std::string> picked(multi.begin(),multi.end());const std::string count=" ("+std::to_string(picked.size())+")";
                                 const auto each=[&](const Json &change){for(const auto &x:picked){Json u=change;u["operation"]="history_update";u["device_id"]=d.id;u["run_id"]=x;deferred.push_back(u);}};
+                                if(ImGui::MenuItem("Rename")){inlineRun=id;focusRun=true;std::snprintf(runName,sizeof(runName),"%s",RunLabel(run).c_str());}
                                 if(ImGui::MenuItem(("Show in plots"+count).c_str()))each({{"visible",true}});
                                 if(ImGui::MenuItem(("Hide in plots"+count).c_str()))each({{"visible",false}});
                                 if(ImGui::MenuItem(("Pin"+count).c_str()))each({{"pinned",true}});
@@ -2201,7 +2317,24 @@ void Panel::Devices() {
                             const auto rc=run.at("colour").get<std::vector<float>>();
                             ImGui::SameLine(0,4);ImGui::ColorButton("##rc",ImVec4(rc[0],rc[1],rc[2],rc[3]),ImGuiColorEditFlags_NoTooltip|ImGuiColorEditFlags_NoPicker,ImVec2(box*.5f,box*.5f));
                             const std::time_t seconds=run.value("time_unix_ms",std::int64_t(0))/1000;std::tm local{};localtime_s(&local,&seconds);char time[32];std::strftime(time,sizeof(time),"%H:%M:%S",&local);
-                            ImGui::BeginDisabled(hiddenKind);text(RunLabel(run),time);ImGui::EndDisabled();ImGui::PopID();
+                            ImGui::BeginDisabled(hiddenKind);
+                            if(inlineRun==id) {
+                                ImGui::SameLine(0,4);ImGui::SetNextItemWidth(std::max(100.f,rowRight-ImGui::GetCursorPosX()));
+                                if(focusRun){ImGui::SetKeyboardFocusHere();focusRun=false;}
+                                const bool entered=ImGui::InputText("##run-name",runName,sizeof(runName),ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_AutoSelectAll);
+                                if(ImGui::IsKeyPressed(ImGuiKey_Escape))inlineRun.clear();
+                                else if(entered || ImGui::IsItemDeactivatedAfterEdit()) {
+                                    if(runName[0])deferred.push_back({{"operation","history_update"},{"device_id",d.id},{"run_id",id},{"name",runName}});
+                                    inlineRun.clear();
+                                }
+                            }else {
+                                const bool nameHovered=text(RunLabel(run),time);
+                                if(nameHovered)ImGui::SetTooltip("%s",RunDescription(run).c_str());
+                                if((nameHovered && ImGui::IsMouseDoubleClicked(0)) || (active && d.selectedRun==id && TreeKeyboardFocused() && ImGui::IsKeyPressed(ImGuiKey_F2))) {
+                                    inlineRun=id;focusRun=true;std::snprintf(runName,sizeof(runName),"%s",RunLabel(run).c_str());
+                                }
+                            }
+                            ImGui::EndDisabled();ImGui::PopID();
                         }
                         for(const auto &request:deferred)(void)w->Dispatch(request);
                         ImGui::TreePop();
@@ -2216,6 +2349,11 @@ void Panel::Devices() {
     }
     const bool deleteRequested=std::exchange(w->deleteTreeRecord,false);
     if(TreeDeletePressed() || (deleteRequested && TreeKeyboardFocused()))DeleteTreeRecord();
+    const int clipboardAction=std::exchange(w->treeClipboardAction,0);
+    if(TreeKeyboardFocused()) {
+        if(clipboardAction==1 || clipboardAction==3)CopyTreeRecord();
+        if(clipboardAction==2 || clipboardAction==3)PasteTreeRecord();
+    }
     if(openRename) {openRename=false;ImGui::OpenPopup("Rename##dialog");}
     if(ImGui::BeginPopupModal("Rename##dialog",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted(renameId.empty()?"Rename project":"Rename device");
@@ -2434,8 +2572,10 @@ void Panel::ResultsBrowser() {
     DrawClearSimulations(*w);
     auto& d=w->Current();const auto history=d.history.share();
     if(!d.liveMembers.empty() || (d.selectedRun.empty() && !d.batchResult.empty() && !d.batchResult.typed()->runPlan)){BatchPlots();return;}
+    const auto selectedEntry=std::find_if(history->begin(),history->end(),[&](const auto& r){return r.at("run_id")==d.selectedRun;});
+    const auto selectedLabel=selectedEntry==history->end()?std::string("Select an explicit Run"):RunLabel(*selectedEntry);
     BeginRow("Stored Run");
-    if(ImGui::BeginCombo("##stored-root",d.selectedRun.empty()?"Select an explicit Run":d.selectedRun.c_str())) {
+    if(ImGui::BeginCombo("##stored-root",selectedLabel.c_str())) {
         for(const auto& device:w->project.devices) {
             std::set<std::string> seen;
             for(const auto& entry:device->history) {
@@ -2450,6 +2590,24 @@ void Panel::ResultsBrowser() {
     if(d.selectedRun.empty()) {ImGui::TextUnformatted("Results contains explicit Single shot, Quick batch, Batch and Capture live runs. Select a stored Run.");return;}
     const auto entry=std::find_if(history->begin(),history->end(),[&](const auto& r){return r.at("run_id")==d.selectedRun;});
     if(entry==history->end())return;
+    auto& renameRun=resultRename;auto& name=resultRenameBuf;auto& focusName=resultRenameFocus;
+    const auto startRename=[&]{renameRun=d.id+"/"+d.selectedRun;focusName=true;std::snprintf(name,sizeof(name),"%s",RunLabel(*entry).c_str());};
+    BeginRow("Run name");
+    if(renameRun==d.id+"/"+d.selectedRun) {
+        if(focusName){ImGui::SetKeyboardFocusHere();focusName=false;}
+        const bool entered=ImGui::InputText("##run-name",name,sizeof(name),ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_AutoSelectAll);
+        if(ImGui::IsKeyPressed(ImGuiKey_Escape))renameRun.clear();
+        else if(entered || ImGui::IsItemDeactivatedAfterEdit()) {
+            if(name[0])Do(Cmd::UpdateRun::With({{"device_id",d.id},{"run_id",d.selectedRun},{"name",name}}));
+            renameRun.clear();
+        }
+    }else {
+        if(ImGui::Selectable((RunLabel(*entry)+"##run-name").c_str(),false,ImGuiSelectableFlags_AllowDoubleClick) && ImGui::IsMouseDoubleClicked(0))startRename();
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s\nDouble-click or F2 to rename",RunDescription(*entry).c_str());
+        if(TreeKeyboardFocused() && ImGui::IsKeyPressed(ImGuiKey_F2))startRename();
+        if(ImGui::BeginPopupContextItem("rename-run")){if(ImGui::MenuItem("Rename"))startRename();ImGui::EndPopup();}
+    }
+    EndRow();
     const auto stored=d.RunResult(d.selectedRun);const auto table=std::dynamic_pointer_cast<const BatchResult>(stored);
     if(table && !table->runPlan){ImGui::TextUnformatted("Legacy batch results");BatchPlots();return;}
     if(!stored)return;

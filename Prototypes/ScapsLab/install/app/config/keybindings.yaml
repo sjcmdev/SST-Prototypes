@@ -52,6 +52,24 @@ bindings:
     context: "scapslab.tree.focused"
     layer: 2
     enabled: true
+  - id: "scapslab.tree.copy"
+    chord: "Ctrl+C"
+    command: "scapslab.tree.copy"
+    context: "scapslab.tree.focused"
+    layer: 2
+    enabled: true
+  - id: "scapslab.tree.paste"
+    chord: "Ctrl+V"
+    command: "scapslab.tree.paste"
+    context: "scapslab.tree.focused"
+    layer: 2
+    enabled: true
+  - id: "scapslab.tree.duplicate"
+    chord: "Ctrl+D"
+    command: "scapslab.tree.duplicate"
+    context: "scapslab.tree.focused"
+    layer: 2
+    enabled: true
   - id: "scapslab.tree.backspace"
     chord: "Backspace"
     command: "scapslab.tree.delete"

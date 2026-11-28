@@ -233,7 +233,12 @@ struct ClearHistory : Req<ClearHistory> {
 // Devices and project metadata (in place on the UI thread)
 #define SL_DEVICE(T, ...) struct T : Req<T> {static constexpr Info info{__VA_ARGS__}; Out Execute(ILabStore &s) const;}
 SL_DEVICE(AddDevice, "device_add", "New device", "Add a device (from a file when path is given)", "", "", false, true);
-SL_DEVICE(DuplicateDevice, "device_duplicate", "Duplicate device", "Copy a device", "", "", true);
+struct DuplicateDevice:Req<DuplicateDevice> {
+    static constexpr Info info{"device_duplicate","Duplicate device","Copy a device","","",true};
+    Ref<const DeviceState> source;
+    static DuplicateDevice Make(Ref<const DeviceState> value){auto command=With();command.source=std::move(value);return command;}
+    Out Execute(ILabStore&) const;
+};
 SL_DEVICE(RemoveDevice, "device_remove", "Delete device", "Remove a device", "", "", true);
 SL_DEVICE(UpdateDevice, "device_update", "Update device", "Rename, recolour or toggle compare", "", "", true);
 SL_DEVICE(MoveDevice, "device_move", "Move device", "Reorder devices", "", "", true);

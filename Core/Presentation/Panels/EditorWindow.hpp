@@ -92,5 +92,6 @@ namespace SST
         WindowState m_State, m_DefaultState;
         WeakRef<WindowWorkspace> m_Workspace;
         bool m_ApplyGeometry = false;
+        int m_RestoreTabOrder = -1;
     };
 }

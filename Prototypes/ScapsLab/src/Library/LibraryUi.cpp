@@ -8,8 +8,29 @@
 #include <implot.h>
 #include <imgui_internal.h>
 #include <cstdio>
+#include "Core/JobSystem/JobContext.hpp"
 
 namespace SST::ScapsLab::Library {
+class PreviewJob final:public IJob {
+public:
+    std::shared_ptr<const Payload> payload;Preview result;
+    explicit PreviewJob(std::shared_ptr<const Payload> p):payload(std::move(p)){}
+    std::string GetName() const override{return "Asset equilibrium and characteristics";}
+    std::string GetType() const override{return "scapslab.asset-preview";}
+    void Execute(JobContext& ctx) override {ctx.ThrowIfCancellationRequested();result=ComputePreview(*payload,scaps_core::ExecutionContext{{},1,ctx.GetStopToken()});ctx.ThrowIfCancellationRequested();}
+};
+Editor::~Editor(){for(auto& [payload,entry]:computed)if(auto jobs=entry.jobs.lock())(void)jobs->RequestCancel(entry.id);}
+const Preview& Editor::PreviewFor(Workflow& w,const std::shared_ptr<const Payload>& payload,const Preview& fallback) {
+    if(!std::holds_alternative<Layer>(*payload) && !std::holds_alternative<Device>(*payload) && !std::holds_alternative<Material>(*payload))return fallback;
+    auto found=computed.find(payload);
+    if(found==computed.end()) {
+        if(computed.size()>=64){auto old=computed.begin();if(auto jobs=old->second.jobs.lock())(void)jobs->RequestCancel(old->second.id);computed.erase(old);}
+        auto job=CreateRef<PreviewJob>(payload);const auto id=w.jobs->Submit(job,JobPriority::Low);
+        found=computed.emplace(payload,CachedPreview{std::move(job),id,w.jobs}).first;
+    }
+    const auto status=w.jobs->TryGetStatus(found->second.id);
+    return status && *status==JobStatus::Completed?found->second.job->result:fallback;
+}
 namespace {
 namespace widgets=sst::ui::widgets;
 bool Text(const char* label,std::string& value,const char* tip="") {return widgets::Text(label,&value,0,tip);}
@@ -29,7 +50,9 @@ public:
     std::size_t ByteSize() const noexcept override {return sizeof(*this);}
 };
 RevisionRef Find(const State& s,const std::string& library,const std::string& item,std::uint32_t version=0){const auto c=s.libraries.find(library);if(c==s.libraries.end() || !c->second.catalog.Items().contains(item))return {};return c->second.catalog.Find(item,version);}
-void PlotLine(const char* name,const Preview& p) {if(p.x.size()!=p.y.size())return;if(p.x.size()==1)DrawPlotScatter(name,p.x.data(),p.y.data(),1);else if(!p.x.empty())DrawPlotLine(name,p.x.data(),p.y.data(),int(p.x.size()));if(p.y2.size()==p.x.size() && !p.y2.empty())DrawPlotLine((std::string(name)+" / "+p.secondLabel).c_str(),p.x.data(),p.y2.data(),int(p.x.size()));}
+void PlotLine(const char* name,const Preview& p) {if(p.x.size()!=p.y.size())return;if(p.x.size()==1)DrawPlotScatter(name,p.x.data(),p.y.data(),1);else if(!p.x.empty())DrawPlotLine(name,p.x.data(),p.y.data(),int(p.x.size()));if(p.y2.size()==p.x.size() && !p.y2.empty())DrawPlotLine((std::string(name)+" / "+p.secondLabel).c_str(),p.x.data(),p.y2.data(),int(p.x.size()));
+    for(auto [label,values]:{std::pair{"Ei",&p.intrinsic},std::pair{"EF",&p.fermi},std::pair{"Vacuum",&p.vacuum}})if(values->size()==p.x.size())DrawPlotLine(label,p.x.data(),values->data(),int(p.x.size()));
+}
 bool Combo(const char* label,std::string& value,const std::vector<std::string>& choices,const char* tooltip) {
     bool changed=false;widgets::BeginLabelledRow(label);if(ImGui::BeginCombo("##value",value.c_str())){for(std::size_t i=0;i<choices.size();++i){const auto& c=choices[i];ImGui::PushID(int(i));if(ImGui::Selectable(c.empty()?"(any)":c.c_str(),c==value)){value=c;changed=true;}ImGui::PopID();}ImGui::EndCombo();}Help(tooltip);widgets::EndLabelledRow();return changed;
 }
@@ -61,12 +84,28 @@ std::optional<Result<void>> EditorStep(Session& session,bool undo) {
 unsigned Editor::PreviewBuilds() const {unsigned n=0;for(const auto& [key,b]:buffers)n+=b->previewBuilds;return n;}
 void Editor::PreviewPlot(Workflow& w,const EditBuffer& b,const std::string& key,const RevisionRef& compare) {
     w.plotSession.holdFit=b.gesture.has_value();w.plotSession.smoothFit=true;
+    const auto& preview=PreviewFor(w,b.value.payload,b.preview);
+    if(const auto entry=computed.find(b.value.payload);entry!=computed.end()) {
+        const auto status=w.jobs->TryGetStatus(entry->second.id);
+        if(status && (*status==JobStatus::Queued || *status==JobStatus::Running)) {
+            ImGui::TextDisabled("Computing equilibrium / characteristics...");ImGui::SameLine();
+            if(ImGui::SmallButton("Cancel preview"))(void)w.jobs->RequestCancel(entry->second.id);
+        }else if(status && *status!=JobStatus::Completed)ImGui::TextDisabled("Preview unavailable: see Jobs for solver diagnostics.");
+    }
     if(BeginSavedPlot(w.plotSession,key.c_str(),ImVec2(-1,195))) {
-        ImPlot::SetupAxes(b.preview.xLabel.c_str(),b.preview.yLabel.c_str());ImPlot::SetupLegend(ImPlotLocation_East,ImPlotLegendFlags_Outside);SetupSavedPlot(w.plotSession,key.c_str());
+        ImPlot::SetupAxes(preview.xLabel.c_str(),preview.yLabel.c_str());ImPlot::SetupLegend(ImPlotLocation_East,ImPlotLegendFlags_Outside);SetupSavedPlot(w.plotSession,key.c_str());
         if(b.gesture)PlotLine("Before",b.reference);
-        PlotLine(b.preview.title.c_str(),b.preview);
+        PlotLine(preview.title.c_str(),preview);
         if(compare && compare->payload->index()==b.value.payload->index()){auto found=thumbnails.find(compare.get());if(found==thumbnails.end())found=thumbnails.emplace(compare.get(),MakePreview(*compare->payload)).first;PlotLine("Compare",found->second);}
         if(EndSavedPlot(w.plotSession,key.c_str())){w.projectDirty=true;w.RefreshDirty();}
+    }
+    if(!preview.characteristics.empty() && ImGui::BeginTabBar("Asset characteristics")) {
+        for(const auto& curve:preview.characteristics)if(ImGui::BeginTabItem(curve.title.c_str())) {
+            const auto plotKey=key+"/"+curve.title;
+            if(BeginSavedPlot(w.plotSession,plotKey.c_str(),{-1,150})) {ImPlot::SetupAxes(curve.xLabel.c_str(),curve.yLabel.c_str());PlotLine(curve.title.c_str(),curve);SetupSavedPlot(w.plotSession,plotKey.c_str());(void)EndSavedPlot(w.plotSession,plotKey.c_str());}
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
     }
 }
 void Editor::Inspector(Workflow& w,EditBuffer& b,const std::string& library) {
@@ -238,7 +277,23 @@ void Editor::Draw(Workflow& w) try {
         ImGui::BeginChild("Asset entries",{0,std::max(160.f,ImGui::GetContentRegionAvail().y)},ImGuiChildFlags_None);
         ImGuiListClipper clipper;clipper.Begin((int(items.size())+columns-1)/columns,browser.grid?82.f:34.f);
         while(clipper.Step())for(int at=clipper.DisplayStart*columns;at<std::min(int(items.size()),clipper.DisplayEnd*columns);++at){const auto& r=items[at];ImGui::PushID(r->meta.id.c_str());if(browser.grid && at%columns)ImGui::SameLine();ImGui::BeginGroup();
-            if(browser.grid){auto found=thumbnails.find(r.get());if(found==thumbnails.end())found=thumbnails.emplace(r.get(),MakePreview(*r->payload)).first;const auto& values=found->second.y;const auto [low,high]=std::minmax_element(values.begin(),values.end());const auto pad=std::max(1.,std::max(std::abs(*low),std::abs(*high)))*.1;ImGui::PlotLines("##thumbnail",[](void* data,int i){const auto& v=*static_cast<const std::vector<double>*>(data);return float(v[std::min(std::size_t(i),v.size()-1)]);},const_cast<std::vector<double>*>(&values),std::max(2,int(values.size())),0,nullptr,float(*low-pad),float(*high+pad),{125,42});}
+            if(browser.grid){
+                auto found=thumbnails.find(r.get());if(found==thumbnails.end())found=thumbnails.emplace(r.get(),MakePreview(*r->payload)).first;
+                const auto& preview=PreviewFor(w,r->payload,found->second);
+                const auto at=ImGui::GetCursorScreenPos();ImGui::Dummy({125,42});auto* draw=ImGui::GetWindowDrawList();
+                double low=INFINITY,high=-INFINITY;for(const auto* values:{&preview.y,&preview.y2,&preview.intrinsic,&preview.fermi,&preview.vacuum})for(double v:*values)if(std::isfinite(v)){low=std::min(low,v);high=std::max(high,v);}
+                if(!preview.x.empty() && std::isfinite(low)){
+                    const double span=std::max(1e-12,high-low),width=std::max(1e-12,preview.x.back()-preview.x.front());int colour=0;
+                    for(const auto* values:{&preview.y,&preview.y2,&preview.intrinsic,&preview.fermi,&preview.vacuum}){
+                        const ImU32 ink=ImGui::GetColorU32(ImVec4(colour==0?.35f:1.f,colour==1?.35f:.7f,colour==0?1.f:.4f,1));++colour;
+                        if(values->size()!=preview.x.size())continue;
+                        for(std::size_t i=1;i<values->size();++i)if(std::isfinite((*values)[i-1]) && std::isfinite((*values)[i])){
+                            const auto point=[&](std::size_t j){return ImVec2(at.x+float((preview.x[j]-preview.x.front())/width)*125,at.y+39-float(((*values)[j]-low)/span)*36);};
+                            draw->AddLine(point(i-1),point(i),ink);
+                        }
+                    }
+                }
+            }
             const bool selected=browser.item==r->meta.id;const auto size=browser.grid?ImVec2(130,36):ImVec2(0,30);
             if(ImGui::Selectable((r->meta.name+"##item").c_str(),selected,ImGuiSelectableFlags_AllowDoubleClick,size)){browser.item=r->meta.id;browserChanged=true;}
             Help(r->meta.description+"\n"+r->meta.provenance.citation+" "+r->meta.provenance.locator);

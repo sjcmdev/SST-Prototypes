@@ -77,6 +77,29 @@ namespace SST
             frame(); frame();
         }
     };
+    TEST_F(WindowChromeTest, MaximizeUsesCentralWorkAreaAndRestoresDockNode)
+    {
+        frame();const auto root=ImGui::GetMainViewport()->ID;
+        ImGuiID side,center;ImGui::DockBuilderSplitNode(root,ImGuiDir_Left,.25f,&side,&center);
+        ImGui::DockBuilderDockWindow(workspace->Find(a)->ImGuiName().c_str(),center);
+        ImGui::DockBuilderDockWindow(workspace->Find(b)->ImGuiName().c_str(),side);ImGui::DockBuilderFinish(root);
+        frame();frame();const auto dock=gui(a)->DockId;const auto* node=ImGui::DockBuilderGetCentralNode(root);
+        ASSERT_NE(node,nullptr);const auto position=node->Pos,size=node->Size;const auto sideSize=gui(b)->Size;
+        ASSERT_TRUE(workspace->Execute({WindowAction::Maximize,a}));frame();frame();
+        EXPECT_FLOAT_EQ(gui(a)->Pos.x,position.x);EXPECT_FLOAT_EQ(gui(a)->Pos.y,position.y);
+        EXPECT_FLOAT_EQ(gui(a)->Size.x,size.x);EXPECT_FLOAT_EQ(gui(a)->Size.y,size.y);
+        EXPECT_FLOAT_EQ(gui(b)->Size.x,sideSize.x);
+        ASSERT_TRUE(workspace->Execute({WindowAction::Restore,a}));frame();frame();EXPECT_EQ(gui(a)->DockId,dock);
+    }
+    TEST_F(WindowChromeTest, MaximizeRestoreKeepsTabOrder) {
+        dockBoth();
+        const auto order=[&]{std::vector<ImGuiID> ids;for(const auto& tab:gui(b)->DockNode->TabBar->Tabs)if(tab.Window)ids.push_back(tab.ID);return ids;};
+        const auto before=order();ASSERT_EQ(before.size(),2u);
+        ASSERT_TRUE(workspace->Execute({WindowAction::Maximize,a}));frame();frame();
+        ASSERT_TRUE(workspace->Execute({WindowAction::Restore,a}));frame();frame();
+        frame(); // Apply the queued tab order after docking has attached the tab.
+        EXPECT_EQ(order(),before);
+    }
     TEST_F(WindowChromeTest, FloatingSingletonWithRetainedDockNodeHasEveryChromeActionAndRedocks)
     {
         workspace->Find(b)->SetVisible(false);frame();

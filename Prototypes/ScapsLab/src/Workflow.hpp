@@ -54,6 +54,7 @@ Json SelfContained(Json document);
 struct ResultRun {
     std::string runId,deviceId,deviceName,kind;
     Ref<const ResultBase> result;
+    std::string name;
 };
 std::vector<std::filesystem::path> ExportResults(const std::vector<ResultRun>& selected,const std::filesystem::path& path,const std::string& format);
 Json NewDefect(bool sheet = false);
@@ -67,6 +68,7 @@ Json BatchPreview(const ProjectDraft&,const Json&);
 Json QuickSweep(const ProjectDraft&,const Json&);
 std::string ParameterLabel(const std::string &path,const std::string &unit,const Json &value,const Json &before=nullptr);
 std::string RunLabel(const Json &run);
+std::string RunDescription(const Json &run);
 std::string DiffLabel(const Json &previous,const Json &document);
 Json BatchPreview(const Json &document,const Json &spec);
 Json QuickSweep(const Json &document,const Json &request);
@@ -268,6 +270,7 @@ struct DeviceState {
     int selectedAttempt=0; // zero selects the latest attempt
     std::uint64_t revision=0; // bumped with every DocumentEdited event
     Cow history{Json::array()};
+    Ref<DeviceState> Copy() const;
     std::string selectedRun;
     bool pinStoredView=false,needsBiasDetails=false;
     std::string detailRun;
@@ -344,7 +347,9 @@ public:
     Json Workspace(bool withResults=true) const;
     void SetWorkspace(const Json &value,bool validated=false,const std::vector<DeviceResults> *typed=nullptr,const std::vector<Ref<const ProjectDraft>>* drafts=nullptr); // validated: value came from NormalizeWorkspace; typed: its results already taken out by ExtractResults
     void DeviceOp(const Json &request) override {DeviceOp(request,{});}
-    void DeviceOp(const Json&,Ref<const ProjectDraft>); // device_*/project_edit/action_settings: in place on the UI thread (no job, no workspace copy); add/duplicate/remove/update/move/project_edit push a small undo delta
+    void DeviceOp(const Json& request,Ref<const ProjectDraft> draft) {DeviceOp(request,std::move(draft),{});}
+    void DeviceOp(const Json&,Ref<const ProjectDraft>,Ref<const DeviceState>);
+    void DuplicateDevice(Ref<const DeviceState> source) override {DeviceOp({{"operation","device_duplicate"}},{},std::move(source));}
     static inline std::atomic_size_t constructed{0}; // test counter: Workflow instances ever built
     Json Snapshot() const;
     std::string MemoryReport() const; // SCAPSLAB_PERF: private bytes + history/result sizes
@@ -374,6 +379,7 @@ public:
     std::uint64_t plotGen=0; // S3: bumped by RunCompleted/HistoryChanged/SelectionChanged/DocumentEdited/DeviceListChanged/ProjectLoaded; panel plot caches compare it (no per-frame hashing/conversion)
     PlotSession plotSession;
     bool plotPreferences=false, clearSimulations=false, deleteTreeRecord=false;
+    int treeClipboardAction=0;
     Ref<ContextManager> inputContexts;
     std::size_t StoredSimulationCount() const;
     // S6: one lane per device (serial inside, parallel across devices). `lanes[""]`-style project lane is `projectLane`: project-level

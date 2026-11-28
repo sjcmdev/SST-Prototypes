@@ -1102,7 +1102,7 @@ void Workflow::HistoryOp(const Json &request) {
     for(auto *dp:targets) {Emit(HistoryChanged(dp->id));Emit(SelectionChanged(dp->id));}
     response=lightResponse?Json{{"ok",true},{"error",nullptr}}:Snapshot();
 }
-void Workflow::DeviceOp(const Json &request,Ref<const ProjectDraft> importedDraft) {
+void Workflow::DeviceOp(const Json &request,Ref<const ProjectDraft> importedDraft,Ref<const DeviceState> source) {
     const auto op=request.at("operation").get<std::string>();
     const std::string id=request.value("device_id",project.active_device);
     auto &devices=project.devices;
@@ -1115,9 +1115,8 @@ void Workflow::DeviceOp(const Json &request,Ref<const ProjectDraft> importedDraf
         checkName("Device");
         auto d=CreateRef<DeviceState>();
         if(op=="device_duplicate") {
-            known();const auto &src=**at;
-            d->name=src.name+" copy";d->description=src.description;d->fileExtensions=src.fileExtensions;d->SetDraft(src.draft);d->actions=src.actions;d->runPlan=src.runPlan;d->runPlanEdited=src.runPlanEdited;d->SetBatch(src.batch);d->SetRecorder(src.recorder);
-            d->batchResult.adopt(src.batchResult.share());d->selectedLayer=src.selectedLayer;d->selectedInterface=src.selectedInterface;d->selectedBias=src.selectedBias;d->selectedMember=src.selectedMember;d->biasVoltage_V=src.biasVoltage_V;
+            if(!source){known();source=*at;}
+            d=source->Copy();d->name+=" copy";
         } else {
             d->runPlan=Current().runPlan;d->runPlanEdited=Current().runPlanEdited;
             if(importedDraft)d->SetDraft(std::move(importedDraft));
@@ -1643,6 +1642,14 @@ bool Workflow::CanUndo() const {
 }
 bool Workflow::CanRedo() const {if(const auto available=Library::EditorCanStep(library,false))return *available;return (preferProjectUndo?projectUndo:const_cast<Workflow *>(this)->Current().undo).CanRedo();}
 void Workflow::ApplyDraft(DeviceState &d,Ref<const ProjectDraft> draft) {
+    bool geometryChanged=!d.draft || d.draft->layers.size()!=draft->layers.size();
+    if(!geometryChanged)for(std::size_t i=0;i<draft->layers.size();++i)
+        geometryChanged|=d.draft->layers[i].id!=draft->layers[i].id || d.draft->project.layers[i].thickness_m!=draft->project.layers[i].thickness_m;
+    if(geometryChanged) {
+        d.pinStoredView=false;
+        d.liveMesh.reset();d.warmIv.reset();d.warmBand.reset();
+        SupersedeJobs(d.id);
+    }
     d.RememberChange();
     d.previewRequested=autoRecalculate || std::any_of(d.runPlan->actions.begin()+1,d.runPlan->actions.end(),[](const auto& a){return a.onEdit;});
     d.liveV.clear();d.liveJ.clear(); // the last preview curve stays visible until a newer one replaces it point by point (owner: no blinking)

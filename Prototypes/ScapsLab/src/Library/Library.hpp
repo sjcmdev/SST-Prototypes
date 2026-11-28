@@ -4,6 +4,7 @@
 #include <array>
 #include <filesystem>
 #include <variant>
+#include <scaps_core/execution.hpp>
 
 namespace SST::ScapsLab::Library {
 struct State;
@@ -44,8 +45,9 @@ std::vector<Difference> Compare(const Payload&,const Payload&);
 std::map<std::string,double> EditableNumbers(const Payload&,const scaps_core::DeviceProject* carrier=nullptr);
 std::string NativeUnit(const std::string& path);
 void ValidateLinks(const ProjectDraft&,const State&);
-struct Preview {std::vector<double> x,y,y2;std::string title,xLabel,yLabel,secondLabel;};
+struct Preview {std::vector<double> x,y,y2;std::string title,xLabel,yLabel,secondLabel;std::vector<double> intrinsic,fermi,vacuum;std::vector<Preview> characteristics;};
 Preview MakePreview(const Payload&);
+Preview ComputePreview(const Payload&,const scaps_core::ExecutionContext&);
 struct Source {std::filesystem::path path;std::uint64_t fingerprint=0;};
 struct Mounted {Catalog catalog;Source source;};
 struct State {std::map<std::string,Mounted> libraries;std::vector<std::string> warnings;};

@@ -43,7 +43,11 @@ Out AddDevice::Execute(ILabStore &s) const {
     if(args.contains("path")) {auto read = ToJson();read["operation"] = "device_read";return Job(s, std::move(read));} // only the file read runs as a job
     return InPlace(s, ToJson());
 }
-Out DuplicateDevice::Execute(ILabStore &s) const {return InPlace(s, ToJson());}
+Out DuplicateDevice::Execute(ILabStore &s) const {
+    if(!source)return InPlace(s,ToJson());
+    if(s.Busy())return Reject("busy","Busy","A job is still active","Wait or cancel");
+    s.DuplicateDevice(source);return {};
+}
 Out RemoveDevice::Execute(ILabStore &s) const {return InPlace(s, ToJson());}
 Out UpdateDevice::Execute(ILabStore &s) const {return InPlace(s, ToJson());}
 Out MoveDevice::Execute(ILabStore &s) const {return InPlace(s, ToJson());}

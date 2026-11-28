@@ -28,7 +28,9 @@ std::vector<ResultRun> Workflow::ResultRuns() const {
             }
             auto result=live(kind);
             if(!result || result->Provenance()!=run.at("provenance"))result=stored;
-            runs.push_back({run.at("run_id"),d.id,d.name,kind,std::move(result)});
+            auto name=run.value("name",std::string{});
+            if(name.empty() && run.contains("request") && run.at("request").value("operation",std::string{})=="single_shot")name=RunLabel(run);
+            runs.push_back({run.at("run_id"),d.id,d.name,kind,std::move(result),std::move(name)});
         }
         const auto add=[&](const std::string& kind,Ref<const ResultBase> result) {
             if(!result)return;
@@ -69,6 +71,7 @@ std::vector<std::filesystem::path> ExportResults(const std::vector<ResultRun>& r
     // File edge: materialize only selected immutable results, on the IO worker.
     Json selected=Json::array();
     for(const auto& run:runs)selected.push_back({{"run_id",run.runId},{"device_id",run.deviceId},{"device_name",run.deviceName},{"kind",run.kind},{"result",run.result?run.result->Dump():Json::object()}});
+    for(std::size_t i=0;i<runs.size();++i)if(!runs[i].name.empty())selected[i]["run_name"]=runs[i].name;
     const auto path=destination.string();
     std::vector<std::filesystem::path> files;
     if(format=="json") {
@@ -89,6 +92,7 @@ std::vector<std::filesystem::path> ExportResults(const std::vector<ResultRun>& r
             if(r.contains("dlts")) {
                 for(const auto& trace:r.at("dlts").at("traces"))for(std::size_t i=0;i<trace.at("time_s").size();++i) {
                     Json row={{"run_id",run.at("run_id")},{"device_id",run.at("device_id")},{"kind",run.at("kind")},{"trace_id",trace.at("id")},{"time_s",trace.at("time_s")[i]},{"capacitance_F",trace.at("capacitance_F")[i]},{"current_A_m2",trace.at("current_A_m2")[i]},{"run_plan_json",r.at("run_plan")},{"provenance_json",r.at("provenance")}};
+                    if(run.contains("run_name"))row["run_name"]=run.at("run_name");
                     for(const auto* key:{"temperature_K","pulse_width_s","reverse_V","pulse_V","readout_resolution_F","baseline_F","equilibrium_F","density_valid","depth_m","pulse_depth_m","trap_density_m3","status","message"})row[key]=trace.at(key);
                     if(!trace.at("reference_capacitance_F").empty())row["reference_capacitance_F"]=trace.at("reference_capacitance_F")[i];
                     if(i==0){row["signal_F"]=trace.at("signal_F");row["amplitude_F"]=trace.at("amplitude_F");}
@@ -105,6 +109,7 @@ std::vector<std::filesystem::path> ExportResults(const std::vector<ResultRun>& r
                     {"project_hash",r.at("provenance").at("device_hash")},{"provenance_json",r.at("provenance")},{"settings_json",snapshot},{"request_json",r.value("request",Json::object())},
                     {"effective_conditions_json",Effective(r,point)},
                     {"point_json",point}};
+                if(run.contains("run_name"))row["run_name"]=run.at("run_name");
                 if(run.at("kind")=="dlcp"){row["frequency_Hz"]=r.at("points").front().at("frequency_Hz");row["temperature_K"]=r.at("points").front().at("temperature_K");row["profiling_eps_r"]=r.at("profiling_eps_r");}
                 for(auto field=point.begin();field!=point.end();++field) if(field->is_primitive()) row[field.key()]=field.value();
                 row["terminal_voltage_V"]=point.value("terminal_voltage_V",point.value("voltage_V",Json(nullptr)));
@@ -146,7 +151,7 @@ std::vector<std::filesystem::path> ExportResults(const std::vector<ResultRun>& r
             const std::string x=kind=="dlts_plot"?"dlts_x":kind=="dlcp"?"x_m":kind=="qe"?"wavelength_nm":kind=="cf"?"frequency_Hz":"voltage_V";
             const std::string y=kind=="dlts_plot"?"dlts_y":kind=="dlcp"?"N_DL_m3":kind=="qe"?"EQE":kind=="cv" || kind=="cf"?"capacitance_F":"J_A_m2";
             sst::plotlab::GraphSnapshot graph;graph.spec.x.label=run.value("x_label",x);graph.spec.y.label=run.value("y_label",y);graph.widthMm=160;graph.heightMm=100;
-            sst::plotlab::SnapshotSeries series;series.kind=sst::ui::plot::SeriesKind::Line;series.label=run.at("run_id");
+            sst::plotlab::SnapshotSeries series;series.kind=sst::ui::plot::SeriesKind::Line;series.label=run.value("run_name",run.at("run_id").get<std::string>());
             series.style.color={.12f,.45f,.8f,1.f};series.style.markerFill=series.style.color;series.style.markerOutline=series.style.color;series.style.lineWidthPt=1.5f;series.style.markerSizePt=3;series.style.errorCapPt=3;
             bool finite=false;graph.ranges={0,1,0,1};
             for(const auto &p:run.at("result").at(kind=="dlcp"?"dlcp_points":"points")) {

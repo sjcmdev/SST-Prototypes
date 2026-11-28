@@ -3,6 +3,7 @@
 #include <imgui.h>
 namespace SST::ScapsLab {class Workflow;}
 namespace SST::ScapsLab::Library {
+class PreviewJob;
 struct EditValue {Assets::Metadata metadata;std::shared_ptr<const Payload> payload;};
 struct EditBuffer {
     RevisionRef source;
@@ -20,9 +21,13 @@ struct EditBuffer {
 };
 class Editor {
 public:
+    ~Editor();
     void Draw(Workflow&);
     unsigned PreviewBuilds() const;
 private:
+    struct CachedPreview {Ref<PreviewJob> job;JobId id=0;WeakRef<JobSystem> jobs;};
+    std::map<std::shared_ptr<const Payload>,CachedPreview,std::owner_less<std::shared_ptr<const Payload>>> computed;
+    const Preview& PreviewFor(Workflow&,const std::shared_ptr<const Payload>&,const Preview& fallback);
     std::map<std::string,std::shared_ptr<EditBuffer>> buffers;
     std::map<const Revision*,Preview> thumbnails;
     std::shared_ptr<const State> source;

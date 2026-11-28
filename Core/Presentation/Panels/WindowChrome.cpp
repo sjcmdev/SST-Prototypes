@@ -58,13 +58,22 @@ namespace SST
         ImGui::SetNextWindowClass(&windowClass);
         if (maximized)
         {
+            ImVec2 position=viewport->WorkPos;
+            ImVec2 size{viewport->WorkSize.x,std::max(1.0f,viewport->WorkSize.y-ImGui::GetFrameHeightWithSpacing())};
+            auto *central=ImGui::DockBuilderGetCentralNode(m_State.dockId);
+            if(!central)for(const auto& entry:GImGui->DockContext.Nodes.Data)
+                if(auto *node=static_cast<ImGuiDockNode*>(entry.val_p);node && node->IsDockSpace() && node->CentralNode && node->HostWindow && node->HostWindow->Viewport==viewport) {central=node->CentralNode;break;}
+            if(central && central->Size.x>0 && central->Size.y>0) {position=central->Pos;size=central->Size;}
             // Keep the dock node and its split ratios while this view temporarily floats.
             if (auto *native = ImGui::FindWindowByName(ImGuiName().c_str()); native && native->DockNode)
+            {
+                if(auto* bar=native->DockNode->TabBar)if(auto* tab=ImGui::TabBarFindTabByID(bar,native->TabId))m_RestoreTabOrder=int(tab-bar->Tabs.Data);
                 ImGui::DockContextProcessUndockWindow(GImGui, native, false);
+            }
             ImGui::SetNextWindowViewport(viewport->ID);
             ImGui::SetNextWindowDockID(0, ImGuiCond_Always);
-            ImGui::SetNextWindowPos(viewport->WorkPos);
-            ImGui::SetNextWindowSize(ImVec2(viewport->WorkSize.x, std::max(1.0f, viewport->WorkSize.y - ImGui::GetFrameHeightWithSpacing())));
+            ImGui::SetNextWindowPos(position);
+            ImGui::SetNextWindowSize(size);
         }
         else if (m_ApplyGeometry)
         {
@@ -89,6 +98,15 @@ namespace SST
             }
         const bool content = ImGui::Begin(name.c_str(), nullptr, flags);
         auto *window = ImGui::GetCurrentWindow();
+        if(!maximized && m_RestoreTabOrder>=0 && window->DockNode && window->DockNode->TabBar) {
+            auto* bar=window->DockNode->TabBar;
+            if(auto* tab=ImGui::TabBarFindTabByID(bar,window->TabId)) {
+                int last=0;for(int i=0;i<bar->Tabs.Size;++i)if(bar->Tabs[i].Window)last=i;
+                const int target=std::min(m_RestoreTabOrder,last),current=int(tab-bar->Tabs.Data);
+                if(current==target)m_RestoreTabOrder=-1;
+                else ImGui::TabBarQueueReorder(bar,tab,target-current);
+            }
+        }
         if (workspace && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) workspace->SetActive(m_Id);
         if (!maximized && !m_State.pinned && !m_ApplyGeometry)
         {
@@ -230,6 +248,8 @@ namespace SST
             ImGui::PopID();
         }
         ImGui::Separator();
+        const auto focused=Find(m_Active);
+        if(ImGui::MenuItem("Duplicate",nullptr,false,focused && focused->Capabilities().duplicable)) (void)Execute({WindowAction::Duplicate,m_Active});
         for (auto [label, action] : {std::pair{"Cascade", WindowAction::Cascade},
             std::pair{"Tile horizontally", WindowAction::TileHorizontal}, std::pair{"Tile vertically", WindowAction::TileVertical},
             std::pair{"Show minimized", WindowAction::ShowMinimized}})

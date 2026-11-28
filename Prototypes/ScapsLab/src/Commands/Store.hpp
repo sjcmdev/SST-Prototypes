@@ -6,6 +6,7 @@
 #include "Domain/BatchDraft.hpp"
 #include "Domain/RunPlan.hpp"
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include "Core/Diagnostics/StructuredError.hpp"
@@ -13,6 +14,7 @@ namespace SST::ScapsLab {
 namespace Library {struct Request;}
 using Json = nlohmann::json;
 struct AcResult;
+struct DeviceState;
 class ILabStore {
 public:
     virtual ~ILabStore() = default;
@@ -53,6 +55,7 @@ public:
     virtual void PublishSnapshot() = 0;                              // response = workspace snapshot (read-only commands)
     virtual void HistoryOp(const Json &request) = 0;                 // in place on the UI thread
     virtual void DeviceOp(const Json &request) = 0;                  // in place on the UI thread
+    virtual void DuplicateDevice(Ref<const DeviceState>) {throw std::logic_error("Device duplication is unavailable");}
     virtual void TutorialRequest(const Json &request) = 0;           // legacy JSON-driven handler
     virtual void SelectDevice(const std::string &device) = 0;
     virtual void SetAutoRecalculate(bool automatic, std::optional<bool> band) = 0;

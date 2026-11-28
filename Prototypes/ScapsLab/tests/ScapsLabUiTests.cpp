@@ -15,6 +15,47 @@
 #include <scaps_core/device_project_yaml.hpp>
 using namespace SST;
 using namespace SST::ScapsLab;
+TEST(ScapsLab,CollapsedTreeNodesKeepTheirLabels) {
+    ImGui::CreateContext();ImPlot::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1200,1000};io.Fonts->AddFontDefault();io.Fonts->Build();
+    {
+        Workflow w(CreateRef<JobSystem>(nullptr,1));w.Current().SetDocument(ReadProject(SCAPSLAB_PROJECT));Panel panel(&w,0);
+        for(int frame=0;frame<2;++frame) {
+            ImGui::NewFrame();ImGui::SetNextWindowSize({1000,900});ImGui::Begin("Tree labels");
+            auto* window=ImGui::GetCurrentWindow();auto* storage=ImGui::GetStateStorage();
+            auto project=window->GetID("##project");storage->SetInt(project,1);
+            auto devices=ImHashStr("##devices",0,project);storage->SetInt(devices,1);
+            auto deviceScope=ImHashStr(w.Current().id.c_str(),0,devices);
+            auto device=ImHashStr("##device",0,deviceScope);storage->SetInt(device,1);
+            storage->SetInt(ImHashStr("##layers",0,device),0);storage->SetInt(ImHashStr("##results",0,device),0);
+            ImGui::LogToBuffer();GImGui->LogDepthToExpand=-1;panel.RenderContent();
+            const std::string log=GImGui->LogBuffer.c_str();
+            EXPECT_NE(log.find("Structure ("),std::string::npos);EXPECT_NE(log.find("Results ("),std::string::npos);
+            ImGui::LogFinish();ImGui::End();ImGui::Render();
+        }
+    }
+    ImPlot::DestroyContext();ImGui::DestroyContext();
+}
+TEST(ScapsLab,TreeClipboardDeviceSnapshotIsOneUndoStepAndRespectsTextFocus) {
+    ImGui::CreateContext();ImPlot::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1200,1000};io.Fonts->AddFontDefault();io.Fonts->Build();
+    {
+        Workflow w(CreateRef<JobSystem>(nullptr,1));w.Current().SetDocument(ReadProject(SCAPSLAB_PROJECT));Panel panel(&w,0);
+        auto frame=[&](bool textInput=false){ImGui::NewFrame();io.WantTextInput=textInput;ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({1000,900});ImGui::Begin("Tree clipboard");panel.RenderContent();ImGui::End();ImGui::Render();};
+        frame();frame();auto* window=ImGui::FindWindowByName("Tree clipboard");
+        const auto project=window->GetID("##project"),devices=ImHashStr("##devices",0,project),scope=ImHashStr(w.Current().id.c_str(),0,devices),id=ImHashStr("##device",0,scope);
+        bool found=false;for(float y=80;y<500 && !found;y+=3){io.AddMousePosEvent(500,y);frame();frame();found=GImGui->HoveredId==id;}
+        ASSERT_TRUE(found);io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();frame();
+        const auto source=w.Current().draft;const auto count=w.project.devices.size();
+        w.Current().description="Clipboard metadata";const auto plan=w.Current().runPlan;
+        w.treeClipboardAction=1;frame();
+        auto changed=CreateRef<ProjectDraft>(*source);changed->project.temperature_K=source->project.temperature_K+25;w.Current().SetDraft(changed);w.Current().description="Changed after copy";
+        w.treeClipboardAction=2;frame(true);EXPECT_EQ(w.project.devices.size(),count);
+        w.treeClipboardAction=2;frame();ASSERT_EQ(w.project.devices.size(),count+1);
+        EXPECT_EQ(w.Current().draft,source);EXPECT_EQ(w.Current().description,"Clipboard metadata");EXPECT_EQ(w.Current().runPlan,plan);
+        ASSERT_TRUE(w.Exec(Cmd::Undo::With()).value("ok",false));EXPECT_EQ(w.project.devices.size(),count);
+        ASSERT_TRUE(w.Exec(Cmd::Redo::With()).value("ok",false));EXPECT_EQ(w.project.devices.size(),count+1);
+    }
+    ImPlot::DestroyContext();ImGui::DestroyContext();
+}
 TEST(TypedBoundary, PanelsReadTypedResultsWithoutJsonViews) {
     ImGui::CreateContext();ImPlot::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize=ImVec2(1200,1000);io.ConfigDebugHighlightIdConflicts=true;io.Fonts->AddFontDefault();io.Fonts->Build();
     {
@@ -531,6 +572,79 @@ TEST(ScapsLab,LiveBandRefreshesOnDraftChangeIsCoalescedAndKeepsHistoryClean) {
         w.dragging=false;ASSERT_TRUE(w.Dispatch({{"operation","edit"},{"document",last},{"gesture_id","drag"}}).at("ok").get<bool>());
         Settle(w);EXPECT_EQ(w.Current().result.at("project_snapshot").at("layers")[0]["doping"]["Nd_m3"].get<double>(),nd0*7);
     }
+}
+TEST(ScapsLabLive, RemovingLayerLeavesPinnedRunAndRebuildsLiveBands) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));w.Current().SetDocument(TinyDevice());
+    auto initial=CreateRef<ProjectDraft>(*w.Current().draft);EditLayer(*initial,"add");w.Current().SetDraft(initial);w.autoRecalculateBand=true;w.autoRecalculate=false;
+    ASSERT_TRUE(w.Exec(Cmd::SingleShot::Make()).value("ok",false));Settle(w);
+    auto& d=w.Current();ASSERT_FALSE(d.history.empty());const auto id=d.history.back().at("run_id").get<std::string>();
+    ASSERT_TRUE(w.Exec(Cmd::SelectRun::Make(d.id,id)).value("ok",false));d.pinStoredView=true;
+    const auto history=d.history.size();auto draft=CreateRef<ProjectDraft>(*d.draft);
+    ASSERT_GT(draft->layers.size(),1u);draft->layers.pop_back();draft->project.layers.pop_back();
+    ASSERT_TRUE(w.Exec(Cmd::EditDocument::Make(draft)).value("ok",false));
+    EXPECT_TRUE(d.selectedRun.empty());EXPECT_FALSE(d.pinStoredView);
+    for(int i=0;i<60000 && !d.BandFresh();++i){w.OnUpdate(0);std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    ASSERT_TRUE(d.BandFresh());ASSERT_TRUE(d.Band()->snapshot);
+    EXPECT_EQ(d.Band()->snapshot->layers.size(),draft->layers.size());EXPECT_EQ(d.history.size(),history);
+}
+TEST(ScapsLabLive,ShortRunNameRenameUndoAndExportIdentity) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));w.Current().SetDocument(TinyDevice());
+    ASSERT_TRUE(w.Exec(Cmd::SingleShot::Make()).value("ok",false));Settle(w);
+    auto& d=w.Current();const auto id=d.history.back().at("run_id").get<std::string>();
+    const auto original=RunLabel(d.history.back());EXPECT_TRUE(original.starts_with("Single shot "));EXPECT_EQ(original.find('('),std::string::npos);
+    const auto depth=w.projectUndo.GetUndoDepth();
+    ASSERT_TRUE(w.Exec(Cmd::UpdateRun::With({{"device_id",d.id},{"run_id",id},{"name","Reference"}})).value("ok",false));
+    EXPECT_EQ(RunLabel(d.history.back()),"Reference");EXPECT_EQ(w.projectUndo.GetUndoDepth(),depth+1);
+    ASSERT_TRUE(w.Exec(Cmd::Undo::With()).value("ok",false));EXPECT_EQ(RunLabel(d.history.back()),original);
+    ASSERT_TRUE(w.Exec(Cmd::Redo::With()).value("ok",false));
+    const auto runs=w.ResultRuns();const auto found=std::find_if(runs.begin(),runs.end(),[&](const auto& run){return run.runId==id;});
+    ASSERT_NE(found,runs.end());EXPECT_EQ(found->name,"Reference");
+}
+TEST(ScapsLabLive,DuplicatePlotKeepsIndependentViewRuntime) {
+    ImGui::CreateContext();ImPlot::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1200,1000};io.Fonts->AddFontDefault();io.Fonts->Build();
+    {
+        Workflow w(CreateRef<JobSystem>(nullptr,1));w.Current().SetDocument(TinyDevice());
+        ASSERT_TRUE(w.Exec(Cmd::SingleShot::Make()).value("ok",false));Settle(w);
+        Panel original(&w,10);ASSERT_TRUE(original.Capabilities().duplicable);
+        const auto copy=std::dynamic_pointer_cast<Panel>(original.Duplicate().window);ASSERT_TRUE(copy);EXPECT_EQ(copy->GetWorkflow(),&w);EXPECT_EQ(copy->GetId(),0u);
+        auto frame=[&](Panel& panel){ImGui::NewFrame();ImGui::SetNextWindowSize({1000,900});ImGui::Begin("Independent plot");ImGui::SetWindowFocus();panel.RenderContent();ImGui::End();ImGui::Render();};
+        frame(*copy);frame(*copy);EXPECT_TRUE(w.plotSession.runtime.empty());
+        frame(original);frame(original);EXPECT_FALSE(w.plotSession.runtime.empty());
+        Panel results(&w,18);frame(results);frame(results);
+        io.AddKeyEvent(ImGuiKey_F2,true);frame(results);io.AddKeyEvent(ImGuiKey_F2,false);frame(results);frame(results);
+        io.AddInputCharactersUTF8("UI reference");frame(results);io.AddKeyEvent(ImGuiKey_Enter,true);frame(results);io.AddKeyEvent(ImGuiKey_Enter,false);frame(results);
+        EXPECT_EQ(RunLabel(w.Current().history.back()),"UI reference");
+    }
+    ImPlot::DestroyContext();ImGui::DestroyContext();
+}
+TEST(ScapsLabLive,LegendDoubleClickRenamesWithoutHidingRun) {
+    ImGui::CreateContext();ImPlot::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1200,1000};io.Fonts->AddFontDefault();io.Fonts->Build();
+    {
+        Workflow w(CreateRef<JobSystem>(nullptr,1));w.Current().SetDocument(TinyDevice());
+        ASSERT_TRUE(w.Exec(Cmd::SingleShot::Make()).value("ok",false));Settle(w);Panel panel(&w,10);
+        ImVec2 at;bool popup=false,hovered=false;
+        auto frame=[&]{io.DeltaTime=1.f/60;ImGui::NewFrame();ImGui::SetNextWindowSize({1000,900});ImGui::Begin("Legend rename");panel.RenderContent();
+            if(auto* plot=ImPlot::GetPlot("I-V compare"))for(int i=0;i<plot->Items.GetLegendCount();++i)if(std::string_view(plot->Items.GetLegendLabel(i)).find(RunLabel(w.Current().history.back()))!=std::string_view::npos){at={plot->Items.Legend.Rect.Min.x+25,plot->Items.Legend.Rect.Min.y+ImPlot::GetStyle().LegendInnerPadding.y+i*(ImGui::GetFontSize()+ImPlot::GetStyle().LegendSpacing.y)+ImGui::GetFontSize()*.5f};hovered=plot->Items.GetLegendItem(i)->LegendHovered;}
+            popup=ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId);ImGui::End();ImGui::Render();};
+        frame();frame();const auto depth=w.projectUndo.GetUndoDepth();const auto original=RunLabel(w.Current().history.back());
+        io.AddMousePosEvent(at.x,at.y);frame();frame();ASSERT_TRUE(hovered);io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();frame();
+        EXPECT_TRUE(w.Current().history.back().at("visible"));
+        io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();frame();ASSERT_TRUE(popup);
+        ASSERT_NE(GImGui->InputTextState.ID,0u);ASSERT_EQ(GImGui->ActiveId,GImGui->InputTextState.ID);
+        io.AddInputCharactersUTF8("Legend reference");frame();io.AddKeyEvent(ImGuiKey_Enter,true);frame();io.AddKeyEvent(ImGuiKey_Enter,false);frame();
+        EXPECT_EQ(RunLabel(w.Current().history.back()),"Legend reference");EXPECT_TRUE(w.Current().history.back().at("visible"));EXPECT_EQ(w.projectUndo.GetUndoDepth(),depth+1);
+        ASSERT_TRUE(w.Exec(Cmd::Undo::With()).value("ok",false));EXPECT_EQ(RunLabel(w.Current().history.back()),original);
+        frame();io.AddMousePosEvent(at.x,at.y);frame();frame();io.AddKeyEvent(ImGuiKey_F2,true);frame();io.AddKeyEvent(ImGuiKey_F2,false);frame();frame();ASSERT_TRUE(popup);
+        io.AddInputCharactersUTF8("F2 reference");frame();io.AddKeyEvent(ImGuiKey_Enter,true);frame();io.AddKeyEvent(ImGuiKey_Enter,false);frame();
+        EXPECT_EQ(RunLabel(w.Current().history.back()),"F2 reference");EXPECT_EQ(w.projectUndo.GetUndoDepth(),depth+1);ASSERT_TRUE(w.Exec(Cmd::Undo::With()).value("ok",false));
+        frame();io.AddMousePosEvent(at.x,at.y);frame();frame();ASSERT_TRUE(hovered);io.AddMouseButtonEvent(1,true);frame();io.AddMouseButtonEvent(1,false);frame();frame();ASSERT_TRUE(popup);
+        const auto* menu=GImGui->OpenPopupStack.back().Window;ASSERT_NE(menu,nullptr);
+        io.AddMousePosEvent(menu->Pos.x+20,menu->Pos.y+ImGui::GetStyle().WindowPadding.y+ImGui::GetFontSize()*.5f);frame();frame();io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();frame();
+        ASSERT_NE(GImGui->InputTextState.ID,0u);ASSERT_EQ(GImGui->ActiveId,GImGui->InputTextState.ID);
+        io.AddInputCharactersUTF8("Menu reference");frame();io.AddKeyEvent(ImGuiKey_Enter,true);frame();io.AddKeyEvent(ImGuiKey_Enter,false);frame();
+        EXPECT_EQ(RunLabel(w.Current().history.back()),"Menu reference");EXPECT_TRUE(w.Current().history.back().at("visible"));EXPECT_EQ(w.projectUndo.GetUndoDepth(),depth+1);
+    }
+    ImPlot::DestroyContext();ImGui::DestroyContext();
 }
 
 TEST(ScapsLabLive, ReferenceSurvivesReleaseAndTheNextParameterGesture) {

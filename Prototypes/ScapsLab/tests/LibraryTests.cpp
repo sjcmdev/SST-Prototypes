@@ -17,6 +17,28 @@
 using namespace SST;
 using namespace SST::ScapsLab;
 namespace Lib=SST::ScapsLab::Library;
+TEST(LibraryPreview,IsolatedLayerUsesSolvedEquilibriumAndCancels) {
+    auto p=scaps_core::make_default_device_project();p.mesh.points_per_layer=15;
+    p.layers.front().absorption.model="file";p.layers.front().absorption.table_nm_m1={{300,1e7},{900,1e5},{1800,1e2}};
+    Lib::Payload layer=Lib::Layer{p.layers.front()};
+    const auto preview=Lib::ComputePreview(layer,scaps_core::ExecutionContext{{},1,{}});
+    ASSERT_GT(preview.x.size(),2u);EXPECT_NEAR(preview.x.back(),p.layers.front().thickness_m*1e6,1e-9);
+    EXPECT_EQ(preview.y.size(),preview.x.size());EXPECT_EQ(preview.y2.size(),preview.x.size());
+    EXPECT_EQ(preview.intrinsic.size(),preview.x.size());EXPECT_EQ(preview.fermi.size(),preview.x.size());EXPECT_EQ(preview.vacuum.size(),preview.x.size());
+    ASSERT_FALSE(preview.characteristics.empty());EXPECT_EQ(preview.characteristics.front().x.front(),300);EXPECT_EQ(preview.characteristics.front().x.back(),1800);
+    for(std::size_t i=0;i<preview.x.size();++i){EXPECT_GT(preview.y[i],preview.y2[i]);EXPECT_NEAR(preview.fermi[i],preview.fermi[0],1e-8);}
+    std::stop_source stop;stop.request_stop();EXPECT_ANY_THROW(Lib::ComputePreview(layer,scaps_core::ExecutionContext{{},1,stop.get_token()}));
+}
+TEST(LibraryPreview,DeviceHasDarkAndLightCurvesUsingItsIllumination) {
+    auto p=scaps_core::make_default_device_project();p.mesh.points_per_layer=15;
+    p.illumination.mode="uniform";p.illumination.uniform_generation_m3s=1e27;
+    const auto preview=Lib::ComputePreview(Lib::Device{p},scaps_core::ExecutionContext{{},1,{}});
+    const auto dark=std::find_if(preview.characteristics.begin(),preview.characteristics.end(),[](const auto& curve){return curve.title=="Dark I-V";});
+    const auto light=std::find_if(preview.characteristics.begin(),preview.characteristics.end(),[](const auto& curve){return curve.title=="Light I-V";});
+    ASSERT_NE(dark,preview.characteristics.end());ASSERT_NE(light,preview.characteristics.end());
+    ASSERT_EQ(dark->x.size(),21u);EXPECT_EQ(dark->x,light->x);EXPECT_EQ(dark->x.front(),0);EXPECT_EQ(dark->x.back(),1);
+    ASSERT_TRUE(std::isfinite(dark->y.front()));ASSERT_TRUE(std::isfinite(light->y.front()));EXPECT_NE(dark->y.front(),light->y.front());
+}
 namespace {
 Assets::Metadata Meta(std::string id="silicon") {Assets::Metadata m;m.id=std::move(id);m.name="Silicon";m.collection="Materials/Elemental";m.tags={"Si","example"};m.changeNote="Initial values";m.provenance={"example","Synthetic unit-test input","","test","assets1","2026-11-25","",""};return m;}
 std::string Read(const std::filesystem::path& file){std::ifstream in(file,std::ios::binary);return {std::istreambuf_iterator<char>(in),{}};}

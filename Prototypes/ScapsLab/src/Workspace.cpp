@@ -200,15 +200,23 @@ void TrimHistory(Json &history,int retention) {
 }
 std::string RunLabel(const Json &run) {
     if(!run.value("name",std::string{}).empty()) return run.at("name");
+    if(run.contains("request") && run.at("request").value("operation",std::string{})=="single_shot") {
+        const auto label=run.value("label",run.value("run_id",std::string{}));
+        return label.substr(0,label.find(" ("));
+    }
+    return RunDescription(run);
+}
+std::string RunDescription(const Json &run) {
+    const auto fallback=run.value("label",run.value("run_id",std::string{}));
     std::string label;
     for(const auto &change:run.value("diff",Json::array())) {
         if(!change.is_object() || !change.value("parameter_id",Json{}).is_string() || !change.value("unit",Json{}).is_string()
-            || !change.value("before",Json{}).is_number() || !change.value("after",Json{}).is_number()) return run.at("label");
+            || !change.value("before",Json{}).is_number() || !change.value("after",Json{}).is_number()) return fallback;
         if(!label.empty())label+=", ";
         label+=ParameterLabel(change.at("parameter_id"),change.at("unit"),change.at("after"),change.at("before"));
     }
-    if(run.contains("request") && run.at("request").value("operation",std::string{})=="single_shot")return run.at("label").get<std::string>()+(label.empty()?"":" - "+label);
-    return label.empty()?run.at("label").get<std::string>():label;
+    if(run.contains("request") && run.at("request").value("operation",std::string{})=="single_shot")return fallback+(label.empty()?"":" - "+label);
+    return label.empty()?fallback:label;
 }
 std::string DiffLabel(const Json &previous,const Json &document) {
     std::string label;
@@ -283,6 +291,12 @@ void LimitProfiles(DeviceState &d,int keep) {
         for(auto &run:m) if(run.at("run_id")==id) run["profiles_stored"]=false;
     }
     d.runs=std::move(runs);
+}
+Ref<DeviceState> DeviceState::Copy() const {
+    auto copy=CreateRef<DeviceState>();
+    copy->name=name;copy->description=description;copy->fileExtensions=fileExtensions;copy->SetDraft(draft);copy->actions=actions;copy->runPlan=runPlan;copy->runPlanEdited=runPlanEdited;copy->SetBatch(batch);copy->SetRecorder(recorder);
+    copy->batchResult.adopt(batchResult.share());copy->selectedLayer=selectedLayer;copy->selectedInterface=selectedInterface;copy->selectedBias=selectedBias;copy->selectedMember=selectedMember;copy->biasVoltage_V=biasVoltage_V;
+    return copy;
 }
 DeviceResults DeviceState::Results() const {DeviceResults r;r.result=result.typed();r.band=bandResult.typed();r.ac=acResults.all();r.batch=batchResult.typed();r.runs=runs;return r;}
 void DeviceState::SetResults(const DeviceResults &r) {result.adopt(r.result);bandResult.adopt(r.band);acResults.clear();for(const auto &[k,v]:r.ac)acResults.set(k,v);batchResult.adopt(r.batch);runs=r.runs?r.runs:CreateRef<const RunMap>();}

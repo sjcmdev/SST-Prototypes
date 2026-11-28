@@ -1,6 +1,8 @@
 #include "Library/Library.hpp"
 #include "Domain/ParameterBounds.hpp"
 #include <scaps_core/illumination.hpp>
+#include <scaps_core/api.hpp>
+#include <scaps_core/../../src/parallel.hpp>
 #include <type_traits>
 
 namespace SST::ScapsLab::Library {
@@ -177,6 +179,50 @@ void TablePreview(const scaps_core::OpticalTable& table,Preview& out,double scal
     const auto indices=PreviewIndices(table.size(),[&](std::size_t i){return table[i].second;});out.x.reserve(indices.size());out.y.reserve(indices.size());
     for(auto i:indices){out.x.push_back(table[i].first);out.y.push_back(table[i].second*scale);}
 }
+}
+Preview ComputePreview(const Payload& payload,const scaps_core::ExecutionContext& execution) {
+    if(!std::holds_alternative<Layer>(payload) && !std::holds_alternative<Device>(payload) && !std::holds_alternative<Material>(payload))return MakePreview(payload);
+    detail::ExecutionScope scope(execution,false);
+    auto p=Carrier(payload);
+    if(const auto* material=std::get_if<Material>(&payload);material && material->bandgapTemperature){const auto& t=*material->bandgapTemperature;const double temperature=p.temperature_K;p.layers.front().material.Eg_eV=t.Eg0_eV-t.alpha_eV_K*temperature*temperature/(temperature+t.beta_K);}
+    if(!std::holds_alternative<Device>(payload)){p.layers.resize(1);p.interface_defects.clear();}
+    p.illumination.enabled=false;
+    auto device=make_device_from_project(p);const auto pc=physical_constants(p.constants_mode);
+    const auto mesh=prepare_mesh(device,p.mesh,{0.},{p.temperature_K},p.solver,pc);
+    auto solved=solve_equilibrium(device,mesh,p.temperature_K,p.solver,pc);
+    if(solved.status!=SolverStatus::Converged)throw std::runtime_error("Equilibrium preview did not converge");
+    Preview out;out.title="Ec";out.secondLabel="Ev";out.xLabel="Position [um]";out.yLabel="Energy [eV]";
+    out.x=solved.state.x_m;for(auto& x:out.x)x*=1e6;
+    out.y=std::move(solved.state.Ec_eV);out.y2=std::move(solved.state.Ev_eV);
+    out.intrinsic=std::move(solved.state.Ei_eV);out.fermi=std::move(solved.state.EFn_eV);
+    out.vacuum=std::move(solved.state.psi_V);for(auto& v:out.vacuum)v=-v;
+    const auto& layer=device.layers.front();
+    if(p.layers.front().absorption.model!="none") {
+        Preview optical;optical.title="Absorption";optical.xLabel="Wavelength [nm]";optical.yLabel="alpha [m^-1]";
+        if(!p.layers.front().absorption.table_nm_m1.empty())TablePreview(p.layers.front().absorption.table_nm_m1,optical);
+        else for(int i=0;i<=120;++i){const double wavelength=200+10*i;optical.x.push_back(wavelength);optical.y.push_back(absorption_m1(layer,wavelength,pc));}
+        out.characteristics.push_back(std::move(optical));
+    }
+    if(device.mobility_temperature_model!=MobilityTemperatureModel::Constant) {
+        Preview mobility;mobility.title="Mobility";mobility.secondLabel="mu_p";mobility.xLabel="Temperature [K]";mobility.yLabel="Mobility [m^2 V^-1 s^-1]";
+        for(int i=0;i<=40;++i){const double temperature=200+5*i;mobility.x.push_back(temperature);
+            const auto values=device.mobility_temperature_model==MobilityTemperatureModel::CaugheyThomasT?caughey_thomas_mobility(layer,temperature):std::pair{layer.material.mu_n_m2Vs*mobility_temperature_scale(device,temperature),layer.material.mu_p_m2Vs*mobility_temperature_scale(device,temperature)};
+            mobility.y.push_back(values.first);mobility.y2.push_back(values.second);
+        }out.characteristics.push_back(std::move(mobility));
+    }
+    if(std::holds_alternative<Device>(payload)) {
+        // shortcut: typical preview samples 0..1 V; use the asset sweep when custom preview ranges are needed.
+        std::vector<double> voltage;for(int i=0;i<=20;++i)voltage.push_back(-i*.05);
+        for(bool light:{false,true}) {
+            if(execution.stop.stop_requested())throw ExecutionCancelled();
+            auto model=p;model.illumination=std::get<Device>(payload).value.illumination;model.illumination.enabled=light;
+            auto d=make_device_from_project(model);IVSession sweep(d,mesh,p.temperature_K,p.solver,pc);
+            Preview curve;curve.title=light?"Light I-V":"Dark I-V";curve.xLabel="Voltage [V]";curve.yLabel="J [A m^-2]";
+            for(double bias:voltage){if(execution.stop.stop_requested())throw ExecutionCancelled();const auto point=sweep.next(bias);curve.x.push_back(-point.voltage_V);curve.y.push_back(point.status==SolverStatus::Converged?point.J_total_Am2:NAN);}
+            out.characteristics.push_back(std::move(curve));
+        }
+    }
+    return out;
 }
 Preview MakePreview(const Payload& payload) {
     Preview out;auto p=Carrier(payload);if(const auto* material=std::get_if<Material>(&payload);material && material->bandgapTemperature){const auto& t=*material->bandgapTemperature;const auto temperature=material->values.T_ref_K;p.layers.front().material.Eg_eV=t.Eg0_eV-t.alpha_eV_K*temperature*temperature/(temperature+t.beta_K);}const auto& l=p.layers.front();

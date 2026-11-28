@@ -240,6 +240,8 @@ TEST(ScapsLabHistory,SharedParameterLabelsTrimZerosKeepUnitsAndRename) {
     Json run={{"name",""},{"label","legacy label"},{"diff",Json::array({{{"parameter_id","temperature_K"},{"unit","K"},{"before",300.},{"after",301.}}})}};
     EXPECT_EQ(RunLabel(run),"T 300 \u2192 301 K");
     run["name"]="Reference";EXPECT_EQ(RunLabel(run),"Reference");
+    auto shot=run;shot["name"]="";shot["label"]="Single shot 5 (14:49:18)";shot["request"]={{"operation","single_shot"}};
+    EXPECT_EQ(RunLabel(shot),"Single shot 5");shot["name"]="Reference shot";EXPECT_EQ(RunLabel(shot),"Reference shot");
     run["name"]="";run["diff"]=Json::array({"legacy change"});EXPECT_EQ(RunLabel(run),"legacy label");
     run["diff"]=Json::array({{{"parameter_id","temperature_K"}}});EXPECT_EQ(RunLabel(run),"legacy label");
 }

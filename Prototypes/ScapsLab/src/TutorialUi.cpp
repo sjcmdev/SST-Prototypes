@@ -79,7 +79,12 @@ public:
         auto idle=[&w]{return !w.Busy();};
         w.inputContexts=editor.GetServices().contextManager.lock();
         menu("scapslab.tree.delete","",[&w]{w.deleteTreeRecord=true;});
+        menu("scapslab.tree.copy","",[&w]{w.treeClipboardAction=1;});
+        menu("scapslab.tree.paste","",[&w]{w.treeClipboardAction=2;});
+        menu("scapslab.tree.duplicate","",[&w]{w.treeClipboardAction=3;});
         if(auto keymap=editor.GetServices().keymapResolver.lock()) {
+            for(auto [id,key]:{std::pair{"scapslab.tree.copy",KeyCode::C},std::pair{"scapslab.tree.paste",KeyCode::V},std::pair{"scapslab.tree.duplicate",KeyCode::D}})
+                (void)keymap->RegisterBinding({id,{key,KeyModifiers::Ctrl},CommandID{id},ContextExpr{"scapslab.tree.focused"},KeymapLayer::WindowLocal,true});
             for(auto [id,key]:{std::pair{"scapslab.tree.delete",KeyCode::Delete},std::pair{"scapslab.tree.backspace",KeyCode::Backspace}})
                 (void)keymap->RegisterBinding({id,{key,KeyModifiers::None},CommandID{"scapslab.tree.delete"},ContextExpr{"scapslab.tree.focused"},KeymapLayer::WindowLocal,true});
             for(auto [id,key]:{std::pair{"scapslab.undo",KeyCode::Z},std::pair{"scapslab.redo",KeyCode::Y}})
