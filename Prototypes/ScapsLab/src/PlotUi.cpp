@@ -2,6 +2,43 @@
 #include <implot_internal.h>
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 namespace SST::ScapsLab {
+PlotStack::PlotStack(PlotSettings& settings,const char* id,int panes,bool& changed,float initialSplit):view(settings.stacks[id]),dirty(changed),count(panes) {
+    ImGui::PushID(id);
+    if(ImGui::SmallButton(view.horizontal?"Plots: side by side":"Plots: stacked")){view.horizontal=!view.horizontal;dirty=true;}
+    if(view.weights.size()!=std::size_t(count)) {
+        view.weights.assign(count,1.f/count);
+        if(count==2)view.weights={initialSplit,1-initialSplit};
+    }
+    available=ImGui::GetContentRegionAvail();
+    available.y=std::max(180.f,available.y);
+    extent=std::max(float(count)*160.f,(view.horizontal?available.x:available.y)-float(count-1)*(8+2*(view.horizontal?ImGui::GetStyle().ItemSpacing.x:ImGui::GetStyle().ItemSpacing.y)));
+    double total=0;for(float weight:view.weights)total+=weight;for(auto& weight:view.weights)weight=float(weight/total);
+    const float minimum=160.f/extent;
+    float deficit=0,slack=0;
+    for(float weight:view.weights){deficit+=std::max(0.f,minimum-weight);slack+=std::max(0.f,weight-minimum);}
+    if(deficit>0 && slack>0)for(auto& weight:view.weights)weight=weight<minimum?minimum:weight-deficit*(weight-minimum)/slack;
+    BeginPane();
+}
+void PlotStack::BeginPane() {
+    ImGui::PushID(index);
+    ImGui::BeginChild("pane",view.horizontal?ImVec2(std::max(160.f,extent*view.weights[index]),available.y):ImVec2(available.x,std::max(160.f,extent*view.weights[index])));
+}
+void PlotStack::Next() {
+    ImGui::EndChild();ImGui::PopID();
+    if(view.horizontal)ImGui::SameLine();
+    ImGui::PushID(index);
+    ImGui::InvisibleButton("split",view.horizontal?ImVec2(8,available.y):ImVec2(available.x,8));
+    if(ImGui::IsItemHovered() || ImGui::IsItemActive())ImGui::SetMouseCursor(view.horizontal?ImGuiMouseCursor_ResizeEW:ImGuiMouseCursor_ResizeNS);
+    if(ImGui::IsItemActive() && !ImGui::IsItemActivated()) {
+        const float sum=view.weights[index]+view.weights[index+1],minimum=std::min(160.f/extent,sum*.5f);
+        const float next=std::clamp(view.weights[index]+(view.horizontal?ImGui::GetIO().MouseDelta.x:ImGui::GetIO().MouseDelta.y)/extent,minimum,sum-minimum);
+        if(next!=view.weights[index]){view.weights[index]=next;view.weights[index+1]=sum-next;dirty=true;}
+    }
+    const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+    ImGui::GetWindowDrawList()->AddRectFilled(a,b,ImGui::GetColorU32(ImGui::IsItemHovered()?ImGuiCol_SeparatorHovered:ImGuiCol_Separator));
+    ImGui::PopID();if(view.horizontal)ImGui::SameLine();++index;BeginPane();
+}
+PlotStack::~PlotStack(){ImGui::EndChild();ImGui::PopID();ImGui::PopID();}
 std::optional<PlotBounds> FitPlotBounds(std::span<const double> x,std::span<const double> y,bool logX,bool logY) {
     if(x.size()!=y.size())return {};
     std::optional<PlotBounds> bounds;
@@ -91,12 +128,12 @@ void SetupSavedPlot(PlotSession &s,const char *title,bool compact) {
     if(v.legend){if(*v.legend)plot->Flags&=~ImPlotFlags_NoLegend;else plot->Flags|=ImPlotFlags_NoLegend;}
     if(v.legendLocation)plot->Items.Legend.Location=*v.legendLocation;
     if(v.legendFlags)plot->Items.Legend.Flags=*v.legendFlags;
-    if(compact)plot->Flags|=ImPlotFlags_NoLegend;else if(!v.legend)plot->Flags&=~ImPlotFlags_NoLegend;
+    if(compact && !(v.legendFlags.value_or(0)&ImPlotLegendFlags_Outside))plot->Flags|=ImPlotFlags_NoLegend;else if(!v.legend)plot->Flags&=~ImPlotFlags_NoLegend;
     auto &legend=plot->Items.Legend;
-    if(legend.Flags&ImPlotLegendFlags_Outside) {
-        const auto &style=ImPlot::GetStyle();
+    if(!v.legendFlags && (legend.Flags&ImPlotLegendFlags_Outside)) {
+        const auto& style=ImPlot::GetStyle();
         const auto size=ImPlot::CalcLegendSize(plot->Items,style.LegendInnerPadding,style.LegendSpacing,!(legend.Flags&ImPlotLegendFlags_Horizontal));
-        if(CompactBatchLegend(plot->Items.GetLegendCount()) || size.y>plot->FrameRect.GetHeight()*.4f || size.x>plot->FrameRect.GetWidth()*.8f)legend.Flags&=~ImPlotLegendFlags_Outside;
+        if(CompactBatchLegend(plot->Items.GetLegendCount()) || size.y>plot->FrameRect.GetHeight()*.85f || size.x>plot->FrameRect.GetWidth()*.8f)legend.Flags&=~ImPlotLegendFlags_Outside;
     }
     r.legendShown=compact?v.legend.value_or(true):!(plot->Flags&ImPlotFlags_NoLegend);r.legendLocation=plot->Items.Legend.Location;
     if(!r.initialized){for(int i=0;i<plot->Items.GetItemCount();++i)plot->Items.GetItemByIndex(i)->Show=true;for(auto id:v.hidden){auto *item=plot->Items.GetOrAddItem(id);item->ID=id;item->Show=false;}}

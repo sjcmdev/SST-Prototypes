@@ -1811,7 +1811,7 @@ void Workflow::UpdateOperation() {
         // Live band + carrier profiles at the working point (d.biasVoltage_V): same lane, <=30/s while dragging, latest wins, alternating with the I-V preview.
         const bool autoIv=autoRecalculate || d.runPlan->actions[1].onEdit,autoBand=autoRecalculateBand || d.runPlan->actions[0].onEdit;
         const bool anyAuto=autoIv || std::any_of(d.runPlan->actions.begin()+2,d.runPlan->actions.end(),[](const auto& a){return a.onEdit;});
-        const bool bandDue=((autoBand && d.needsBand && (dragging || (!interacting && now-d.changedAt>=std::chrono::milliseconds(250)))) || d.needsBiasDetails) && now-lastBandLive>=std::chrono::milliseconds(16);
+        const bool bandDue=((autoBand && d.needsBand && (dragging || !interacting)) || d.needsBiasDetails) && now-lastBandLive>=std::chrono::milliseconds(16);
         const bool previewDue=autoIv && (dragging || d.previewRequested) && d.needsRecalculate && d.revision!=d.previewRev && now-lastLive>=std::chrono::milliseconds(16);
         int ac=-1;for(int i=2;i<5;++i)if(d.runPlan->actions[i].onEdit && (!d.acRevisions.contains(ActionId(ActionKind(i))) || d.acRevisions.at(ActionId(ActionKind(i)))!=d.revision)){ac=i;break;}
         const bool acDue=(dragging || d.previewRequested) && d.needsRecalculate && ac>=0 && now-lastAcLive>=std::chrono::milliseconds(16);

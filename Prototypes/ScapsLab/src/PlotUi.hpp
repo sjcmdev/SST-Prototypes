@@ -4,6 +4,18 @@
 #include <span>
 namespace SST {class WindowWorkspace;}
 namespace SST::ScapsLab {
+class PlotStack {
+    PlotStackView& view;
+    bool& dirty;
+    ImVec2 available;
+    int index=0,count;
+    float extent;
+    void BeginPane();
+public:
+    PlotStack(PlotSettings& settings,const char* id,int count,bool& dirty,float initialSplit=.5f);
+    void Next();
+    ~PlotStack();
+};
 struct PlotBounds {PlotRange x,y;};
 std::optional<PlotBounds> FitPlotBounds(std::span<const double> x,std::span<const double> y,bool logX=false,bool logY=false);
 void FitDrawnSeries(const char *label,std::span<const double> x,std::span<const double> y);

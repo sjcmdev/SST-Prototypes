@@ -52,8 +52,8 @@ public:
     std::size_t ByteSize() const noexcept override {return sizeof(*this);}
 };
 RevisionRef Find(const State& s,const std::string& library,const std::string& item,std::uint32_t version=0){const auto c=s.libraries.find(library);if(c==s.libraries.end() || !c->second.catalog.Items().contains(item))return {};return c->second.catalog.Find(item,version);}
-void PlotLine(const char* name,const Preview& p) {if(p.x.size()!=p.y.size())return;if(p.x.size()==1)DrawPlotScatter(name,p.x.data(),p.y.data(),1);else if(!p.x.empty())DrawPlotLine(name,p.x.data(),p.y.data(),int(p.x.size()));if(p.y2.size()==p.x.size() && !p.y2.empty())DrawPlotLine((std::string(name)+" / "+p.secondLabel).c_str(),p.x.data(),p.y2.data(),int(p.x.size()));
-    for(auto [label,values]:{std::pair{"Ei",&p.intrinsic},std::pair{"EF",&p.fermi},std::pair{"Vacuum",&p.vacuum}})if(values->size()==p.x.size())DrawPlotLine(label,p.x.data(),values->data(),int(p.x.size()));
+void PlotLine(const char* name,const Preview& p) {if(p.x.size()!=p.y.size())return;if(p.x.size()==1)DrawPlotScatter(name,p.x.data(),p.y.data(),1);else if(!p.x.empty())DrawPlotLine(name,p.x.data(),p.y.data(),int(p.x.size()));if(p.y2.size()==p.x.size() && !p.y2.empty())DrawPlotLine((name==p.title?p.secondLabel:std::string(name)+" / "+p.secondLabel).c_str(),p.x.data(),p.y2.data(),int(p.x.size()));
+    for(auto [label,values]:{std::pair{"Ei",&p.intrinsic},std::pair{"EF",&p.fermi},std::pair{"Vacuum",&p.vacuum}})if(values->size()==p.x.size())DrawPlotLine(label,p.x.data(),values->data(),int(p.x.size()),{ImPlotProp_Flags,label==std::string_view("Vacuum")?ImPlotItemFlags_NoFit:ImPlotItemFlags_None});
 }
 bool Combo(const char* label,std::string& value,const std::vector<std::string>& choices,const char* tooltip) {
     bool changed=false;widgets::BeginLabelledRow(label);if(ImGui::BeginCombo("##value",value.c_str())){for(std::size_t i=0;i<choices.size();++i){const auto& c=choices[i];ImGui::PushID(int(i));if(ImGui::Selectable(c.empty()?"(any)":c.c_str(),c==value)){value=c;changed=true;}ImGui::PopID();}ImGui::EndCombo();}Help(tooltip);widgets::EndLabelledRow();return changed;
@@ -94,7 +94,7 @@ void Editor::PreviewPlot(Workflow& w,const EditBuffer& b,const std::string& key,
             if(ImGui::SmallButton("Cancel preview"))(void)w.jobs->RequestCancel(entry->second.id);
         }else if(status && *status!=JobStatus::Completed)ImGui::TextDisabled("Preview unavailable: see Jobs for solver diagnostics.");
     }
-    if(BeginSavedPlot(w.plotSession,key.c_str(),ImVec2(-1,195))) {
+    if(BeginSavedPlot(w.plotSession,key.c_str(),ImVec2(-1,280))) {
         ImPlot::SetupAxes(preview.xLabel.c_str(),preview.yLabel.c_str());ImPlot::SetupLegend(ImPlotLocation_East,ImPlotLegendFlags_Outside);SetupSavedPlot(w.plotSession,key.c_str());
         if(b.gesture)PlotLine("Before",b.reference);
         PlotLine(preview.title.c_str(),preview);
@@ -306,14 +306,14 @@ void Editor::Draw(Workflow& w) try {
             if(const auto* d=std::get_if<Device>(r->payload.get())){DeviceIcon(d->classification.type.empty()?SuggestedDeviceType(d->value):d->classification.type);ImGui::SameLine();}
             const bool selected=browser.item==r->meta.id;const auto size=browser.grid?ImVec2(130,36):ImVec2(0,30);
             if(ImGui::Selectable((r->meta.name+"##item").c_str(),selected,ImGuiSelectableFlags_AllowDoubleClick,size)){browser.item=r->meta.id;browserChanged=true;}
-            Help(r->meta.description+"\n"+r->meta.provenance.citation+" "+r->meta.provenance.locator);
-            if(const auto* d=std::get_if<Device>(r->payload.get()))DeviceTags(d->classification.tags.empty()?r->meta.tags:d->classification.tags);
             if(ImGui::BeginDragDropSource()){AssetDrag drag;std::snprintf(drag.library,sizeof(drag.library),"%s",browser.library.c_str());std::snprintf(drag.item,sizeof(drag.item),"%s",r->meta.id.c_str());drag.version=r->version;ImGui::SetDragDropPayload("SST_SCIENTIFIC_ASSET",&drag,sizeof(drag));ImGui::Text("%s → device/layer",r->meta.name.c_str());ImGui::EndDragDropSource();}
             if(ImGui::BeginPopupContextItem("Asset actions")){const auto favorite=browser.library+"/"+r->meta.id;const bool starred=std::find(browser.favorites.begin(),browser.favorites.end(),favorite)!=browser.favorites.end();if(ImGui::MenuItem(starred?"Remove favorite":"Add favorite")){if(starred)std::erase(browser.favorites,favorite);else browser.favorites.push_back(favorite);browserChanged=true;}
                 if(ImGui::MenuItem("Compare with selection")){browser.compareItem=r->meta.id;compareVersion=0;browserChanged=true;}
                 if(ImGui::MenuItem("Lock / unlock",nullptr,r->meta.locked,!catalog.ReadOnly() && !busy)){Request q;q.action=Action::SetLocked;q.libraryId=browser.library;q.itemId=r->meta.id;q.locked=!r->meta.locked;Send(w,std::move(q));}
                 if(catalog.ReadOnly())ImGui::TextDisabled("Read-only: derive to edit.");
                 if(ImGui::MenuItem("Export item...",nullptr,false,!busy)){if(auto path=Dialog(w,[]{return SaveFileDialog({"SST asset / SCAPS","yaml,json,material,def,csv"},"asset.yaml");})){Request q;q.action=Action::Export;q.libraryId=browser.library;q.itemId=r->meta.id;q.path=path->Native();Send(w,std::move(q));}}ImGui::EndPopup();}
+            Help(r->meta.description+"\n"+r->meta.provenance.citation+" "+r->meta.provenance.locator);
+            if(const auto* d=std::get_if<Device>(r->payload.get()))DeviceTags(d->classification.tags.empty()?r->meta.tags:d->classification.tags);
             ImGui::EndGroup();ImGui::PopID();
         }
         if(items.empty())ImGui::TextWrapped("No matching assets. Clear search/filters or import a library.");

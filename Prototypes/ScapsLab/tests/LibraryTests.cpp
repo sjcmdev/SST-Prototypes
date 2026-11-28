@@ -236,6 +236,28 @@ TEST(AssetLibraryUi,AllItemKindsRetainPreviewsWithoutDiskOrSerializationOnIdleFr
     EXPECT_FALSE(w.Pending());}
     ImPlot::DestroyContext();ImGui::DestroyContext();
 }
+TEST(AssetLibraryUi,TaggedDeviceDragsFromTheAssetSelectable) {
+    ImGui::CreateContext();ImPlot::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1600,1100};io.DeltaTime=1.f/60;io.Fonts->AddFontDefault();io.Fonts->Build();
+    {
+        Workflow w(CreateRef<JobSystem>(nullptr,1));w.lightResponse=true;w.Current().SetDraft(Small());Lib::Editor editor;
+        w.library.browser.library="sst-examples";w.library.browser.search="Silicon p-n device";
+        ASSERT_FALSE(w.library.state->libraries.at("sst-examples").catalog.Find("pn-default")->meta.tags.empty());
+        const auto frame=[&]{ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({1550,1050});ImGui::Begin("Tagged library");editor.Draw(w);ImGui::End();ImGui::Render();};
+        frame();frame();bool dragged=false;
+        for(float y=100;y<550 && !dragged;y+=6) {
+            io.AddMousePosEvent(500,y);frame();frame();
+            auto* window=GImGui->HoveredWindow;if(!window)continue;
+            const auto seed=ImHashStr("pn-default",0,window->ID);
+            if(GImGui->HoveredId!=ImHashStr("Silicon p-n device##item",0,seed))continue;
+            io.AddMouseButtonEvent(0,true);frame();io.AddMousePosEvent(530,y+10);frame();frame();
+            const auto* payload=ImGui::GetDragDropPayload();
+            EXPECT_NE(payload,nullptr);if(payload)EXPECT_TRUE(payload->IsDataType("SST_SCIENTIFIC_ASSET"));
+            io.AddMouseButtonEvent(0,false);frame();dragged=true;
+        }
+        EXPECT_TRUE(dragged);
+    }
+    ImPlot::DestroyContext();ImGui::DestroyContext();
+}
 TEST_F(LibraryFiles,JsonDraftRecoveryAndStreamingWhereUsedSkipStoredResults) {
     auto catalog=Lib::Empty("team","Team",Assets::Scope::Shared);catalog.Create(Meta(),std::make_shared<const Lib::Payload>(Lib::Material{}));
     const auto file=dir/"team.json";Lib::Save(catalog,file);

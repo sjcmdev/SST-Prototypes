@@ -1,4 +1,4 @@
-﻿#include <gtest/gtest.h>
+#include <gtest/gtest.h>
 #include "Workflow.hpp"
 #include "Commands/Commands.hpp"
 #include "Panel.hpp"
@@ -147,8 +147,8 @@ TEST(Resume, ImportedProfileTogglesSurvivePanelUndoRedoAndSaveLoad) {
     auto frame=[&]{io.DeltaTime=1.f/60;ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({1100,1300});ImGui::Begin("Profile flags");panel.RenderContent();ImGui::End();ImGui::Render();EXPECT_EQ(gui->DebugDrawIdConflictsCount,0);};
     frame();frame();
     for(const auto* label:{"Depends on composition y","Logarithmic interpolation"}) {
-        const auto before=expected;const auto row=ImHashStr(label,0,ImGui::FindWindowByName("Profile flags")->GetID("Na_m3"));const auto id=ImHashStr("##value",0,ImHashStr(label,0,row));bool found=false;
-        for(float y=30;y<700 && !found;y+=3)for(float x=350;x<450;x+=10){io.AddMousePosEvent(x,y);frame();frame();if(GImGui->HoveredId==id){found=true;break;}}
+        const auto before=expected;const auto row=ImHashStr(label,0,ImGui::FindWindowByName("Profile flags")->GetID("Na_m3"));const auto id=ImHashStr("##value",0,row);bool found=false;
+        for(float y=30;y<700 && !found;y+=3)for(float x=10;x<500;x+=10){io.AddMousePosEvent(x,y);frame();frame();if(GImGui->HoveredId==id){found=true;break;}}
         ASSERT_TRUE(found)<<label;io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();WaitProfile(w);
         if(std::string_view(label)=="Depends on composition y")expected.composition_dependent=true;else expected.interpolation_logarithmic=true;
         CheckProfileFlags(*w.Current().draft,expected);

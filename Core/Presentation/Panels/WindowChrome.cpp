@@ -96,7 +96,14 @@ namespace SST
                 const auto id = settings->ID;
                 *settings = saved; settings->ID = id; settings->WantApply = true;
             }
-        const bool content = ImGui::Begin(name.c_str(), nullptr, flags);
+        bool open=true;
+        const auto* previous=ImGui::FindWindowByName(name.c_str());
+        const bool docked=previous && previous->DockNode;
+        ImGui::GetStyle().TabCloseButtonMinWidthSelected=-1.f;
+        ImGui::GetStyle().TabCloseButtonMinWidthUnselected=-1.f;
+        const bool content = ImGui::Begin(name.c_str(), docked && m_Capabilities.closable?&open:nullptr, flags);
+
+        if(!open)Request({WindowAction::Close});
         auto *window = ImGui::GetCurrentWindow();
         if(!maximized && m_RestoreTabOrder>=0 && window->DockNode && window->DockNode->TabBar) {
             auto* bar=window->DockNode->TabBar;
@@ -165,7 +172,7 @@ namespace SST
                 button(maximized ? ICON_FA_WINDOW_RESTORE : ICON_FA_WINDOW_MAXIMIZE, maximized ? "Restore" : "Maximize",
                     WindowAction::Maximize, m_Capabilities.maximizable && !locked && !m_State.pinned);
                 button(ICON_FA_THUMBTACK, m_State.pinned ? "Unpin" : "Pin", WindowAction::Pin, m_Capabilities.pinnable && !locked);
-                button(ICON_FA_XMARK, "Close", WindowAction::Close, m_Capabilities.closable);
+
                 ImGui::PopID();
                 ImGui::DockNodeEndAmendTabBar();
             }

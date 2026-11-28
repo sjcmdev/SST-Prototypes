@@ -47,10 +47,10 @@
     {
       "id": "undo",
       "target": {
-        "window": "scapslab.Project",
-        "item": "undo"
+        "window": "scapslab.Menu",
+        "item": "Edit"
       },
-      "instruction": "Press Undo in Project (or Edit > Undo). The table disappears.",
+      "instruction": "Choose Edit > Undo (Ctrl+Z). The table disappears.",
       "command": {
         "operation": "undo"
       },
@@ -64,10 +64,10 @@
     {
       "id": "redo",
       "target": {
-        "window": "scapslab.Project",
-        "item": "redo"
+        "window": "scapslab.Menu",
+        "item": "Edit"
       },
-      "instruction": "Press Redo (or Edit > Redo). The table comes back.",
+      "instruction": "Choose Edit > Redo (Ctrl+Y). The table comes back.",
       "command": {
         "operation": "redo"
       },

@@ -77,6 +77,28 @@ namespace SST
             frame(); frame();
         }
     };
+    TEST_F(WindowChromeTest, EveryDockTabHasItsOwnCloseButton)
+    {
+        dockBoth();frame();frame();
+        for(auto id:{a,b}) {
+            ASSERT_NE(gui(id),nullptr);EXPECT_TRUE(gui(id)->HasCloseButton);
+            const auto* tab=ImGui::TabBarFindTabByID(gui(id)->DockNode->TabBar,gui(id)->TabId);
+            ASSERT_NE(tab,nullptr);EXPECT_FALSE(tab->Flags&ImGuiTabItemFlags_NoCloseButton);
+        }
+        EXPECT_LT(ImGui::GetStyle().TabCloseButtonMinWidthUnselected,0);
+        auto* window=gui(a);auto* bar=window->DockNode->TabBar;
+        auto* tab=ImGui::TabBarFindTabByID(bar,window->TabId);
+        ImGui::GetIO().AddMousePosEvent(bar->BarRect.Min.x+tab->Offset+tab->Width-ImGui::GetFontSize()*.5f-ImGui::GetStyle().FramePadding.x,bar->BarRect.GetCenter().y);
+        frame();ImGui::GetIO().AddMouseButtonEvent(0,true);frame();ImGui::GetIO().AddMouseButtonEvent(0,false);frame();frame();
+        EXPECT_FALSE(workspace->Find(a)->IsVisible());EXPECT_TRUE(workspace->Find(b)->IsVisible());
+        frame();frame();EXPECT_TRUE(gui(b)->HasCloseButton);
+        const auto* remaining=ImGui::TabBarFindTabByID(gui(b)->DockNode->TabBar,gui(b)->TabId);
+        ASSERT_NE(remaining,nullptr);EXPECT_FALSE(remaining->Flags&ImGuiTabItemFlags_NoCloseButton);
+        bar=gui(b)->DockNode->TabBar;
+        ImGui::GetIO().AddMousePosEvent(bar->BarRect.Min.x+remaining->Offset+remaining->Width-ImGui::GetFontSize()*.5f-ImGui::GetStyle().FramePadding.x,bar->BarRect.GetCenter().y);
+        frame();ImGui::GetIO().AddMouseButtonEvent(0,true);frame();ImGui::GetIO().AddMouseButtonEvent(0,false);frame();frame();
+        EXPECT_FALSE(workspace->Find(b)->IsVisible());
+    }
     TEST_F(WindowChromeTest, MaximizeUsesCentralWorkAreaAndRestoresDockNode)
     {
         frame();const auto root=ImGui::GetMainViewport()->ID;
@@ -214,11 +236,9 @@ namespace SST
         const auto active = gui(a)->DockTabIsVisible ? a : b;
         const auto sibling = active == a ? b : a;
         auto* bar = gui(active)->DockNode->TabBar;
-        ImGuiTabItem close;
-        for (auto &tab : bar->Tabs)
-            if ((tab.Flags & ImGuiTabItemFlags_Trailing) && std::strcmp(ImGui::TabBarGetTabName(bar, &tab), ICON_FA_XMARK) == 0) close = tab;
-        ASSERT_NE(close.ID, 0u);
-        const ImVec2 pos(bar->BarRect.Min.x + close.Offset + close.Width / 2, bar->BarRect.GetCenter().y);
+        const auto* tab=ImGui::TabBarFindTabByID(bar,gui(active)->TabId);
+        ASSERT_NE(tab,nullptr);const ImGuiTabItem close=*tab;
+        const ImVec2 pos(bar->BarRect.Min.x+close.Offset+close.Width-ImGui::GetFontSize()*.5f-ImGui::GetStyle().FramePadding.x,bar->BarRect.GetCenter().y);
         ImGui::GetIO().AddMousePosEvent(pos.x, pos.y); frame();
         const auto hovered = GImGui->HoveredId;
         ImGui::GetIO().AddMouseButtonEvent(0, true); frame(); frame(); frame();

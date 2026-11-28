@@ -83,12 +83,14 @@ public:
         menu("scapslab.tree.paste","",[&w]{w.treeClipboardAction=2;});
         menu("scapslab.tree.duplicate","",[&w]{w.treeClipboardAction=3;});
         if(auto keymap=editor.GetServices().keymapResolver.lock()) {
+            const auto bindings=keymap->ListBindings();
+            const auto bind=[&](KeyBinding binding){if(std::none_of(bindings.begin(),bindings.end(),[&](const auto& existing){return existing.id==binding.id;}))(void)keymap->RegisterBinding(std::move(binding));};
             for(auto [id,key]:{std::pair{"scapslab.tree.copy",KeyCode::C},std::pair{"scapslab.tree.paste",KeyCode::V},std::pair{"scapslab.tree.duplicate",KeyCode::D}})
-                (void)keymap->RegisterBinding({id,{key,KeyModifiers::Ctrl},CommandID{id},ContextExpr{"scapslab.tree.focused"},KeymapLayer::WindowLocal,true});
+                bind({id,{key,KeyModifiers::Ctrl},CommandID{id},ContextExpr{"scapslab.tree.focused"},KeymapLayer::WindowLocal,true});
             for(auto [id,key]:{std::pair{"scapslab.tree.delete",KeyCode::Delete},std::pair{"scapslab.tree.backspace",KeyCode::Backspace}})
-                (void)keymap->RegisterBinding({id,{key,KeyModifiers::None},CommandID{"scapslab.tree.delete"},ContextExpr{"scapslab.tree.focused"},KeymapLayer::WindowLocal,true});
+                bind({id,{key,KeyModifiers::None},CommandID{"scapslab.tree.delete"},ContextExpr{"scapslab.tree.focused"},KeymapLayer::WindowLocal,true});
             for(auto [id,key]:{std::pair{"scapslab.undo",KeyCode::Z},std::pair{"scapslab.redo",KeyCode::Y}})
-                (void)keymap->RegisterBinding({id,{key,KeyModifiers::Ctrl},CommandID{id},ContextExpr{std::string(id)+".available"},KeymapLayer::Project,true});
+                bind({id,{key,KeyModifiers::Ctrl},CommandID{id},ContextExpr{std::string(id)+".available"},KeymapLayer::Project,true});
         }
         auto operation=[&](const char *op,std::function<bool()> enabled,const char *path="") { // menu path and shortcut come from the typed command's Info (Commands/Commands.hpp); only `enabled` is app state
             const CommandID id{std::string("scapslab.")+op};const auto meta=w.commands->GetMeta(id);

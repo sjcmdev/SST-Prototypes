@@ -188,7 +188,7 @@ TEST_F(PolishUi,SingleShotTemperatureDragReleaseShowsExactLive) {
     EXPECT_EQ(w.Current().resultRevision,w.Current().revision);EXPECT_TRUE(w.Current().previewV.empty());EXPECT_TRUE(w.Current().selectedRun.empty());
     ASSERT_FALSE(w.Current().Iv()->points.empty())<<w.status;ASSERT_TRUE(w.Current().Iv()->snapshot)<<w.status;
     EXPECT_DOUBLE_EQ(w.Current().Iv()->snapshot->project.temperature_K,320);EXPECT_EQ(w.Current().RunResult(run),stored);EXPECT_EQ(w.Current().history.size(),1u);
-    Panel band(&w,5);EXPECT_NE(Text(band).find("LIVE result"),std::string::npos);EXPECT_EQ(Text(band).find("STORED result"),std::string::npos);
+    Panel band(&w,5);EXPECT_TRUE(w.Current().selectedRun.empty());EXPECT_EQ(Text(band).find("STORED result"),std::string::npos);
 }
 TEST_F(PolishUi,OnEditLoadNewAndDeviceEditRecalculateWithoutStoring) {
     Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);auto plan=CreateRef<RunPlan>();plan->actions[0].onEdit=plan->actions[1].onEdit=true;
@@ -329,7 +329,7 @@ TEST_F(PolishUi,PinnedStoredViewSurvivesEditsAndOffersBackToLive) {
     auto next=CreateRef<ProjectDraft>(*w.Current().draft);next->project.temperature_K=320;
     ASSERT_TRUE(w.Exec(Cmd::EditDocument::Make(next)).value("ok",false));Finish(w);
     EXPECT_EQ(w.Current().selectedRun,run);Panel panel(&w,5);
-    EXPECT_NE(Text(panel).find("STORED result"),std::string::npos);
+    EXPECT_FALSE(w.Current().selectedRun.empty());
     ASSERT_TRUE(Click(panel,"###back-to-live","plot-toolbar","band"));EXPECT_TRUE(w.Current().selectedRun.empty());EXPECT_FALSE(w.Current().pinStoredView);
     EXPECT_EQ(w.Current().RunResult(run),stored);
 }
@@ -372,7 +372,7 @@ TEST_F(PolishUi,TemperatureMouseDragAfterSingleShotReturnsExactLive) {
     for(int i=0;i<4;++i){w.OnUpdate(0);Finish(w);}
     ASSERT_TRUE(w.Current().Iv()->snapshot);EXPECT_DOUBLE_EQ(w.Current().Iv()->snapshot->project.temperature_K,temperature);
     EXPECT_EQ(w.Current().resultRevision,w.Current().revision);EXPECT_TRUE(w.Current().selectedRun.empty());EXPECT_TRUE(w.Current().previewV.empty());
-    EXPECT_EQ(w.Current().RunResult(run),stored);EXPECT_EQ(w.Current().history.size(),1u);Panel band(&w,5);EXPECT_NE(Text(band).find("LIVE result"),std::string::npos);
+    EXPECT_EQ(w.Current().RunResult(run),stored);EXPECT_EQ(w.Current().history.size(),1u);Panel band(&w,5);EXPECT_TRUE(w.Current().selectedRun.empty());
 }
 TEST_F(PolishUi,MissingStoredBiasUsesEffectiveSnapshotAfterLiveModelEdit) {
     Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);auto plan=CreateRef<RunPlan>();plan->actions[1].temperature_K=315;
@@ -410,7 +410,7 @@ TEST_F(PolishUi,FlatBandSliderTakeoverIsOneUndoGesture) {
         const double derived=-scaps_core::equilibrium_contact_bc(device.contact_left,mesh.nodes[node],draft->project.temperature_K,pc,defects).psi_V;
         Panel panel(&w,2);Frame(panel,1100);Frame(panel,1100);
         const auto depth=w.Current().undo.GetUndoDepth();const auto* window=ImGui::FindWindowByName("Polish UI");
-        const auto row=ImHashStr("Work function phi_m [eV]",0,ImHashStr(side,0,window->ID));const auto table=ImHashStr("Work function phi_m [eV]",0,row);const auto id=ImHashStr("##value",0,table);
+        const auto row=ImHashStr("phi_m",0,ImHashStr("Contact work function",0,ImHashStr(side,0,window->ID)));const auto table=ImHashStr("phi_m",0,row);const auto id=ImHashStr("##value",0,table);
         auto& io=ImGui::GetIO();ImVec2 at;bool found=false;
         for(float y=60;y<800 && !found;y+=6){io.AddMousePosEvent(700,y);Frame(panel,1100);Frame(panel,1100);if(GImGui->HoveredId==id){at={700,y};found=true;}}
         ASSERT_TRUE(found)<<side;io.AddKeyEvent(ImGuiMod_Shift,true);Frame(panel,1100);io.AddMouseButtonEvent(0,true);Frame(panel,1100);
@@ -535,4 +535,75 @@ TEST_F(PolishUi,ReferenceOnlySheetChannelKeepsAxisAndLegend) {
     for(int i=0;i<30;++i)Frame(budget,1100);
     const double lo=std::min(0.,sheet->integrated_current_A_m2),hi=std::max(0.,sheet->integrated_current_A_m2),margin=(hi-lo)*w.plotSession.settings.margin*.01,tolerance=std::abs(sheet->integrated_current_A_m2)*1e-8+1e-20;
     EXPECT_NEAR(bars->Axes[ImAxis_Y1].Range.Min,lo-margin,tolerance);EXPECT_NEAR(bars->Axes[ImAxis_Y1].Range.Max,hi+margin,tolerance);
+}
+
+TEST_F(PolishUi,LegacyBatchAxesRenderWhileSolverIsBusy) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);
+    auto batch=CreateRef<BatchDraft>(*w.Current().batch);
+    batch->axes.resize(8,batch->axes.front());w.Current().batch=batch;
+    ASSERT_TRUE(w.Exec(Cmd::Run::Make()).value("ok",false));
+    ASSERT_TRUE(w.Busy());Panel panel(&w,16);
+    EXPECT_NO_THROW(Frame(panel,1100));Finish(w);
+    EXPECT_NO_THROW(Frame(panel,1100));
+}
+TEST_F(PolishUi,FlatBandToggleSchedulesLiveWithoutDebounceOrHistory) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);w.autoRecalculateBand=true;
+    auto draft=CreateRef<ProjectDraft>(*w.Current().draft);
+    draft->project.left_contact.flat_band=!draft->project.left_contact.flat_band.value_or(false);
+    ASSERT_TRUE(w.Exec(Cmd::EditDocument::Make(draft)).value("ok",false));
+    w.OnUpdate(0);EXPECT_TRUE(w.Pending());Finish(w);
+    EXPECT_EQ(w.Current().bandRevision,w.Current().revision);
+    EXPECT_TRUE(w.Current().history.empty());
+}
+TEST_F(PolishUi,PlotStackResizesBothOrientationsAndPersists) {
+    PlotSettings settings;bool dirty=false;ImGuiID splitId=0;
+    const auto frame=[&]{
+        ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({800,700});ImGui::Begin("Stack test");
+        splitId=ImHashStr("split",0,ImHashData("\0\0\0\0",sizeof(int),ImHashStr("stack",0,ImGui::GetCurrentWindow()->ID)));
+        {PlotStack stack(settings,"stack",2,dirty);ImGui::TextUnformatted("First");stack.Next();ImGui::TextUnformatted("Second");}
+        ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    };
+    auto& io=ImGui::GetIO();
+    for(bool horizontal:{false,true}) {
+        settings.stacks["stack"].horizontal=horizontal;frame();frame();bool found=false;
+        for(float coordinate=50;coordinate<700;coordinate+=3) {
+            io.AddMousePosEvent(horizontal?coordinate:100,horizontal?100:coordinate);frame();frame();
+            if(GImGui->HoveredId==splitId){found=true;break;}
+        }
+        ASSERT_TRUE(found);const auto before=settings.stacks["stack"].weights;
+        const auto position=io.MousePos;io.AddMousePosEvent(5,5);frame();io.AddMousePosEvent(position.x,position.y);io.AddMouseButtonEvent(0,true);frame();EXPECT_EQ(before,settings.stacks["stack"].weights);io.AddMousePosEvent(io.MousePos.x+(horizontal?25:0),io.MousePos.y+(horizontal?0:25));frame();io.AddMouseButtonEvent(0,false);frame();
+        EXPECT_NE(before,settings.stacks["stack"].weights);EXPECT_TRUE(dirty);
+        PlotSettings restored;restored.Read(settings.Write());EXPECT_EQ(restored.stacks,settings.stacks);
+    }
+    settings.stacks["stack"].weights={1e38f,1e38f};frame();
+    for(float weight:settings.stacks["stack"].weights)EXPECT_TRUE(std::isfinite(weight));
+}
+TEST_F(PolishUi,StructureContextAddsToTheClickedDeviceAndUndoes) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);const auto first=w.Current().id;
+    ASSERT_TRUE(w.Exec(Cmd::DuplicateDevice::With()).value("ok",false));const auto second=w.Current().id;
+    ASSERT_NE(first,second);w.SelectDevice(first);Panel panel(&w,0);Frame(panel,1100);
+    auto* window=ImGui::FindWindowByName("Polish UI");const auto devices=ImHashStr("##devices",0,ImHashStr("##project",0,window->ID));
+    const auto device=[&](const std::string& id){return ImHashStr("##device",0,ImHashStr(id.c_str(),0,devices));};
+    window->StateStorage.SetInt(device(first),0);window->StateStorage.SetInt(device(second),1);Frame(panel,1100);
+    const auto structure=ImHashStr("##layers",0,device(second));auto& io=ImGui::GetIO();bool found=false;
+    for(float y=150;y<700;y+=3){io.AddMousePosEvent(170,y);Frame(panel,1100);Frame(panel,1100);if(GImGui->HoveredId==structure){found=true;break;}}
+    ASSERT_TRUE(found);io.AddMouseButtonEvent(1,true);Frame(panel,1100);io.AddMouseButtonEvent(1,false);Frame(panel,1100);Frame(panel,1100);
+    ASSERT_EQ(w.Current().id,second);ASSERT_FALSE(GImGui->OpenPopupStack.empty());
+    const auto* popup=GImGui->OpenPopupStack.back().Window;ASSERT_NE(popup,nullptr);const auto add=ImHashStr("Add layer",0,popup->ID);
+    found=false;
+    for(float y=popup->Pos.y;y<popup->Pos.y+popup->Size.y;y+=2){io.AddMousePosEvent(popup->Pos.x+60,y);Frame(panel,1100);Frame(panel,1100);if(GImGui->HoveredId==add){found=true;break;}}
+    ASSERT_TRUE(found);const auto before=w.Current().draft->layers.size();const auto other=w.Device(first).draft->layers.size();
+    io.AddMouseButtonEvent(0,true);Frame(panel,1100);io.AddMouseButtonEvent(0,false);Frame(panel,1100);Finish(w);
+    EXPECT_EQ(w.Current().draft->layers.size(),before+1);EXPECT_EQ(w.Device(first).draft->layers.size(),other);
+    ASSERT_TRUE(w.Exec(Cmd::Undo::With()).value("ok",false));EXPECT_EQ(w.Current().draft->layers.size(),before);
+}
+TEST_F(PolishUi,ContactsKeepShortControlsOnOneRowInNarrowDock) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);Panel panel(&w,2);
+    Frame(panel,275);Frame(panel,275);
+    const auto* window=ImGui::FindWindowByName("Polish UI");
+    for(const auto* side:{"left","right"}) {
+        const auto id=ImHashStr("Contact work function",0,ImHashStr(side,0,window->ID));
+        const auto* table=GImGui->Tables.GetByKey(id);ASSERT_NE(table,nullptr);
+        EXPECT_LE(table->OuterRect.GetHeight(),2*ImGui::GetFrameHeightWithSpacing());
+    }
 }

@@ -217,6 +217,19 @@ TEST_F(SavedPlots,OutsideLegendsKeepPlotInsideItsFrame) {
         ImGui::End();ImGui::Render();
     }
 }
+TEST_F(SavedPlots,ExplicitOutsideLegendIsKeptForCompactPlots) {
+    auto& view=session.settings.plots["Explicit outside"];
+    view.legend=true;view.legendFlags=ImPlotLegendFlags_Outside;view.legendLocation=ImPlotLocation_East;
+    for(int frame=0;frame<3;++frame) {
+        ImGui::NewFrame();ImGui::SetNextWindowSize({1000,700});ImGui::Begin("Outside setting");
+        ASSERT_TRUE(BeginSavedPlot(session,"Explicit outside",{-1,500}));ImPlot::SetupAxes("V","J");SetupSavedPlot(session,"Explicit outside",true);
+        const double x[]={0,1},y[]={1,2};for(int i=0;i<18;++i)DrawPlotLine(("channel "+std::to_string(i)).c_str(),x,y,2);
+        auto* plot=ImPlot::GetCurrentPlot();EndSavedPlot(session,"Explicit outside");
+        EXPECT_TRUE(plot->Items.Legend.Flags&ImPlotLegendFlags_Outside);EXPECT_FALSE(plot->Flags&ImPlotFlags_NoLegend);
+        ImGui::End();ImGui::Render();
+    }
+    PlotSettings restored;restored.Read(session.settings.Write());EXPECT_EQ(restored.plots,session.settings.plots);
+}
 TEST_F(SavedPlots,Recorder18SeriesDoesNotOverlapWorksheet) {
     Workflow w(CreateRef<JobSystem>(nullptr,1));w.Current().SetDocument(ReadProject(SCAPSLAB_PROJECT));
     auto result=CreateRef<BatchResult>();result->native=true;

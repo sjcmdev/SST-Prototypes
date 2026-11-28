@@ -1,4 +1,4 @@
-﻿#include <gtest/gtest.h>
+#include <gtest/gtest.h>
 #include "Workflow.hpp"
 #include "Commands/Commands.hpp"
 #include "Panel.hpp"
@@ -197,7 +197,7 @@ TEST(SweepRange,SliderContextMenusAreSeparateKeyboardAccessibleAndHaveNoIdConfli
             focus=ImHashStr(slider,0,row);frame();io.AddKeyEvent(ImGuiKey_Menu,true);frame();io.AddKeyEvent(ImGuiKey_Menu,false);frame();
             EXPECT_FALSE(GImGui->OpenPopupStack.empty())<<slider;
             if(!GImGui->OpenPopupStack.empty())EXPECT_EQ(GImGui->OpenPopupStack[0].PopupId,ImHashStr(popup,0,row));
-            const auto activate=[&](ImGuiWindow* target,const std::string& label){focus=0;const auto id=target->GetID(label.c_str());bool found=false;for(float y=target->InnerRect.Min.y;y<target->InnerRect.Max.y && !found;y+=3){io.AddMousePosEvent(target->InnerRect.Min.x+25,y);frame();frame();if(GImGui->HoveredId==id){found=true;io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();}}EXPECT_TRUE(found)<<label;return found;};
+            const auto activate=[&](ImGuiWindow* target,const std::string& label){focus=0;const auto id=target->GetID(label.c_str());bool found=false;for(float y=target->InnerRect.Min.y;y<target->InnerRect.Max.y && !found;y+=3)for(float x=target->InnerRect.Min.x;x<target->InnerRect.Max.x && !found;x+=8){io.AddMousePosEvent(x,y);frame();frame();if(GImGui->HoveredId==id){found=true;io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();}}EXPECT_TRUE(found)<<label;return found;};
             if(!GImGui->OpenPopupStack.empty()) {
                 if(activate(GImGui->OpenPopupStack[0].Window,"Add to batch...")) {
                     EXPECT_EQ(GImGui->OpenPopupStack.size(),2);
