@@ -86,6 +86,7 @@ struct PlotSettings {
         if(ui.contains("gr_hidden") && ui["gr_hidden"].is_array()){grHidden.clear();for(const auto &v:ui["gr_hidden"])if(v.is_string())grHidden.insert(v.get<std::string>());}
         if(ui.contains("imgui_ini") && ui["imgui_ini"].is_string()){const auto &ini=ui["imgui_ini"].get_ref<const std::string &>();if(ValidDockLayout(ini))layout=ini;}
         if(ui.contains("panels") && ui["panels"].is_object())for(auto it=ui["panels"].begin();it!=ui["panels"].end();++it)if(it->is_boolean())panels[it.key()]=it->get<bool>();
+        if(const auto old=panels.find("Run");old!=panels.end()){panels.try_emplace("Control Panel",old->second);panels.erase(old);}
         if(ui.contains("plots") && ui["plots"].is_object())for(auto it=ui["plots"].begin();it!=ui["plots"].end();++it)if(it->is_array() && (it->size()==4 || it->size()==6)) {
             auto &p=plots[it.key()];p.ranges={};p.manual=true;
             for(int i=0;i<int(it->size())/2;++i){if(!(*it)[i*2].is_number() || !(*it)[i*2+1].is_number()){p.manual=false;break;}PlotRange r{(*it)[i*2],(*it)[i*2+1]};if(!r.Valid()){p.manual=false;break;}p.ranges[i==0?0:i==1?3:4]=r;}

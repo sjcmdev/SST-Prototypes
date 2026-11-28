@@ -41,7 +41,7 @@ private:
     unsigned diffBuild=0;
     std::vector<Difference> differences;
     Assets::Filter lastFilter;
-    std::string lastLibrary;
+    std::string lastLibrary,deviceTypeFilter,lastDeviceTypeFilter;
     std::vector<RevisionRef> filtered;
     RevisionRef selectedNotification;
     std::string newScope="project";

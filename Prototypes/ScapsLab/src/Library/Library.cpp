@@ -56,10 +56,11 @@ Payload FromCarrier(const std::string& kind,const DeviceProject& p,const Payload
     if(kind=="contact"){Contact c{p.left_contact};if(extras)if(const auto* old=std::get_if<Contact>(extras))c.reflectance=old->reflectance;return c;}
     if(kind=="illumination")return Illumination{p.illumination};
     if(kind=="optical"){Optical o{l.absorption};if(extras)if(const auto* old=std::get_if<Optical>(extras))o.refractiveIndex=old->refractiveIndex;return o;}
-    if(kind=="layer")return Layer{l};if(kind=="device")return Device{p};
+    if(kind=="layer")return Layer{l};if(kind=="device")return Device{p,extras && std::holds_alternative<Device>(*extras)?std::get<Device>(*extras).classification:DeviceClassification{}};
     throw Assets::Error(Assets::ErrorCode::Unsupported,"Unknown asset kind: "+kind);
 }
 void ValidatePayload(const Payload& v) {
+    if(const auto* d=std::get_if<Device>(&v))ValidateClassification(d->classification);
     // Existing typed bounds and physics validation are the source of truth.
     const auto draft=DraftFromProject(Carrier(v));const auto& p=draft->project;
     for(const auto& l:p.layers) {
@@ -105,7 +106,7 @@ std::shared_ptr<const ProjectDraft> Apply(const ProjectDraft& original,const Rev
         else if constexpr(std::is_same_v<T,Illumination>){p.illumination=value.value;destination="illumination";}
         else if constexpr(std::is_same_v<T,Optical>){Assets::Require(value.absorption.model!="none" || value.refractiveIndex.empty(),"n,k data is retained for inspection; supply alpha(lambda) to apply it to this solver");p.layers[index].absorption=value.absorption;}
         else if constexpr(std::is_same_v<T,Layer>){p.layers[index]=value.value;out->layers[index].name=value.value.name;out->layers[index].defects.clear();for(std::size_t k=0;k<value.value.defects.size();++k)out->layers[index].defects.push_back({out->layers[index].id+"-asset-defect-"+std::to_string(k+1),value.value.defects[k].label});if(p.layers[index].grading)for(const auto* key:{"composition","Eg_eV","chi_eV","eps_r","Nc_ref_m3","Nv_ref_m3","mu_n_m2_V_s","mu_p_m2_V_s","Nd_m3","Na_m3","vth_n_ref_m_s","vth_p_ref_m_s"})if(const auto& g=GradingProfile(*p.layers[index].grading,key);g)ResetProfileFields(*out,*g);}
-        else if constexpr(std::is_same_v<T,Device>){out=std::make_shared<ProjectDraft>(*DraftFromProject(value.value));destination="device";}
+        else if constexpr(std::is_same_v<T,Device>){out=std::make_shared<ProjectDraft>(*DraftFromProject(value.value));out->classification=value.classification;destination="device";}
     },*r.payload);
     if(needsLayer && target.composition){Assets::Require(std::isfinite(*target.composition) && *target.composition>=0 && *target.composition<=1,"Composition must be in [0,1]");auto& layer=p.layers[index];if(!layer.grading)layer.grading.emplace();scaps_core::Profile composition;composition.left=*target.composition;layer.grading->composition=composition;ResetProfileFields(*out,*layer.grading->composition);}
     if(needsLayer)RequireComposition(p.layers[index],validity);

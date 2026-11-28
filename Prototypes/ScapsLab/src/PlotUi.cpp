@@ -6,9 +6,10 @@ std::optional<PlotBounds> FitPlotBounds(std::span<const double> x,std::span<cons
     if(x.size()!=y.size())return {};
     std::optional<PlotBounds> bounds;
     for(std::size_t i=0;i<x.size();++i) {
-        if(!std::isfinite(x[i]) || !std::isfinite(y[i]) || (logX && x[i]<=0) || (logY && y[i]<=0))continue;
-        if(!bounds)bounds=PlotBounds{{x[i],x[i]},{y[i],y[i]}};
-        else {bounds->x={std::min(bounds->x.min,x[i]),std::max(bounds->x.max,x[i])};bounds->y={std::min(bounds->y.min,y[i]),std::max(bounds->y.max,y[i])};}
+        const double value=logY?std::abs(y[i]):y[i];
+        if(!std::isfinite(x[i]) || !std::isfinite(value) || (logX && x[i]<=0) || (logY && value<=0))continue;
+        if(!bounds)bounds=PlotBounds{{x[i],x[i]},{value,value}};
+        else {bounds->x={std::min(bounds->x.min,x[i]),std::max(bounds->x.max,x[i])};bounds->y={std::min(bounds->y.min,value),std::max(bounds->y.max,value)};}
     }
     return bounds;
 }
@@ -29,7 +30,7 @@ struct DrawPoints {
     }
     static ImPlotPoint At(int i,void* data) {
         const auto& p=*static_cast<const DrawPoints*>(data);
-        return {p.x[i],p.y[i]==0?p.floor:p.y[i]};
+            return {p.x[i],p.y[i]==0?p.floor:p.floor>0?std::abs(p.y[i]):p.y[i]};
     }
 };
 }

@@ -33,6 +33,38 @@ TEST(SweepRange,LinearStepIncludesShortLastIntervalAndSinglePoint) {
     EXPECT_DOUBLE_EQ(samples.front(),-1);EXPECT_DOUBLE_EQ(samples.back(),0);EXPECT_EQ(samples.size(),5u);
     r.minimum=0;r.maximum=.3;r.step=.1;EXPECT_EQ(SweepValues(r).size(),4u);
 }
+TEST(SweepRange,TenNestedParametersAndLegacySettingsRoundTrip) {
+    const auto project=SweepProject();const auto parameters=ProjectParameters(project);BatchDraft settings;settings.axes.clear();
+    ASSERT_GE(parameters.size(),10u);
+    for(const auto& p:parameters)if(std::isfinite(p.value)){BatchAxis axis;axis.parameter_id=p.id;axis.values=std::vector<double>{p.value};settings.axes.push_back(axis);if(settings.axes.size()==10)break;}
+    auto plan=PrepareBatch(project,settings,RecorderDraft{});ASSERT_EQ(plan.combinations.size(),1u);EXPECT_EQ(plan.combinations[0].size(),10u);
+    const auto saved=BatchDraftJson(settings);EXPECT_EQ(BatchDraftJson(*ReadBatchDraft(saved)),saved);
+    const auto legacy=nlohmann::json{{"mode","nested"},{"axes",{{{"parameter_id","temperature_K"},{"start",270},{"stop",330},{"count",3},{"spacing","linear"}}}}};
+    const auto migrated=ReadBatchDraft(legacy);EXPECT_EQ(BatchAxisValues(migrated->axes[0]),(std::vector<double>{270,300,330}));EXPECT_EQ(PrepareBatch(project,*migrated,RecorderDraft{}).combinations.size(),3u);
+    settings.mode="together";settings.axes[0].values->push_back(settings.axes[0].values->front());EXPECT_THROW(PrepareBatch(project,settings,RecorderDraft{}),std::invalid_argument);
+}
+TEST(SweepRange,ScapsBatchLabelsUnitsAndUnknownLabelRejection) {
+    const auto project=SweepProject();const std::string text="Batch parameter 0 :\nLabel 1 : layer 1\nLabel 2 : ND\nLabel 3 : nihil\nLabel 4 : nihil\nsimultaneous : 0\nvalues from a list : 0\nlogarithmic variation : 1\nstartvalue : 1e15\nstopvalue : 1e17\nnumber of steps : 3\n";
+    const auto imported=ImportScapsBatch(text,project);ASSERT_EQ(imported.axes.size(),1u);EXPECT_EQ(imported.axes[0].path,"layers[0].doping.Nd_m3");const auto values=BatchAxisValues(imported.axes[0]);EXPECT_DOUBLE_EQ(values.front(),1e21);EXPECT_DOUBLE_EQ(values.back(),1e23);
+    auto bad=text;bad.replace(bad.find("ND"),2,"unknown");EXPECT_THROW(ImportScapsBatch(bad,project),std::invalid_argument);
+    EXPECT_THROW(ImportScapsBatch("",project),std::invalid_argument);
+}
+TEST(SweepRange,DeviceClassificationPersistenceAndUndoDelta) {
+    const auto old=SweepProject();EXPECT_TRUE(old.classification.type.empty());const auto oldFile=DraftDocument(old);EXPECT_FALSE(oldFile.contains("device_type"));
+    auto edited=old;edited.classification={"pn_diode",{"c-Si","validation"}};ValidateDraft(edited);
+    const auto loaded=DraftFromDocument(DraftDocument(edited));EXPECT_EQ(loaded->classification,edited.classification);
+    const auto delta=CompareDrafts(old,edited);EXPECT_EQ(delta.Apply(edited,false)->classification,old.classification);EXPECT_EQ(delta.Apply(old,true)->classification,edited.classification);
+    edited.classification.type="unknown";EXPECT_THROW(ValidateDraft(edited),std::invalid_argument);
+}
+TEST(SweepRange,DeviceOuterDimensionUsesExistingLanesAndValidatesBeforeStarting) {
+    Workflow w(CreateRef<JobSystem>(nullptr,2));w.lightResponse=true;w.Current().SetDraft(CreateRef<const ProjectDraft>(SweepProject()));const auto first=w.Current().id;
+    ASSERT_TRUE(w.Exec(Cmd::DuplicateDevice::With()).value("ok",false));const auto second=w.Current().id;ASSERT_NE(first,second);
+    auto batch=CreateRef<BatchDraft>();batch->axes[0].values=std::vector<double>{300};batch->deviceIds={first,"missing-device"};
+    EXPECT_THROW(w.RunBatchTyped(batch,{},{}),std::invalid_argument);EXPECT_FALSE(w.AnyActive());
+    batch->deviceIds={first,second};w.RunBatchTyped(batch,{},{});WaitSweep(w);
+    EXPECT_TRUE(w.Device(first).batchResult.typed());EXPECT_TRUE(w.Device(second).batchResult.typed());
+    EXPECT_EQ(w.project.active_device,second);
+}
 TEST(SweepRange,LogDecadesAndPointsHaveExactEndpoints) {
     SweepRange r;r.minimum=1;r.maximum=200;r.step=1;r.logarithmic=true;r.sampling=SweepSampling::Step;
     EXPECT_EQ(SweepValues(r),(std::vector<double>{1,10,100,200}));

@@ -14,6 +14,16 @@
 #include <scaps_core/grading.hpp>
 #include <scaps_core/physics.hpp>
 namespace SST::ScapsLab {
+void ValidateClassification(const DeviceClassification& c) {
+    if(!c.type.empty() && std::none_of(std::begin(DeviceTypes),std::end(DeviceTypes),[&](const char* t){return c.type==t;}))throw std::invalid_argument("Unknown device type: "+c.type);
+    for(const auto& tag:c.tags)if(tag.empty() || tag.size()>128)throw std::invalid_argument("Tags require 1..128 characters");
+}
+std::string SuggestedDeviceType(const scaps_core::DeviceProject& p) {
+    if(p.illumination.enabled)return "pv_cell";
+    for(std::size_t i=1;i<p.layers.size();++i)if((p.layers[i-1].Nd_m3-p.layers[i-1].Na_m3)*(p.layers[i].Nd_m3-p.layers[i].Na_m3)<0)return "pn_diode";
+    if(p.layers.size()==1 && (!p.left_contact.flat_band || !p.right_contact.flat_band))return "schottky_diode";
+    return "other";
+}
 namespace {
 // One field registry preserves unknown extensions and provides numeric get/set, including optional fields and table cells.
 template<class T,class F> void Scalar(const std::string& path,T& value,F& f) {
@@ -432,6 +442,8 @@ void ReadFields(ProjectDraft& d,const Json& input,const std::string& prefix="") 
 }
 Json Canonical(const ProjectDraft& d) {
     Json out=Json::object();
+    if(!d.classification.type.empty())out["device_type"]=d.classification.type;
+    if(!d.classification.tags.empty())out["device_tags"]=d.classification.tags;
     if(!d.assetUses.empty()) {
         out["asset_uses"]=Json::array();
         for(const auto& use:d.assetUses)out["asset_uses"].push_back({{"library_id",use.source.libraryId},{"item_id",use.source.itemId},{"version",use.source.version},{"policy",use.policy==Assets::UsePolicy::Linked?"linked":"copy"},{"target",use.target}});
@@ -599,6 +611,8 @@ void ClampImportedBounds(ProjectDraft& draft) {
 std::shared_ptr<const ProjectDraft> DraftFromDocument(const nlohmann::json& document,bool imported) {
     auto d=std::make_shared<ProjectDraft>();d->project=scaps_core::make_default_device_project();
     ReadFields(*d,document);
+    d->classification.type=document.value("device_type",std::string{});
+    d->classification.tags=document.value("device_tags",std::vector<std::string>{});
     if(document.contains("asset_uses"))for(const auto& item:document.at("asset_uses")) {
         const auto policy=item.at("policy").get<std::string>();Assets::Require(policy=="copy" || policy=="linked","Unknown asset use policy");
         d->assetUses.push_back({{item.at("library_id").get<std::string>(),item.at("item_id").get<std::string>(),item.at("version").get<std::uint32_t>()},policy=="linked"?Assets::UsePolicy::Linked:Assets::UsePolicy::Copy,item.at("target").get<std::string>()});
@@ -623,6 +637,8 @@ std::shared_ptr<const ProjectDraft> PatchDraft(const ProjectDraft& source,const 
     auto out=std::make_shared<ProjectDraft>(source);
     for(const auto* key:{"layers","interface_defects","metastable_transitions","scaps_native"})if(patch.contains(key))std::erase_if(out->extensions,[&](const auto& entry){return entry.first.starts_with(std::string("/")+key+"/");});
     ReadFields(*out,patch);
+    if(patch.contains("device_type"))out->classification.type=patch.at("device_type").get<std::string>();
+    if(patch.contains("device_tags"))out->classification.tags=patch.at("device_tags").get<std::vector<std::string>>();
     for(const auto& entry:pointerSet)ReadFields(*out,entry.at("value"),entry.at("path").get<std::string>());
     const auto canonical=Canonical(*out);
     for(const auto& [path,value]:Extensions(patch,canonical))out->extensions[path]=value;
@@ -645,6 +661,7 @@ nlohmann::json DraftDocument(const ProjectDraft& draft) {
     return out;
 }
 void ValidateDraft(const ProjectDraft& d) {
+    ValidateClassification(d.classification);
     const auto& p=d.project;
     std::set<std::string> assetTargets;
     for(const auto& use:d.assetUses) {
@@ -741,6 +758,7 @@ DraftDelta CompareDrafts(const ProjectDraft& before,const ProjectDraft& after) {
         else if constexpr(Vector<T>::value) {if(a.size()!=b.size()){Change(result,path,a,b);replaced.push_back(path);}}
     });
     if(before.profileFields!=after.profileFields)result.changes.push_back({[a=before.profileFields,b=after.profileFields](ProjectDraft& d,bool f){d.profileFields=f?b:a;},sizeof(DraftChange)});
+    if(before.classification!=after.classification)result.changes.push_back({[a=before.classification,b=after.classification](ProjectDraft& d,bool f){d.classification=f?b:a;},sizeof(DraftChange)});
     if(before.assetUses!=after.assetUses)result.changes.push_back({[a=before.assetUses,b=after.assetUses](ProjectDraft& d,bool f){d.assetUses=f?b:a;},sizeof(DraftChange)+(before.assetUses.size()+after.assetUses.size())*sizeof(Assets::Use)});
     if(before.file!=after.file)result.changes.push_back({[a=before.file,b=after.file](ProjectDraft& d,bool f){d.file=f?b:a;},sizeof(DraftChange)});
     if(before.extensions!=after.extensions)result.changes.push_back({[a=before.extensions,b=after.extensions](ProjectDraft& d,bool f){d.extensions=f?b:a;},sizeof(DraftChange)});

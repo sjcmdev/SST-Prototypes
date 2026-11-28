@@ -256,6 +256,12 @@ bool BatchOperation(Operation& o,JobContext& ctx) {
     if(op=="batch_select"){const int i=o.request.at("index");if(i<0 || !o.batchInput || i>=int(o.batchInput->rows.size()))throw std::invalid_argument("Unknown member index");}
     else if(op=="batch_parameters")o.output=BatchParameters(*o.draft);
     else if(op=="batch_settings") {
+        if(o.request.contains("path")) {
+            const auto path=o.request.at("path").get<std::string>();const auto action=o.request.value("file_action",std::string("load"));
+            if(action=="save"){(void)PrepareBatch(*o.draft,*o.batch,*o.recorder);SaveBatchSettings(path,*o.batch);}
+            else if(action=="load")o.batch=LoadBatchSettings(path,*o.draft);
+            else throw std::invalid_argument("Unknown batch settings file action");
+        }
         try{o.output=BatchPlanJson(PrepareBatch(*o.draft,*o.batch,*o.recorder));}catch(const std::invalid_argument& e){o.output={{"configuration_error",e.what()}};}
     }
     else if(op=="quick_sweep" || op=="preview_batch" || op=="run_batch" || op=="retry_batch") {

@@ -19,6 +19,7 @@ Json Meta(const Assets::Metadata& m) {
 }
 Json Item(const Revision& r,bool data) {
     auto j=Meta(r.meta);j["version"]=r.version;j["kind"]=Kind(*r.payload);
+    if(const auto* d=std::get_if<Device>(r.payload.get())){j["device_type"]=d->classification.type;j["device_tags"]=d->classification.tags;}
     if(data){j["data"]=DraftDocument(*DraftFromProject(Carrier(*r.payload)));if(const auto* p=std::get_if<Profile>(r.payload.get()))j["profile_target"]=p->target;
         if(const auto* p=std::get_if<Interface>(r.payload.get()))if(p->referenceReviewRequired)j["interface_reference_review_required"]=true;
         if(const auto* m=std::get_if<Material>(r.payload.get())){if(m->bandgapTemperature){const auto& t=*m->bandgapTemperature;j["bandgap_temperature"]={{"model","varshni"},{"Eg0_eV",t.Eg0_eV},{"alpha_eV_K",t.alpha_eV_K},{"beta_K",t.beta_K}};}if(m->effectiveMass)j["effective_mass"]={{"electron_ratio",m->effectiveMass->electronRatio},{"hole_ratio",m->effectiveMass->holeRatio}};}
@@ -31,6 +32,7 @@ Payload ReadPayload(const Json& j) {
     if(auto* m=std::get_if<Material>(&p)){if(j.contains("bandgap_temperature")){const auto& t=j.at("bandgap_temperature");Assets::Require(t.at("model")=="varshni","Unsupported temperature law");m->bandgapTemperature=BandgapTemperature{t.at("Eg0_eV").get<double>(),t.at("alpha_eV_K").get<double>(),t.at("beta_K").get<double>()};}if(j.contains("effective_mass")){const auto& v=j.at("effective_mass");m->effectiveMass=EffectiveMass{v.at("electron_ratio").get<double>(),v.at("hole_ratio").get<double>()};}}
     if(auto* c=std::get_if<Contact>(&p))if(j.contains("reflectance"))c->reflectance=j.at("reflectance").get<double>();
     if(auto* interface=std::get_if<Interface>(&p))interface->referenceReviewRequired=j.value("interface_reference_review_required",false);
+    if(auto* d=std::get_if<Device>(&p)){d->classification.type=j.value("device_type",draft->classification.type);d->classification.tags=j.value("device_tags",draft->classification.tags);}
     if(auto* o=std::get_if<Optical>(&p))if(j.contains("refractive_index"))o->refractiveIndex=j.at("refractive_index").get<std::vector<std::array<double,3>>>();ValidatePayload(p);return p;
 }
 }

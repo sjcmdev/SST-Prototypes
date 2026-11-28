@@ -1,6 +1,8 @@
 #include "Library/LibraryUi.hpp"
 #include "Workflow.hpp"
 #include "Panel.hpp"
+#include "DeviceUi.hpp"
+#include "Vendor/ImGuiNotify/win32Example/fonts/IconsFontAwesome6.h"
 #include "PlotUi.hpp"
 #include "Commands/Commands.hpp"
 #include "Core/Platform/NativeFileDialog.hpp"
@@ -128,7 +130,7 @@ void Editor::Inspector(Workflow& w,EditBuffer& b,const std::string& library) {
     ImGui::BeginDisabled(!editable || busy);
     changed|=Text("Name",b.value.metadata.name,"Display name; stable ID is unchanged");
     changed|=Text("Folder",b.value.metadata.collection,"Relative collection path, for example Materials/Absorbers");
-    if(ImGui::TreeNode("Tags")){for(std::size_t i=0;i<b.value.metadata.tags.size();++i){ImGui::PushID(int(i));changed|=Text("Tag",b.value.metadata.tags[i]);ImGui::PopID();}if(ImGui::Button("Add tag")){b.value.metadata.tags.push_back("new-tag");changed=true;}ImGui::TreePop();}
+    if(!std::holds_alternative<Device>(*b.value.payload) && ImGui::TreeNode("Tags")){for(std::size_t i=0;i<b.value.metadata.tags.size();++i){ImGui::PushID(int(i));changed|=Text("Tag",b.value.metadata.tags[i]);ImGui::PopID();}if(ImGui::Button("Add tag")){b.value.metadata.tags.push_back("new-tag");changed=true;}ImGui::TreePop();}
     changed|=widgets::MultilineText("Description",&b.value.metadata.description,ImVec2(-1,45),0,"Scientific context and limitations");
     if(ImGui::CollapsingHeader("Parameters",ImGuiTreeNodeFlags_DefaultOpen)) {
         std::optional<scaps_core::DeviceProject> carrier;bool numeric=false;
@@ -153,6 +155,7 @@ void Editor::Inspector(Workflow& w,EditBuffer& b,const std::string& library) {
             v=*std::get_if<Defect>(b.value.payload.get());std::string reference=scaps_core::to_string(v.value.energy_reference);if(Combo("Energy reference",reference,{"relative_to_Ei","relative_to_Ec","relative_to_Ev"},"Explicit energy reference and offset sign convention")){v.value.energy_reference=scaps_core::defect_energy_reference_from_string(reference);b.value.payload=std::make_shared<const Payload>(std::move(v));changed=true;}
         }
         if(const auto* illumination=std::get_if<Illumination>(b.value.payload.get())){auto v=*illumination;bool edited=Check("Illumination enabled",v.value.enabled,"Apply this illumination when the item is used");edited|=Combo("Illumination mode",v.value.mode,{"uniform","spectrum","monochromatic","generation_file"},"Spectrum/generation modes require embedded tables; import CSV before saving");if(edited){b.value.payload=std::make_shared<const Payload>(std::move(v));changed=true;}}
+        if(const auto* device=std::get_if<Device>(b.value.payload.get())){auto v=*device;if(v.classification.tags.empty())v.classification.tags=b.value.metadata.tags;if(DeviceProperties(v.classification,v.value)){b.value.metadata.tags=v.classification.tags;b.value.payload=std::make_shared<const Payload>(std::move(v));changed=true;}}
         if(const auto* interface=std::get_if<Interface>(b.value.payload.get())){bool reviewed=!interface->referenceReviewRequired;if(Check("Energy reference reviewed",reviewed,"Confirm the numerical SCAPS interface reference codes and source convention; derive read-only items before editing")){auto v=*interface;v.referenceReviewRequired=!reviewed;b.value.payload=std::make_shared<const Payload>(std::move(v));changed=true;}}
         if(const auto* optical=std::get_if<Optical>(b.value.payload.get())){auto v=*optical;if(Combo("Absorption model",v.absorption.model,{"none","file","sqrt","scaps"},"n,k remains source data; this solver applies explicit absorption coefficients")){b.value.payload=std::make_shared<const Payload>(std::move(v));changed=true;}}
         if(const auto* material=std::get_if<Material>(b.value.payload.get())){
@@ -226,6 +229,8 @@ void Editor::Draw(Workflow& w) try {
     }
     if(Button("Import...",!busy,"Preview a library, SCAPS definition/material or CSV table before committing")){if(auto path=OpenFileDialog({"Scientific assets","yaml,yml,json,def,material,csv,tsv"})){importPath=path->Utf8();ImGui::OpenPopup("Import assets");}}
     ImGui::SameLine();if(Button("Mount...",!busy,"Mount a user or shared library file")){if(auto path=OpenFileDialog({"SST library","yaml,yml,json"})){Request r;r.action=Action::Mount;r.path=path->Native();r.readOnly=mountReadOnly;Send(w,std::move(r));}}
+    ImGui::SameLine();if(Button("Mount folder...",!busy,"Mount the .sstlibrary catalogs in a team folder")){const auto folders=PickFoldersDialog(false);if(!folders.empty()){Request r;r.action=Action::Mount;r.path=folders.front().Native();r.readOnly=mountReadOnly;Send(w,std::move(r));}}
+
     ImGui::SameLine();if(Button("Save library...",!busy && !s.state->libraries.at(browser.library).catalog.ReadOnly(),"Save to a versioned library file; project Save also retains all catalog snapshots")){if(auto path=SaveFileDialog({"SST library","yaml"},"library.sstlibrary.yaml")){Request r;r.action=Action::Save;r.libraryId=browser.library;r.path=path->Native();Send(w,std::move(r));}}
     ImGui::SameLine();if(ImGui::Button("New library"))ImGui::OpenPopup("Create library");
     ImGui::SameLine();if(ImGui::Button("Capture current..."))ImGui::OpenPopup("Capture current item");
@@ -233,12 +238,12 @@ void Editor::Draw(Workflow& w) try {
         Combo("Kind",captureKind,{"material","layer","device","defect","profile","interface","contact","illumination","optical"},"Capture typed inputs from the active device, selected layer or interface");Text("Stable ID",captureId);Text("Name",captureName);Combo("Destination",destination,WritableLibraries(*s.state),"Store an editable item with project provenance");if(captureKind=="profile")Text("Profile target",profileTarget,"The selected layer must contain this grading profile");
         if(Button("Capture",!busy && Assets::ValidId(captureId),"Capture the current input snapshot, without running or serializing a simulation"))try{
             const auto& draft=*w.Current().draft;const auto layer=std::clamp(w.Current().selectedLayer,0,int(draft.layers.size())-1);const auto& l=draft.project.layers[layer];Payload payload;
-            if(captureKind=="device")payload=Device{draft.project};else if(captureKind=="illumination")payload=Illumination{draft.project.illumination};else if(captureKind=="contact")payload=Contact{draft.project.left_contact};else if(captureKind=="optical")payload=Optical{l.absorption};
+            if(captureKind=="device")payload=Device{draft.project,draft.classification};else if(captureKind=="illumination")payload=Illumination{draft.project.illumination};else if(captureKind=="contact")payload=Contact{draft.project.left_contact};else if(captureKind=="optical")payload=Optical{l.absorption};
             else if(captureKind=="defect"){Assets::Require(!l.defects.empty(),"Select a layer containing a bulk defect");payload=Defect{l.defects[std::clamp(w.pendingDefect,0,int(l.defects.size())-1)]};}
             else if(captureKind=="interface"){Interface v;const auto boundary=w.Current().selectedInterface>=0?w.Current().selectedInterface:layer;for(auto d:draft.project.interface_defects)if(d.left_layer_index==boundary){d.left_layer_index=0;v.defects.push_back(std::move(d));}Assets::Require(!v.defects.empty(),"Select an interface containing defects");payload=std::move(v);}
             else if(captureKind=="profile"){Assets::Require(bool(l.grading),"Selected layer has no grading");const auto& profile=GradingProfile(*l.grading,profileTarget);Assets::Require(bool(profile),"Selected grading profile is absent");payload=Profile{profileTarget,*profile};}
             else {auto carrier=scaps_core::make_default_device_project();carrier.layers.front()=l;payload=FromCarrier(captureKind,carrier);}
-            Request r;r.action=Action::Create;r.libraryId=destination;r.metadata.id=captureId;r.metadata.name=captureName;r.metadata.collection="Captured";r.metadata.changeNote="Captured from current device inputs";r.metadata.provenance.source="project";r.metadata.provenance.citation=w.project.name+" / "+w.Current().name;r.metadata.provenance.locator=w.Current().id;r.metadata.provenance.sourcePath=std::filesystem::path(w.path).filename().string();r.payload=std::make_shared<const Payload>(std::move(payload));Send(w,std::move(r));ImGui::CloseCurrentPopup();
+            Request r;r.action=Action::Create;r.libraryId=destination;r.metadata.id=captureId;r.metadata.name=captureName;r.metadata.collection="Captured";if(captureKind=="device")r.metadata.tags=draft.classification.tags;r.metadata.changeNote="Captured from current device inputs";r.metadata.provenance.source="project";r.metadata.provenance.citation=w.project.name+" / "+w.Current().name;r.metadata.provenance.locator=w.Current().id;r.metadata.provenance.sourcePath=std::filesystem::path(w.path).filename().string();r.payload=std::make_shared<const Payload>(std::move(payload));Send(w,std::move(r));ImGui::CloseCurrentPopup();
         }catch(const std::exception& e){s.message=e.what();}
         if(!s.message.empty())ImGui::TextWrapped("%s",s.message.c_str());ImGui::EndPopup();
     }
@@ -261,7 +266,10 @@ void Editor::Draw(Workflow& w) try {
     if(updates && Button("Apply available asset updates",!busy && !w.Busy(),"Explicitly refresh copied link-backs and linked assets on the current device; device undo restores the previous values")){Request r;r.action=Action::Refresh;Send(w,std::move(r));}
     if(ImGui::BeginTable("Library browser",3,ImGuiTableFlags_Resizable|ImGuiTableFlags_BordersInnerV)) {
         ImGui::TableSetupColumn("Libraries / folders",ImGuiTableColumnFlags_WidthFixed,155);ImGui::TableSetupColumn("Items",ImGuiTableColumnFlags_WidthStretch,.8f);ImGui::TableSetupColumn("Item editor",ImGuiTableColumnFlags_WidthStretch,1.6f);ImGui::TableNextRow();ImGui::TableNextColumn();
-        for(const auto& [id,m]:s.state->libraries){ImGui::PushID(id.c_str());if(ImGui::Selectable((m.catalog.name+(m.catalog.ReadOnly()?" [R]":"")+(s.dirty.contains(id)?" *":"")).c_str(),browser.library==id)){browser.library=id;browser.collection.clear();browser.item.clear();browserChanged=true;}ImGui::PopID();}
+        for(const auto& [scope,label]:std::initializer_list<std::pair<Assets::Scope,const char*>>{{Assets::Scope::Project,"Project"},{Assets::Scope::User,"User"},{Assets::Scope::Builtin,"Built-in"},{Assets::Scope::Shared,"Mounted"}}) {
+            ImGui::SeparatorText(label);
+            for(const auto& [id,m]:s.state->libraries)if(m.catalog.scope==scope){ImGui::PushID(id.c_str());const auto name=(m.catalog.ReadOnly()?std::string(ICON_FA_LOCK " "):std::string{})+(id=="sst-examples"?"Examples":scope==Assets::Scope::Builtin?"Literature/CIGS":m.catalog.name)+(s.dirty.contains(id)?" *":"");if(ImGui::Selectable(name.c_str(),browser.library==id)){browser.library=id;browser.collection.clear();browser.item.clear();browserChanged=true;}if(m.catalog.ReadOnly() && ImGui::IsItemHovered())ImGui::SetTooltip("Read-only — Derive into User or Project to edit");ImGui::PopID();}
+        }
         ImGui::Separator();if(ImGui::Selectable("All folders",browser.collection.empty())){browser.collection.clear();browserChanged=true;}
         std::set<std::string> folders,tags;for(const auto& [id,h]:s.state->libraries.at(browser.library).catalog.Items()){const auto& m=h.back()->meta;folders.insert(m.collection);for(const auto& tag:m.tags)tags.insert(tag);}
         const auto folderTree=[&](auto&& self,const std::string& prefix)->void{
@@ -272,7 +280,8 @@ void Editor::Draw(Workflow& w) try {
         Check("R/O",mountReadOnly,"Read-only mount: prevent writes to the shared team catalog");
         ImGui::TableNextColumn();const auto& catalog=s.state->libraries.at(browser.library).catalog;
         Assets::Filter filter{browser.search,browser.collection,browser.tag,{},browser.favoritesOnly};for(const auto& favorite:browser.favorites){const auto prefix=browser.library+"/";if(favorite.starts_with(prefix))filter.favorites.push_back(favorite.substr(prefix.size()));}
-        if(lastLibrary!=browser.library || lastFilter!=filter){filtered=catalog.Search(filter);lastLibrary=browser.library;lastFilter=filter;}
+        Combo("Device type",deviceTypeFilter,{"","pv_cell","pn_diode","schottky_diode","photodetector","led","mis_mos_capacitor","memristor","tandem","other"},"Filter device assets by type");
+        if(lastLibrary!=browser.library || lastFilter!=filter || lastDeviceTypeFilter!=deviceTypeFilter){filtered=catalog.Search(filter);if(!deviceTypeFilter.empty())std::erase_if(filtered,[&](const auto& item){const auto* d=std::get_if<Device>(item->payload.get());return !d || (d->classification.type.empty()?SuggestedDeviceType(d->value):d->classification.type)!=deviceTypeFilter;});lastLibrary=browser.library;lastFilter=filter;lastDeviceTypeFilter=deviceTypeFilter;}
         const auto& items=filtered;const float width=ImGui::GetContentRegionAvail().x;const int columns=browser.grid?std::max(1,int(width/140)):1;
         ImGui::BeginChild("Asset entries",{0,std::max(160.f,ImGui::GetContentRegionAvail().y)},ImGuiChildFlags_None);
         ImGuiListClipper clipper;clipper.Begin((int(items.size())+columns-1)/columns,browser.grid?82.f:34.f);
@@ -294,9 +303,11 @@ void Editor::Draw(Workflow& w) try {
                     }
                 }
             }
+            if(const auto* d=std::get_if<Device>(r->payload.get())){DeviceIcon(d->classification.type.empty()?SuggestedDeviceType(d->value):d->classification.type);ImGui::SameLine();}
             const bool selected=browser.item==r->meta.id;const auto size=browser.grid?ImVec2(130,36):ImVec2(0,30);
             if(ImGui::Selectable((r->meta.name+"##item").c_str(),selected,ImGuiSelectableFlags_AllowDoubleClick,size)){browser.item=r->meta.id;browserChanged=true;}
             Help(r->meta.description+"\n"+r->meta.provenance.citation+" "+r->meta.provenance.locator);
+            if(const auto* d=std::get_if<Device>(r->payload.get()))DeviceTags(d->classification.tags.empty()?r->meta.tags:d->classification.tags);
             if(ImGui::BeginDragDropSource()){AssetDrag drag;std::snprintf(drag.library,sizeof(drag.library),"%s",browser.library.c_str());std::snprintf(drag.item,sizeof(drag.item),"%s",r->meta.id.c_str());drag.version=r->version;ImGui::SetDragDropPayload("SST_SCIENTIFIC_ASSET",&drag,sizeof(drag));ImGui::Text("%s → device/layer",r->meta.name.c_str());ImGui::EndDragDropSource();}
             if(ImGui::BeginPopupContextItem("Asset actions")){const auto favorite=browser.library+"/"+r->meta.id;const bool starred=std::find(browser.favorites.begin(),browser.favorites.end(),favorite)!=browser.favorites.end();if(ImGui::MenuItem(starred?"Remove favorite":"Add favorite")){if(starred)std::erase(browser.favorites,favorite);else browser.favorites.push_back(favorite);browserChanged=true;}
                 if(ImGui::MenuItem("Compare with selection")){browser.compareItem=r->meta.id;compareVersion=0;browserChanged=true;}

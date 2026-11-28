@@ -22,6 +22,7 @@ NB_MODULE(sst_scapslab, m) {
                 s.bindingLibraryReply=op=="library";s.bindingLibraryData=value.value("include_data",false);
                 Json response;
                 if(op=="library")response=s.Exec(Cmd::LibraryOperation::Make(Library::Python::ReadRequest(value)));
+                else if(op=="batch_load" || op=="batch_import_sbf" || op=="batch_save")response=s.Exec(Cmd::SetBatchSettings::With({{"path",value.at("path")},{"file_action",op=="batch_save"?"save":"load"}}));
                 else if(op=="run_settings")response=s.Exec(Cmd::SetRunPlan::Make(CreateRef<const RunPlan>(ReadRunPlan(value.at("actions")))));
                 else if(op=="single_shot")response=s.Exec(Cmd::SingleShot::Make(value.contains("actions")?CreateRef<const RunPlan>(ReadRunPlan(value.at("actions"))):nullptr));
                 else if(op=="update_current_single_shot")response=s.Exec(Cmd::UpdateSingleShot::With());

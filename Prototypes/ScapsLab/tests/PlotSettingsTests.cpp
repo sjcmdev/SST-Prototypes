@@ -172,8 +172,8 @@ TEST(PlotSettings,BrokenEvidenceLayoutIsRejectedForGlobalAndProjectSettings) {
     std::string broken,error;ASSERT_TRUE(Io::Load(std::filesystem::path(SCAPSLAB_PYTHON_TEST).parent_path()/"fixtures"/"broken-dock-layout.ini",broken,error))<<error;
     EXPECT_FALSE(ValidDockLayout(broken));EXPECT_TRUE(ValidDockLayout(GoodDock));EXPECT_FALSE(ValidDockLayout("not an ini"));
     const nlohmann::json ui={{"imgui_ini",broken},{"panels",{{"Run",false}}}};
-    PlotSettings global;global.Read(ui);EXPECT_TRUE(global.layout.empty());EXPECT_FALSE(global.panels.at("Run"));
-    PlotSettings project;project.layout=GoodDock;project.Read(ui);EXPECT_EQ(project.layout,GoodDock);EXPECT_FALSE(project.panels.at("Run"));
+    PlotSettings global;global.Read(ui);EXPECT_TRUE(global.layout.empty());EXPECT_FALSE(global.panels.at("Control Panel"));
+    PlotSettings project;project.layout=GoodDock;project.Read(ui);EXPECT_EQ(project.layout,GoodDock);EXPECT_FALSE(project.panels.at("Control Panel"));
     project.layout=broken;EXPECT_EQ(project.Write()["imgui_ini"],"");
     std::string cycle=GoodDock;cycle.replace(cycle.find("Parent=0x11111111"),17,"Parent=0x00000004");EXPECT_FALSE(ValidDockLayout(cycle));
 }
@@ -202,7 +202,7 @@ TEST_F(SavedPlots,ShutdownKeepsLastSubmittedDockSpaceAndRestoresClosedRun) {
     w.settingsPath=(std::filesystem::temp_directory_path()/"slfit1b-shutdown.json").string();w.settings["session"]=session.settings.Write();w.SaveSettings();
     while(w.IoPending()){w.PollIo();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
     std::string text,error;ASSERT_TRUE(Io::Load(w.settingsPath,text,error));PlotSettings restored;restored.Read(nlohmann::json::parse(text).at("session"));
-    EXPECT_EQ(restored.layout,good);ASSERT_TRUE(ApplyDockLayout(restored,workspace));
+    EXPECT_EQ(restored.layout,good);EXPECT_FALSE(restored.panels.at("Control Panel"));EXPECT_FALSE(restored.panels.contains("Run"));ASSERT_TRUE(ApplyDockLayout(restored,workspace));
     for(auto panel:{run,recorder})if(const auto it=restored.panels.find(panel->GetTitle());it!=restored.panels.end())panel->SetVisible(it->second);
     EXPECT_FALSE(run->IsVisible());
     for(int f=0;f<3;++f){frame(true);EXPECT_FALSE(ApplyDockLayout(restored,workspace));ImGui::Render();const auto *window=ImGui::FindWindowByName(recorder->ImGuiName().c_str());ASSERT_NE(window->DockNode,nullptr);EXPECT_EQ(ImGui::DockNodeGetRootNode(window->DockNode)->ID,root);EXPECT_FALSE(run->IsVisible());}
@@ -249,7 +249,7 @@ TEST(PlotSettingsOwner, BatchLogAxesAndAbsoluteCurrentAreOptionalAndPersistent) 
 TEST(PlotBounds,PairedSamplesFiniteLogEmptyAndMismatch) {
     const double x[]={-1,0,1,2,3,1e90,NAN,7,8},y[]={-1,2,3,4,INFINITY,NAN,1e90,0,-2};
     auto bounds=FitPlotBounds(x,y);ASSERT_TRUE(bounds);EXPECT_EQ(bounds->x,(PlotRange{-1,8}));EXPECT_EQ(bounds->y,(PlotRange{-2,4}));
-    bounds=FitPlotBounds(x,y,true,true);ASSERT_TRUE(bounds);EXPECT_EQ(bounds->x,(PlotRange{1,2}));EXPECT_EQ(bounds->y,(PlotRange{3,4}));
+    bounds=FitPlotBounds(x,y,true,true);ASSERT_TRUE(bounds);EXPECT_EQ(bounds->x,(PlotRange{1,8}));EXPECT_EQ(bounds->y,(PlotRange{2,4}));
     EXPECT_FALSE(FitPlotBounds({},{}));EXPECT_FALSE(FitPlotBounds(x,{}));const double bad[]={NAN,INFINITY};EXPECT_FALSE(FitPlotBounds(bad,bad));
     const double zero[]={0,-1};EXPECT_FALSE(FitPlotBounds(zero,zero,true,true));
     const double tiny[]={1e-190,1e-160};bounds=FitPlotBounds(tiny,tiny,true,true);ASSERT_TRUE(bounds);EXPECT_EQ(bounds->y,(PlotRange{1e-190,1e-160}));

@@ -6,6 +6,15 @@
 #include <cmath>
 #include <sstream>
 namespace SST::ScapsLab {
+std::shared_ptr<const BatchDraft> LoadBatchSettings(const std::filesystem::path& path,const ProjectDraft& project) {
+    std::string text,error;if(!Io::Load(path,text,error))throw std::runtime_error(error);
+    auto out=Assets::Fold(path.extension().string())==".sbf"?std::make_shared<const BatchDraft>(ImportScapsBatch(text,project)):ReadBatchDraft(nlohmann::json::parse(text));
+    (void)PrepareBatch(project,*out,RecorderDraft{});return out;
+}
+void SaveBatchSettings(const std::filesystem::path& path,const BatchDraft& draft) {
+    std::string error;if(!Io::Save(path,BatchDraftJson(draft).dump(2),error))throw std::runtime_error(error);
+}
+
 std::vector<ResultRun> Workflow::ResultRuns() const {
     std::vector<ResultRun> runs;
     for(const auto& device:project.devices) {

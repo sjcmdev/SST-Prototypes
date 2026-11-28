@@ -1254,6 +1254,24 @@
       "sha256": "6322660310d11489decf82754921e3a5e01ec1593ef344c1fe793206eeab54fa",
       "reason": "Nanobind/Python edge: serialize a typed asset error for the Python caller.",
       "count": 1
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/ResultsIO.cpp",
+      "rule": "text-json",
+      "line": 11,
+      "code": "auto out=Assets::Fold(path.extension().string())==\".sbf\"?std::make_shared<const BatchDraft>(ImportScapsBatch(text,project)):ReadBatchDraft(nlohmann::json::parse(text));",
+      "sha256": "8693b7d64075d366453ded8e0ea14774187a087f40022b371c6684998370e959",
+      "count": 1,
+      "reason": "Batch settings file edge: disk JSON is parsed to typed BatchDraft on load and serialized only on save; no in-process round trip."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/ResultsIO.cpp",
+      "rule": "text-json",
+      "line": 15,
+      "code": "std::string error;if(!Io::Save(path,BatchDraftJson(draft).dump(2),error))throw std::runtime_error(error);",
+      "sha256": "c366f391f814b456a1364fb6de69ce2ad22ce672d823f679a3a3a57f730fa90b",
+      "count": 1,
+      "reason": "Batch settings file edge: disk JSON is parsed to typed BatchDraft on load and serialized only on save; no in-process round trip."
     }
   ],
   "known-debt": [

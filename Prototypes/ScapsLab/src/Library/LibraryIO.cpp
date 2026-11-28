@@ -42,6 +42,7 @@ Assets::Metadata ReadMeta(const Node& n) {
 }
 Node RevisionNode(const Revision& revision) {
     auto n=MetaNode(revision.meta);n["version"]=revision.version;const auto& payload=*revision.payload;n["kind"]=Kind(payload);n["data"]=scaps_core::device_project_to_node(Carrier(payload));
+    if(const auto* d=std::get_if<Device>(&payload)){if(!d->classification.type.empty())n["device_type"]=d->classification.type;if(!d->classification.tags.empty())n["device_tags"]=d->classification.tags;}
     if(const auto* p=std::get_if<Profile>(&payload))n["profile_target"]=p->target;
     if(const auto* p=std::get_if<Interface>(&payload))if(p->referenceReviewRequired)n["interface_reference_review_required"]=true;
     if(const auto* m=std::get_if<Material>(&payload)) {
@@ -58,6 +59,7 @@ RevisionRef ReadRevision(const Node& n,int schema,const std::filesystem::path& d
     if(kind=="interface" && data["interface_defects"])for(auto d:data["interface_defects"]){const auto reference=d["energy_reference"];if(reference){const auto text=reference.as<std::string>();if(text=="relative_to_Ec" || text=="relative_to_Ev"){d["energy_reference"]=text=="relative_to_Ec"?4:3;review=true;r.meta.description+=" Interface reference uses SCAPS code "+std::string(text=="relative_to_Ec"?"4 (lower conduction edge)":"3 (higher valence edge)")+"; derive and confirm this convention before use.";}}if(Get<std::string>(d,"density_convention")=="total")d["density_convention"]="integrated_sheet";}
     auto p=scaps_core::device_project_from_node(data,dir);
     auto payload=FromCarrier(kind,p,nullptr,Get<std::string>(n,"profile_target","Na_m3"));
+    if(auto* d=std::get_if<Device>(&payload)){d->classification.type=Get<std::string>(n,"device_type");if(n["device_tags"])d->classification.tags=n["device_tags"].as<std::vector<std::string>>();}
     if(auto* interface=std::get_if<Interface>(&payload))interface->referenceReviewRequired=review;
     if(auto* m=std::get_if<Material>(&payload)){
         if(const auto a=n["bandgap_temperature"]){Assets::Require(Get<std::string>(a,"model")=="varshni","Unsupported temperature law");m->bandgapTemperature=BandgapTemperature{a["Eg0_eV"].as<double>(),a["alpha_eV_K"].as<double>(),a["beta_K"].as<double>()};}

@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "Domain/ProjectDraft.hpp"
 #include <scaps_core/batch.hpp>
+#include <filesystem>
 namespace SST::ScapsLab {
 struct NumericParameter {std::string id,path,pointer,label,unit;double value=0;};
 using IlluminationValue=std::variant<bool,double,std::string,scaps_core::OpticalTable>;
@@ -50,6 +51,7 @@ struct RecorderDraft {
 };
 struct BatchDraft {
     std::string mode="nested";
+    std::vector<std::string> deviceIds;
     std::vector<BatchAxis> axes{BatchAxis{}};
     bool include_curves=true;
     bool include_profiles=false;
@@ -71,6 +73,9 @@ struct BatchPlan {
 };
 std::vector<NumericParameter> ProjectParameters(const ProjectDraft&);
 std::shared_ptr<const BatchDraft> ReadBatchDraft(const nlohmann::json&);
+BatchDraft ImportScapsBatch(std::string_view,const ProjectDraft&);
+std::shared_ptr<const BatchDraft> LoadBatchSettings(const std::filesystem::path&,const ProjectDraft&);
+void SaveBatchSettings(const std::filesystem::path&,const BatchDraft&);
 std::shared_ptr<const RecorderDraft> ReadRecorderDraft(const nlohmann::json&);
 nlohmann::json BatchDraftJson(const BatchDraft&);
 nlohmann::json RecorderDraftJson(const RecorderDraft&);

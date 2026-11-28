@@ -93,6 +93,24 @@ TEST(AssetLibrary,BoundsUnitsTablesAndValidityRejectInvalidScientificData) {
     EXPECT_EQ(Lib::NativeUnit("layers[0].material.Eg_eV"),"eV");
     EXPECT_EQ(Lib::NativeUnit("layers[0].doping.Nd_m3"),"m^-3");
 }
+TEST_F(LibraryFiles,DeviceClassificationSurvivesAssetFileAndApply) {
+    auto catalog=Lib::Empty("classified","Classified");auto meta=Meta();Lib::Device device{Small()->project,{"photodetector",{"c-Si","measurement fit"}}};
+    const auto revision=catalog.Create(meta,std::make_shared<const Lib::Payload>(device));
+    const auto file=dir/"classified.sstlibrary.yaml";Lib::Save(catalog,file);const auto loaded=Lib::Load(file).catalog.Find(meta.id);
+    EXPECT_EQ(std::get<Lib::Device>(*loaded->payload).classification,device.classification);
+    const auto applied=Lib::Apply(*Small(),*loaded,catalog.id,{});EXPECT_EQ(applied->classification,device.classification);
+    const auto batchFile=dir/"batch.json";BatchDraft settings;settings.deviceIds={"one","two"};SaveBatchSettings(batchFile,settings);const auto restored=LoadBatchSettings(batchFile,*Small());EXPECT_EQ(restored->deviceIds,settings.deviceIds);EXPECT_EQ(BatchDraftJson(*restored),BatchDraftJson(settings));
+}
+TEST_F(LibraryFiles,FolderMountAndBatchFilesUseExistingJobs) {
+    for(const auto* id:{"team-a","team-b"}){auto catalog=Lib::Empty(id,id);catalog.Create(Meta(),std::make_shared<const Lib::Payload>(Lib::Material{}));Lib::Save(catalog,dir/(std::string(id)+".sstlibrary.yaml"));}
+    Workflow w(CreateRef<JobSystem>(nullptr,1));w.lightResponse=true;w.Current().SetDraft(Small());
+    Lib::Request mount;mount.action=Lib::Action::Mount;mount.path=dir;mount.readOnly=true;Do(w,mount);
+    for(const auto* id:{"team-a","team-b"}){ASSERT_TRUE(w.library.state->libraries.contains(id));const auto& catalog=w.library.state->libraries.at(id).catalog;EXPECT_TRUE(catalog.ReadOnly());EXPECT_EQ(catalog.scope,Assets::Scope::Shared);}
+    Io::Watch(true);
+    ASSERT_TRUE(w.Exec(Cmd::SetBatchSettings::With({{"path",(dir/"batch.json").string()},{"file_action","save"}})).value("ok",false));Finish(w);
+    ASSERT_TRUE(w.Exec(Cmd::SetBatchSettings::With({{"path",(dir/"batch.json").string()},{"file_action","load"}})).value("ok",false));Finish(w);
+    EXPECT_TRUE(Io::UiCalls().empty());Io::Watch(false);
+}
 TEST_F(LibraryFiles,EveryPayloadHistoryAndExtrasRoundTripAtTheFileEdge) {
     auto c=Lib::Empty("roundtrip","Round trip");const auto seeds=Lib::Builtins();
     for(const auto& [id,history]:seeds->libraries.at("sst-examples").catalog.Items()){auto m=history.back()->meta;m.locked=false;c.Create(m,history.back()->payload);}

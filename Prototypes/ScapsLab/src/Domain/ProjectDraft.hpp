@@ -17,7 +17,16 @@ struct DraftIdentity {
     bool operator==(const DraftIdentity&) const = default;
 };
 struct DraftFileData; // immutable file spelling/presence and opaque metadata; never solver input
+struct DeviceClassification {
+    std::string type;
+    std::vector<std::string> tags;
+    bool operator==(const DeviceClassification&) const = default;
+};
+inline constexpr const char* DeviceTypes[]={"pv_cell","pn_diode","schottky_diode","photodetector","led","mis_mos_capacitor","memristor","tandem","other"};
+std::string SuggestedDeviceType(const scaps_core::DeviceProject&);
+void ValidateClassification(const DeviceClassification&);
 struct ProjectDraft {
+    DeviceClassification classification;
     scaps_core::DeviceProject project;
     std::vector<DraftIdentity> layers;
     std::map<std::string,nlohmann::json> extensions;

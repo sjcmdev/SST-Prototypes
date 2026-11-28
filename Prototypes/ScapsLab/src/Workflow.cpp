@@ -1328,6 +1328,25 @@ bool Workflow::ReplacingProject() const {
 }
 void Workflow::StartOperation(const Json &r,const std::string &id,Ref<const ProjectDraft> edit,Ref<const BatchDraft> batch,Ref<const RecorderDraft> recorder,Ref<const RunPlan> plan,std::string detailRun,Ref<const AcResult> dlcp,bool automatic) {
     const auto operation=r.at("operation").get<std::string>();
+    if(operation=="run_batch") {
+        const auto settings=batch?batch:r.contains("spec")?ReadBatchDraft(r.at("spec")):Device(id).batch;
+        if(!settings->deviceIds.empty()) {
+            const auto columns=recorder?recorder:Device(id).recorder;
+            const auto normalized=PrepareBatch(*Device(id).draft,*settings,*columns).spec;
+            std::vector<std::pair<std::string,Ref<const BatchDraft>>> members;std::set<std::string> seen;
+            for(const auto& target:settings->deviceIds) {
+                RequireDevice(target);if(!seen.insert(target).second)throw std::invalid_argument("Duplicate batch device");
+                if(LaneJob(target))throw std::invalid_argument("A selected batch device is busy");
+                auto next=CreateRef<BatchDraft>(normalized);next->deviceIds.clear();
+                const auto parameters=ProjectParameters(*Device(target).draft);
+                for(auto& axis:next->axes){const auto p=std::find_if(parameters.begin(),parameters.end(),[&](const auto& p){return p.path==axis.path;});if(p==parameters.end())throw std::invalid_argument("Batch parameter missing on "+Device(target).name+": "+axis.path);axis.parameter_id=p->id;}
+                (void)PrepareBatch(*Device(target).draft,*next,*columns);Library::ValidateLinks(*Device(target).draft,*library.state);
+                members.emplace_back(target,std::move(next));
+            }
+            for(const auto& [target,next]:members)StartOperation(r,target,{},next,columns,plan);
+            return;
+        }
+    }
     if(operation=="run" || operation=="band" || operation=="cv" || operation=="cf" || operation=="qe" || operation=="dlcp" || operation=="single_shot" || operation=="run_batch" || operation=="quick_sweep")Library::ValidateLinks(*Device(id).draft,*library.state);
     auto &d=Device(id);auto &L=LaneOf(id);if(L.active) throw std::invalid_argument("A job is still active on this device");L.pending=CreateRef<Operation>(d.draft,r);auto &pending=L.pending;pending->jsonResponse=!lightResponse;const std::string op0=r.at("operation");if(op0=="edit"){pending->draft=edit?std::move(edit):ReadDraftEdit(d.draft.get(),r);pending->request.erase("document");pending->request.erase("patch");pending->request.erase("pointer_set");}if(op0=="export_dlcp")pending->dlcpInput=dlcp?std::move(dlcp):d.acResults.get("dlcp");else if(op0=="export_ac" && r.contains("kind") && r.at("kind").is_string())pending->acInput=d.acResults.get(r.at("kind").get<std::string>());if(op0.find("batch")!=std::string::npos || op0.starts_with("export_") || op0=="send_to_plotlab")pending->batchInput=d.batchResult.typed();pending->batch=batch?std::move(batch):r.contains("spec")?ReadBatchDraft(r.at("spec")):d.batch;pending->recorder=recorder?std::move(recorder):r.contains("columns")?ReadRecorderDraft(r.at("columns")):d.recorder;
     const std::string op=r.at("operation");

@@ -24,7 +24,7 @@ struct Contact {scaps_core::ProjectContact value;std::optional<double> reflectan
 struct Illumination {scaps_core::ProjectIllumination value;};
 struct Optical {scaps_core::AbsorptionModel absorption;std::vector<std::array<double,3>> refractiveIndex;};
 struct Layer {scaps_core::ProjectLayer value;};
-struct Device {scaps_core::DeviceProject value;};
+struct Device {scaps_core::DeviceProject value;DeviceClassification classification;};
 using Payload=std::variant<Material,Defect,Profile,Interface,Contact,Illumination,Optical,Layer,Device>;
 using Catalog=Assets::Library<Payload>;
 using Revision=Assets::Revision<Payload>;

@@ -35,10 +35,10 @@ protected:
     std::string Text(Panel& panel) {
         Frame(panel,1100,true);return logged;
     }
-    bool Click(Panel& panel,const char* label,const char* scope="shotbar") {
+    bool Click(Panel& panel,const char* label,const char* scope="",const char* inner=nullptr) {
         Frame(panel,1100);Frame(panel,1100);const auto* window=ImGui::FindWindowByName("Polish UI");
-        const auto id=ImHashStr(label,0,*scope?ImHashStr(scope,0,window->ID):window->ID);auto& io=ImGui::GetIO();
-        for(float y=35;y<230;y+=4)for(float x=10;x<1000;x+=8){io.AddMousePosEvent(x,y);Frame(panel,1100);Frame(panel,1100);if(GImGui->HoveredId==id){io.AddMouseButtonEvent(0,true);Frame(panel,1100);io.AddMouseButtonEvent(0,false);Frame(panel,1100);return true;}}
+        auto seed=*scope?ImHashStr(scope,0,window->ID):window->ID;if(inner)seed=ImHashStr(inner,0,seed);const auto id=ImHashStr(label,0,seed);auto& io=ImGui::GetIO();
+        for(float y=35;y<900;y+=4)for(float x=10;x<1000;x+=8){io.AddMousePosEvent(x,y);Frame(panel,1100);Frame(panel,1100);if(GImGui->HoveredId==id){io.AddMouseButtonEvent(0,true);Frame(panel,1100);io.AddMouseButtonEvent(0,false);Frame(panel,1100);return true;}}
         return false;
     }
 };
@@ -223,12 +223,46 @@ TEST_F(PolishUi,BiasSelectionUpdatesLiveAndStoredProfilesWithoutStoring) {
     EXPECT_EQ(w.liveBandsStarted,0u);EXPECT_FALSE(w.Dispatch({{"operation","select_bias"},{"index",99}}).value("ok",true));
     EXPECT_EQ(w.Current().selectedBias,0);
 }
-TEST_F(PolishUi,ManualRecalculateButtonsUseLiveWithoutStoring) {
+TEST_F(PolishUi,ControlPanelRecalculatesLiveWithoutStoring) {
     Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);
-    for(const auto [view,label]:{std::pair{5,"Recalculate band"},{10,"Recalculate I-V"},{6,"Recalculate C-V"},{8,"Recalculate C-f"},{19,"Recalculate QE"},{22,"Recalculate band"}}){
-        auto plan=CreateRef<RunPlan>();plan->actions[2].range=SweepRange{SweepSampling::Points,false,0,.01,.01,2};plan->actions[3].range=SweepRange{SweepSampling::Points,true,1000,2000,1,2};plan->actions[4].range=SweepRange{SweepSampling::Points,false,500,600,1,2};
-        ASSERT_TRUE(w.Exec(Cmd::SetRunPlan::Make(plan)).value("ok",false));Panel panel(&w,view);ASSERT_TRUE(Click(panel,label))<<label;Finish(w);
-        EXPECT_TRUE(w.response.value("ok",false))<<w.status;EXPECT_TRUE(w.Current().history.empty());EXPECT_TRUE(w.Current().selectedRun.empty());
+    auto plan=CreateRef<RunPlan>();plan->actions[1].range=SweepRange{SweepSampling::Points,false,0,.01,.01,2};
+    ASSERT_TRUE(w.Exec(Cmd::SetRunPlan::Make(plan)).value("ok",false));Panel panel(&w,4);
+    ASSERT_TRUE(Click(panel,"Recalculate"));Finish(w);
+    EXPECT_TRUE(w.response.value("ok",false))<<w.status;EXPECT_TRUE(w.Current().history.empty());EXPECT_TRUE(w.Current().selectedRun.empty());EXPECT_FALSE(w.Current().Iv()->points.empty());
+}
+TEST_F(PolishUi,ControlPanelFooterRemainsReachableInNarrowDock) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);Panel panel(&w,4);Frame(panel,190);Frame(panel,190);
+    const auto id=ImGui::FindWindowByName("Polish UI")->GetID("Run all checked");bool found=false;auto& io=ImGui::GetIO();
+    for(float y=40;y<930 && !found;y+=4){io.AddMousePosEvent(45,y);Frame(panel,190);Frame(panel,190);found=GImGui->HoveredId==id;}
+    EXPECT_TRUE(found);
+}
+TEST_F(PolishUi,PlotCtrlPCapturesLiveWithoutAddingComputeButtons) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);ASSERT_TRUE(w.Exec(Cmd::RecalculateLive::Make(ActionKind::Iv)).value("ok",false));Finish(w);
+    Panel panel(&w,10);Frame(panel,1100);Frame(panel,1100);ImGui::SetWindowFocus("Polish UI");
+    auto& io=ImGui::GetIO();io.AddKeyEvent(ImGuiMod_Ctrl,true);io.AddKeyEvent(ImGuiKey_P,true);Frame(panel,1100);
+    io.AddKeyEvent(ImGuiKey_P,false);io.AddKeyEvent(ImGuiMod_Ctrl,false);Frame(panel,1100);Finish(w);
+    EXPECT_EQ(w.Current().history.size(),1u);
+}
+TEST_F(PolishUi,EditingTagsWhileBandIsVisibleKeepsDocumentReferencesValid) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);w.autoRecalculate=w.autoRecalculateBand=false;
+    ASSERT_TRUE(w.Exec(Cmd::RecalculateLive::Make(ActionKind::Band)).value("ok",false));Finish(w);Panel panel(&w,5);
+    ASSERT_TRUE(Click(panel,"##device-properties-header"));Frame(panel,1100);
+    ImGuiWindow* popup=nullptr;for(auto* window:GImGui->Windows)if(window->Active && (window->Flags&ImGuiWindowFlags_Popup))popup=window;
+    ASSERT_NE(popup,nullptr);EXPECT_GE(popup->Size.x,420.f);auto& io=ImGui::GetIO();const auto id=ImHashStr("##tags",0,ImHashStr("Tags",0,popup->ID));bool found=false;
+    for(float y=popup->Pos.y;y<popup->Pos.y+popup->Size.y && !found;y+=4)for(float x=popup->Pos.x;x<popup->Pos.x+popup->Size.x && !found;x+=8){io.AddMousePosEvent(x,y);Frame(panel,1100);Frame(panel,1100);found=GImGui->HoveredId==id;}
+    ASSERT_TRUE(found);io.AddMouseButtonEvent(0,true);Frame(panel,1100);io.AddMouseButtonEvent(0,false);Frame(panel,1100);
+    io.AddInputCharactersUTF8("validation");Frame(panel,1100);io.AddKeyEvent(ImGuiKey_Enter,true);EXPECT_NO_THROW(Frame(panel,1100));io.AddKeyEvent(ImGuiKey_Enter,false);Frame(panel,1100);
+    EXPECT_EQ(w.Current().draft->classification.tags,(std::vector<std::string>{"validation"}));
+    ASSERT_TRUE(w.Exec(Cmd::Undo::With()).value("ok",false));EXPECT_TRUE(w.Current().draft->classification.tags.empty());
+}
+TEST_F(PolishUi,BatchKeepsReadableNumericColumnsInNarrowDock) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);Panel panel(&w,16);
+    for(float width:{405.f,1100.f}) {
+        for(int f=0;f<3;++f)Frame(panel,width);
+        const auto* window=ImGui::FindWindowByName("Polish UI");ASSERT_NE(window,nullptr);
+        const auto* table=GImGui->Tables.GetByKey(ImHashStr("Batch parameter table",0,window->ID));ASSERT_NE(table,nullptr);
+        for(int col:{2,3})EXPECT_GE(table->Columns[col].WidthGiven,150.f);
+        EXPECT_GE(table->Columns[4].WidthGiven,60.f);EXPECT_TRUE(table->Flags&ImGuiTableFlags_ScrollX);
     }
 }
 TEST_F(PolishUi,RunRangeKeepsReadableColumnsAtSavedDefaultAndWideWidths) {
@@ -295,8 +329,8 @@ TEST_F(PolishUi,PinnedStoredViewSurvivesEditsAndOffersBackToLive) {
     auto next=CreateRef<ProjectDraft>(*w.Current().draft);next->project.temperature_K=320;
     ASSERT_TRUE(w.Exec(Cmd::EditDocument::Make(next)).value("ok",false));Finish(w);
     EXPECT_EQ(w.Current().selectedRun,run);Panel panel(&w,5);
-    EXPECT_NE(Text(panel).find("Viewing stored run"),std::string::npos);
-    ASSERT_TRUE(Click(panel,"Back to Live"));EXPECT_TRUE(w.Current().selectedRun.empty());EXPECT_FALSE(w.Current().pinStoredView);
+    EXPECT_NE(Text(panel).find("STORED result"),std::string::npos);
+    ASSERT_TRUE(Click(panel,"###back-to-live","plot-toolbar","band"));EXPECT_TRUE(w.Current().selectedRun.empty());EXPECT_FALSE(w.Current().pinStoredView);
     EXPECT_EQ(w.Current().RunResult(run),stored);
 }
 TEST_F(PolishUi,BandOnlyOnEditLoadsAndTracksDeviceEdits) {
