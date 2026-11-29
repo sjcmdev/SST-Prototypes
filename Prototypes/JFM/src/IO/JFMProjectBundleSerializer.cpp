@@ -567,7 +567,16 @@ namespace SST::Prototypes::JFM
 					for (const JFMArrheniusFitLayout &fit : entry.fits)
 					{
 						YAML::Node fitNode;
-						fitNode["name"] = fit.name;
+						
+                        fitNode["slope"] = fit.slope;
+                        fitNode["intercept"] = fit.intercept;
+                        fitNode["slopeStd"] = fit.slopeStd;
+                        fitNode["interceptStd"] = fit.interceptStd;
+                        fitNode["rSquared"] = fit.rSquared;
+                        fitNode["eaEv"] = fit.eaEv;
+                        fitNode["eaStd"] = fit.eaStd;
+                        fitNode["prefactor"] = fit.prefactor;
+                        fitNode["name"] = fit.name;
 						fitNode["model_name"] = fit.modelName;
 						fitNode["model"] = fit.model;
 						fitNode["lower"] = fit.lower;
@@ -620,7 +629,16 @@ namespace SST::Prototypes::JFM
 						fit.model = ReadOr<int>(fitNode, "model", 0);
 						fit.lower = ReadOr<int>(fitNode, "lower", 0);
 						fit.upper = ReadOr<int>(fitNode, "upper", 0);
-						fit.color = ReadColor(fitNode["color"], fit.color);
+						
+                        fit.slope = ReadOr<double>(fitNode, "slope", 0);
+                        fit.intercept = ReadOr<double>(fitNode, "intercept", 0);
+                        fit.slopeStd = ReadOr<double>(fitNode, "slopeStd", 0);
+                        fit.interceptStd = ReadOr<double>(fitNode, "interceptStd", 0);
+                        fit.rSquared = ReadOr<double>(fitNode, "rSquared", 0);
+                        fit.eaEv = ReadOr<double>(fitNode, "eaEv", 0);
+                        fit.eaStd = ReadOr<double>(fitNode, "eaStd", 0);
+                        fit.prefactor = ReadOr<double>(fitNode, "prefactor", 0);
+                        fit.color = ReadColor(fitNode["color"], fit.color);
 						fit.lineWeight = ReadOr<float>(fitNode, "line_weight", fit.lineWeight);
 						fit.visible = ReadOr<bool>(fitNode, "visible", true);
 						entry.fits.push_back(std::move(fit));

@@ -248,6 +248,7 @@ namespace SST::Prototypes::JFM
 
 	struct JFMArrheniusFitLayout
 	{
+        double slope = 0, intercept = 0, slopeStd = 0, interceptStd = 0, rSquared = 0, eaEv = 0, eaStd = 0, prefactor = 0;
 		std::string name;
 		std::string modelName;
 		int model = 0;

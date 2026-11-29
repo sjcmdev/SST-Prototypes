@@ -1107,6 +1107,31 @@ namespace SST::Prototypes::JFM
 		return changed;
 	}
 
+    bool JFMWorkspaceStore::SetTemperature(ProjectHandle handle, const std::vector<CharacteristicId> &ids, double temperatureK)
+    {
+        if (!std::isfinite(temperatureK) || temperatureK <= 0) return false;
+        std::scoped_lock lock(m_Mutex);
+        auto document = findDocumentLocked(handle);
+        if (!document) return false;
+        bool changed = false;
+        for (auto id : ids)
+            if (auto info = findInfoLocked(document->get(), id))
+            {
+                info->get().temperatureK = temperatureK;
+                info->get().temperatureSource = "manual";
+                info->get().qc.hasMissingTemperature = false;
+                // Invalidate pending results and curves computed at the old temperature.
+                if (info->get().prefit) { info->get().prefit->parameters.clear(); info->get().prefit->status = "queued"; }
+                info->get().fit.reset(); info->get().monteCarlo.reset();
+                document->get().prefitCurves.erase(id); document->get().fitCurves.erase(id);
+                document->get().monteCarloResults.erase(id);
+                ++document->get().prefitGenerations[id]; ++document->get().fitGenerations[id];
+                ++document->get().monteCarloGenerations[id];
+                changed = true;
+            }
+        if (changed) bumpRevisionLocked(document->get());
+        return changed;
+    }
 	bool JFMWorkspaceStore::SetCharacteristicMetadata(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string key, std::string value)
 	{
 		if (key.empty())

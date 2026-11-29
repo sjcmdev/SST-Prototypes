@@ -8339,6 +8339,123 @@
       "sha256": "566ab6d5eff521ca543e1abd698a3e34e9c60d0cace51ed584d341aaebc2dad5",
       "count": 1,
       "reason": "Embedded Python initialization edge: set the portable bundled interpreter home via the Python C API."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 279,
+      "code": "nb::dict response;",
+      "sha256": "517c81969abe27ff8089fe61bba2a27c2062728c02975073facb261e1871fabd",
+      "count": 1,
+      "reason": "Python binding edge: typed Arrhenius/light analysis inputs and results, temperature through the registered project edit command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 286,
+      "code": "}, nb::arg(\"project_id\"), nb::arg(\"characteristic_ids\"), nb::arg(\"temperature_K\"));",
+      "sha256": "cb96b17581100c637ca4b0484d0f282bd18698ffeea5162e868b7d23a3e66233",
+      "count": 1,
+      "reason": "Python binding edge: typed Arrhenius/light analysis inputs and results, temperature through the registered project edit command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 286,
+      "code": "}, nb::arg(\"project_id\"), nb::arg(\"characteristic_ids\"), nb::arg(\"temperature_K\"));",
+      "sha256": "cb96b17581100c637ca4b0484d0f282bd18698ffeea5162e868b7d23a3e66233",
+      "count": 1,
+      "reason": "Python binding edge: typed Arrhenius/light analysis inputs and results, temperature through the registered project edit command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 286,
+      "code": "}, nb::arg(\"project_id\"), nb::arg(\"characteristic_ids\"), nb::arg(\"temperature_K\"));",
+      "sha256": "cb96b17581100c637ca4b0484d0f282bd18698ffeea5162e868b7d23a3e66233",
+      "count": 1,
+      "reason": "Python binding edge: typed Arrhenius/light analysis inputs and results, temperature through the registered project edit command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 289,
+      "code": "const auto m=AnalyzeJFMLight(data); nb::dict response; response[\"ok\"]=static_cast<bool>(m);",
+      "sha256": "63b86312d498861f539108277df68d54dedce40b0a5986a55235e0d091f3614b",
+      "count": 1,
+      "reason": "Python binding edge: typed Arrhenius/light analysis inputs and results, temperature through the registered project edit command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 293,
+      "code": "}, nb::arg(\"voltage_V\"), nb::arg(\"current_A\"));",
+      "sha256": "b16f27cff674cefa1743cc3870782576a4c1cacf59d61d8b9ae484b60fc60a25",
+      "count": 1,
+      "reason": "Python binding edge: typed Arrhenius/light analysis inputs and results, temperature through the registered project edit command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 293,
+      "code": "}, nb::arg(\"voltage_V\"), nb::arg(\"current_A\"));",
+      "sha256": "b16f27cff674cefa1743cc3870782576a4c1cacf59d61d8b9ae484b60fc60a25",
+      "count": 1,
+      "reason": "Python binding edge: typed Arrhenius/light analysis inputs and results, temperature through the registered project edit command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 295,
+      "code": "nb::dict response; response[\"ok\"]=false;",
+      "sha256": "a116fad3ddf7e32341ef04751fd92c9367b82d2c9304acbedd71feeec8ef9dbb",
+      "count": 1,
+      "reason": "Python binding edge: typed Arrhenius/light analysis inputs and results, temperature through the registered project edit command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 305,
+      "code": "}, nb::arg(\"x_1000_per_K_or_T_K\"), nb::arg(\"y\"), nb::arg(\"sigma\"), nb::arg(\"excluded\"), nb::arg(\"quantity\"));",
+      "sha256": "c2165b74efbbe928e9ad150404d9951d9684b8722eb97d3c5848c9066317211b",
+      "count": 1,
+      "reason": "Python binding edge: typed Arrhenius/light analysis inputs and results, temperature through the registered project edit command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 305,
+      "code": "}, nb::arg(\"x_1000_per_K_or_T_K\"), nb::arg(\"y\"), nb::arg(\"sigma\"), nb::arg(\"excluded\"), nb::arg(\"quantity\"));",
+      "sha256": "c2165b74efbbe928e9ad150404d9951d9684b8722eb97d3c5848c9066317211b",
+      "count": 1,
+      "reason": "Python binding edge: typed Arrhenius/light analysis inputs and results, temperature through the registered project edit command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 305,
+      "code": "}, nb::arg(\"x_1000_per_K_or_T_K\"), nb::arg(\"y\"), nb::arg(\"sigma\"), nb::arg(\"excluded\"), nb::arg(\"quantity\"));",
+      "sha256": "c2165b74efbbe928e9ad150404d9951d9684b8722eb97d3c5848c9066317211b",
+      "count": 1,
+      "reason": "Python binding edge: typed Arrhenius/light analysis inputs and results, temperature through the registered project edit command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 305,
+      "code": "}, nb::arg(\"x_1000_per_K_or_T_K\"), nb::arg(\"y\"), nb::arg(\"sigma\"), nb::arg(\"excluded\"), nb::arg(\"quantity\"));",
+      "sha256": "c2165b74efbbe928e9ad150404d9951d9684b8722eb97d3c5848c9066317211b",
+      "count": 1,
+      "reason": "Python binding edge: typed Arrhenius/light analysis inputs and results, temperature through the registered project edit command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 305,
+      "code": "}, nb::arg(\"x_1000_per_K_or_T_K\"), nb::arg(\"y\"), nb::arg(\"sigma\"), nb::arg(\"excluded\"), nb::arg(\"quantity\"));",
+      "sha256": "c2165b74efbbe928e9ad150404d9951d9684b8722eb97d3c5848c9066317211b",
+      "count": 1,
+      "reason": "Python binding edge: typed Arrhenius/light analysis inputs and results, temperature through the registered project edit command."
     }
   ],
   "known-debt": [

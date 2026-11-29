@@ -10,6 +10,8 @@
 #include <cmath>
 #include "IO/JFMFitJobs.hpp"
 #include "Analysis/JFMFitEngine.hpp"
+#include "Analysis/JFMArrheniusAnalysis.hpp"
+#include "App/JFMCommands.hpp"
 #include "Events/JFMEvents.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
@@ -273,6 +275,34 @@ NB_MODULE(sst_jfm, module)
     SST::PlotEditingPython::Bind<SST::Prototypes::JFM::JFMPlotDocument>(module);
 	using namespace SST::Prototypes::JFM;
 	module.attr("schema_version") = JFMProjectSchemaVersion;
+    module.def("set_temperature", [](ProjectHandle project, std::vector<CharacteristicId> ids, double kelvin) {
+        nb::dict response;
+        if (!std::isfinite(kelvin) || kelvin <= 0) { response["ok"]=false; response["error_code"]="invalid_temperature"; return response; }
+        SST::CommandContext context; context.Set("project", project); context.Set("characteristic_ids", std::move(ids)); context.Set("temperature_K", kelvin);
+        const auto result = FitCommands()->Execute(SST::CommandID{JFMSetTemperatureCommandId}, std::move(context));
+        response["ok"]=static_cast<bool>(result);
+        if (!result) response["error_code"]="temperature_command_failed";
+        return response;
+    }, nb::arg("project_id"), nb::arg("characteristic_ids"), nb::arg("temperature_K"));
+    module.def("light_metrics", [](std::vector<double> voltage, std::vector<double> current) {
+        JFMCharacteristicData data; data.voltage=std::move(voltage); data.current=std::move(current);
+        const auto m=AnalyzeJFMLight(data); nb::dict response; response["ok"]=static_cast<bool>(m);
+        if (!m) { response["error_code"]="light_metrics_unavailable"; return response; }
+        response["Voc_V"]=m->vocV; response["Isc_A"]=m->iscA; response["Pmax_W"]=m->pmaxW;
+        response["Vmp_V"]=m->vmpV; response["Imp_A"]=m->impA; response["FF"]=m->ff; return response;
+    }, nb::arg("voltage_V"), nb::arg("current_A"));
+    module.def("arrhenius_linear_fit", [](std::vector<double> x, std::vector<double> y, std::vector<double> sigma, std::vector<bool> excluded, const std::string &quantity) {
+        nb::dict response; response["ok"]=false;
+        if (x.size()!=y.size() || (!sigma.empty() && sigma.size()!=x.size()) || (!excluded.empty() && excluded.size()!=x.size()) ||
+            (quantity!="ln_I0" && quantity!="A_ln_I0" && quantity!="Voc")) { response["error_code"]="invalid_input"; return response; }
+        std::vector<JFMArrheniusPoint> points;
+        for (std::size_t n=0;n<x.size();++n) { JFMArrheniusPoint p; p.x=x[n]; p.y=y[n]; if (!sigma.empty()) p.uncertainty=sigma[n]; p.excluded=!excluded.empty() && excluded[n]; points.push_back(p); }
+        auto q=quantity=="Voc" ? JFMArrheniusQuantity::Voc : quantity=="ln_I0" ? JFMArrheniusQuantity::LnI0 : JFMArrheniusQuantity::ALnI0;
+        const auto f=FitJFMArrhenius(points,q);
+        if (!f) { response["error_code"]="insufficient_fit_points"; return response; }
+        response["ok"]=true; response["slope"]=f->slope; response["intercept"]=f->intercept; response["slope_std"]=f->slopeStd;
+        response["intercept_std"]=f->interceptStd; response["R_squared"]=f->rSquared; response["Ea_eV"]=f->eaEv; response["Ea_std_eV"]=f->eaStd; response["prefactor"]=f->prefactor; return response;
+    }, nb::arg("x_1000_per_K_or_T_K"), nb::arg("y"), nb::arg("sigma"), nb::arg("excluded"), nb::arg("quantity"));
     module.def("plot", [](nb::dict request) -> nb::object {
         auto json = nb::module_::import_("json");
         auto response = [&](const nlohmann::json &value) -> nb::object {

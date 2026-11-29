@@ -1173,6 +1173,19 @@ namespace SST::Prototypes::JFM
 					}};
 			});
 
+        registerEditCommand(registry,
+            CommandMeta{CommandID{JFMSetTemperatureCommandId}, "Set Temperature", "JFM", "Set selected temperatures in K.", {}, CommandFlags::Undoable},
+            workspace, [workspace, eventBus](CommandContext &context) {
+                const auto project = projectFromContext(workspace, context);
+                auto ids = workspace->GetSelectedCharacteristicIds();
+                if (auto value = context.TryGet<std::vector<CharacteristicId>>("characteristic_ids")) ids = *value;
+                const double temperature = context.TryGet<double>("temperature_K") ? *context.TryGet<double>("temperature_K") : 0;
+                return JFMProjectEditRequest{project, "Set temperature", [ids, temperature](JFMWorkspaceStore &store, ProjectHandle handle) {
+                    if (!std::isfinite(temperature) || temperature <= 0) return Result<void>{StructuredError{ErrorCategory::Validation, Severity::Error, "Invalid temperature", "Temperature must be positive and finite.", "Enter kelvin.", "JFM", "jfm.temperature"}};
+                    store.SetTemperature(handle, ids, temperature);
+                    return Result<void>{};
+                }, [eventBus, project, ids]() { if (eventBus && !ids.empty()) eventBus->Queue(PrefitRequested{project, ids}); }};
+            });
 		registerEditCommand(
 			registry,
 			CommandMeta{CommandID{JFMSetFitRangeCommandId}, "Set Fit Range", "JFM", "Set a manual fit range for one characteristic.", {}, CommandFlags::Undoable | CommandFlags::HiddenFromPalette},

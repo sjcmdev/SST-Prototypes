@@ -1669,7 +1669,9 @@ namespace SST::Prototypes::JFM
 				ImGui::TableSetColumnIndex(1);
 				ImGui::TextWrapped("%s", value.c_str());
 				ImGui::TableSetColumnIndex(2);
-				if (name == "T" || name == "temperature_K")
+				if (info->metadata.contains("variable_source." + name))
+                    ImGui::TextUnformatted(info->metadata.at("variable_source." + name).c_str());
+                else if (name == "T" || name == "temperature_K")
 					ImGui::TextUnformatted("parser temperature extraction");
 				else if (name == "source_path")
 					ImGui::TextUnformatted("full source path");

@@ -317,7 +317,16 @@ namespace SST::Prototypes::JFM
 		}
 
 		ImGui::Text("Selected: %d", static_cast<int>(ids.size()));
-		RenderModelControls(project, ids);
+		        if (!m_TemperatureHeld) m_TemperatureK = static_cast<float>(activeRecord->info.temperatureK.value_or(300));
+        ImGui::TextUnformatted("Temperature"); ImGui::SameLine();
+        ImGui::DragFloat("##manual_temperature_K", &m_TemperatureK, 0.2f, 0.01f, 10000.0f, "%.2f K", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Apply temperature to all selected characteristics. Ctrl+click for exact kelvin. One undo step on release; invalidates old fits and runs prefit.");
+        m_TemperatureHeld = ImGui::IsItemActive();
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            CommandContext context; context.Set("project", project); context.Set("characteristic_ids", ids);
+            context.Set("temperature_K", static_cast<double>(m_TemperatureK)); Execute(JFMSetTemperatureCommandId, std::move(context));
+        }
+        RenderModelControls(project, ids);
         RenderSolverControls(project, ids, activeRecord->info);
 		RenderPrefitDisplayControls();
 		RenderColorControls(project, ids, activeRecord->info);

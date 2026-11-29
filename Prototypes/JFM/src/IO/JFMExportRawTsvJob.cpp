@@ -35,7 +35,7 @@ namespace SST::Prototypes::JFM::Detail
 		output << "voltage\t" << (data.currentDensity.empty() ? "current" : "current_density") << '\n';
 		for (std::size_t index = 0; index < count; ++index)
 			output << data.voltage[index] << '\t' << y[index] << '\n';
-		text = output.str();
+		        text = output.str();
 		return true;
 	}
 
@@ -96,7 +96,20 @@ namespace SST::Prototypes::JFM::Detail
 			}
 			output << '\n';
 		}
-		text = output.str();
+		        output << "\nname\tsource\tVoc_V\tIsc_A\tPmax_W\tVmp_V\tImp_A\tFF\n";
+        for (const auto &record : characteristics) {
+            const auto data = record.data ? AnalyzeJFMLight(*record.data) : std::nullopt;
+            if (!data) continue;
+            const auto model = AnalyzeJFMModelLight(record);
+            const auto row = [&](const char *source, const std::optional<JFMLightMetrics> &m) {
+                output << record.info.name << '\t' << source;
+                if (m) output << '\t' << m->vocV << '\t' << m->iscA << '\t' << m->pmaxW << '\t' << m->vmpV << '\t' << m->impA << '\t' << m->ff;
+                else output << "\tn/a\tn/a\tn/a\tn/a\tn/a\tn/a";
+                output << '\n';
+            };
+            row("data", data); row("model", model);
+        }
+        text = output.str();
 		return true;
 	}
 } // namespace SST::Prototypes::JFM::Detail

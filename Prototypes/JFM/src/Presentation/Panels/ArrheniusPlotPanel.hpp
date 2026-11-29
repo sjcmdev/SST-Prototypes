@@ -13,12 +13,13 @@
 #include <string>
 #include <vector>
 
+namespace SST { class CommandRegistry; }
 namespace SST::Prototypes::JFM
 {
 	class ArrheniusPlotPanel final : public IPanel
 	{
 	public:
-		explicit ArrheniusPlotPanel(Ref<JFMWorkspaceStore> store);
+		explicit ArrheniusPlotPanel(Ref<JFMWorkspaceStore> store, WeakRef<CommandRegistry> registry = {});
 
 		[[nodiscard]] Ref<IPanel> Clone() const override;
 		void Render() override;
@@ -31,7 +32,7 @@ namespace SST::Prototypes::JFM
 			int model = 0;
 			int lower = 0;
 			int upper = 0;
-			double slope = 0.0;
+			double rSquared = 0.0; double slope = 0.0;
 			double intercept = 0.0;
 			double eaEv = 0.0;
 			double egEv = 0.0;
@@ -130,7 +131,8 @@ namespace SST::Prototypes::JFM
 		void RestoreLayoutDocument(const JFMArrheniusLayoutDocument &layout);
 		void PersistLayout(ProjectHandle projectHandle) const;
 
-		Ref<JFMWorkspaceStore> m_Store;
+		WeakRef<CommandRegistry> m_CommandRegistry;
+        Ref<JFMWorkspaceStore> m_Store;
 		int m_SourceMode = 0;
 		int m_SelectedSeries = 0;
 		int m_SelectedGroup = 0;

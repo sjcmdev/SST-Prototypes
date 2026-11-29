@@ -33,7 +33,9 @@ namespace SST::Prototypes::JFM
         void OnContentSkipped() override;
 
 	private:
-		void Execute(const char *commandId, CommandContext context = {}) const;
+		float m_TemperatureK = 300.0f;
+        bool m_TemperatureHeld = false;
+        void Execute(const char *commandId, CommandContext context = {}) const;
 		void FinishRangeUndoGroup(bool cancel = false);
 		void FinishTunedUndoGroup(bool cancel = false);
 		void ResetTuning(ProjectHandle project, const std::vector<CharacteristicId> &ids);

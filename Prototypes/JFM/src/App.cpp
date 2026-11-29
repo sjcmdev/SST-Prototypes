@@ -82,7 +82,7 @@ namespace SST
 		panelIds.monteCarloCurves = editorLayer.RegisterPanel<MonteCarloCurvesPanel>(
 			workspace,
 			application.GetEventBusRef());
-		panelIds.arrhenius = editorLayer.RegisterPanel<ArrheniusPlotPanel>(workspace);
+		panelIds.arrhenius = editorLayer.RegisterPanel<ArrheniusPlotPanel>(workspace, application.GetRuntimeServices().commandRegistry);
 		// Keep analysis tools available from View without occupying the startup plot dock.
 		for (auto id : {panelIds.details, panelIds.control, panelIds.monteCarloSettings, panelIds.arrhenius})
 			if (auto panel = editorLayer.FindPanel(id).lock()) panel->SetVisible(false);
