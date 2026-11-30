@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "Presentation/Panels/WindowWorkspace.hpp"
+#include "Presentation/Panels/HostedEditorWindow.hpp"
 #include "Core/Undo/UndoStack.hpp"
 #include "Vendor/ImGui/imgui.h"
 #include "Vendor/ImGui/imgui_internal.h"
@@ -56,6 +57,7 @@ namespace SST
             ImGui::GetIO().DeltaTime = 1.0f / 60;
             ImGui::NewFrame();
             ImGui::DockSpaceOverViewport(ImGui::GetMainViewport()->ID);
+            workspace->RenderDockZones();
             const auto entries = panels.Entries();
             for (const auto &entry : entries) entry.panel->Render();
             workspace->RenderOverlays(); ImGui::Render();
@@ -383,7 +385,7 @@ namespace SST
         frame(); const auto before = workspace->Save(); workspace->FreezeSettings(); panels.Clear();
         const std::string ini = ImGui::SaveIniSettingsToMemory();
         EXPECT_NE(ini.find("sst-window-"), std::string::npos);
-        EXPECT_NE(ini.find("\\\"type\\\":\\\"chrome\\\""), std::string::npos);
+        EXPECT_NE(ini.find("\"type\":\"chrome\""), std::string::npos);
     }
     TEST_F(WindowChromeTest, CoreCycleFocusSurvivesThePreviouslyFocusedWindowRenderingFirst)
     {
@@ -406,10 +408,68 @@ namespace SST
 
     TEST_F(WindowChromeTest, MigratedPanelRetainsLegacyIniPlacement)
     {
+        HostedEditorWindow log("Logging Panel");EXPECT_EQ(log.Capabilities().kind,PanelKind::Tool);EXPECT_EQ(log.Capabilities().home,DockZone::Bottom);
         ImGui::LoadIniSettingsFromMemory("[Window][Chrome]\nPos=123,89\nSize=410,300\nCollapsed=0\n\n");
         frame(); frame();
         EXPECT_FLOAT_EQ(gui(a)->Pos.x, 123); EXPECT_FLOAT_EQ(gui(a)->Pos.y, 89);
         EXPECT_FLOAT_EQ(gui(a)->SizeFull.x, 410); EXPECT_FLOAT_EQ(gui(a)->SizeFull.y, 300);
     }
 
+}
+namespace SST {
+TEST_F(WindowChromeTest, DockZonesTileOnlyMainAndRestoreHomes) {
+    workspace->EnableDockZones();
+    std::vector<WindowId> documents;
+    for(int i=0;i<5;++i)documents.push_back(panels.Add<ScrollWindow>(WindowCapabilities{.kind=PanelKind::Document,.home=DockZone::Main}));
+    frame();workspace->BuildDefaultDockZones();frame();frame();
+    const auto left=workspace->ZoneNode(DockZone::Left),right=workspace->ZoneNode(DockZone::Right),bottom=workspace->ZoneNode(DockZone::Bottom);
+    for(auto action:{WindowAction::TileVertical,WindowAction::TileHorizontal,WindowAction::TileGrid,WindowAction::Tabbed}) {
+        const auto side=ImGui::DockBuilderGetNode(left)->SizeRef;
+        ASSERT_TRUE(workspace->Execute({action}));frame();frame();
+        std::set<ImGuiID> leaves;
+        for(auto id:documents) {
+            auto *node=gui(id)->DockNode;ASSERT_NE(node,nullptr);
+            EXPECT_EQ(ImGui::DockNodeGetRootNode(node)->ID,WindowWorkspace::MainDockId);leaves.insert(node->ID);
+        }
+        EXPECT_EQ(leaves.size(),action==WindowAction::Tabbed?1u:5u);
+        EXPECT_EQ(workspace->ZoneNode(DockZone::Left),left);EXPECT_EQ(workspace->ZoneNode(DockZone::Right),right);EXPECT_EQ(workspace->ZoneNode(DockZone::Bottom),bottom);
+        EXPECT_EQ(ImGui::DockBuilderGetNode(left)->SizeRef.x,side.x);
+    }
+    ASSERT_TRUE(undo->Undo());frame();frame();
+    {std::set<ImGuiID> leaves;for(auto id:documents)leaves.insert(gui(id)->DockId);EXPECT_EQ(leaves.size(),5u);}
+    ASSERT_TRUE(undo->Redo());frame();frame();
+    {std::set<ImGuiID> leaves;for(auto id:documents)leaves.insert(gui(id)->DockId);EXPECT_EQ(leaves.size(),1u);}
+    for(auto zone:{DockZone::Main,DockZone::Left,DockZone::Right,DockZone::Bottom,DockZone::Float}) {
+        WindowRequest request{WindowAction::MoveTo,documents[0]};request.zone=zone;ASSERT_TRUE(workspace->Execute(request));frame();frame();EXPECT_EQ(workspace->ZoneOf(*workspace->Find(documents[0])),zone);
+    }
+    ASSERT_TRUE(workspace->Execute({WindowAction::ResetLayout}));frame();frame();
+    for(auto id:documents)EXPECT_EQ(workspace->ZoneOf(*workspace->Find(id)),DockZone::Main);
+    EXPECT_EQ(workspace->ZoneOf(*workspace->Find(a)),DockZone::Left);
+}
+TEST_F(WindowChromeTest, DockZonePinAndNamedWorkspacesRoundTrip) {
+    workspace->EnableDockZones();workspace->RegisterBuiltinWorkspace("Simulation",{},b);
+    frame();workspace->BuildDefaultDockZones();frame();frame();
+    WindowRequest pin{WindowAction::ToggleZonePin};pin.zone=DockZone::Left;ASSERT_TRUE(workspace->Execute(pin));frame();frame();
+    EXPECT_FALSE(workspace->IsZonePinned(DockZone::Left));
+    frame();EXPECT_LT(ImGui::DockBuilderGetNode(workspace->ZoneNode(DockZone::Left))->Size.x,45);
+    ASSERT_TRUE(workspace->Execute({WindowAction::Activate,a}));frame();frame();
+    EXPECT_EQ(gui(a)->DockId,0u);EXPECT_TRUE(gui(a)->Flags&ImGuiWindowFlags_NoDocking);
+    WindowRequest save{WindowAction::SaveWorkspace};save.shortName="Saved";ASSERT_TRUE(workspace->Execute(save));
+    ASSERT_TRUE(workspace->Execute(pin));frame();
+    WindowRequest load{WindowAction::LoadWorkspace};load.shortName="Saved";ASSERT_TRUE(workspace->Execute(load));frame();EXPECT_FALSE(workspace->IsZonePinned(DockZone::Left));
+    WindowRequest rename{WindowAction::RenameWorkspace};rename.shortName="Saved";rename.longName="Renamed";ASSERT_TRUE(workspace->Execute(rename));
+    const std::string ini=ImGui::SaveIniSettingsToMemory();
+    ASSERT_TRUE(workspace->Execute(pin));ImGui::LoadIniSettingsFromMemory(ini.c_str());frame();EXPECT_FALSE(workspace->IsZonePinned(DockZone::Left));
+    load.shortName="Renamed";ASSERT_TRUE(workspace->Execute(load));
+    WindowRequest remove{WindowAction::DeleteWorkspace};remove.shortName="Renamed";ASSERT_TRUE(workspace->Execute(remove));EXPECT_FALSE(workspace->Execute(load));
+    load.shortName="Simulation";ASSERT_TRUE(workspace->Execute(load));frame();EXPECT_TRUE(workspace->IsZonePinned(DockZone::Left));EXPECT_EQ(workspace->Capture().active,b);
+}
+}
+namespace SST {
+TEST_F(WindowChromeTest, DocumentActivationSelectsTheDockTab) {
+    dockBoth();ASSERT_TRUE(workspace->Execute({WindowAction::Activate,a}));frame();frame();
+    EXPECT_EQ(gui(a)->DockNode->TabBar->SelectedTabId,gui(a)->TabId);
+    ASSERT_TRUE(commands->Execute(CommandID{"window.next"}));frame();frame();
+    EXPECT_EQ(gui(b)->DockNode->TabBar->SelectedTabId,gui(b)->TabId);
+}
 }

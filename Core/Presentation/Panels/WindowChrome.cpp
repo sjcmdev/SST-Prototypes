@@ -42,6 +42,12 @@ namespace SST
                 if (auto *settings = ImGui::FindWindowSettingsByID(ImHashStr(name.c_str()))) settings->WantDelete = true;
         }
         if (!IsVisible() || m_State.mode == WindowMode::Minimized) { OnContentSkipped(); return; }
+        if(workspace && workspace->HasDockZones() && !m_State.dockId &&
+            !ImGui::FindWindowByName(ImGuiName().c_str()) && !ImGui::FindWindowSettingsByID(ImHashStr(ImGuiName().c_str()))) {
+            m_State.dockId=workspace->ZoneNode(m_Capabilities.home);m_ApplyGeometry=true;
+        }
+        const bool autoHidden = workspace && workspace->HasDockZones() && !workspace->IsZonePinned(workspace->ZoneOf(*this));
+        if (autoHidden && !workspace->PrepareAutoHide(*this)) { OnContentSkipped(); return; }
         auto *viewport = ImGui::GetMainViewport();
         const bool maximized = m_State.mode == WindowMode::Maximized;
         const bool locked = workspace && workspace->IsLocked();
@@ -51,16 +57,18 @@ namespace SST
         if (m_State.pinned || locked || maximized) flags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
         if (maximized || ((m_State.pinned || locked) && m_State.dockId == 0)) flags |= ImGuiWindowFlags_NoDocking;
         if (!m_Capabilities.dockable) flags |= ImGuiWindowFlags_NoDocking;
+        if (autoHidden) flags |= ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings;
         if (IsDirty()) flags |= ImGuiWindowFlags_UnsavedDocument;
         ImGuiWindowClass windowClass;
         if (locked || m_State.pinned)
             windowClass.DockNodeFlagsOverrideSet = int(ImGuiDockNodeFlags_NoDocking) | int(ImGuiDockNodeFlags_NoResize) | int(ImGuiDockNodeFlags_NoUndocking);
         ImGui::SetNextWindowClass(&windowClass);
-        if (maximized)
+        if (autoHidden) {}
+        else if (maximized)
         {
             ImVec2 position=viewport->WorkPos;
             ImVec2 size{viewport->WorkSize.x,std::max(1.0f,viewport->WorkSize.y-ImGui::GetFrameHeightWithSpacing())};
-            auto *central=ImGui::DockBuilderGetCentralNode(m_State.dockId);
+            auto *central=workspace && workspace->HasDockZones() && m_Capabilities.kind==PanelKind::Document ? ImGui::DockBuilderGetNode(WindowWorkspace::MainDockId) : ImGui::DockBuilderGetCentralNode(m_State.dockId);
             if(!central)for(const auto& entry:GImGui->DockContext.Nodes.Data)
                 if(auto *node=static_cast<ImGuiDockNode*>(entry.val_p);node && node->IsDockSpace() && node->CentralNode && node->HostWindow && node->HostWindow->Viewport==viewport) {central=node->CentralNode;break;}
             if(central && central->Size.x>0 && central->Size.y>0) {position=central->Pos;size=central->Size;}
@@ -115,7 +123,7 @@ namespace SST
             }
         }
         if (workspace && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) workspace->SetActive(m_Id);
-        if (!maximized && !m_State.pinned && !m_ApplyGeometry)
+        if (!autoHidden && !maximized && !m_State.pinned && !m_ApplyGeometry)
         {
             m_State.x = window->Pos.x; m_State.y = window->Pos.y;
             m_State.width = window->SizeFull.x; m_State.height = window->SizeFull.y;
@@ -199,6 +207,113 @@ namespace SST
         if (maximized) window->DockId = m_State.dockId; // Preserve the native INI reference as well as Core state.
     }
 
+    bool WindowWorkspace::PrepareAutoHide(EditorWindow &window)
+    {
+        const auto zone=ZoneOf(window);
+        m_AutoHidden[window.GetId()]=zone;
+        if (m_SlideOut!=window.GetId()) return false;
+        auto *main=ImGui::DockBuilderGetNode(MainDockId);
+        if (!main) return false;
+        auto pos=main->Pos,size=main->Size;
+        if(zone==DockZone::Bottom){size.y=std::min(size.y,280.f);pos.y+=main->Size.y-size.y;}
+        else {size.x=std::min(size.x,360.f);if(zone==DockZone::Right)pos.x+=main->Size.x-size.x;}
+        ImGui::SetNextWindowDockID(0,ImGuiCond_Always);
+        ImGui::SetNextWindowPos(pos);ImGui::SetNextWindowSize(size);
+        return true;
+    }
+    void WindowWorkspace::RenderDockZones()
+    {
+        if(!m_Zones)return;
+        if(!m_RestoreDockTree.empty()) {
+            const auto tree=std::exchange(m_RestoreDockTree,{});
+            ImGui::DockBuilderRemoveNode(ImGui::GetMainViewport()->ID);ImGui::DockBuilderRemoveNode(MainDockId);
+            for(const auto &saved:tree) {
+                ImGui::DockBuilderAddNode(saved.id,saved.flags & ~ImGuiDockNodeFlags_CentralNode);
+                auto *node=ImGui::DockBuilderGetNode(saved.id);node->SetLocalFlags(saved.flags);node->SplitAxis=ImGuiAxis(saved.axis);
+                node->Pos={saved.x,saved.y};node->Size={saved.width,saved.height};node->SizeRef={saved.refX,saved.refY};
+            }
+            for(const auto &saved:tree) {
+                auto *node=ImGui::DockBuilderGetNode(saved.id);node->ParentNode=ImGui::DockBuilderGetNode(saved.parent);
+                for(int i=0;i<2;++i)node->ChildNodes[i]=ImGui::DockBuilderGetNode(saved.children[i]);
+            }
+            ImGui::DockBuilderDockWindow("###sst-main-area",m_ZoneNodes[0]);
+            for(auto &w:Windows())if(w->GetState().dockId)ImGui::DockBuilderDockWindow(w->ImGuiName().c_str(),w->GetState().dockId);
+            ImGui::DockBuilderFinish(ImGui::GetMainViewport()->ID);ImGui::DockBuilderFinish(MainDockId);
+        }
+        if(!m_LoadBuiltinRequested.empty()){WindowRequest r{WindowAction::LoadWorkspace};r.shortName=std::exchange(m_LoadBuiltinRequested,{});(void)WorkspaceOperation(r);}
+        if(m_BuildZonesRequested)BuildDefaultDockZones();
+        if(m_ArrangeRequested){const auto action=*m_ArrangeRequested;m_ArrangeRequested.reset();(void)ArrangeDocuments(action);}
+        if(!ImGui::DockBuilderGetNode(MainDockId))return;
+        const auto windows=Windows();
+        for(auto &w:windows)w->m_Workspace=weak_from_this();
+        for(auto it=m_AutoHidden.begin();it!=m_AutoHidden.end();) {
+            if(IsZonePinned(it->second)) {
+                if(auto w=Find(it->first)){auto s=w->GetState();s.dockId=ZoneNode(it->second);w->ApplyState(s);}
+                it=m_AutoHidden.erase(it);
+            } else ++it;
+        }
+        ImGuiWindowClass hostClass;hostClass.DockNodeFlagsOverrideSet=ImGuiDockNodeFlags_NoTabBar;
+        ImGui::SetNextWindowClass(&hostClass);
+        ImGui::SetNextWindowDockID(m_ZoneNodes[0],ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(0,0));
+        ImGui::Begin("Main area###sst-main-area",nullptr,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::DockSpace(MainDockId,ImVec2(0,0),ImGuiDockNodeFlags_None);
+        ImGui::End();ImGui::PopStyleVar();
+        if(m_SlideOut && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId)) {
+            auto w=Find(m_SlideOut);auto *native=w?ImGui::FindWindowByName(w->ImGuiName().c_str()):nullptr;
+            if(native && !native->Rect().Contains(ImGui::GetMousePos()))m_SlideOut=0;
+        }
+        for(int i=0;i<3;++i) {
+            const auto zone=DockZone(i+1);
+            auto *node=ImGui::DockBuilderGetNode(ZoneNode(zone));if(!node)continue;
+            const bool collapsed=!m_ZonePinned[i];
+            if(collapsed!=m_ZoneCollapsed[i] && node->ParentNode) {
+                const auto axis=zone==DockZone::Bottom?ImGuiAxis_Y:ImGuiAxis_X;
+                auto *sibling=node->ParentNode->ChildNodes[node->ParentNode->ChildNodes[0]==node?1:0];
+                const float total=node->SizeRef[axis]+sibling->SizeRef[axis];
+                if(collapsed && node->Size[axis]>45)m_ZoneExtent[i]=node->Size[axis];
+                node->SizeRef[axis]=collapsed?ImGui::GetFrameHeight()+8:std::min(m_ZoneExtent[i],total*.6f);
+                sibling->SizeRef[axis]=std::max(1.f,total-node->SizeRef[axis]);
+                node->WantLockSizeOnce=false;sibling->WantLockSizeOnce=false;m_ZoneCollapsed[i]=collapsed;
+            }
+            if(collapsed) {
+                ImGui::SetNextWindowClass(&hostClass);ImGui::SetNextWindowDockID(node->ID,ImGuiCond_Always);
+                const std::string name="##sst-zone-strip-"+std::to_string(i);
+                ImGui::Begin(name.c_str(),nullptr,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+                ImGui::PushID(i);
+                if(ImGui::SmallButton(ICON_FA_THUMBTACK)) {WindowRequest r{WindowAction::ToggleZonePin};r.zone=zone;(void)Execute(r);}
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("Pin zone");
+                for(auto &w:windows)if(w->IsVisible() && ZoneOf(*w)==zone) {
+                    m_AutoHidden[w->GetId()]=zone;
+                    ImGui::PushID(int(w->GetId()));
+                    const std::string label=std::string(ICON_FA_WINDOW_MAXIMIZE " ")+w->GetTitle();
+                    if(zone==DockZone::Bottom) {ImGui::SameLine();if(ImGui::SmallButton(label.c_str()))m_SlideOut=w->GetId();}
+                    else {
+                        const float length=ImGui::CalcTextSize(label.c_str()).x+12;
+                        const auto pos=ImGui::GetCursorScreenPos();
+                        if(ImGui::InvisibleButton("tab",ImVec2(ImGui::GetTextLineHeight()+6,length)))m_SlideOut=w->GetId();
+                        auto *draw=ImGui::GetWindowDrawList();const int start=draw->VtxBuffer.Size;
+                        draw->AddText(ImVec2(pos.x+3,pos.y+6),ImGui::GetColorU32(ImGuiCol_Text),label.c_str());
+                        for(int v=start;v<draw->VtxBuffer.Size;++v) {auto &p=draw->VtxBuffer[v].pos;const auto dx=p.x-pos.x,dy=p.y-pos.y;p=ImVec2(pos.x+ImGui::GetTextLineHeight()+3-dy,pos.y+dx);}
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::PopID();ImGui::End();
+            } else {
+                const char *names[]={"Left","Right","Bottom"};
+                const ImVec2 pos(node->Pos.x+node->Size.x-25,node->Pos.y);
+                ImGui::SetNextWindowPos(pos);ImGui::SetNextWindowSize(ImVec2(25,ImGui::GetFrameHeight()));
+                const std::string name="##sst-zone-pin-"+std::to_string(i);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(0,0));
+                ImGui::Begin(name.c_str(),nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoDocking|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoMove);
+                ImGui::PushID(i);
+                if(ImGui::SmallButton(ICON_FA_THUMBTACK)){WindowRequest r{WindowAction::ToggleZonePin};r.zone=zone;(void)Execute(r);}
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("Auto-hide %s zone",names[i]);
+                ImGui::PopID();ImGui::End();ImGui::PopStyleVar();
+            }
+        }
+    }
+
     void WindowWorkspace::RenderContextMenu(EditorWindow &window)
     {
         const auto id = window.GetId();
@@ -219,6 +334,11 @@ namespace SST
             std::snprintf(m_LongName.data(), m_LongName.size(), "%s", state.longName.c_str());
         }
         item("Duplicate", WindowAction::Duplicate, cap.duplicable);
+        if (m_Zones && ImGui::BeginMenu("Move to", cap.dockable && !m_Locked && !state.pinned)) {
+            for (auto [label,zone]:{std::pair{"Main area",DockZone::Main},std::pair{"Left",DockZone::Left},std::pair{"Right",DockZone::Right},std::pair{"Bottom",DockZone::Bottom},std::pair{"Float",DockZone::Float}})
+                if(ImGui::MenuItem(label)) {WindowRequest r{WindowAction::MoveTo,id};r.zone=zone;(void)Execute(r);}
+            ImGui::EndMenu();
+        }
         item("Float", WindowAction::Float, cap.dockable && !m_Locked && !state.pinned);
         if (ImGui::BeginMenu("Dock to...", cap.dockable && !m_Locked && !state.pinned))
         {
@@ -245,8 +365,9 @@ namespace SST
     void WindowWorkspace::RenderMenu()
     {
         if (!ImGui::BeginMenu("Window")) return;
-        for (auto &window : Windows())
+        const auto list=[&](std::optional<PanelKind> kind) { for (auto &window : Windows())
         {
+            if(kind && window->Capabilities().kind!=*kind)continue;
             ImGui::PushID(static_cast<int>(window->GetId()));
             auto state = window->GetState();
             const auto label = state.shortName + (window->IsDirty() ? " *" : "") +
@@ -254,21 +375,31 @@ namespace SST
             if (ImGui::MenuItem(label.c_str(), nullptr, window->IsVisible())) (void)Execute({WindowAction::Activate, window->GetId()});
             ImGui::PopID();
         }
+        };
+        if(m_Zones) {
+            if(ImGui::BeginMenu("Documents")){list(PanelKind::Document);ImGui::EndMenu();}
+            if(ImGui::BeginMenu("Tools")){list(PanelKind::Tool);ImGui::EndMenu();}
+        } else list(std::nullopt);
         ImGui::Separator();
         const auto focused=Find(m_Active);
+        if(m_Zones && focused && ImGui::BeginMenu("Active window")) {RenderContextMenu(*focused);ImGui::EndMenu();}
         if(ImGui::MenuItem("Duplicate",nullptr,false,focused && focused->Capabilities().duplicable)) (void)Execute({WindowAction::Duplicate,m_Active});
-        for (auto [label, action] : {std::pair{"Cascade", WindowAction::Cascade},
-            std::pair{"Tile horizontally", WindowAction::TileHorizontal}, std::pair{"Tile vertically", WindowAction::TileVertical},
-            std::pair{"Show minimized", WindowAction::ShowMinimized}})
-            if (ImGui::MenuItem(label)) (void)Execute({action});
-        if (ImGui::MenuItem("Reset layout")) (void)Execute({WindowAction::ResetLayout});
-        if (ImGui::MenuItem("Lock layout", nullptr, m_Locked)) (void)Execute({WindowAction::LockLayout});
-        ImGui::Separator();
-        ImGui::InputText("Workspace name", m_WorkspaceName.data(), m_WorkspaceName.size());
-        if (ImGui::MenuItem("Save workspace", nullptr, false, m_WorkspaceName[0] != '\0'))
-        { WindowRequest r{WindowAction::SaveWorkspace}; r.shortName = m_WorkspaceName.data(); (void)Execute(r); }
-        for (const auto &[name, data] : m_Workspaces)
-            if (ImGui::MenuItem(name.c_str())) { WindowRequest r{WindowAction::LoadWorkspace}; r.shortName = name; (void)Execute(r); }
+        if (!m_Zones && ImGui::MenuItem("Cascade")) (void)Execute({WindowAction::Cascade});
+        for (auto [label,action]:{std::pair{"Tile Horizontally",WindowAction::TileHorizontal},std::pair{"Tile Vertically",WindowAction::TileVertical},std::pair{"Tile Grid",WindowAction::TileGrid},std::pair{"Tabbed",WindowAction::Tabbed},std::pair{"Show minimized",WindowAction::ShowMinimized}})
+            if((m_Zones || (action!=WindowAction::TileGrid && action!=WindowAction::Tabbed)) && ImGui::MenuItem(label)) (void)Execute({action});
+        if(ImGui::MenuItem("Reset layout"))(void)Execute({WindowAction::ResetLayout});
+        if(ImGui::MenuItem("Lock layout",nullptr,m_Locked))(void)Execute({WindowAction::LockLayout});
+        if(ImGui::BeginMenu("Workspace")) {
+            for(const auto &[name,ids]:m_Builtins)if(ImGui::MenuItem(name.c_str(),nullptr,name==m_ActiveWorkspace)){WindowRequest r{WindowAction::LoadWorkspace};r.shortName=name;(void)Execute(r);}
+            for(const auto &[name,data]:m_Workspaces)if(ImGui::MenuItem(name.c_str(),nullptr,name==m_ActiveWorkspace)){WindowRequest r{WindowAction::LoadWorkspace};r.shortName=name;(void)Execute(r);}
+            ImGui::Separator();
+            ImGui::TextUnformatted("Name");ImGui::SameLine();ImGui::InputText("##workspace-name",m_WorkspaceName.data(),m_WorkspaceName.size());
+            if(ImGui::MenuItem("Save as...",nullptr,false,m_WorkspaceName[0]!='\0')){WindowRequest r{WindowAction::SaveWorkspace};r.shortName=m_WorkspaceName.data();(void)Execute(r);}
+            if(ImGui::MenuItem("Rename",nullptr,false,m_Workspaces.contains(m_ActiveWorkspace) && m_WorkspaceName[0]!='\0')){WindowRequest r{WindowAction::RenameWorkspace};r.shortName=m_ActiveWorkspace;r.longName=m_WorkspaceName.data();(void)Execute(r);}
+            if(ImGui::MenuItem("Delete",nullptr,false,m_Workspaces.contains(m_ActiveWorkspace))){WindowRequest r{WindowAction::DeleteWorkspace};r.shortName=m_ActiveWorkspace;(void)Execute(r);}
+            if(ImGui::MenuItem("Reset to default"))(void)Execute({WindowAction::ResetLayout});
+            ImGui::EndMenu();
+        }
         ImGui::EndMenu();
     }
 
@@ -276,6 +407,8 @@ namespace SST
 
     void WindowWorkspace::RenderOverlays()
     {
+        if(m_Zones && GImGui->OpenPopupStack.empty())for(int i=0;i<3;++i)
+            if(auto *pin=ImGui::FindWindowByName(("##sst-zone-pin-"+std::to_string(i)).c_str());pin && pin->Active)ImGui::BringWindowToDisplayFront(pin);
         const auto windows = Windows();
         const auto *viewport = ImGui::GetMainViewport();
         SetAvailableArea(viewport->WorkPos.x, viewport->WorkPos.y, viewport->WorkSize.x,
@@ -288,7 +421,7 @@ namespace SST
                 if (window->GetState().pinned && window->IsVisible() && !gui->DockNode && GImGui->OpenPopupStack.empty())
                     ImGui::BringWindowToDisplayFront(gui);
                 if (window->GetId() == m_Active && m_FocusRequested)
-                { ImGui::FocusWindow(gui); m_FocusRequested = false; }
+                { ImGui::FocusWindow(gui); if(gui->DockNode && gui->DockNode->TabBar)gui->DockNode->TabBar->NextSelectedTabId=gui->TabId; m_FocusRequested = false; }
             }
         }
         if (m_Locked)
@@ -344,31 +477,6 @@ namespace SST
         }
     }
 
-    Result<void> WindowWorkspace::WorkspaceOperation(const WindowRequest &request)
-    {
-        if (!ImGui::GetCurrentContext()) return StructuredError{ErrorCategory::Validation, Severity::Error,
-            "Workspace operations require ImGui.", {}, {}, "WindowWorkspace"};
-        if (request.action == WindowAction::SaveWorkspace)
-        {
-            if (request.shortName.empty() || request.shortName.size() >= 256) return StructuredError{ErrorCategory::Validation,
-                Severity::Error, "Invalid workspace name.", {}, {}, "WindowWorkspace"};
-            m_CapturingIni = true;
-            const std::string ini = ImGui::SaveIniSettingsToMemory();
-            m_CapturingIni = false;
-            m_Workspaces[request.shortName] = {Save(), ini}; return {};
-        }
-        auto it = m_Workspaces.find(request.shortName);
-        if (it == m_Workspaces.end()) return StructuredError{ErrorCategory::Validation, Severity::Error,
-            "Workspace does not exist.", {}, {}, "WindowWorkspace"};
-        auto result = Load(it->second.first);
-        if (result) ImGui::LoadIniSettingsFromMemory(it->second.second.c_str());
-        return result;
-    }
-    std::string WindowWorkspace::SettingsPayload() const
-    {
-        if (!m_FrozenSettings.empty()) return m_FrozenSettings;
-        return nlohmann::json{{"state", Save()}, {"workspaces", m_Workspaces}}.dump();
-    }
     void WindowWorkspace::FreezeSettings() { m_FrozenSettings = SettingsPayload(); }
     void WindowWorkspace::InstallSettingsHandler()
     {
@@ -391,10 +499,17 @@ namespace SST
             try
             {
                 const auto data = nlohmann::json::parse(std::exchange(workspace.m_PendingSettings, {}));
-                auto named = data.at("workspaces").get<decltype(workspace.m_Workspaces)>();
-                const auto result = workspace.Load(data.at("state").get<std::string>());
-                if (result) workspace.m_Workspaces = std::move(named);
-                else workspace.m_Error = result.Error().userMessage;
+                const auto &state = data.at("state");
+                auto result = state.is_string() ? workspace.Load(state.get<std::string>()) : workspace.ReadSettingsState(state);
+                if (!result) { workspace.m_Error = result.Error().userMessage; return; }
+                const auto current = workspace.Capture();
+                workspace.m_Workspaces.clear();
+                for (const auto &[name, saved] : data.at("workspaces").items()) {
+                    const auto &item = saved.at(0);
+                    result = item.is_string() ? workspace.Load(item.get<std::string>()) : workspace.ReadSettingsState(item);
+                    if (result) {auto snapshot=workspace.Capture();snapshot.dockTree.clear();workspace.m_Workspaces[name] = {std::move(snapshot), saved.at(1).get<std::string>()};}
+                }
+                workspace.Restore(current);
             }
             catch (const std::exception &e) { workspace.m_Error = e.what(); }
         };

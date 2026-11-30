@@ -8,6 +8,7 @@
 #include "Core/Presentation/Panels/EditorWindow.hpp"
 namespace SST {class Application;}
 namespace SST::ScapsLab {
+class PlotStack;
 Bounds DisplayBounds(std::string_view key,double nativeScale=1);
 bool DrawBoundValue(const char* id,double& value,std::string_view key,double nativeScale=1,const void* address=nullptr,const char* label="",bool showUnit=false,bool compact=false);
 void DrawParameterBoundsPreferences(Workflow&);
@@ -21,7 +22,7 @@ void OpenLayerWindow(Workflow *w,const std::string &device,const std::string &la
 inline constexpr int kBasicPanels[]={0,1,2,3,4,5,10,11,12,13,16,17,18,22,23,24,25}; // hidden panels remain available in experimental mode
 inline bool &ExperimentalPanels() {static bool on=false;return on;} // View > Show experimental panels; persisted in app settings, applied at start
 inline std::string &UiSettingsPath() {static std::string path;return path;}
-inline bool PanelShown(int view) {if(ExperimentalPanels())return true;for(const int p:kBasicPanels)if(p==view)return true;return false;}
+inline bool PanelShown(int view) {if(ExperimentalPanels() || view>=26)return true;for(const int p:kBasicPanels)if(p==view)return true;return false;}
 // Slider maths (UI-free, unit-tested). Position t in [0,1]: linear, or logarithmic (decades) for log sliders.
 struct SliderMap {
     double lo=0,hi=1;bool log=false;double step=0;
@@ -50,6 +51,7 @@ struct SweepControlState {
 class Panel final : public EditorWindow {
 public:
     Panel(Workflow *workflow, int view, bool gallery=false);
+    void SeparateViews() { separateViews=true;if(Capabilities().kind==PanelKind::Document && view!=5 && view!=10 && view!=18)SetVisible(false); }
     WindowDuplicate Duplicate() const override;
     void RenderContent() override;
     void OnContentSkipped() override {if(view==0 && w->inputContexts)w->inputContexts->SetActive("scapslab.tree.focused",false);}
@@ -62,6 +64,7 @@ private:
     std::optional<PlotSession> independentPlots;
     Library::Editor libraryEditor;
     int view;
+    bool separateViews=false;
     std::string pinDevice,pinLayer;
     std::vector<std::string> recentBatchParameters;
     std::string contactStatus;
@@ -94,6 +97,9 @@ private:
     std::string gradingParameter="Eg_eV";
     void Batch();
     void Recorder();
+    void RecorderPlot(PlotStack *parent=nullptr);
+    void LightPlots();
+    void AbsorptionPlot(const ProjectDraft &draft,PlotStack *parent=nullptr);
     void BatchPlots();
     void ResultsBrowser();
     int resultAction=1,resultTab=0;

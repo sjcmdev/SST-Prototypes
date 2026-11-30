@@ -23,12 +23,13 @@ namespace {
 class DefaultLayout final : public Layer {
     std::vector<Ref<ScapsLab::Panel>> panels;
     bool done=false, focus=false, force;
-    std::string layoutKey=ScapsLab::ExperimentalPanels()?"full1":"basic2";
+    Ref<WindowWorkspace> workspace;
+    std::string layoutKey=ScapsLab::ExperimentalPanels()?"dockz1-full":"dockz1-basic";
 public:
-    DefaultLayout(std::vector<Ref<ScapsLab::Panel>> panels,bool force):Layer("ScapsLab layout"),panels(std::move(panels)),force(force) {}
+    DefaultLayout(std::vector<Ref<ScapsLab::Panel>> panels,bool force,Ref<WindowWorkspace> workspace):Layer("ScapsLab layout"),panels(std::move(panels)),force(force),workspace(std::move(workspace)) {}
     void OnImGuiRender() override {
         // The deferred Core settings payload must load before the default layout is built.
-        if(ImGui::GetFrameCount()<3) return;
+        if(ImGui::GetFrameCount()<4) return;
         if(done) {
             if(auto *fw=panels[0]->GetWorkflow();fw->focusPanel>=0) {ImGui::SetWindowFocus(panels[fw->focusPanel]->ImGuiName().c_str());fw->focusPanel=-1;}
             auto *w=panels[0]->GetWorkflow();
@@ -44,48 +45,18 @@ public:
                 auto &p=panels[w->focusView];p->RequestActivation();w->focusView=-1;
             }
             if(w->resetLayout) {w->plotSession.ResetRanges();w->plotSession.settings.layout.clear();w->plotSession.settings.panels.clear();w->projectDirty=true;w->RefreshDirty();w->resetLayout=false;(void)w->commands->Execute(CommandID{"app.layout.reset"});force=true;done=false;}
-            else if(focus) {ImGui::SetWindowFocus(panels[1]->ImGuiName().c_str());ImGui::SetWindowFocus(panels[5]->ImGuiName().c_str());focus=false;}return;} done=true;
+            else if(focus) {panels[4]->RequestActivation();ImGui::SetWindowFocus(panels[5]->ImGuiName().c_str());focus=false;}return;} done=true;
         // SettingsIniData is only filled by a save, so it is empty right after the loaded layout; serialize the live settings instead.
         const std::string ini=ImGui::SaveIniSettingsToMemory();
         // Live windows always get a section, so require a saved dock assignment for a known panel.
         const auto section=ini.find("[Window][sst-window-"+std::to_string(panels[0]->GetId())+"]");
-        if(!force && !panels[0]->GetWorkflow()->plotSession.settings.layout.empty()) return;
+        if(!force && !panels[0]->GetWorkflow()->plotSession.settings.layout.empty() && ScapsLab::ValidDockLayout(panels[0]->GetWorkflow()->plotSession.settings.layout)) return;
         if(auto *w=panels[0]->GetWorkflow();!layoutKey.empty() && !w->settingsPath.empty()) {
             // Rebuild once when the panel set (or the default layout) changed since the saved layout was made.
             if(w->settings.value("layout_key",std::string{})!=layoutKey) {force=true;w->settings["layout_key"]=layoutKey;w->SaveSettings();}
         }
         if(!force && ScapsLab::ValidDockLayout(ini) && section!=std::string::npos && ini.substr(section,ini.find("\n[",section+1)-section).find("DockId=")!=std::string::npos) return;
-        const auto *vp=ImGui::GetMainViewport(); const auto root=vp->ID;
-        ImGui::DockBuilderRemoveNode(root); ImGui::DockBuilderAddNode(root,ImGuiDockNodeFlags_DockSpace);
-        ImGui::DockBuilderSetNodePos(root,vp->WorkPos); ImGui::DockBuilderSetNodeSize(root,vp->WorkSize);
-        ImGuiID center=root,left,right,bottomLeft,topRight,bottomRight,iv,tree;
-        if(!ScapsLab::ExperimentalPanels()) {
-            // Basic layout: tree + editor tabs | I-V over band diagram | Run.
-            ImGui::DockBuilderSplitNode(center,ImGuiDir_Left,0.22f,&left,&center);
-            ImGui::DockBuilderSplitNode(center,ImGuiDir_Right,0.17f,&right,&center);
-            ImGui::DockBuilderSplitNode(left,ImGuiDir_Up,0.40f,&tree,&bottomLeft);
-            ImGui::DockBuilderSplitNode(center,ImGuiDir_Up,0.50f,&iv,&center);
-            for(std::size_t i=0;i<panels.size();++i) {
-                if(!ScapsLab::PanelShown(int(i))) continue;
-                auto &panel=panels[i]; auto state=panel->GetState();
-                state.visible=true;state.mode=WindowMode::Normal;
-                state.dockId=i==0?tree:i==4?right:i==10?iv:i==5||i==16||i==17||i==18||i==22||i==23||i==24||i==25?center:bottomLeft;
-                panel->ApplyState(state); ImGui::DockBuilderDockWindow(panel->ImGuiName().c_str(),state.dockId);
-            }
-            ImGui::DockBuilderFinish(root); focus=true; return;
-        }
-        ImGui::DockBuilderSplitNode(center,ImGuiDir_Left,0.24f,&left,&center);
-        ImGui::DockBuilderSplitNode(center,ImGuiDir_Right,0.25f,&right,&center);
-        ImGui::DockBuilderSplitNode(left,ImGuiDir_Up,0.55f,&tree,&bottomLeft);
-        ImGui::DockBuilderSplitNode(right,ImGuiDir_Up,0.62f,&topRight,&bottomRight);
-        ImGui::DockBuilderSplitNode(center,ImGuiDir_Right,0.38f,&iv,&center);
-        for(std::size_t i=0;i<panels.size();++i) {
-            auto &panel=panels[i]; auto state=panel->GetState();
-            state.visible=true;state.mode=WindowMode::Normal;
-            state.dockId=i==0?tree:i==15 || i==1 || i==2 || i==11 || i==12 || i==13 || i==20 || i==21?bottomLeft:i==3?bottomRight:i==4?topRight:i==10?iv:center;
-            panel->ApplyState(state); ImGui::DockBuilderDockWindow(panel->ImGuiName().c_str(),state.dockId);
-        }
-        ImGui::DockBuilderFinish(root); focus=true;
+        workspace->BuildDefaultDockZones(); focus=true;
     }
 };
 class ScapsCloseGuard final : public Layer {
@@ -133,7 +104,7 @@ class ScapsCloseGuard final : public Layer {
     }
     void Proceed() {
         if(!w.recoveryPath.empty() && opening!=w.recoveryPath) w.DropRecovery(w.path);
-        if(closing) {PersistSession(true);w.dirty=false;app.Shutdown();}
+        if(closing) {PersistSession(true);w.dirty=false;glfwSetWindowShouldClose(glfwGetCurrentContext(),GLFW_TRUE);}
         else if(creating) {ScapsLab::Json request={{"operation","project_new"}};if(!w.newTemplate.empty())request["template"]=std::exchange(w.newTemplate,std::string{});(void)w.Dispatch(request);creating=false;}
         else if(!opening.empty()) {app.GetEventBusRef()->PublishNew<ScapsLab::ProjectOpenRequested>(opening);opening.clear();}
     }
@@ -200,7 +171,7 @@ public:
         if(!w.fileAction.empty() && !w.Pending()) {
             const auto action=std::exchange(w.fileAction,std::string{});
             if(action=="new") {creating=true;closing=false;if(w.dirty)requested=true;else Proceed();}
-            else if(action=="exit") {if(!w.dirty){PersistSession(true);app.Shutdown();}else {creating=false;closing=true;requested=true;}}
+            else if(action=="exit") {if(!w.dirty){PersistSession(true);glfwSetWindowShouldClose(glfwGetCurrentContext(),GLFW_TRUE);}else {creating=false;closing=true;requested=true;}}
             else if(action=="export_results") exporting=true;
             else if(action=="recover") w.openRequest=w.recoveryPath;
             else if(action=="save" || action=="save_as") (void)Save(action=="save_as");
@@ -359,13 +330,19 @@ void SetupApplication(Application &app) {
     }});
     editor.RegisterSettingsTab({"scapslab.parameter_bounds","Parameter bounds",[w]{DrawParameterBoundsPreferences(*w);}});
     std::vector<Ref<Panel>> panels;
-    for(int v=0;v<26;++v) if(!single || std::atoi(gallery)==v) {
+    for(int v=0;v<32;++v) if(!single || std::atoi(gallery)==v) {
         auto panel=CreateRef<Panel>(w,v,single); panels.push_back(panel);
+        if(!single)panel->SeparateViews();
         if(!single && !PanelShown(v)) continue; // hidden in basic mode: kept only so panel indices stay valid, never registered or docked
         const auto id=editor.RegisterWindow(panel);
         for(PanelId i=1;i<id;++i) if(auto existing=editor.FindPanel(i).lock();existing && existing->GetTitle()=="Logging Panel") existing->SetVisible(false);
     }
-    if(!single) app.InsertLayerBefore(LayerId::ImGui,CreateUnique<DefaultLayout>(panels,gallery!=nullptr));
+    if(!single) {
+        auto workspace=editor.GetWindows();workspace->EnableDockZones();
+        workspace->RegisterBuiltinWorkspace("Simulation",{},panels[4]->GetId());
+        workspace->RegisterBuiltinWorkspace("Analysis",{panels[18]->GetId(),panels[26]->GetId(),panels[27]->GetId()});
+    }
+    if(!single) app.InsertLayerBefore(LayerId::ImGui,CreateUnique<DefaultLayout>(panels,gallery!=nullptr,editor.GetWindows()));
     app.InsertLayerBefore(LayerId::ImGui,CreateUnique<ScapsCloseGuard>(app,*w,panels));
     InstallTutorialUi(app,*w,panels);
     app.InsertLayerBefore(LayerId::ImGui,std::move(state));

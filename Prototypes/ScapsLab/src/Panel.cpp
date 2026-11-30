@@ -28,8 +28,10 @@
 namespace SST {void PerfAdd(const std::string &name, double ms);}
 namespace SST::ScapsLab {
 static const char* simulationLabels[]={"Band / profiles","I-V","C-V","C-f","QE","DLCP","Classic DLTS","Laplace DLTS","Capture / depth / DDLTS","MCTS / ODLTS"};
-static const char *names[]={"Project","Layers","Contacts","Solver","Run","Band diagram & profiles","C-V","Mott-Schottky","C-f","G-omega-f","I-V","Defects","Interfaces","Rs-Rsh","Structure","History","Batch","Recorder","Batch overlay","Illumination","Absorption","Grading","Generation-Recombination","DLCP","Library","DLTS"};
-Panel::Panel(Workflow *w,int v,bool gallery):EditorWindow(std::string("scapslab.")+names[v],v==4?"Control Panel":v==18?"Results":names[v],true,WindowCapabilities{.duplicable=(v>=5 && v<=10) || v==15 || v==17 || v==18 || v==22 || v==23 || v==25}),w(w),view(v),gallery(gallery) {
+static const char *names[]={"Project","Layers","Contacts","Solver","Run","Band diagram & profiles","C-V","Mott-Schottky","C-f","G-omega-f","I-V","Defects","Interfaces","Rs-Rsh","Structure","History","Batch","Recorder","Batch overlay","Illumination","Absorption","Grading","Generation-Recombination","DLCP","Library","DLTS","Compare","Batch plots","Recorder plot","QE / Light I-V","Absorption preview","Preview Nt(E)"};
+Panel::Panel(Workflow *w,int v,bool gallery):EditorWindow(std::string("scapslab.")+names[v],v==4?"Control Panel":v==18?"Results":names[v],v<26,WindowCapabilities{.duplicable=(v>=5 && v<=10) || v==15 || v==17 || v==18 || v==22 || v==23 || v==25,
+    .kind=(v>=5 && v<=10) || v==14 || v==18 || v==22 || v==23 || v==25 || v>=26?PanelKind::Document:PanelKind::Tool,
+    .home=(v>=5 && v<=10) || v==14 || v==18 || v==22 || v==23 || v==25 || v>=26?DockZone::Main:v==4 || v==3 || v==24?DockZone::Right:v==15 || v==16 || v==17?DockZone::Bottom:DockZone::Left}),w(w),view(v),gallery(gallery) {
     auto s=GetState(); s.x=gallery?25.f:10.f+float(v%3)*415.f; s.y=gallery?50.f:45.f+float(v/3)*335.f;
     if(gallery) s.mode=WindowMode::Maximized;
     s.width=gallery?1100.f:v==24?1050.f:v==23?800.f:v==4?620.f:405.f; s.height=gallery?650.f:v==24?720.f:v==23?700.f:v==4?650.f:325.f;
@@ -1072,6 +1074,7 @@ void Panel::RenderContent() {
     } runDrop{*w,view};
     numericWorkflow=w;numericDraft=nullptr;
     struct ResetNumeric {~ResetNumeric(){numericDraft=nullptr;numericWorkflow=nullptr;}} resetNumeric;
+    if(view>=26) {if(!w->ViewsReady()){ImGui::TextDisabled("Preparing results...");return;}if(view==26)Compare();else if(view==27)BatchPlots();else if(view==28)RecorderPlot();else if(view==29)LightPlots();else if(view==30)AbsorptionPlot(*w->Current().draft);else Preview(w->Current().selectedInterface>=0);return;}
     if(view==24){if(ImGui::GetContentRegionAvail().x<760 && ImGui::Button("Expand Library")){auto state=GetState();state.mode=WindowMode::Maximized;ApplyState(state);}libraryEditor.Draw(*w);return;}
     if(!placed && !gallery) {auto s=GetState();const auto *vp=ImGui::GetMainViewport();s.x+=vp->Pos.x;s.y+=vp->Pos.y;ApplyState(s);placed=true;}
     ImGui::TextDisabled("SCAPSLAB / %s",view==4?"Control Panel":names[view]);
@@ -1127,7 +1130,7 @@ void Panel::RenderContent() {
             if(wide) {ImGui::BeginTable("Editor and preview",2,ImGuiTableFlags_SizingStretchSame);ImGui::TableNextColumn();}
             changed|=Defects(draft,view==12);
             if(wide) ImGui::TableNextColumn();
-            Preview(view==12);
+            if(!separateViews)Preview(view==12);
             if(wide) ImGui::EndTable();
         }
         else if(view==13) {
@@ -1364,8 +1367,15 @@ bool Panel::Illumination(ProjectDraft &draft) {
         }
         if(ImGui::BeginTabItem("Light I-V",nullptr,tabFlags(1)|tabFlags(2))) {
             {
+            if(!separateViews)LightPlots();else if(ImGui::Button("Open QE / Light I-V"))w->revealView=29;
+}ImGui::EndTabItem();
+        }ImGui::EndTabBar();
+    }
+    ImGui::TextWrapped("%s",w->status.c_str());return changed;
+}
+void Panel::LightPlots() {
             PlotStack stack(w->plotSession.settings,("Illumination/"+std::to_string(GetId())).c_str(),2,w->projectDirty,.5f,true);
-    selectTab(1);
+
             if(ImGui::Button("Control Panel"))w->focusView=4;ImGui::SameLine();ShotBar(*w,"iv");ImGui::TextDisabled("Illuminated J-V curve with Voc, Jsc and MPP markers");
             const auto &r=*w->Current().Iv();
             const auto &live=w->Current();const bool estimating=live.liveRunning && live.pvEstimate.valid;
@@ -1429,10 +1439,7 @@ bool Panel::Illumination(ProjectDraft &draft) {
                     for(const auto &p:points) {ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::Text("%.6g",p.wavelength_nm);ImGui::TableNextColumn();ImGui::Text("%.6g",p.terminal_voltage_V);ImGui::TableNextColumn();if(std::isfinite(p.internal_voltage_V))ImGui::Text("%.9g",p.internal_voltage_V);else ImGui::TextUnformatted("unavailable");}
                     ImGui::EndTable();
                 }
-            }if(wide) ImGui::EndTable();}ImGui::EndTabItem();
-        }ImGui::EndTabBar();
-    }
-    ImGui::TextWrapped("%s",w->status.c_str());return changed;
+            }
 }
 bool Panel::Absorption(ProjectDraft &draft) {
     PlotStack stack(w->plotSession.settings,("Absorption/"+std::to_string(GetId())).c_str(),1,w->projectDirty,.5f,true);
@@ -1467,12 +1474,19 @@ bool Panel::Absorption(ProjectDraft &draft) {
     bool tail=a.urbach_enabled;if(Toggle("Urbach tail",tail)) {a.urbach_enabled=tail;changed=true;}if(tail) changed|=Number("Urbach E_U [eV]",a.urbach_energy_eV,"urbach_energy_eV");
     ImGui::TextWrapped("Eg-joint Urbach extension. A pure square-root model has alpha(Eg)=0 and therefore no tail; use a nonzero step/background or a file.");
     if(wide) ImGui::TableNextColumn();
+    if(!separateViews)AbsorptionPlot(draft,&stack);else if(ImGui::Button("Open Absorption preview"))w->revealView=30;
+if(wide) ImGui::EndTable();return changed;
+}
+void Panel::AbsorptionPlot(const ProjectDraft &draft,PlotStack *parent) {
+    if(draft.layers.empty())return;
+    const auto selected=std::clamp(w->Current().selectedLayer,0,int(draft.layers.size())-1);
+    std::optional<PlotStack> local;if(!parent)local.emplace(w->plotSession.settings,("AbsorptionPlot/"+std::to_string(GetId())).c_str(),1,w->projectDirty,.5f,true);auto &stack=parent?*parent:*local;
     const auto &r=*(w->Current().Band()->optics?w->Current().Band():w->Current().Iv());
     if(r.optics) for(const auto &curve:r.optics->absorption) if(curve.layer_id==draft.layers[selected].id) {
         const auto &x=Vec(curve.wavelength_nm.get()),&y=Vec(curve.alpha_m1.get(),1.,1),&base=Vec(curve.without_tail_m1.get(),1.,1);
         stack.Next();
         if(BeginSavedPlot(*w,"Absorption preview",ImVec2(-1,-1))) {ImPlot::SetupAxes("Wavelength [nm]","alpha [m^-1]",ImPlotAxisFlags_None,ImPlotAxisFlags_None);ImPlot::SetupAxisScale(ImAxis_Y1,ImPlotScale_Log10);SetupSavedPlot(w->plotSession,"Absorption preview");DrawPlotLine("With tail",x.data(),y.data(),int(x.size()));DrawPlotLine("Without tail",x.data(),base.data(),int(x.size()));EndSavedPlot(*w,"Absorption preview");}
-    }if(wide) ImGui::EndTable();return changed;
+    }
 }
 bool Panel::ProfileEditor(scaps_core::Profile& g,double thickness,const std::string& parameter,const scaps_core::Profile* composition,bool diffusion) {
     using namespace scaps_core;
@@ -2821,6 +2835,14 @@ ImGui::SetNextItemOpen(d.batchResult.empty(),ImGuiCond_Once);
         for(const auto &c:table.at("columns"))ImGui::TableSetupColumn((c.at("id").get<std::string>()+" ["+c.at("unit").get<std::string>()+"]").c_str());ImGui::TableSetupScrollFreeze(1,1);ImGui::TableHeadersRow();
         for(std::size_t i=0;i<rows.size();++i) {const auto &r=*rows[i];ImGui::PushID(int(i));ImGui::TableNextRow();ImGui::TableNextColumn();if(ImGui::Selectable(r.id.c_str(),d.selectedMember==int(i)))Do(Cmd::SelectBatchMember::With({{"index",i}}));ImGui::TableNextColumn();ImGui::TextWrapped("%s %s %s",r.status.c_str(),r.error_type.c_str(),r.message.c_str());ImGui::TableNextColumn();ImGui::Text("%.3g",r.elapsed_s);ImGui::TableNextColumn();ImGui::Text("%d",r.attempt);for(const auto &a:table.at("spec").at("axes")) {ImGui::TableNextColumn();ImGui::Text("%.6g",ParameterNumber(r,a.at("path").get<std::string>()));}for(const auto &c:table.at("columns")) {ImGui::TableNextColumn();const auto id=c.at("id").get<std::string>();const auto &v=r.values.at(id);if(std::isfinite(v.value))ImGui::Text("%.6g",v.value);else ImGui::TextUnformatted("--");ImGui::TextWrapped("%s",v.status.c_str());}ImGui::PopID();}ImGui::EndTable();
     }
+    if(!separateViews)RecorderPlot(&stack);else if(ImGui::Button("Open Recorder plot"))w->revealView=28;
+}
+void Panel::RecorderPlot(PlotStack *parent) {
+    auto &d=w->Current();
+    if(d.batchResult.empty()){ImGui::TextUnformatted("Run a batch to plot its recorded quantities.");return;}
+    const auto &table=d.batchResult.typed()->Schema();const auto &rows=d.batchResult.typed()->rows;
+    if(!table.contains("spec") || !table.at("spec").contains("axes") || table.at("spec").at("axes").empty()){ImGui::TextUnformatted("Select a parameter sweep to plot recorded quantities.");return;}
+    std::optional<PlotStack> local;if(!parent)local.emplace(w->plotSession.settings,("RecorderPlot/"+std::to_string(GetId())).c_str(),1,w->projectDirty,.5f,true);auto &stack=parent?*parent:*local;
     if(table.at("columns").empty())return;recorderPlot=w->plotSession.settings.recorderPlot;recorderPlot=std::clamp(recorderPlot,0,int(table.at("columns").size())-1);BeginRow("Plot scalar");if(ImGui::BeginCombo("##quantity",table.at("columns")[recorderPlot].at("id").get<std::string>().c_str())) {for(int i=0;i<int(table.at("columns").size());++i)if(ImGui::Selectable(table.at("columns")[i].at("id").get<std::string>().c_str(),i==recorderPlot))recorderPlot=i;ImGui::EndCombo();}EndRow();
     w->plotSession.settings.recorderPlot=recorderPlot;
     const auto &c=table.at("columns")[recorderPlot];const auto &axes=table.at("spec").at("axes");const auto path=axes[0].at("path").get<std::string>();

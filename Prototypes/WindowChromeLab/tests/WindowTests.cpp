@@ -150,6 +150,7 @@ namespace SST
     }
     TEST_F(WindowStateTest, KeymapCyclesThroughMinimizedButNotClosedWindows)
     {
+        EXPECT_TRUE(keymap->GetConflicts().empty());
         ContextManager contexts;
         const auto binding = keymap->Resolve({KeyCode::Tab, KeyModifiers::Ctrl}, contexts);
         ASSERT_TRUE(binding); EXPECT_EQ(binding->commandId, CommandID{"window.next"});

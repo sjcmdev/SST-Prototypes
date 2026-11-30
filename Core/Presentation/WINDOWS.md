@@ -44,3 +44,13 @@ PlotLab and JFM application panels use the shared chrome. Static panels implemen
 Existing identities remain unchanged for hosted views; duplicated owners receive separate IDs. Static panels with plain legacy names import their INI geometry and dock ID into `###sst-window-ID` on first render. The hosted factory restores workspace entries before owners reattach their content. JFM's standalone `solver-to-integrate/gui.cpp` is outside the application build and retains its own windows.
 
 No ImGui patch. Pin freezes floating geometry and preserves docking; maximize uses the main viewport and retains the docking reference for restore. Arrangement skips pinned/minimized/closed views. The minimized strip has one row. Short names label titles; long names appear in context menus. Proposal removal points are listed in WindowChromeLab/REPORT.md.
+
+## Dock zones (opt-in)
+Call `editor.GetWindows()->EnableDockZones()` before the first frame; other apps keep their current layout.
+Register an `EditorWindow` with `WindowCapabilities{.kind=PanelKind::Document,.home=DockZone::Main}` (tools use Left/Right/Bottom).
+The existing `editor.RegisterWindow(window)` API captures visibility defaults; new windows and Reset use their home.
+`RegisterBuiltinWorkspace("Simulation")` uses defaults; pass document IDs for an analysis workspace (shown and tiled as a grid).
+Main uses stable `WindowWorkspace::MainDockId`; native floating/viewports and cross-zone dragging remain enabled.
+`WindowRequest{WindowAction::MoveTo,id}` plus `.zone` moves a window; Tile/Tabbed affect visible Main documents only.
+Side-zone pins control auto-hide; the edge tabs activate overlays, outside clicks dismiss them, and pin restores docking.
+Commands, typed undo snapshots and Core INI settings own the state; named workspaces persist per app, project INI wins on open.

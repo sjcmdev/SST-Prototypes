@@ -491,13 +491,13 @@
       "reason": "Human-readable log, CLI command line or UI label; no data roundtrip."
     },
     {
-      "file": "Core/Presentation/Panels/WindowChrome.cpp",
+      "file": "Core/Presentation/Panels/WindowState.cpp",
       "rule": "text-json",
-      "line": 329,
-      "code": "return nlohmann::json{{\"state\", Save()}, {\"workspaces\", m_Workspaces}}.dump();",
-      "sha256": "7e64ad6a15f582166a44d0f239bc9dacf49f87690035b379f31b9bfd8ce96303",
+      "line": 516,
+      "code": "return nlohmann::json{{\"state\",encodeState(Capture())},{\"workspaces\",named}}.dump();",
+      "sha256": "99734666b8f98cac20b5db7dc6ee641f894802cd69de5ec4243ddc00bb6a45a7",
       "count": 1,
-      "reason": "Workspace/window persistence codec; runtime uses the typed layout state."
+      "reason": "INI file persistence adapter; workspace actions exchange typed WindowSnapshot objects."
     },
     {
       "file": "Core/Presentation/Panels/WindowChrome.cpp",

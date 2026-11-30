@@ -119,6 +119,7 @@ bool ApplyDockLayout(const PlotSettings &settings,WindowWorkspace &workspace) {
     const bool valid=!settings.layout.empty() && ValidDockLayout(settings.layout);
     // Reloading after DockSpace() replaces the live root and orphans its children.
     if(valid)ImGui::LoadIniSettingsFromMemory(settings.layout.data(),settings.layout.size());
+    else if(!settings.layout.empty() && workspace.HasDockZones())workspace.BuildDefaultDockZones();
     // A saved global lock must not silently disable every panel in a reopened project.
     if(workspace.IsLocked())(void)workspace.Apply({WindowAction::LockLayout});
     return valid;

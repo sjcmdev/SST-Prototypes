@@ -73,6 +73,8 @@ namespace SST
             Result<void> Redo(CommandContext &context) override
             {
                 if (m_Workspace.expired()) return invalid("Window workspace is no longer available.");
+                if(auto workspace=m_Workspace.lock();workspace->HasDockZones() &&
+                    (m_Request.action==WindowAction::TileVertical || m_Request.action==WindowAction::TileHorizontal || m_Request.action==WindowAction::TileGrid || m_Request.action==WindowAction::Tabbed))return workspace->Apply(m_Request);
                 if (m_ContentCommand) { auto result = m_ContentCommand->Redo(context); if (!result) return result; }
                 return restore(m_After);
             }
@@ -136,6 +138,16 @@ namespace SST
     {
         WindowSnapshot snapshot;
         snapshot.locked = m_Locked; snapshot.active = m_Active;
+        snapshot.zonePinned = m_ZonePinned; snapshot.activeWorkspace = m_ActiveWorkspace;
+        snapshot.zoneNodes = m_ZoneNodes;
+        if(m_Zones && ImGui::GetCurrentContext())for(const auto &entry:GImGui->DockContext.Nodes.Data) {
+            const auto *node=static_cast<ImGuiDockNode*>(entry.val_p);if(!node)continue;
+            const auto root=ImGui::DockNodeGetRootNode(const_cast<ImGuiDockNode*>(node))->ID;
+            if(root!=MainDockId && root!=ImGui::GetMainViewport()->ID)continue;
+            snapshot.dockTree.push_back({node->ID,node->ParentNode?node->ParentNode->ID:0,
+                {node->ChildNodes[0]?node->ChildNodes[0]->ID:0,node->ChildNodes[1]?node->ChildNodes[1]->ID:0},
+                node->LocalFlags,node->SplitAxis,node->Pos.x,node->Pos.y,node->Size.x,node->Size.y,node->SizeRef.x,node->SizeRef.y});
+        }
         for (const auto &entry : m_Panels.Entries())
             if (auto window = std::dynamic_pointer_cast<EditorWindow>(entry.panel)) snapshot.items.push_back({entry, window->GetState()});
         return snapshot;
@@ -150,6 +162,10 @@ namespace SST
             window->ApplyState(item.state); window->m_Workspace = weak_from_this();
         }
         m_Locked = snapshot.locked; m_Active = snapshot.active; m_FocusRequested = m_Active != 0;
+        m_ZonePinned = snapshot.zonePinned; m_ActiveWorkspace = snapshot.activeWorkspace;
+        if (m_Zones) m_ZoneNodes = snapshot.zoneNodes;
+        m_RestoreDockTree=snapshot.dockTree;
+        m_SlideOut = 0; m_AutoHidden.clear();
         if (ImGui::GetCurrentContext()) ImGui::MarkIniSettingsDirty();
     }
     Result<void> WindowWorkspace::Bind(Ref<CommandRegistry> commands, Ref<KeymapResolver> keymap)
@@ -205,6 +221,103 @@ namespace SST
     {
         m_X = x; m_Y = y; m_Width = std::max(1.0f, width); m_Height = std::max(1.0f, height);
     }
+    std::uint32_t WindowWorkspace::ZoneNode(DockZone zone) const
+    {
+        return zone == DockZone::Float ? 0 : zone == DockZone::Main ? MainDockId : m_ZoneNodes[int(zone)];
+    }
+    DockZone WindowWorkspace::ZoneOf(const EditorWindow &window) const
+    {
+        if (const auto it = m_AutoHidden.find(window.GetId()); it != m_AutoHidden.end()) return it->second;
+        auto id = window.GetState().dockId;
+        if (!id) return DockZone::Float;
+        while (id) {
+            if (id == MainDockId) return DockZone::Main;
+            for (int i=1;i<4;++i) if (id == m_ZoneNodes[i]) return DockZone(i);
+            const auto *node = ImGui::DockBuilderGetNode(id);
+            id = node && node->ParentNode ? node->ParentNode->ID : 0;
+        }
+        return DockZone::Float;
+    }
+    bool WindowWorkspace::IsZonePinned(DockZone zone) const
+    {
+        return zone == DockZone::Main || zone == DockZone::Float || m_ZonePinned[int(zone)-1];
+    }
+    void WindowWorkspace::RegisterBuiltinWorkspace(std::string name, std::vector<WindowId> documents, WindowId focus)
+    {
+        if(m_DefaultWorkspace.empty())m_DefaultWorkspace=name;
+        m_Builtins[std::move(name)] = {std::move(documents),focus};
+    }
+    void WindowWorkspace::BuildDefaultDockZones()
+    {
+        if (!m_Zones || !ImGui::GetCurrentContext()) return;
+        if (!GImGui->WithinFrameScope) { m_BuildZonesRequested=true; return; }
+        m_BuildZonesRequested=false;
+        m_ZonePinned = {true,true,true}; m_AutoHidden.clear(); m_SlideOut = 0;
+        m_ZoneCollapsed = {};
+        const auto *vp = ImGui::GetMainViewport();
+        const auto root = vp->ID;
+        ImGui::DockBuilderRemoveNode(root); ImGui::DockBuilderRemoveNode(MainDockId);
+        ImGui::DockBuilderAddNode(root, ImGuiDockNodeFlags_DockSpace);
+        ImGui::DockBuilderSetNodePos(root,vp->WorkPos); ImGui::DockBuilderSetNodeSize(root,vp->WorkSize);
+        auto center=root;
+        ImGui::DockBuilderSplitNode(center,ImGuiDir_Left,.22f,&m_ZoneNodes[1],&center);
+        ImGui::DockBuilderSplitNode(center,ImGuiDir_Right,.24f,&m_ZoneNodes[2],&center);
+        ImGui::DockBuilderSplitNode(center,ImGuiDir_Down,.20f,&m_ZoneNodes[3],&center);
+        m_ZoneNodes[0]=center;
+        ImGui::DockBuilderDockWindow("###sst-main-area",center);
+        ImGui::DockBuilderAddNode(MainDockId,ImGuiDockNodeFlags_DockSpace);
+        ImGui::DockBuilderSetNodeSize(MainDockId,ImVec2(vp->WorkSize.x*.56f,vp->WorkSize.y*.8f));
+        for (auto &w:Windows()) if (!w->Capabilities().auxiliary) {
+            auto state=w->m_DefaultState; state.dockId=ZoneNode(w->Capabilities().home); state.mode=WindowMode::Normal;state.pinned=false;
+            w->ApplyState(state);
+            if(state.dockId) ImGui::DockBuilderDockWindow(w->ImGuiName().c_str(),state.dockId);
+        }
+        ImGui::DockBuilderFinish(root); ImGui::DockBuilderFinish(MainDockId);
+        m_ActiveWorkspace=m_DefaultWorkspace;
+        if(const auto it=m_Builtins.find(m_ActiveWorkspace);it!=m_Builtins.end() && it->second.focus)(void)Apply({WindowAction::Activate,it->second.focus});
+        (void)ArrangeDocuments(WindowAction::TileVertical);
+    }
+    Result<void> WindowWorkspace::ArrangeDocuments(WindowAction action)
+    {
+        if (m_Locked) return invalid("Layout is locked.");
+        if (!ImGui::GetCurrentContext()) return invalid("Main area requires ImGui.");
+        if (!GImGui->WithinFrameScope || m_BuildZonesRequested) { m_ArrangeRequested=action;return {}; }
+        auto residents=Windows();
+        std::erase_if(residents,[this](const auto &w){return ZoneOf(*w)!=DockZone::Main;});
+        auto documents=residents;
+        std::erase_if(documents,[this](const auto &w){return w->Capabilities().kind!=PanelKind::Document || !w->IsVisible() || w->GetState().mode==WindowMode::Minimized || ZoneOf(*w)!=DockZone::Main;});
+        if(documents.empty())return {};
+        auto *root=ImGui::DockBuilderGetNode(MainDockId);
+        if(!root)return invalid("Main area is not available.");
+        const auto position=root->Pos,size=root->Size;
+        ImGui::DockBuilderRemoveNode(MainDockId);
+        ImGui::DockBuilderAddNode(MainDockId,ImGuiDockNodeFlags_DockSpace);
+        ImGui::DockBuilderSetNodePos(MainDockId,position);ImGui::DockBuilderSetNodeSize(MainDockId,size);
+        const int count=int(documents.size());
+        const int columns=action==WindowAction::TileVertical?count:action==WindowAction::TileGrid?int(std::ceil(std::sqrt(float(count)))):1;
+        const int rows=action==WindowAction::TileHorizontal?count:action==WindowAction::TileGrid?(count+columns-1)/columns:1;
+        ImGuiID remaining=MainDockId;
+        ImGuiID firstLeaf=MainDockId;
+        int index=0;
+        for(int row=0;row<rows;++row) {
+            ImGuiID cell=remaining;
+            if(row+1<rows)ImGui::DockBuilderSplitNode(remaining,ImGuiDir_Up,1.f/float(rows-row),&cell,&remaining);
+            const int cells=action==WindowAction::Tabbed?1:std::min(columns,count-index);
+            for(int col=0;col<cells;++col) {
+                ImGuiID leaf=cell;
+                if(col+1<cells)ImGui::DockBuilderSplitNode(cell,ImGuiDir_Left,1.f/float(cells-col),&leaf,&cell);
+                if(index==0)firstLeaf=leaf;
+                do {
+                    auto &w=documents[index++];auto state=w->GetState();state.mode=WindowMode::Normal;state.dockId=leaf;w->ApplyState(state);
+                    ImGui::DockBuilderDockWindow(w->ImGuiName().c_str(),leaf);
+                } while(action==WindowAction::Tabbed && index<count);
+            }
+        }
+        for(auto &w:residents)if(std::find(documents.begin(),documents.end(),w)==documents.end()) {
+            auto state=w->GetState();state.dockId=firstLeaf;w->ApplyState(state);ImGui::DockBuilderDockWindow(w->ImGuiName().c_str(),firstLeaf);
+        }
+        ImGui::DockBuilderFinish(MainDockId);return {};
+    }
     void WindowWorkspace::ResetWindowStates()
     {
         m_PendingSettings.clear(); m_FrozenSettings.clear();
@@ -228,6 +341,7 @@ namespace SST
         {
             ResetWindowStates();
             if (ImGui::GetCurrentContext()) { ImGui::ClearIniSettings(); ImGui::MarkIniSettingsDirty(); }
+            if (m_Zones) BuildDefaultDockZones();
             return {};
         }
         auto windows = Windows();
@@ -242,11 +356,21 @@ namespace SST
         if (action == WindowAction::Next || action == WindowAction::Previous)
         {
             std::erase_if(windows, [](const auto &w) { return !w->IsVisible(); });
+            if (m_Zones) std::erase_if(windows, [](const auto &w) { return w->Capabilities().kind != PanelKind::Document; });
             if (windows.empty()) return {};
             auto it = std::find_if(windows.begin(), windows.end(), [this](const auto &w) { return w->GetId() == m_Active; });
             auto index = it == windows.end() ? 0 : std::size_t(it - windows.begin());
             index = (index + (action == WindowAction::Next ? 1 : windows.size() - 1)) % windows.size();
             window = windows[index];
+        }
+        if (m_Zones && (action == WindowAction::TileHorizontal || action == WindowAction::TileVertical || action == WindowAction::TileGrid || action == WindowAction::Tabbed))
+            return ArrangeDocuments(action);
+        if (m_Zones && action == WindowAction::ToggleZonePin)
+        {
+            const int index = int(request.zone) - 1;
+            if (m_Locked || index < 0 || index >= 3) return invalid("Invalid or locked side zone.");
+            m_ZonePinned[index] = !m_ZonePinned[index]; m_SlideOut = 0;
+            return {};
         }
         if (action == WindowAction::Cascade || action == WindowAction::TileHorizontal || action == WindowAction::TileVertical)
         {
@@ -264,7 +388,7 @@ namespace SST
             }
             return {};
         }
-        if (action == WindowAction::SaveWorkspace || action == WindowAction::LoadWorkspace)
+        if (action == WindowAction::SaveWorkspace || action == WindowAction::LoadWorkspace || action == WindowAction::RenameWorkspace || action == WindowAction::DeleteWorkspace)
             return WorkspaceOperation(request);
         if (!window) return invalid("EditorWindow does not exist.");
         const auto &cap = window->Capabilities();
@@ -300,6 +424,13 @@ namespace SST
         { s.mode = s.mode == WindowMode::Minimized ? s.restoreMode : WindowMode::Normal; s.restoreMode = WindowMode::Normal; s.visible = true; }
         else if (action == WindowAction::Pin)
         { if (!cap.pinnable || m_Locked) return invalid("EditorWindow cannot be pinned."); s.pinned = !s.pinned; }
+        else if (action == WindowAction::MoveTo)
+        {
+            if (!m_Zones || !cap.dockable || m_Locked || s.pinned) return invalid("EditorWindow docking is locked.");
+            s.dockId = ZoneNode(request.zone); s.mode = WindowMode::Normal;
+            m_AutoHidden.erase(window->GetId());
+            if (request.zone != DockZone::Main && request.zone != DockZone::Float) m_ZonePinned[int(request.zone)-1] = true;
+        }
         else if (action == WindowAction::Float || action == WindowAction::Dock)
         { if (!cap.dockable || m_Locked || s.pinned) return invalid("EditorWindow docking is locked."); s.dockId = action == WindowAction::Float ? 0 : request.dockId; s.mode = WindowMode::Normal; }
         else if (action == WindowAction::Duplicate)
@@ -332,6 +463,7 @@ namespace SST
             for (auto &other : windows) if (other != window && other->GetState().mode == WindowMode::Maximized)
             { auto state = other->GetState(); state.mode = WindowMode::Normal; state.restoreMode = WindowMode::Normal; other->ApplyState(state); }
             s.visible = true; if (s.mode == WindowMode::Minimized) { s.mode = s.restoreMode; s.restoreMode = WindowMode::Normal; } m_Active = window->GetId(); m_FocusRequested = true;
+            if(m_Zones && !IsZonePinned(ZoneOf(*window)))m_SlideOut=window->GetId();
         }
         if (action != WindowAction::Minimize) { m_Active = window->GetId(); m_FocusRequested = true; }
         else if (m_Active == window->GetId()) { m_Active = 0; m_FocusRequested = false; }
@@ -340,19 +472,91 @@ namespace SST
 
     std::string WindowWorkspace::Save() const
     {
-        nlohmann::json result = {{"version", 1}, {"locked", m_Locked}, {"windows", nlohmann::json::array()}};
+        nlohmann::json result = {{"version", 1}, {"locked", m_Locked}, {"windows", nlohmann::json::array()},
+            {"zone_pinned",m_ZonePinned},{"zone_nodes",m_ZoneNodes},{"active_workspace",m_ActiveWorkspace}};
         for (const auto &w : Windows()) if (!w->Capabilities().auxiliary) result["windows"].push_back({{"id", w->GetId()}, {"type", w->GetType()},
             {"state", encode(w->GetState())}, {"view", w->SaveViewState()}});
         return result.dump();
+    }
+    Result<void> WindowWorkspace::WorkspaceOperation(const WindowRequest &request)
+    {
+        if (!validName(request.shortName)) return invalid("Invalid workspace name.");
+        if (request.action == WindowAction::RenameWorkspace || request.action == WindowAction::DeleteWorkspace)
+        {
+            auto it = m_Workspaces.find(request.shortName);
+            if (it == m_Workspaces.end()) return invalid("Select a saved workspace.");
+            if (request.action == WindowAction::RenameWorkspace) {
+                if (!validName(request.longName) || m_Workspaces.contains(request.longName) || m_Builtins.contains(request.longName)) return invalid("Workspace name is already used or invalid.");
+                m_Workspaces.emplace(request.longName, std::move(it->second));
+            }
+            m_Workspaces.erase(it);
+            if (m_ActiveWorkspace == request.shortName) m_ActiveWorkspace = request.action == WindowAction::RenameWorkspace ? request.longName : std::string{};
+            return {};
+        }
+        if (!ImGui::GetCurrentContext()) return invalid("Workspace operations require ImGui.");
+        if (request.action == WindowAction::SaveWorkspace) {
+            if (m_Builtins.contains(request.shortName)) return invalid("Use a new name for a built-in workspace.");
+            m_CapturingIni = true;
+            const std::string ini = ImGui::SaveIniSettingsToMemory();
+            m_CapturingIni = false;
+            m_ActiveWorkspace = request.shortName;
+            m_Workspaces[request.shortName] = {Capture(), ini}; return {};
+        }
+        if (const auto it = m_Workspaces.find(request.shortName); it != m_Workspaces.end()) {
+            Restore(it->second.state);
+            if(it->second.state.dockTree.empty())ImGui::LoadIniSettingsFromMemory(it->second.ini.c_str());
+            m_ActiveWorkspace = request.shortName; return {};
+        }
+        if (const auto it = m_Builtins.find(request.shortName); it != m_Builtins.end()) {
+            if (!GImGui->WithinFrameScope) {m_LoadBuiltinRequested=request.shortName;return {};}
+            ResetWindowStates(); BuildDefaultDockZones();
+            m_ActiveWorkspace = request.shortName;
+            if(it->second.focus)(void)Apply({WindowAction::Activate,it->second.focus});
+            if (!it->second.documents.empty()) {
+                for (auto &w : Windows()) if (w->Capabilities().kind == PanelKind::Document) w->SetVisible(std::find(it->second.documents.begin(),it->second.documents.end(),w->GetId()) != it->second.documents.end());
+                return ArrangeDocuments(WindowAction::TileGrid);
+            }
+            if (m_Zones) return ArrangeDocuments(WindowAction::TileVertical);
+            return {};
+        }
+        return invalid("Workspace does not exist.");
+    }
+    std::string WindowWorkspace::SettingsPayload() const
+    {
+        if (!m_FrozenSettings.empty()) return m_FrozenSettings;
+        // Disk INI adapter: named workspaces stay typed during application actions.
+        const auto encodeState = [](const WindowSnapshot &snapshot) {
+            nlohmann::json state = {{"version",1},{"locked",snapshot.locked},{"windows",nlohmann::json::array()},
+                {"zone_pinned",snapshot.zonePinned},{"zone_nodes",snapshot.zoneNodes},{"active_workspace",snapshot.activeWorkspace}};
+            for (const auto &item : snapshot.items) {
+                auto w = std::static_pointer_cast<EditorWindow>(item.entry.panel);
+                if (!w->Capabilities().auxiliary) state["windows"].push_back({{"id",item.entry.id},{"type",w->GetType()},{"state",encode(item.state)},{"view",w->SaveViewState()}});
+            }
+            return state;
+        };
+        nlohmann::json named = nlohmann::json::object();
+        for (const auto &[name, saved] : m_Workspaces) named[name] = {encodeState(saved.state),saved.ini};
+        return nlohmann::json{{"state",encodeState(Capture())},{"workspaces",named}}.dump();
     }
     Result<void> WindowWorkspace::Load(const std::string &json)
     {
         try
         {
             const auto document = nlohmann::json::parse(json);
+            return ReadSettingsState(document);
+        }
+        catch (const std::exception &error) { return invalid(std::string("Invalid window layout: ") + error.what()); }
+    }
+    Result<void> WindowWorkspace::ReadSettingsState(const nlohmann::json &document)
+    {
+        try
+        {
             if (document.at("version") != 1 || !document.at("windows").is_array()) return invalid("Unsupported window layout.");
             const bool locked = document.at("locked").get<bool>();
             WindowSnapshot staged; staged.locked = locked;
+            staged.zonePinned = document.value("zone_pinned", std::array<bool,3>{true,true,true});
+            staged.zoneNodes = document.value("zone_nodes", std::array<std::uint32_t,4>{});
+            staged.activeWorkspace = document.value("active_workspace", std::string{});
             std::set<WindowId> ids;
             struct View { Ref<EditorWindow> window; std::string previous, next; };
             std::vector<View> views;

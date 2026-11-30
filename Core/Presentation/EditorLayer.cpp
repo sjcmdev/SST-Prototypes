@@ -220,6 +220,7 @@ namespace SST
 	{
 		initializePanelsIfNeeded();
 		m_Windows->InstallSettingsHandler();
+		m_Windows->RenderDockZones();
 		renderMenuBar();
 		renderCommandPalettePopup();
 

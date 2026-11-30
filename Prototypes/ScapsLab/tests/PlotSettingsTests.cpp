@@ -10,7 +10,7 @@
 using namespace SST;
 using namespace SST::ScapsLab;
 namespace {
-constexpr auto GoodDock="[Window][sst-window-9]\nDockId=0x00000004,0\n\n[Docking][Data]\nDockSpace ID=0x11111111 Pos=0,28 Size=1000,772 Split=X\n DockNode ID=0x00000004 Parent=0x11111111 SizeRef=250,772\n";
+constexpr auto GoodDock="[Window][sst-window-9]\nDockId=0x00000004,0\n[Window][sst-main-area]\nDockId=0x00000004,0\n\n[Docking][Data]\nDockSpace ID=0x11111111 Pos=0,28 Size=1000,772 Split=X\n DockNode ID=0x00000004 Parent=0x11111111 SizeRef=250,772\n DockNode ID=0x00000005 Parent=0x11111111 SizeRef=750,772 CentralNode=1\nDockSpace ID=0x53535401 Pos=250,28 Size=750,772\n";
 class SavedPlots : public ::testing::Test {
 protected:
     PlotSession session;ImPlotPlot *plot=nullptr;
@@ -185,13 +185,12 @@ TEST_F(SavedPlots,ShutdownKeepsLastSubmittedDockSpaceAndRestoresClosedRun) {
     WindowWorkspace workspace(registry);workspace.InstallSettingsHandler();
     const auto root=ImGui::GetMainViewport()->ID;
     const auto frame=[&](bool dockSpace,bool modal=false) {
-        ImGui::NewFrame();if(dockSpace)ImGui::DockSpaceOverViewport(root);
+        ImGui::NewFrame();if(dockSpace){ImGui::DockSpaceOverViewport(root);workspace.RenderDockZones();}
         run->Render();recorder->Render();
         if(modal){ImGui::OpenPopup("Unsaved ScapsLab project");if(ImGui::BeginPopupModal("Unsaved ScapsLab project")){EXPECT_FALSE(CaptureDockLayout(session.settings));ImGui::EndPopup();}}
     };
     ImGui::NewFrame();ImGui::DockSpaceOverViewport(root);
-    for(auto panel:{run,recorder}){auto state=panel->GetState();state.dockId=root;panel->ApplyState(state);}
-    ImGui::DockBuilderDockWindow(run->ImGuiName().c_str(),root);ImGui::DockBuilderDockWindow(recorder->ImGuiName().c_str(),root);ImGui::DockBuilderFinish(root);
+    workspace.EnableDockZones();workspace.BuildDefaultDockZones();workspace.RenderDockZones();
     run->Render();recorder->Render();ImGui::Render();
     frame(true);ASSERT_TRUE(CaptureDockLayout(session.settings));ImGui::Render();
     const auto good=session.settings.layout;ASSERT_TRUE(ValidDockLayout(good));
@@ -309,4 +308,23 @@ TEST_F(SavedPlots,RestoredGlobalLockDoesNotFreezeScapsLabPanels) {
     }
     ImGui::Render();workspace->RemoveSettingsHandler();
     ASSERT_TRUE(workspace->Apply({WindowAction::LockLayout}));EXPECT_TRUE(workspace->IsLocked()); // explicit locking remains available
+}
+TEST(PlotSettings, DockZonesRejectOldLayoutAndBrokenNestedHost) {
+    EXPECT_TRUE(ValidDockLayout(GoodDock));
+    const std::string old="[Window][sst-window-9]\nDockId=0x11111111,0\n[Docking][Data]\nDockSpace ID=0x11111111 Pos=0,0 Size=800,600\n";
+    EXPECT_FALSE(ValidDockLayout(old));
+    auto broken=std::string(GoodDock);broken.replace(broken.find("DockId=0x00000004",broken.find("sst-main-area")),17,"DockId=0x53535401");EXPECT_FALSE(ValidDockLayout(broken));
+    EXPECT_FALSE(ValidDockLayout(std::string(GoodDock)+" DockNode ID=0x00000099 Parent=0x00000098\n"));
+}
+TEST_F(SavedPlots,DockZonePanelKindsHomesAndExtractedDocumentsRender) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));w.autoRecalculate=w.autoRecalculateBand=false;
+    w.Current().SetDocument(ReadProject(SCAPSLAB_PROJECT));
+    for(int view=0;view<32;++view) {
+        Panel panel(&w,view);panel.SeparateViews();
+        const bool document=(view>=5 && view<=10)||view==14||view==18||view==22||view==23||view==25||view>=26;
+        EXPECT_EQ(panel.Capabilities().kind,document?PanelKind::Document:PanelKind::Tool);
+        if(document)EXPECT_EQ(panel.Capabilities().home,DockZone::Main);
+        if(view<26)continue;
+        for(int frame=0;frame<3;++frame){ImGui::NewFrame();ImGui::SetNextWindowSize({900,700});ImGui::Begin("Extracted document");panel.RenderContent();ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsId,0u);}
+    }
 }
