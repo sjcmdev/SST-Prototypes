@@ -1,5 +1,6 @@
-﻿#include "Presentation/JFMPlotDocument.hpp"
+#include "Presentation/JFMPlotDocument.hpp"
 #include "Core/PlotExport/PlotEditing.hpp"
+#include <sst/ui/Plot/Axis.hpp>
 #include "Presentation/JFMFitMonteCarloWidgets.hpp"
 #include "Analysis/JFMMonteCarloStatistics.hpp"
 #include <algorithm>
@@ -21,8 +22,8 @@ namespace SST::Prototypes::JFM
         project.change("JFM figure", {{graph, project.root(), "Figure", 0, pl::Graph{}},
             {layer, graph, "Axes", 0, pl::Layer{}}, {workbook, project.root(), "Results", 0, pl::Workbook{}}}).apply(project);
     }
-    void JFMPlotDocument::BeginFrame() { active.clear(); rendered.clear(); }
-    pl::Id JFMPlotDocument::SetSeries(const plot::SeriesEntryView &entry, bool absoluteCurrent)
+    void JFMPlotDocument::BeginFrame() { active.clear(); rendered.clear(); autoFitInterrupted = false; }
+    pl::Id JFMPlotDocument::SetSeries(const plot::SeriesEntryView &entry, bool positiveCurrentOnly)
     {
         auto delimiter = entry.id.find("###");
         if (delimiter == std::string::npos) delimiter = entry.id.find("##");
@@ -47,8 +48,8 @@ namespace SST::Prototypes::JFM
             const auto* oldError=source.yError ? &std::get<std::vector<double>>(std::get<pl::Column>(project.object(source.yError).data).values) : nullptr;
             std::size_t row=0;unchanged=true;
             for(std::size_t i=0;i<entry.data.count;++i) {
-                const double value=absoluteCurrent?std::abs(entry.data.y[i]):entry.data.y[i];
-                if(!std::isfinite(entry.data.x[i]) || !std::isfinite(value) || (absoluteCurrent && value<=0)) continue;
+                const double value=entry.data.y[i];
+                if(!std::isfinite(entry.data.x[i]) || !std::isfinite(value) || (positiveCurrentOnly && value<=0)) continue;
                 if(row>=oldX.size() || std::memcmp(&oldX[row],entry.data.x+i,sizeof(double)) || std::memcmp(&oldY[row],&value,sizeof(double)) ||
                    (oldError && std::memcmp(&(*oldError)[row],entry.data.yError+i,sizeof(double)))) {unchanged=false;break;}
                 ++row;
@@ -61,8 +62,8 @@ namespace SST::Prototypes::JFM
         std::vector<double> x, y, error;
         for (std::size_t i = 0; i < entry.data.count; ++i)
         {
-            const auto value = absoluteCurrent ? std::abs(entry.data.y[i]) : entry.data.y[i];
-            if (!std::isfinite(entry.data.x[i]) || !std::isfinite(value) || (absoluteCurrent && value <= 0)) continue; // Preserve JFM's historical abs(I) convention.
+            const auto value = entry.data.y[i];
+            if (!std::isfinite(entry.data.x[i]) || !std::isfinite(value) || (positiveCurrentOnly && value <= 0)) continue;
             x.push_back(entry.data.x[i]); y.push_back(value);
             if (entry.data.yError) error.push_back(entry.data.yError[i]);
         }
@@ -87,15 +88,19 @@ namespace SST::Prototypes::JFM
             column(source.yError, "YError", pl::Role::YError, std::move(error));
         } else { if (source.yError) erase.push_back(source.yError); source.yError = 0; }
         }
-        source.kind = entry.kind;
         const auto previous=lastInput.find(id);
         const bool created=found==series.end();
-        if(created || (previous!=lastInput.end() && !(previous->second.style==entry.style))) source.style=entry.style;
+        if(created || (previous!=lastInput.end() && previous->second.kind!=entry.kind)) source.kind=entry.kind;
+        if(created) {
+            plot::PlotAppearance base,desired;base.style={};desired.style=entry.style;
+            plot::PlotAppearance current;current.style=plot::DefaultPlotDefaults().style;
+            source.style=std::get<plot::PlotAppearance>(plot::MergeDetailsValue(current,base,desired)).style;
+        } else if(previous!=lastInput.end() && !(previous->second.style==entry.style)) source.style=entry.style;
         if(created || (previous!=lastInput.end() && previous->second.visible!=entry.visible)) source.visible=entry.visible;
         source.group=entry.group;
         const auto order=created ? static_cast<std::uint64_t>(project.children(layer).size()) : project.object(id).order;
         const auto displayName=created || !source.legendNameOverridden ? name : project.object(id).name;
-        lastInput[id]={name,entry.style,entry.visible};
+        lastInput[id]={name,entry.style,entry.visible,entry.kind};
         bool changed = found == series.end();
         if (!changed) {
             const auto &o = project.object(id); const auto &old = std::get<pl::Plot>(o.data);
@@ -124,7 +129,11 @@ namespace SST::Prototypes::JFM
         auto object = project.object(layer);
         auto& current = std::get<pl::Layer>(object.data).spec;
         auto spec = current;
-        if (!baseSpec && !current.customAxes) spec = requested;
+        if (!baseSpec && !current.customAxes) {
+            spec = requested;
+            spec.x = plot::MergeAxisEdit(spec.x,plot::AxisSpec{},plot::DefaultAxisSpec(true));
+            spec.y = plot::MergeAxisEdit(spec.y,plot::AxisSpec{},plot::DefaultAxisSpec(false));
+        }
         else if (baseSpec) {
             if (requested.x.label != baseSpec->x.label) spec.x.label = requested.x.label;
             if (requested.y.label != baseSpec->y.label) spec.y.label = requested.y.label;
@@ -132,6 +141,19 @@ namespace SST::Prototypes::JFM
             if (requested.y.scale != baseSpec->y.scale) { spec.y.scale = requested.y.scale; spec.y.range.reset(); }
             if (!(requested.legend == baseSpec->legend)) spec.legend = requested.legend;
         }
+        if (requested.autoFit == plot::AutoFit::Always) {
+            spec.x.range.reset(); spec.y.range.reset(); spec.bounds.reset();
+            spec.x.rescale = spec.y.rescale = plot::RescaleMode::Normal;
+            spec.autoFit = requested.autoFit;
+            spec.x.scale = requested.x.scale; spec.y.scale = requested.y.scale;
+        }
+        if ((!baseSpec || requested.x.scale != baseSpec->x.scale) && spec.top && !spec.top->linked && spec.top->formula.empty()) {
+            spec.top->scale = requested.x.scale; spec.top->range.reset();
+        }
+        if ((!baseSpec || requested.y.scale != baseSpec->y.scale) && spec.right && !spec.right->linked && spec.right->formula.empty()) {
+            spec.right->scale = requested.y.scale; spec.right->range.reset();
+        }
+        spec.autoFit = requested.autoFit;
         spec.padding = requested.padding; spec.customAxes = true;
         baseSpec = requested;
         if (!(current == spec)) { current = std::move(spec); project.change("Refresh JFM axes", {std::move(object)}).apply(project); }
@@ -140,6 +162,7 @@ namespace SST::Prototypes::JFM
     {
         auto pending = std::move(editor.pending); editor.pending.clear();
         for (const auto& edit : pending) {
+            autoFitInterrupted |= edit.kind == plot::PlotEditKind::Axis;
             const auto result = ExecutePlotEdit(*editCommands, engine, layer, edit,
                 [owner=weak_from_this()] { if (auto doc=owner.lock()) { doc->view = std::get<pl::Layer>(doc->project.object(doc->layer).data).view; doc->view.visibility.clear(); } });
             if (!result) editor.error = result.Error().technicalDetails;

@@ -1,4 +1,4 @@
-﻿#include "PlotLabWorkspace.hpp"
+#include "PlotLabWorkspace.hpp"
 #include "WorksheetPython.hpp"
 #include "PlotWorkflowPanel.hpp"
 #include "Core/PlotExport/PlotEditing.hpp"
@@ -1307,6 +1307,9 @@ namespace SST::Prototypes::PlotLab
         const auto plotsInLayer = p.children(active);
         if(layerPopupGraph==id){ImGui::OpenPopup("Layers / inset");layerPopupGraph=0;}
         if(errorPopupGraph==id){ImGui::OpenPopup("Series / errors");errorPopupGraph=0;}
+        editor.layers.clear();
+        for (auto layer : p.children(id)) editor.layers.emplace_back(layer, p.object(layer).name);
+        editor.layer = active;
         const auto details = [&] {
             if (editor.selected.empty() && !plotsInLayer.empty()) editor.Select(std::to_string(plotsInLayer.front()), false);
             editor.details = true;
@@ -1460,6 +1463,13 @@ namespace SST::Prototypes::PlotLab
                     entryPlots.push_back(series);
             }
         auto &view = state->views[viewId];
+            if(editor.details) editor.context=pl::describePlotDetails(p,layer);
+            else editor.context.graph=0;
+            const auto& page=std::get<pl::Graph>(p.object(id).data);
+            editor.context.page={page.widthMm,page.heightMm,page.background};
+            editor.undo=[history=doc.undo] {(void)history->Undo();};
+            editor.redo=[history=doc.undo] {(void)history->Redo();};
+            editor.workbook=[this](pl::Id sheet) {state->sheets.insert(sheet);state->selected=sheet;state->activate=sheet;};
             std::vector<std::pair<pl::Id, std::uint64_t>> sources;
             for (auto series : plots) {
                 const auto& source = std::get<pl::Plot>(p.object(series).data);

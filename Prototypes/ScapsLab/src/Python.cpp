@@ -1,11 +1,13 @@
 ﻿#include "Workflow.hpp"
 #include "Core/ScientificRuntime/Python/PythonApi.hpp"
+#include "Core/PlotExport/PlotEditingPython.hpp"
 #if DS_PYTHON_CAPI_AVAILABLE
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 namespace nb=nanobind;
 NB_MODULE(sst_scapslab, m) {
     using namespace SST; using namespace SST::ScapsLab;
+    SST::PlotEditingPython::Bind<Workflow>(m);
     nb::class_<Workflow>(m,"Session")
         .def("__init__",[](Workflow *self,const std::string &document) {
             auto parsed=Json::parse(document);if(parsed.is_null()) parsed=ReadProject(SCAPSLAB_PROJECT);
@@ -14,6 +16,14 @@ NB_MODULE(sst_scapslab, m) {
         .def("start",[](Workflow &s,const std::string &request) {
             try {return s.Dispatch(Json::parse(request)).dump();}
             catch(const std::exception &e) {return Json{{"ok",false},{"error",{{"code","invalid_request"},{"message",e.what()}}}}.dump();}
+        })
+        .def("axis_layer",[](Workflow& s,const std::string& key) {return s.PlotLayer(s.project.active_device+"/"+key);})
+        .def("edit_axes",[](Workflow& s,sst::plotlab::Id layer,nb::dict request) {
+            try {
+                const auto edit=SST::PlotEditingPython::Decode(SST::PlotEditingPython::Request(request),*s.plotSettings,layer);
+                const auto result=s.EditPlot(layer,edit);
+                return SST::PlotEditingPython::Response(result?Json{{"ok",true},{"error",nullptr}}:Json{{"ok",false},{"error",{{"code",result.Error().code},{"message",result.Error().technicalDetails}}}});
+            } catch(const std::exception& e) {return SST::PlotEditingPython::Response(Json{{"ok",false},{"error",{{"code","plot.edit.invalid"},{"message",e.what()}}}});}
         })
         .def("poll",[](Workflow &s) {
             s.OnUpdate(0); Json j={{"running",s.Busy()},{"auto_recalculate_pending",(s.autoRecalculate && s.Current().needsRecalculate) || (s.autoRecalculateBand && s.Current().needsBand)},{"status",s.status},{"response",s.response}};

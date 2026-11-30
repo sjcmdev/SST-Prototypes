@@ -1,4 +1,4 @@
-﻿#include "Panel.hpp"
+#include "Panel.hpp"
 #include <imgui.h>
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <implot.h>
@@ -7,8 +7,14 @@
 #include <cstring>
 #include <set>
 #include <imgui_internal.h>
+#include <implot_internal.h>
+#include <sst/ui/Plot/ImPlotRenderer.hpp>
+#include <sst/ui/Plot/Axis.hpp>
+#include "Core/PlotExport/PlotEditing.hpp"
 #include "Core/Platform/NativeFileDialog.hpp"
 namespace SST::ScapsLab {
+namespace plot=sst::ui::plot;
+namespace pl=sst::plotlab;
 static const char *names[]={"Project","Layers","Contacts","Solver","Run","Results","C-V","Mott-Schottky","C-f","G-omega-f","I-V","Defects","Interfaces","Rs-Rsh","Structure","Devices"};
 Panel::Panel(Workflow *w,int v,bool gallery):EditorWindow(std::string("scapslab.")+names[v],names[v],true),w(w),view(v),gallery(gallery) {
     auto s=GetState(); s.x=gallery?25.f:10.f+float(v%3)*415.f; s.y=gallery?50.f:45.f+float(v/3)*335.f;
@@ -18,6 +24,145 @@ Panel::Panel(Workflow *w,int v,bool gallery):EditorWindow(std::string("scapslab.
         {"voltage_V",0.0},{"start_Hz",10.0},{"stop_Hz",1e7},{"points",61},{"temperature_K",w->Current().document.value("temperature_K",300.0)}};
     absoluteLog=w->project.ui.value("iv_absolute_log",true);
     std::snprintf(file,sizeof(file),"%s",w->path.c_str());
+}
+void Panel::BeginAxes(const char* key,const char* x,const char* y,plot::AxisScale xs,plot::AxisScale ys) {
+    auto& state=axes[key];const auto layerId=w->PlotLayer(w->project.active_device+"/"+key);
+    if(state.layer!=layerId || state.source.lock()!=w->plotSettings) {state=AxesState{};state.source=w->plotSettings;state.layer=layerId;}
+    state.editor.layer=state.layer;state.entries.clear();state.secondarySeries.clear();
+    if(state.editor.details) state.editor.context=pl::describePlotDetails(*w->plotSettings,state.layer);
+    else state.editor.context.graph=0;
+    const auto& page=std::get<pl::Graph>(w->plotSettings->object(w->plotSettings->object(state.layer).parent).data);
+    state.editor.context.page={page.widthMm,page.heightMm,page.background};
+    state.editor.undo=[owner=w] {(void)owner->ApplyHistory(false);};
+    state.editor.redo=[owner=w] {(void)owner->ApplyHistory(true);};
+    state.dataChanged=state.dataRevision!=w->Current().plotDataRevision;state.dataRevision=w->Current().plotDataRevision;
+    const auto& layer=std::get<pl::Layer>(w->plotSettings->object(state.layer).data);
+    state.spec=layer.spec;state.view=layer.view;
+    if(!layer.spec.customAxes) {state.spec.x.label=x;state.spec.y.label=y;state.spec.x.scale=xs;state.spec.y.scale=ys;}
+    state.spec.customAxes=true;state.dataBounds.reset();state.rightBounds.reset();activeAxes=&state;
+    auto* current=ImPlot::GetCurrentPlot();
+    if(current->Axes[ImAxis_Y2].Enabled) {
+        if(!state.spec.right) {state.spec.right=plot::DefaultAxisSpec(false);state.spec.right->grid=false;state.spec.right->label=std::string(key)=="Nt(E) and occupancy"?"Occupation fraction":"G/omega [F]";state.spec.right->independentY=true;}
+        auto& right=*state.spec.right;auto& native=current->Axes[ImAxis_Y2];
+        if(!right.range) right.range=std::array<double,2>{native.Range.Min,native.Range.Max};
+        if(!right.independentY && state.view.viewport && right.rescale!=plot::RescaleMode::Fixed && !right.linked) right.range=std::array<double,2>{state.view.viewport->minY,state.view.viewport->maxY};
+        native.Flags|=ImPlotAxisFlags_NoDecorations;
+        if(right.reverse) native.Flags|=ImPlotAxisFlags_Invert;else native.Flags&=~ImPlotAxisFlags_Invert;
+        ImPlot::SetupAxisScale(ImAxis_Y2,[](double value,void* data)->double {try{return plot::AxisForward(*static_cast<plot::AxisSpec*>(data),value);}catch(const std::invalid_argument&){return NAN;}},
+            [](double value,void* data)->double {try{return plot::AxisInverse(*static_cast<plot::AxisSpec*>(data),value);}catch(const std::invalid_argument&){return NAN;}},&right);
+        ImPlot::SetupAxisLimits(ImAxis_Y2,(*right.range)[0],(*right.range)[1],ImPlotCond_Always);
+    }
+    if(!state.view.viewport) {
+        const auto range=[](const plot::AxisSpec& a) {return a.range.value_or(a.scale==plot::AxisScale::Linear?std::array<double,2>{0,1}:a.scale==plot::AxisScale::Probability || a.scale==plot::AxisScale::Logit?std::array<double,2>{.01,.99}:std::array<double,2>{1,10});};
+        const auto a=range(state.spec.x),b=range(state.spec.y);state.view.viewport=plot::Bounds{a[0],a[1],b[0],b[1]};
+    }
+    const auto metrics=plot::InteractivePreview(ImGui::GetContentRegionAvail()).metrics;
+    if(state.view.viewport) {
+        const auto& b=*state.view.viewport;
+        if(!layer.spec.customAxes || state.spec.x.rescale==plot::RescaleMode::Auto || state.spec.x.rescale==plot::RescaleMode::Normal) ImPlot::SetupAxisLimits(ImAxis_X1,b.minX,b.maxX,ImPlotCond_Always);
+        if(!layer.spec.customAxes || state.spec.y.rescale==plot::RescaleMode::Auto || state.spec.y.rescale==plot::RescaleMode::Normal) ImPlot::SetupAxisLimits(ImAxis_Y1,b.minY,b.maxY,ImPlotCond_Always);
+    }
+    plot::SetupPlotEditorAxes(state.spec,state.view,metrics,&state.editor);
+    current->Flags|=ImPlotFlags_NoLegend;
+    ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding,ImVec2(static_cast<float>(state.spec.x.rescaleMargin.value_or(state.spec.padding)*2),static_cast<float>(state.spec.y.rescaleMargin.value_or(state.spec.padding)*2)));
+    plot::PaintPlotEditorAxes(state.spec,state.view,true,metrics);
+}
+void Panel::PlotLine(const char* label,const double* x,const double* y,int count,const ImPlotSpec& style) {
+    if(!activeAxes) {ImPlot::PlotLine(label,x,y,count,style);return;}
+    plot::SeriesEntryView entry{label,{x,y,static_cast<std::size_t>(std::max(0,count))}};
+    const auto metrics=plot::InteractivePreview(ImGui::GetContentRegionAvail()).metrics;
+    const bool secondary=ImPlot::GetCurrentPlot()->CurrentY==ImAxis_Y2 && activeAxes->spec.right;
+    std::optional<plot::PlotSpec> secondaryAxes;
+    if(secondary) {secondaryAxes=activeAxes->spec;secondaryAxes->y=*activeAxes->spec.right;secondaryAxes->y.rugVisible=false;}
+    entry.style=plot::FromImPlotStyle(style,metrics);
+    auto& project=*w->plotSettings;pl::Id series=0;
+    for(auto id:project.children(activeAxes->layer)) if(std::get<pl::Plot>(project.object(id).data).group==label) {series=id;break;}
+    if(!series) {
+        const auto graph=project.object(activeAxes->layer).parent;
+        pl::Id book=0;
+        for(auto id:project.children(project.root())) if(project.object(id).name=="ScapsLab results") {book=id;break;}
+        std::vector<pl::Object> objects;
+        if(!book) {book=project.reserveId();objects.push_back({book,project.root(),"ScapsLab results",0,pl::Workbook{}});}
+        const auto sheet=project.reserveId(),cx=project.reserveId(),cy=project.reserveId();series=project.reserveId();
+        // Source objects store appearance only; solver arrays remain owned by the domain workflow.
+        pl::Column xColumn,yColumn;xColumn.role=pl::Role::X;yColumn.role=pl::Role::Y;
+        pl::Plot source;source.worksheet=sheet;source.x=cx;source.y=cy;source.style=entry.style;source.group=label;
+        objects.push_back({sheet,book,project.object(graph).name+" / "+label,0,pl::Worksheet{}});
+        objects.push_back({cx,sheet,"X",0,std::move(xColumn)});objects.push_back({cy,sheet,"Y",0,std::move(yColumn)});
+        objects.push_back({series,activeAxes->layer,label,0,std::move(source)});
+        project.change("Register domain plot appearance",std::move(objects)).apply(project);
+    }
+    const auto& appearance=std::get<pl::Plot>(project.object(series).data);
+    entry.id=project.object(series).name+"###"+std::to_string(series);entry.style=appearance.style;entry.kind=appearance.kind;entry.visible=appearance.visible;
+    activeAxes->entries.push_back(entry);activeAxes->secondarySeries[series]=secondary;
+    plot::RenderSeries(entry,metrics,secondary?&*secondaryAxes:&activeAxes->spec);
+    const auto* item=ImPlot::GetItem(entry.id.c_str());
+    if(!item || !item->Show) return;
+    const auto valid=[](const auto& axis,double v) {try {return std::isfinite(plot::AxisForward(axis,v)) && !plot::InAxisBreak(axis,v);}catch(const std::invalid_argument&) {return false;}};
+    for(int i=0;i<count;++i) if(valid(activeAxes->spec.x,x[i]) && valid(secondary?*activeAxes->spec.right:activeAxes->spec.y,y[i])) {
+        auto& b=secondary?activeAxes->rightBounds:activeAxes->dataBounds;
+        if(!b) b=plot::Bounds{x[i],x[i],y[i],y[i]};else {b->minX=std::min(b->minX,x[i]);b->maxX=std::max(b->maxX,x[i]);b->minY=std::min(b->minY,y[i]);b->maxY=std::max(b->maxY,y[i]);}
+    }
+}
+void Panel::EndAxes(const char* key) {
+    auto& state=*activeAxes;
+    const auto metrics=plot::InteractivePreview(ImGui::GetContentRegionAvail()).metrics;
+    ImPlot::SetAxes(ImAxis_X1,ImAxis_Y1);plot::PaintPlotEditorAxes(state.spec,state.view,false,metrics);
+    ImPlot::EndPlot();ImPlot::PopStyleVar();
+    if(state.editor.details) {
+        state.editor.context=pl::describePlotDetails(*w->plotSettings,state.layer);
+        for(auto& layer:state.editor.context.layers) for(auto& item:layer.plots)
+            for(const auto& entry:state.entries) if(plot::SeriesKey(entry.id)==std::to_string(item.id)) item.source="ScapsLab / "+item.appearance.name+" [native data, "+std::to_string(entry.data.count)+" points]";
+    }
+    state.editor.source=[owner=w,source=&state](pl::Id sheet) {
+        auto out=pl::describePlotSource(*owner->plotSettings,sheet);
+        for(auto id:owner->plotSettings->children(source->layer)) {
+            const auto& item=std::get<pl::Plot>(owner->plotSettings->object(id).data);if(item.worksheet!=sheet) continue;
+            for(const auto& entry:source->entries) if(plot::SeriesKey(entry.id)==std::to_string(id)) {
+                const auto secondary=source->secondarySeries.find(id);
+                const auto& yAxis=secondary!=source->secondarySeries.end() && secondary->second && source->spec.right?*source->spec.right:source->spec.y;
+                out.columns={{plot::AxisLabel(source->spec.x),"",entry.data.x,nullptr,entry.data.count},
+                    {plot::AxisLabel(yAxis),"",entry.data.y,nullptr,entry.data.count}};
+            }
+        }
+        return out;
+    };
+    plot::RenderPlotEditor(key,state.spec,state.entries.data(),state.entries.size(),state.view,state.editor,metrics);
+    auto pending=std::move(state.editor.pending);state.editor.pending.clear();
+    auto object=w->plotSettings->object(state.layer);auto& saved=std::get<pl::Layer>(object.data);saved.view=state.view;
+    const auto fitBounds=[&](plot::PlotSpec spec,const std::optional<plot::Bounds>& raw)->std::optional<plot::Bounds> {
+        if(!raw) return {};
+        const double x[]={raw->minX,raw->maxX},y[]={raw->minY,raw->maxY};const plot::SeriesEntryView data{"fit",{x,y,2}};
+        spec.bounds.reset();spec.autoFit=plot::AutoFit::Always;return plot::ResolveBounds(spec,&data,1,{});
+    };
+    if(const auto fit=fitBounds(state.spec,state.dataBounds)) {
+        auto& b=*saved.view.viewport;
+        if(!saved.spec.customAxes || state.spec.x.rescale==plot::RescaleMode::Auto || (state.dataChanged && state.spec.x.rescale==plot::RescaleMode::Normal)) {b.minX=fit->minX;b.maxX=fit->maxX;}
+        if(!saved.spec.customAxes || state.spec.y.rescale==plot::RescaleMode::Auto || (state.dataChanged && state.spec.y.rescale==plot::RescaleMode::Normal)) {b.minY=fit->minY;b.maxY=fit->maxY;}
+    }
+    if(state.spec.right && state.rightBounds) {
+        auto spec=state.spec;spec.y=*state.spec.right;
+        if(const auto fit=fitBounds(spec,state.rightBounds);fit && (!saved.spec.customAxes || spec.y.rescale==plot::RescaleMode::Auto || (state.dataChanged && spec.y.rescale==plot::RescaleMode::Normal))) state.spec.right->range=std::array<double,2>{fit->minY,fit->maxY};
+        if(saved.spec.customAxes) saved.spec.right=state.spec.right;
+    }
+    if(!saved.spec.customAxes) {auto initial=state.spec;initial.customAxes=false;saved.spec=std::move(initial);}
+    w->plotSettings->change("Plot viewport",{std::move(object)}).apply(*w->plotSettings);
+    for(auto edit:pending) {
+        if(edit.kind==plot::PlotEditKind::Rescale && state.dataBounds) {
+            const auto& b=*state.dataBounds;const double x[]={b.minX,b.maxX},y[]={b.minY,b.maxY};
+            const plot::SeriesEntryView data{"fit",{x,y,2}};auto fit=state.spec;fit.bounds.reset();fit.autoFit=plot::AutoFit::Always;
+            edit.bounds=plot::ResolveBounds(fit,&data,1,{});
+        }
+        if(edit.kind==plot::PlotEditKind::Axis && edit.axis && edit.axisBefore && (edit.axis->rescaleMargin!=edit.axisBefore->rescaleMargin || !(edit.axis->ticks==edit.axisBefore->ticks)) && edit.axis->rescale!=plot::RescaleMode::Fixed) {
+            auto fit=state.spec;if(edit.side==plot::AxisSide::Bottom) fit.x=*edit.axis;else fit.y=*edit.axis;
+            if(const auto bounds=fitBounds(fit,edit.side==plot::AxisSide::Right?state.rightBounds:state.dataBounds))
+                edit.axis->range=edit.side==plot::AxisSide::Bottom?std::array<double,2>{bounds->minX,bounds->maxX}:std::array<double,2>{bounds->minY,bounds->maxY};
+        }
+        const auto result=w->EditPlot(state.layer,edit);
+        state.view=std::get<pl::Layer>(w->plotSettings->object(state.layer).data).view;
+        if(!result) state.editor.error=result.Error().technicalDetails;
+    }
+    activeAxes=nullptr;
 }
 void Panel::Send(const Json &r) { const auto response=w->Dispatch(r); if(!response.at("ok").get<bool>()) {w->status=response.at("error").at("message");w->response=response;} }
 namespace {
@@ -176,8 +321,8 @@ void Panel::RenderContent() {
                 const double x[]={0,total},phi[]={computed.at("contact_phi_eV")[0],computed.at("contact_phi_eV")[1]};
                 ImGui::Text("Effective phi: left %.3f eV | right %.3f eV",phi[0],phi[1]);
                 if(ImPlot::BeginPlot("Contact work functions",ImVec2(-1,180))) {
-                    ImPlot::SetupAxes("Position [um]","phi [eV]");
-                    ImPlot::PlotLine("Contacts",x,phi,2,{ImPlotProp_Marker,ImPlotMarker_Square,ImPlotProp_MarkerSize,6.f});ImPlot::EndPlot();
+                    ImPlot::SetupAxes("Position [um]","phi [eV]");BeginAxes("Contact work functions","Position [um]","phi [eV]");
+                    PlotLine("Contacts",x,phi,2,{ImPlotProp_Marker,ImPlotMarker_Square,ImPlotProp_MarkerSize,6.f});EndAxes("Contact work functions");
                 }
             }
         } else if(view==3) {
@@ -308,6 +453,7 @@ void Panel::Preview(bool sheet) {
     if(!ImPlot::BeginPlot("Nt(E) and occupancy",ImVec2(-1,260))) {ImPlot::PopStyleVar();return;}
     ImPlot::SetupAxes("E - Ev [eV]",sheet?"Dit [cm^-2/eV]":"Nt [cm^-3/eV]",ImPlotAxisFlags_AutoFit,ImPlotAxisFlags_AutoFit);
     ImPlot::SetupAxis(ImAxis_Y2,"Occupation fraction",ImPlotAxisFlags_AuxDefault);ImPlot::SetupAxisLimits(ImAxis_Y2,-.05,1.05,ImGuiCond_Always);
+    BeginAxes("Nt(E) and occupancy","E - Ev [eV]",sheet?"Dit [cm^-2/eV]":"Nt [cm^-3/eV]");
     bool edgesDrawn=false;
     for(const auto &c:point.at("defect_previews")) {
         if(c.at("sheet").get<bool>()!=sheet) continue;
@@ -316,13 +462,13 @@ void Panel::Preview(bool sheet) {
         for(auto &v:y) v*=sheet?1e-4:1e-6;
         ImPlot::SetAxes(ImAxis_X1,ImAxis_Y1);
         if(c.at("single").get<bool>()) {const double e=c.at("level_energy_eV");ImPlot::PlotInfLines((id+" (discrete Nt)").c_str(),&e,1);if(c.contains("second_level_energy_eV")) {const double e2=c.at("second_level_energy_eV");ImPlot::PlotInfLines((id+" second transition").c_str(),&e2,1);}}
-        else ImPlot::PlotLine(id.c_str(),x.data(),y.data(),int(x.size()));
+        else PlotLine(id.c_str(),x.data(),y.data(),int(x.size()));
         if(!edgesDrawn) {const auto edges=c.at("band_edges_eV").get<std::vector<double>>();ImPlot::PlotInfLines(sheet?"EvL / EcL / EvR / EcR":"Ev / Ec",edges.data(),int(edges.size()));edgesDrawn=true;}
         if(point.at("status")=="Converged") {
             x=c.at("occupation_energy_eV").get<std::vector<double>>();y.clear();for(const auto &v:c.at("occupation")) y.push_back(v.is_number()?v.get<double>():NAN);
             ImPlot::SetAxes(ImAxis_X1,ImAxis_Y2);ImPlot::PlotScatter((id+(c.at("amphoteric").get<bool>() && c.at("correlated").get<bool>()?" P-":" f")).c_str(),x.data(),y.data(),int(x.size()));
         }
-    }ImPlot::EndPlot();ImPlot::PopStyleVar();
+    }EndAxes("Nt(E) and occupancy");ImPlot::PopStyleVar();
 }
 bool Panel::Structure(Json &draft) {
     auto &layers=draft["layers"];double total=0,emin=0,emax=-1e10;
@@ -394,14 +540,15 @@ void Panel::Results() {
         if(ImPlot::BeginPlot("I-V",ImVec2(-1,-1))) {
             ImPlot::SetupAxes("Voltage [V]",absoluteLog?"|J| [A/m^2]":"Signed J [A/m^2]",ImPlotAxisFlags_AutoFit,ImPlotAxisFlags_AutoFit);
             if(absoluteLog) ImPlot::SetupAxisScale(ImAxis_Y1,ImPlotScale_Log10);
-            ImPlot::PlotLine("I-V",v.data(),j.data(),int(v.size()));
+            BeginAxes("I-V","Voltage [V]",absoluteLog?"|J| [A/m^2]":"Signed J [A/m^2]",plot::AxisScale::Linear,absoluteLog?plot::AxisScale::Log10:plot::AxisScale::Linear);
+            PlotLine("I-V",v.data(),j.data(),int(v.size()));
             ImPlot::PlotScatter("Selected bias",&v[bias],&j[bias],1,{ImPlotProp_Marker,ImPlotMarker_Circle,ImPlotProp_MarkerSize,6.f});
             double selectedVoltage=v[bias];
             if(ImPlot::DragLineX(1,&selectedVoltage,ImVec4(1,.7f,.3f,1))) {
                 bias=int(std::min_element(v.begin(),v.end(),[&](double a,double b){return std::abs(a-selectedVoltage)<std::abs(b-selectedVoltage);})-v.begin());
             }
             w->Current().selectedBias=bias;w->Current().biasVoltage_V=v[bias];
-            ImPlot::EndPlot();
+            EndAxes("I-V");
         }
         return;
     }
@@ -415,7 +562,8 @@ void Panel::Results() {
         ImPlot::SetupAxes("Position [um]","Energy [eV]");ImPlot::SetupLegend(ImPlotLocation_NorthEast,ImPlotLegendFlags_Horizontal);
         const double end=total*1e6,metal=end*.08;
         ImPlot::SetupAxisLimits(ImAxis_X1,-metal,end+metal,ImGuiCond_Always);
-        for(const auto *key:{"Ec_eV","Ev_eV","EFn_eV","EFp_eV"}) {const auto y=p.at(key).get<std::vector<double>>();if(y.size()==x.size())ImPlot::PlotLine(key,x.data(),y.data(),int(x.size()));}
+        BeginAxes("Bands / contacts","Position [um]","Energy [eV]");
+        for(const auto *key:{"Ec_eV","Ev_eV","EFn_eV","EFp_eV"}) {const auto y=p.at(key).get<std::vector<double>>();if(y.size()==x.size())PlotLine(key,x.data(),y.data(),int(x.size()));}
         const auto limits=ImPlot::GetPlotLimits();auto *draw=ImPlot::GetPlotDrawList();
         ImPlot::PushPlotClipRect();
         for(int side=0;side<2;++side) {
@@ -427,7 +575,7 @@ void Panel::Results() {
             const auto ec=p.at("Ec_eV").get<std::vector<double>>();
             if(!ec.empty()) {
                 const double ef=(side?ec.back():ec.front())+chi-phi;const double xx[]={lo,hi},yy[]={ef,ef};
-                ImPlot::PlotLine(side?"EFm right":"EFm left",xx,yy,2);
+                PlotLine(side?"EFm right":"EFm left",xx,yy,2);
                 ImPlot::Annotation((lo+hi)/2,ef,ImVec4(1,.8f,.4f,1),ImVec2(side?-90.f:5.f,-28.f),true,"EFm / phi %.3f eV",phi);
             }
         }
@@ -436,13 +584,14 @@ void Panel::Results() {
             boundary+=layers[i].at("thickness_m").get<double>()*1e6;
             draw->AddLine(ImPlot::PlotToPixels(boundary,limits.Y.Min),ImPlot::PlotToPixels(boundary,limits.Y.Max),IM_COL32(210,210,220,130));
         }
-        ImPlot::PopPlotClipRect();ImPlot::EndPlot();
+        ImPlot::PopPlotClipRect();EndAxes("Bands / contacts");
     }
     if(ImPlot::BeginPlot("Carriers",ImVec2(-1,h))) {
         ImPlot::SetupAxes("Position [um]","Density [cm^-3]");ImPlot::SetupAxisScale(ImAxis_Y1,ImPlotScale_Log10);
         ImPlot::SetupAxisFormat(ImAxis_Y1,[](double value,char *buffer,int size,void*) {return std::snprintf(buffer,size,"1e%.0f",std::log10(value));});
-        for(const auto *key:{"n_m3","p_m3"}) {auto y=p.at(key).get<std::vector<double>>();for(auto &value:y)value*=1e-6;if(y.size()==x.size())ImPlot::PlotLine(key==std::string("n_m3")?"n":"p",x.data(),y.data(),int(x.size()));}
-        ImPlot::EndPlot();
+        BeginAxes("Carriers","Position [um]","Density [cm^-3]",plot::AxisScale::Linear,plot::AxisScale::Log10);
+        for(const auto *key:{"n_m3","p_m3"}) {auto y=p.at(key).get<std::vector<double>>();for(auto &value:y)value*=1e-6;if(y.size()==x.size())PlotLine(key==std::string("n_m3")?"n":"p",x.data(),y.data(),int(x.size()));}
+        EndAxes("Carriers");
     }
 }
 void Panel::AC() {
@@ -489,13 +638,14 @@ void Panel::AC() {
         if(view==6 || view==8) ImPlot::SetupAxis(ImAxis_Y2,"G/omega [F]",ImPlotAxisFlags_AuxDefault | ImPlotAxisFlags_AutoFit);
         ImPlot::SetupAxisFormat(ImAxis_Y1,view==8?"%.8g":"%.3g");
         if(!cv) ImPlot::SetupAxisScale(ImAxis_X1,ImPlotScale_Log10);
+        BeginAxes(names[view],cv?"Voltage [V]":"Frequency [Hz]",ylabel,cv?plot::AxisScale::Linear:plot::AxisScale::Log10);
         for(const auto &d:w->project.devices) if(w->project.compare_set.contains(d->id) && d->acResults.contains(kind)) {
             std::vector<double> xx,yy,gg;for(const auto &pt:d->acResults.at(kind).at("points")) {xx.push_back(pt.at(cv?"voltage_V":"frequency_Hz"));yy.push_back(pt.value("valid",false) && pt.at(key).is_number()?pt.at(key).get<double>():NAN);gg.push_back(pt.value("valid",false) && pt.at("G_over_omega_F").is_number()?pt.at("G_over_omega_F").get<double>():NAN);}
             const auto c=d->colour.get<std::vector<float>>();const auto label=d->name+"##"+d->id;
-            ImPlot::SetAxes(ImAxis_X1,ImAxis_Y1);ImPlot::PlotLine(label.c_str(),xx.data(),yy.data(),int(xx.size()),{ImPlotProp_LineColor,ImVec4(c[0],c[1],c[2],c[3])});
-            if(view==6 || view==8) {ImPlot::SetAxes(ImAxis_X1,ImAxis_Y2);ImPlot::PlotLine((d->name+" G/omega##"+d->id).c_str(),xx.data(),gg.data(),int(xx.size()),{ImPlotProp_LineColor,ImVec4(c[0],c[1],c[2],c[3])});}
+            ImPlot::SetAxes(ImAxis_X1,ImAxis_Y1);PlotLine(label.c_str(),xx.data(),yy.data(),int(xx.size()),{ImPlotProp_LineColor,ImVec4(c[0],c[1],c[2],c[3])});
+            if(view==6 || view==8) {ImPlot::SetAxes(ImAxis_X1,ImAxis_Y2);PlotLine((d->name+" G/omega##"+d->id).c_str(),xx.data(),gg.data(),int(xx.size()),{ImPlotProp_LineColor,ImVec4(c[0],c[1],c[2],c[3])});}
         }
-        ImPlot::EndPlot();
+        EndAxes(names[view]);
     }
 }
 void Panel::Devices() {
@@ -550,17 +700,18 @@ void Panel::Compare() {
         ImPlot::SetupAxes("Voltage [V]",absoluteLog?"|J| [A/m^2]":"Signed J [A/m^2]",ImPlotAxisFlags_AutoFit,ImPlotAxisFlags_AutoFit);
         ImPlot::SetupLegend(ImPlotLocation_NorthWest);
         if(absoluteLog) ImPlot::SetupAxisScale(ImAxis_Y1,ImPlotScale_Log10);
+        BeginAxes("I-V compare","Voltage [V]",absoluteLog?"|J| [A/m^2]":"Signed J [A/m^2]",plot::AxisScale::Linear,absoluteLog?plot::AxisScale::Log10:plot::AxisScale::Linear);
         for(const auto &d:w->project.devices) if(w->project.compare_set.contains(d->id) && !d->result.empty()) {
             std::vector<double> x,y;for(const auto &pt:d->result.at("points")) {x.push_back(pt.at("voltage_V"));double j=pt.value("valid",false) && pt.at("J_A_m2").is_number()?pt.at("J_A_m2").get<double>():NAN;y.push_back(absoluteLog?(j==0?NAN:std::abs(j)):j);}
             const auto c=d->colour.get<std::vector<float>>();const auto label=d->name+"##"+d->id;
-            ImPlot::PlotLine(label.c_str(),x.data(),y.data(),int(x.size()),{ImPlotProp_LineColor,ImVec4(c[0],c[1],c[2],c[3])});
+            PlotLine(label.c_str(),x.data(),y.data(),int(x.size()),{ImPlotProp_LineColor,ImVec4(c[0],c[1],c[2],c[3])});
             if(d->id==w->project.active_device && !x.empty()) {
                 int bias=std::clamp(d->selectedBias,0,int(x.size())-1);double voltage=x[bias];
                 ImPlot::PlotScatter("Selected bias",&x[bias],&y[bias],1,{ImPlotProp_Marker,ImPlotMarker_Circle,ImPlotProp_MarkerSize,6.f});
                 if(ImPlot::DragLineX(1,&voltage,ImVec4(c[0],c[1],c[2],c[3]))) {bias=int(std::min_element(x.begin(),x.end(),[&](double a,double b){return std::abs(a-voltage)<std::abs(b-voltage);})-x.begin());}
                 d->selectedBias=bias;d->biasVoltage_V=x[bias];
             }
-        }ImPlot::EndPlot();
+        }EndAxes("I-V compare");
     }
 }
 

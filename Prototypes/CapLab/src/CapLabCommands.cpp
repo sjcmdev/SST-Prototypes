@@ -1,6 +1,7 @@
 #include "Domain/CapLabBundleImport.hpp"
 #include "Domain/CapLabSourceOperations.hpp"
 #include "CapLabCommands.hpp"
+#include "Core/PlotExport/PlotEditing.hpp"
 #include "Domain/CapLabIS.hpp"
 #include "Domain/CapLabProjectTree.hpp"
 namespace SST::Prototypes::CapLab {
@@ -336,6 +337,8 @@ private:
 };
 }
 Result<void> ExecuteCapLabPlotEdit(CapLabWorkflow& state, pl::Id layer, const sst::ui::plot::PlotEdit& edit) {
+    if(edit.kind==sst::ui::plot::PlotEditKind::DetailsDefault) return SavePlotDetailsDefault(edit);
+    if(edit.kind==sst::ui::plot::PlotEditKind::AxisDefault && edit.axis) return SavePlotAxisDefault(edit.side,*edit.axis);
     CommandContext context; context.Set("plot.layer",layer);context.Set("plot.edit",edit);
     auto result=state.commands->Execute(CommandID{"caplab.plot_edit"},std::move(context));
     return result ? Result<void>{} : Result<void>{result.Error()};

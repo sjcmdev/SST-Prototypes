@@ -18,13 +18,38 @@ inline plot::PlotEdit Decode(const Json& request, const pl::Project& project, pl
     plot::PlotEdit edit;
     const char* actions[]={"axis","legend","style","group_style","visibility","rename","move","remove","rescale","group_colors","kind","errors","group","transfer","independent_style"};
     const auto action=request.at("action").get<std::string>();
+    if(action=="page" || action=="layer" || action=="type" || action=="details_default") {
+        const auto context=pl::describePlotDetails(project,layer);edit.kind=plot::PlotEditKind::Details;
+        const auto target=request.value("target",action);
+        if(target=="page") {
+            auto page=context.page;const auto& value=request.at("page");
+            page.widthMm=value.value("width_mm",page.widthMm);page.heightMm=value.value("height_mm",page.heightMm);page.background=value.value("background",page.background);
+            edit.details.push_back({context.graph,context.page,page});
+        } else if(target=="layer") {
+            const auto& l=*std::find_if(context.layers.begin(),context.layers.end(),[&](const auto& l){return l.id==layer;});
+            auto appearance=l.appearance;const auto& value=request.at("layer");
+            appearance.background=value.value("background",appearance.background);appearance.equalAspect=value.value("equal_aspect",appearance.equalAspect);
+            if(value.contains("frame_fraction")) appearance.frame=value.at("frame_fraction").is_null()?std::nullopt:std::optional(value.at("frame_fraction").get<std::array<float,4>>());
+            edit.details.push_back({layer,l.appearance,appearance});
+        } else if(target=="type" || target=="plot") {
+            const auto id=request.at("plot_id").get<pl::Id>();bool found=false;
+            for(const auto& l:context.layers) for(const auto& p:l.plots) if(p.id==id) {
+                auto appearance=p.appearance;
+                if(target=="type") appearance.kind=static_cast<plot::SeriesKind>(request.at("kind").get<int>());
+                edit.details.push_back({id,p.appearance,appearance});found=true;
+            }
+            if(!found) throw std::invalid_argument("plot.target: plot is not in this graph");
+        } else throw std::invalid_argument("plot.details.target: expected page/layer/plot");
+        if(action=="details_default") edit.kind=plot::PlotEditKind::DetailsDefault;
+        return edit;
+    }
     const auto found=std::find(std::begin(actions),std::end(actions),action);
-    if(found==std::end(actions)) throw std::invalid_argument("plot.edit.action: unknown action");
-    edit.kind=static_cast<plot::PlotEditKind>(found-std::begin(actions));
+    if(found==std::end(actions) && action!="axis_default") throw std::invalid_argument("plot.edit.action: unknown action");
+    edit.kind=action=="axis_default"?plot::PlotEditKind::AxisDefault:static_cast<plot::PlotEditKind>(found-std::begin(actions));
     if(request.contains("series_ids")) for(const auto& id:request.at("series_ids"))
         edit.series.push_back(id.is_string()?id.get<std::string>():std::to_string(id.get<pl::Id>()));
     const auto& spec=std::get<pl::Layer>(project.object(layer).data).spec;
-    if(edit.kind==plot::PlotEditKind::Axis) {
+    if(edit.kind==plot::PlotEditKind::Axis || edit.kind==plot::PlotEditKind::AxisDefault) {
         const char* names[]={"bottom","left","top","right"};
         const auto name=request.value("side",std::string{"bottom"});
         const auto side=std::find(std::begin(names),std::end(names),name);
@@ -32,7 +57,17 @@ inline plot::PlotEdit Decode(const Json& request, const pl::Project& project, pl
         edit.side=static_cast<plot::AxisSide>(side-std::begin(names));
         if(!request.at("axis").is_null()) {
             const auto base=edit.side==plot::AxisSide::Bottom?spec.x:edit.side==plot::AxisSide::Left?spec.y:edit.side==plot::AxisSide::Top?spec.top.value_or(spec.x):spec.right.value_or(spec.y);
+            edit.axisBefore=base;
             auto value=plot::EncodeAxis(base);value.merge_patch(request.at("axis"));edit.axis=plot::DecodeAxis(value);
+        }
+        const char* scopes[]={"axis","layer","window","project"};const auto scope=request.value("apply_to",std::string{"axis"});
+        const auto selected=std::find(std::begin(scopes),std::end(scopes),scope);
+        if(selected==std::end(scopes)) throw std::invalid_argument("plot.edit.scope: expected axis/layer/window/project");
+        edit.scope=static_cast<plot::AxisApplyScope>(selected-std::begin(scopes));
+        if(request.contains("axes")) for(const auto& target:request.at("axes")) {
+            const auto value=target.at("side").get<std::string>();const auto index=std::find(std::begin(names),std::end(names),value);
+            if(index==std::end(names)) throw std::invalid_argument("plot.edit.side: invalid selection");
+            edit.axes.push_back({target.value("layer_id",layer),static_cast<plot::AxisSide>(index-std::begin(names))});
         }
     }
     edit.legend=spec.legend;
@@ -81,7 +116,8 @@ template<class Host> void Bind(nb::module_& module) {
     using S=Session<Host>;
     nb::class_<S>(module,"PlotSession")
         .def(nb::init<const std::string&>(),nb::arg("project_json"))
-        .def("edit",&S::Edit,nb::arg("layer_id"),nb::arg("request"))
+        .def("edit",&S::Edit,nb::arg("layer_id"),nb::arg("request"),
+            "Typed Core edits: page {width_mm,height_mm,background}; layer {background,equal_aspect,frame_fraction:[left,bottom,width,height]}; type {plot_id,kind}; details_default {target:page/layer/plot}. Returns ok and a stable error code.")
         .def("undo",[](S& s) {auto r=s.history->Undo();return bool(r);})
         .def("redo",[](S& s) {auto r=s.history->Redo();return bool(r);})
         .def("project_json",[](S& s) {return s.project->toJson();})

@@ -276,6 +276,14 @@ void CapLabPrototypePanel::RenderISTabs(Project& project, const Json& analysis, 
         auto &currentView=index==2 ? bodePhaseView : viewState;
         if (!currentView.viewport) currentView=std::get<pl::Layer>(project.engine->object(layer).data).view;
         auto& editor=plotEditors[graph];
+        editor.layer=layer;
+        if(editor.details) editor.context=pl::describePlotDetails(*project.engine,layer);
+        else editor.context.graph=0;
+        const auto& page=std::get<pl::Graph>(project.engine->object(graph).data);
+        editor.context.page={page.widthMm,page.heightMm,page.background};
+        editor.source=[owner=state](pl::Id sheet) {return pl::describePlotSource(*owner->Document().project.engine,sheet);};
+        editor.undo=[history=state->undo] {(void)history->Undo();};
+        editor.redo=[history=state->undo] {(void)history->Redo();};
         const auto preview=sst::ui::plot::InteractivePreview({ImGui::GetContentRegionAvail().x,height});
         ImGui::PushFont(nullptr, 0);
         RenderISPlot("##IS",spec,series.data(),series.size(),currentView,preview.size,&editor,preview.metrics);

@@ -20,24 +20,31 @@ namespace SST::Prototypes::JFM
             if (available.x<=0 || available.y<=0) available=ImGui::GetContentRegionAvail();
             doc.preview=plot::InteractivePreview(available);
             ImGui::PushFont(nullptr, 0);
+            const auto& page=std::get<pl::Graph>(doc.project.object(doc.graph).data);
+            doc.editor.context.page={page.widthMm,page.heightMm,page.background};
+            if(!doc.editor.details) doc.editor.context.graph=0;
             doc.BeginFrame();return true;
         } catch (const std::exception &e) { ImGui::TextWrapped("Graph font unavailable: %s", e.what()); return false; }
     }
-    void AddJFMPlotSeries(JFMPlotDocument &doc, const plot::SeriesEntryView &input, bool absoluteCurrent)
+    void AddJFMPlotSeries(JFMPlotDocument &doc, const plot::SeriesEntryView &input, bool positiveCurrentOnly)
     {
         auto source=input;source.group=doc.currentGroup;
-        const auto id = doc.SetSeries(source, absoluteCurrent);
+        const auto id = doc.SetSeries(source, positiveCurrentOnly);
         (void)id; // Draw once in persisted z-order after all domain series have been refreshed.
     }
-    void SetupJFMPlotAxes(JFMPlotDocument &doc)
+    void SetupJFMPlotAxes(JFMPlotDocument &doc, bool seriesReady)
     {
         const auto& spec = std::get<pl::Layer>(doc.project.object(doc.layer).data).spec;
-        if(spec.x.rescale==plot::RescaleMode::Auto || spec.y.rescale==plot::RescaleMode::Auto) {
+        if(spec.autoFit==plot::AutoFit::Always || spec.x.rescale==plot::RescaleMode::Auto || spec.y.rescale==plot::RescaleMode::Auto) {
             auto fit=spec;fit.autoFit=plot::AutoFit::Always;fit.bounds.reset();
-            std::vector<plot::SeriesEntryView> entries;for(auto id:doc.project.children(doc.layer)) entries.push_back(doc.project.series(id));
-            if(const auto bounds=plot::ResolveBounds(fit,entries.data(),entries.size(),doc.view)) {
-                if(spec.x.rescale==plot::RescaleMode::Auto) ImPlot::SetupAxisLimits(ImAxis_X1,bounds->minX,bounds->maxX,ImPlotCond_Always);
-                if(spec.y.rescale==plot::RescaleMode::Auto) ImPlot::SetupAxisLimits(ImAxis_Y1,bounds->minY,bounds->maxY,ImPlotCond_Always);
+            std::vector<plot::SeriesEntryView> entries;
+            if (seriesReady) for (const auto& [id,name] : doc.rendered) entries.push_back(doc.project.series(id));
+            else for (auto id : doc.project.children(doc.layer)) entries.push_back(doc.project.series(id));
+            plot::PlotViewState fitView; fitView.visibility = doc.view.visibility;
+            if (!seriesReady) fitView.excluded = doc.view.excluded;
+            if(const auto bounds=plot::ResolveBounds(fit,entries.data(),entries.size(),fitView)) {
+                if(spec.autoFit==plot::AutoFit::Always || spec.x.rescale==plot::RescaleMode::Auto) ImPlot::SetupAxisLimits(ImAxis_X1,bounds->minX,bounds->maxX,ImPlotCond_Always);
+                if(spec.autoFit==plot::AutoFit::Always || spec.y.rescale==plot::RescaleMode::Auto) ImPlot::SetupAxisLimits(ImAxis_Y1,bounds->minY,bounds->maxY,ImPlotCond_Always);
             }
         }
         plot::SetupPlotEditorAxes(spec, doc.view, doc.preview.metrics, &doc.editor);
@@ -60,8 +67,22 @@ namespace SST::Prototypes::JFM
             plot::RenderSeries(entry, doc.preview.metrics, &spec);
         }
         plot::PaintPlotEditorAxes(spec, doc.view, false, doc.preview.metrics);
+        const auto* currentPlot = ImPlot::GetCurrentPlot();
+        doc.autoFitInterrupted |= currentPlot->Held || currentPlot->Selecting
+            || (currentPlot->Hovered && ImGui::GetIO().MouseWheel != 0);
         ImPlot::EndPlot();
         doc.EndFrame(std::move(requested));
+        doc.editor.layer=doc.layer;
+        if(doc.editor.details) doc.editor.context=pl::describePlotDetails(doc.project,doc.layer);
+        doc.editor.source=[engine=doc.engine,layer=doc.layer](pl::Id sheet) {
+            auto source=pl::describePlotSource(*engine,sheet);const auto& spec=std::get<pl::Layer>(engine->object(layer).data).spec;
+            for(auto& c:source.columns) if(c.unit.empty()) {
+                if(c.name=="X") c.name=plot::AxisLabel(spec.x);else if(c.name=="Y") c.name=plot::AxisLabel(spec.y);
+            }
+            return source;
+        };
+        doc.editor.undo=[history=doc.editUndo] {(void)history->Undo();};
+        doc.editor.redo=[history=doc.editUndo] {(void)history->Redo();};
         plot::RenderPlotEditor(id.c_str(), spec, entries.data(), entries.size(), doc.view, doc.editor, doc.preview.metrics);
         doc.ApplyEdits();
     }

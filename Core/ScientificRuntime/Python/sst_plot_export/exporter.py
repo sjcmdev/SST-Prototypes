@@ -1,4 +1,4 @@
-﻿"""No pyplot/global GUI backend; caller supplies ranges and ticks, never auto-fit."""
+"""No pyplot/global GUI backend; caller supplies ranges and ticks, never auto-fit."""
 from pathlib import Path
 import math
 import os
@@ -191,7 +191,7 @@ def _errors(series, minus_key, plus_key, values, config):
     if scale == 4: valid &= (values-minus)*(values+plus) > 0
     return np.array([np.where(valid, minus, np.nan), np.where(valid, plus, np.nan)])
 
-def _scale_functions(config):
+def _base_scale_functions(config):
     scale = config.get("spec", {}).get("scale", 1 if config["log"] else 0)
     if scale == 0: return lambda x: x, lambda x: x
     if scale in (1, 2, 3):
@@ -200,13 +200,44 @@ def _scale_functions(config):
             with np.errstate(divide="ignore", invalid="ignore"):
                 return function(x)
         return logarithm, (lambda x: np.power(10., x)) if scale == 1 else np.exp if scale == 2 else (lambda x: np.power(2., x))
-    if scale == 4:
+    if scale in (4, 5):
+        offset = config.get("spec", {}).get("offset", 0) if scale == 5 else 0
         def reciprocal(x):
             with np.errstate(divide="ignore", invalid="ignore"):
                 # FuncScale needs the increasing equivalent to preserve the requested axis direction.
-                return np.divide(-1., x)
-        return reciprocal, reciprocal
-    raise ValueError("This export scale is unsupported; use Linear, Log10, Ln, Log2 or Reciprocal")
+                return np.divide(-1., np.asarray(x)-offset)
+        return reciprocal, lambda x: offset+np.divide(-1., x)
+    if scale in (6, 7):
+        from scipy.special import ndtri, ndtr, logit, expit
+        return (ndtri, ndtr) if scale == 6 else (logit, expit)
+    raise ValueError("Formula scale export is unsupported")
+
+
+def _scale_functions(config):
+    forward, inverse = _base_scale_functions(config)
+    spec = config.get("spec", {})
+    intervals = sorted(sorted((float(forward(a)), float(forward(b)))) for a,b in spec.get("breaks", []))
+    if not intervals: return forward, inverse
+    compression = spec.get("breakCompression", .02)
+    if not 0 < compression <= 1 or any(not math.isfinite(a+b) or a >= b for a,b in intervals):
+        raise ValueError("Invalid axis break")
+    def compressed(x):
+        original = np.asarray(forward(x))
+        result = original.copy()
+        for a,b in intervals: result = result-np.clip(original-a, 0, b-a)*(1-compression)
+        return result
+    def expanded(x):
+        x = np.asarray(x)
+        result = x.copy()
+        removed = 0
+        for a,b in intervals:
+            start = a-removed
+            end = start+(b-a)*compression
+            result = np.where(x >= end, result+(b-a)*(1-compression), result)
+            result = np.where((x > start) & (x < end), a+(x-start)/compression, result)
+            removed += (b-a)*(1-compression)
+        return inverse(result)
+    return compressed, expanded
 
 
 def _rich_runs(text, math_text):
@@ -236,8 +267,9 @@ def _draw_axis_geometry(fig, ax, snapshot, font):
     for stroke in geometry["strokes"]:
         a, b = stroke["from_pt"], stroke["to_pt"]
         alpha = (.10 if stroke["minor"] else .22) if stroke["grid"] and not stroke["reference"] else 1
+        color = stroke.get("color", (0, 0, 0, -1))
         line = Line2D([a[0]/width, b[0]/width], [1-a[1]/height, 1-b[1]/height],
-                      transform=fig.transFigure, linewidth=stroke["width_pt"], color=(0, 0, 0, alpha),
+                      transform=fig.transFigure, linewidth=stroke["width_pt"], color=color if color[3] >= 0 else (0, 0, 0, alpha),
                       linestyle=_LINE_STYLES[stroke["style"]], solid_capstyle="butt", dash_capstyle="butt",
                       clip_on=False, zorder=.5 if stroke["grid"] else 5)
         line.set_gid("sst-axis-stroke")
@@ -333,6 +365,9 @@ def build_figure(snapshot, dpi=300, _figure=None):
     font = FontProperties(family=family, fname=font_path, size=snapshot["font_pt"])
     fig = _figure if _figure is not None else Figure(figsize=(width / 25.4, height / 25.4), dpi=dpi)
     if _figure is None: FigureCanvasAgg(fig)
+    page_background = snapshot.get("page_background", (0, 0, 0, -1))
+    if page_background[3] >= 0:
+        fig.set_facecolor(page_background)
     three = any(e["kind"] in (4, 5, 6) for e in snapshot["series"])
     heatmap = any(e["kind"] == 7 for e in snapshot["series"])
     if (three and any(e["kind"] not in (4, 5, 6) for e in snapshot["series"]) or
@@ -342,6 +377,9 @@ def build_figure(snapshot, dpi=300, _figure=None):
         raise ValueError("Use one surface/heatmap grid per plot")
     ax = fig.add_axes(snapshot.get("data_frame", (0.16, 0.20, 0.66 if any(e["kind"] in (4, 7) for e in snapshot["series"]) else 0.78, 0.72)),
                       projection="3d" if three else None)
+    layer_background = snapshot.get("layer_background", (0, 0, 0, -1))
+    if layer_background[3] >= 0:
+        ax.set_facecolor(layer_background)
     if three:
         ax.set_proj_type("ortho")
         ax.set_box_aspect((1, 1, 1))
@@ -429,11 +467,31 @@ def build_figure(snapshot, dpi=300, _figure=None):
         if three:
             raise ValueError("Separate 2D and 3D series")
         valid = np.isfinite(x) & np.isfinite(y)
+        crossing = np.zeros(max(0, x.size-1), dtype=bool)
         for values, key in ((x, "x_axis"), (y, "y_axis")):
-            scale = snapshot[key].get("spec", {}).get("scale", 1 if snapshot[key]["log"] else 0)
+            axis_spec = snapshot[key].get("spec", {})
+            scale = axis_spec.get("scale", 1 if snapshot[key]["log"] else 0)
             if scale in (1,2,3): valid &= values > 0
             if scale == 4: valid &= values != 0
+            if scale == 5: valid &= values != axis_spec.get("offset", 0)
+            if scale in (6,7): valid &= (values > 0) & (values < 1)
+            for a,b in axis_spec.get("breaks", []):
+                valid &= (values <= a) | (values >= b)
+                crossing |= (np.minimum(values[:-1],values[1:]) <= a) & (np.maximum(values[:-1],values[1:]) >= b)
         x, y = np.where(valid, x, np.nan), np.where(valid, y, np.nan)
+        for values,key,horizontal in ((x,"x_axis",True),(y,"y_axis",False)):
+            config = snapshot[key].get("spec", {})
+            if config.get("visible", True) and config.get("rugVisible"):
+                from matplotlib.transforms import blended_transform_factory
+                length = config.get("rugLengthPt", 4) / ((height if horizontal else width)*72/25.4)
+                transform = blended_transform_factory(ax.transData,fig.transFigure) if horizontal else blended_transform_factory(fig.transFigure,ax.transData)
+                frame = ax.get_position()
+                edge = frame.y0 if horizontal else frame.x0
+                color = config.get("lineColor", (0,0,0,-1))
+                for value in values[np.isfinite(values)]:
+                    line = Line2D([value,value] if horizontal else [edge,edge+length], [edge,edge+length] if horizontal else [value,value],
+                                  transform=transform,color=series["style"]["color"] if color[3]<0 else color,linewidth=config.get("lineWidthPt",1),zorder=3)
+                    line.set_gid("sst-rug");ax.add_artist(line)
         if series.get("masked_rows"):
             indices = np.asarray(series["masked_rows"])
             if indices.ndim != 1 or indices.dtype.kind not in "iu" or np.any(indices < 0) or np.any(indices >= x.size):
@@ -466,7 +524,10 @@ def build_figure(snapshot, dpi=300, _figure=None):
         elif kind == 3:
             raise ValueError("ErrorBars requires yErr")
         else:
-            ax.plot(x, y, **args)
+            if np.any(crossing) and kind in (0,2):
+                positions = np.flatnonzero(crossing)+1
+                ax.plot(np.insert(x,positions,np.nan),np.insert(y,positions,np.nan),**args)
+            else: ax.plot(x, y, **args)
     # Set AFTER ticks/series; disable autoscale, including on later draw/save.
     ax.set_xlim(_spatial_coordinate(limits[:2], snapshot["x_axis"]) if three else limits[:2])
     ax.set_ylim(_spatial_coordinate(limits[2:], snapshot["y_axis"]) if three else limits[2:])

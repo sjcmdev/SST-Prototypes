@@ -1,4 +1,4 @@
-﻿import copy
+import copy
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -180,3 +180,11 @@ def test_custom_font_filename_is_resolved_without_family(tmp_path):
     path, family = resolve_font("", str(custom))
     assert family == "DejaVu Serif"
     assert path == str(custom.resolve())
+
+
+def test_page_and_layer_backgrounds_survive_export(snapshot):
+    snapshot["page_background"] = [0.9, 0.8, 0.7, 1.0]
+    snapshot["layer_background"] = [0.2, 0.3, 0.4, 1.0]
+    fig = build_figure(snapshot)
+    assert fig.get_facecolor() == pytest.approx(snapshot["page_background"])
+    assert fig.axes[0].get_facecolor() == pytest.approx(snapshot["layer_background"])
