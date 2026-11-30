@@ -499,3 +499,38 @@ TEST_F(WindowChromeTest, DocumentActivationSelectsTheDockTab) {
     EXPECT_EQ(gui(b)->DockNode->TabBar->SelectedTabId,gui(b)->TabId);
 }
 }
+
+namespace SST {
+TEST_F(WindowChromeTest, MainGroupsOrderFocusAndCycleOnlyTheirTabs) {
+    workspace->EnableDockZones();
+    std::vector<WindowId> documents;
+    for (int i=0;i<4;++i) documents.push_back(panels.Add<ScrollWindow>(WindowCapabilities{.kind=PanelKind::Document,.home=DockZone::Main}));
+    const auto side=panels.Add<ScrollWindow>(WindowCapabilities{.home=DockZone::Right});
+    frame(); workspace->BuildDefaultDockZones(); frame(); frame();
+    for (auto action : {WindowAction::TileGrid, WindowAction::TileVertical}) {
+        ASSERT_TRUE(workspace->Execute({action})); frame(); frame();
+        const auto groups=workspace->MainGroups(); ASSERT_EQ(groups.size(),4u);
+        EXPECT_EQ(std::count(groups.begin(),groups.end(),gui(side)->DockId),0);
+        for (int i=1;i<4;++i) {
+            const auto* before=ImGui::DockBuilderGetNode(groups[i-1]);
+            const auto* after=ImGui::DockBuilderGetNode(groups[i]);
+            EXPECT_TRUE(before->Pos.y < after->Pos.y || (before->Pos.y == after->Pos.y && before->Pos.x < after->Pos.x));
+        }
+        ASSERT_TRUE(commands->Execute(CommandID{"window.group.3"})); frame(); frame();
+        EXPECT_EQ(gui(workspace->Capture().active)->DockId,groups[2]);
+        const auto active=workspace->Capture().active;
+        ASSERT_TRUE(commands->Execute(CommandID{"window.group.9"})); frame(); EXPECT_EQ(workspace->Capture().active,active);
+    }
+    const auto groups=workspace->MainGroups();
+    WindowRequest move{WindowAction::Dock,documents[1]};move.dockId=groups[0];
+    ASSERT_TRUE(workspace->Execute(move)); frame(); frame();
+    ASSERT_TRUE(commands->Execute(CommandID{"window.group.1"})); frame(); frame();
+    const auto first=workspace->Capture().active;
+    ASSERT_TRUE(commands->Execute(CommandID{"window.group.next"})); frame(); frame();
+    EXPECT_NE(workspace->Capture().active,first); EXPECT_EQ(gui(workspace->Capture().active)->DockId,groups[0]);
+    ASSERT_TRUE(commands->Execute(CommandID{"window.group.next"})); frame(); frame();
+    EXPECT_EQ(workspace->Capture().active,first);
+    ASSERT_TRUE(commands->Execute(CommandID{"window.group.previous"})); frame(); frame();
+    EXPECT_NE(workspace->Capture().active,first);
+}
+}

@@ -684,3 +684,74 @@ TEST_F(PolishUi,ControlsWithoutPlotUseAvailableHeight) {
     {PlotStack stack(settings,"empty-recorder",0,dirty,.5f,true);EXPECT_GT(ImGui::GetCurrentWindow()->Size.y,600);ImGui::TextUnformatted("Full configuration");}
     ImGui::End();ImGui::Render();EXPECT_FALSE(dirty);
 }
+
+#include "ToolWindows.hpp"
+#include "Core/Presentation/Panels/WindowWorkspace.hpp"
+TEST_F(PolishUi,ConsoleFocusSelectsAnAlreadyCreatedInactiveDockTab) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));
+    PanelRegistry registry;auto workspace=CreateRef<WindowWorkspace>(registry);
+    auto commands=CreateRef<CommandRegistry>();ASSERT_TRUE(workspace->Bind(commands,{}));
+    auto console=CreateRef<ToolWindow>(w,2);auto other=CreateRef<ToolWindow>(w,1);
+    const auto id=registry.AddExisting(console);registry.AddExisting(other);
+    ImGui::GetIO().ConfigFlags|=ImGuiConfigFlags_DockingEnable;
+    const auto frame=[&]{ImGui::NewFrame();const auto dock=ImGui::DockSpaceOverViewport();
+        for(auto& entry:registry.Entries())entry.panel->Render();workspace->RenderOverlays();ImGui::Render();return dock;};
+    console->FocusInput();const auto dock=frame();frame();
+    for(auto tool:{console,other}){WindowRequest request{WindowAction::Dock,tool->GetId()};request.dockId=dock;ASSERT_TRUE(workspace->Execute(request));}
+    frame();frame();ASSERT_TRUE(workspace->Execute({WindowAction::Activate,other->GetId()}));frame();frame();
+    console->FocusInput();frame();frame();frame();
+    EXPECT_EQ(workspace->Capture().active,id);
+    auto* gui=ImGui::FindWindowByName(console->ImGuiName().c_str());ASSERT_NE(gui,nullptr);
+    EXPECT_EQ(gui->DockNode->TabBar->SelectedTabId,gui->TabId);
+}
+TEST_F(PolishUi,CollapseRequestClosesEveryDescendantAndExpandReopensThem) {
+    std::array<ImGuiID,3> ids{};
+    const auto draw=[&](std::optional<bool> request){
+        ImGui::NewFrame();ImGui::Begin("Tree request");
+        auto tree=[&](auto&& self,int depth)->void {
+            const auto name="node"+std::to_string(depth);ids[depth]=ImGui::GetID(name.c_str());
+            if(TreeNodeWithRequest(name.c_str(),ImGuiTreeNodeFlags_DefaultOpen,request)){
+                if(depth<2)self(self,depth+1);ImGui::TreePop();
+            }
+        };tree(tree,0);ImGui::End();ImGui::Render();
+    };
+    draw(true);draw(false);
+    auto* window=ImGui::FindWindowByName("Tree request");
+    for(auto id:ids)EXPECT_EQ(window->StateStorage.GetInt(id,-1),0);
+    draw(true);for(auto id:ids)EXPECT_EQ(window->StateStorage.GetInt(id,-1),1);
+}
+TEST_F(PolishUi,PaletteChangesRenderedSeriesAndPersistsWithoutReplacingExplicitColour) {
+    PlotSession session;ImU32 before=0,after=0,explicitColour=0;
+    auto draw=[&]{
+        ImGui::NewFrame();ImGui::Begin("Palette plot");
+        if(BeginSavedPlot(session,"series",{500,300})) {
+            const double x[]={0,1},y[]={1,2};DrawPlotLine("default",x,y,2);
+            DrawPlotLine("device",x,y,2,{ImPlotProp_LineColor,ImVec4(1,0,0,1)});
+            after=ImPlot::GetItem("default")->Color;explicitColour=ImPlot::GetItem("device")->Color;
+            EndSavedPlot(session,"series");
+        }ImGui::End();ImGui::Render();
+    };
+    draw();before=after;session.settings.palettes["*"]={{0,1,0,1}};draw();
+    EXPECT_NE(before,after);EXPECT_EQ(after,ImGui::ColorConvertFloat4ToU32({0,1,0,1}));
+    EXPECT_EQ(explicitColour,ImGui::ColorConvertFloat4ToU32({1,0,0,1}));
+    PlotSettings restored;restored.Read(session.settings.Write());EXPECT_EQ(restored.palettes,session.settings.palettes);
+}
+TEST(Dockz3,ConsoleEvaluatesExpressionsRetainsVariablesAndCapturesErrors) {
+    PythonInterpreter python;ASSERT_TRUE(python.Start());
+    EXPECT_EQ(EvaluatePythonConsole("1+1"),"2\n");
+    EXPECT_EQ(EvaluatePythonConsole("dockz3_value = 7"),"");
+    EXPECT_EQ(EvaluatePythonConsole("dockz3_value * 3"),"21\n");
+    EXPECT_NE(EvaluatePythonConsole("1/0").find("ZeroDivisionError"),std::string::npos);
+    EXPECT_EQ(ToString(*ParseKeyChord("Ctrl+`")),"Ctrl+`");
+}
+TEST(Dockz3,ActivePlotExportsEveryFormat) {
+    PythonInterpreter python;ASSERT_TRUE(python.Start());
+    sst::plotlab::GraphSnapshot snapshot;snapshot.ranges={0,1,0,2};
+    auto& series=snapshot.series.emplace_back();series.label="test";series.x={0,1};series.y={1,2};series.kind=sst::ui::plot::SeriesKind::Line;series.style.color={0,0,1,1};
+    const auto root=std::filesystem::current_path();
+    for(const auto* format:{"png","svg","pdf","csv"}) {
+        const auto path=root/("export-test."+std::string(format));
+        ASSERT_NO_THROW(WriteActivePlot(snapshot,path.string(),format,96));
+        ASSERT_TRUE(std::filesystem::exists(path));EXPECT_GT(std::filesystem::file_size(path),0u);
+    }
+}

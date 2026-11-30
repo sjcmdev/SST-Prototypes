@@ -1,7 +1,34 @@
 #include "PlotUi.hpp"
+#include "Core/Presentation/PlotSnapshotUi.hpp"
 #include <implot_internal.h>
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 namespace SST::ScapsLab {
+namespace {
+thread_local PlotSession* drawingSession=nullptr;
+thread_local std::string drawingTitle;
+ImPlotSpec PaletteSpec(ImPlotSpec spec,int index) {
+    if(!drawingSession)return spec;
+    const auto& palettes=drawingSession->settings.palettes;
+    auto it=palettes.find(drawingTitle);if(it==palettes.end())it=palettes.find("*");
+    if(it!=palettes.end() && !it->second.empty() && (spec.LineColor.w<0 ||
+       (spec.LineColor.x==SingleShotColour.x && spec.LineColor.y==SingleShotColour.y && spec.LineColor.z==SingleShotColour.z))) {
+        const auto& c=it->second[std::size_t(index)%it->second.size()];spec.LineColor={c[0],c[1],c[2],c[3]};
+    }
+    return spec;
+}
+void CaptureSeries(const char* label,const double* x,const double* y,int count,const ImPlotSpec& spec,bool scatter=false) {
+    if(!drawingSession || !drawingSession->exportCapture || count<=0)return;
+    const auto* item=ImPlot::GetItem(label);if(!item || !item->Show)return;
+    auto& out=drawingSession->exportCapture->series.emplace_back();
+    out.label=std::string(label).substr(0,std::string(label).find("##"));out.kind=scatter?sst::ui::plot::SeriesKind::Scatter:sst::ui::plot::SeriesKind::Line;
+    out.x.assign(x,x+count);out.y.assign(y,y+count);
+    const auto& axis=ImPlot::GetCurrentPlot()->Axes[ImPlot::GetCurrentPlot()->CurrentY];
+    if(axis.Scale==ImPlotScale_Log10)for(auto& value:out.y)value=value==0?axis.Range.Min:std::abs(value);
+    const auto c=ImGui::ColorConvertU32ToFloat4(item->Color);out.style.color={c.x,c.y,c.z,c.w};out.style.markerFill=out.style.markerOutline=out.style.color;
+    out.style.lineWidthPt=spec.LineWeight>0?spec.LineWeight:1.5f;
+}
+}
+
 std::optional<PlotBounds> FitPlotBounds(std::span<const double> x,std::span<const double> y,bool logX,bool logY) {
     if(x.size()!=y.size())return {};
     std::optional<PlotBounds> bounds;
@@ -35,16 +62,19 @@ struct DrawPoints {
 };
 }
 void DrawPlotLine(const char *label,const double *x,const double *y,int count,ImPlotSpec spec) {
+    spec=PaletteSpec(spec,int(ImGui::GetID(label)&0x7fffffff));
     const bool fit=!(spec.Flags&ImPlotItemFlags_NoFit);spec.Flags|=ImPlotItemFlags_NoFit;
     ImPlot::SetupLock();DrawPoints points(x,y);
-    ImPlot::PlotLineG(label,DrawPoints::At,&points,count,spec);if(fit && count>0)FitDrawnSeries(label,{x,std::size_t(count)},{y,std::size_t(count)});
+    ImPlot::PlotLineG(label,DrawPoints::At,&points,count,spec);CaptureSeries(label,x,y,count,spec);if(fit && count>0)FitDrawnSeries(label,{x,std::size_t(count)},{y,std::size_t(count)});
 }
 void DrawPlotScatter(const char *label,const double *x,const double *y,int count,ImPlotSpec spec) {
+    spec=PaletteSpec(spec,int(ImGui::GetID(label)&0x7fffffff));
     const bool fit=!(spec.Flags&ImPlotItemFlags_NoFit);spec.Flags|=ImPlotItemFlags_NoFit;
     ImPlot::SetupLock();DrawPoints points(x,y);
-    ImPlot::PlotScatterG(label,DrawPoints::At,&points,count,spec);if(fit && count>0)FitDrawnSeries(label,{x,std::size_t(count)},{y,std::size_t(count)});
+    ImPlot::PlotScatterG(label,DrawPoints::At,&points,count,spec);CaptureSeries(label,x,y,count,spec,true);if(fit && count>0)FitDrawnSeries(label,{x,std::size_t(count)},{y,std::size_t(count)});
 }
 void DrawPlotBars(const char *label,const double *x,const double *y,int count,double width,ImPlotSpec spec) {
+    spec=PaletteSpec(spec,int(ImGui::GetID(label)&0x7fffffff));
     const bool fit=!(spec.Flags&ImPlotItemFlags_NoFit);spec.Flags|=ImPlotItemFlags_NoFit;
     ImPlot::PlotBars(label,x,y,count,width,spec);
     if(fit)for(int i=0;i<count;++i){const double xx[]={x[i]-width/2,x[i]+width/2},yy[]={y[i],y[i]};FitDrawnSeries(label,xx,yy);if(std::isfinite(y[i])){const double zero=0;FitDrawnSeries(label,{x+i,1},{&zero,1});}}
@@ -75,7 +105,12 @@ bool BeginSavedPlot(PlotSession &s,const char *title,ImVec2 size) {
     ImPlot::SetNextAxesToFit(); // collect extents even in manual mode; only auto mode applies them
     ImPlot::PushStyleColor(ImPlotCol_AxisBgHovered,ImVec4(.5f,.5f,.5f,.12f));
     ImPlot::PushStyleColor(ImPlotCol_AxisBgActive,ImVec4(.5f,.5f,.5f,.2f));
-    if(ImPlot::BeginPlot(title,size))return true;
+    if(ImPlot::BeginPlot(title,size)) {
+        drawingSession=&s;drawingTitle=title;
+        if(s.activePlot.empty())s.activePlot=title;
+        if(s.exportRequested && s.activePlot==title)s.exportCapture=std::make_shared<sst::plotlab::GraphSnapshot>();
+        return true;
+    }
     ImPlot::PopStyleColor(2);ImPlot::PopStyleVar();return false;
 }
 void SetupSavedPlot(PlotSession &s,const char *title,bool compact) {
@@ -156,6 +191,20 @@ bool EndSavedPlot(PlotSession &s,const char *title) {
     }
     r.hasData=data;
     const auto flags=plot->Flags;const auto location=plot->Items.Legend.Location;const auto legendFlags=plot->Items.Legend.Flags;
+    if(ImPlot::IsPlotHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))s.activePlot=title;
+    if(s.exportCapture) {
+        auto& snapshot=*s.exportCapture;const auto limits=ImPlot::GetPlotLimits();
+        snapshot.ranges={limits.X.Min,limits.X.Max,limits.Y.Min,limits.Y.Max};
+        CapturePlotTicks(plot->Axes[ImAxis_X1],snapshot.xTicks);CapturePlotTicks(plot->Axes[ImAxis_Y1],snapshot.yTicks);
+        snapshot.spec.legend.visible=!(plot->Flags&ImPlotFlags_NoLegend);snapshot.spec.legend.outside=bool(plot->Items.Legend.Flags&ImPlotLegendFlags_Outside);
+        snapshot.spec.x.label=plot->Axes[ImAxis_X1].HasLabel()?plot->GetAxisLabel(plot->Axes[ImAxis_X1]):"";
+        snapshot.spec.y.label=plot->Axes[ImAxis_Y1].HasLabel()?plot->GetAxisLabel(plot->Axes[ImAxis_Y1]):"";
+        snapshot.spec.x.scale=plot->Axes[ImAxis_X1].Scale==ImPlotScale_Log10?sst::ui::plot::AxisScale::Log10:sst::ui::plot::AxisScale::Linear;
+        snapshot.spec.y.scale=plot->Axes[ImAxis_Y1].Scale==ImPlotScale_Log10?sst::ui::plot::AxisScale::Log10:sst::ui::plot::AxisScale::Linear;
+        snapshot.widthMm=s.exportWidthMm>0?s.exportWidthMm:plot->PlotRect.GetWidth()*25.4/96.;snapshot.heightMm=s.exportHeightMm>0?s.exportHeightMm:plot->PlotRect.GetHeight()*25.4/96.;
+        s.exportSnapshot=std::move(s.exportCapture);s.exportRequested=false;
+    }
+    drawingSession=nullptr;
     ImPlot::EndPlot();ImPlot::PopStyleColor(2);ImPlot::PopStyleVar();
     // ImPlot applies legend/context-menu edits in EndPlot. Persist only those edits, never default rendering state.
     if((flags^plot->Flags)&ImPlotFlags_NoLegend){v.legend=!(plot->Flags&ImPlotFlags_NoLegend);changed=true;}

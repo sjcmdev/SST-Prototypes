@@ -1,4 +1,5 @@
 #include "Workflow.hpp"
+#include "PlotTools.hpp"
 #include "Core/IO/TextFileIO.hpp"
 #include "Commands/Commands.hpp"
 #include "Commands/UndoOps.hpp"
@@ -1199,6 +1200,7 @@ Workflow::Workflow(Ref<JobSystem> j,Ref<CommandRegistry> registry,Ref<EventBus> 
     projectUndo.SetLimits(kUndoMaxDepth,kUndoMaxBytes);
     {static std::atomic<std::uint64_t> epoch{0};plotGen=++epoch<<32;} // high bits identify this Workflow so a plot cache never serves another instance's data
     auto initial=CreateRef<DeviceState>();initial->id="device-1";initial->name="Device";project.devices.push_back(initial);project.active_device=initial->id;project.compare_set.insert(initial->id);
+    RegisterPlotTools(*this);
     if(!Cmd::RegisterAll(*commands,*this)) throw std::runtime_error("Cannot register ScapsLab command"); // typed commands (Commands/); ids scapslab.<operation>
 }
 namespace {

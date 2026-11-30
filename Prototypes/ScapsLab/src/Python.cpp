@@ -1,4 +1,5 @@
 #include "Workflow.hpp"
+#include "PlotTools.hpp"
 #include "Core/ScientificRuntime/Python/PythonApi.hpp"
 #include "Commands/Commands.hpp"
 #include "Library/PythonLibrary.hpp"
@@ -19,6 +20,34 @@ NB_MODULE(sst_scapslab, m) {
         .def("start",[](Workflow &s,const std::string &request) {
             try {
                 auto value=Json::parse(request);const auto op=value.at("operation").get<std::string>();
+                if(op=="palette_apply") {
+                    CommandContext context;context.Set("args",PaletteRequest{value.at("plot_id"),value.at("colours_rgba").get<std::vector<PlotColour>>()});
+                    const auto result=s.commands->Execute(CommandID{"scapslab.palette.apply"},std::move(context));
+                    if(!result)throw std::invalid_argument(result.Error().userMessage);
+                    return Json{{"ok",true}}.dump();
+                }
+                if(op=="console") {
+                    auto job=CreateRef<ConsoleJob>();job->source=value.at("source");auto id=CreateRef<JobId>(0);
+                    CommandContext context;context.Set("job",job);context.Set("job_id",id);
+                    const auto result=s.commands->Execute(CommandID{"scapslab.console.run"},std::move(context));
+                    if(!result)throw std::invalid_argument(result.Error().userMessage);
+                    {nb::gil_scoped_release release;while(true){auto status=s.jobs->TryGetStatus(*id);if(status && (*status==JobStatus::Completed || *status==JobStatus::Failed || *status==JobStatus::Cancelled))break;std::this_thread::sleep_for(std::chrono::milliseconds(5));}}
+                    const auto status=s.jobs->GetJob(*id);
+                    if(status->status!=JobStatus::Completed)throw std::runtime_error(status->errorMessage);
+                    return Json{{"ok",true},{"output",job->output},{"job_id",*id}}.dump();
+                }
+                if(op=="plot_export") {
+                    auto snapshot=std::make_shared<sst::plotlab::GraphSnapshot>();
+                    const auto ranges=value.at("ranges").get<std::array<double,4>>();snapshot->ranges={ranges[0],ranges[1],ranges[2],ranges[3]};
+                    snapshot->widthMm=value.value("width_mm",120.);snapshot->heightMm=value.value("height_mm",90.);
+                    for(const auto& entry:value.at("series")) {
+                        auto& series=snapshot->series.emplace_back();series.label=entry.at("label");series.x=entry.at("x").get<std::vector<double>>();series.y=entry.at("y").get<std::vector<double>>();
+                        if(series.x.size()!=series.y.size())throw std::invalid_argument("Series x/y size mismatch");series.kind=sst::ui::plot::SeriesKind::Line;series.style.color=entry.value("colour_rgba",PlotColour{0,0,0,1});
+                    }
+                    auto job=CreateRef<PlotExportJob>();job->snapshot=std::move(snapshot);job->path=value.at("path");job->format=value.at("format");job->dpi=value.value("dpi",300.);job->writer=WriteActivePlot;auto id=CreateRef<JobId>(0);
+                    CommandContext context;context.Set("job",job);context.Set("job_id",id);const auto result=s.commands->Execute(CommandID{"scapslab.plot.export"},std::move(context));
+                    if(!result)throw std::invalid_argument(result.Error().userMessage);return Json{{"ok",true},{"job_id",*id}}.dump();
+                }
                 s.bindingBoundsReply=op=="parameter_bounds";
                 s.bindingLibraryReply=op=="library";s.bindingLibraryData=value.value("include_data",false);
                 Json response;

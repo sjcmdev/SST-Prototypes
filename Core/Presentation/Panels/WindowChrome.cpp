@@ -1,5 +1,6 @@
 #include "Core/dspch.hpp"
 #include "Presentation/Panels/WindowWorkspace.hpp"
+#include "Presentation/CommandMenu.hpp"
 #include <imgui.h>
 #include "IconsFontAwesome6.h"
 #include <imgui_internal.h>
@@ -383,6 +384,7 @@ namespace SST
             if(ImGui::BeginMenu("Documents")){list(PanelKind::Document);ImGui::EndMenu();}
             if(ImGui::BeginMenu("Tools")){list(PanelKind::Tool);ImGui::EndMenu();}
         } else list(std::nullopt);
+        if(auto commands=m_Commands.lock())RenderCommandMenuItems(*commands,"Window/");
         ImGui::Separator();
         const auto focused=Find(m_Active);
         if(m_Zones && focused && ImGui::BeginMenu("Active window")) {RenderContextMenu(*focused);ImGui::EndMenu();}
@@ -426,6 +428,12 @@ namespace SST
                 if (window->GetId() == m_Active && m_FocusRequested)
                 { ImGui::FocusWindow(gui); if(gui->DockNode && gui->DockNode->TabBar)gui->DockNode->TabBar->NextSelectedTabId=gui->TabId; m_FocusRequested = false; }
             }
+        }
+        if (ImGui::GetTime() < m_GroupNoticeUntil) {
+            ImGui::SetNextWindowPos(viewport->WorkPos);
+            ImGui::Begin("Group status###sst-group-status", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking);
+            ImGui::TextUnformatted("Main group does not exist.");
+            ImGui::End();
         }
         if (m_Locked)
         {

@@ -39,6 +39,7 @@ namespace SST
         [[nodiscard]] Ref<EditorWindow> Find(WindowId id) const;
         [[nodiscard]] bool IsLocked() const { return m_Locked; }
         void SetActive(WindowId id) { if (!m_FocusRequested) m_Active = id; }
+        [[nodiscard]] std::vector<std::uint32_t> MainGroups() const;
         void RenderMenu();
         void RenderOverlays();
         void NotifyLockedDrag();
@@ -71,6 +72,7 @@ namespace SST
         std::size_t m_CommandObserver = 0;
         bool m_Locked = false;
         double m_LockNoticeUntil = 0;
+        double m_GroupNoticeUntil = 0;
         WindowId m_Active = 0;
         float m_X = 0, m_Y = 30, m_Width = 1280, m_Height = 690;
         struct SavedWorkspace { WindowSnapshot state; std::string ini; };

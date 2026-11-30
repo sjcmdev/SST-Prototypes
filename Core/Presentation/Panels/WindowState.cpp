@@ -84,7 +84,8 @@ namespace SST
             {
                 return m_Request.action != WindowAction::Reveal && m_Request.action != WindowAction::SaveWorkspace &&
                     m_Request.action != WindowAction::LoadWorkspace && m_Request.action != WindowAction::ResetLayout && m_Request.action != WindowAction::Next &&
-                    m_Request.action != WindowAction::Previous && m_Request.action != WindowAction::Activate;
+                    m_Request.action != WindowAction::Previous && m_Request.action != WindowAction::Activate &&
+                    m_Request.action != WindowAction::NextInGroup && m_Request.action != WindowAction::PreviousInGroup && m_Request.action != WindowAction::FocusGroup;
             }
         private:
             Result<void> restore(const WindowSnapshot &snapshot)
@@ -189,6 +190,8 @@ namespace SST
             std::tuple{"window.action", "EditorWindow action", WindowAction::Activate},
             std::tuple{"window.next", "Next window", WindowAction::Next},
             std::tuple{"window.previous", "Previous window", WindowAction::Previous},
+            std::tuple{"window.group.next", "Next window in group", WindowAction::NextInGroup},
+            std::tuple{"window.group.previous", "Previous window in group", WindowAction::PreviousInGroup},
             std::tuple{"app.layout.reset", "Reset layout", WindowAction::ResetLayout}})
         {
             auto result = commands->Register({CommandID{id}, name, "EditorWindow", {}, {},
@@ -199,13 +202,26 @@ namespace SST
                 });
             if (!result) return result;
         }
+            for (int group = 1; group <= 9; ++group) {
+                const auto id = "window.group." + std::to_string(group);
+                const auto name = "Focus Main group " + std::to_string(group);
+                const auto chord = "Ctrl+" + std::to_string(group);
+                auto result = commands->Register({CommandID{id}, name, "Window"}, [weak, group](CommandContext&) {
+                    WindowRequest request{WindowAction::FocusGroup}; request.direction = group - 1;
+                    return CreateUnique<WindowCommand>(weak, request);
+                }); if (!result) return result;
+                result = commands->SetMenu(CommandID{id}, "Window/Groups/" + name, chord); if (!result) return result;
+                if (keymap) { result = keymap->RegisterBinding({id, *ParseKeyChord(chord), CommandID{id}}); if (!result) return result; }
+            }
+            auto result = commands->SetMenu(CommandID{"window.group.next"}, "Window/Groups/Next window in group", "Ctrl+E, Ctrl+N"); if (!result) return result;
+            result = commands->SetMenu(CommandID{"window.group.previous"}, "Window/Groups/Previous window in group", "Ctrl+E, Ctrl+P"); if (!result) return result;
         if (keymap)
         {
             auto result = keymap->RegisterBinding({"window.next", {KeyCode::Tab, KeyModifiers::Ctrl}, CommandID{"window.next"}});
             if (!result) return result;
             result=keymap->RegisterBinding({"window.previous", {KeyCode::Tab, KeyModifiers::Ctrl | KeyModifiers::Shift}, CommandID{"window.previous"}});
             if(!result)return result;
-            for(auto [id,chord,command]:{std::tuple{"window.next.sequence","Ctrl+E, Ctrl+N","window.next"},std::tuple{"window.previous.sequence","Ctrl+E, Ctrl+P","window.previous"}}) {
+            for(auto [id,chord,command]:{std::tuple{"window.next.sequence","Ctrl+E, Ctrl+N","window.group.next"},std::tuple{"window.previous.sequence","Ctrl+E, Ctrl+P","window.group.previous"}}) {
                 result=keymap->RegisterBinding({id,*ParseKeyChord(chord),CommandID{command}});if(!result)return result;
             }
             for(auto [id,name,chord,action,zone,direction]:{
@@ -240,6 +256,23 @@ namespace SST
         m_Error.clear();
         if (ImGui::GetCurrentContext()) ImGui::MarkIniSettingsDirty();
         return {};
+    }
+    std::vector<std::uint32_t> WindowWorkspace::MainGroups() const
+    {
+        std::vector<ImGuiDockNode*> leaves;
+        if (m_Zones && ImGui::GetCurrentContext()) for (const auto& entry : GImGui->DockContext.Nodes.Data) {
+            auto* node = static_cast<ImGuiDockNode*>(entry.val_p);
+            if (node && node->IsLeafNode() && node->Windows.Size && ImGui::DockNodeGetRootNode(node)->ID == MainDockId)
+                leaves.push_back(node);
+        }
+        std::sort(leaves.begin(), leaves.end(), [](auto* a, auto* b) {
+            if (a->Pos.y != b->Pos.y) return a->Pos.y < b->Pos.y;
+            if (a->Pos.x != b->Pos.x) return a->Pos.x < b->Pos.x;
+            return a->ID < b->ID;
+        });
+        std::vector<std::uint32_t> result;
+        for (auto* node : leaves) result.push_back(node->ID);
+        return result;
     }
     void WindowWorkspace::SetAvailableArea(float x, float y, float width, float height)
     {
@@ -444,6 +477,32 @@ namespace SST
             for (auto &w : windows) if (w->IsVisible() && w->GetState().mode == WindowMode::Minimized)
             { auto s = w->GetState(); s.mode = s.restoreMode; s.restoreMode = WindowMode::Normal; s.visible = true; w->ApplyState(s); }
             return {};
+        }
+        if (action == WindowAction::FocusGroup) {
+            const auto groups = MainGroups();
+            if (request.direction < 0 || std::size_t(request.direction) >= groups.size()) {
+                m_GroupNoticeUntil = ImGui::GetCurrentContext() ? ImGui::GetTime() + 2.0 : 0;
+                return {};
+            }
+            const auto* node = ImGui::DockBuilderGetNode(groups[request.direction]);
+            auto* selected = node->VisibleWindow;
+            for (auto& candidate : windows) if (selected && candidate->ImGuiName() == selected->Name)
+                return Apply({WindowAction::Activate, candidate->GetId()});
+            return {};
+        }
+        if (action == WindowAction::NextInGroup || action == WindowAction::PreviousInGroup) {
+            if (!window || !ImGui::GetCurrentContext()) return {};
+            auto* gui = ImGui::FindWindowByName(window->ImGuiName().c_str());
+            auto* node = gui ? gui->DockNode : nullptr;
+            if (!node || ImGui::DockNodeGetRootNode(node)->ID != MainDockId) return {};
+            std::vector<WindowId> tabs;
+            if (node->TabBar) for (const auto& tab : node->TabBar->Tabs)
+                for (const auto& candidate : windows)
+                    if (candidate->IsVisible() && tab.Window && candidate->ImGuiName() == tab.Window->Name) tabs.push_back(candidate->GetId());
+            if (tabs.empty()) return {};
+            const auto it = std::find(tabs.begin(), tabs.end(), window->GetId());
+            const auto index = it == tabs.end() ? 0 : std::size_t(it - tabs.begin());
+            return Apply({WindowAction::Activate, tabs[(index + (action == WindowAction::NextInGroup ? 1 : tabs.size()-1)) % tabs.size()]});
         }
         if (action == WindowAction::Next || action == WindowAction::Previous)
         {

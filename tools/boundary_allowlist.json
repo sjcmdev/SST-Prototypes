@@ -1389,6 +1389,240 @@
       "sha256": "2302a5822fe7b0048ee225dd021093fdbe5bee34d5e30b88d7a8429cea4ddbe8",
       "reason": "Named sweep-list and SCAPS SBF disk file adapters only.",
       "count": 1
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 8,
+      "code": "if(!PythonInterpreter::IsRuntimeInitialized())throw std::runtime_error(\"Embedded Python is unavailable\");",
+      "sha256": "8ffe4e83f8808c7b64618169beb867a2071470841bb05c47c8e7ced1891bdb7f",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 9,
+      "code": "const auto gil=PythonInterpreter::AcquireRuntimeGil();",
+      "sha256": "31b9c345e22e4dd236a0f7edf82d6c17410a70d00b10cc6bb0870b28561b2c07",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 10,
+      "code": "auto* module=PyImport_AddModule(\"sst_console\");",
+      "sha256": "d7f1b72c12ce89e25ae1c95501d804bb9de3e8b0c621df72ef3c977478137a3f",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 11,
+      "code": "auto* globals=module?PyModule_GetDict(module):nullptr;",
+      "sha256": "02e546d97f986302d8db0d2ac1a131ff4e492bb54315e79b802e245e68f4aa64",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 30,
+      "code": "auto* initialized=globals?PyRun_String(helper,Py_file_input,globals,globals):nullptr;",
+      "sha256": "805bb6ac28764e2fdc407ae470afd8374e8769eb62555039fed9c69aba13745e",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 31,
+      "code": "auto* function=initialized?PyDict_GetItemString(globals,\"_console_run\"):nullptr;",
+      "sha256": "0cf29b9c1bef763429e22ed6a659d31504d6cfefcb9a600499c94d3e5e9f31ad",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 32,
+      "code": "auto* input=PyUnicode_FromStringAndSize(source.data(),Py_ssize_t(source.size()));",
+      "sha256": "1974413061c7f8123f2a416b91b4f489cf42dd47ae3180614509bb6d2355609d",
+      "count": 2,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 33,
+      "code": "auto* result=function && input?PyObject_CallOneArg(function,input):nullptr;",
+      "sha256": "274f54376f9821f91e2ed50fcd69535d804da6119aeb3d4aa8f22de8b91bdcb6",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 35,
+      "code": "if(result){const auto* value=PyUnicode_AsUTF8(result);if(value)output=value;}",
+      "sha256": "33c5dd50860678e2e98c858ec258872200ef8d10fc1527e1fe36f497f217bded",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 36,
+      "code": "const bool failed=!result || PyErr_Occurred();",
+      "sha256": "f5f76adec3aa5bb46f5da3282372e69237b2c6e51f1c84b6f067fb891fdaa82a",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 37,
+      "code": "if(failed)PyErr_Clear();",
+      "sha256": "e551d57a5dcf2bbcf42bd467780df23efe6c92107b73fef4ddbab4bfdad996a3",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 38,
+      "code": "Py_XDECREF(result);Py_XDECREF(input);Py_XDECREF(initialized);",
+      "sha256": "b48ec45c66777b0f056a2e384cbcd92edc435497983271c16719ed1576ab7938",
+      "count": 3,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 39,
+      "code": "PythonInterpreter::ReleaseRuntimeGil(gil);",
+      "sha256": "2bf9f883cebea458e974a5dc07a3b08b7fe1fe4cf790b05e986d011160521888",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/PlotTools.hpp",
+      "rule": "text-stream",
+      "line": 21,
+      "code": "std::ostringstream out;out.precision(17);out<<\"series,x,y\\n\";",
+      "sha256": "ede2e806fdb3f014f2f3d32bbe826711119dccf625525f58657aa43f60a945a3",
+      "count": 1,
+      "reason": "CSV file export at the disk boundary."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/PlotTools.hpp",
+      "rule": "python",
+      "line": 30,
+      "code": "nb::gil_scoped_acquire gil;",
+      "sha256": "feedf923911cc3f7a3cf74760880942d7a14e0a0c9c8fb05dd36a0ca03ea90c5",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/PlotTools.hpp",
+      "rule": "python",
+      "line": 32,
+      "code": "auto exporter=nb::module_::import_(\"sst_plotlab.exporter\");",
+      "sha256": "7e93bed0bb83cd81702f1c2e90833ee6e0a430065dfb6f800966543dadc3dfa5",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/PlotTools.hpp",
+      "rule": "python",
+      "line": 35,
+      "code": "nb::dict options;auto colour=nb::make_tuple(background[0],background[1],background[2],background[3]);",
+      "sha256": "7125d79d53f6b3ea4569a71b010db6113c5b778de0a34bb09ae2bd5cea5fe748",
+      "count": 2,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/PlotTools.hpp",
+      "rule": "python",
+      "line": 37,
+      "code": "auto context=nb::module_::import_(\"matplotlib\").attr(\"rc_context\")(options);context.attr(\"__enter__\")();",
+      "sha256": "97cf175111b2912371d3242a276fe96be237217b49cd03fd166c91c58689c99a",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/PlotTools.hpp",
+      "rule": "python",
+      "line": 38,
+      "code": "try{WriteActivePlot(snapshot,path,format,dpi);}catch(...){context.attr(\"__exit__\")(nb::none(),nb::none(),nb::none());throw;}",
+      "sha256": "bf6fcfc7421716bab197b8e0a4cfd7967506363ca3ff3cd4eca768d19bfac2aa",
+      "count": 3,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/PlotTools.hpp",
+      "rule": "python",
+      "line": 39,
+      "code": "context.attr(\"__exit__\")(nb::none(),nb::none(),nb::none());",
+      "sha256": "01d6de61f8f485b411fef1924509eae36d185189ec83d2aca062d5859186519a",
+      "count": 3,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/PlotTools.hpp",
+      "rule": "python",
+      "line": 40,
+      "code": "}catch(...){lock.attr(\"__exit__\")(nb::none(),nb::none(),nb::none());throw;}",
+      "sha256": "3e371194dec2fc5d6231d816971fd28c24cabfa475c7870215f84a6cb7b7348f",
+      "count": 3,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/PlotTools.hpp",
+      "rule": "python",
+      "line": 41,
+      "code": "lock.attr(\"__exit__\")(nb::none(),nb::none(),nb::none());",
+      "sha256": "4fb4e1ef35b2bdd3719ab803cbac24ab08542d819f12452ba23cb5381c0cabb4",
+      "count": 3,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "text-json",
+      "line": 27,
+      "code": "return Json{{\"ok\",true}}.dump();",
+      "sha256": "3b1526345e22ee3fbee4a27bc512e8197a8c547ab54bf2bfb72ec2c0e00e4f07",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "text-json",
+      "line": 37,
+      "code": "return Json{{\"ok\",true},{\"output\",job->output},{\"job_id\",*id}}.dump();",
+      "sha256": "fe1cb0080aed17da2da0250119610727865044f3f3c304d320aa661b1082d6fe",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "text-json",
+      "line": 49,
+      "code": "if(!result)throw std::invalid_argument(result.Error().userMessage);return Json{{\"ok\",true},{\"job_id\",*id}}.dump();",
+      "sha256": "ade75ade9b2f4299ef072852da94c61af9daec92174355754daa8364dc526cff",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "python",
+      "line": 34,
+      "code": "{nb::gil_scoped_release release;while(true){auto status=s.jobs->TryGetStatus(*id);if(status && (*status==JobStatus::Completed || *status==JobStatus::Failed || *status==JobStatus::Cancelled))break;std::this_thread::sleep_for(std::chrono::milliseconds(5));}}",
+      "sha256": "d7fff4c9261d9442cf56574f15f2e47740093fcbb37ce3ffdb14c196fdf3a736",
+      "count": 1,
+      "reason": "Embedded Python console/export adapter at the Python binding boundary."
     }
   ],
   "known-debt": [

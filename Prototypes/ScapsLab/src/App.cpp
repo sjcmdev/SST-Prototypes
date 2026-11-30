@@ -5,6 +5,7 @@
 #include <GLFW/glfw3.h>
 #include "Core/Presentation/EditorLayer.hpp"
 #include "Panel.hpp"
+#include "ToolWindows.hpp"
 #include "Core/Platform/ProcessRunner.hpp"
 #include "PlotUi.hpp"
 #include "Io.hpp"
@@ -334,6 +335,23 @@ void SetupApplication(Application &app) {
         for(PanelId i=1;i<id;++i) if(auto existing=editor.FindPanel(i).lock();existing && existing->GetTitle()=="Logging Panel") existing->SetVisible(false);
     }
     if(!single) {
+        for(int tool=0;tool<3;++tool) {
+            auto window=CreateRef<ToolWindow>(*w,tool);editor.RegisterWindow(window);
+            {
+                class FocusTool final:public ICommand {
+                    Ref<ToolWindow> window;
+                public:
+                    explicit FocusTool(Ref<ToolWindow> window):window(std::move(window)){}
+                    Result<void> Execute(CommandContext&) override{window->FocusInput();return {};}
+                    std::string Description() const override{return "Focus plot tool";}
+                };
+                const CommandID id{tool==0?"scapslab.export.focus":tool==1?"scapslab.palettes.focus":"scapslab.console.focus"};
+                const std::string name=tool==0?"Plot Export":tool==1?"Plot Palettes":"Python Console";
+                (void)w->commands->Register({id,name,"Window"},[window](CommandContext&){return CreateUnique<FocusTool>(window);});
+                (void)w->commands->SetMenu(id,"Window/"+name,tool==2?"Ctrl+`":"");
+                if(tool==2)if(auto keymap=app.GetKeymapResolverHandle().lock())(void)keymap->RegisterBinding({"scapslab.console.focus",*ParseKeyChord("Ctrl+`"),id});
+            }
+        }
         auto workspace=editor.GetWindows();workspace->EnableDockZones();
         workspace->RegisterBuiltinWorkspace("Simulation",{},panels[4]->GetId());
         workspace->RegisterBuiltinWorkspace("Analysis",{panels[18]->GetId(),panels[26]->GetId(),panels[27]->GetId()});

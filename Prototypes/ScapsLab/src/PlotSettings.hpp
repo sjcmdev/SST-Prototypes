@@ -2,6 +2,8 @@
 #include "Core/Presentation/PlotStack.hpp"
 #include "DockLayout.hpp"
 #include "CurveMorph.hpp"
+#include <sst/plotlab/GraphSnapshot.hpp>
+#include "Core/Presentation/PlotColours.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -73,6 +75,7 @@ struct PlotSettings {
     std::map<std::string,PlotView> plots;
     std::map<std::string,PlotStackView> stacks;
     std::map<std::string,bool> panels;
+    std::map<std::string,std::vector<PlotColour>> palettes;
     std::string layout;
     bool operator==(const PlotSettings &) const = default;
     void ClearRanges() {for(auto &[id,p]:plots){p.manual=false;p.ranges={};}}
@@ -80,6 +83,13 @@ struct PlotSettings {
     // File-boundary adapters. Missing optional keys keep the current (global) settings.
     void Read(const nlohmann::json &ui) {
         if(!ui.is_object())return;
+        if(ui.contains("palettes") && ui["palettes"].is_object())for(auto it=ui["palettes"].begin();it!=ui["palettes"].end();++it)try {
+            auto colours=it->get<std::vector<PlotColour>>();
+            if(colours.empty() || colours.size()>64)continue;
+            bool valid=true;for(const auto& c:colours)for(float v:c)valid &= std::isfinite(v) && v>=0 && v<=1;
+            if(valid)palettes[it.key()]=std::move(colours);
+        }catch(const nlohmann::json::exception&){}
+
         if(ui.contains("plot_stacks") && ui["plot_stacks"].is_object())for(auto it=ui["plot_stacks"].begin();it!=ui["plot_stacks"].end();++it) {
             if(!it->is_object())continue;
             PlotStackView stack;
@@ -120,6 +130,7 @@ struct PlotSettings {
     nlohmann::json Write() const {
         using J=nlohmann::json;
         J ui={{"auto_fit_margin_percent",margin},{"band_split",bandSplit},{"iv_absolute_log",ivAbsoluteLog},{"gr_follow",grFollow},{"gr_bias",{{"voltage_V",grVoltage}}},{"optical_tab",opticalTab},{"gr_tab",grTab},{"recorder_plot",recorderPlot},{"gr_hidden",grHidden},{"panels",panels},{"imgui_ini",ValidDockLayout(layout)?layout:std::string{}}};
+        if(!palettes.empty())ui["palettes"]=palettes;
         if(batchAbsolute)ui["batch_absolute"]=*batchAbsolute;
         if(contactAnnotations)ui["contact_annotations"]=*contactAnnotations;
         if(!stacks.empty())for(const auto& [id,stack]:stacks)ui["plot_stacks"][id]={{"horizontal",stack.horizontal},{"weights",stack.weights},{"controls_height",stack.controlsHeight},{"square",stack.square}};
@@ -127,6 +138,7 @@ struct PlotSettings {
         return ui;
     }
     void WriteChanges(nlohmann::json &ui,const PlotSettings &loaded) const {
+        if(!palettes.empty())ui["palettes"]=palettes;
         if(batchAbsolute)ui["batch_absolute"]=*batchAbsolute;
         if(contactAnnotations)ui["contact_annotations"]=*contactAnnotations;
         const auto now=Write();if(now==loaded.Write())return;
@@ -146,6 +158,12 @@ struct PlotRuntime {
 };
 struct PlotSession {
     PlotSettings settings;
+    std::string activePlot;
+    bool exportRequested=false;
+    double exportWidthMm=0,exportHeightMm=0;
+    std::shared_ptr<sst::plotlab::GraphSnapshot> exportCapture;
+    std::shared_ptr<const sst::plotlab::GraphSnapshot> exportSnapshot;
+
     std::map<std::string,CurveMorph> curves;
     int morphFrame=-1;
     std::map<std::string,PlotRuntime> runtime;

@@ -54,3 +54,8 @@ Main uses stable `WindowWorkspace::MainDockId`; native floating/viewports and cr
 `WindowRequest{WindowAction::MoveTo,id}` plus `.zone` moves a window; Tile/Tabbed affect visible Main documents only.
 Side-zone pins control auto-hide; the edge tabs activate overlays, outside clicks dismiss them, and pin restores docking.
 Commands, typed undo snapshots and Core INI settings own the state; named workspaces persist per app, project INI wins on open.
+
+Main groups are occupied leaf dock nodes, ordered by row (top to bottom), then left to right within a row.
+Ctrl+1 through Ctrl+9 focus the selected tab in that group; missing groups show a short status hint.
+Ctrl+E, Ctrl+N / Ctrl+E, Ctrl+P cycle tabs inside the active Main group and wrap; Ctrl+Tab remains global.
+These commands appear in Window, Command Palette and Keybindings. Side zones and floating windows are excluded.

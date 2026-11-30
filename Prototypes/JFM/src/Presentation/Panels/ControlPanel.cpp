@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include "Core/Presentation/PlotColours.hpp"
 
 #include "Presentation/Panels/ControlPanel.hpp"
 #include "Presentation/JFMFitMonteCarloWidgets.hpp"
@@ -22,23 +23,11 @@ namespace SST::Prototypes::JFM
 {
 	namespace ControlPanelDetail
 	{
-		std::array<float, 4> colorFromMetadata(const JFMCharacteristicInfo &info)
-		{
-			if (const auto it = info.metadata.find("plot_color"); it != info.metadata.end())
-			{
-				std::array<float, 4> color = {0.95f, 0.45f, 0.08f, 1.0f};
-				if (std::sscanf(it->second.c_str(), "%f,%f,%f,%f", &color[0], &color[1], &color[2], &color[3]) >= 3)
-					return color;
-			}
-			return {0.95f, 0.45f, 0.08f, 1.0f};
-		}
-
-		std::string colorToMetadata(const std::array<float, 4> &color)
-		{
-			char buffer[96]{};
-			std::snprintf(buffer, sizeof(buffer), "%.6g,%.6g,%.6g,%.6g", color[0], color[1], color[2], color[3]);
-			return buffer;
-		}
+        std::array<float,4> colorFromMetadata(const JFMCharacteristicInfo& info) {
+            if(auto it=info.metadata.find("plot_color");it!=info.metadata.end())if(auto c=ReadPlotColour(it->second))return *c;
+            return {.95f,.45f,.08f,1.f};
+        }
+        using SST::WritePlotColour;
 
 		std::optional<double> metadataDouble(const JFMCharacteristicInfo &info, const std::string &key)
 		{
@@ -477,7 +466,7 @@ namespace SST::Prototypes::JFM
 			CommandContext context;
 			context.Set("project", project);
 			context.Set("characteristic_ids", ids);
-			context.Set("plot_color", colorToMetadata(m_ColorDraft));
+			context.Set("plot_color", WritePlotColour(m_ColorDraft));
 			Execute(JFMSetPlotColorCommandId, std::move(context));
 		}
 		ImGui::SameLine();

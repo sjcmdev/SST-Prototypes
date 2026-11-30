@@ -2205,8 +2205,7 @@ void Panel::Devices() {
     const auto pick=[&](TreeKind kind,const DeviceState& d,std::string id={}){treeKind=kind;treeDevice=d.id;treeRecord=std::move(id);}; // hidden panels: no jump
     // Tree node with room for inline decoration; returns {open, clicked (not the arrow)}.
     const auto node=[&](const char *id,ImGuiTreeNodeFlags flags,bool selected) {
-        if(w->expandProjectTree)ImGui::SetNextItemOpen(*w->expandProjectTree);
-        const bool open=ImGui::TreeNodeEx(id,flags|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_AllowOverlap|ImGuiTreeNodeFlags_OpenOnArrow|(selected?ImGuiTreeNodeFlags_Selected:0));
+        const bool open=TreeNodeWithRequest(id,flags|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_AllowOverlap|ImGuiTreeNodeFlags_OpenOnArrow|(selected?ImGuiTreeNodeFlags_Selected:0),w->expandProjectTree);
         return std::pair{open,ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()};
     };
     const auto text=[&](const std::string &label,const std::string &dim={}) {ImGui::SameLine(0,4);ImGui::TextUnformatted(label.c_str());const bool hovered=ImGui::IsItemHovered();if(!dim.empty()){ImGui::SameLine(0,8);ImGui::TextDisabled("%s",dim.c_str());}return hovered;};
@@ -2244,8 +2243,7 @@ void Panel::Devices() {
         if(const auto* payload=ImGui::AcceptDragDropPayload("SCAPSLAB_GROUP")){next.folders.at(static_cast<const char*>(payload->Data)).parent=group;changed=true;}
         if(changed)Do(Cmd::SetDeviceGroups::Make(std::move(next)));ImGui::EndDragDropTarget();}};
     const auto devices=w->project.devices; // commands replace device state: iterate a snapshot
-    if(w->expandProjectTree)ImGui::SetNextItemOpen(*w->expandProjectTree);
-    const bool projectOpen=ImGui::TreeNodeEx("##project",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow);
+    const bool projectOpen=TreeNodeWithRequest("##project",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow,w->expandProjectTree);
     text(ICON_FA_FOLDER_OPEN " "+w->project.name+(w->dirty?" *":""));
     if(projectOpen) {
         if(ImGui::BeginPopupContextItem("project-menu")) {
@@ -2258,8 +2256,7 @@ void Panel::Devices() {
             if(ImGui::MenuItem("Open...")) w->fileAction="open";
             ImGui::EndPopup();
         }
-        if(w->expandProjectTree)ImGui::SetNextItemOpen(*w->expandProjectTree);
-        const bool devicesOpen=ImGui::TreeNodeEx("##devices",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow);
+        const bool devicesOpen=TreeNodeWithRequest("##devices",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow,w->expandProjectTree);
         groupDrop("");
         text("Devices ("+std::to_string(devices.size())+")");
         groupMenu("devices-menu");
@@ -2268,7 +2265,7 @@ void Panel::Devices() {
             drawGroup=[&](const std::string& parent){
                 const auto folders=w->project.groups.folders;
                 for(const auto& [id,group]:folders)if(group.parent==parent){
-                    ImGui::PushID(id.c_str());if(w->expandProjectTree)ImGui::SetNextItemOpen(*w->expandProjectTree);const bool open=ImGui::TreeNodeEx(group.name.c_str(),ImGuiTreeNodeFlags_DefaultOpen);
+                    ImGui::PushID(id.c_str());const bool open=TreeNodeWithRequest(group.name.c_str(),ImGuiTreeNodeFlags_DefaultOpen,w->expandProjectTree);
                     if(ImGui::BeginDragDropSource()){ImGui::SetDragDropPayload("SCAPSLAB_GROUP",id.c_str(),id.size()+1);ImGui::TextUnformatted(group.name.c_str());ImGui::EndDragDropSource();}
                     groupDrop(id);
                     if(ImGui::BeginPopupContextItem("group-menu")){
@@ -2348,7 +2345,7 @@ void Panel::Devices() {
                     const auto &doc=d.Document();
                     const auto layers=doc.is_object() && doc.contains("layers")?doc.at("layers"):Json::array();
                     const auto sheets=doc.is_object()?doc.value("interface_defects",Json::array()):Json::array();
-                    const bool structureOpen=ImGui::TreeNodeEx("##layers",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow);
+                    const bool structureOpen=TreeNodeWithRequest("##layers",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow,w->expandProjectTree);
                     text(ICON_FA_LAYER_GROUP " Structure ("+std::to_string(layers.size())+" layers)");
                     if(ImGui::IsItemClicked(ImGuiMouseButton_Right))select(d);
                     groupMenu("structure-menu");
@@ -2460,7 +2457,7 @@ void Panel::Devices() {
                         text(label);ImGui::PopID();
                     }
                     const auto &history=d.history;
-                    const bool resultsOpen=ImGui::TreeNodeEx("##results",ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow|(active?ImGuiTreeNodeFlags_DefaultOpen:0));
+                    const bool resultsOpen=TreeNodeWithRequest("##results",ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow|(active?ImGuiTreeNodeFlags_DefaultOpen:0),w->expandProjectTree);
                     text(ICON_FA_CHART_LINE " Results ("+std::to_string(history.size())+")");
                     if(ImGui::IsItemClicked(ImGuiMouseButton_Right))select(d);
                     groupMenu("results-menu");

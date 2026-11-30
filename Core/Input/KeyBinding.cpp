@@ -40,6 +40,7 @@ namespace SST
 			}
 			if (std::isdigit(ch))
 				return static_cast<KeyCode>(static_cast<int>(KeyCode::D0) + (ch - '0'));
+			if (ch == '`')return KeyCode::GraveAccent;
 			if (ch == '.')
 				return KeyCode::Period;
 			if (ch == ',')

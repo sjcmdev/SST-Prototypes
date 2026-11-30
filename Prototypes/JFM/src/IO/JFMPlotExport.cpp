@@ -1,4 +1,5 @@
 #include "IO/JFMPlotExport.hpp"
+#include "Core/Presentation/PlotExport.hpp"
 #include "Prototypes/PlotLab/src/PlotLabExport.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
@@ -26,29 +27,7 @@ namespace SST::Prototypes::JFM
             static auto headless = CreateRef<CommandRegistry>();
             return headless;
         }
-        class ExportJob final : public IJob {
-        public:
-            pl::GraphSnapshot snapshot;
-            std::string path, format;
-            double dpi;
-            std::string GetName() const override { return "Export JFM figure"; }
-            std::string GetType() const override { return "jfm.plot.export"; }
-            void Execute(JobContext &context) override {
-                context.ThrowIfCancellationRequested();
-                // ExportGraph owns the GIL scope, matching PlotLab's existing exporter job.
-                host::ExportGraph(snapshot, std::filesystem::u8path(path), format, dpi, SST_PLOTLAB_PYTHON_ROOT);
-                context.SetProgress(1, 1);
-            }
-        };
-        class ExportCommand final : public ICommand {
-        public:
-            JobSystem &jobs;
-            Ref<ExportJob> job;
-            Ref<JobId> id;
-            ExportCommand(JobSystem &j, Ref<ExportJob> e, Ref<JobId> i) : jobs(j), job(std::move(e)), id(i) {}
-            Result<void> Execute(CommandContext &) override { *id = jobs.Submit(job); return {}; }
-            std::string Description() const override { return "Export JFM figure"; }
-        };
+
     }
     Path JFMPlotExportDirectory()
     {
@@ -67,21 +46,19 @@ namespace SST::Prototypes::JFM
     nlohmann::json ExportJFMPlot(const pl::GraphSnapshot &snapshot, const std::string &path, const std::string &format, double dpi)
     {
         try {
-            if ((format != "svg" && format != "pdf" && format != "png") || path.empty()
-                || !std::isfinite(dpi) || dpi <= 0 || !std::isfinite(snapshot.widthMm) || snapshot.widthMm <= 0
-                || !std::isfinite(snapshot.heightMm) || snapshot.heightMm <= 0)
-                throw std::invalid_argument("Expected SVG/PDF/PNG, a destination, positive width_mm, height_mm and dpi");
+            ValidatePlotExport(snapshot,path,format,dpi);
             auto jobs = Jobs(); auto commands = Commands();
             auto id = CreateRef<JobId>(0);
-            auto job = CreateRef<ExportJob>(); job->snapshot = snapshot; job->path = path; job->format = format; job->dpi = dpi;
+            auto job = CreateRef<PlotExportJob>(); job->snapshot = std::make_shared<const pl::GraphSnapshot>(snapshot); job->path = path; job->format = format; job->dpi = dpi;
+            job->writer=[](const auto& data,const auto& destination,const auto& type,double resolution){host::ExportGraph(data,std::filesystem::u8path(destination),type,resolution,SST_PLOTLAB_PYTHON_ROOT);};
             const CommandID commandId{"jfm.plot.export"};
             if (!commands->HasCommand(commandId)) {
                 auto registered = commands->Register({commandId, "Export JFM figure", "JFM"},
                     [](CommandContext &context) {
-                        if (!context.TryGet<JobSystem *>("jobs") || !context.TryGet<Ref<ExportJob>>("job") || !context.TryGet<Ref<JobId>>("job_id"))
+                        if (!context.TryGet<JobSystem *>("jobs") || !context.TryGet<Ref<PlotExportJob>>("job") || !context.TryGet<Ref<JobId>>("job_id"))
                             throw std::invalid_argument("Missing JFM plot export context");
-                        return CreateUnique<ExportCommand>(**context.TryGet<JobSystem *>("jobs"),
-                            *context.TryGet<Ref<ExportJob>>("job"), *context.TryGet<Ref<JobId>>("job_id"));
+                        return CreateUnique<PlotExportCommand>(**context.TryGet<JobSystem *>("jobs"),
+                            *context.TryGet<Ref<PlotExportJob>>("job"), *context.TryGet<Ref<JobId>>("job_id"));
                     });
                 if (!registered) throw std::runtime_error(registered.Error().technicalDetails);
             }

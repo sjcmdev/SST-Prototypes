@@ -74,6 +74,13 @@ namespace SST
     {
         ContextManager contexts;
         EXPECT_TRUE(keymap->GetConflicts().empty());
+        KeyInputProcessor input(*keymap,contexts);
+        EXPECT_EQ(input.HandleKeyPressed(*ParseKeyChord("Ctrl+3"),false,true)->commandId,
+            std::optional<CommandID>{CommandID{"window.group.3"}});
+        EXPECT_FALSE(input.HandleKeyPressed(*ParseKeyChord("Ctrl+3"),true,true)->handled);
+        (void)input.HandleKeyPressed(*ParseKeyChord("Ctrl+E"));
+        EXPECT_EQ(input.HandleKeyPressed(*ParseKeyChord("Ctrl+N"))->commandId,
+            std::optional<CommandID>{CommandID{"window.group.next"}});
         for(const auto& binding:keymap->ListBindings()) {
             SCOPED_TRACE(binding.id);
             const auto resolved=keymap->Resolve(binding.chord,contexts);ASSERT_TRUE(resolved);

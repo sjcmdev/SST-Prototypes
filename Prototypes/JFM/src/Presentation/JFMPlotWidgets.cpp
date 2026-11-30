@@ -1,4 +1,5 @@
 #include "Presentation/JFMPlotWidgets.hpp"
+#include "Core/Presentation/PlotSnapshotUi.hpp"
 #include "IO/JFMPlotExport.hpp"
 #include "Prototypes/PlotLab/src/PlotLabExport.hpp"
 #include "Core/Platform/NativeFileDialog.hpp"
@@ -47,15 +48,7 @@ namespace SST::Prototypes::JFM
         std::vector<std::pair<pl::Id, ImGuiID>> ids;
         for (const auto &[id, label] : doc.rendered) ids.emplace_back(id, ImGui::GetID(label.c_str()));
         ImPlot::EndPlot();
-        auto ticks = [](const ImPlotAxis &axis, auto &out) {
-            out.clear();
-            for (int i = 0; i < axis.Ticker.Ticks.Size; ++i) {
-                const auto &t = axis.Ticker.Ticks[i];
-                if (t.PlotPos >= axis.Range.Min && t.PlotPos <= axis.Range.Max)
-                    out.push_back({t.PlotPos, t.ShowLabel && t.TextOffset >= 0 ? axis.Ticker.GetText(i) : "", t.Major});
-            }
-        };
-        ticks(current->Axes[ImAxis_X1], doc.view.xTicks); ticks(current->Axes[ImAxis_Y1], doc.view.yTicks);
+        CapturePlotTicks(current->Axes[ImAxis_X1], doc.view.xTicks); CapturePlotTicks(current->Axes[ImAxis_Y1], doc.view.yTicks);
         for (const auto &[id, itemId] : ids)
             if (const auto *item = current->Items.GetItem(itemId)) doc.view.visibility[std::to_string(id)] = item->Show;
     }

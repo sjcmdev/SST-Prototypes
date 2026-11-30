@@ -46,7 +46,7 @@ namespace SST
         CloseOthers, CloseType, Reveal, Activate, Next, Previous,
         Cascade, TileHorizontal, TileVertical, ShowMinimized, LockLayout,
         SaveWorkspace, LoadWorkspace, ResetLayout, TileGrid, Tabbed, MoveTo,
-        ToggleZonePin, RenameWorkspace, DeleteWorkspace, ToggleZone, MoveDirection, DuplicateDirection, Enlarge, Shrink
+        ToggleZonePin, RenameWorkspace, DeleteWorkspace, ToggleZone, MoveDirection, DuplicateDirection, Enlarge, Shrink, NextInGroup, PreviousInGroup, FocusGroup
     };
     struct WindowRequest
     {

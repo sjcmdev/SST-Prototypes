@@ -226,17 +226,21 @@ void Editor::Draw(Workflow& w) try {
     if(source!=s.state){thumbnails.clear();lastLibrary.clear();source=s.state;if(s.selected && s.selected!=selectedNotification){for(const auto& [id,m]:s.state->libraries)if(const auto item=m.catalog.Items().find(s.selected->meta.id);item!=m.catalog.Items().end() && item->second.back()==s.selected){browser.library=id;browser.item=s.selected->meta.id;browser.collection.clear();browser.search.clear();}selectedNotification=s.selected;}}
     if(!s.state->libraries.contains(browser.library))browser.library="sst-examples";
     bool browserChanged=Text("Search",browser.search,"Search names, tags, descriptions and citations");
-    if(ImGui::BeginTable("Browser filters",2,ImGuiTableFlags_SizingStretchSame)){
+    if(ImGui::BeginTable("Browser filters",ImGui::GetContentRegionAvail().x<650?1:2,ImGuiTableFlags_SizingStretchSame)){
         ImGui::TableNextColumn();browserChanged|=Check("Grid view",browser.grid,"List or grid with live-shape thumbnails");
         ImGui::TableNextColumn();browserChanged|=Check("Favorites only",browser.favoritesOnly,"Show starred items in the selected library");ImGui::EndTable();
     }
+    const auto nextToolbarItem=[](const char* label){
+        const float needed=ImGui::CalcTextSize(label).x+ImGui::GetStyle().FramePadding.x*2+ImGui::GetStyle().ItemSpacing.x;
+        if(ImGui::GetItemRectMax().x+needed < ImGui::GetWindowPos().x+ImGui::GetWindowContentRegionMax().x)ImGui::SameLine();
+    };
     if(Button("Import...",!busy,"Preview a library, SCAPS definition/material or CSV table before committing")){if(auto path=OpenFileDialog({"Scientific assets","yaml,yml,json,def,material,csv,tsv"})){importPath=path->Utf8();ImGui::OpenPopup("Import assets");}}
-    ImGui::SameLine();if(Button("Mount...",!busy,"Mount a user or shared library file")){if(auto path=OpenFileDialog({"SST library","yaml,yml,json"})){Request r;r.action=Action::Mount;r.path=path->Native();r.readOnly=mountReadOnly;Send(w,std::move(r));}}
-    ImGui::SameLine();if(Button("Mount folder...",!busy,"Mount the .sstlibrary catalogs in a team folder")){const auto folders=PickFoldersDialog(false);if(!folders.empty()){Request r;r.action=Action::Mount;r.path=folders.front().Native();r.readOnly=mountReadOnly;Send(w,std::move(r));}}
+    nextToolbarItem("Mount...");if(Button("Mount...",!busy,"Mount a user or shared library file")){if(auto path=OpenFileDialog({"SST library","yaml,yml,json"})){Request r;r.action=Action::Mount;r.path=path->Native();r.readOnly=mountReadOnly;Send(w,std::move(r));}}
+    nextToolbarItem("Mount folder...");if(Button("Mount folder...",!busy,"Mount the .sstlibrary catalogs in a team folder")){const auto folders=PickFoldersDialog(false);if(!folders.empty()){Request r;r.action=Action::Mount;r.path=folders.front().Native();r.readOnly=mountReadOnly;Send(w,std::move(r));}}
 
-    ImGui::SameLine();if(Button("Save library...",!busy && !s.state->libraries.at(browser.library).catalog.ReadOnly(),"Save to a versioned library file; project Save also retains all catalog snapshots")){if(auto path=SaveFileDialog({"SST library","yaml"},"library.sstlibrary.yaml")){Request r;r.action=Action::Save;r.libraryId=browser.library;r.path=path->Native();Send(w,std::move(r));}}
-    ImGui::SameLine();if(ImGui::Button("New library"))ImGui::OpenPopup("Create library");
-    ImGui::SameLine();if(ImGui::Button("Capture current..."))ImGui::OpenPopup("Capture current item");
+    nextToolbarItem("Save library...");if(Button("Save library...",!busy && !s.state->libraries.at(browser.library).catalog.ReadOnly(),"Save to a versioned library file; project Save also retains all catalog snapshots")){if(auto path=SaveFileDialog({"SST library","yaml"},"library.sstlibrary.yaml")){Request r;r.action=Action::Save;r.libraryId=browser.library;r.path=path->Native();Send(w,std::move(r));}}
+    nextToolbarItem("New library");if(ImGui::Button("New library"))ImGui::OpenPopup("Create library");
+    nextToolbarItem("Capture current...");if(ImGui::Button("Capture current..."))ImGui::OpenPopup("Capture current item");
     if(ImGui::BeginPopup("Capture current item")){
         Combo("Kind",captureKind,{"material","layer","device","defect","profile","interface","contact","illumination","optical"},"Capture typed inputs from the active device, selected layer or interface");Text("Stable ID",captureId);Text("Name",captureName);Combo("Destination",destination,WritableLibraries(*s.state),"Store an editable item with project provenance");if(captureKind=="profile")Text("Profile target",profileTarget,"The selected layer must contain this grading profile");
         if(Button("Capture",!busy && Assets::ValidId(captureId),"Capture the current input snapshot, without running or serializing a simulation"))try{

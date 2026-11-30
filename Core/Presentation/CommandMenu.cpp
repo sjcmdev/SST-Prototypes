@@ -28,6 +28,11 @@ void Branch(CommandRegistry &registry, const std::vector<CommandMeta> &commands,
 }
 }
 void SetCommandMenuHook(std::function<void(const std::string &, bool)> hook) { g_MenuHook = std::move(hook); }
+void RenderCommandMenuItems(CommandRegistry &registry, const std::string &prefix) {
+    auto commands = registry.ListCommands();
+    std::sort(commands.begin(), commands.end(), [](const auto &a, const auto &b) { return a.menuPath < b.menuPath; });
+    Branch(registry, commands, prefix);
+}
 void RenderCommandMenu(CommandRegistry &registry, const std::string &appMenu, const std::function<void()> &windowMenu) {
     auto commands = registry.ListCommands();
     std::sort(commands.begin(), commands.end(), [](const auto &a, const auto &b) { return a.menuPath < b.menuPath; });
