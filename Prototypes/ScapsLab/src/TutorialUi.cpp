@@ -1,5 +1,6 @@
 #include "Panel.hpp"
 #include "Core/Input/KeymapResolver.hpp"
+#include "Core/Input/KeyBinding.hpp"
 #include "Core/Presentation/CommandMenu.hpp"
 #include "Core/App/Application.hpp"
 #include "Core/Presentation/EditorLayer.hpp"
@@ -75,6 +76,10 @@ public:
             meta.menuPath=path;meta.shortcut=shortcut;meta.enabled=std::move(enabled);meta.checked=std::move(checked);
             if(!w.commands->Register(std::move(meta),[&w,action=std::move(action)](CommandContext &){return CreateUnique<MenuAction>(w,action);}))
                 throw std::runtime_error("Cannot register menu: "+id);
+            if(!shortcut.empty() && id!="scapslab.file.save")if(auto keymap=editor.GetServices().keymapResolver.lock()) {
+                const auto chord=ParseKeyChord(shortcut);if(!chord)throw std::runtime_error("Invalid shortcut: "+shortcut);
+                if(!keymap->RegisterBinding({id,*chord,CommandID{id}}))throw std::runtime_error("Cannot bind: "+id);
+            }
         };
         auto idle=[&w]{return !w.Busy();};
         w.inputContexts=editor.GetServices().contextManager.lock();
@@ -96,12 +101,19 @@ public:
             const CommandID id{std::string("scapslab.")+op};const auto meta=w.commands->GetMeta(id);
             if(!meta || !w.commands->SetMenu(id,*path?path:meta.Value().menuPath,meta.Value().shortcut,std::move(enabled))) throw std::runtime_error("Cannot configure menu");
         };
-        menu("scapslab.file.new","File/New",[&w]{w.newTemplate.clear();w.fileAction="new";},"Ctrl+N",idle);
+        menu("scapslab.file.new","File/New",[&w]{w.newTemplate.clear();w.fileAction="new";},"Ctrl+N, Ctrl+P",idle);
+        menu("scapslab.device.new","File/New device",[&w]{(void)w.Exec(Cmd::AddDevice::With());},"Ctrl+N, Ctrl+F",idle);
+        menu("scapslab.tree.new_group","Edit/New device group",[&w]{w.focusView=0;w.createDeviceGroup=true;},"Ctrl+N, Ctrl+D",idle);
+        menu("scapslab.file.save_all","File/Save all",[&w]{w.fileAction="save";},"Ctrl+Alt+S",idle);
+        menu("scapslab.tree.focus","View/Focus project tree",[&w]{w.focusView=0;},"Ctrl+Shift+E");
+        menu("scapslab.tree.search","View/Focus project search",[&w]{w.focusView=0;w.focusTreeSearch=true;},"Ctrl+Alt+O");
+        menu("scapslab.tree.collapse","View/Collapse all",[&w]{w.focusView=0;w.expandProjectTree=false;},"Ctrl+K, Ctrl+-");
+        menu("scapslab.tree.expand","View/Expand all",[&w]{w.focusView=0;w.expandProjectTree=true;},"Ctrl+K, Ctrl+=");
         for(const auto* name:DeviceTemplates)menu(std::string("scapslab.template.")+name,std::string("File/New from template/")+name,[&w,name]{w.newTemplate=name;w.fileAction="new";},"",idle);
         (void)w.commands->SetMenu(CommandID{"app.layout.reset"},"");
         menu("scapslab.view.plot_settings","View/Plot settings",[&w]{w.plotPreferences=true;});
         menu("scapslab.view.reset","View/Reset layout",[&w]{w.resetLayout=true;});
-        for(const auto &[action,label,shortcut]:{std::tuple{"open","Open...","Ctrl+O"},std::tuple{"save","Save","Ctrl+S"},std::tuple{"save_as","Save As...","Ctrl+Shift+S"},
+        for(const auto &[action,label,shortcut]:{std::tuple{"open","Open...","Ctrl+O"},std::tuple{"save","Save","Ctrl+S"},std::tuple{"save_as","Save As...","Ctrl+Shift+S, Ctrl+S"},
             std::tuple{"export_results","Export results...",""},std::tuple{"import_def","Import SCAPS .def...",""},std::tuple{"export_def","Export SCAPS .def...",""}})
             menu(std::string("scapslab.file.")+action,std::string("File/")+label,[&w,action]{w.fileAction=action;},shortcut,idle);
         menu("scapslab.file.include_results","File/Include results in project",[&w]{w.includeResults=!w.includeResults;},"",idle,[&w]{return w.includeResults;});

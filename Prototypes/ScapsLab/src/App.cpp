@@ -162,10 +162,6 @@ public:
         }
         if(!ImGui::GetIO().WantTextInput) {
             if(ImGui::IsKeyPressed(ImGuiKey_F,false) && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyShift && !ImGui::GetIO().KeyAlt) w.fineLock=!w.fineLock; // F = fine slider mode (touchpads)
-            for(const auto &[chord,id]:{
-                std::pair{ImGuiMod_Ctrl | ImGuiKey_N,"scapslab.file.new"}, // Ctrl+S: Core's global binding -> CoreEvents::ProjectSaveRequested -> Workflow::RegisterIo
-                std::pair{ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S,"scapslab.file.save_as"},std::pair{ImGuiMod_Ctrl | ImGuiKey_O,"scapslab.file.open"}})
-                if(ImGui::Shortcut(chord) && w.commands->CanExecute(CommandID{id}))(void)w.commands->Execute(CommandID{id});
         }
         if((!w.openRequest.empty() || !w.fileAction.empty()) && w.Pending()) w.status="Project action queued; waiting for the current calculation or pending edits";
         if(!w.fileAction.empty() && !w.Pending()) {

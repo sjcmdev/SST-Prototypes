@@ -582,6 +582,23 @@ TEST_F(PolishUi,PlotStackResizesBothOrientationsAndPersists) {
     settings.stacks["stack"].weights={1e38f,1e38f};frame();
     for(float weight:settings.stacks["stack"].weights)EXPECT_TRUE(std::isfinite(weight));
 }
+TEST_F(PolishUi,DefaultControlsFitContentAndPlotIsSquare) {
+    PlotSettings settings;bool dirty=false;ImVec2 controls,plot;float textHeight=0;
+    const auto frame=[&] {
+        ImGui::NewFrame();ImGui::SetNextWindowSize({500,900});ImGui::Begin("Square defaults");
+        {PlotStack stack(settings,"square",1,dirty,.5f,true);
+         ImGui::TextUnformatted("Controls");textHeight=ImGui::GetTextLineHeight();controls=ImGui::GetWindowSize();
+         stack.Next();plot=ImGui::GetContentRegionAvail();}
+        ImGui::End();ImGui::Render();
+    };
+    frame();frame();frame();
+    EXPECT_LE(controls.y,textHeight+2*ImGui::GetStyle().WindowPadding.y+1);
+    EXPECT_NEAR(plot.x,plot.y,2);
+    settings.stacks["square"].controlsHeight=160;
+    settings.stacks["square"].square=false;frame();
+    EXPECT_NEAR(controls.y,160,1);EXPECT_GT(plot.y,plot.x);
+    PlotSettings restored;restored.Read(settings.Write());EXPECT_EQ(restored.stacks,settings.stacks);
+}
 TEST_F(PolishUi,StructureContextAddsToTheClickedDeviceAndUndoes) {
     Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);const auto first=w.Current().id;
     ASSERT_TRUE(w.Exec(Cmd::DuplicateDevice::With()).value("ok",false));const auto second=w.Current().id;

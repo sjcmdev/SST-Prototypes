@@ -267,8 +267,10 @@ void Editor::Draw(Workflow& w) try {
         }
     }
     if(updates && Button("Apply available asset updates",!busy && !w.Busy(),"Explicitly refresh copied link-backs and linked assets on the current device; device undo restores the previous values")){Request r;r.action=Action::Refresh;Send(w,std::move(r));}
-    if(ImGui::BeginTable("Library browser",3,ImGuiTableFlags_Resizable|ImGuiTableFlags_BordersInnerV)) {
-        ImGui::TableSetupColumn("Libraries / folders",ImGuiTableColumnFlags_WidthFixed,155);ImGui::TableSetupColumn("Items",ImGuiTableColumnFlags_WidthStretch,.8f);ImGui::TableSetupColumn("Item editor",ImGuiTableColumnFlags_WidthStretch,1.6f);ImGui::TableNextRow();ImGui::TableNextColumn();
+    const bool narrow=ImGui::GetContentRegionAvail().x<650;
+    if(ImGui::BeginTable("Library browser",narrow?1:3,ImGuiTableFlags_Resizable|ImGuiTableFlags_BordersInnerV)) {
+        ImGui::TableSetupColumn("Libraries / folders",narrow?ImGuiTableColumnFlags_WidthStretch:ImGuiTableColumnFlags_WidthFixed,155);
+        if(!narrow){ImGui::TableSetupColumn("Items",ImGuiTableColumnFlags_WidthStretch,.8f);ImGui::TableSetupColumn("Item editor",ImGuiTableColumnFlags_WidthStretch,1.6f);}ImGui::TableNextRow();ImGui::TableNextColumn();
         for(const auto& [scope,label]:std::initializer_list<std::pair<Assets::Scope,const char*>>{{Assets::Scope::Project,"Project"},{Assets::Scope::User,"User"},{Assets::Scope::Builtin,"Built-in"},{Assets::Scope::Shared,"Mounted"}}) {
             ImGui::SeparatorText(label);
             for(const auto& [id,m]:s.state->libraries)if(m.catalog.scope==scope){ImGui::PushID(id.c_str());const auto name=(m.catalog.ReadOnly()?std::string(ICON_FA_LOCK " "):std::string{})+(id=="sst-examples"?"Examples":scope==Assets::Scope::Builtin?"Literature/CIGS":m.catalog.name)+(s.dirty.contains(id)?" *":"");if(ImGui::Selectable(name.c_str(),browser.library==id)){browser.library=id;browser.collection.clear();browser.item.clear();browserChanged=true;}if(m.catalog.ReadOnly() && ImGui::IsItemHovered())ImGui::SetTooltip("Read-only — Derive into User or Project to edit");ImGui::PopID();}
@@ -286,7 +288,7 @@ void Editor::Draw(Workflow& w) try {
         Combo("Device type",deviceTypeFilter,{"","pv_cell","pn_diode","schottky_diode","photodetector","led","mis_mos_capacitor","memristor","tandem","other"},"Filter device assets by type");
         if(lastLibrary!=browser.library || lastFilter!=filter || lastDeviceTypeFilter!=deviceTypeFilter){filtered=catalog.Search(filter);if(!deviceTypeFilter.empty())std::erase_if(filtered,[&](const auto& item){const auto* d=std::get_if<Device>(item->payload.get());return !d || (d->classification.type.empty()?SuggestedDeviceType(d->value):d->classification.type)!=deviceTypeFilter;});lastLibrary=browser.library;lastFilter=filter;lastDeviceTypeFilter=deviceTypeFilter;}
         const auto& items=filtered;const float width=ImGui::GetContentRegionAvail().x;const int columns=browser.grid?std::max(1,int(width/140)):1;
-        ImGui::BeginChild("Asset entries",{0,std::max(160.f,ImGui::GetContentRegionAvail().y)},ImGuiChildFlags_None);
+        ImGui::BeginChild("Asset entries",{0,narrow?180.f:std::max(160.f,ImGui::GetContentRegionAvail().y)},ImGuiChildFlags_None);
         ImGuiListClipper clipper;clipper.Begin((int(items.size())+columns-1)/columns,browser.grid?82.f:34.f);
         while(clipper.Step())for(int at=clipper.DisplayStart*columns;at<std::min(int(items.size()),clipper.DisplayEnd*columns);++at){const auto& r=items[at];ImGui::PushID(r->meta.id.c_str());if(browser.grid && at%columns)ImGui::SameLine();ImGui::BeginGroup();
             if(browser.grid){

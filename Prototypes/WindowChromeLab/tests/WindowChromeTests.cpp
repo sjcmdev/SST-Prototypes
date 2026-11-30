@@ -423,6 +423,18 @@ TEST_F(WindowChromeTest, DockZonesTileOnlyMainAndRestoreHomes) {
     for(int i=0;i<5;++i)documents.push_back(panels.Add<ScrollWindow>(WindowCapabilities{.kind=PanelKind::Document,.home=DockZone::Main}));
     frame();workspace->BuildDefaultDockZones();frame();frame();
     const auto left=workspace->ZoneNode(DockZone::Left),right=workspace->ZoneNode(DockZone::Right),bottom=workspace->ZoneNode(DockZone::Bottom);
+    const auto *main=ImGui::DockBuilderGetNode(WindowWorkspace::MainDockId);
+    const ImRect mainRect(main->Pos,ImVec2(main->Pos.x+main->Size.x,main->Pos.y+main->Size.y));
+    ASSERT_TRUE(workspace->Execute({WindowAction::Cascade}));frame();frame();
+    std::set<std::pair<float,float>> positions;
+    for(auto id:documents) {
+        const auto state=workspace->Find(id)->GetState();
+        EXPECT_EQ(gui(id)->DockId,0u);
+        EXPECT_GE(state.x,mainRect.Min.x);EXPECT_GE(state.y,mainRect.Min.y);
+        EXPECT_LE(state.x+state.width,mainRect.Max.x+1);EXPECT_LE(state.y+state.height,mainRect.Max.y+1);
+        positions.emplace(state.x,state.y);
+    }
+    EXPECT_EQ(positions.size(),documents.size());
     for(auto action:{WindowAction::TileVertical,WindowAction::TileHorizontal,WindowAction::TileGrid,WindowAction::Tabbed}) {
         const auto side=ImGui::DockBuilderGetNode(left)->SizeRef;
         ASSERT_TRUE(workspace->Execute({action}));frame();frame();
@@ -445,6 +457,20 @@ TEST_F(WindowChromeTest, DockZonesTileOnlyMainAndRestoreHomes) {
     ASSERT_TRUE(workspace->Execute({WindowAction::ResetLayout}));frame();frame();
     for(auto id:documents)EXPECT_EQ(workspace->ZoneOf(*workspace->Find(id)),DockZone::Main);
     EXPECT_EQ(workspace->ZoneOf(*workspace->Find(a)),DockZone::Left);
+}
+TEST_F(WindowChromeTest, DirectionalMovesStayInMain) {
+    workspace->EnableDockZones();
+    std::vector<WindowId> documents;
+    for(int i=0;i<5;++i)documents.push_back(panels.Add<ScrollWindow>(WindowCapabilities{.kind=PanelKind::Document,.home=DockZone::Main}));
+    frame();workspace->BuildDefaultDockZones();frame();frame();
+    for(int direction=0;direction<4;++direction) {
+        WindowRequest move{WindowAction::MoveDirection,documents[0]};move.direction=direction;
+        ASSERT_TRUE(workspace->Execute(move));frame();frame();
+        EXPECT_EQ(workspace->ZoneOf(*workspace->Find(documents[0])),DockZone::Main);
+        ASSERT_TRUE(undo->Undo());frame();frame();
+        ASSERT_TRUE(undo->Redo());frame();frame();
+        EXPECT_EQ(workspace->ZoneOf(*workspace->Find(documents[0])),DockZone::Main);
+    }
 }
 TEST_F(WindowChromeTest, DockZonePinAndNamedWorkspacesRoundTrip) {
     workspace->EnableDockZones();workspace->RegisterBuiltinWorkspace("Simulation",{},b);

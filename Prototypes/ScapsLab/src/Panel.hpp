@@ -54,6 +54,7 @@ public:
     void SeparateViews() { separateViews=true;if(Capabilities().kind==PanelKind::Document && view!=5 && view!=10 && view!=18)SetVisible(false); }
     WindowDuplicate Duplicate() const override;
     void RenderContent() override;
+    void RenderContextMenu() override;
     void OnContentSkipped() override {if(view==0 && w->inputContexts)w->inputContexts->SetActive("scapslab.tree.focused",false);}
     bool IsDirty() const override {return view==0 && w->dirty;}
     Workflow *GetWorkflow() const {return w;}

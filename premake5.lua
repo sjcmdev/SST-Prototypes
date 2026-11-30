@@ -233,6 +233,8 @@ project "Core"
         "Core/Presentation/Tutorial*.cpp",
         "Core/Presentation/CommandMenu.hpp",
         "Core/Presentation/CommandMenu.cpp",
+        "Core/Presentation/PlotStack.hpp",
+        "Core/Presentation/PlotStack.cpp",
         "Core/Presentation/EditorUiState.hpp",
         "Core/Presentation/EditorLayer.hpp",
         "Core/Presentation/EditorLayer.cpp",

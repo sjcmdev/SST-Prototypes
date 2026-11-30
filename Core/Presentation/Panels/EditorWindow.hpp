@@ -46,7 +46,7 @@ namespace SST
         CloseOthers, CloseType, Reveal, Activate, Next, Previous,
         Cascade, TileHorizontal, TileVertical, ShowMinimized, LockLayout,
         SaveWorkspace, LoadWorkspace, ResetLayout, TileGrid, Tabbed, MoveTo,
-        ToggleZonePin, RenameWorkspace, DeleteWorkspace
+        ToggleZonePin, RenameWorkspace, DeleteWorkspace, ToggleZone, MoveDirection, DuplicateDirection, Enlarge, Shrink
     };
     struct WindowRequest
     {
@@ -56,6 +56,7 @@ namespace SST
         std::uint32_t dockId = 0;
         bool confirmed = false;
         DockZone zone = DockZone::Main;
+        int direction = -1; // Left, Right, Up, Down (ImGuiDir).
     };
 
     // Content-only base for new SST windows; IPanel remains the migration adapter.

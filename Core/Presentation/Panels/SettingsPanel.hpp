@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "Core/Input/KeymapResolver.hpp"
 
 #include "App/Events/ApplicationConfigEvents.hpp"
 #include "App/ApplicationState.hpp"
@@ -133,6 +134,10 @@ namespace SST
         std::array<char, 320> m_ThemeLoadPathBuffer = {};
         std::array<char, 320> m_LayoutPathBuffer = {};
         std::array<char, 128> m_KeyBindingSearchBuffer = {};
+        std::array<char, 128> m_KeyBindingEditBuffer = {};
+        std::optional<KeyBinding> m_EditingBinding;
+        std::optional<KeyChord> m_RecordedPrefix;
+        bool m_RecordingBinding=false;
         std::vector<ApplicationConfig> m_UndoHistory;
         std::vector<ApplicationConfig> m_RedoHistory;
         std::optional<ApplicationConfig> m_PendingUndoSnapshot;

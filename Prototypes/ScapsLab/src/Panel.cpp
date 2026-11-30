@@ -1055,6 +1055,13 @@ DrawClearSimulations(*w);ImGui::BeginDisabled(w->AnyActive());if(ImGui::Button("
     if(!error.empty())ImGui::TextWrapped("%s",error.c_str());
     return conditions;
 }
+void Panel::RenderContextMenu() {
+    if(ImGui::MenuItem("Reset plot sizes")) {
+        const auto suffix="/"+std::to_string(GetId());
+        for(auto& [id,state]:w->plotSession.settings.stacks)if(id.ends_with(suffix))state=PlotStackView{};
+        w->projectDirty=true;
+    }
+}
 void Panel::RenderContent() {
     if(w->plotSession.epoch!=w->epoch){w->plotSession.settings.Read(w->project.ui);w->plotSession.runtime.clear();w->plotSession.curves.clear();w->plotSession.epoch=w->epoch;}
     struct PerfScope {const char *n;std::chrono::steady_clock::time_point t=std::chrono::steady_clock::now();~PerfScope(){static const bool on=std::getenv("SCAPSLAB_PERF")!=nullptr;if(on)SST::PerfAdd(std::string("panel ")+n,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count());}} perfScope{names[view]};
@@ -2198,6 +2205,7 @@ void Panel::Devices() {
     const auto pick=[&](TreeKind kind,const DeviceState& d,std::string id={}){treeKind=kind;treeDevice=d.id;treeRecord=std::move(id);}; // hidden panels: no jump
     // Tree node with room for inline decoration; returns {open, clicked (not the arrow)}.
     const auto node=[&](const char *id,ImGuiTreeNodeFlags flags,bool selected) {
+        if(w->expandProjectTree)ImGui::SetNextItemOpen(*w->expandProjectTree);
         const bool open=ImGui::TreeNodeEx(id,flags|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_AllowOverlap|ImGuiTreeNodeFlags_OpenOnArrow|(selected?ImGuiTreeNodeFlags_Selected:0));
         return std::pair{open,ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()};
     };
@@ -2227,14 +2235,16 @@ void Panel::Devices() {
             ImGui::EndPopup();
         }
     };
-    static char deviceSearch[256]{};TextInput("Search",deviceSearch,sizeof(deviceSearch));if(ImGui::IsItemHovered())ImGui::SetTooltip("Filter devices by name, type or tags");
+    static char deviceSearch[256]{};if(std::exchange(w->focusTreeSearch,false))ImGui::SetKeyboardFocusHere();TextInput("Search",deviceSearch,sizeof(deviceSearch));if(ImGui::IsItemHovered())ImGui::SetTooltip("Filter devices by name, type or tags");
     const auto addGroup=[&](std::string parent){auto next=w->project.groups;std::string id;for(int i=1;;++i){id="group-"+std::to_string(i);if(!next.folders.contains(id))break;}DeviceGroup group;group.parent=std::move(parent);next.folders[id]=std::move(group);Do(Cmd::SetDeviceGroups::Make(std::move(next)));};
+    if(std::exchange(w->createDeviceGroup,false))addGroup("");
     const auto groupDrop=[&](const std::string& group){if(ImGui::BeginDragDropTarget()){
         auto next=w->project.groups;bool changed=false;
         if(const auto* payload=ImGui::AcceptDragDropPayload("SCAPSLAB_DEVICE")){next.membership[static_cast<const char*>(payload->Data)]=group;changed=true;}
         if(const auto* payload=ImGui::AcceptDragDropPayload("SCAPSLAB_GROUP")){next.folders.at(static_cast<const char*>(payload->Data)).parent=group;changed=true;}
         if(changed)Do(Cmd::SetDeviceGroups::Make(std::move(next)));ImGui::EndDragDropTarget();}};
     const auto devices=w->project.devices; // commands replace device state: iterate a snapshot
+    if(w->expandProjectTree)ImGui::SetNextItemOpen(*w->expandProjectTree);
     const bool projectOpen=ImGui::TreeNodeEx("##project",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow);
     text(ICON_FA_FOLDER_OPEN " "+w->project.name+(w->dirty?" *":""));
     if(projectOpen) {
@@ -2248,6 +2258,7 @@ void Panel::Devices() {
             if(ImGui::MenuItem("Open...")) w->fileAction="open";
             ImGui::EndPopup();
         }
+        if(w->expandProjectTree)ImGui::SetNextItemOpen(*w->expandProjectTree);
         const bool devicesOpen=ImGui::TreeNodeEx("##devices",ImGuiTreeNodeFlags_DefaultOpen|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_OpenOnArrow);
         groupDrop("");
         text("Devices ("+std::to_string(devices.size())+")");
@@ -2257,7 +2268,7 @@ void Panel::Devices() {
             drawGroup=[&](const std::string& parent){
                 const auto folders=w->project.groups.folders;
                 for(const auto& [id,group]:folders)if(group.parent==parent){
-                    ImGui::PushID(id.c_str());const bool open=ImGui::TreeNodeEx(group.name.c_str(),ImGuiTreeNodeFlags_DefaultOpen);
+                    ImGui::PushID(id.c_str());if(w->expandProjectTree)ImGui::SetNextItemOpen(*w->expandProjectTree);const bool open=ImGui::TreeNodeEx(group.name.c_str(),ImGuiTreeNodeFlags_DefaultOpen);
                     if(ImGui::BeginDragDropSource()){ImGui::SetDragDropPayload("SCAPSLAB_GROUP",id.c_str(),id.size()+1);ImGui::TextUnformatted(group.name.c_str());ImGui::EndDragDropSource();}
                     groupDrop(id);
                     if(ImGui::BeginPopupContextItem("group-menu")){
@@ -2566,6 +2577,7 @@ void Panel::Devices() {
         ImGui::EndPopup();
     }
     ImGui::PopStyleVar();
+    w->expandProjectTree.reset();
 }
 void Panel::AddDefectTo(bool sheet,int layer) {
     auto draft=CreateRef<ProjectDraft>(*(w->EditDraft()?w->EditDraft():w->Current().draft.get()));

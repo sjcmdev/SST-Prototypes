@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include "Core/Input/KeyBinding.hpp"
 #include "Presentation/Panels/WindowWorkspace.hpp"
 #include "Presentation/Panels/HostedEditorWindow.hpp"
 #include "Core/Input/KeymapResolver.hpp"
@@ -74,7 +75,7 @@ namespace SST
             {
                 if (m_Workspace.expired()) return invalid("Window workspace is no longer available.");
                 if(auto workspace=m_Workspace.lock();workspace->HasDockZones() &&
-                    (m_Request.action==WindowAction::TileVertical || m_Request.action==WindowAction::TileHorizontal || m_Request.action==WindowAction::TileGrid || m_Request.action==WindowAction::Tabbed))return workspace->Apply(m_Request);
+                    (m_Request.action==WindowAction::MoveDirection || m_Request.action==WindowAction::TileVertical || m_Request.action==WindowAction::TileHorizontal || m_Request.action==WindowAction::TileGrid || m_Request.action==WindowAction::Tabbed))return workspace->Apply(m_Request);
                 if (m_ContentCommand) { auto result = m_ContentCommand->Redo(context); if (!result) return result; }
                 return restore(m_After);
             }
@@ -202,7 +203,30 @@ namespace SST
         {
             auto result = keymap->RegisterBinding({"window.next", {KeyCode::Tab, KeyModifiers::Ctrl}, CommandID{"window.next"}});
             if (!result) return result;
-            return keymap->RegisterBinding({"window.previous", {KeyCode::Tab, KeyModifiers::Ctrl | KeyModifiers::Shift}, CommandID{"window.previous"}});
+            result=keymap->RegisterBinding({"window.previous", {KeyCode::Tab, KeyModifiers::Ctrl | KeyModifiers::Shift}, CommandID{"window.previous"}});
+            if(!result)return result;
+            for(auto [id,chord,command]:{std::tuple{"window.next.sequence","Ctrl+E, Ctrl+N","window.next"},std::tuple{"window.previous.sequence","Ctrl+E, Ctrl+P","window.previous"}}) {
+                result=keymap->RegisterBinding({id,*ParseKeyChord(chord),CommandID{command}});if(!result)return result;
+            }
+            for(auto [id,name,chord,action,zone,direction]:{
+                std::tuple{"window.zone.left","Toggle Left zone","Ctrl+B",WindowAction::ToggleZone,DockZone::Left,-1},
+                std::tuple{"window.zone.right","Toggle Right zone","Ctrl+Alt+I",WindowAction::ToggleZone,DockZone::Right,-1},
+                std::tuple{"window.zone.bottom","Toggle Bottom zone","Ctrl+J",WindowAction::ToggleZone,DockZone::Bottom,-1},
+                std::tuple{"window.move.left","Move window left","Ctrl+Alt+Left",WindowAction::MoveDirection,DockZone::Left,0},
+                std::tuple{"window.move.right","Move window right","Ctrl+Alt+Right",WindowAction::MoveDirection,DockZone::Right,1},
+                std::tuple{"window.move.up","Move window up","Ctrl+Alt+Up",WindowAction::MoveDirection,DockZone::Main,2},
+                std::tuple{"window.move.down","Move window down","Ctrl+Alt+Down",WindowAction::MoveDirection,DockZone::Bottom,3},
+                std::tuple{"window.duplicate.left","Duplicate plot left","Ctrl+Shift+S, Ctrl+L",WindowAction::DuplicateDirection,DockZone::Main,0},
+                std::tuple{"window.duplicate.right","Duplicate plot right","Ctrl+Shift+S, Ctrl+R",WindowAction::DuplicateDirection,DockZone::Main,1},
+                std::tuple{"window.duplicate.up","Duplicate plot up","Ctrl+Shift+S, Ctrl+U",WindowAction::DuplicateDirection,DockZone::Main,2},
+                std::tuple{"window.duplicate.down","Duplicate plot down","Ctrl+Shift+S, Ctrl+D",WindowAction::DuplicateDirection,DockZone::Main,3},
+                std::tuple{"window.float","Float window","Ctrl+M, Ctrl+E",WindowAction::Float,DockZone::Float,-1},
+                std::tuple{"window.enlarge","Enlarge window","Ctrl+R, Ctrl+Up",WindowAction::Enlarge,DockZone::Main,-1},
+                std::tuple{"window.shrink","Shrink window","Ctrl+R, Ctrl+Down",WindowAction::Shrink,DockZone::Main,-1}}) {
+                result=commands->Register({CommandID{id},name,"Window"},[weak,action,zone,direction](CommandContext&){WindowRequest r{action};r.zone=zone;r.direction=direction;return CreateUnique<WindowCommand>(weak,r);});if(!result)return result;
+                result=commands->SetMenu(CommandID{id},std::string("Window/")+name,chord);if(!result)return result;
+                result=keymap->RegisterBinding({id,*ParseKeyChord(chord),CommandID{id}});if(!result)return result;
+            }
         }
         return {};
     }
@@ -283,13 +307,22 @@ namespace SST
         if (!ImGui::GetCurrentContext()) return invalid("Main area requires ImGui.");
         if (!GImGui->WithinFrameScope || m_BuildZonesRequested) { m_ArrangeRequested=action;return {}; }
         auto residents=Windows();
-        std::erase_if(residents,[this](const auto &w){return ZoneOf(*w)!=DockZone::Main;});
+        std::erase_if(residents,[this](const auto &w){const auto zone=ZoneOf(*w);return zone!=DockZone::Main && !(zone==DockZone::Float && w->Capabilities().home==DockZone::Main);});
         auto documents=residents;
-        std::erase_if(documents,[this](const auto &w){return w->Capabilities().kind!=PanelKind::Document || !w->IsVisible() || w->GetState().mode==WindowMode::Minimized || ZoneOf(*w)!=DockZone::Main;});
+        std::erase_if(documents,[](const auto &w){return w->Capabilities().kind!=PanelKind::Document || !w->IsVisible() || w->GetState().pinned || w->GetState().mode==WindowMode::Minimized;});
         if(documents.empty())return {};
         auto *root=ImGui::DockBuilderGetNode(MainDockId);
         if(!root)return invalid("Main area is not available.");
         const auto position=root->Pos,size=root->Size;
+        if(action==WindowAction::Cascade) {
+            const float step=documents.size()>1?std::min(ImGui::GetFrameHeight(),std::min(size.x,size.y)*.4f/float(documents.size()-1)):0.f;
+            for(std::size_t i=0;i<documents.size();++i) {
+                auto state=documents[i]->GetState();state.mode=WindowMode::Normal;state.dockId=0;
+                state.x=position.x+float(i)*step;state.y=position.y+float(i)*step;
+                state.width=size.x*.6f;state.height=size.y*.6f;documents[i]->ApplyState(state);
+            }
+            return {};
+        }
         ImGui::DockBuilderRemoveNode(MainDockId);
         ImGui::DockBuilderAddNode(MainDockId,ImGuiDockNodeFlags_DockSpace);
         ImGui::DockBuilderSetNodePos(MainDockId,position);ImGui::DockBuilderSetNodeSize(MainDockId,size);
@@ -346,6 +379,65 @@ namespace SST
         }
         auto windows = Windows();
         auto window = Find(request.id ? request.id : m_Active);
+        if(action==WindowAction::ToggleZone) {
+            if(m_Locked || !m_Zones)return invalid("Dock zones are unavailable or locked.");
+            const bool visible=std::any_of(windows.begin(),windows.end(),[&](const auto& w){return ZoneOf(*w)==request.zone && w->IsVisible();});
+            for(auto& w:windows)if(ZoneOf(*w)==request.zone)w->SetVisible(!visible);
+            return {};
+        }
+        if(action==WindowAction::MoveDirection || action==WindowAction::DuplicateDirection) {
+            if(!window || m_Locked || window->GetState().pinned || !ImGui::GetCurrentContext() || request.direction<0 || request.direction>3)return invalid("Cannot move this window.");
+            if(window->Capabilities().kind==PanelKind::Tool) {WindowRequest move{WindowAction::MoveTo,window->GetId()};move.zone=request.zone;return Apply(move);}
+            const auto source=window->GetState().dockId;
+            auto *node=ImGui::DockBuilderGetNode(source?source:MainDockId);if(!node)return invalid("Main area is unavailable.");
+            auto target=node->ID;
+            if(action==WindowAction::DuplicateDirection) {
+                auto result=Apply({WindowAction::Duplicate,window->GetId()},contentCommand);if(!result)return result;
+                window=Find(m_Active);
+            } else {
+                float nearest=std::numeric_limits<float>::max();
+                const bool horizontal=request.direction<2,positive=request.direction==1 || request.direction==3;
+                const auto center=node->Rect().GetCenter();
+                for(const auto& entry:GImGui->DockContext.Nodes.Data) {
+                    auto *candidate=static_cast<ImGuiDockNode*>(entry.val_p);
+                    if(!candidate || !candidate->IsLeafNode() || candidate==node || ImGui::DockNodeGetRootNode(candidate)->ID!=MainDockId)continue;
+                    const auto other=candidate->Rect().GetCenter();
+                    const float along=horizontal?other.x-center.x:other.y-center.y;
+                    const float across=std::abs(horizontal?other.y-center.y:other.x-center.x);
+                    if((positive?along>0:along<0) && across<=(horizontal?node->Size.y:candidate->Size.x)*.5f && std::abs(along)<nearest){nearest=std::abs(along);target=candidate->ID;}
+                }
+            }
+            if(action==WindowAction::MoveDirection)if(auto *native=ImGui::FindWindowByName(window->ImGuiName().c_str())) {
+                const bool split=target==node->ID;
+                const auto center=ImGui::DockBuilderGetNode(target)->Rect().GetCenter();
+                if(native->DockNode)ImGui::DockContextProcessUndockWindow(GImGui,native,false);
+                auto *destination=ImGui::DockBuilderGetNode(target);
+                if(!destination)for(const auto& entry:GImGui->DockContext.Nodes.Data) {
+                    auto *candidate=static_cast<ImGuiDockNode*>(entry.val_p);
+                    if(candidate && candidate->IsLeafNode() && ImGui::DockNodeGetRootNode(candidate)->ID==MainDockId && candidate->Rect().Contains(center)){destination=candidate;break;}
+                }
+                if(!destination)destination=ImGui::DockBuilderGetNode(MainDockId);
+                if(!destination)return invalid("Main area is unavailable.");
+                ImGui::DockContextQueueDock(GImGui,nullptr,destination,native,split?ImGuiDir(request.direction):ImGuiDir_None,.5f,false);
+                window->m_ApplyGeometry=false;return {};
+            }
+            if(target==node->ID)ImGui::DockBuilderSplitNode(node->ID,ImGuiDir(request.direction),.5f,&target,nullptr);
+            auto state=window->GetState();state.dockId=target;state.mode=WindowMode::Normal;window->ApplyState(state);
+            ImGui::DockBuilderDockWindow(window->ImGuiName().c_str(),target);return {};
+        }
+        if(action==WindowAction::Enlarge || action==WindowAction::Shrink) {
+            if(!window || m_Locked || window->GetState().pinned)return invalid("Cannot resize this window.");
+            auto state=window->GetState();const float scale=action==WindowAction::Enlarge?1.1f:1.f/1.1f;
+            if(state.dockId && ImGui::GetCurrentContext()) {
+                auto *node=ImGui::DockBuilderGetNode(state.dockId);
+                if(!node || !node->ParentNode)return invalid("No neighbouring split to resize.");
+                auto *parent=node->ParentNode;auto *sibling=parent->ChildNodes[parent->ChildNodes[0]==node?1:0];const int axis=parent->SplitAxis;
+                const float total=node->SizeRef[axis]+sibling->SizeRef[axis];
+                node->SizeRef[axis]=std::clamp(node->SizeRef[axis]*scale,total*.1f,total*.9f);sibling->SizeRef[axis]=total-node->SizeRef[axis];
+                ImGui::MarkIniSettingsDirty();return {};
+            }
+            state.width=std::clamp(state.width*scale,100.f,m_Width);state.height=std::clamp(state.height*scale,80.f,m_Height);window->ApplyState(state);return {};
+        }
         if (action == WindowAction::LockLayout) { m_Locked = !m_Locked; return {}; }
         if (action == WindowAction::ShowMinimized)
         {
@@ -363,7 +455,7 @@ namespace SST
             index = (index + (action == WindowAction::Next ? 1 : windows.size() - 1)) % windows.size();
             window = windows[index];
         }
-        if (m_Zones && (action == WindowAction::TileHorizontal || action == WindowAction::TileVertical || action == WindowAction::TileGrid || action == WindowAction::Tabbed))
+        if (m_Zones && (action == WindowAction::Cascade || action == WindowAction::TileHorizontal || action == WindowAction::TileVertical || action == WindowAction::TileGrid || action == WindowAction::Tabbed))
             return ArrangeDocuments(action);
         if (m_Zones && action == WindowAction::ToggleZonePin)
         {

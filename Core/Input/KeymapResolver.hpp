@@ -47,9 +47,11 @@ namespace SST
 	{
 	public:
 		[[nodiscard]] Result<void> RegisterBinding(KeyBinding binding);
+		[[nodiscard]] Result<void> ReplaceBinding(KeyBinding binding);
 		void Clear();
 
 		[[nodiscard]] std::optional<KeyBinding> Resolve(const KeyChord &chord, const ContextManager &contextManager) const;
+		[[nodiscard]] bool IsPrefix(const KeyChord &chord, const ContextManager &contextManager) const;
 		[[nodiscard]] std::vector<KeyBinding> ListBindings() const;
 		[[nodiscard]] std::vector<KeyBinding> GetAllBindings() const;
 		[[nodiscard]] const std::vector<KeyBindingConflict> &GetConflicts() const noexcept;

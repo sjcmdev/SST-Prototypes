@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/Presentation/PlotStack.hpp"
 #include "DockLayout.hpp"
 #include "CurveMorph.hpp"
 #include <nlohmann/json.hpp>
@@ -60,12 +61,7 @@ struct PlotView {
     bool manual=false;
     bool operator==(const PlotView &) const = default;
 };
-struct PlotStackView {
-    float controlsHeight=260.f;
-    bool horizontal=false;
-    std::vector<float> weights;
-    bool operator==(const PlotStackView&) const = default;
-};
+using PlotStackView = SST::PlotStackView;
 struct PlotSettings {
     float margin=5,bandSplit=.5f;
     bool ivAbsoluteLog=true,grFollow=true;
@@ -87,10 +83,12 @@ struct PlotSettings {
         if(ui.contains("plot_stacks") && ui["plot_stacks"].is_object())for(auto it=ui["plot_stacks"].begin();it!=ui["plot_stacks"].end();++it) {
             if(!it->is_object())continue;
             PlotStackView stack;
-            if(it->contains("controls_height") && (*it)["controls_height"].is_number()) {const float height=(*it)["controls_height"].get<float>();if(std::isfinite(height) && height>=48 && height<=10000)stack.controlsHeight=height;}
+            if(it->contains("controls_height") && (*it)["controls_height"].is_number()) {const float height=(*it)["controls_height"].get<float>();if(std::isfinite(height) && (height==0 || height>=48) && height<=10000)stack.controlsHeight=height;}
             if(it->contains("horizontal") && (*it)["horizontal"].is_boolean())stack.horizontal=(*it)["horizontal"].get<bool>();
             if(it->contains("weights") && (*it)["weights"].is_array())for(const auto& weight:(*it)["weights"])
                 if(weight.is_number() && std::isfinite(weight.get<float>()) && weight.get<float>()>0)stack.weights.push_back(weight.get<float>());
+            stack.square=stack.weights.empty();
+            if(it->contains("square") && (*it)["square"].is_boolean())stack.square=(*it)["square"].get<bool>();
             if(stack.weights.size()<=16)stacks[it.key()]=std::move(stack);
         }
         const auto number=[&](const char *key,auto &v,double lo,double hi){auto it=ui.find(key);if(it!=ui.end() && it->is_number()){const double x=it->get<double>();if(std::isfinite(x) && x>=lo && x<=hi)v=static_cast<std::remove_reference_t<decltype(v)>>(x);}};
@@ -124,7 +122,7 @@ struct PlotSettings {
         J ui={{"auto_fit_margin_percent",margin},{"band_split",bandSplit},{"iv_absolute_log",ivAbsoluteLog},{"gr_follow",grFollow},{"gr_bias",{{"voltage_V",grVoltage}}},{"optical_tab",opticalTab},{"gr_tab",grTab},{"recorder_plot",recorderPlot},{"gr_hidden",grHidden},{"panels",panels},{"imgui_ini",ValidDockLayout(layout)?layout:std::string{}}};
         if(batchAbsolute)ui["batch_absolute"]=*batchAbsolute;
         if(contactAnnotations)ui["contact_annotations"]=*contactAnnotations;
-        if(!stacks.empty())for(const auto& [id,stack]:stacks)ui["plot_stacks"][id]={{"horizontal",stack.horizontal},{"weights",stack.weights},{"controls_height",stack.controlsHeight}};
+        if(!stacks.empty())for(const auto& [id,stack]:stacks)ui["plot_stacks"][id]={{"horizontal",stack.horizontal},{"weights",stack.weights},{"controls_height",stack.controlsHeight},{"square",stack.square}};
         ui["plot_settings"]=J::object();for(const auto &[id,p]:plots){if(p==PlotView{})continue;auto &v=ui["plot_settings"][id];v={{"manual",p.manual},{"hidden",p.hidden},{"axes",J::array()}};if(p.legend)v["legend"]=*p.legend;if(p.legendLocation)v["legend_location"]=*p.legendLocation;if(p.legendFlags)v["legend_flags"]=*p.legendFlags;for(int i=0;i<6;++i){J a=J::object();if(p.log[i])a["log"]=*p.log[i];if(p.manual && p.ranges[i])a["range"]={p.ranges[i]->min,p.ranges[i]->max};v["axes"].push_back(std::move(a));}}
         return ui;
     }

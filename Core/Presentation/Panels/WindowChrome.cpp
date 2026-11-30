@@ -293,8 +293,11 @@ namespace SST
                         const auto pos=ImGui::GetCursorScreenPos();
                         if(ImGui::InvisibleButton("tab",ImVec2(ImGui::GetTextLineHeight()+6,length)))m_SlideOut=w->GetId();
                         auto *draw=ImGui::GetWindowDrawList();const int start=draw->VtxBuffer.Size;
+                        // Generate the complete horizontal text before rotating into the narrow strip.
+                        draw->PushClipRect(pos,ImVec2(pos.x+length+20,pos.y+length+20),false);
                         draw->AddText(ImVec2(pos.x+3,pos.y+6),ImGui::GetColorU32(ImGuiCol_Text),label.c_str());
                         for(int v=start;v<draw->VtxBuffer.Size;++v) {auto &p=draw->VtxBuffer[v].pos;const auto dx=p.x-pos.x,dy=p.y-pos.y;p=ImVec2(pos.x+ImGui::GetTextLineHeight()+3-dy,pos.y+dx);}
+                        draw->PopClipRect();
                     }
                     ImGui::PopID();
                 }
@@ -384,7 +387,7 @@ namespace SST
         const auto focused=Find(m_Active);
         if(m_Zones && focused && ImGui::BeginMenu("Active window")) {RenderContextMenu(*focused);ImGui::EndMenu();}
         if(ImGui::MenuItem("Duplicate",nullptr,false,focused && focused->Capabilities().duplicable)) (void)Execute({WindowAction::Duplicate,m_Active});
-        if (!m_Zones && ImGui::MenuItem("Cascade")) (void)Execute({WindowAction::Cascade});
+        if (ImGui::MenuItem("Cascade")) (void)Execute({WindowAction::Cascade});
         for (auto [label,action]:{std::pair{"Tile Horizontally",WindowAction::TileHorizontal},std::pair{"Tile Vertically",WindowAction::TileVertical},std::pair{"Tile Grid",WindowAction::TileGrid},std::pair{"Tabbed",WindowAction::Tabbed},std::pair{"Show minimized",WindowAction::ShowMinimized}})
             if((m_Zones || (action!=WindowAction::TileGrid && action!=WindowAction::Tabbed)) && ImGui::MenuItem(label)) (void)Execute({action});
         if(ImGui::MenuItem("Reset layout"))(void)Execute({WindowAction::ResetLayout});

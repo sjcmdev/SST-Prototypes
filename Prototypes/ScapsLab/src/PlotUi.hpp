@@ -4,19 +4,10 @@
 #include <span>
 namespace SST {class WindowWorkspace;}
 namespace SST::ScapsLab {
-class PlotStack {
-    PlotStackView& view;
-    bool& dirty;
-    ImVec2 available;
-    int index=0,count;
-    float extent,controlsMaximum=0;
-    bool controls;
-    void BeginPlots();
-    void BeginPane();
+class PlotStack : public SST::PlotPaneStack {
 public:
-    PlotStack(PlotSettings& settings,const char* id,int count,bool& dirty,float initialSplit=.5f,bool leadingControls=false);
-    void Next();
-    ~PlotStack();
+    PlotStack(PlotSettings& settings,const char* id,int count,bool& dirty,float initialSplit=.5f,bool leadingControls=false)
+        : SST::PlotPaneStack(settings.stacks[id],id,count,dirty,initialSplit,leadingControls) {}
 };
 struct PlotBounds {PlotRange x,y;};
 std::optional<PlotBounds> FitPlotBounds(std::span<const double> x,std::span<const double> y,bool logX=false,bool logY=false);

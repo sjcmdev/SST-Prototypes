@@ -112,6 +112,13 @@ namespace SST
 
 	std::optional<KeyChord> ParseKeyChord(std::string_view text)
 	{
+		auto comma=text.find(", ");
+		if(comma==std::string_view::npos)comma=text.find(',');
+		if (comma!=std::string_view::npos && comma+1<text.size()) {
+			auto first=ParseKeyChord(text.substr(0,comma)),second=ParseKeyChord(text.substr(comma+1));
+			if(!first || !second || first->secondKey!=KeyCode::Unknown || second->secondKey!=KeyCode::Unknown)return std::nullopt;
+			first->secondKey=second->key;first->secondModifiers=second->modifiers;return first;
+		}
 		std::string input = trimCopy(text);
 		if (input.empty())
 			return std::nullopt;

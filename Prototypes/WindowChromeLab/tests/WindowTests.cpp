@@ -3,11 +3,41 @@
 #include "Core/Undo/UndoStack.hpp"
 #include "Core/Input/ContextManager.hpp"
 #include "Core/Input/KeymapResolver.hpp"
+#include "Core/Input/KeyBinding.hpp"
 #include <nlohmann/json.hpp>
 #include "Core/Utils/FramebufferScreenshot.hpp"
 
 namespace SST
 {
+    TEST(KeySequences, ResolveCancelTimeoutAndPolishInput) {
+        KeymapResolver resolver;ContextManager contexts;KeyInputProcessor input(resolver,contexts);
+        const auto sequence=ParseKeyChord("Ctrl+E, Ctrl+N");ASSERT_TRUE(sequence);
+        EXPECT_EQ(ToString(*sequence),"Ctrl+E, Ctrl+N");
+        ASSERT_TRUE(resolver.RegisterBinding({"next",*sequence,CommandID{"next"}}));
+        const KeyChord prefix{KeyCode::E,KeyModifiers::Ctrl},next{KeyCode::N,KeyModifiers::Ctrl};
+        const auto now=KeyInputProcessor::Clock::now();
+        EXPECT_TRUE(input.HandleKeyPressed(prefix,false,false,now)->handled);
+        EXPECT_FALSE(input.PendingHint(now).empty());
+        EXPECT_EQ(input.HandleKeyPressed(next,false,false,now)->commandId,std::optional<CommandID>{CommandID{"next"}});
+        (void)input.HandleKeyPressed(prefix,false,false,now);
+        EXPECT_TRUE(input.HandleKeyPressed({KeyCode::Escape},false,false,now)->handled);
+        EXPECT_FALSE(input.HandleKeyPressed(next,false,false,now)->handled);
+        (void)input.HandleKeyPressed(prefix,false,false,now);
+        EXPECT_FALSE(input.HandleKeyPressed(next,false,false,now+std::chrono::seconds(2))->handled);
+        EXPECT_TRUE(input.PendingHint(now+std::chrono::seconds(2)).empty());
+        ASSERT_TRUE(resolver.RegisterBinding({"single",prefix,CommandID{"single"}}));
+        EXPECT_EQ(resolver.GetConflicts().size(),1u);
+        EXPECT_FALSE(input.HandleKeyPressed(prefix,true,false,now)->handled);
+        const KeyChord polish{KeyCode::L,KeyModifiers::Ctrl|KeyModifiers::Alt};
+        ASSERT_TRUE(resolver.RegisterBinding({"polish",polish,CommandID{"polish"}}));
+        EXPECT_FALSE(input.HandleKeyPressed(polish,true,false,now)->handled);
+        EXPECT_FALSE(input.HandleKeyPressed(polish,false,true,now)->handled);
+        EXPECT_EQ(input.HandleKeyPressed(polish,false,false,now)->commandId,std::optional<CommandID>{CommandID{"polish"}});
+        EXPECT_FALSE(ParseKeyChord("Ctrl+E, Ctrl+N, Ctrl+P"));
+        const std::optional<KeyChord> commaChord=KeyChord{KeyCode::Comma,KeyModifiers::Ctrl};
+        EXPECT_EQ(ParseKeyChord("Ctrl+,"),commaChord);
+        ASSERT_TRUE(ParseKeyChord("Ctrl+,, Ctrl+N"));
+    }
     class TestWindow : public EditorWindow
     {
     public:
@@ -40,6 +70,17 @@ namespace SST
         Ref<EditorWindow> get(WindowId id) { return workspace->Find(id); }
         Result<void> act(WindowAction action, WindowId id = 0) { return workspace->Execute({action, id}); }
     };
+    TEST_F(WindowStateTest, EveryDefaultBindingResolvesToRegisteredCommand)
+    {
+        ContextManager contexts;
+        EXPECT_TRUE(keymap->GetConflicts().empty());
+        for(const auto& binding:keymap->ListBindings()) {
+            SCOPED_TRACE(binding.id);
+            const auto resolved=keymap->Resolve(binding.chord,contexts);ASSERT_TRUE(resolved);
+            EXPECT_TRUE(commands->HasCommand(resolved->commandId));
+            EXPECT_TRUE(commands->CanExecute(resolved->commandId));
+        }
+    }
     TEST_F(WindowStateTest, AuxiliaryWindowsStartHiddenAndAreNotPersisted)
     {
         const auto id = panels.Add<TestWindow>("auxiliary.import", WindowCapabilities{.auxiliary = true});

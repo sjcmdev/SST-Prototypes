@@ -383,6 +383,8 @@ public:
     PlotSession plotSession;
     bool plotPreferences=false, clearSimulations=false, deleteTreeRecord=false;
     int treeClipboardAction=0;
+    bool createDeviceGroup=false,focusTreeSearch=false;
+    std::optional<bool> expandProjectTree;
     Ref<ContextManager> inputContexts;
     std::size_t StoredSimulationCount() const;
     // S6: one lane per device (serial inside, parallel across devices). `lanes[""]`-style project lane is `projectLane`: project-level
