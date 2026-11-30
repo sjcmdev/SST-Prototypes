@@ -24,8 +24,8 @@ Json EncodeRecipe(const pl::AnalysisRecipe& r) {
     for(const auto& input:r.globalInputs)inputs.push_back({{"id",input.id},{"worksheet_id",input.worksheet},{"x_column_id",input.xColumn},{"y_column_id",input.yColumn},{"sigma_column_id",input.sigmaColumn},{"parameters",EncodeParameters(input.parameters)}});
     for(const auto& [x,y]:s.anchors)anchors.push_back({x,y});
     return {{"id",r.id},{"name",r.name},{"version",r.version},{"worksheet_id",r.worksheet},{"x_column_id",r.xColumn},{"y_column_id",r.yColumn},{"sigma_column_id",r.sigmaColumn},
-        {"exclude_filtered",r.excludeFiltered},{"show_residuals",r.showResiduals},{"auto_preview",r.autoPreview},{"global_inputs",inputs},
-        {"settings",{{"operation",static_cast<int>(s.operation)},{"model_version",s.modelVersion},{"user_model_id",s.userModelId},{"weights",static_cast<int>(s.weights)},
+        {"settings_fraction",r.settingsFraction},{"destination_folder",r.destinationFolder},{"publish_curves",r.publishCurves},{"exclude_filtered",r.excludeFiltered},{"show_residuals",r.showResiduals},{"auto_preview",r.autoPreview},{"global_inputs",inputs},
+        {"settings",{{"operation",static_cast<int>(s.operation)},{"drawing",{{"color",s.drawing.color},{"style",static_cast<int>(s.drawing.style)},{"width",s.drawing.width},{"points",s.drawing.points},{"left",s.drawing.extendLeft},{"right",s.drawing.extendRight},{"level",s.drawing.level},{"confidence",s.drawing.confidence},{"prediction",s.drawing.prediction},{"box",s.drawing.parameterBox},{"box_x",s.drawing.boxX},{"box_y",s.drawing.boxY}}},{"order",s.order},{"x0",s.x0},{"taylor_model",static_cast<int>(s.taylorModel)},{"degree",s.degree},{"auto_initial_guess",s.autoInitialGuess},{"spectrum",s.spectrum},{"window",s.window},{"model_version",s.modelVersion},{"user_model_id",s.userModelId},{"weights",static_cast<int>(s.weights)},
             {"parameters",parameters},{"anchors",anchors},{"x_from",s.xFrom?Json(*s.xFrom):Json(nullptr)},{"x_to",s.xTo?Json(*s.xTo):Json(nullptr)},
             {"target_x",s.targetX},{"max_iterations",s.maxIterations},{"tolerance",s.tolerance},{"include_curves",s.includeCurves},
             {"output_from",s.outputFrom?Json(*s.outputFrom):Json(nullptr)},{"output_to",s.outputTo?Json(*s.outputTo):Json(nullptr)},
@@ -35,10 +35,15 @@ pl::AnalysisRecipe DecodeRecipe(const Json& j) {
     pl::AnalysisRecipe r;r.id=j.at("id");r.name=j.at("name");r.version=j.at("version");
     if(r.version!=1)throw std::invalid_argument("Unsupported analysis recipe version");
     r.worksheet=j.at("worksheet_id");r.xColumn=j.at("x_column_id");r.yColumn=j.at("y_column_id");r.sigmaColumn=j.at("sigma_column_id");
+    r.settingsFraction=j.value("settings_fraction",.58);if(!std::isfinite(r.settingsFraction) || r.settingsFraction<.1 || r.settingsFraction>.9)throw std::invalid_argument("Invalid analysis splitter");r.destinationFolder=j.value("destination_folder",pl::Id{0});r.publishCurves=j.value("publish_curves",true);
     r.excludeFiltered=j.at("exclude_filtered");r.showResiduals=j.at("show_residuals");r.autoPreview=j.at("auto_preview");
     const auto& v=j.at("settings");auto& s=r.settings;int op=v.at("operation"),weights=v.at("weights");
     if(op<0 || op>=static_cast<int>(std::size(pl::scientificOperationIds)) || weights<0 || weights>2)throw std::invalid_argument("Invalid analysis operation or weights");
     s.operation=static_cast<pl::ScientificOperation>(op);s.weights=static_cast<pl::WeightSemantics>(weights);s.modelVersion=v.at("model_version");s.userModelId=v.at("user_model_id");
+    if(v.contains("drawing")){const auto& d=v.at("drawing");auto& a=s.drawing;a.color=d.at("color").get<sst::ui::plot::Color>();const int style=d.at("style");if(style<0 || style>3)throw std::invalid_argument("Invalid analysis line style");a.style=static_cast<sst::ui::plot::LineStyle>(style);a.width=d.at("width");a.points=d.at("points");a.extendLeft=d.at("left");a.extendRight=d.at("right");a.level=d.at("level");a.confidence=d.at("confidence");a.prediction=d.at("prediction");a.parameterBox=d.at("box");a.boxX=d.at("box_x");a.boxY=d.at("box_y");}
+    s.order=v.value("order",4);s.x0=v.value("x0",0.);s.taylorModel=static_cast<pl::ScientificOperation>(v.value("taylor_model",1));
+    s.autoInitialGuess=v.value("auto_initial_guess",true);s.spectrum=v.value("spectrum",0);s.window=v.value("window",1);
+    s.degree=v.value("degree",2);if(s.degree<0 || s.degree>64)throw std::invalid_argument("Invalid polynomial degree");
     s.parameters=DecodeParameters(v.at("parameters"));
     for(const auto& a:v.at("anchors")) {if(a.size()!=2)throw std::invalid_argument("Expected physical X/Y anchor");s.anchors.emplace_back(a.at(0),a.at(1));}
     if(!v.at("x_from").is_null())s.xFrom=v.at("x_from").get<double>();if(!v.at("x_to").is_null())s.xTo=v.at("x_to").get<double>();
