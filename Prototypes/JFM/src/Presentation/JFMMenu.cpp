@@ -1,6 +1,7 @@
 #include "Core/dspch.hpp"
 
 #include "Presentation/JFMMenu.hpp"
+#include "Presentation/JFMPlotWidgets.hpp"
 
 #include <imgui.h>
 
@@ -133,6 +134,18 @@ namespace SST::Prototypes::JFM
 			commandMenuItem(services, "Redo", "Ctrl+Shift+Z", "edit.redo");
 			ImGui::Separator();
 			commandMenuItem(services, "Command Palette", "Ctrl+Shift+P", "app.command_palette");
+            const auto document=ActiveJFMPlotDocument();
+            if (ImGui::BeginMenu("Paste Format",document!=nullptr)) {
+                const char* scopes[]={"All","Series styles","Axes","Legend","Text"};
+                for(int scope=0;scope<5;++scope) if(ImGui::MenuItem(scopes[scope])) {
+                    try {
+                        document->editor.formatFocus=static_cast<sst::ui::plot::FormatScope>(scope);
+                        sst::ui::plot::PastePlotFormat(document->editor);
+                        document->ApplyEdits();
+                    } catch(const std::exception& error) { document->editor.error=error.what(); }
+                }
+                ImGui::EndMenu();
+            }
 			ImGui::EndMenu();
 		}
 

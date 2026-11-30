@@ -938,10 +938,11 @@ TEST(PlotLabDataJobs, SharedCorePoolSurvivesDocumentAndPublishedJobPayloadIsRele
         id=result.at("result").at("job_id").get<SST::JobId>();ASSERT_TRUE(jobs->GetJob(id));
     }
     EXPECT_TRUE(project.expired());
-    ASSERT_TRUE(jobs->Retry(id));
+    // Core history holds weak requests; publication releases the consumer's request.
+    EXPECT_FALSE(jobs->Retry(id));
     std::optional<JobSnapshot> status;
-    do {std::this_thread::sleep_for(std::chrono::milliseconds(1));status=jobs->GetJob(id);} while(status && (status->status==JobStatus::Queued || status->status==JobStatus::Running));
-    ASSERT_TRUE(status);EXPECT_EQ(status->status,JobStatus::Failed);EXPECT_NE(status->errorMessage.find("fresh snapshot"),std::string::npos);
+    status=jobs->GetJob(id);
+    ASSERT_TRUE(status);EXPECT_EQ(status->status,JobStatus::Completed);
     auto open=CreateRef<OpenJob>(Path::FromResolved("Prototypes/PlotLab/examples/demo.csv"));auto next=jobs->Submit(open);ASSERT_NE(next,0u);
     do {std::this_thread::sleep_for(std::chrono::milliseconds(1));status=jobs->GetJob(next);} while(status && (status->status==JobStatus::Queued || status->status==JobStatus::Running));
     ASSERT_TRUE(status);EXPECT_EQ(status->status,JobStatus::Completed);

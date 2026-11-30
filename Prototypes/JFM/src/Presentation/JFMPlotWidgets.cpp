@@ -15,9 +15,14 @@ namespace SST::Prototypes::JFM
 {
     namespace pl = sst::plotlab;
     namespace plot = sst::ui::plot;
+    namespace { WeakRef<JFMPlotDocument> activePlot; }
+    Ref<JFMPlotDocument> ActiveJFMPlotDocument() { return activePlot.lock(); }
     bool BeginJFMPlotFrame(JFMPlotDocument &doc, ImVec2 available)
     {
         try {
+            if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) activePlot=doc.weak_from_this();
+            doc.editor.undo=[history=doc.editUndo] {(void)history->Undo();};
+            doc.editor.redo=[history=doc.editUndo] {(void)history->Redo();};
             if (available.x<=0 || available.y<=0) available=ImGui::GetContentRegionAvail();
             doc.preview=plot::InteractivePreview(available);
             ImGui::PushFont(nullptr, 0);
