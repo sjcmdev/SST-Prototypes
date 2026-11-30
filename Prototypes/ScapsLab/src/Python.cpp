@@ -1,7 +1,8 @@
-﻿#include "Workflow.hpp"
+#include "Workflow.hpp"
 #include "Core/ScientificRuntime/Python/PythonApi.hpp"
 #include "Core/PlotExport/PlotEditingPython.hpp"
 #if DS_PYTHON_CAPI_AVAILABLE
+#include "Core/PlotExport/PlotEditingPython.hpp"
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 namespace nb=nanobind;

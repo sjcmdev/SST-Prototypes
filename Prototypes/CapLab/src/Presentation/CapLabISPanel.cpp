@@ -1,4 +1,5 @@
 #include "Core/PlotExport/PlotEditing.hpp"
+#include "Core/ScientificRuntime/PlotExport/GraphExportUi.hpp"
 #include "Presentation/CapLabPrototypePanel.hpp"
 #include "Domain/CapLabAnalysis.hpp"
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
@@ -286,6 +287,7 @@ void CapLabPrototypePanel::RenderISTabs(Project& project, const Json& analysis, 
         editor.redo=[history=state->undo] {(void)history->Redo();};
         ConfigurePlotLayout(*project.engine,layer,editor);
         editor.layoutEditable=&project==&state->Document().project;
+        BindGraphExport(editor,CapLabGraphExportSource(*state,graph));
         const auto preview=sst::ui::plot::InteractivePreview({ImGui::GetContentRegionAvail().x,height});
         ImGui::PushFont(nullptr, 0);
         RenderISPlot("##IS",spec,series.data(),series.size(),currentView,preview.size,&editor,preview.metrics);
@@ -325,7 +327,7 @@ void CapLabPrototypePanel::RenderISTabs(Project& project, const Json& analysis, 
                 if (&project==&state->Document().project) {
                     auto window=GetState();
                     if (window.shortName!=title) {window.shortName=title; window.longName=title; ApplyState(window);}
-                } else ImGui::TextWrapped("%s â€” fit draft",title.c_str());
+                } else ImGui::TextWrapped("%s Ã¢â‚¬â€ fit draft",title.c_str());
                 if (tab.index<3 && !modelOnly) refitPlot=sst::ui::widgets::Checkbox("Residual overlay (model - measured)",&residualOverlay);
                 if (ImGui::Button("Fit plot")) refitPlot=true;
                 const float available=std::max(1.f,ImGui::GetContentRegionAvail().y-ImGui::GetStyle().FramePadding.y*2);

@@ -5,6 +5,7 @@
 #include <optional>
 #include <string_view>
 #include <functional>
+#include <filesystem>
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Presentation/Panels/PanelRegistry.hpp"
 #include "Presentation/Panels/EditorWindow.hpp"
@@ -26,6 +27,13 @@ namespace SST
         struct Item { Entry entry; WindowState state; std::any view; };
         std::vector<Item> items;
         bool locked = false;
+        WindowId active = 0;
+    };
+
+    struct ProjectWindowSession
+    {
+        WindowLayout windows;
+        Ref<const ImGuiLayout> arrangement;
     };
 
     class WindowWorkspace : public std::enable_shared_from_this<WindowWorkspace>
@@ -39,10 +47,14 @@ namespace SST
         void Restore(const WindowSnapshot &snapshot);
         [[nodiscard]] WindowLayout CaptureLayout() const;
         Result<void> LoadLayout(const WindowLayout &layout);
-        [[nodiscard]] std::string SaveLayout(const WindowLayout &layout) const;
-        [[nodiscard]] Result<WindowLayout> ParseLayout(const std::string &json) const;
+        [[nodiscard]] std::string SaveLayout(const WindowLayout &layout, bool projectViews = true) const;
+        [[nodiscard]] Result<WindowLayout> ParseLayout(const std::string &json, bool rebind = false) const;
         [[nodiscard]] std::string Save() const;
         Result<void> Load(const std::string &json);
+        [[nodiscard]] ProjectWindowSession CaptureProjectSession() const;
+        Result<void> SaveProjectSession(const std::filesystem::path&, const ProjectWindowSession&) const;
+        Result<void> LoadProjectSession(const std::filesystem::path&);
+        bool ClearProjectViewSettings();
         [[nodiscard]] std::vector<Ref<EditorWindow>> Windows() const;
         [[nodiscard]] Ref<EditorWindow> Find(WindowId id) const;
         void RegisterFactory(std::string type, std::function<Ref<EditorWindow>()> factory)
@@ -62,6 +74,7 @@ namespace SST
         [[nodiscard]] const std::string &LastError() const { return m_Error; }
 
     private:
+        WindowLayout CaptureLayout(bool projectViews) const;
         Result<void> WorkspaceOperation(const WindowRequest &request);
         void ResetWindowStates();
         std::string SettingsPayload() const;

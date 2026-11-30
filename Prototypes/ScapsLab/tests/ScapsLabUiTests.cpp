@@ -5,12 +5,86 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <implot.h>
+#include <implot_internal.h>
 #include <thread>
 #include <bit>
+#include <cstdlib>
 #include <scaps_core/api.hpp>
 #include <scaps_core/device_project_yaml.hpp>
+#include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
+#include "Core/ScientificRuntime/Python/PythonGilScope.hpp"
+#include "Core/JobSystem/JobContext.hpp"
 using namespace SST;
 using namespace SST::ScapsLab;
+TEST(ScapsLab,NativeAxesRestoreAfterDomainSetup) {
+    ImGui::CreateContext();auto* plot=ImPlot::CreateContext();
+    auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1280,900};io.DeltaTime=1.f/60;
+    io.ConfigDebugHighlightIdConflicts=true;io.Fonts->AddFontDefault();io.Fonts->Build();
+    {
+        Workflow workflow(CreateRef<JobSystem>(nullptr,1));auto& device=workflow.Current();
+        device.document=ReadProject(SCAPSLAB_PROJECT);workflow.project.ui=Json::object();
+        device.result={{"points",Json::array({{{"voltage_V",.1},{"J_A_m2",1.},{"valid",true}},{{"voltage_V",.2},{"J_A_m2",2.},{"valid",true}},{{"voltage_V",.3},{"J_A_m2",3.},{"valid",true}}})}};
+        workflow.project.compare_set.insert(device.id);
+        auto& saved=device.plotViews["10.I-V compare"];saved.saved=true;saved.ranges={.05,.35,.5,3.5};
+        saved.xFlags=ImPlotAxisFlags_Invert|ImPlotAxisFlags_NoGridLines;saved.yFlags=ImPlotAxisFlags_NoGridLines;
+        saved.xScale=ImPlotScale_Log10;saved.yScale=ImPlotScale_Log10;saved.legendLocation=ImPlotLocation_NorthWest;
+        Panel panel(&workflow,10,true);
+        for(int frame=0;frame<3;++frame) {
+            ImGui::NewFrame();ImGui::SetNextWindowSize({1200,800});ImGui::Begin("Saved native graph");
+            panel.RenderContent();ImGui::End();ImGui::Render();
+            ASSERT_EQ(plot->Plots.GetBufSize(),1);
+            const auto* rendered=plot->Plots.GetByIndex(0);
+            EXPECT_TRUE(rendered->Axes[ImAxis_X1].IsInverted());
+            EXPECT_TRUE(rendered->Axes[ImAxis_X1].Flags&ImPlotAxisFlags_NoGridLines);
+            EXPECT_EQ(rendered->Axes[ImAxis_X1].Scale,ImPlotScale_Log10);
+            EXPECT_EQ(rendered->Axes[ImAxis_Y1].Scale,ImPlotScale_Log10);
+            EXPECT_NEAR(rendered->Axes[ImAxis_X1].Range.Min,.05,1e-12);
+            EXPECT_NEAR(rendered->Axes[ImAxis_X1].Range.Max,.35,1e-12);
+            EXPECT_TRUE(saved.xFlags&ImPlotAxisFlags_Invert);
+            EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
+        }
+    }
+    ResetGraphExportUi();ImPlot::DestroyContext(plot);ImGui::DestroyContext();
+}
+TEST(GraphExportUi,FreshPythonRuntimeExportsWithoutDomainBindings) {
+    if(PythonInterpreter::IsRuntimeInitialized() || Py_IsInitialized())GTEST_SKIP()<<"Run this test alone to exercise first export.";
+    PythonInterpreter python;ASSERT_TRUE(python.Start());
+    {
+        PythonGilAcquireScope gil;
+        EXPECT_EQ(PyMapping_HasKeyString(PyImport_GetModuleDict(),"sst_scapslab"),0);
+    }
+    auto snapshot=std::make_shared<sst::plotlab::GraphSnapshot>();
+    snapshot->widthMm=80;snapshot->heightMm=60;snapshot->ranges={0,4,0,8};
+    sst::plotlab::SnapshotSeries series;series.label="Fresh runtime";series.x={1,2,3};series.y={2,4,6};series.style.color={.2f,.4f,.8f,1.f};snapshot->series.push_back(std::move(series));
+    JobContext context([](float,float){},[](const std::string&){},[](const std::string&){},[](JobLogLevel,const std::string&){},[]{return false;});
+    const auto* artifacts=std::getenv("SST_PLOT_EXPORT_ARTIFACT_DIR");
+    for(const char* format:{"png","jpeg"}) {
+        PlotExportRequest request;request.snapshot=snapshot;request.format=format;
+        request.destination=(artifacts?std::filesystem::path(artifacts):std::filesystem::temp_directory_path())/(std::string("scapslab-fresh.")+format);
+        EXPECT_NO_THROW(ExportPlotsJson(context,std::span<const PlotExportRequest>(&request,1)));
+        EXPECT_TRUE(std::filesystem::is_regular_file(request.destination));
+        if(!artifacts)std::filesystem::remove(request.destination);
+    }
+}
+TEST(GraphExportUi,FirstOpenWorksWithoutAnApplicationOrGraphData) {
+    ImGui::CreateContext();ImPlot::CreateContext();ResetGraphExportUi();
+    auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1400,1000};io.DeltaTime=1.f/60;
+    io.ConfigDebugHighlightIdConflicts=true;io.Fonts->AddFontDefault();io.Fonts->Build();
+    auto commands=CreateRef<CommandRegistry>();auto jobs=CreateRef<JobSystem>(nullptr,1);
+    sst::ui::plot::ExportOptions settings;int stores=0;
+    GraphExportSource source;source.name="Empty graph";source.settings=[&]{return settings;};
+    source.store=[&](const auto& value){sst::ui::plot::ValidateExportOptions(value);++stores;};
+    source.snapshot=[](auto)->std::shared_ptr<const sst::plotlab::GraphSnapshot>{throw std::invalid_argument("Graph has no finite data");};
+    for(auto format:sst::ui::plot::exportFormats) {
+        settings.format=format;OpenGraphExport(source);
+        for(int frame=0;frame<3;++frame) {
+            ImGui::NewFrame();ImGui::Begin("Test host");
+            RenderGraphExportDialog(commands,jobs);ImGui::End();ImGui::Render();
+        }
+    }
+    EXPECT_EQ(stores,0);ResetGraphExportUi();
+    ImPlot::DestroyContext();ImGui::DestroyContext();
+}
 TEST(ScapsLab,ProjectTitleAndTabHaveNoConflictingIds) {
     ImGui::CreateContext();ImPlot::CreateContext();
     auto &io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize=ImVec2(1280,800);

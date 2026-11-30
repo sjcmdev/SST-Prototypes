@@ -9,6 +9,7 @@
 #include "Core/Utils/Path.hpp"
 #include "PlotWorkflowState.hpp"
 #include "ProjectFiles.hpp"
+#include "Core/Presentation/Panels/WindowWorkspace.hpp"
 
 namespace SST::Prototypes::PlotLab
 {
@@ -93,6 +94,8 @@ namespace SST::Prototypes::PlotLab
     class Document final : public pl::Observer
     {
       public:
+        WeakRef<WindowWorkspace> windows;
+        bool projectSessionRestored = false;
         Document(Ref<CommandRegistry>, Ref<UndoStack>, Ref<EventBus>, Ref<JobSystem> jobs = {});
         ~Document() override;
         void changed(const pl::Event &) noexcept override;

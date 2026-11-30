@@ -1,6 +1,9 @@
 #pragma once
 #include "PlotEditing.hpp"
 #include "Core/Undo/UndoStack.hpp"
+#include "Core/Utils/Path.hpp"
+#include "Core/ScientificRuntime/PlotExport/GraphExportUi.hpp"
+#include <sst/ui/Plot/ExportOptionsJson.hpp>
 #include <sst/plotlab/GraphSnapshot.hpp>
 #include <sst/ui/Plot/AxisJson.hpp>
 #include <nanobind/nanobind.h>
@@ -116,6 +119,33 @@ template<class Host> struct Session {
             return Response({{"ok",true},{"revision",project->revision()},{"error",nullptr}});
         } catch(const std::exception& e) {return Response({{"ok",false},{"error",{{"code","plot.edit.invalid"},{"message",e.what()}}}});}
     }
+    nb::object Export(std::optional<pl::Id> graph,const std::string& path,nb::dict settings,bool clipboard=false) {
+        try {
+            const auto options=plot::DecodeExportOptions(Request(settings));
+            const auto destination=std::filesystem::u8path(path);
+            if(!graph && !std::filesystem::is_directory(destination))throw std::invalid_argument("Choose an existing graph export folder");
+            std::vector<pl::Id> graphs;
+            if(graph)graphs.push_back(*graph);
+            else for(const auto& [id,o]:project->objects())if(std::holds_alternative<pl::Graph>(o->data))graphs.push_back(id);
+            std::vector<PlotExportRequest> requests;Json paths=Json::array();
+            for(auto id:graphs) {
+                auto source=EngineGraphExportSource(project,id);
+                PlotExportRequest request;
+                request.destination=graph?destination:destination/std::filesystem::u8path(source.name+"."+options.format);
+                if(!clipboard && source.validateDestination)source.validateDestination(request.destination);
+                request.snapshot=source.snapshot({options.widthMm,options.heightMm});
+                request.format=options.format;request.dpi=options.dpi;request.options=options;
+                paths.push_back(Path(request.destination).Utf8());requests.push_back(std::move(request));
+            }
+            auto jobs=CreateRef<JobSystem>(nullptr,1);
+            const auto id=SubmitGraphExports(*commands,jobs,std::move(requests),clipboard);
+            {nb::gil_scoped_release release;jobs->Shutdown();}
+            const auto job=jobs->GetJob(id);
+            if(!job || job->status!=JobStatus::Completed)throw std::runtime_error(job?job->errorMessage:"Export was not submitted");
+            StoreGraphExportSettings(*project,options);
+            return Response({{"ok",true},{"job_id",id},{"paths",paths},{"error",nullptr}});
+        }catch(const std::exception& e){return Response({{"ok",false},{"error",{{"code","plot.export.invalid"},{"message",e.what()}}}});}
+    }
 };
 template<class Host> void Bind(nb::module_& module) {
     using S=Session<Host>;
@@ -127,6 +157,10 @@ template<class Host> void Bind(nb::module_& module) {
         .def("redo",[](S& s) {auto r=s.history->Redo();return bool(r);})
         .def("project_json",[](S& s) {return s.project->toJson();})
         .def("save",[](S& s,const std::string& path) {s.project->save(std::filesystem::u8path(path));})
+        .def("export_graph",[](S& s,pl::Id graph,const std::string& path,nb::dict settings,bool clipboard) {
+            return s.Export(graph,path,settings,clipboard);
+        },nb::arg("graph_id"),nb::arg("destination"),nb::arg("settings"),nb::arg("clipboard")=false)
+        .def("export_all",[](S& s,const std::string& directory,nb::dict settings){return s.Export(std::nullopt,directory,settings);},nb::arg("directory"),nb::arg("settings"))
         .def("snapshot",[](S& s,pl::Id graph,nb::list ranges) {
             if(nb::len(ranges)!=4) throw std::invalid_argument("Expected four axis limits");
             const auto layers=s.project->children(graph);

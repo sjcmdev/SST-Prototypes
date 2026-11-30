@@ -1,8 +1,40 @@
 #include <gtest/gtest.h>
 #include "TestProject.hpp"
 #include "IO/PrototypeWorkflow.hpp"
+#include "CapLabCommands.hpp"
+#include "Core/ScientificRuntime/PlotExport/GraphExportUi.hpp"
 
 namespace SST::Prototypes::CapLab {
+TEST(CapLabTypedBoundary, ExportSettingsPreserveUndoSnapshotsAndFollowCopyOnWrite) {
+    CapLabWorkflow state(CreateRef<JobSystem>(nullptr,1));
+    auto& p=state.Document().project;auto& engine=*p.engine;
+    const auto graph=engine.reserveId(),layer=engine.reserveId();
+    engine.change("Graph",{{graph,engine.root(),"Pomiar żółć",0,pl::Graph{}},{layer,graph,"Layer",0,pl::Layer{}}}).apply(engine);
+    p.graph=graph;const auto before=p;
+    auto source=CapLabGraphExportSource(state,graph);
+    EXPECT_EQ(source.name,"Pomiar żółć-"+std::to_string(graph));
+    sst::ui::plot::ExportOptions options;options.widthMm=123;
+    source.store(options);
+    EXPECT_NE(p.engine,before.engine);
+    EXPECT_FALSE(std::get<pl::Folder>(before.engine->object(before.engine->root()).data).exportOptions);
+    EXPECT_EQ(source.settings(),options);
+    const auto first=p;options.quality=61;source.store(options);
+    EXPECT_EQ(std::get<pl::Folder>(first.engine->object(first.engine->root()).data).exportOptions->quality,95);
+    EXPECT_EQ(source.settings().quality,61);
+    source.clear();
+    EXPECT_FALSE(std::get<pl::Folder>(p.engine->object(p.engine->root()).data).exportOptions);
+    EXPECT_TRUE(std::get<pl::Folder>(first.engine->object(first.engine->root()).data).exportOptions);
+    const auto beforeClear=p;state.view.viewport=sst::ui::plot::Bounds{1,2,3,4};
+    source.clearView();EXPECT_NE(p.engine,beforeClear.engine);EXPECT_FALSE(state.view.viewport);
+    const auto& reset=std::get<pl::Layer>(p.engine->object(layer).data);
+    EXPECT_EQ(reset.spec.autoFit,sst::ui::plot::AutoFit::Once);
+    const double x[]{100,1000},y[]{700e-12,900e-12};
+    const sst::ui::plot::SeriesEntryView measured{"measurement",{x,y,2}};
+    const auto bounds=sst::ui::plot::ResolveBounds(reset.spec,&measured,1,reset.view);
+    ASSERT_TRUE(bounds);EXPECT_LT(bounds->minY,y[0]);EXPECT_GT(bounds->maxY,y[1]);
+    EXPECT_TRUE(std::get<pl::Folder>(first.engine->object(first.engine->root()).data).exportOptions);
+    EXPECT_TRUE(p.engine->objects().contains(graph));EXPECT_TRUE(p.engine->objects().contains(layer));
+}
 TEST(CapLabTypedBoundary, FreshnessMatchesPackedSnapshotWithoutPackingCurrentColumns) {
     auto p=FixtureProject();
     const auto id=p.sweeps[0].id;

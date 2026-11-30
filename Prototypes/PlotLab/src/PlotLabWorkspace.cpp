@@ -2,6 +2,7 @@
 #include "WorksheetPython.hpp"
 #include "PlotWorkflowPanel.hpp"
 #include "Core/PlotExport/PlotEditing.hpp"
+#include "Core/ScientificRuntime/PlotExport/GraphExportUi.hpp"
 #include "Core/App/Application.hpp"
 #include "Core/Presentation/EditorLayer.hpp"
 #include "Core/IO/TextFileIO.hpp"
@@ -30,6 +31,26 @@
 
 namespace SST::Prototypes::PlotLab
 {
+    namespace {
+    GraphExportSource WorkspaceExportSource(const Ref<Session>& session,pl::Id graph) {
+        const auto weak=WeakRef<Session>(session);
+        auto source=EngineGraphExportSource(session->document->project,graph,[weak,graph](std::array<double,2> size){
+            const auto current=weak.lock();if(!current)throw std::invalid_argument("Graph is closed");
+            return current->document->SnapshotGraph(graph,size);
+        });
+        source.all=[weak]{
+            const auto current=weak.lock();if(!current)throw std::invalid_argument("Project is closed");
+            std::vector<GraphExportSource> graphs;
+            for(const auto& [id,o]:current->document->project->objects())if(std::holds_alternative<pl::Graph>(o->data))graphs.push_back(WorkspaceExportSource(current,id));
+            return graphs;
+        };
+        source.clearView=[weak]{
+            const auto current=weak.lock();if(!current)throw std::invalid_argument("Project is closed");
+            ClearPlotViewSettings(*current->document->project);current->views.clear();current->plotEditors.clear();
+        };
+        return source;
+    }
+    }
     namespace
     {
         struct MenuCommand { const char* action; const char* name; const char* category; const char* shortcut = ""; };
@@ -162,7 +183,14 @@ namespace SST::Prototypes::PlotLab
         selected = document->project->root();
         for (const auto &[id, o] : document->project->objects())
             if (o->data.index() == 2 || o->data.index() == 4) {
-                Show(id);
+                bool open = !document->projectSessionRestored;
+                if (auto owner = document->windows.lock(); !open && owner) {
+                    const auto book = o->data.index() == 2 ? o->parent : id;
+                    const auto name = Title(o->data.index() == 2 ? "Workbook: " : "Graph: ", document->project->object(book), document->project->id());
+                    const auto type = HostedEditorWindow(name).GetType();
+                    for (const auto& window : owner->Windows()) if (window->GetType() == type && window->IsVisible()) open = true;
+                }
+                if (open) Show(id);
                 if (o->data.index() == 4) {
                     const auto layers = document->project->children(id); if (layers.empty()) continue;
                     const auto& layer = std::get<pl::Layer>(document->project->object(layers.front()).data);
@@ -1644,12 +1672,15 @@ namespace SST::Prototypes::PlotLab
             const auto publication = plot::InteractivePreview(ImGui::GetContentRegionAvail());
             editor.uiFontSize = ImGui::GetStyle().FontSizeBase;
             editor.keyboardShortcuts = !keymapRegistered;
+            BindGraphExport(editor,WorkspaceExportSource(state,id));
             ImGui::PushFont(nullptr, editor.uiFontSize);
             spec.customAxes = true;
             plot::RenderPlot("##graph", spec, entries.data(), entries.size(), view, publication.metrics, publication.size, &editor);
             ImGui::PopFont();
             if (auto* rendered = ImPlot::GetPlot("##graph"); rendered && rendered->PlotRect.Contains(ImGui::GetMousePos()) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseReleased(1) && !ImGui::IsMouseDragPastThreshold(1) && !plot::IsPlotLegendHovered(editor)) ImGui::OpenPopup("Graph actions");
             if (ImGui::BeginPopup("Graph actions")) {
+                if(ImGui::MenuItem("Export Graph..."))OpenGraphExport(WorkspaceExportSource(state,id));
+                if(ImGui::MenuItem("Copy graph to clipboard"))OpenGraphExport(WorkspaceExportSource(state,id),true);
                 if (ImGui::MenuItem("Add Plot to Layer...")) BeginGraphDialog(id);
                 if(ImGui::MenuItem("Layers / inset..."))layerPopupGraph=id;
                 if(ImGui::MenuItem("Series / errors..."))errorPopupGraph=id;
@@ -1970,47 +2001,9 @@ namespace SST::Prototypes::PlotLab
             ImGui::EndPopup();
         }
         if(state->importPanel)state->importPanel->Render();
-        if (exportGraph)
-            ImGui::OpenPopup("Export publication figure");
-        if (ImGui::BeginPopupModal("Export publication figure", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-        {
-            sst::ui::widgets::Double("Width (mm)", &width, .01f, "%.6g");
-            sst::ui::widgets::Double("Height (mm)", &height, .01f, "%.6g");
-            sst::ui::widgets::Int("DPI", &dpi);
-            sst::ui::widgets::Combo("Format", &format, "SVG\0PDF\0PNG\0JPEG\0EPS\0");
-            if(format==3 && sst::ui::widgets::BeginLabelledRow("JPEG background")) {ImGui::ColorEdit3("##background",exportBackground.data(),ImGuiColorEditFlags_NoInputs);sst::ui::widgets::EndLabelledRow();}
-            ImGui::TextUnformatted("Exports current ranges, ticks and visible series. Recompute must be clean.\n"
-                                   "Uses graph font settings; SVG outlines, PDF embedded TrueType.");
-            ImGui::BeginDisabled(state->exporting != 0);
-            if (ImGui::Button("Export"))
-                Attempt(
-                    [&]
-                    {
-                        if (!std::isfinite(width) || !std::isfinite(height) || width <= 0 || height <= 0 || dpi <= 0)
-                            throw std::runtime_error("Size and DPI must be positive");
-                        const char *formats[] = {"svg", "pdf", "png", "jpg", "eps"};
-                        const auto filename = std::string("figure.") + formats[format];
-                        auto destination = SaveFileDialog({"Publication figure", formats[format]}, filename.c_str());
-                        if (!destination)
-                            return;
-                        auto snapshot = doc.SnapshotGraph(exportGraph,std::array<double,2>{width,height});
-                        ExportRequest request;request.graph=std::move(snapshot);request.destination=destination->Native();request.format=formats[format];request.dpi=dpi;request.pythonRoot=state->pythonRoot;
-                        std::copy(exportBackground.begin(),exportBackground.end(),request.background.begin());
-                        state->exporting = doc.Workflow().Export(std::move(request));
-                        if (!state->exporting)
-                            throw std::runtime_error("Export job submission failed");
-                        exportGraph = 0;
-                        ImGui::CloseCurrentPopup();
-                    });
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape))
-            {
-                exportGraph = 0;
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::TextWrapped("%s", state->status.c_str());
-            ImGui::EndPopup();
+        if(exportGraph) {
+            const auto graph=std::exchange(exportGraph,pl::Id{});
+            Attempt([&]{OpenGraphExport(WorkspaceExportSource(state,graph));});
         }
     }
 } // namespace SST::Prototypes::PlotLab

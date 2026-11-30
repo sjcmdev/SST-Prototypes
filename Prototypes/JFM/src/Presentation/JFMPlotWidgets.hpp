@@ -7,4 +7,5 @@ namespace SST::Prototypes::JFM
     void AddJFMPlotSeries(JFMPlotDocument &, const sst::ui::plot::SeriesEntryView &, bool positiveCurrentOnly = false);
     void EndJFMPlot(JFMPlotDocument &, sst::ui::plot::PlotSpec, const char* plotId);
     void JFMPlotExportControls(JFMPlotDocument &);
+    bool RenderStoredJFMPlot(JFMPlotDocument &);
 }

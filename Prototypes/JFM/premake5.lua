@@ -298,6 +298,10 @@ project "JFMTests"
     files {
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/JFMPlotDocument.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/JFMPlotWidgets.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/JFMFitMonteCarloWidgets.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/RawPlotPanel.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/ArrheniusPlotPanel.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/MonteCarloScatterPanel.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/MonteCarloCurvesPanel.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMPlotExport.cpp"
     }

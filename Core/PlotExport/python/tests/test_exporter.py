@@ -28,6 +28,101 @@ def snapshot():
                                         marker=1, line_pt=1.5, marker_pt=3, cap_pt=4, legend=True))])
 
 
+@pytest.mark.parametrize("format", ["png", "jpeg", "tiff", "bmp", "webp"])
+def test_raster_format_size_dpi_and_rendered_legend(snapshot, tmp_path, format):
+    snapshot["legend"]["outside"] = True
+    snapshot["data_frame"] = [.15, .15, .57, .7]
+    snapshot["legend_entries"] = [dict(label="Signal", visible=True, color=[.1,.3,.7,1], line_pt=1.5, marker=1, marker_pt=3, fill=[.1,.3,.7,1], outline=[0,0,0,1])]
+    with_legend = tmp_path / ("legend." + format)
+    without_legend = tmp_path / ("no-legend." + format)
+    export_graph(snapshot, with_legend, format, 254, "white", options={"quality": 97})
+    snapshot["legend"]["visible"] = False
+    export_graph(snapshot, without_legend, format, 254, "white", options={"quality": 97})
+    with Image.open(with_legend) as image, Image.open(without_legend) as absent:
+        assert image.size == (800, 600)
+        if format == "webp":
+            exif = image.getexif()
+            assert exif[282] == pytest.approx(254)
+            assert exif[283] == pytest.approx(254)
+            assert exif[296] == 2
+        else: assert image.info["dpi"] == pytest.approx((254, 254), abs=.03)
+        if format == "tiff": assert image.info["compression"] == "tiff_lzw"
+        # Caption/swatch must affect the right-hand legend region, not just the data frame.
+        difference = np.abs(np.array(image.convert("RGB"), dtype=int) - np.array(absent.convert("RGB"), dtype=int))
+        assert np.count_nonzero(np.max(difference[:, 600:], axis=2) > 30) > 100
+
+
+@pytest.mark.parametrize("format", ["png", "tiff"])
+def test_transparent_export_keeps_alpha(snapshot, tmp_path, format):
+    path = tmp_path / ("alpha." + format)
+    export_graph(snapshot, path, format, options={"transparent": True})
+    with Image.open(path) as image:
+        assert image.mode == "RGBA"
+        assert image.getpixel((0, 0))[3] == 0
+        assert np.max(np.array(image)[..., 3]) == 255
+
+
+def test_clipboard_is_a_dib_of_the_publication_image(snapshot):
+    import struct
+    from sst_plot_export.exporter import clipboard_dib
+    data = clipboard_dib(snapshot, 254)
+    header, width, height = struct.unpack_from("<Iii", data)
+    assert header == 40 and width == 800 and height == 600
+    assert len(data) > 800*600*3
+
+
+@pytest.mark.parametrize("options", [{"quality": 0}, {"quality": 101}, {"quality": True}])
+def test_invalid_encoder_options_preserve_destination(snapshot, tmp_path, options):
+    path = tmp_path / "figure.tiff"; path.write_bytes(b"previous")
+    with pytest.raises(ValueError, match="quality"): export_graph(snapshot, path, "tiff", options=options)
+    assert path.read_bytes() == b"previous"
+
+
+@pytest.mark.parametrize("options", [[], {"transparent": "false"}, {"unknown": 2}])
+def test_encoder_option_types_are_validated_before_replacement(snapshot, tmp_path, options):
+    path = tmp_path / "figure.png"; path.write_bytes(b"previous")
+    with pytest.raises(ValueError): export_graph(snapshot, path, "png", options=options)
+    assert path.read_bytes() == b"previous"
+
+
+@pytest.mark.parametrize("format", ["svg", "pdf", "eps"])
+def test_vector_format_physical_size_and_legend(snapshot, tmp_path, format):
+    import zlib
+    snapshot["legend"]["outside"] = True
+    snapshot["data_frame"] = [.15,.15,.57,.7]
+    snapshot["legend_entries"] = [dict(label="Signal",visible=True,color=[.1,.3,.7,1],line_pt=1.5,marker=0)]
+    path = tmp_path / ("figure."+format)
+    export_graph(snapshot,path,format,254)
+    data = path.read_bytes()
+    if format == "svg":
+        root = ET.fromstring(data)
+        assert [float(root.attrib[k].removesuffix("pt")) for k in ("width","height")] == pytest.approx([80*72/25.4,60*72/25.4],abs=1e-5)
+        assert b"sst-legend-frame" in data and b"<!-- Signal -->" in data
+    elif format == "pdf":
+        box = re.search(rb"/MediaBox\s*\[([^]]+)\]",data)
+        assert box and [float(v) for v in box[1].split()][2:] == pytest.approx([80*72/25.4,60*72/25.4],abs=1e-5)
+        decoded = []
+        for stream in re.findall(rb"stream\r?\n(.*?)\r?\nendstream",data,re.S):
+            try: decoded.append(zlib.decompress(stream))
+            except zlib.error: decoded.append(stream)
+        text_runs = [b"".join(re.findall(rb"\((.*?)\)",array,re.S)) for array in re.findall(rb"\[(.*?)\]\s*TJ",b"".join(decoded),re.S)]
+        assert any("Signal".encode("utf-16-be") in run for run in text_runs)
+    else:
+        box = re.search(rb"%%HiResBoundingBox: ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+)",data)
+        assert box
+        x,y,right,top = map(float,box.groups())
+        assert [right-x,top-y] == pytest.approx([80*72/25.4,60*72/25.4],abs=.01)
+        assert all(("/"+letter+" glyphshow").encode() in data for letter in "Signal")
+
+
+def test_eps_composites_native_grid_alpha_against_page(snapshot, tmp_path):
+    snapshot["axis_geometry"] = dict(strokes=[dict(from_pt=[30, 30], to_pt=[180, 30],
+        width_pt=.5, style=0, minor=False, grid=True, reference=False)], captions=[])
+    path = tmp_path / "grid.eps"
+    export_graph(snapshot, path, "eps", background="white")
+    assert b"0.78 setgray" in path.read_bytes()
+
+
 @pytest.mark.parametrize("format", ["pdf", "svg"])
 def test_physical_size(snapshot, tmp_path, format):
     target = tmp_path / f"figure.{format}"

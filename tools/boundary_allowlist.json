@@ -8366,6 +8366,261 @@
                       "sha256":  "4f734464d42a38ce087956b3e6e4ebac56a8072ef94782e55daef5cd61327c2f",
                       "count":  1,
                       "reason":  "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
+                  },
+                  {
+                      "file":  "Core/PlotExport/PlotEditingPython.hpp",
+                      "rule":  "python",
+                      "line":  100,
+                      "code":  "{nb::gil_scoped_release release;jobs-\u003eShutdown();}",
+                      "sha256":  "11878d936d5703bc917a16867d84980b65770d95051ad9c2e1a17b4e4f662a9f",
+                      "count":  1,
+                      "reason":  "orp5: nanobind export operation converts Python settings at the binding and submits typed graph snapshots through the shared Core command/job path."
+                  },
+                  {
+                      "file":  "Core/PlotExport/PlotEditingPython.hpp",
+                      "rule":  "python",
+                      "line":  106,
+                      "code":  "},nb::arg(\"graph_id\"),nb::arg(\"destination\"),nb::arg(\"settings\"),nb::arg(\"clipboard\")=false)",
+                      "sha256":  "221c0b21a726281ef3b5992091710fb8bed89aa6415f6586cc005a287787b3c1",
+                      "count":  4,
+                      "reason":  "orp5: nanobind export operation converts Python settings at the binding and submits typed graph snapshots through the shared Core command/job path."
+                  },
+                  {
+                      "file":  "Core/PlotExport/PlotEditingPython.hpp",
+                      "rule":  "python",
+                      "line":  91,
+                      "code":  ".def(\"export_graph\",[](S\u0026 s,pl::Id graph,const std::string\u0026 path,nb::dict settings,bool clipboard) {",
+                      "sha256":  "5d24dd584c6dad1054223dfd06173f5b75275dec5086d9b4d3683e4b0d76ff7f",
+                      "count":  1,
+                      "reason":  "orp5: nanobind export operation converts Python settings at the binding and submits typed graph snapshots through the shared Core command/job path."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/PlotExport/GraphExportUi.cpp",
+                      "rule":  "text-json",
+                      "line":  35,
+                      "code":  "return plot::DecodeExportOptions(nlohmann::json::parse(text));",
+                      "sha256":  "465b2c8c9a88dec3c54ca789067cfed630578ec10404b8106c418711789ea861",
+                      "count":  1,
+                      "reason":  "orp5: graph-export.json global-default file edge only; TextFileIO reads/writes the encoded settings. No serialization transports C++ data between modules."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/PlotExport/GraphExportUi.cpp",
+                      "rule":  "text-json",
+                      "line":  39,
+                      "code":  "if(!TextFileIO::Save(Path(DefaultsPath()),plot::EncodeExportOptions(value).dump(2),error))throw std::runtime_error(error);",
+                      "sha256":  "cc756c69ce6d9814d8bbb40a0ed6fc45d8e44a1dd6cffbea65365d1bfdcc3c9a",
+                      "count":  1,
+                      "reason":  "orp5: graph-export.json global-default file edge only; TextFileIO reads/writes the encoded settings. No serialization transports C++ data between modules."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/PlotExport/PlotExport.cpp",
+                      "rule":  "python",
+                      "line":  96,
+                      "code":  "auto value=nb::module_::import_(\"json\").attr(\"loads\")(nb::str(sst::plotlab::snapshotJson(snapshot).c_str()));",
+                      "sha256":  "15603815993789e7fa8e29ca36ce1dc0a96e9f233e5d7c3b082aac10c68a978a",
+                      "count":  2,
+                      "reason":  "orp5: Python renderer/clipboard binding edge only. C++ callers pass shared_ptr\u003cconst GraphSnapshot\u003e; dict/bytes conversion occurs immediately at the nanobind call."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/PlotExport/PlotExport.cpp",
+                      "rule":  "python",
+                      "line":  72,
+                      "code":  "nb::dict options;",
+                      "sha256":  "377605e49ed1fe1a3cad1610ff42a82f783483df37bbf851373d2649c2df4297",
+                      "count":  1,
+                      "reason":  "orp5: Python renderer/clipboard binding edge only. C++ callers pass shared_ptr\u003cconst GraphSnapshot\u003e; dict/bytes conversion occurs immediately at the nanobind call."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/PlotExport/PlotExport.cpp",
+                      "rule":  "python",
+                      "line":  66,
+                      "code":  "item[\"snapshot\"] = request.snapshot ? json.attr(\"loads\")(nb::str(sst::plotlab::snapshotJson(*request.snapshot).c_str())) :",
+                      "sha256":  "3b2ad903cc57267097cc183e0dd46b2a2e7ed02c5b4540b21a04784ec0d59754",
+                      "count":  1,
+                      "reason":  "orp5: Python renderer/clipboard binding edge only. C++ callers pass shared_ptr\u003cconst GraphSnapshot\u003e; dict/bytes conversion occurs immediately at the nanobind call."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/PlotExport/PlotExport.cpp",
+                      "rule":  "python",
+                      "line":  100,
+                      "code":  "}catch(const nb::python_error\u0026 error){throw std::runtime_error(error.what());}",
+                      "sha256":  "51daeafaa596ec8de365abbdcc0b5cc0f7b4845b0a26de0b461ef505aec3c100",
+                      "count":  1,
+                      "reason":  "orp5: Python renderer/clipboard binding edge only. C++ callers pass shared_ptr\u003cconst GraphSnapshot\u003e; dict/bytes conversion occurs immediately at the nanobind call."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/PlotExport/PlotExport.cpp",
+                      "rule":  "python",
+                      "line":  75,
+                      "code":  "item[\"background\"]=nb::make_tuple(request.options.background[0],request.options.background[1],request.options.background[2]);",
+                      "sha256":  "8c92b1ab3072c696df5509d6455d538d28c77ab22e7b22e97e4a4c4ab5cb4cbe",
+                      "count":  1,
+                      "reason":  "orp5: Python renderer/clipboard binding edge only. C++ callers pass shared_ptr\u003cconst GraphSnapshot\u003e; dict/bytes conversion occurs immediately at the nanobind call."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/PlotExport/PlotExport.cpp",
+                      "rule":  "python",
+                      "line":  92,
+                      "code":  "if(!PythonInterpreter::IsRuntimeInitialized())throw std::runtime_error(\"Embedded Python is unavailable\");",
+                      "sha256":  "8ffe4e83f8808c7b64618169beb867a2071470841bb05c47c8e7ced1891bdb7f",
+                      "count":  1,
+                      "reason":  "orp5: Python renderer/clipboard binding edge only. C++ callers pass shared_ptr\u003cconst GraphSnapshot\u003e; dict/bytes conversion occurs immediately at the nanobind call."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/PlotExport/PlotExport.cpp",
+                      "rule":  "python",
+                      "line":  97,
+                      "code":  "auto bytes=nb::cast\u003cnb::bytes\u003e(exporter.attr(\"clipboard_dib\")(value,dpi,nb::make_tuple(background[0],background[1],background[2])));",
+                      "sha256":  "b4b5c6a290896f756ab3ca5347887455c7d4e946f664ef253322d41770fdede0",
+                      "count":  3,
+                      "reason":  "orp5: Python renderer/clipboard binding edge only. C++ callers pass shared_ptr\u003cconst GraphSnapshot\u003e; dict/bytes conversion occurs immediately at the nanobind call."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/PlotExport/PlotExport.cpp",
+                      "rule":  "python",
+                      "line":  67,
+                      "code":  "request.pythonSnapshot ? request.pythonSnapshot() : json.attr(\"loads\")(nb::str(request.snapshotJson.c_str()));",
+                      "sha256":  "d44aae9cf75a76058bb6af78fada059aa61df991a6e3323cb8dc8f98f5c45756",
+                      "count":  1,
+                      "reason":  "orp5: Python renderer/clipboard binding edge only. C++ callers pass shared_ptr\u003cconst GraphSnapshot\u003e; dict/bytes conversion occurs immediately at the nanobind call."
+                  },
+                  {
+                      "file":  "Core/PlotExport/PlotEditingPython.hpp",
+                      "rule":  "python",
+                      "line":  82,
+                      "code":  "nb::object Export(std::optional\u003cpl::Id\u003e graph,const std::string\u0026 path,nb::dict settings,bool clipboard=false) {",
+                      "sha256":  "534a016e4d3495699d2fd046a4692d369f7231bd73c3bc1b4b5b2671a9c8c289",
+                      "count":  2,
+                      "reason":  "orp5: shared nanobind single/batch export adapter; typed C++ snapshots/requests go directly to Core command/job, with JSON conversion confined to this Python edge."
+                  },
+                  {
+                      "file":  "Core/PlotExport/PlotEditingPython.hpp",
+                      "rule":  "python",
+                      "line":  122,
+                      "code":  ".def(\"export_all\",[](S\u0026 s,const std::string\u0026 directory,nb::dict settings){return s.Export(std::nullopt,directory,settings);},nb::arg(\"directory\"),nb::arg(\"settings\"))",
+                      "sha256":  "9ff0ac53725aa78c94b110d60fa946eb28362432729287b1c2f0f4df5df015cf",
+                      "count":  3,
+                      "reason":  "orp5: shared nanobind single/batch export adapter; typed C++ snapshots/requests go directly to Core command/job, with JSON conversion confined to this Python edge."
+                  },
+                  {
+                      "file":  "Core/Presentation/Panels/WindowChrome.cpp",
+                      "rule":  "text-json",
+                      "line":  141,
+                      "code":  "if (!TextFileIO::Save(Path(file), document.dump(2), error)) throw std::runtime_error(error);",
+                      "sha256":  "dcc8cd9dc090e8958f6186597920df8bbd63fd4f67e40dc69a64cd6a1f61c25c",
+                      "reason":  "Project .windows.json sidecar read/write. WindowLayout and ImGuiLayout stay typed until this real file boundary."
+                  },
+                  {
+                      "file":  "Core/Presentation/Panels/WindowChrome.cpp",
+                      "rule":  "text-json",
+                      "line":  155,
+                      "code":  "const auto document = nlohmann::json::parse(text);",
+                      "sha256":  "78e39d632337972ecc835f0fe0aa9dde239fb0a48c8af7a666e36721c5bfea1e",
+                      "reason":  "Project .windows.json sidecar read/write. WindowLayout and ImGuiLayout stay typed until this real file boundary."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/PlotExport/NativeGraphJson.hpp",
+                      "rule":  "json-api",
+                      "line":  30,
+                      "code":  "inline void to_json(nlohmann::json\u0026 j,const NativeGraphState\u0026 state) { j=EncodeNativeGraph(state); }",
+                      "sha256":  "96b85bc45a7fb3e27ec97cc4d11658ed4f54a956191d6128ce3f4b2b2629ab86",
+                      "reason":  "NativeGraphState ADL adapters used by the project window-session file codec; runtime capture and restore pass NativeGraphState objects."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/PlotExport/NativeGraphJson.hpp",
+                      "rule":  "json-api",
+                      "line":  31,
+                      "code":  "inline void from_json(const nlohmann::json\u0026 j,NativeGraphState\u0026 state) { state=DecodeNativeGraph(j); }",
+                      "sha256":  "20dd348fdc1e4abc019c3e787de43a906d12c43d4dc8020e44dfd4baaa70c2f9",
+                      "reason":  "NativeGraphState ADL adapters used by the project window-session file codec; runtime capture and restore pass NativeGraphState objects."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/Presentation/JFMPlotSessionJson.hpp",
+                      "rule":  "json-api",
+                      "line":  12,
+                      "code":  "inline void to_json(nlohmann::json\u0026 out, const Ref\u003cJFMPlotDocument\u003e\u0026 document) {",
+                      "sha256":  "301a0ed42bfb3a32e7f5663914197f9cac2970111e3892e5a706f0c7cf15d320",
+                      "reason":  "JFM plot document file adapter inside the .windows.json project sidecar. Runtime snapshots use Project::operationSnapshot and RestoreProject, with no text round trip."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/Presentation/JFMPlotSessionJson.hpp",
+                      "rule":  "json-api",
+                      "line":  15,
+                      "code":  "inline void from_json(const nlohmann::json\u0026 in, Ref\u003cJFMPlotDocument\u003e\u0026 document) {",
+                      "sha256":  "7b79f193360c0109cc30eef287b05ab2b52f3dae4eac7d83d8e84d3f43b71db2",
+                      "reason":  "JFM plot document file adapter inside the .windows.json project sidecar. Runtime snapshots use Project::operationSnapshot and RestoreProject, with no text round trip."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/Presentation/Panels/ArrheniusPlotPanel.cpp",
+                      "rule":  "text-json",
+                      "line":  402,
+                      "code":  "return state.has_value() ? nlohmann::json(std::any_cast\u003cconst ViewState\u0026\u003e(state)).dump() : std::string{};",
+                      "sha256":  "0d5dfb3ceea6a2e1054f22fa1eee90916d91e1ec1b1e808cab5f0dfc18639244",
+                      "reason":  "EditorWindow EncodeViewState/DecodeViewState file codec for the project .windows.json sidecar. CaptureViewState and RestoreViewState exchange owned typed C++ view objects."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/Presentation/Panels/ArrheniusPlotPanel.cpp",
+                      "rule":  "text-json",
+                      "line":  406,
+                      "code":  "auto state = nlohmann::json::parse(text).get\u003cViewState\u003e();",
+                      "sha256":  "d6b595ae80269995de67838567b4869991c0fc093b34efb579433851d6c80f5e",
+                      "reason":  "EditorWindow EncodeViewState/DecodeViewState file codec for the project .windows.json sidecar. CaptureViewState and RestoreViewState exchange owned typed C++ view objects."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/Presentation/Panels/MonteCarloCurvesPanel.cpp",
+                      "rule":  "text-json",
+                      "line":  265,
+                      "code":  "return value.has_value()?nlohmann::json(std::any_cast\u003cconst ViewState\u0026\u003e(value)).dump():std::string{};",
+                      "sha256":  "21e958f96a35975532154b3035afbc8c0164cf51a64497f0fe98f50480f4c564",
+                      "reason":  "EditorWindow EncodeViewState/DecodeViewState file codec for the project .windows.json sidecar. CaptureViewState and RestoreViewState exchange owned typed C++ view objects."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/Presentation/Panels/MonteCarloCurvesPanel.cpp",
+                      "rule":  "text-json",
+                      "line":  269,
+                      "code":  "auto state=nlohmann::json::parse(text).get\u003cViewState\u003e();",
+                      "sha256":  "91564a80a04f8c784756186442fe5c0c4ff332605c7f0447e4ecb9cf65c1cdfa",
+                      "reason":  "EditorWindow EncodeViewState/DecodeViewState file codec for the project .windows.json sidecar. CaptureViewState and RestoreViewState exchange owned typed C++ view objects."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/Presentation/Panels/MonteCarloScatterPanel.cpp",
+                      "rule":  "text-json",
+                      "line":  161,
+                      "code":  "return state.has_value() ? nlohmann::json(std::any_cast\u003cconst ViewState\u0026\u003e(state)).dump() : std::string{};",
+                      "sha256":  "0d5dfb3ceea6a2e1054f22fa1eee90916d91e1ec1b1e808cab5f0dfc18639244",
+                      "reason":  "EditorWindow EncodeViewState/DecodeViewState file codec for the project .windows.json sidecar. CaptureViewState and RestoreViewState exchange owned typed C++ view objects."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/Presentation/Panels/MonteCarloScatterPanel.cpp",
+                      "rule":  "text-json",
+                      "line":  165,
+                      "code":  "auto state = nlohmann::json::parse(text).get\u003cViewState\u003e();",
+                      "sha256":  "d6b595ae80269995de67838567b4869991c0fc093b34efb579433851d6c80f5e",
+                      "reason":  "EditorWindow EncodeViewState/DecodeViewState file codec for the project .windows.json sidecar. CaptureViewState and RestoreViewState exchange owned typed C++ view objects."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/Presentation/Panels/RawPlotPanel.cpp",
+                      "rule":  "text-json",
+                      "line":  283,
+                      "code":  "return state.has_value() ? nlohmann::json(std::any_cast\u003cconst std::vector\u003cPlotArea\u003e\u0026\u003e(state)).dump() : std::string{};",
+                      "sha256":  "0bbbde4aa31219ae127c4f67cfff52faa477a75e239a1ed9cacd34ad6a37353a",
+                      "reason":  "EditorWindow EncodeViewState/DecodeViewState file codec for the project .windows.json sidecar. CaptureViewState and RestoreViewState exchange owned typed C++ view objects."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/Presentation/Panels/RawPlotPanel.cpp",
+                      "rule":  "text-json",
+                      "line":  287,
+                      "code":  "auto areas = nlohmann::json::parse(text).get\u003cstd::vector\u003cPlotArea\u003e\u003e();",
+                      "sha256":  "1fa56f3b40b8ffd60dee9f40092cb3d307500d9e6bb927707c6f77b3fc5c8ce8",
+                      "reason":  "EditorWindow EncodeViewState/DecodeViewState file codec for the project .windows.json sidecar. CaptureViewState and RestoreViewState exchange owned typed C++ view objects."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/PlotExport/PlotExport.cpp",
+                      "rule":  "python",
+                      "line":  19,
+                      "code":  "nb::module_::import_(\"sst_application\");",
+                      "sha256":  "2beb10506bc0d697531cf7274972135d022aca89cbf6af556b24ddbdf1879ef5",
+                      "reason":  "Embedded Python renderer boundary: initialize nanobind via the registered Core module before converting callbacks for the first export. No C++ data passes through text here."
                   }
               ],
     "known-debt":  [

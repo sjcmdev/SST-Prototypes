@@ -194,7 +194,7 @@ namespace SST::Prototypes::CapLab
             if (format==".csv" || format==".xlsx") {
                 preview=ExportData(input,path,context);
             } else {
-            if (format!=".png" && format!=".svg" && format!=".pdf") throw std::runtime_error("Choose CSV, XLSX, PNG, SVG or PDF export.");
+            if (format.empty() || !sst::ui::plot::IsGraphExportFormat(format.substr(1))) throw std::runtime_error("Choose CSV, XLSX or a supported graph image format.");
             if (!snapshot && snapshots.empty()) throw std::runtime_error("No current graph snapshot.");
             if (snapshots.empty()) graphExport.graphs.push_back({snapshot,path});
             else {
@@ -259,7 +259,7 @@ namespace SST::Prototypes::CapLab
                 if (operation == Operation::Save && !saveAs) target = document.path.value_or(Path{});
                 if (target.Empty())
                 {
-                    const NativeFileDialogFilter filter{operation == Operation::Preview ? "CapLab measurements / ProPho" : operation == Operation::Export ? "CapLab export (choose extension)" : "CapLab project", operation == Operation::Preview ? "dat,txt,csv,cf,cv,json" : operation == Operation::Export ? "csv,xlsx,png,svg,pdf" : "json"};
+                    const NativeFileDialogFilter filter{operation == Operation::Preview ? "CapLab measurements / ProPho" : operation == Operation::Export ? "CapLab export (choose extension)" : "CapLab project", operation == Operation::Preview ? "dat,txt,csv,cf,cv,json" : operation == Operation::Export ? "csv,xlsx,png,svg,pdf,eps,jpg,jpeg,tif,tiff,bmp,webp" : "json"};
                     const auto selected = operation == Operation::Save || operation == Operation::Export
                         ? SaveFileDialog(filter,operation == Operation::Save ? "project.caplab.json" : ("graph."+exportFormat).c_str()) : OpenFileDialog(filter);
                     if (!selected) { status = "Dialog cancelled."; return; }
@@ -283,8 +283,9 @@ namespace SST::Prototypes::CapLab
             job->analysisOptions = analysisOptions; job->analysisOptions["input_revision"] = document.revision;
             job->sources=std::move(sources); job->recursive=recursive;
             job->decimal = decimal; job->importOptions = importOptions; job->importer = labImporter;
+            if (operation == Operation::Save) if (auto owner = windows.lock()) job->windowSession = owner->CaptureProjectSession();
             const auto extension=target.Native().extension();
-            if (operation == Operation::Export && (extension==".png" || extension==".svg" || extension==".pdf")) {
+            if (operation == Operation::Export && !extension.empty() && sst::ui::plot::IsGraphExportFormat(extension.string().substr(1))) {
                 job->dpi=exportDpi;
                 if (exportGraphs.empty()) job->snapshot=pl::snapshotGraph(*document.project.engine,document.project.graph,view.viewport ? view : GraphView(document.project.graph));
                 else {
@@ -389,7 +390,15 @@ namespace SST::Prototypes::CapLab
         if (job && (job->status == JobStatus::Queued || job->status == JobStatus::Running)) return;
         const bool saved = pending->saveCommitted;
         if (!job) status = "Job removed before completion.";
-        else if (pending->saveCommitted) { document.Saved(pending->path,pendingRevision); TouchRecent(recent,pending->path); status = "Saved."; }
+        else if (pending->saveCommitted) {
+            status = "Saved.";
+            Result<void> sessionResult;
+            if (auto owner = windows.lock(); owner && pending->windowSession)
+                sessionResult = owner->SaveProjectSession(pending->path.Native(), *pending->windowSession);
+            if (sessionResult) document.Saved(pending->path,pendingRevision);
+            else { status = sessionResult.Error().userMessage + ": " + sessionResult.Error().technicalDetails; failure = sessionResult.Error(); }
+            TouchRecent(recent,pending->path);
+        }
         else if (job->status == JobStatus::Completed)
         {
             status = "Completed.";
@@ -417,6 +426,10 @@ namespace SST::Prototypes::CapLab
                 // Release the completed job before switching the active document.
                 activeJob = 0;
                 (void)Activate(handle);
+                if (auto owner = windows.lock()) {
+                    const auto result = owner->LoadProjectSession(pending->path.Native());
+                    if (!result) { status = result.Error().userMessage + ": " + result.Error().technicalDetails; failure = result.Error(); }
+                }
                 TouchRecent(recent,pending->path);
             }
             else if (pending->operation == Operation::Preview)

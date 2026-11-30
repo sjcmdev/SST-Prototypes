@@ -1160,6 +1160,38 @@ namespace SST::Prototypes::JFM
 				}
 			}
 		}
+        bindPublicationExport(showFit ? "fit-preview" : "prefit-preview",
+            [store=WeakRef<JFMWorkspaceStore>(m_Store),settingsOwner=WeakRef<JFMUserSettingsStore>(m_Settings),project,ids,active,
+             raw=m_AnalysisShowCurves,prefit=m_AnalysisShowPrefitCurves,showFit,semiLog=m_AnalysisScale==1](std::array<double,2> size) {
+                const auto owner=store.lock();if(!owner)throw std::invalid_argument("Import workspace is closed");
+                const auto preferences=settingsOwner.lock();const auto settings=preferences?preferences->GetSnapshot():JFMUserSettings{};
+                auto snapshot=std::make_shared<sst::plotlab::GraphSnapshot>();snapshot->widthMm=size[0];snapshot->heightMm=size[1];
+                for(std::size_t index=0;index<ids.size();++index) {
+                    const auto record=owner->FindCharacteristicRecord({project,ids[index]});if(!record || !record->data)continue;
+                    if(raw) {
+                        ImPlotSpec style;style.LineColor=PreviewColor(index);if(ids[index]==active)style.LineWeight=settings.hoveredCurveLineWeight;
+                        const auto& y=AnalysisCurrent(*record->data);
+                        const auto label=record->info.name+"##jfm_analysis_raw_"+std::to_string(ids[index]);
+                        AppendNativeSeries(*snapshot,{label,{record->data->voltage.data(),y.data(),std::min(record->data->voltage.size(),y.size())},sst::ui::plot::SeriesKind::Line,sst::ui::plot::FromImPlotStyle(style)},semiLog);
+                    }
+                    const auto addFit=[&](const auto& curve,const char* prefix,const auto& color,float width,const std::optional<JFMFitRange>& range) {
+                        if(!curve)return;
+                        ImPlotSpec style;style.LineColor={color[0],color[1],color[2],color[3]};style.LineWeight=width;style.Flags=ImPlotItemFlags_NoLegend;
+                        const auto label=std::string(prefix)+std::to_string(ids[index]);
+                        std::vector<double> x,y;
+                        if(range && range->upperVoltage>range->lowerVoltage) {
+                            CopyFitRange(*curve,*range,x,y);
+                            AppendNativeSeries(*snapshot,{label,{x.data(),y.data(),x.size()},sst::ui::plot::SeriesKind::Line,sst::ui::plot::FromImPlotStyle(style)},semiLog);
+                        } else AppendNativeSeries(*snapshot,{label,{curve->voltage.data(),curve->current.data(),std::min(curve->voltage.size(),curve->current.size())},sst::ui::plot::SeriesKind::Line,sst::ui::plot::FromImPlotStyle(style)},semiLog);
+                    };
+                    const auto prefitState=owner->GetPrefitState({project,ids[index]});
+                    if(prefit)addFit(owner->GetPrefitCurve({project,ids[index]}),"##jfm_analysis_prefit_",settings.prefitCurveColor,settings.prefitCurveLineWeight,
+                        settings.prefitCurvesFitRangeOnly && prefitState?std::optional{prefitState->fitRange}:std::nullopt);
+                    if(showFit)addFit(owner->GetFitCurve({project,ids[index]}),"##jfm_analysis_fit_",settings.fitCurveColor,settings.fitCurveLineWeight,
+                        settings.fitCurvesFitRangeOnly && record->info.fit?std::optional{record->info.fit->fitRange}:std::nullopt);
+                }
+                return snapshot;
+            });
 		ImPlot::EndPlot();
 		if (rangeCursor)
 			ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
@@ -1725,9 +1757,31 @@ namespace SST::Prototypes::JFM
 				sst::ui::plot::RenderSeries({label.c_str(), {x.data(), y.data(), static_cast<std::size_t>(std::min(x.size(), y.size()))}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(spec)});
 			}
 		}
+        bindPublicationExport(plotId,[payload=WeakRef<const JFMImportPreviewPayload>(m_PreviewPayload),previewPaths,semiLog=m_PreviewScale==1](std::array<double,2> size) {
+            const auto preview=payload.lock();if(!preview)throw std::invalid_argument("Import preview is closed");
+            auto snapshot=std::make_shared<sst::plotlab::GraphSnapshot>();snapshot->widthMm=size[0];snapshot->heightMm=size[1];
+            for(std::size_t index=0;index<previewPaths.size();++index) {
+                const auto item=std::find_if(preview->items.begin(),preview->items.end(),[&](const auto& item){return item.path==previewPaths[index];});
+                if(item==preview->items.end())continue;
+                for(std::size_t curve=0;curve<item->characteristics.size();++curve) {
+                    const auto& record=item->characteristics[curve];if(!record.data)continue;
+                    const auto& y=AnalysisCurrent(*record.data);const auto& x=record.data->voltage;
+                    const auto label=record.info.name+"##preview_plot_"+std::to_string(index)+"_"+std::to_string(curve);
+                    const ImPlotSpec style(ImPlotProp_LineColor,PreviewColor(index+curve));
+                    AppendNativeSeries(*snapshot,{label,{x.data(),y.data(),std::min(x.size(),y.size())},sst::ui::plot::SeriesKind::Line,sst::ui::plot::FromImPlotStyle(style)},semiLog);
+                }
+            }
+            return snapshot;
+        });
 		ImPlot::EndPlot();
 	}
 
+    void JFMImportDialogPanel::bindPublicationExport(const char* id,NativeSnapshotSource data) const {
+        auto source=EngineGraphExportSource(m_ExportDocument->engine,m_ExportDocument->graph);
+        source.name="Import preview";
+        source.settingsScope="preview";source.clearView={};
+        NativeGraphContext(id,m_ExportViews[id],std::move(source),std::move(data));
+    }
 	void JFMImportDialogPanel::renderPreviewWindow()
 	{
 		if (!m_PreviewOpen)

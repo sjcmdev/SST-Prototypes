@@ -1,4 +1,5 @@
 #include "Core/PlotExport/PlotEditing.hpp"
+#include "Core/ScientificRuntime/PlotExport/GraphExportUi.hpp"
 #include "Core/dspch.hpp"
 #include "Presentation/CapLabPrototypePanel.hpp"
 #include "Presentation/SelectionLabel.hpp"
@@ -113,7 +114,7 @@ void CapLabPrototypePanel::RenderImport() {
                     unit == "F" ? std::vector<std::string>{"F","nF","pF"} : unit == "S" ? std::vector<std::string>{"S","mS","uS"} :
                     unit == "V" ? std::vector<std::string>{"V","mV"} : unit == "Ohm" ? std::vector<std::string>{"Ohm","kOhm"} : std::vector<std::string>{"K"};
                 if (unitChoice[i] >= static_cast<int>(choices.size())) unitChoice[i]=0;
-                auto unitLabel = [](const std::string &value) { return value == "Ohm" ? "Î©" : value == "kOhm" ? "kÎ©" : value.c_str(); };
+                auto unitLabel = [](const std::string &value) { return value == "Ohm" ? "ÃŽÂ©" : value == "kOhm" ? "kÃŽÂ©" : value.c_str(); };
                 if (sst::ui::widgets::BeginCombo("Input unit", unitLabel(choices[unitChoice[i]]))) {
                     for (std::size_t u=0;u<choices.size();++u) if (ImGui::Selectable(unitLabel(choices[u]),unitChoice[i] == static_cast<int>(u))) unitChoice[i]=static_cast<int>(u);
                     sst::ui::widgets::EndCombo();
@@ -268,7 +269,7 @@ void CapLabPrototypePanel::RenderImport() {
         } else {
         ImGui::SeparatorText("Import preview: lab Cp/Rp (SI)");
         ImGui::TextWrapped("%s", preview.at("source").get<std::string>().c_str());
-        ImGui::TextUnformatted("Columns: f [Hz], Cp [F], Rp [Î©]; additional columns kept as source data.");
+        ImGui::TextUnformatted("Columns: f [Hz], Cp [F], Rp [ÃŽÂ©]; additional columns kept as source data.");
         ImGui::Text("Header T: %s K; filename suggestion: %s K", preview.at("temperature_K").dump().c_str(),
             preview.at("suggested_temperature_K").dump().c_str());
         ImGui::TextUnformatted("Confirm temperature below; filename is only a suggestion.");
@@ -280,7 +281,7 @@ void CapLabPrototypePanel::RenderImport() {
         const auto columns = preview.at("columns").get<std::vector<std::vector<double>>>();
         ImGui::Text("%zu points; %zu columns", columns[0].size(), columns.size());
         if (ImGui::BeginTable("preview", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY, ImVec2(0, 150))) {
-            for (auto name : {"Source row", "f (Hz)", "Cp (F)", "Rp (Î©)"}) ImGui::TableSetupColumn(name);
+            for (auto name : {"Source row", "f (Hz)", "Cp (F)", "Rp (ÃŽÂ©)"}) ImGui::TableSetupColumn(name);
             ImGui::TableHeadersRow();
             ImGuiListClipper clipper; clipper.Begin(static_cast<int>(columns[0].size()));
             while (clipper.Step()) for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
@@ -317,11 +318,16 @@ void CapLabPrototypePanel::RenderExport() {
         spatial |= sst::ui::plot::Is3D(kind) || sst::ui::plot::IsGrid(kind);
     }
     if (!ImGui::CollapsingHeader("Export data and figures",spatial ? ImGuiTreeNodeFlags_None : ImGuiTreeNodeFlags_DefaultOpen)) return;
-    const char* formats[]={"PNG","SVG","PDF"};
-    sst::ui::widgets::Combo("Figure format",&exportFormat,formats,IM_ARRAYSIZE(formats));
-    if (exportFormat==0) sst::ui::widgets::Double("Resolution (dpi)",&state->exportDpi,1,"%.0f");
     auto exportToFile=[&](bool batch, bool data=false) {
-        state->exportFormat=data ? "csv" : exportFormat==0 ? "png" : exportFormat==1 ? "svg" : "pdf";
+        if(!data) {
+            auto source=CapLabGraphExportSource(*state,project.graph);
+            if(batch)source.all=[owner=state,handle=state->workspace.active,ids=selectedExportGraphs]{
+                if(owner->workspace.active!=handle)throw std::invalid_argument("The active project changed; select its graphs before exporting");
+                std::vector<GraphExportSource> result;for(auto id:ids)result.push_back(CapLabGraphExportSource(*owner,id));return result;
+            };
+            OpenGraphExport(std::move(source),false,batch);return;
+        }
+        state->exportFormat="csv";
         state->exportGraphs.clear();
         if (batch) state->exportGraphs.assign(selectedExportGraphs.begin(),selectedExportGraphs.end());
         (void)commands->Execute(CommandID{"caplab.export"});
@@ -532,6 +538,7 @@ void CapLabPrototypePanel::RenderPlot() {
         editor.redo=[history=state->undo] {(void)history->Redo();};
         ConfigurePlotLayout(p,layer,editor);
         editor.layoutEditable=!state->analysisDraft;
+        BindGraphExport(editor,CapLabGraphExportSource(*state,project.graph));
         const auto preview=sst::ui::plot::InteractivePreview({ImGui::GetContentRegionAvail().x,ImGui::GetContentRegionAvail().y});
         try {
             ImGui::PushFont(nullptr, 0);

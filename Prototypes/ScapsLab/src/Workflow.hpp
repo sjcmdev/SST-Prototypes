@@ -10,6 +10,8 @@
 #include <set>
 #include <scaps_core/device_project.hpp>
 #include <sst/plotlab/PlotEditing.hpp>
+#include "Core/ScientificRuntime/PlotExport/NativeGraph.hpp"
+#include "Core/Presentation/Panels/WindowWorkspace.hpp"
 namespace SST::ScapsLab {
 using Json = nlohmann::json;
 Json ReadProject(const std::string &path);
@@ -20,6 +22,9 @@ const Json &PointAtBias(const Json &sweep,const Json &band,int selected);
 void ChangeSheetDistribution(Json &defect,const std::string &shape,const std::string &convention);
 class Operation final : public IJob {
 public:
+    std::optional<ProjectWindowSession> windowSession;
+    std::map<std::string,std::map<std::string,NativeGraphState>> plotViews;
+    std::map<std::string,sst::ui::plot::ExportOptions> exportSettings;
     Json document, request, output, acResults, workspace;
     Ref<sst::plotlab::Project> plotSettings;
     Operation(Json d, Json r) : document(std::move(d)), request(std::move(r)) {}
@@ -28,6 +33,9 @@ public:
     void Execute(JobContext &context) override;
 };
 struct DeviceState {
+    std::uint64_t plotGeneration=0;
+    std::map<std::string,NativeGraphState> plotViews;
+    std::optional<sst::ui::plot::ExportOptions> exportSettings;
     std::string id, name, description, status = "no results";
     Json colour = Json::array({0.25, 0.65, 0.95, 1.0});
     Json document, bandResult = Json::object(), result = Json::object(), acResults = Json::object();
@@ -52,6 +60,7 @@ Json UnpackResults(const Json &value);
 std::string WorkspaceText(const Json &workspace);
 class Workflow final : public Layer {
 public:
+    WeakRef<WindowWorkspace> windows;
     explicit Workflow(Ref<JobSystem> jobs, Ref<CommandRegistry> registry = {});
     ~Workflow() override;
     Workflow(const Workflow &) = delete;

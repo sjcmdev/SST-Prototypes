@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include "Presentation/JFMProjectSessionLayer.hpp"
 #include "Core/Presentation/ProjectRecoveryLayer.hpp"
 #include "IO/JFMProjectBundleSerializer.hpp"
 #include "IO/JFMProjectJobs.hpp"
@@ -37,6 +38,7 @@
 namespace SST
 {	
 	using namespace Prototypes::JFM;
+
 
 	void RegisterJFMEditor(
 		Application &application,
@@ -173,6 +175,8 @@ namespace SST
 				ResolveJFMPythonRoot(*runtime.config)});
 		application.InsertLayerBefore(LayerId::ImGui, CreateUnique<JFMDomainLayer>(workspace));
 		RegisterJFMEditor(application, workspace, settings, importDialog);
+        application.InsertLayerBefore(LayerId::ImGui, CreateUnique<JFMProjectSessionLayer>(workspace,
+            application.GetEditorLayer().GetWindows(), eventBus));
 		ConfigureJFMPlotServices(runtime.commandRegistry, application.GetJobSystemHandle());
         ConfigureJFMFitServices(runtime.commandRegistry, application.GetJobSystemHandle());
 		RegisterJFMCommands(JFMCommandRegistrationContext{
