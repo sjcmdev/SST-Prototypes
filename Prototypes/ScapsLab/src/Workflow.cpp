@@ -1636,7 +1636,6 @@ void Workflow::RecalculateLive(ActionKind kind) {
     for(auto& a:plan->actions)a.onEdit=a.kind==kind;
     if(kind==ActionKind::Band)plan->actions[0].voltage_V=d.biasVoltage_V;
     StartActions(d.id,std::move(plan),true);
-    d.pinStoredView=false;ReturnToLive(d);
 }
 void Workflow::SelectBias(int index) {
     RequireParameter("selection.bias_index",index);
@@ -1681,7 +1680,7 @@ void Workflow::CaptureLiveTyped(ActionKind kind) {
     Ref<const ResultBase> result=kind==ActionKind::Iv?std::static_pointer_cast<const ResultBase>(d.result.typed()):kind==ActionKind::Band?std::static_pointer_cast<const ResultBase>(d.bandResult.typed()):std::static_pointer_cast<const ResultBase>(d.acResults.get(ActionId(kind)));
     if(!result || (kind==ActionKind::Iv && d.resultRevision!=d.revision) || (kind==ActionKind::Band && d.bandRevision!=d.revision) || (d.acRevisions.contains(ActionId(kind)) && d.acRevisions.at(ActionId(kind))!=d.revision))throw std::invalid_argument("No current exact live result");
     const auto id=StoreRun(d.history.mut(),ActionId(kind),result->MetaOf().prim,result->MetaOf().prim.at("project_snapshot"),{{"operation","capture_live"}},project.ui.value("history_retention",5));
-    auto runs=CreateRef<RunMap>(*d.runs);(*runs)[id]=std::move(result);d.runs=std::move(runs);d.SyncRuns();d.selectedRun=id;d.selectedAttempt=0;FocusResults(d);
+    auto runs=CreateRef<RunMap>(*d.runs);(*runs)[id]=std::move(result);d.runs=std::move(runs);d.SyncRuns();if(d.selectedRun.empty()){d.selectedRun=id;d.selectedAttempt=0;}FocusResults(d);
     projectDirty=true;Emit(HistoryChanged(d.id));Emit(SelectionChanged(d.id));RefreshDirty();
 }
 namespace {
@@ -1902,6 +1901,7 @@ void Workflow::FinishOperation(Lane &L) {
     const bool continuation=dragging && pending->automatic && (liveBand || pending->request.value("preview",false));
     const bool dropped=pending->superseded || (liveBand && pending->detailRun.empty() && pending->request.at("voltage_V").get<double>()!=Device(L.device).biasVoltage_V) || (!continuation && ((op=="run" || op=="band" || op=="cv" || op=="cf" || op=="qe" || op=="dlcp" || op=="dlts" || op=="laplace_dlts" || op=="capture_dlts" || op=="optical_dlts" || op=="single_shot") && pending->revision!=Device(L.device).revision)); // undo/redo changed the document under this job: its result is for an older document
     auto &d=Device(L.device);
+    const bool keepSelection=!d.selectedRun.empty();
     if(d.liveGesture && !pending->superseded && !d.liveMesh && pending->liveMeshOutput)d.liveMesh=pending->liveMeshOutput;
     if(pending->warmOutput){if(op=="band")d.warmBand=pending->warmOutput;else if(op=="run" || op=="single_shot"){d.warmIv=pending->warmOutput;d.warmBand=pending->warmOutput;}}
     std::vector<Ref<const ResultBase>> held; // every result before the swap below: whoever replaces one, the last release (a multi-MB destructor) happens on a worker
@@ -1930,7 +1930,7 @@ void Workflow::FinishOperation(Lane &L) {
                     auto updated=std::move(next.back());for(const char* key:{"run_id","name","colour","pinned","visible","group_id","label"})updated[key]=target->at(key);
                     id=pending->replaceRun;*target=std::move(updated);
                 } else id=StoreRun(d.history.mut(),ActionId(kind),meta,meta.at("project_snapshot"),pending->request,project.ui.value("history_retention",5),pending->batchGroup);
-                (*runs)[id]=result;d.selectedRun=id;d.selectedAttempt=0;
+                (*runs)[id]=result;if(!keepSelection){d.selectedRun=id;d.selectedAttempt=0;}
             }
             Emit(RunCompleted(d.id,pending->automatic?"":d.selectedRun,ActionId(kind),d.revision));
         }
@@ -1947,7 +1947,7 @@ void Workflow::FinishOperation(Lane &L) {
                     if(!d.history.empty()) d.history.mut().back()["colour"]=Json::array({.15+.7*m.t,.4+.3*std::sin(3.14159*m.t),.9-.7*m.t,1.});
                 }
                 d.runs=std::move(runs);d.SyncRuns();
-                d.selectedRun=d.history.empty()?"":d.history.back().at("run_id").get<std::string>();
+                if(!keepSelection)d.selectedRun=d.history.empty()?"":d.history.back().at("run_id").get<std::string>();
                 LimitProfiles(d);Emit(HistoryChanged(d.id));Emit(SelectionChanged(d.id));
             }
     if(pending->actionBatch && !dropped) {
@@ -1970,7 +1970,7 @@ void Workflow::FinishOperation(Lane &L) {
         } else {
             const Json provenance={{"device_hash",""},{"solver_version",table->solverVersion},{"time_unix_ms",table->time_unix_ms}};
             history.push_back({{"run_id",runId},{"kind","batch"},{"model_hash",""},{"document",Json::object()},{"diff",Json::array()},{"model_diff",Json::array()},{"label",op=="retry_batch"?"Retry batch member":pending->request.value("calculate_missing",false)?"Calculate missing":"Batch Actions"},{"request",pending->request},{"time_unix_ms",provenance.at("time_unix_ms")},{"elapsed_s",table->elapsed_s},{"provenance",provenance},{"pinned",false},{"name",""},{"visible",true},{"colour",Json::array({.25,.65,.95,1.})},{"group_id",""},{"explicit",true}});
-            auto runs=CreateRef<RunMap>(*d.runs);(*runs)[runId]=table;d.runs=std::move(runs);d.selectedRun=runId;d.selectedMember=0;d.selectedAttempt=0;
+            auto runs=CreateRef<RunMap>(*d.runs);(*runs)[runId]=table;d.runs=std::move(runs);if(!keepSelection){d.selectedRun=runId;d.selectedMember=0;d.selectedAttempt=0;}
         }
         d.batchResult.adopt(table);projectDirty=true;Emit(HistoryChanged(d.id));Emit(SelectionChanged(d.id));
         FocusResults(d);
@@ -2011,7 +2011,7 @@ void Workflow::FinishOperation(Lane &L) {
             if((op=="run" || op=="band" || op=="cv" || op=="cf" || op=="qe" || op=="dlcp" || op=="dlts" || op=="laplace_dlts" || op=="capture_dlts" || op=="optical_dlts") && !liveBand && !pending->automatic) {
                 {const auto runId=StoreRun(d.history.mut(),op=="run"?"iv":op,pending->output,d.Document(),pending->request,retention);
                     auto runs=CreateRef<RunMap>(*d.runs);(*runs)[runId]=pending->typedOut;d.runs=std::move(runs);d.SyncRuns();}
-                d.selectedRun=d.history.empty()?"":d.history.back().at("run_id").get<std::string>();
+                if(!keepSelection)d.selectedRun=d.history.empty()?"":d.history.back().at("run_id").get<std::string>();
                 Emit(HistoryChanged(d.id));Emit(SelectionChanged(d.id));FocusResults(d);
             }
             if(op=="batch_select") {d.selectedMember=pending->request.at("index");d.selectedAttempt=0;}

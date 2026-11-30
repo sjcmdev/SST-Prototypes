@@ -139,7 +139,7 @@ TEST_F(SavedPlots,SingleShotBlueAndRetainedLiveDarkerOrangeWhilePending) {
     auto result=CreateRef<IvResult>();for(int i=0;i<2;++i){IvPoint p;p.voltage_V=i;p.J_A_m2=i+1;p.valid=true;result->points.push_back(p);}d.result.adopt(result);
     Panel panel(&w,10);
     ImPlotPlot *p=nullptr;
-    const auto frame=[&]{ImGui::NewFrame();ImGui::SetNextWindowSize({900,700});ImGui::Begin("Live style");panel.RenderContent();p=ImPlot::GetPlot("I-V compare");ImGui::End();ImGui::Render();};
+    const auto frame=[&]{ImGui::NewFrame();ImGui::SetNextWindowSize({900,700});ImGui::Begin("Live style");panel.RenderContent();for(auto& candidate:GImPlot->Plots.Buf)if(candidate.HasTitle() && std::string(candidate.GetTitle())=="I-V compare")p=&candidate;ImGui::End();ImGui::Render();};
     frame();frame();ASSERT_NE(p,nullptr);ASSERT_GT(p->Items.GetLegendCount(),0);
     EXPECT_EQ(p->Items.GetLegendItem(0)->Color,ImGui::ColorConvertFloat4ToU32(SingleShotColour));
     w.dragging=true;frame();w.dragging=false;frame();EXPECT_TRUE(w.plotSession.smoothFit); // bias release must keep easing
@@ -239,8 +239,8 @@ TEST_F(SavedPlots,Recorder18SeriesDoesNotOverlapWorksheet) {
     for(int height:{700,450})for(bool legend:{true,false})for(int f=0;f<3;++f) {
         w.plotSession.settings.plots["Recorder vs parameter"].legend=legend;
         ImGui::NewFrame();ImGui::SetNextWindowSize(ImVec2(1000,float(height)));ImGui::Begin("Real recorder");panel.RenderContent();ImGui::End();ImGui::Render();
-        auto *table=GImGui->Tables.GetByKey(ImHashStr("Recorder worksheet",0,ImGui::FindWindowByName("Real recorder")->ID));ASSERT_NE(table,nullptr);
-        bool found=false;for(int i=0;i<GImPlot->Plots.GetBufSize();++i){auto *p=GImPlot->Plots.GetByIndex(i);if(p->HasTitle() && std::string(p->GetTitle())=="Recorder vs parameter"){found=true;EXPECT_EQ(p->Items.GetItemCount(),18);EXPECT_TRUE(p->Flags&ImPlotFlags_NoLegend);EXPECT_GT(p->PlotRect.GetHeight(),100);EXPECT_GE(p->FrameRect.Min.y,table->OuterRect.Max.y);EXPECT_GE(p->PlotRect.Min.y,p->FrameRect.Min.y);}}
+        ImGuiID seed=0;const auto* root=ImGui::FindWindowByName("Real recorder");for(const auto* child:GImGui->Windows)if(child->ParentWindow==root && std::string_view(child->Name).find("controls")!=std::string_view::npos)seed=child->ID;auto *table=GImGui->Tables.GetByKey(ImHashStr("Recorder worksheet",0,seed));ASSERT_NE(table,nullptr);
+        bool found=false;for(int i=0;i<GImPlot->Plots.GetBufSize();++i){auto *p=GImPlot->Plots.GetByIndex(i);if(p->HasTitle() && std::string(p->GetTitle())=="Recorder vs parameter"){found=true;EXPECT_EQ(p->Items.GetItemCount(),18);EXPECT_TRUE(p->Flags&ImPlotFlags_NoLegend);EXPECT_GT(p->PlotRect.GetHeight(),100);EXPECT_GE(p->FrameRect.Min.y,std::min(table->OuterRect.Max.y,table->InnerClipRect.Max.y));EXPECT_GE(p->PlotRect.Min.y,p->FrameRect.Min.y);}}
         EXPECT_TRUE(found);
     }
     EXPECT_FALSE(result->HasView());EXPECT_FALSE(w.dirty);

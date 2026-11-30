@@ -213,7 +213,7 @@ Json RunLightViaUi() {
     ImGui::CreateContext();ImPlot::CreateContext();auto &io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize=ImVec2(1200,1100);io.ConfigDebugHighlightIdConflicts=true;io.Fonts->AddFontDefault();io.Fonts->Build();
     Workflow w(CreateRef<JobSystem>(nullptr,1));w.Current().SetDocument(ReadProject((ExamplesDirectory()/"08-pn-illumination.yaml").string()));Panel panel(&w,19),run(&w,4);
     auto runFrame=[&] {io.DeltaTime=1.f/60;ImGui::NewFrame();ImGui::SetNextWindowPos(ImVec2(0,0));ImGui::SetNextWindowSize(ImVec2(1100,1050));ImGui::Begin("Run parity");run.RenderContent();ImGui::End();ImGui::Render();EXPECT_LE(GImGui->HoveredIdPreviousFrameItemCount,1);};
-    runFrame();runFrame();const auto shotId=ImGui::FindWindowByName("Run parity")->GetID("Single shot");bool clicked=false;
+    runFrame();runFrame();ImGuiWindow* toolbar=nullptr;for(auto* child:GImGui->Windows)if(std::string_view(child->Name).find("Run toolbar")!=std::string_view::npos)toolbar=child;EXPECT_NE(toolbar,nullptr);const auto shotId=toolbar?toolbar->GetID("Single shot"):0;bool clicked=false;
     for(float y=30;y<1000 && !clicked;y+=2) {io.AddMousePosEvent(75,y);runFrame();runFrame();if(GImGui->HoveredId==shotId){clicked=true;io.AddMouseButtonEvent(0,true);runFrame();io.AddMouseButtonEvent(0,false);runFrame();}}
     EXPECT_TRUE(clicked)<<"Single shot in Run must execute the included I-V Action";
     while(w.Pending()){w.OnUpdate(0);std::this_thread::sleep_for(std::chrono::milliseconds(1));}EXPECT_TRUE(w.response.value("ok",false))<<w.response;
@@ -287,7 +287,7 @@ TEST(ScapsLab,CurrentIvRemainsVisibleAfterAnotherTechniqueEvictsItsHistory) {
     for(int frame=0;frame<3;++frame) {
         io.DeltaTime=1.f/60;ImGui::NewFrame();ImGui::SetNextWindowSize(ImVec2(1100,800));
         ImGui::Begin("Current curve regression");panel.RenderContent();
-        const auto *plot=ImPlot::GetPlot("I-V compare");EXPECT_NE(plot,nullptr);if(plot)EXPECT_GT(plot->Items.GetItemCount(),0);
+        const ImPlotPlot* plot=nullptr;for(auto& candidate:GImPlot->Plots.Buf)if(candidate.HasTitle() && std::string(candidate.GetTitle())=="I-V compare")plot=&candidate;EXPECT_NE(plot,nullptr);if(plot)EXPECT_GT(plot->Items.GetItemCount(),0);
         ImGui::End();ImGui::Render();
     }
     ImPlot::DestroyContext();ImGui::DestroyContext();
@@ -624,7 +624,7 @@ TEST(ScapsLabLive,LegendDoubleClickRenamesWithoutHidingRun) {
         ASSERT_TRUE(w.Exec(Cmd::SingleShot::Make()).value("ok",false));Settle(w);Panel panel(&w,10);
         ImVec2 at;bool popup=false,hovered=false;
         auto frame=[&]{io.DeltaTime=1.f/60;ImGui::NewFrame();ImGui::SetNextWindowSize({1000,900});ImGui::Begin("Legend rename");panel.RenderContent();
-            if(auto* plot=ImPlot::GetPlot("I-V compare"))for(int i=0;i<plot->Items.GetLegendCount();++i)if(std::string_view(plot->Items.GetLegendLabel(i)).find(RunLabel(w.Current().history.back()))!=std::string_view::npos){at={plot->Items.Legend.Rect.Min.x+25,plot->Items.Legend.Rect.Min.y+ImPlot::GetStyle().LegendInnerPadding.y+i*(ImGui::GetFontSize()+ImPlot::GetStyle().LegendSpacing.y)+ImGui::GetFontSize()*.5f};hovered=plot->Items.GetLegendItem(i)->LegendHovered;}
+            ImPlotPlot* plot=nullptr;for(auto& candidate:GImPlot->Plots.Buf)if(candidate.HasTitle() && std::string_view(candidate.GetTitle())=="I-V compare")plot=&candidate;if(plot)for(int i=0;i<plot->Items.GetLegendCount();++i)if(std::string_view(plot->Items.GetLegendLabel(i)).find(RunLabel(w.Current().history.back()))!=std::string_view::npos){at={plot->Items.Legend.Rect.Min.x+25,plot->Items.Legend.Rect.Min.y+ImPlot::GetStyle().LegendInnerPadding.y+i*(ImGui::GetFontSize()+ImPlot::GetStyle().LegendSpacing.y)+ImGui::GetFontSize()*.5f};hovered=plot->Items.GetLegendItem(i)->LegendHovered;}
             popup=ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId);ImGui::End();ImGui::Render();};
         frame();frame();const auto depth=w.projectUndo.GetUndoDepth();const auto original=RunLabel(w.Current().history.back());
         io.AddMousePosEvent(at.x,at.y);frame();frame();ASSERT_TRUE(hovered);io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();frame();

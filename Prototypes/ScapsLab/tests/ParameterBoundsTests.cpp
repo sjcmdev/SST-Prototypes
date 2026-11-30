@@ -119,7 +119,10 @@ TEST_F(BoundsFiles, DefImportClampsHardLimitsAndKeepsInactiveSingleLevelWidths) 
 TEST(ParameterBounds, NumericWidgetKeysAndBatchCatalogHaveBoundsAndNoPhysicalWidgetBypassesTheHelper) {
     const auto text=Read(root/"src/Panel.cpp");const std::regex keys(R"re(\bNumber\("[^"\n]*"\s*,[^;\n]*?,\s*"([^"]+)")re");
     int count=0;for(auto it=std::sregex_iterator(text.begin(),text.end(),keys);it!=std::sregex_iterator();++it){++count;EXPECT_TRUE(BuiltinBounds().contains((*it)[1].str()))<<(*it)[1];}EXPECT_GT(count,40);
-    EXPECT_EQ(text.find("LogMap("),std::string::npos);EXPECT_EQ(text.find("ImGui::DragScalar("),std::string::npos);EXPECT_EQ(text.find("ImGui::DragInt("),std::string::npos);EXPECT_EQ(text.find("widgets::LogControl("),std::string::npos);
+    const auto helperStart=text.find("bool DrawBoundValue("),helperEnd=text.find("void DrawParameterBoundsPreferences",helperStart);ASSERT_NE(helperStart,std::string::npos);ASSERT_NE(helperEnd,std::string::npos);
+    const auto helper=text.substr(helperStart,helperEnd-helperStart),outsideHelper=text.substr(0,helperStart)+text.substr(helperEnd);
+    EXPECT_NE(helper.find("bounds.Contains(value)"),std::string::npos);
+    EXPECT_EQ(text.find("LogMap("),std::string::npos);EXPECT_EQ(outsideHelper.find("ImGui::DragScalar("),std::string::npos);EXPECT_EQ(text.find("ImGui::DragInt("),std::string::npos);EXPECT_EQ(text.find("widgets::LogControl("),std::string::npos);
     EXPECT_EQ(text.find("ImGui::SliderInt(\""),std::string::npos);EXPECT_EQ(text.find("ImGui::SliderFloat("),std::string::npos);
     const std::regex directKeys(R"re((?:DrawBoundValue|BoundIndex)\("[^"\n]*"\s*,[^;\n]*?,\s*"([^"]+)")re");
     for(auto it=std::sregex_iterator(text.begin(),text.end(),directKeys);it!=std::sregex_iterator();++it)EXPECT_TRUE(BuiltinBounds().contains((*it)[1].str()))<<(*it)[1];
@@ -132,10 +135,13 @@ TEST(ParameterBounds, NumericWidgetKeysAndBatchCatalogHaveBoundsAndNoPhysicalWid
 }
 TEST(ParameterBounds, ExactUiEntryRejectsHardLimitsAndAcceptsOutsideTypicalValues) {
     auto* context=ImGui::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={600,300};io.DeltaTime=1.f/60;io.ConfigDebugHighlightIdConflicts=true;io.Fonts->AddFontDefault();io.Fonts->Build();
-    double value=300;ImVec2 at;
-    const auto frame=[&]{ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({550,250});ImGui::Begin("Bounds exact entry");DrawBoundValue("temperature",value,"temperature_K");at=ImGui::GetItemRectMin();at.x+=60;at.y+=8;ImGui::End();ImGui::Render();EXPECT_EQ(context->DebugDrawIdConflictsCount,0);};
+    double value=300,scale=1;const char* key="temperature_K";bool compact=false;ImVec2 at;
+    const auto frame=[&]{ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({550,250});ImGui::Begin("Bounds exact entry");DrawBoundValue("temperature",value,key,scale,nullptr,"Physical value",true,compact);at=ImGui::GetItemRectMin();at.x+=60;at.y+=8;ImGui::End();ImGui::Render();EXPECT_EQ(context->DebugDrawIdConflictsCount,0);};
     frame();frame();
     const auto type=[&](const char* number){io.AddMousePosEvent(at.x,at.y);frame();io.AddKeyEvent(ImGuiMod_Ctrl,true);frame();io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();io.AddKeyEvent(ImGuiMod_Ctrl,false);frame();EXPECT_TRUE(ImGui::TempInputIsActive(context->ActiveId));io.AddInputCharactersUTF8(number);frame();io.AddKeyEvent(ImGuiKey_Enter,true);frame();io.AddKeyEvent(ImGuiKey_Enter,false);frame();};
-    type("-1");EXPECT_EQ(value,300);type("1000");EXPECT_EQ(value,1000);EXPECT_EQ(DisplayBounds("temperature_K").SliderRange(value).second,1000);
+    for(bool mode:{false,true}) {compact=mode;value=300;frame();frame();type("-1");EXPECT_EQ(value,300);type("1000");EXPECT_EQ(value,1000);EXPECT_EQ(DisplayBounds("temperature_K").SliderRange(value).second,1000);}
+    key="thickness_m";scale=1e6;value=2.7e-9;compact=true;frame();frame();const double original=value;
+    io.AddMousePosEvent(at.x,at.y);frame();io.AddMouseButtonEvent(0,true);frame();io.AddMousePosEvent(at.x+8,at.y);frame();io.AddMouseButtonEvent(0,false);frame();
+    EXPECT_GT(value,original);EXPECT_LT(value,original*1.5);
     ImGui::DestroyContext(context);
 }

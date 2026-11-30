@@ -87,6 +87,7 @@ unsigned Editor::PreviewBuilds() const {unsigned n=0;for(const auto& [key,b]:buf
 void Editor::PreviewPlot(Workflow& w,const EditBuffer& b,const std::string& key,const RevisionRef& compare) {
     w.plotSession.holdFit=b.gesture.has_value();w.plotSession.smoothFit=true;
     const auto& preview=PreviewFor(w,b.value.payload,b.preview);
+    PlotStack stack(w.plotSession.settings,(key+"/stack").c_str(),preview.characteristics.empty()?1:2,w.projectDirty);
     if(const auto entry=computed.find(b.value.payload);entry!=computed.end()) {
         const auto status=w.jobs->TryGetStatus(entry->second.id);
         if(status && (*status==JobStatus::Queued || *status==JobStatus::Running)) {
@@ -94,23 +95,25 @@ void Editor::PreviewPlot(Workflow& w,const EditBuffer& b,const std::string& key,
             if(ImGui::SmallButton("Cancel preview"))(void)w.jobs->RequestCancel(entry->second.id);
         }else if(status && *status!=JobStatus::Completed)ImGui::TextDisabled("Preview unavailable: see Jobs for solver diagnostics.");
     }
-    if(BeginSavedPlot(w.plotSession,key.c_str(),ImVec2(-1,280))) {
+    if(BeginSavedPlot(w.plotSession,key.c_str(),ImVec2(-1,-1))) {
         ImPlot::SetupAxes(preview.xLabel.c_str(),preview.yLabel.c_str());ImPlot::SetupLegend(ImPlotLocation_East,ImPlotLegendFlags_Outside);SetupSavedPlot(w.plotSession,key.c_str());
         if(b.gesture)PlotLine("Before",b.reference);
         PlotLine(preview.title.c_str(),preview);
         if(compare && compare->payload->index()==b.value.payload->index()){auto found=thumbnails.find(compare.get());if(found==thumbnails.end())found=thumbnails.emplace(compare.get(),MakePreview(*compare->payload)).first;PlotLine("Compare",found->second);}
         if(EndSavedPlot(w.plotSession,key.c_str())){w.projectDirty=true;w.RefreshDirty();}
     }
+    if(!preview.characteristics.empty())stack.Next();
     if(!preview.characteristics.empty() && ImGui::BeginTabBar("Asset characteristics")) {
         for(const auto& curve:preview.characteristics)if(ImGui::BeginTabItem(curve.title.c_str())) {
             const auto plotKey=key+"/"+curve.title;
-            if(BeginSavedPlot(w.plotSession,plotKey.c_str(),{-1,150})) {ImPlot::SetupAxes(curve.xLabel.c_str(),curve.yLabel.c_str());PlotLine(curve.title.c_str(),curve);SetupSavedPlot(w.plotSession,plotKey.c_str());(void)EndSavedPlot(w.plotSession,plotKey.c_str());}
+            if(BeginSavedPlot(w.plotSession,plotKey.c_str(),{-1,-1})) {ImPlot::SetupAxes(curve.xLabel.c_str(),curve.yLabel.c_str());PlotLine(curve.title.c_str(),curve);SetupSavedPlot(w.plotSession,plotKey.c_str());(void)EndSavedPlot(w.plotSession,plotKey.c_str());}
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
     }
 }
 void Editor::Inspector(Workflow& w,EditBuffer& b,const std::string& library) {
+    PlotStack controls(w.plotSession.settings,("Asset controls/"+library+"/"+b.source->meta.id).c_str(),1,w.projectDirty,.5f,true);
     auto& s=w.library;const auto& mounted=s.state->libraries.at(library);const bool editable=!mounted.catalog.ReadOnly() && !b.source->meta.locked;const bool busy=s.Busy();
     ImGui::Text("%s  /  v%u  /  %s",b.value.metadata.name.c_str(),b.source->version,Kind(*b.value.payload));
     if(const auto* interface=std::get_if<Interface>(b.value.payload.get());interface && interface->referenceReviewRequired)ImGui::TextColored({1,.75f,.2f,1},"Derive and review the SCAPS interface energy reference before use.");
@@ -119,8 +122,7 @@ void Editor::Inspector(Workflow& w,EditBuffer& b,const std::string& library) {
     if(compareVersion>0){try{compare=mounted.catalog.Find(b.source->meta.id,std::uint32_t(compareVersion));}catch(const Assets::Error&){compareVersion=0;}}
     else if(!s.browser.compareItem.empty())compare=Find(*s.state,library,s.browser.compareItem);
     if(compare && compare->payload->index()!=b.value.payload->index())compare.reset();
-    PreviewPlot(w,b,"Asset preview##library/"+library+"/"+b.source->meta.id,compare);
-    ImGui::BeginChild("Item controls",{0,std::max(150.f,ImGui::GetContentRegionAvail().y-80)},ImGuiChildFlags_Borders);
+
     if(Button("Export table...",!busy && (std::holds_alternative<Profile>(*b.value.payload) || std::holds_alternative<Optical>(*b.value.payload) || std::holds_alternative<Illumination>(*b.value.payload)),"Available for profile, spectrum and absorption data")){
         if(auto path=Dialog(w,[]{return SaveFileDialog({"CSV table","csv"},"asset.csv");})){Request r;r.action=Action::Export;r.libraryId=library;r.itemId=b.source->meta.id;r.path=path->Native();Send(w,std::move(r));}
     }
@@ -215,7 +217,8 @@ void Editor::Inspector(Workflow& w,EditBuffer& b,const std::string& library) {
         for(const auto& use:s.whereUsed)ImGui::TextWrapped("%s / %s / %s — v%u (%s)",use.project.empty()?"Unsaved project":std::filesystem::path(use.project).filename().string().c_str(),use.name.c_str(),use.use.target.c_str(),use.use.source.version,use.use.policy==Assets::UsePolicy::Linked?"linked":"copy");
         ImGui::TextDisabled("Copies retain link-backs. Saved simulation arrays are skipped while indexing.");
     }
-    ImGui::EndChild();
+    controls.Next();
+    PreviewPlot(w,b,"Asset preview##library/"+library+"/"+b.source->meta.id,compare);
 }
 void Editor::Draw(Workflow& w) try {
     auto& s=w.library;auto& browser=s.browser;const bool busy=s.Busy();

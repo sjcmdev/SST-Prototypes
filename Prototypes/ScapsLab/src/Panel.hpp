@@ -9,7 +9,7 @@
 namespace SST {class Application;}
 namespace SST::ScapsLab {
 Bounds DisplayBounds(std::string_view key,double nativeScale=1);
-bool DrawBoundValue(const char* id,double& value,std::string_view key,double nativeScale=1,const void* address=nullptr,const char* label="",bool showUnit=false);
+bool DrawBoundValue(const char* id,double& value,std::string_view key,double nativeScale=1,const void* address=nullptr,const char* label="",bool showUnit=false,bool compact=false);
 void DrawParameterBoundsPreferences(Workflow&);
 void DrawHistory(Workflow &workflow,bool global=false);
 void DrawClearSimulations(Workflow&);

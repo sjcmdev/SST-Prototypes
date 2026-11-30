@@ -64,7 +64,7 @@ def check_run_actions(document):
     stored = run.recalculate_stored_bias()
     assert stored['ok'] and stored['selected_run'] == iv_id
     live = run.recalculate_live('band')
-    assert live['ok'] and live['selected_run'] == ''
+    assert live['ok'] and live['selected_run'] == iv_id
     assert len(live['project']['devices'][0]['history']) == 5
     assert not run.select_bias(99)['ok']
     columns = [dict(id='J0', quantity='J', voltage_V=0)]

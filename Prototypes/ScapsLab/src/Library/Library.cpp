@@ -218,7 +218,7 @@ Preview ComputePreview(const Payload& payload,const scaps_core::ExecutionContext
             if(execution.stop.stop_requested())throw ExecutionCancelled();
             auto model=p;model.illumination=std::get<Device>(payload).value.illumination;model.illumination.enabled=light;
             auto d=make_device_from_project(model);IVSession sweep(d,mesh,p.temperature_K,p.solver,pc);
-            Preview curve;curve.title=light?"Light I-V":"Dark I-V";curve.xLabel="Voltage [V]";curve.yLabel="J [A m^-2]";
+            Preview curve;curve.title=light?"I-V (asset illumination; may be zero)":"Dark I-V";curve.xLabel="Voltage [V]";curve.yLabel="J [A m^-2]";
             for(double bias:voltage){if(execution.stop.stop_requested())throw ExecutionCancelled();const auto point=sweep.next(bias);curve.x.push_back(-point.voltage_V);curve.y.push_back(point.status==SolverStatus::Converged?point.J_total_Am2:NAN);}
             out.characteristics.push_back(std::move(curve));
         }

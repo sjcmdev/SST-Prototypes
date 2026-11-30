@@ -7,6 +7,7 @@
 #include <implot_internal.h>
 #include <thread>
 #include <fstream>
+#include <filesystem>
 #include <iomanip>
 using namespace SST;
 using namespace SST::ScapsLab;
@@ -37,6 +38,7 @@ protected:
     }
     bool Click(Panel& panel,const char* label,const char* scope="",const char* inner=nullptr) {
         Frame(panel,1100);Frame(panel,1100);const auto* window=ImGui::FindWindowByName("Polish UI");
+        if(std::string_view(label)!="Cancel" && std::string_view(label)!="Clear simulations")for(const auto* child:GImGui->Windows)if(child->RootWindow==window && std::string_view(child->Name).find(label==std::string_view("Recalculate")?"Run toolbar":"controls")!=std::string_view::npos && child->Active){window=child;break;}
         auto seed=*scope?ImHashStr(scope,0,window->ID):window->ID;if(inner)seed=ImHashStr(inner,0,seed);const auto id=ImHashStr(label,0,seed);auto& io=ImGui::GetIO();
         for(float y=35;y<900;y+=4)for(float x=10;x<1000;x+=8){io.AddMousePosEvent(x,y);Frame(panel,1100);Frame(panel,1100);if(GImGui->HoveredId==id){io.AddMouseButtonEvent(0,true);Frame(panel,1100);io.AddMouseButtonEvent(0,false);Frame(panel,1100);return true;}}
         return false;
@@ -111,7 +113,7 @@ TEST_F(PolishUi,SingleShotsAppendUpdateInPlaceAndUndoTypedResults) {
     Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);
     EXPECT_FALSE(w.Exec(Cmd::UpdateSingleShot::With()).value("ok",true));
     for(int i=0;i<3;++i){ASSERT_TRUE(w.Exec(Cmd::SingleShot::Make()).value("ok",false));Finish(w);}
-    auto& d=w.Current();ASSERT_EQ(d.history.size(),3u);const auto first=d.RunResult(d.history.front().at("run_id"));
+    auto& d=w.Current();ASSERT_EQ(d.history.size(),3u);const auto untouched=d.history.back().at("run_id");const auto first=d.RunResult(untouched);
     const auto id=d.selectedRun;const auto old=d.RunResult(id);const auto colour=d.history.back().at("colour");
     auto draft=CreateRef<ProjectDraft>(*d.draft);draft->project.temperature_K=325;
     ASSERT_TRUE(w.Exec(Cmd::EditDocument::Make(draft,"")).value("ok",false));
@@ -120,7 +122,7 @@ TEST_F(PolishUi,SingleShotsAppendUpdateInPlaceAndUndoTypedResults) {
     ASSERT_TRUE(w.Dispatch({{"operation","update_current_single_shot"}}).value("ok",false));Finish(w);
     const auto updated=d.RunResult(id);EXPECT_NE(updated,old);EXPECT_DOUBLE_EQ(updated->snapshot->project.temperature_K,325);
     EXPECT_EQ(d.history.size(),3u);EXPECT_EQ(d.selectedRun,id);EXPECT_EQ(d.history.back().at("colour"),colour);EXPECT_EQ(w.projectUndo.GetUndoDepth(),depth+1);
-    EXPECT_EQ(d.RunResult(d.history.front().at("run_id")),first);
+    EXPECT_EQ(d.RunResult(untouched),first);
     ASSERT_TRUE(w.Exec(Cmd::Undo::With()).value("ok",false));EXPECT_EQ(d.RunResult(id),old);
     EXPECT_EQ(d.result.typed(),updated);EXPECT_FALSE(d.Stale());
     ASSERT_TRUE(w.Exec(Cmd::Redo::With()).value("ok",false));EXPECT_EQ(d.RunResult(id),updated);
@@ -230,11 +232,11 @@ TEST_F(PolishUi,ControlPanelRecalculatesLiveWithoutStoring) {
     ASSERT_TRUE(Click(panel,"Recalculate"));Finish(w);
     EXPECT_TRUE(w.response.value("ok",false))<<w.status;EXPECT_TRUE(w.Current().history.empty());EXPECT_TRUE(w.Current().selectedRun.empty());EXPECT_FALSE(w.Current().Iv()->points.empty());
 }
-TEST_F(PolishUi,ControlPanelFooterRemainsReachableInNarrowDock) {
+TEST_F(PolishUi,ControlPanelToolbarScrollsInNarrowDock) {
     Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);Panel panel(&w,4);Frame(panel,190);Frame(panel,190);
-    const auto id=ImGui::FindWindowByName("Polish UI")->GetID("Run all checked");bool found=false;auto& io=ImGui::GetIO();
-    for(float y=40;y<930 && !found;y+=4){io.AddMousePosEvent(45,y);Frame(panel,190);Frame(panel,190);found=GImGui->HoveredId==id;}
-    EXPECT_TRUE(found);
+    ImGuiWindow* toolbar=nullptr;for(auto* child:GImGui->Windows)if(std::string_view(child->Name).find("Run toolbar")!=std::string_view::npos)toolbar=child;
+    ASSERT_NE(toolbar,nullptr);EXPECT_GT(toolbar->ScrollMax.x,0);EXPECT_TRUE(toolbar->ScrollbarX);EXPECT_LT(toolbar->Size.y,3*ImGui::GetFrameHeightWithSpacing());
+    toolbar->Scroll.x=toolbar->ScrollMax.x;Frame(panel,190);EXPECT_GT(toolbar->Scroll.x,0);
 }
 TEST_F(PolishUi,PlotCtrlPCapturesLiveWithoutAddingComputeButtons) {
     Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);ASSERT_TRUE(w.Exec(Cmd::RecalculateLive::Make(ActionKind::Iv)).value("ok",false));Finish(w);
@@ -261,6 +263,7 @@ TEST_F(PolishUi,BatchKeepsReadableNumericColumnsInNarrowDock) {
         for(int f=0;f<3;++f)Frame(panel,width);
         const auto* window=ImGui::FindWindowByName("Polish UI");ASSERT_NE(window,nullptr);
         const auto* table=GImGui->Tables.GetByKey(ImHashStr("Batch parameter table",0,window->ID));ASSERT_NE(table,nullptr);
+        EXPECT_LE(table->RowPosY2-table->RowPosY1,ImGui::GetFrameHeight()+2*ImGui::GetStyle().CellPadding.y+1);
         for(int col:{2,3})EXPECT_GE(table->Columns[col].WidthGiven,150.f);
         EXPECT_GE(table->Columns[4].WidthGiven,60.f);EXPECT_TRUE(table->Flags&ImGuiTableFlags_ScrollX);
     }
@@ -290,7 +293,7 @@ TEST_F(PolishUi,IvRunningAndPreviewStatusStaysAboveEveryLegendPosition) {
         ASSERT_NE(plot,nullptr);ASSERT_GT(plot->Items.GetLegendCount(),0);
         int header=0;
         const auto orange=ImGui::ColorConvertFloat4ToU32(LiveCurveColour);
-        for(const auto& v:window->DrawList->VtxBuffer) {
+        for(const auto* child:GImGui->Windows)if(child->RootWindow==window)for(const auto& v:child->DrawList->VtxBuffer) {
             if(v.col==orange && v.pos.y<plot->FrameRect.Min.y){++header;EXPECT_FALSE(plot->Items.Legend.Rect.Contains(v.pos));}
             EXPECT_NE(v.col,IM_COL32(255,140,25,230));
         }
@@ -410,7 +413,8 @@ TEST_F(PolishUi,FlatBandSliderTakeoverIsOneUndoGesture) {
         const double derived=-scaps_core::equilibrium_contact_bc(device.contact_left,mesh.nodes[node],draft->project.temperature_K,pc,defects).psi_V;
         Panel panel(&w,2);Frame(panel,1100);Frame(panel,1100);
         const auto depth=w.Current().undo.GetUndoDepth();const auto* window=ImGui::FindWindowByName("Polish UI");
-        const auto row=ImHashStr("phi_m",0,ImHashStr("Contact work function",0,ImHashStr(side,0,window->ID)));const auto table=ImHashStr("phi_m",0,row);const auto id=ImHashStr("##value",0,table);
+        ImGuiID seed=0;for(const auto* child:GImGui->Windows)if(child->ParentWindow==window && std::string_view(child->Name).find("controls")!=std::string_view::npos)seed=child->ID;ASSERT_NE(seed,0u);
+        const auto table=ImHashStr("Contact work function",0,ImHashStr(side,0,seed));const auto id=ImHashStr("##value",0,ImHashStr("##phi_m",0,table));
         auto& io=ImGui::GetIO();ImVec2 at;bool found=false;
         for(float y=60;y<800 && !found;y+=6){io.AddMousePosEvent(700,y);Frame(panel,1100);Frame(panel,1100);if(GImGui->HoveredId==id){at={700,y};found=true;}}
         ASSERT_TRUE(found)<<side;io.AddKeyEvent(ImGuiMod_Shift,true);Frame(panel,1100);io.AddMouseButtonEvent(0,true);Frame(panel,1100);
@@ -602,8 +606,64 @@ TEST_F(PolishUi,ContactsKeepShortControlsOnOneRowInNarrowDock) {
     Frame(panel,275);Frame(panel,275);
     const auto* window=ImGui::FindWindowByName("Polish UI");
     for(const auto* side:{"left","right"}) {
-        const auto id=ImHashStr("Contact work function",0,ImHashStr(side,0,window->ID));
+        ImGuiID seed=0;for(const auto* child:GImGui->Windows)if(child->ParentWindow==window && std::string_view(child->Name).find("controls")!=std::string_view::npos)seed=child->ID;ASSERT_NE(seed,0u);
+        const auto id=ImHashStr("Contact work function",0,ImHashStr(side,0,seed));
         const auto* table=GImGui->Tables.GetByKey(id);ASSERT_NE(table,nullptr);
         EXPECT_LE(table->OuterRect.GetHeight(),2*ImGui::GetFrameHeightWithSpacing());
     }
+}
+
+TEST_F(PolishUi,ControlsDividerDragsAndPersists) {
+    PlotSettings settings;bool dirty=false;ImVec2 divider;
+    const auto frame=[&] {
+        ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({900,800});ImGui::Begin("Controls stack");
+        {PlotStack stack(settings,"controls-test",2,dirty,.5f,true);ImGui::TextUnformatted("Controls");
+         stack.Next();divider=ImGui::GetCurrentWindow()->Pos;ImGui::TextUnformatted("Plot A");stack.Next();ImGui::TextUnformatted("Plot B");}
+        ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    };
+    frame();frame();const float before=settings.stacks["controls-test"].controlsHeight;
+    // First plot child starts immediately below the eight-pixel divider.
+    auto& io=ImGui::GetIO();io.AddMousePosEvent(divider.x+100,divider.y-8);frame();frame();
+    io.AddMouseButtonEvent(0,true);frame();io.AddMousePosEvent(io.MousePos.x,io.MousePos.y+40);frame();io.AddMouseButtonEvent(0,false);frame();
+    EXPECT_GT(settings.stacks["controls-test"].controlsHeight,before);EXPECT_TRUE(dirty);
+    PlotSettings restored;restored.Read(settings.Write());EXPECT_EQ(restored.stacks,settings.stacks);
+}
+TEST_F(PolishUi,RecalculateAndNewShotKeepStoredSelection) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);w.autoRecalculate=w.autoRecalculateBand=false;
+    ASSERT_TRUE(w.Exec(Cmd::SingleShot::Make()).value("ok",false));Finish(w);
+    const auto run=w.Current().selectedRun;ASSERT_FALSE(run.empty());w.project.ui["results_action"]="iv";
+    w.Current().selectedAttempt=1;w.Current().selectedMember=0;
+    ASSERT_TRUE(w.Exec(Cmd::RecalculateLive::Make(ActionKind::Iv)).value("ok",false));
+    EXPECT_EQ(w.Current().selectedRun,run);Finish(w);EXPECT_EQ(w.Current().selectedRun,run);
+    ASSERT_TRUE(w.Exec(Cmd::SingleShot::Make()).value("ok",false));Finish(w);
+    EXPECT_EQ(w.Current().selectedRun,run);EXPECT_EQ(w.Current().selectedAttempt,1);EXPECT_EQ(w.Current().selectedMember,0);EXPECT_EQ(w.project.ui.at("results_action"),"iv");
+    ASSERT_TRUE(w.Exec(Cmd::CaptureLive::Make(ActionKind::Iv)).value("ok",false));EXPECT_EQ(w.Current().selectedRun,run);EXPECT_EQ(w.Current().selectedAttempt,1);
+}
+
+TEST_F(PolishUi,PureLiveBandRevisionKeepsTreeLayoutAndState) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));Small(w);w.autoRecalculate=w.autoRecalculateBand=false;Panel tree(&w,0);
+    Frame(tree,1100);Frame(tree,1100);const auto* window=ImGui::FindWindowByName("Polish UI");
+    const auto height=window->ContentSize.y;const auto nodes=window->StateStorage.Data.Size;const auto draft=w.Current().draft;
+    ASSERT_TRUE(w.Exec(Cmd::RecalculateLive::Make(ActionKind::Band)).value("ok",false));Frame(tree,1100);
+    EXPECT_EQ(window->ContentSize.y,height);EXPECT_EQ(window->StateStorage.Data.Size,nodes);
+    Finish(w);Frame(tree,1100);EXPECT_EQ(window->ContentSize.y,height);EXPECT_EQ(window->StateStorage.Data.Size,nodes);EXPECT_EQ(w.Current().draft,draft);
+}
+TEST(PlotStackSites,EveryOwnerPlotUsesSharedStack) {
+    const auto source=std::filesystem::path(__FILE__).parent_path().parent_path()/"src";
+    const auto read=[](const auto& file){std::ifstream input(file);return std::string(std::istreambuf_iterator<char>(input),{});};
+    const auto panel=read(source/"Panel.cpp");const auto library=read(source/"Library"/"LibraryUi.cpp");ASSERT_FALSE(panel.empty());ASSERT_FALSE(library.empty());
+    for(const char* site:{"Contacts/","Illumination/","Absorption/","DefectPreview/","Results/","DltsControls/","DLTS controls/","DLCP/","Compare/","Recorder/","ResultsBrowser/","BatchPlots/","GenerationRecombination/"})EXPECT_NE(panel.find(site),std::string::npos)<<site;
+    EXPECT_NE(library.find("PlotStack stack"),std::string::npos);
+    for(const char* title:{"Contact work functions","Light I-V","QE history","Absorption preview","Nt(E) and occupancy","DLTS protocol preview","DLCP density","DLCP capacitance fit","I-V compare","Recorder vs parameter","Stored Actions","Stored scalars","Stored profiles","Batch I-V running","Batch I-V overlay","G(x), R(x)","Integrated loss breakdown"}) {
+        const auto plot=panel.find(std::string("BeginSavedPlot(*w,\"")+title+"\"");ASSERT_NE(plot,std::string::npos)<<title;
+        const auto method=panel.rfind("Panel::",plot);const auto block=panel.substr(method==std::string::npos?0:method,plot-(method==std::string::npos?0:method));
+        EXPECT_NE(block.find("stack.Next()"),std::string::npos)<<title;
+    }
+}
+
+TEST_F(PolishUi,ControlsWithoutPlotUseAvailableHeight) {
+    PlotSettings settings;bool dirty=false;
+    ImGui::NewFrame();ImGui::SetNextWindowSize({900,800});ImGui::Begin("Controls only");
+    {PlotStack stack(settings,"empty-recorder",0,dirty,.5f,true);EXPECT_GT(ImGui::GetCurrentWindow()->Size.y,600);ImGui::TextUnformatted("Full configuration");}
+    ImGui::End();ImGui::Render();EXPECT_FALSE(dirty);
 }

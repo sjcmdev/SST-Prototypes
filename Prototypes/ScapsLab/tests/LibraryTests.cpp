@@ -34,7 +34,7 @@ TEST(LibraryPreview,DeviceHasDarkAndLightCurvesUsingItsIllumination) {
     p.illumination.mode="uniform";p.illumination.uniform_generation_m3s=1e27;
     const auto preview=Lib::ComputePreview(Lib::Device{p},scaps_core::ExecutionContext{{},1,{}});
     const auto dark=std::find_if(preview.characteristics.begin(),preview.characteristics.end(),[](const auto& curve){return curve.title=="Dark I-V";});
-    const auto light=std::find_if(preview.characteristics.begin(),preview.characteristics.end(),[](const auto& curve){return curve.title=="Light I-V";});
+    const auto light=std::find_if(preview.characteristics.begin(),preview.characteristics.end(),[](const auto& curve){return curve.title=="I-V (asset illumination; may be zero)";});
     ASSERT_NE(dark,preview.characteristics.end());ASSERT_NE(light,preview.characteristics.end());
     ASSERT_EQ(dark->x.size(),21u);EXPECT_EQ(dark->x,light->x);EXPECT_EQ(dark->x.front(),0);EXPECT_EQ(dark->x.back(),1);
     ASSERT_TRUE(std::isfinite(dark->y.front()));ASSERT_TRUE(std::isfinite(light->y.front()));EXPECT_NE(dark->y.front(),light->y.front());

@@ -324,7 +324,7 @@ void ShotBar(Workflow &w,const std::string &kind,const char* plotTitle=nullptr) 
     ImGui::PushID("plot-toolbar");ImGui::PushID(plotTitle?plotTitle:kind.c_str());
     auto& device=w.Current();
     const auto owner=*std::find_if(w.project.devices.begin(),w.project.devices.end(),[&](const auto& p){return p.get()==&device;}); // Commands may replace the selected device.
-    if(ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_P,ImGuiInputFlags_RouteFocused) && !w.Busy())(void)w.Exec(Cmd::CaptureLive::Make(kind=="band"?ActionKind::Band:kind=="cv"?ActionKind::Cv:kind=="cf"?ActionKind::Cf:kind=="qe"?ActionKind::Qe:ActionKind::Iv));
+    if(ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_P,ImGuiInputFlags_RouteFocused|ImGuiInputFlags_RouteFromRootWindow) && !w.Busy())(void)w.Exec(Cmd::CaptureLive::Make(kind=="band"?ActionKind::Band:kind=="cv"?ActionKind::Cv:kind=="cf"?ActionKind::Cf:kind=="qe"?ActionKind::Qe:ActionKind::Iv));
     if(kind!="iv") {
         const char* title=plotTitle?plotTitle:kind=="band"?"Bands / contacts":kind=="cv"?"C-V":kind=="cf"?"C-f":"QE history";
         auto& log=w.plotSession.settings.plots[title].log[ImAxis_Y1];
@@ -618,13 +618,13 @@ double PlotCacheSum() {
     for(const auto &e:Cache().entries)for(const auto &l:e.lines){add(l.x);add(l.y);}
     return sum;
 }
-void DrawClearSimulations(Workflow& w) {
+static void DrawClearSimulations(Workflow& w,bool button) {
     const auto count=w.StoredSimulationCount();
-    ImGui::BeginDisabled(w.AnyActive() || count==0);
+    if(button) {ImGui::BeginDisabled(w.AnyActive() || count==0);
     if(ImGui::Button("Clear all simulations..."))w.clearSimulations=true;
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip(w.AnyActive()?"Wait for running simulations or stop them first.":"Remove Single shot, Quick batch, Batch and Capture live runs from all devices, including pinned runs. One Undo restores them.");
     if(ImGui::BeginPopupContextItem("simulation-history-menu")){if(ImGui::MenuItem("Clear all simulations..."))w.clearSimulations=true;ImGui::EndPopup();}
-    ImGui::EndDisabled();
+    ImGui::EndDisabled();}
     if(count==0)w.clearSimulations=false;
     if(w.clearSimulations) {
         ImGui::Text("Remove %zu stored simulation%s from all devices?",count,count==1?"":"s");
@@ -634,6 +634,7 @@ void DrawClearSimulations(Workflow& w) {
         ImGui::EndDisabled();ImGui::SameLine();if(ImGui::Button("Cancel"))w.clearSimulations=false;
     }
 }
+void DrawClearSimulations(Workflow& w) {DrawClearSimulations(w,true);}
 void DrawHistory(Workflow &w,bool global) {
     ImGui::PushID(global?"global-history":"device-history");
     DrawClearSimulations(w);
@@ -796,13 +797,17 @@ Bounds DisplayBounds(std::string_view key,double scale) {
     bounds.hardMin*=factor;bounds.hardMax*=factor;bounds.softMin*=factor;bounds.softMax*=factor;bounds.step*=factor;
     return bounds;
 }
-bool DrawBoundValue(const char* id,double& native,std::string_view key,double scale,const void* address,const char* label,bool showUnit) {
+bool DrawBoundValue(const char* id,double& native,std::string_view key,double scale,const void* address,const char* label,bool showUnit,bool compact) {
     const auto bounds=DisplayBounds(key,scale);const double before=native;double value=native*scale;
     const auto [lo,hi]=bounds.SliderRange(value);const bool logarithmic=bounds.scale==ParameterScale::Log;
     const auto format=bounds.format+(showUnit?" "+bounds.displayUnit:std::string{});
     const float warningWidth=!bounds.Typical(value) && bounds.Contains(value)?ImGui::GetFontSize()+ImGui::GetStyle().ItemSpacing.x:0;
     bool changed=false;const bool scoped=std::string_view(id)!="##number";if(scoped)ImGui::PushID(id);ImGui::BeginGroup();
-    if(logarithmic) {
+    if(compact) {
+        ImGui::SetNextItemWidth(-1-warningWidth);
+        changed=ImGui::DragScalar("##value",ImGuiDataType_Double,&value,float(value!=0?std::abs(value)*.01:bounds.softMin>0?bounds.softMin*.01:bounds.step),&bounds.hardMin,&bounds.hardMax,("%.6g "+bounds.displayUnit).c_str(),ImGuiSliderFlags_NoRoundToFormat);TrackGesture();
+        SweepMenu(address,std::string(key).c_str(),scale,label);
+    }else if(logarithmic) {
         bool zero=value==0;
         if(bounds.hardMin==0) {ImGui::TextUnformatted("Zero");ImGui::SameLine();changed=ImGui::Checkbox("##zero",&zero);TrackGesture();ImGui::SameLine();}
         double v=value>0?value:bounds.softMin,m=1;int e=0;SplitMantissaExponent(v,m,e);
@@ -810,13 +815,13 @@ bool DrawBoundValue(const char* id,double& native,std::string_view key,double sc
         ImGui::BeginDisabled(zero);const float gap=ImGui::GetStyle().ItemSpacing.x;
         const float available=ImGui::GetContentRegionAvail().x-warningWidth;
         const float valueWidth=ImGui::GetFontSize()*6,exponentWidth=ImGui::GetFontSize()*(showUnit?5:3);
-        const bool wrap=available<valueWidth+exponentWidth+gap;
-        ImGui::SetNextItemWidth(std::max(valueWidth,wrap?available:(available-gap)*.6f));
+        const bool wrap=false;
+        ImGui::SetNextItemWidth(std::max(1.f,(available-gap)*.6f));
         if(Slide("##mantissa",m,{mantissa.softMin,mantissa.softMax,false,bounds.step/std::pow(10.,e)},zero?"0":bounds.format.c_str())) {
             changed=true;v=(m<1 || m>=10)?m:m*std::pow(10.,e);
         }
         TrackGesture();SweepMenu(address,std::string(key).c_str(),scale,label,SweepComponent::Mantissa);if(!wrap)ImGui::SameLine();
-        double exponent=e;ImGui::SetNextItemWidth(std::max(exponentWidth,wrap?available:available-gap-std::max(valueWidth,(available-gap)*.6f)));
+        double exponent=e;ImGui::SetNextItemWidth(std::max(1.f,(available-gap)*.4f));
         if(ImGui::SliderScalar("##exponent",ImGuiDataType_Double,&exponent,&emin,&emax,zero?"0":(showUnit?"x 10^%.0f "+bounds.displayUnit:std::string("10^%.0f")).c_str())) {
             changed=true;v=m*std::pow(10.,exponent);
         }
@@ -921,6 +926,33 @@ bool Panel::RunActions(ProjectDraft& draft) {
     const auto source=w->Current().runPlan;auto plan=CreateRef<RunPlan>(*source);bool changed=false;
     plan->actions[1].onEdit |=w->autoRecalculate;plan->actions[0].onEdit |=w->autoRecalculateBand;
     const auto& labels=simulationLabels;
+    std::string error;try {ValidateRunPlan(*plan,draft);}catch(const std::exception& e){error=e.what();}
+    ImGui::BeginChild("Run toolbar",{0,ImGui::GetFrameHeightWithSpacing()+ImGui::GetStyle().ScrollbarSize},ImGuiChildFlags_None,ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::BeginDisabled(w->Busy() || !error.empty());
+    if(ImGui::Button("Single shot"))Do(Cmd::SingleShot::Make(plan));w->tutorialOverlay.Item("scapslab.Run","run");
+    ImGui::EndDisabled();
+    const char* update="Update###update-single-shot";
+    ImGui::SameLine();
+    ImGui::BeginDisabled(w->Busy() || !w->CanUpdateSingleShot());
+    if(ImGui::Button(update))Do(Cmd::UpdateSingleShot::With());
+    ImGui::EndDisabled();
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip(w->Busy()?"Wait for the current calculation or stop it first.":!w->CanUpdateSingleShot()?"Select a stored Single shot in Results to update it.":"Replace the selected Single shot with the current draft. One Undo restores it.");
+    ImGui::SameLine();ImGui::BeginDisabled(w->Busy());
+    const auto action=plan->actions[std::clamp(selectedAction,0,int(plan->actions.size())-1)].kind;
+    if(ImGui::Button("Recalculate")){if(!w->Current().selectedRun.empty() && action==ActionKind::Band)RecalculateThisBias(*w);else Do(Cmd::RecalculateLive::Make(action));}
+    ImGui::SameLine();if(ImGui::Button("Capture live"))Do(Cmd::CaptureLive::Make(action));
+    ImGui::SameLine();if(ImGui::Button("Run all checked"))Do(Cmd::RunAll::With());
+    ImGui::EndDisabled();ImGui::SameLine();
+    if(ImGui::Button(ICON_FA_CARET_DOWN "##simulation-actions"))ImGui::OpenPopup("simulation-actions");
+    if(ImGui::BeginPopup("simulation-actions")){    ImGui::TextUnformatted("Pause after Action");ImGui::SameLine();changed|=ImGui::Checkbox("##pause-action",&plan->pauseAfterAction);
+    SameLineFor("Member []");ImGui::TextUnformatted("Member");ImGui::SameLine();changed|=ImGui::Checkbox("##pause-member",&plan->pauseAfterMember);
+    if(changed && (plan->pauseAfterAction!=source->pauseAfterAction || plan->pauseAfterMember!=source->pauseAfterMember))Do(Cmd::SetRunPlan::Make(plan,std::to_string(gesture)));
+DrawClearSimulations(*w);ImGui::BeginDisabled(w->AnyActive());if(ImGui::Button("Clear unpinned"))Do(Cmd::ClearHistory::With({{"scope","all"}}));ImGui::EndDisabled();ImGui::EndPopup();}
+    ImGui::SameLine();
+    if(ImGui::Button("Results"))w->focusView=18;
+    if(const auto op=w->ActiveOp();op && op->paused) {if(ImGui::Button("Resume"))Do(Cmd::ResumeRun::With());}
+
+    ImGui::EndChild();
     const bool conditions=Number("Temperature [K]",draft.project.temperature_K,"temperature_K");w->tutorialOverlay.Item("scapslab.Run","temperature");
     ImGui::TextWrapped("Voltage: left minus right. Include selects Single shot; On edit updates Live without storing Results.");
     if(actionSource.lock()!=source) {
@@ -1013,35 +1045,12 @@ bool Panel::RunActions(ProjectDraft& draft) {
     }
     ImGui::PopID();ImGui::EndPopup();
     }
-    std::string error;try {ValidateRunPlan(*plan,draft);for(const auto& state:actionEditors)if(!state.error.empty())throw std::invalid_argument(state.error);}catch(const std::exception& e){error=e.what();}
+    error.clear();try {ValidateRunPlan(*plan,draft);for(const auto& state:actionEditors)if(!state.error.empty())throw std::invalid_argument(state.error);}catch(const std::exception& e){error=e.what();}
     if(changed && error.empty()) {Do(Cmd::SetRunPlan::Make(plan,std::to_string(gesture)));actionSource=plan;}
     else if(changed) { // Include may be empty while editing; invalid range text stays local until corrected.
         try {for(const auto& next:plan->actions)if(next.range)(void)SweepValues(*next.range);Do(Cmd::SetRunPlan::Make(plan,std::to_string(gesture)));actionSource=plan;}catch(const std::exception&){}
     }
     if(!error.empty())ImGui::TextWrapped("%s",error.c_str());
-    ImGui::BeginDisabled(w->Busy() || !error.empty());
-    if(ImGui::Button("Single shot"))Do(Cmd::SingleShot::Make(plan));w->tutorialOverlay.Item("scapslab.Run","run");
-    ImGui::EndDisabled();
-    const char* update=ImGui::GetContentRegionAvail().x<ImGui::CalcTextSize("Update current single shot").x+ImGui::GetStyle().FramePadding.x*2?"Update current\nsingle shot###update-single-shot":"Update current single shot###update-single-shot";
-    SameLineFor(update);
-    ImGui::BeginDisabled(w->Busy() || !w->CanUpdateSingleShot());
-    if(ImGui::Button(update))Do(Cmd::UpdateSingleShot::With());
-    ImGui::EndDisabled();
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip(w->Busy()?"Wait for the current calculation or stop it first.":!w->CanUpdateSingleShot()?"Select a stored Single shot in Results to update it.":"Replace the selected Single shot with the current draft. One Undo restores it.");
-    ImGui::BeginDisabled(w->Busy());
-    const auto action=plan->actions[std::clamp(selectedAction,0,int(plan->actions.size())-1)].kind;
-    if(ImGui::Button("Recalculate")){if(!w->Current().selectedRun.empty() && action==ActionKind::Band)RecalculateThisBias(*w);else Do(Cmd::RecalculateLive::Make(action));}
-    SameLineFor("Capture live");if(ImGui::Button("Capture live"))Do(Cmd::CaptureLive::Make(action));
-    SameLineFor("Run all checked");if(ImGui::Button("Run all checked"))Do(Cmd::RunAll::With());
-    ImGui::EndDisabled();SameLineFor(ICON_FA_CARET_DOWN);
-    if(ImGui::Button(ICON_FA_CARET_DOWN "##simulation-actions"))ImGui::OpenPopup("simulation-actions");
-    if(ImGui::BeginPopup("simulation-actions")){DrawClearSimulations(*w);ImGui::BeginDisabled(w->AnyActive());if(ImGui::Button("Clear unpinned"))Do(Cmd::ClearHistory::With({{"scope","all"}}));ImGui::EndDisabled();ImGui::EndPopup();}
-    SameLineFor("Results");
-    if(ImGui::Button("Results"))w->focusView=18;
-    ImGui::TextUnformatted("Pause after Action");ImGui::SameLine();changed|=ImGui::Checkbox("##pause-action",&plan->pauseAfterAction);
-    SameLineFor("Member []");ImGui::TextUnformatted("Member");ImGui::SameLine();changed|=ImGui::Checkbox("##pause-member",&plan->pauseAfterMember);
-    if(changed && (plan->pauseAfterAction!=source->pauseAfterAction || plan->pauseAfterMember!=source->pauseAfterMember))Do(Cmd::SetRunPlan::Make(plan,std::to_string(gesture)));
-    if(const auto op=w->ActiveOp();op && op->paused) {if(ImGui::Button("Resume"))Do(Cmd::ResumeRun::With());}
     return conditions;
 }
 void Panel::RenderContent() {
@@ -1189,9 +1198,11 @@ void Panel::RenderContent() {
             changed|=Number("Electron mobility [cm^2/(V s)]",m.mu_n_m2Vs,"mu_n_m2_V_s",1e4); changed|=Number("Hole mobility [cm^2/(V s)]",m.mu_p_m2Vs,"mu_p_m2_V_s",1e4);
             changed|=Number("Donors [cm^-3]",l.Nd_m3,"Nd_m3",1e-6); changed|=Number("Acceptors [cm^-3]",l.Na_m3,"Na_m3",1e-6);
         } else if(view==2) {
+            PlotStack stack(w->plotSession.settings,("Contacts/"+std::to_string(GetId())).c_str(),1,w->projectDirty,.5f,true);
+
             const bool escapeTakeover=contactTakeoverId && !ImGui::GetActiveID() && GImGui->ActiveIdPreviousFrame==contactTakeoverId && ImGui::IsKeyPressed(ImGuiKey_Escape,false);
             if(contactTakeoverId && ImGui::GetActiveID()!=contactTakeoverId && !escapeTakeover){contactTakeoverId=0;contactTakeoverSide.clear();}
-            HelpMarker(contactStatus.empty()?"Drag phi_m to take over automatic flat band.":contactStatus.c_str());
+
             const auto contactDevice=scaps_core::make_device_from_project(draft.project);
             std::vector<double> boundaries{contactDevice.layers.front().x_start_m};for(const auto& layer:contactDevice.layers)boundaries.push_back(layer.x_end_m);
             const auto contactMesh=scaps_core::mesh_from_coordinates(contactDevice,boundaries);
@@ -1211,38 +1222,40 @@ void Panel::RenderContent() {
                 const double phiS=-scaps_core::equilibrium_contact_bc(neutral,contactMesh.nodes[node],draft.project.temperature_K,contactConstants,defects).psi_V;
                 double phi=flat?phiS:c.phi_m_eV;
                 const bool cancelTakeover=!flat && contactTakeoverId && contactTakeoverSide==side && ImGui::IsKeyPressed(ImGuiKey_Escape,false);
-                if(NumberControl("phi_m",phi,"phi_m_eV",1.,&c.phi_m_eV,true)){if(flat){contactTakeoverId=ImGui::GetActiveID();contactTakeoverSide=side;}c.phi_m_eV=phi;c.flat_band=false;changed=true;if(flat)w->status=contactStatus=std::string(side)+" phi_m took over flat band.";}
+                ImGui::TextUnformatted("phi_m");ImGui::SameLine();if(DrawBoundValue("##phi_m",phi,"phi_m_eV",1.,&c.phi_m_eV,"phi_m",true)){if(flat){contactTakeoverId=ImGui::GetActiveID();contactTakeoverSide=side;}c.phi_m_eV=phi;c.flat_band=false;changed=true;if(flat)w->status=contactStatus=std::string(side)+" phi_m took over flat band.";}
                 if(cancelTakeover){Do(Cmd::Undo::With());draft=*w->Current().draft;changed=false;contactTakeoverId=0;contactTakeoverSide.clear();if(c.flat_band.value_or(false))w->status=contactStatus="phi_m takeover cancelled.";}
                 if(contactRow)ImGui::EndTable();
-                if(flat) HelpMarker("Derived phi_m: drag to take over and disable Flat band.");
-                else {
+                if(flat) {ImGui::TextDisabled("phi_s %.3f eV -> flat band",phiS);}
+                if(!flat) {
                     const auto& boundary=contactMesh.nodes[node];const double net=boundary.Nd_m3-boundary.Na_m3;
                     const double barrier=net>=0?c.phi_m_eV-phiS:phiS-c.phi_m_eV;
-                    if(barrier>1e-3) ImGui::TextColored(ImVec4(1.f,.7f,.3f,1.f),"semiconductor phi_s = %.3f eV -> barrier %.3f eV (depleting, Schottky-like)",phiS,barrier);
-                    else ImGui::TextColored(ImVec4(.5f,.9f,.5f,1.f),"semiconductor phi_s = %.3f eV -> barrier %.3f eV (ohmic, no depletion)",phiS,barrier);
-                    if(!c.flat_band.has_value()) ImGui::TextDisabled("flat_band not set: engine default (ohmic only when phi_m is on the ohmic side of phi_s).");
+                    if(barrier>1e-3) ImGui::TextColored(ImVec4(1.f,.7f,.3f,1.f),"phi_s %.3f -> barrier %.3f eV (depleting)",phiS,barrier);
+                    else ImGui::TextColored(ImVec4(.5f,.9f,.5f,1.f),"phi_s %.3f -> barrier %.3f eV (ohmic)",phiS,barrier);
+
                 }
                 const bool velocityRow=ImGui::BeginTable("Contact velocities",2,ImGuiTableFlags_SizingStretchSame);
                 if(velocityRow)ImGui::TableNextRow();
                 for(const auto *key:{"Sn_m_s","Sp_m_s"}) {
                     if(velocityRow)ImGui::TableNextColumn();
                     ImGui::PushID(key); auto& velocity=std::string_view(key)=="Sn_m_s"?c.Sn_mps:c.Sp_mps;bool infinite=std::isinf(velocity);
-                    if(Toggle(key==std::string("Sn_m_s")?"Infinite Sn [m/s]":"Infinite Sp [m/s]",infinite)) {velocity=infinite?INFINITY:1e5;changed=true;}
-                    
-                    if(!infinite) changed|=Number(std::string_view(key)=="Sn_m_s"?"Sn":"Sp",velocity,key,1,true);
-                    else HelpMarker("S is infinite: clear the toggle to edit velocity [m/s]."); ImGui::PopID();
+                    ImGui::TextUnformatted(std::string_view(key)=="Sn_m_s"?"Sn":"Sp");ImGui::SameLine();
+                    ImGui::TextUnformatted("inf");ImGui::SameLine();
+                    if(ImGui::Checkbox("##infinite",&infinite)){velocity=infinite?INFINITY:1e5;changed=true;}TrackGesture();ImGui::SameLine();
+                    if(!infinite)changed|=DrawBoundValue("##velocity",velocity,key,1,nullptr,key,true);
+                    else {ImGui::TextDisabled("infinite [m/s]");if(ImGui::IsItemHovered())ImGui::SetTooltip("Clear inf to edit velocity");} ImGui::PopID();
                 }
                 if(velocityRow)ImGui::EndTable();
                 ImGui::PopID();
             }
             if(contactTakeoverId && ImGui::GetActiveID()!=contactTakeoverId){contactTakeoverId=0;contactTakeoverSide.clear();}
+            stack.Next();
             const auto &computed=(w->Current().bandResult.empty()?w->Current().Iv():w->Current().Band())->meta.prim;
             if(computed.contains("contact_phi_eV") && ImGui::CollapsingHeader("Contact view",ImGuiTreeNodeFlags_DefaultOpen)) {
                 double total=0;for(const auto &layer:draft.project.layers) total+=layer.thickness_m*1e6;
                 const double x[]={0,total},phi[]={computed.at("contact_phi_eV")[0],computed.at("contact_phi_eV")[1]};
                 ImGui::Text("Stored metal phi: left %.3f eV | right %.3f eV",phi[0],phi[1]);
                 ImGui::TextDisabled("Read-only result parameters; drag Work function above to edit.");
-                if(BeginSavedPlot(*w,"Contact work functions",ImVec2(-1,180))) {
+                if(BeginSavedPlot(*w,"Contact work functions",ImVec2(-1,-1))) {
                     ImPlot::SetupAxes("Position [um]","phi [eV]");SetupSavedPlot(w->plotSession,"Contact work functions");
                     DrawPlotLine("Contacts (read-only)",x,phi,2);EndSavedPlot(*w,"Contact work functions");
                 }
@@ -1290,7 +1303,7 @@ template<class X,class Y> void PlotJson(Workflow &w,const char *title,const char
     // persistent: x/y live inside a stored result, so their vectors come from the plot cache; otherwise (per-frame temporaries) convert here
     std::vector<double> xl,yl;if(!persistent) {if constexpr(std::is_same_v<X,Json>)xl=x.template get<std::vector<double>>();else xl=x;if constexpr(std::is_same_v<Y,Json>)yl=y.template get<std::vector<double>>();else yl=y;if(log) for(auto &v:yl) if(v<=0) v=NAN;}
     const auto &xs=persistent?Vec(x):xl,&ys=persistent?Vec(y,1.,log?1:0):yl;
-    if(BeginSavedPlot(w,title,ImVec2(-1,height))) {ImPlot::SetupAxes(xLabel,yLabel,ImPlotAxisFlags_None,ImPlotAxisFlags_None);if(log) ImPlot::SetupAxisScale(ImAxis_Y1,ImPlotScale_Log10);SetupSavedPlot(w.plotSession,title);DrawPlotLine(title,xs.data(),ys.data(),int(xs.size()));EndSavedPlot(w,title);}
+    if(BeginSavedPlot(w,title,ImVec2(-1,-1))) {ImPlot::SetupAxes(xLabel,yLabel,ImPlotAxisFlags_None,ImPlotAxisFlags_None);if(log) ImPlot::SetupAxisScale(ImAxis_Y1,ImPlotScale_Log10);SetupSavedPlot(w.plotSession,title);DrawPlotLine(title,xs.data(),ys.data(),int(xs.size()));EndSavedPlot(w,title);}
 }
 }
 bool Panel::OpticalFile(ProjectDraft& draft,std::string& file,scaps_core::OpticalTable& table,const char* extension,const char* label) {
@@ -1349,7 +1362,10 @@ bool Panel::Illumination(ProjectDraft &draft) {
             if(wide) ImGui::EndTable();
             ImGui::EndTabItem();
         }
-        if(ImGui::BeginTabItem("Light I-V",nullptr,tabFlags(1))) {selectTab(1);
+        if(ImGui::BeginTabItem("Light I-V",nullptr,tabFlags(1)|tabFlags(2))) {
+            {
+            PlotStack stack(w->plotSession.settings,("Illumination/"+std::to_string(GetId())).c_str(),2,w->projectDirty,.5f,true);
+    selectTab(1);
             if(ImGui::Button("Control Panel"))w->focusView=4;ImGui::SameLine();ShotBar(*w,"iv");ImGui::TextDisabled("Illuminated J-V curve with Voc, Jsc and MPP markers");
             const auto &r=*w->Current().Iv();
             const auto &live=w->Current();const bool estimating=live.liveRunning && live.pvEstimate.valid;
@@ -1371,6 +1387,7 @@ bool Panel::Illumination(ProjectDraft &draft) {
                     }ImGui::EndTable();
                 }
             }
+            stack.Next();
             if(!r.points.empty() || live.liveRunning) {
                 const bool reset=ImGui::Button("Reset PV view");
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("Fit the visible curves and markers. Scroll to zoom; drag to pan.");
@@ -1378,7 +1395,7 @@ bool Panel::Illumination(ProjectDraft &draft) {
                 const bool valid=r.photovoltaic && r.photovoltaic->status==scaps_core::PhotovoltaicStatus::Converged;
                 const double jsc=valid && std::isfinite(r.photovoltaic->Jsc_Am2)?std::abs(r.photovoltaic->Jsc_Am2)*.1:0.;
                 IvStatus(w->Current());
-    if(BeginSavedPlot(*w,"Light I-V",ImVec2(-1,std::max(280.f,ImGui::GetContentRegionAvail().y-30)))) {
+    if(BeginSavedPlot(*w,"Light I-V",ImVec2(-1,-1))) {
                     ImPlot::SetupAxes("Voltage [V]","J [mA/cm^2]");ImPlot::SetupLegend(ImPlotLocation_NorthWest,ImPlotLegendFlags_Horizontal);
                     if(reset){auto &v=w->plotSession.settings.plots["Light I-V"];v.manual=false;v.ranges={};}
                     SetupSavedPlot(w->plotSession,"Light I-V");
@@ -1399,31 +1416,30 @@ bool Panel::Illumination(ProjectDraft &draft) {
                     }EndSavedPlot(*w,"Light I-V");
                 }
             }
-            ImGui::EndTabItem();
-        }
-        if(ImGui::BeginTabItem("QE(lambda)",nullptr,tabFlags(2))) {selectTab(2);
-            const bool wide=ImGui::GetContentRegionAvail().x>750;if(wide){ImGui::BeginTable("QE controls and plot",2,ImGuiTableFlags_SizingStretchSame);ImGui::TableNextColumn();}
+            stack.Next();
+            const bool wide=false;
             ImGui::TextWrapped("QE range and probe settings are in Run. Dark differential EQE uses the Action temperature at 0 V.");
-            if(ImGui::Button("Control Panel"))w->focusView=4;
             if(wide) ImGui::TableNextColumn();
             if(const auto result=w->Current().acResults.get("qe")) {const auto& q=result->meta.prim;const auto& points=result->points;
                 ImGui::TextWrapped("Effective: %s | T %.6g K | 0 V | %d samples",q.at("probe_mode").get<std::string>().c_str(),q.at("temperature_K").get<double>(),int(points.size()));
                 ImGui::TextWrapped("Integrated Jsc: %s A/m^2 | Light Jsc: %s A/m^2",q.at("integrated_Jsc_A_m2").dump().c_str(),q.at("light_Jsc_A_m2").dump().c_str());ImGui::TextWrapped("%s",q.at("integration_note").get<std::string>().c_str());
-                if(BeginSavedPlot(*w,"QE history",ImVec2(-1,300))) {ImPlot::SetupAxes("Wavelength [nm]","EQE [fraction]");SetupSavedPlot(w->plotSession,"QE history");HistoryLines(*w,w->Current(),"qe","wavelength_nm","EQE");const auto& data=Derived(points,620,[&](Cols& c){for(const auto& p:points){c.a.push_back(p.wavelength_nm);c.b.push_back(p.EQE);}});if(const auto it=w->Current().changeAc.find("qe");it!=w->Current().changeAc.end()){const auto& before=Derived(it->second->points,620,[&](Cols& c){for(const auto& p:it->second->points){c.a.push_back(p.wavelength_nm);c.b.push_back(p.valid?p.EQE:NAN);}});DrawnCurve(*w,w->Current(),"EQE",before.a,before.b);ReferenceLine("EQE",before.a,before.b);}if(!w->Current().changeAc.contains("qe") || w->Current().changeAc.at("qe")!=result)MovingLine(*w,"EQE","EQE",data.a,data.b,w->Current().changeAc.contains("qe")?LiveCurveColour:SingleShotColour,2.5f);EndSavedPlot(*w,"QE history");}
+    if(BeginSavedPlot(*w,"QE history",ImVec2(-1,-1))) {ImPlot::SetupAxes("Wavelength [nm]","EQE [fraction]");SetupSavedPlot(w->plotSession,"QE history");HistoryLines(*w,w->Current(),"qe","wavelength_nm","EQE");const auto& data=Derived(points,620,[&](Cols& c){for(const auto& p:points){c.a.push_back(p.wavelength_nm);c.b.push_back(p.EQE);}});if(const auto it=w->Current().changeAc.find("qe");it!=w->Current().changeAc.end()){const auto& before=Derived(it->second->points,620,[&](Cols& c){for(const auto& p:it->second->points){c.a.push_back(p.wavelength_nm);c.b.push_back(p.valid?p.EQE:NAN);}});DrawnCurve(*w,w->Current(),"EQE",before.a,before.b);ReferenceLine("EQE",before.a,before.b);}if(!w->Current().changeAc.contains("qe") || w->Current().changeAc.at("qe")!=result)MovingLine(*w,"EQE","EQE",data.a,data.b,w->Current().changeAc.contains("qe")?LiveCurveColour:SingleShotColour,2.5f);EndSavedPlot(*w,"QE history");}
                 if(ImGui::BeginTable("QE sample voltages",3,ImGuiTableFlags_Borders|ImGuiTableFlags_RowBg|ImGuiTableFlags_ScrollY,ImVec2(0,120))) {
                     for(const auto *label:{"Wavelength [nm]","Terminal [V]","Internal [V]"}) ImGui::TableSetupColumn(label);ImGui::TableHeadersRow();
                     for(const auto &p:points) {ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::Text("%.6g",p.wavelength_nm);ImGui::TableNextColumn();ImGui::Text("%.6g",p.terminal_voltage_V);ImGui::TableNextColumn();if(std::isfinite(p.internal_voltage_V))ImGui::Text("%.9g",p.internal_voltage_V);else ImGui::TextUnformatted("unavailable");}
                     ImGui::EndTable();
                 }
-            }if(wide) ImGui::EndTable();ImGui::EndTabItem();
+            }if(wide) ImGui::EndTable();}ImGui::EndTabItem();
         }ImGui::EndTabBar();
     }
     ImGui::TextWrapped("%s",w->status.c_str());return changed;
 }
 bool Panel::Absorption(ProjectDraft &draft) {
+    PlotStack stack(w->plotSession.settings,("Absorption/"+std::to_string(GetId())).c_str(),1,w->projectDirty,.5f,true);
+
     auto &selected=w->Current().selectedLayer;auto &layers=draft.project.layers;selected=std::clamp(selected,0,int(layers.size())-1);
     BeginRow("Layer");if(ImGui::BeginCombo("##layer",layers[selected].name.c_str())) {for(int i=0;i<int(layers.size());++i) {ImGui::PushID(i);if(ImGui::Selectable(layers[i].name.c_str(),i==selected)) selected=i;ImGui::PopID();}ImGui::EndCombo();}EndRow();
-    const bool wide=ImGui::GetContentRegionAvail().x>750;if(wide){ImGui::BeginTable("Absorption editor and plot",2,ImGuiTableFlags_SizingStretchSame);ImGui::TableNextColumn();}
+    const bool wide=false;
     auto &a=layers[selected].absorption;const auto before=a;bool changed=Choice("Absorption model",a.model,"model",{{"None","none"},{"Square root","sqrt"},{"SCAPS model","scaps"},{"File","file"}});w->tutorialOverlay.Item("scapslab.Absorption","model");
     if(changed && a.model=="file" && a.file.empty()) {try {const auto path=OpenFileDialog({"SCAPS absorption","abs"});if(path)a.file=path->Utf8();else {a=before;changed=false;}}catch(const std::exception &e){w->status=e.what();a=before;changed=false;}}
     if(a.model=="file") changed|=OpticalFile(draft,a.file,a.table_nm_m1,"abs","Absorption file [.abs]");
@@ -1454,7 +1470,8 @@ bool Panel::Absorption(ProjectDraft &draft) {
     const auto &r=*(w->Current().Band()->optics?w->Current().Band():w->Current().Iv());
     if(r.optics) for(const auto &curve:r.optics->absorption) if(curve.layer_id==draft.layers[selected].id) {
         const auto &x=Vec(curve.wavelength_nm.get()),&y=Vec(curve.alpha_m1.get(),1.,1),&base=Vec(curve.without_tail_m1.get(),1.,1);
-        if(BeginSavedPlot(*w,"Absorption preview",ImVec2(-1,300))) {ImPlot::SetupAxes("Wavelength [nm]","alpha [m^-1]",ImPlotAxisFlags_None,ImPlotAxisFlags_None);ImPlot::SetupAxisScale(ImAxis_Y1,ImPlotScale_Log10);SetupSavedPlot(w->plotSession,"Absorption preview");DrawPlotLine("With tail",x.data(),y.data(),int(x.size()));DrawPlotLine("Without tail",x.data(),base.data(),int(x.size()));EndSavedPlot(*w,"Absorption preview");}
+        stack.Next();
+        if(BeginSavedPlot(*w,"Absorption preview",ImVec2(-1,-1))) {ImPlot::SetupAxes("Wavelength [nm]","alpha [m^-1]",ImPlotAxisFlags_None,ImPlotAxisFlags_None);ImPlot::SetupAxisScale(ImAxis_Y1,ImPlotScale_Log10);SetupSavedPlot(w->plotSession,"Absorption preview");DrawPlotLine("With tail",x.data(),y.data(),int(x.size()));DrawPlotLine("Without tail",x.data(),base.data(),int(x.size()));EndSavedPlot(*w,"Absorption preview");}
     }if(wide) ImGui::EndTable();return changed;
 }
 bool Panel::ProfileEditor(scaps_core::Profile& g,double thickness,const std::string& parameter,const scaps_core::Profile* composition,bool diffusion) {
@@ -1612,11 +1629,14 @@ bool Panel::Defects(ProjectDraft &draft,bool sheet) {
     if(sheet)return render(draft.project.interface_defects);return render(layers[selected].defects);
 }
 void Panel::Preview(bool sheet) {
+    PlotStack stack(w->plotSession.settings,("DefectPreview/"+std::to_string(GetId())).c_str(),1,w->projectDirty,.5f,true);
+
     if(w->Current().bandResult.empty() && w->Current().result.empty()) {ImGui::TextWrapped("Preview waiting for auto-recalculate band. The previous model's occupancy is cleared on every edit.");return;}
     const auto &point=PointAtBias(*w->Current().Iv(),*w->Current().Band(),w->Current().selectedBias);
     ImGui::TextWrapped("Occupancy at %.5g V, %.5g K | %s | %s",point.voltage_V,w->Current().Document().at("temperature_K").get<double>(),sheet?"interface sheet":"layer midpoint",point.validity_status.c_str());
     ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding,ImVec2(w->plotSession.settings.margin*.02f,w->plotSession.settings.margin*.02f));
-    if(!BeginSavedPlot(*w,"Nt(E) and occupancy",ImVec2(-1,std::max(300.f,ImGui::GetContentRegionAvail().y-8)))) {ImPlot::PopStyleVar();return;}
+    stack.Next();
+    if(!BeginSavedPlot(*w,"Nt(E) and occupancy",ImVec2(-1,-1))) {ImPlot::PopStyleVar();return;}
     ImPlot::SetupLegend(ImPlotLocation_South,ImPlotLegendFlags_Outside);
     ImPlot::SetupAxes("E - Ev [eV]",sheet?"Dit [cm^-2/eV]":"Nt [cm^-3/eV]",ImPlotAxisFlags_None,ImPlotAxisFlags_None);
     ImPlot::SetupAxis(ImAxis_Y2,"Occupation fraction",ImPlotAxisFlags_AuxDefault);SetupSavedPlot(w->plotSession,"Nt(E) and occupancy");
@@ -1706,6 +1726,8 @@ void Panel::StructureEdit() {
     if(Structure(draft) || metadataChanged)Do(Cmd::EditDocument::Make(CreateRef<const ProjectDraft>(std::move(draft)),std::to_string(gesture)));
 }
 void Panel::Results() {
+    PlotStack stack(w->plotSession.settings,("Results/"+std::to_string(GetId())).c_str(),view==5?2:1,w->projectDirty,.5f,true);
+
     if(view==5) StructureEdit();
     const Json *selected=nullptr;
     // A live band/profile job of the current model (changed Eg, Nd, ...) replaces the outdated run's profiles until the exact I-V run lands.
@@ -1732,7 +1754,8 @@ void Panel::Results() {
         const auto& d=w->Current();
         if(view==10 && (!d.previewV.empty() || (d.liveRunning && !d.liveV.empty()))) {
             const bool absoluteLog=w->plotSession.settings.ivAbsoluteLog;
-            if(BeginSavedPlot(*w,"I-V",ImVec2(-1,-1))) {
+            stack.Next();
+    if(BeginSavedPlot(*w,"I-V",ImVec2(-1,-1))) {
                 ImPlot::SetupAxes("Voltage [V]",absoluteLog?"|J| [A/m^2]":"Signed J [A/m^2]",ImPlotAxisFlags_None,ImPlotAxisFlags_None);
                 if(absoluteLog) ImPlot::SetupAxisScale(ImAxis_Y1,ImPlotScale_Log10);
                 SetupSavedPlot(w->plotSession,"I-V");PreviewOverlay(*w,d,absoluteLog);EndSavedPlot(*w,"I-V");
@@ -1781,6 +1804,7 @@ void Panel::Results() {
             for(const auto &pt:points) ImGui::TextWrapped("%s | %.5g V | %s | %s",pt.bias_id.c_str(),pt.voltage_V,pt.status.c_str(),pt.validity_status.c_str());
         }
         IvStatus(w->Current());
+    stack.Next();
     if(BeginSavedPlot(*w,"I-V",ImVec2(-1,-1))) {
             ImPlot::SetupAxes("Voltage [V]",absoluteLog?"|J| [A/m^2]":"Signed J [A/m^2]",ImPlotAxisFlags_None,ImPlotAxisFlags_None);
             if(absoluteLog) ImPlot::SetupAxisScale(ImAxis_Y1,ImPlotScale_Log10);
@@ -1799,7 +1823,7 @@ void Panel::Results() {
     const auto &x=Vec(p.x_m.get(),1e6);
     if(x.empty()) return;
 
-    PlotStack stack(w->plotSession.settings,("Bands/"+std::to_string(GetId())).c_str(),2,w->projectDirty,w->plotSession.settings.bandSplit);
+    stack.Next();
     const float h=-1,h2=-1;
     const auto &contactDoc=(selected?selected->at("document"):w->Current().Document()).at("contacts");
     if(BeginSavedPlot(*w,"Bands / contacts",ImVec2(-1,h))) {
@@ -1841,6 +1865,8 @@ void Panel::Results() {
 }
 
 bool Panel::DltsControls(RunAction& a,const ProjectDraft& draft) {
+    PlotStack stack(w->plotSession.settings,("DltsControls/"+std::to_string(GetId())).c_str(),1,w->projectDirty,.5f,true);
+
     auto& c=a.dlts;bool changed=false;
     const auto combo=[&](const char* label,int& value,const char* items,const char* tip){BeginRow(label);const bool edit=ImGui::Combo("##value",&value,items);TrackGesture();if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",tip);EndRow();return edit;};
     if(a.kind==ActionKind::Capture) {
@@ -1899,11 +1925,13 @@ bool Panel::DltsControls(RunAction& a,const ProjectDraft& draft) {
     try {
         ValidateDlts(c);const auto filters=DltsFilters(c);const auto calibration=sst::physics::dlts::rateWindow({filters.front()});
         ImGui::Text("Preview: %zu members | first window %.5g s^-1 | gain %.5g",SweepValues(*a.range).size(),calibration.rate_per_s,calibration.gain);
-        if(BeginSavedPlot(*w,"DLTS protocol preview",ImVec2(-1,180))){const double filling=heldBias?c.reverse_V:c.pulse_V;const double t[]={0,c.pulse_width_s,c.pulse_width_s,c.pulse_width_s+c.last_sample_s},v[]={filling,filling,c.reverse_V,c.reverse_V};ImPlot::SetupAxes("Time [s]","Bias [V]");if(a.kind==ActionKind::Optical)ImPlot::SetupAxis(ImAxis_Y2,"Generation [1]",ImPlotAxisFlags_AuxDefault);ImPlot::SetupLegend(ImPlotLocation_East,ImPlotLegendFlags_Outside);SetupSavedPlot(w->plotSession,"DLTS protocol preview");DrawPlotLine("Bias",t,v,4);if(a.kind==ActionKind::Optical){const double g[]={c.generation_multiplier,c.generation_multiplier,0,0};ImPlot::SetAxes(ImAxis_X1,ImAxis_Y2);DrawPlotLine("Light",t,g,4);}EndSavedPlot(*w,"DLTS protocol preview");}
+        stack.Next();
+        if(BeginSavedPlot(*w,"DLTS protocol preview",ImVec2(-1,-1))){const double filling=heldBias?c.reverse_V:c.pulse_V;const double t[]={0,c.pulse_width_s,c.pulse_width_s,c.pulse_width_s+c.last_sample_s},v[]={filling,filling,c.reverse_V,c.reverse_V};ImPlot::SetupAxes("Time [s]","Bias [V]");if(a.kind==ActionKind::Optical)ImPlot::SetupAxis(ImAxis_Y2,"Generation [1]",ImPlotAxisFlags_AuxDefault);ImPlot::SetupLegend(ImPlotLocation_East,ImPlotLegendFlags_Outside);SetupSavedPlot(w->plotSession,"DLTS protocol preview");DrawPlotLine("Bias",t,v,4);if(a.kind==ActionKind::Optical){const double g[]={c.generation_multiplier,c.generation_multiplier,0,0};ImPlot::SetAxes(ImAxis_X1,ImAxis_Y2);DrawPlotLine("Light",t,g,4);}EndSavedPlot(*w,"DLTS protocol preview");}
     }catch(const std::exception& e){ImGui::TextWrapped("%s",e.what());}
     return changed;
 }
 void Panel::DLTS(Ref<const AcResult> stored) {
+    PlotStack controls(w->plotSession.settings,("DLTS controls/"+std::to_string(GetId())).c_str(),1,w->projectDirty,.5f,true);
     auto& d=w->Current();const bool frozen=bool(stored);
     if(!frozen) {
         dltsAction=std::clamp(w->project.ui.value("dlts_action",dltsAction),6,9);int choice=dltsAction-6;
@@ -1929,6 +1957,7 @@ void Panel::DLTS(Ref<const AcResult> stored) {
     dltsSelected=std::clamp(w->project.ui.value(selectionKey,0),0,int(rows.size())-1);
     BeginRow("Transient member");if(BoundIndex("##dlts-trace",dltsSelected,"selection.bias_index",int(rows.size())-1)){w->project.ui[selectionKey]=dltsSelected;w->projectDirty=true;w->RefreshDirty();}EndRow();const auto& row=*rows[dltsSelected];
     ImGui::Text("%s | T %.5g K | pulse %.5g s | reverse %.5g V | %s",row.id.c_str(),row.temperature_K,row.pulse_width_s,row.reverse_V,row.status.c_str());if(!row.message.empty())ImGui::TextWrapped("%s",row.message.c_str());
+    controls.Next();
     const float h=-1;
     {
     const std::string plotPrefix="DLTS "+(stored?stored->kind:std::string(ActionId(ActionKind(dltsAction))));
@@ -1955,6 +1984,8 @@ void Panel::DLTS(Ref<const AcResult> stored) {
 }
 
 void Panel::DLCP(Ref<const AcResult> stored) {
+    PlotStack stack(w->plotSession.settings,("DLCP/"+std::to_string(GetId())).c_str(),2,w->projectDirty,.5f,true);
+
     auto& d=w->Current();const bool frozen=bool(stored);
     if(!frozen) {
         auto plan=CreateRef<RunPlan>(*d.runPlan);auto& a=plan->actions[5];
@@ -1991,7 +2022,8 @@ void Panel::DLCP(Ref<const AcResult> stored) {
         double lo=INFINITY,hi=0;for(const auto& p:dlcpRows)for(double n:{p->value.status==scaps_core::DlcpStatus::Converged?p->value.N_DL_m3:double(NAN),p->N_CV_m3})if(std::isfinite(n) && n>0){lo=std::min(lo,n);hi=std::max(hi,n);}
         if(std::isfinite(lo)){c.a.push_back(lo);if(hi>lo){c.a.push_back(std::exp((std::log(lo)+std::log(hi))/2));c.a.push_back(hi);}}
     });
-    if(BeginSavedPlot(*w,"DLCP density",ImVec2(-1,height))) {
+    stack.Next();
+    if(BeginSavedPlot(*w,"DLCP density",ImVec2(-1,-1))) {
         ImPlot::SetupAxes("x = epsilon A/C0 (DLCP), A/C (CV) [um]","N [m^-3]");ImPlot::SetupAxisScale(ImAxis_Y1,ImPlotScale_Log10);ImPlot::SetupAxisFormat(ImAxis_Y1,"%.4g");if(!ticks.a.empty())ImPlot::SetupAxisTicks(ImAxis_Y1,ticks.a.data(),int(ticks.a.size()),nullptr,true);SetupSavedPlot(w->plotSession,"DLCP density");
         DrawPlotLine("N_DL (DLCP)",dl.a.data(),dl.b.data(),int(dl.a.size()),{ImPlotProp_Marker,ImPlotMarker_Circle});
         DrawPlotLine("N_CV (C-V)",cv.a.data(),cv.b.data(),int(cv.a.size()),{ImPlotProp_Marker,ImPlotMarker_Square});
@@ -2003,7 +2035,8 @@ void Panel::DLCP(Ref<const AcResult> stored) {
     }
     const auto& chosen=dlcpRows[dlcpSelected]->value;
     ImGui::Text("V_max = %.6g V | C0 %.6g F | C1 %.6g F/V | C2 %.6g F/V^2",chosen.V_max_V,chosen.C0_F,chosen.C1_F_per_V,chosen.C2_F_per_V2);
-    if(BeginSavedPlot(*w,"DLCP capacitance fit",ImVec2(-1,height))) {
+    stack.Next();
+    if(BeginSavedPlot(*w,"DLCP capacitance fit",ImVec2(-1,-1))) {
         ImPlot::SetupAxes("Vpp [V] (peak-to-peak)","C [F]");SetupSavedPlot(w->plotSession,"DLCP capacitance fit");
         const auto& p=chosen;const auto& c=Derived(p.samples,702,[&](Cols& c){for(const auto& s:p.samples){c.a.push_back(s.amplitude_V);c.b.push_back(s.C_F);c.c.push_back(p.C0_F+s.amplitude_V*(p.C1_F_per_V+s.amplitude_V*p.C2_F_per_V2));}});
         DrawPlotScatter("C(Vpp)",c.a.data(),c.b.data(),int(c.a.size()),{ImPlotProp_MarkerSize,5.f});
@@ -2137,12 +2170,14 @@ void Panel::Devices() {
     if(ImGui::Button(ICON_FA_FILE_IMPORT " Import device")) {try {if(const auto path=OpenFileDialog({"Device YAML","yaml,yml"})) Do(Cmd::AddDevice::With({{"path",path->Utf8()}}));}catch(const std::exception &e){w->status=e.what();}}
     if(ImGui::IsItemHovered()) ImGui::SetTooltip("Import a device YAML (or use File / Import SCAPS .def). Unsupported items are reported as warnings.");
     ImGui::EndDisabled();
+    ImGui::BeginChild("Tree status",{0,ImGui::GetFrameHeightWithSpacing()});
     if(w->Busy()) {
         const auto job=w->jobs->GetJob(w->ActiveJob());
         if(w->batchTotal) ImGui::ProgressBar(float(w->batchCompleted)/float(w->batchTotal),ImVec2(-90,0),(std::to_string(w->batchCompleted)+" / "+std::to_string(w->batchTotal)+" devices").c_str());
         else ImGui::ProgressBar(job && job->totalWork>0?float(job->completedWork/job->totalWork):0.f,ImVec2(-90,0),job?job->currentStage.c_str():"");
         ImGui::SameLine();if(ImGui::Button("Cancel")) Do(Cmd::Cancel::With());
     } else if(w->dirty || !w->status.empty()) ImGui::TextDisabled("%s%s",w->dirty?"* unsaved  ":"",w->status.c_str());
+    ImGui::EndChild();
     ImGui::Separator();
     const auto select=[&](const DeviceState &d) {if(w->project.active_device!=d.id) Do(Cmd::SelectDevice::With({{"device_id",d.id}}));};
     const auto go=[&](int target) {if(PanelShown(target))w->revealView=target;};
@@ -2524,6 +2559,8 @@ void Panel::AddDefectTo(bool sheet,int layer) {
     Do(Cmd::EditDocument::Make(std::move(draft)));w->Current().selectedLayer=layer;w->Current().selectedInterface=sheet?layer:-1;
 }
 void Panel::Compare() {
+    PlotStack stack(w->plotSession.settings,("Compare/"+std::to_string(GetId())).c_str(),1,w->projectDirty,.5f,true);
+
     absoluteLog=w->plotSession.settings.plots["I-V compare"].log[ImAxis_Y1].value_or(w->plotSession.settings.ivAbsoluteLog);
     if(ImGui::Button(ICON_FA_CHART_LINE)) {absoluteLog=!absoluteLog;w->plotSession.settings.ivAbsoluteLog=absoluteLog;w->plotSession.settings.plots["I-V compare"].log[ImAxis_Y1]=absoluteLog;w->projectDirty=true;w->RefreshDirty();}
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Log |y|: %s",absoluteLog?"on":"off");
@@ -2539,6 +2576,7 @@ void Panel::Compare() {
         }ImGui::EndTable();
     }
     IvStatus(w->Current());
+    stack.Next();
     if(BeginSavedPlot(*w,"I-V compare",ImVec2(-1,-1))) {
         ImPlot::SetupAxes("Voltage [V]",absoluteLog?"|J| [A/m^2]":"Signed J [A/m^2]",ImPlotAxisFlags_None,ImPlotAxisFlags_None);
         ImPlot::SetupLegend(ImPlotLocation_NorthWest);
@@ -2594,7 +2632,7 @@ void Panel::Batch() {
     SameLineFor("Import SCAPS .sbf...");if(ImGui::Button("Import SCAPS .sbf..."))try{if(const auto path=OpenFileDialog({"SCAPS Batch Settings","sbf"}))Do(Cmd::SetBatchSettings::With({{"path",path->Utf8()},{"file_action","load"}}));}catch(const std::exception& e){w->status=e.what();}
     if(sweepSource.lock()!=d.batch || sweepEditors.size()!=spec.axes.size()) {
         sweepEditors.clear();
-        for(auto& axis:spec.axes){SweepControlState state;try{const auto values=BatchAxisValues(axis);axis.start=values.front();axis.stop=values.back();axis.count=int(values.size());if(axis.values)for(double value:values){char text[48];const auto p=std::find_if(parameters.begin(),parameters.end(),[&](const auto& p){return p.id==axis.parameter_id || p.path==axis.path;});const double scale=p==parameters.end()?1:catalog.at(p->id).scale;std::snprintf(text,sizeof(text),"%.17g",value*scale);if(!state.customText.empty())state.customText+="; ";state.customText+=text;}}catch(const std::exception& e){state.error=e.what();}sweepEditors.push_back(std::move(state));}
+        for(auto& axis:spec.axes){SweepControlState state;try{const auto values=BatchAxisValues(axis);axis.start=values.front();axis.stop=values.back();axis.count=int(values.size());if(axis.values)for(double value:values){char text[48];const auto p=std::find_if(parameters.begin(),parameters.end(),[&](const auto& p){return p.id==axis.parameter_id || p.path==axis.path;});const double scale=p==parameters.end()?1:catalog.at(p->id).scale;std::snprintf(text,sizeof(text),"%.6g",value*scale);if(!state.customText.empty())state.customText+="; ";state.customText+=text;}}catch(const std::exception& e){state.error=e.what();}sweepEditors.push_back(std::move(state));}
         sweepSource=d.batch;
     }
     for(std::size_t i=0;i<spec.axes.size();++i)if(!spec.axes[i].group)spec.axes[i].group=(spec.mode=="together" || spec.mode=="linked")?1:int(i)+1;
@@ -2646,8 +2684,8 @@ void Panel::Batch() {
                 ImGui::EndCombo();
             }
             if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",title.c_str());
-            bool rowChanged=false;ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);rowChanged|=DrawBoundValue("##from",axis.start,selected==parameters.end()?axis.parameter_id:selected->path,presentation.scale,nullptr,"",true);
-            ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);rowChanged|=DrawBoundValue("##to",axis.stop,selected==parameters.end()?axis.parameter_id:selected->path,presentation.scale,nullptr,"",true);
+            bool rowChanged=false;ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);rowChanged|=DrawBoundValue("##from",axis.start,selected==parameters.end()?axis.parameter_id:selected->path,presentation.scale,nullptr,"",true,true);
+            ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);rowChanged|=DrawBoundValue("##to",axis.stop,selected==parameters.end()?axis.parameter_id:selected->path,presentation.scale,nullptr,"",true,true);
             ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);rowChanged|=SweepPoints("##steps",axis.count);
             ImGui::TableNextColumn();int scale=axis.spacing=="log"?1:0;ImGui::SetNextItemWidth(-1);if(ImGui::Combo("##scale",&scale,"Lin\0Log\0")){axis.spacing=scale?"log":"linear";rowChanged=true;}
             ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);
@@ -2669,7 +2707,7 @@ void Panel::Batch() {
                 const bool evaluate=ImGui::InputText("##expression",expression,sizeof(expression));EndRow();
                 if(evaluate || ImGui::Button("Evaluate"))try{const auto response=w->Exec(Cmd::EvaluateSweep::Make(expression));if(!response.value("ok",false))throw std::invalid_argument(response.at("error").at("message").get<std::string>());preview=w->sweepExpressionValues;expressionError.clear();}catch(const std::exception& e){preview.clear();expressionError=e.what();}
                 if(!expressionError.empty())ImGui::TextWrapped("%s",expressionError.c_str());
-                const auto apply=[&](const std::vector<double>& displayed){auto values=displayed;for(double& v:values)v/=presentation.scale;axis.values=std::move(values);state.customText.clear();for(double v:displayed){char text[48];std::snprintf(text,sizeof(text),"%.17g",v);if(!state.customText.empty())state.customText+="; ";state.customText+=text;}state.error.clear();rowChanged=true;};
+                const auto apply=[&](const std::vector<double>& displayed){auto values=displayed;for(double& v:values)v/=presentation.scale;axis.values=std::move(values);state.customText.clear();for(double v:displayed){char text[48];std::snprintf(text,sizeof(text),"%.6g",v);if(!state.customText.empty())state.customText+="; ";state.customText+=text;}state.error.clear();rowChanged=true;};
                 if(!preview.empty()){ImGui::Text("%zu values | %.9g ... %.9g %s",preview.size(),preview.front(),preview.back(),presentation.unit.c_str());if(ImGui::Button("Use values")){apply(preview);ImGui::CloseCurrentPopup();}}
                 BeginRow("Name");ImGui::InputText("##name",name,sizeof(name));EndRow();
                 BeginRow("Library");int location=user?1:0;if(ImGui::Combo("##location",&location,"Project\0User library\0"))user=location==1;EndRow();
@@ -2680,8 +2718,8 @@ void Panel::Batch() {
                 ImGui::EndPopup();
             }
             if(rowChanged){axis.sweep_ui.reset();changed=true;}
-            if(!state.error.empty()){ImGui::TextColored({1,.45f,.25f,1},"!");if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",state.error.c_str());}
-            try {const auto values=BatchAxisValues(axis);std::string list;for(double v:values){char value[48];std::snprintf(value,sizeof(value),"%.6g",v*presentation.scale);if(!list.empty())list+=", ";list+=value;}ImGui::TextDisabled("%s",list.size()>70?(list.substr(0,67)+"...").c_str():list.c_str());if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",list.c_str());}catch(const std::exception& e){ImGui::TextWrapped("%s",e.what());}
+            if(!state.error.empty()){ImGui::SameLine();ImGui::TextColored({1,.45f,.25f,1},"!");if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",state.error.c_str());}
+            if(ImGui::IsItemHovered())try {const auto values=BatchAxisValues(axis);std::string list;for(double v:values){char value[48];std::snprintf(value,sizeof(value),"%.6g",v*presentation.scale);if(!list.empty())list+=", ";list+=value;}ImGui::SetTooltip("%s",list.c_str());}catch(const std::exception& e){ImGui::SetTooltip("%s",e.what());}
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -2715,30 +2753,12 @@ void Panel::Batch() {
     }
 }
 void Panel::Recorder() {
+    const auto stackId="Recorder/"+std::to_string(GetId());
+    w->plotSession.settings.stacks.try_emplace(stackId,PlotStackView{180.f});
+    PlotStack stack(w->plotSession.settings,stackId.c_str(),!w->Current().batchResult.empty() && !w->Current().batchResult.typed()->runPlan?1:0,w->projectDirty,.5f,true);
+
     auto& d=w->Current();auto recorder=*d.recorder;auto& columns=recorder.columns;auto spec=*d.batch;bool changed=false;
-    ImGui::TextWrapped("Extract from stored data uses retained samples. Missing samples remain flagged. Calculate missing creates a new explicit run on the original snapshot.");ImGui::BeginDisabled(w->Busy());ImGui::SetNextItemOpen(d.batchResult.empty(),ImGuiCond_Once);
-    if(ImGui::TreeNode("Quantities and sampling")) {
-        for(const char* q:{"Voc","Jsc","FF","eta","J","C","G","Vbi"}){bool enabled=std::any_of(columns.begin(),columns.end(),[&](const auto& c){return c.quantity==q;});if(Toggle(q,enabled)){changed=true;std::erase_if(columns,[&](const auto& c){return c.quantity==q;});if(enabled){scaps_core::RecorderColumn c;c.id=c.quantity=q;if(std::string_view(q)=="J" || std::string_view(q)=="C" || std::string_view(q)=="G")c.voltage_V=0;if(std::string_view(q)=="C" || std::string_view(q)=="G" || std::string_view(q)=="Vbi")c.frequency_Hz=1e4;columns.push_back(std::move(c));}}}
-        static int newQuantity=0;const char* quantities[]={"J","C","G","profile","Voc","Jsc","FF","eta","Vbi","Pmax","Vmp"};
-        BeginRow("Add quantity");ImGui::Combo("##new-quantity",&newQuantity,"J\0C\0G\0profile\0Voc\0Jsc\0FF\0eta\0Vbi\0Pmax\0Vmp\0");EndRow();
-        if(ImGui::Button("Add column")) {
-            scaps_core::RecorderColumn c;c.quantity=quantities[newQuantity];int suffix=int(columns.size()+1);do{c.id=c.quantity+"_"+std::to_string(suffix++);}while(std::any_of(columns.begin(),columns.end(),[&](const auto& other){return other.id==c.id;}));
-            if(c.quantity=="J" || c.quantity=="C" || c.quantity=="G" || c.quantity=="profile")c.voltage_V=0;
-            if(c.quantity=="C" || c.quantity=="G" || c.quantity=="Vbi")c.frequency_Hz=1e4;
-            if(c.quantity=="profile"){c.field="n_m3";c.x_m=0;}columns.push_back(std::move(c));changed=true;
-        }
-        std::optional<std::size_t> removeColumn;
-        for(std::size_t i=0;i<columns.size();++i) {
-            auto& c=columns[i];ImGui::PushID(int(i));ImGui::SeparatorText(c.quantity.c_str());char id[256];std::snprintf(id,sizeof(id),"%s",c.id.c_str());BeginRow("Column ID");if(ImGui::InputText("##column-id",id,sizeof(id))){c.id=id;changed=true;}EndRow();
-            ImGui::TextDisabled("Source: %s",c.quantity=="C" || c.quantity=="G" || c.quantity=="Vbi"?"C-V / explicit AC sample":c.quantity=="profile"?"Band / explicit profile sample":"I-V");
-            if(std::isfinite(c.voltage_V))changed|=Number((c.quantity+" @ bias [V]").c_str(),c.voltage_V,"voltage_V");if(std::isfinite(c.frequency_Hz))changed|=Number((c.quantity+" @ f [Hz]").c_str(),c.frequency_Hz,"frequency_Hz");
-            if(c.quantity=="profile"){char field[80];std::snprintf(field,sizeof(field),"%s",c.field.c_str());BeginRow("Profile field");if(ImGui::InputText("##field",field,sizeof(field))){c.field=field;changed=true;}EndRow();changed|=Number("Position [m]",c.x_m,"x_m");}
-            if(ImGui::Button("Remove column"))removeColumn=i;ImGui::PopID();
-        }
-        if(removeColumn){columns.erase(columns.begin()+*removeColumn);changed=true;}
-        std::vector<double> frequencies;for(const auto& c:columns)if(std::isfinite(c.frequency_Hz) && std::find(frequencies.begin(),frequencies.end(),c.frequency_Hz)==frequencies.end())frequencies.push_back(c.frequency_Hz);spec.frequencies_Hz=std::move(frequencies);
-        if(changed)Do(Cmd::SetBatchSettings::Make(CreateRef<const BatchDraft>(std::move(spec)),CreateRef<const RecorderDraft>(std::move(recorder))));ImGui::TreePop();
-    }
+    HelpMarker("Extract uses retained samples; missing samples stay flagged. Calculate missing runs the original snapshot.");ImGui::SameLine();ImGui::BeginDisabled(w->Busy());
     ImGui::BeginDisabled(d.batchResult.empty() && d.selectedRun.empty());if(ImGui::Button("Extract from stored data"))Do(Cmd::RecordBatch::With());ImGui::SameLine();
     if(ImGui::Button("Calculate missing..."))ImGui::OpenPopup("Calculate missing plan");
     if(ImGui::BeginPopup("Calculate missing plan")) {
@@ -2748,7 +2768,42 @@ void Panel::Recorder() {
     }
     ImGui::SameLine();
     if(ImGui::Button("Export all CSV...")) {if(const auto target=SaveFileDialog({"Recorder CSV","csv"},"scapslab-batch.csv"))Do(Cmd::ExportBatch::With({{"path",target->Utf8()}}));}ImGui::SameLine();
-    if(ImGui::Button("Send to PlotLab...")) {if(const auto target=SaveFileDialog({"PlotLab workbook","plotlab"},"scapslab-batch.plotlab"))Do(Cmd::SendToPlotLab::With({{"path",target->Utf8()}}));}ImGui::EndDisabled();ImGui::EndDisabled();
+    if(ImGui::Button("Send to PlotLab...")) {if(const auto target=SaveFileDialog({"PlotLab workbook","plotlab"},"scapslab-batch.plotlab"))Do(Cmd::SendToPlotLab::With({{"path",target->Utf8()}}));}ImGui::EndDisabled();
+ImGui::SetNextItemOpen(d.batchResult.empty(),ImGuiCond_Once);
+    if(ImGui::TreeNode("Quantities and sampling")) {
+        if(ImGui::BeginTable("Quantity grid",std::clamp(int(ImGui::GetContentRegionAvail().x/95),1,4))) {for(const char* q:{"Voc","Jsc","FF","eta","J","C","G","Vbi"}){ImGui::TableNextColumn();bool enabled=std::any_of(columns.begin(),columns.end(),[&](const auto& c){return c.quantity==q;});ImGui::PushID(q);ImGui::TextUnformatted(q);ImGui::SameLine();const bool toggled=ImGui::Checkbox("##quantity",&enabled);ImGui::PopID();if(toggled){changed=true;std::erase_if(columns,[&](const auto& c){return c.quantity==q;});if(enabled){scaps_core::RecorderColumn c;c.id=c.quantity=q;if(std::string_view(q)=="J" || std::string_view(q)=="C" || std::string_view(q)=="G")c.voltage_V=0;if(std::string_view(q)=="C" || std::string_view(q)=="G" || std::string_view(q)=="Vbi")c.frequency_Hz=1e4;columns.push_back(std::move(c));}}}
+        ImGui::EndTable();}
+        static int newQuantity=0;const char* quantities[]={"J","C","G","profile","Voc","Jsc","FF","eta","Vbi","Pmax","Vmp"};
+        BeginRow("Add quantity");ImGui::Combo("##new-quantity",&newQuantity,"J\0C\0G\0profile\0Voc\0Jsc\0FF\0eta\0Vbi\0Pmax\0Vmp\0");EndRow();
+        if(ImGui::Button("Add column")) {
+            scaps_core::RecorderColumn c;c.quantity=quantities[newQuantity];int suffix=int(columns.size()+1);do{c.id=c.quantity+"_"+std::to_string(suffix++);}while(std::any_of(columns.begin(),columns.end(),[&](const auto& other){return other.id==c.id;}));
+            if(c.quantity=="J" || c.quantity=="C" || c.quantity=="G" || c.quantity=="profile")c.voltage_V=0;
+            if(c.quantity=="C" || c.quantity=="G" || c.quantity=="Vbi")c.frequency_Hz=1e4;
+            if(c.quantity=="profile"){c.field="n_m3";c.x_m=0;}columns.push_back(std::move(c));changed=true;
+        }
+        std::optional<std::size_t> removeColumn;
+        if(ImGui::BeginTable("Recorder columns",5,ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_RowBg|ImGuiTableFlags_SizingStretchProp)) {
+            for(const char* title:{"ID","Quantity","Source / sampling","Bias [V]","Remove"})ImGui::TableSetupColumn(title);ImGui::TableHeadersRow();
+            for(std::size_t i=0;i<columns.size();++i) {
+                auto& c=columns[i];ImGui::PushID(int(i));ImGui::TableNextRow();ImGui::TableNextColumn();char id[256];std::snprintf(id,sizeof(id),"%s",c.id.c_str());ImGui::SetNextItemWidth(-1);if(ImGui::InputText("##column-id",id,sizeof(id))){c.id=id;changed=true;}
+                ImGui::TableNextColumn();ImGui::TextUnformatted(c.quantity.c_str());ImGui::TableNextColumn();
+                ImGui::TextUnformatted(c.quantity=="C" || c.quantity=="G" || c.quantity=="Vbi"?"AC":c.quantity=="profile"?"Band":"I-V");
+                if(std::isfinite(c.frequency_Hz)){ImGui::SameLine();changed|=DrawBoundValue("##frequency",c.frequency_Hz,"frequency_Hz",1,nullptr,"Sampling frequency",true,true);}
+                if(c.quantity=="profile") {
+                    char field[80];std::snprintf(field,sizeof(field),"%s",c.field.c_str());ImGui::SetNextItemWidth(-1);if(ImGui::InputText("##field",field,sizeof(field))){c.field=field;changed=true;}
+                    ImGui::TextUnformatted("x [m]");ImGui::SameLine();changed|=DrawBoundValue("##position",c.x_m,"x_m",1,nullptr,"Position",true,true);
+                }
+                ImGui::TableNextColumn();if(std::isfinite(c.voltage_V))changed|=DrawBoundValue("##bias",c.voltage_V,"voltage_V",1,nullptr,"Sampling bias",true,true);
+                ImGui::TableNextColumn();if(ImGui::SmallButton("Remove"))removeColumn=i;ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        if(removeColumn){columns.erase(columns.begin()+*removeColumn);changed=true;}
+        std::vector<double> frequencies;for(const auto& c:columns)if(std::isfinite(c.frequency_Hz) && std::find(frequencies.begin(),frequencies.end(),c.frequency_Hz)==frequencies.end())frequencies.push_back(c.frequency_Hz);spec.frequencies_Hz=std::move(frequencies);
+        if(changed)Do(Cmd::SetBatchSettings::Make(CreateRef<const BatchDraft>(std::move(spec)),CreateRef<const RecorderDraft>(std::move(recorder))));ImGui::TreePop();
+    }
+
+    ImGui::EndDisabled();
     ImGui::TextWrapped("%s",w->status.c_str());
     if(d.batchResult.empty()) {ImGui::TextUnformatted("Run a batch to populate the worksheet.");return;}
     if(d.batchResult.typed()->runPlan) {
@@ -2775,7 +2830,8 @@ void Panel::Recorder() {
     if(groups.empty())return;
     const bool compact=CompactBatchLegend(groups.size());const double lo=groups.begin()->first,hi=groups.rbegin()->first;
     if(compact && w->plotSession.settings.plots["Recorder vs parameter"].legend.value_or(true))BatchColourScale((axes[1].at("path").get<std::string>()+" ["+axes[1].at("unit").get<std::string>()+"]").c_str(),lo,hi);
-    if(BeginSavedPlot(*w,"Recorder vs parameter",ImVec2(-1,std::max(220.f,ImGui::GetContentRegionAvail().y-5)))) {ImPlot::SetupLegend(ImPlotLocation_NorthWest);ImPlot::SetupAxes((path+" ["+axes[0].at("unit").get<std::string>()+"]").c_str(),(c.at("id").get<std::string>()+" ["+c.at("unit").get<std::string>()+"]").c_str(),ImPlotAxisFlags_None,ImPlotAxisFlags_None);if(axes[0].value("spacing",std::string{})=="log")ImPlot::SetupAxisScale(ImAxis_X1,ImPlotScale_Log10);
+    stack.Next();
+    if(BeginSavedPlot(*w,"Recorder vs parameter",ImVec2(-1,-1))) {ImPlot::SetupLegend(ImPlotLocation_NorthWest);ImPlot::SetupAxes((path+" ["+axes[0].at("unit").get<std::string>()+"]").c_str(),(c.at("id").get<std::string>()+" ["+c.at("unit").get<std::string>()+"]").c_str(),ImPlotAxisFlags_None,ImPlotAxisFlags_None);if(axes[0].value("spacing",std::string{})=="log")ImPlot::SetupAxisScale(ImAxis_X1,ImPlotScale_Log10);
         SetupSavedPlot(w->plotSession,"Recorder vs parameter",compact);
         for(auto &[group,points]:groups) {std::sort(points.begin(),points.end(),[](auto a,auto b){return a.first<b.first;});std::vector<double>x,y;for(auto [a,b]:points){x.push_back(a);y.push_back(b);}const std::string label=nested?ParameterLabel(axes[1].at("path").get<std::string>(),axes[1].at("unit"),group):c.at("id").get<std::string>();ImPlotSpec style(ImPlotProp_Marker,ImPlotMarker_Circle,ImPlotProp_MarkerSize,3);if(compact)style.SetProp(ImPlotProp_LineColor,ImPlot::SampleColormap(float(hi>lo?(group-lo)/(hi-lo):.5),ImPlotColormap_Viridis));DrawPlotLine(label.c_str(),x.data(),y.data(),int(x.size()),style);}EndSavedPlot(*w,"Recorder vs parameter");}
 }
@@ -2791,12 +2847,13 @@ bool BatchAxes(Workflow& w,const char* id,bool iv) {
 }
 }
 void Panel::ResultsBrowser() {
-    DrawClearSimulations(*w);
     auto& d=w->Current();const auto history=d.history.share();
     if(!d.liveMembers.empty() || (d.selectedRun.empty() && !d.batchResult.empty() && !d.batchResult.typed()->runPlan)){BatchPlots();return;}
+    DrawClearSimulations(*w,false);
+    PlotStack stack(w->plotSession.settings,("ResultsBrowser/"+std::to_string(GetId())).c_str(),1,w->projectDirty,.5f,true);
     const auto selectedEntry=std::find_if(history->begin(),history->end(),[&](const auto& r){return r.at("run_id")==d.selectedRun;});
     const auto selectedLabel=selectedEntry==history->end()?std::string("Select an explicit Run"):RunLabel(*selectedEntry);
-    BeginRow("Stored Run");
+    ImGui::TextUnformatted("Stored run");ImGui::SameLine();ImGui::SetNextItemWidth(180);
     if(ImGui::BeginCombo("##stored-root",selectedLabel.c_str())) {
         for(const auto& device:w->project.devices) {
             std::set<std::string> seen;
@@ -2808,13 +2865,13 @@ void Panel::ResultsBrowser() {
             }
         }
         ImGui::EndCombo();
-    }EndRow();
+    }ImGui::SameLine();
     if(d.selectedRun.empty()) {ImGui::TextUnformatted("Results contains explicit Single shot, Quick batch, Batch and Capture live runs. Select a stored Run.");return;}
     const auto entry=std::find_if(history->begin(),history->end(),[&](const auto& r){return r.at("run_id")==d.selectedRun;});
     if(entry==history->end())return;
     auto& renameRun=resultRename;auto& name=resultRenameBuf;auto& focusName=resultRenameFocus;
     const auto startRename=[&]{renameRun=d.id+"/"+d.selectedRun;focusName=true;std::snprintf(name,sizeof(name),"%s",RunLabel(*entry).c_str());};
-    BeginRow("Run name");
+    ImGui::SetNextItemWidth(150);
     if(renameRun==d.id+"/"+d.selectedRun) {
         if(focusName){ImGui::SetKeyboardFocusHere();focusName=false;}
         const bool entered=ImGui::InputText("##run-name",name,sizeof(name),ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_AutoSelectAll);
@@ -2824,29 +2881,30 @@ void Panel::ResultsBrowser() {
             renameRun.clear();
         }
     }else {
-        if(ImGui::Selectable((RunLabel(*entry)+"##run-name").c_str(),false,ImGuiSelectableFlags_AllowDoubleClick) && ImGui::IsMouseDoubleClicked(0))startRename();
+        if(ImGui::Selectable((RunLabel(*entry)+"##run-name").c_str(),false,ImGuiSelectableFlags_AllowDoubleClick,{150,ImGui::GetFrameHeight()}) && ImGui::IsMouseDoubleClicked(0))startRename();
         if(ImGui::IsItemHovered())ImGui::SetTooltip("%s\nDouble-click or F2 to rename",RunDescription(*entry).c_str());
         if(TreeKeyboardFocused() && ImGui::IsKeyPressed(ImGuiKey_F2))startRename();
         if(ImGui::BeginPopupContextItem("rename-run")){if(ImGui::MenuItem("Rename"))startRename();ImGui::EndPopup();}
     }
-    EndRow();
+    ImGui::SameLine();
     const auto stored=d.RunResult(d.selectedRun);const auto table=std::dynamic_pointer_cast<const BatchResult>(stored);
     if(table && !table->runPlan){ImGui::TextUnformatted("Legacy batch results");BatchPlots();return;}
     if(!stored)return;
-    ImGui::TextDisabled("STORED / frozen snapshot | %s",d.selectedRun.c_str());
+
     bool pin=entry->at("pinned");ImGui::BeginDisabled(w->Busy());
-    if(Toggle("Pin Run",pin)) {
+    ImGui::TextUnformatted("Pin");ImGui::SameLine();
+    if(ImGui::Checkbox("##pin-run",&pin)) {
         const auto group=entry->value("group_id",std::string{});
         for(const auto& r:*history)if(r.at("run_id")==d.selectedRun || (!group.empty() && r.value("group_id",std::string{})==group))Do(Cmd::UpdateRun::With({{"device_id",d.id},{"run_id",r.at("run_id")},{"pinned",pin}}));
     }
-    if(ImGui::Button("Delete Run")) {
+    ImGui::SameLine();if(ImGui::Button("Delete Run")) {
         Json ids=Json::array();const auto group=entry->value("group_id",std::string{});for(const auto& r:*history)if(r.at("run_id")==d.selectedRun || (!group.empty() && r.value("group_id",std::string{})==group))ids.push_back(r.at("run_id"));
         Do(Cmd::ClearHistory::With({{"run_ids",ids}}));ImGui::EndDisabled();return;
     }
     ImGui::SameLine();if(ImGui::Button("Clear unpinned")){Do(Cmd::ClearHistory::With());ImGui::EndDisabled();return;}
     ImGui::EndDisabled();
     for(int i=0;i<kActionCount;++i)if(w->project.ui.value("results_action",std::string("iv"))==ActionId(ActionKind(i)))resultAction=i;
-    BeginRow("Action");if(ImGui::Combo("##result-action",&resultAction,"Band / profiles\0I-V\0C-V\0C-f\0QE\0DLCP\0Classic DLTS\0Laplace DLTS\0Capture / depth / DDLTS\0MCTS / ODLTS\0"))w->project.ui["results_action"]=ActionId(ActionKind(resultAction));EndRow();const auto kind=ActionKind(resultAction);
+    ImGui::TextUnformatted("Action");ImGui::SameLine();ImGui::SetNextItemWidth(155);if(ImGui::Combo("##result-action",&resultAction,"Band / profiles\0I-V\0C-V\0C-f\0QE\0DLCP\0Classic DLTS\0Laplace DLTS\0Capture / depth / DDLTS\0MCTS / ODLTS\0"))w->project.ui["results_action"]=ActionId(ActionKind(resultAction));const auto kind=ActionKind(resultAction);
     const auto resolve=[&](const DeviceState& device,const std::string& id,int index,int action,int attempt)->Ref<const ResultBase> {
         auto source=device.RunResult(id);
         if(auto batch=std::dynamic_pointer_cast<const BatchResult>(source);batch && batch->runPlan) {
@@ -2861,6 +2919,12 @@ void Panel::ResultsBrowser() {
     };
     if(table) {
         if(table->rows.empty())return;d.selectedMember=std::clamp(d.selectedMember,0,int(table->rows.size())-1);
+        ImGui::SameLine();ImGui::TextUnformatted("Member");ImGui::SameLine();ImGui::SetNextItemWidth(140);
+        if(ImGui::BeginCombo("##member",table->rows[d.selectedMember]->id.c_str())) {for(int i=0;i<int(table->rows.size());++i)if(ImGui::Selectable(table->rows[i]->id.c_str(),d.selectedMember==i)){d.selectedMember=i;d.selectedAttempt=0;++w->plotGen;}ImGui::EndCombo();}
+        const auto compareKey=std::make_tuple(d.id,d.selectedRun,d.selectedMember,resultAction,d.selectedAttempt?d.selectedAttempt:table->rows[d.selectedMember]->attempt);bool compare=w->resultCompare.contains(compareKey);
+        ImGui::SameLine();ImGui::TextUnformatted("Compare");ImGui::SameLine();if(ImGui::Checkbox("##compare-member",&compare)){if(compare)w->resultCompare.insert(compareKey);else w->resultCompare.erase(compareKey);}
+        if(ImGui::CollapsingHeader("Member details")) {
+
         if(ImGui::BeginTable("Result members",int(7+table->batchDraft->axes.size()+table->recorderDraft->columns.size()),ImGuiTableFlags_Borders|ImGuiTableFlags_RowBg|ImGuiTableFlags_ScrollX|ImGuiTableFlags_ScrollY,ImVec2(0,180))) {
             for(const char* h:{"Member","Compare","Status","Error","Time [s]","Attempt","Action"})ImGui::TableSetupColumn(h);
             for(const auto& axis:table->batchDraft->axes)ImGui::TableSetupColumn((axis.path+" ["+axis.unit+"]").c_str());for(const auto& c:table->recorderDraft->columns)ImGui::TableSetupColumn((c.id+" ["+c.unit+"]").c_str());ImGui::TableHeadersRow();
@@ -2874,15 +2938,17 @@ void Panel::ResultsBrowser() {
         }
         const auto& row=*table->rows[d.selectedMember];BeginRow("Attempt");int attempt=d.selectedAttempt?d.selectedAttempt:row.attempt;if(BoundIndex("##attempt",attempt,"selection.attempt_index",row.attempt)){d.selectedAttempt=attempt;++w->plotGen;}EndRow();
         ImGui::BeginDisabled(w->Busy());if(ImGui::Button("Retry selected member"))Do(Cmd::RetryBatchMember::With({{"member_id",row.id}}));ImGui::EndDisabled();
+    }
     } else {
-        ImGui::TextUnformatted("Member: point_0 | attempt 1");d.selectedMember=0;
+        ImGui::SameLine();ImGui::TextUnformatted("Member: point_0 | attempt 1");d.selectedMember=0;
     }
     const int attempt=table?(d.selectedAttempt?d.selectedAttempt:table->rows[d.selectedMember]->attempt):1;
     const auto key=std::make_tuple(d.id,d.selectedRun,d.selectedMember,resultAction,attempt);bool compare=w->resultCompare.contains(key);
-    if(Toggle("Compare selected Action / attempt",compare)){if(compare)w->resultCompare.insert(key);else w->resultCompare.erase(key);}
+    if(!table){ImGui::SameLine();ImGui::TextUnformatted("Compare");ImGui::SameLine();if(ImGui::Checkbox("##compare-action",&compare)){if(compare)w->resultCompare.insert(key);else w->resultCompare.erase(key);}}
     const auto selected=resolve(d,d.selectedRun,d.selectedMember,resultAction,attempt);
     if(IsDlts(kind)){if(selected)DLTS(std::dynamic_pointer_cast<const AcResult>(selected));else ImGui::TextUnformatted("DLTS was not sampled in this Run.");return;}
     if(kind==ActionKind::Dlcp){if(selected)DLCP(std::dynamic_pointer_cast<const AcResult>(selected));else ImGui::TextUnformatted("DLCP was not sampled in this Run.");return;}
+    stack.Next();
     if(ImGui::BeginTabBar("Results views")) {
         if(ImGui::BeginTabItem("Curves")) {
             if(!selected)ImGui::TextUnformatted("Action not sampled or curves not stored. Use Recorder / Calculate missing for an explicit new run.");
@@ -2894,7 +2960,7 @@ void Panel::ResultsBrowser() {
                     else {const auto& c=AcCols(ac->points,kind==ActionKind::Cf?8:6);DrawPlotLine(label.c_str(),c.a.data(),c.b.data(),int(c.a.size()),{ImPlotProp_LineColor,colour,ImPlotProp_LineWeight,weight});}
                 }
             };
-            if(BeginSavedPlot(*w,"Stored Actions",ImVec2(-1,std::max(200.f,ImGui::GetContentRegionAvail().y)))) {
+            if(BeginSavedPlot(*w,"Stored Actions",ImVec2(-1,-1))) {
                 ImPlot::SetupAxes(kind==ActionKind::Cf?"Frequency [Hz]":kind==ActionKind::Qe?"Wavelength [nm]":"Voltage [V]",kind==ActionKind::Cv || kind==ActionKind::Cf?"C [F]":kind==ActionKind::Qe?"EQE [1]":"J [A/m^2]");SetupSavedPlot(w->plotSession,"Stored Actions");
                 for(const auto& [deviceId,runId,index,action,oldAttempt]:w->resultCompare)if(action==resultAction)for(const auto& device:w->project.devices)if(device->id==deviceId)if(const auto result=resolve(*device,runId,index,action,oldAttempt))draw(result,device->name+" / "+runId+" / "+std::to_string(index)+" / attempt "+std::to_string(oldAttempt),ImVec4(.5f,.6f,.8f,.7f),1.4f);
                 if(selected)draw(selected,"Selected member / attempt "+std::to_string(attempt),ImVec4(1.f,.65f,.2f,1.f),3.f);EndSavedPlot(*w,"Stored Actions");
@@ -2918,6 +2984,8 @@ void Panel::ResultsBrowser() {
     }
 }
 void Panel::BatchPlots() {
+    PlotStack stack(w->plotSession.settings,("BatchPlots/"+std::to_string(GetId())).c_str(),1,w->projectDirty,.5f,true);
+
     auto &d=w->Current();const bool absolute=BatchAxes(*w,d.liveMembers.empty()?"Batch I-V overlay":"Batch I-V running",true);
     if(!d.liveMembers.empty()) { // members finished so far in the running batch: curves only, marked, never stored (the table replaces them when the batch ends)
         ImGui::TextColored(ImVec4(1.f,.6f,.15f,1.f),"RUNNING: %d of %d members finished (partial curves, not saved; the table follows)",int(d.liveMembers.size()),int(d.liveMemberTotal));
@@ -2929,7 +2997,8 @@ void Panel::BatchPlots() {
         const auto stride=running.mode=="nested"?std::max(std::size_t(1),d.liveMemberTotal/std::max(1,count)):std::size_t(1);
         const auto colourLabel=(axis.path.empty()?axis.parameter_id:axis.path)+(axis.unit.empty()?"":" ["+axis.unit+"]");
         if(compact && w->plotSession.settings.plots["Batch I-V running"].legend.value_or(true))BatchColourScale(colourLabel.c_str(),lo,hi);
-        if(BeginSavedPlot(*w,"Batch I-V running",ImVec2(-1,-1))) {
+        stack.Next();
+    if(BeginSavedPlot(*w,"Batch I-V running",ImVec2(-1,-1))) {
             ImPlot::SetupLegend(ImPlotLocation_NorthWest);ImPlot::SetupAxes("Voltage [V] (left minus right)","J [A/m^2]",ImPlotAxisFlags_None,ImPlotAxisFlags_None);SetupSavedPlot(w->plotSession,"Batch I-V running",compact);
             for(const auto &m:d.liveMembers) {const auto name="member "+std::to_string(m.index+1)+" (running)##live"+std::to_string(m.index);const double v=valueAt(std::clamp(int(std::size_t(m.index)/stride),0,std::max(0,count-1)));const auto colour=ImPlot::SampleColormap(float(hi>lo?(v-lo)/(hi-lo):.5),ImPlotColormap_Viridis);ImPlotSpec style(ImPlotProp_LineWeight,m.index==d.selectedMember?3.f:1.5f,ImPlotProp_LineColor,colour);DrawPlotLine(name.c_str(),m.v.get().data(),(absolute?Vec(m.j.get(),1.,4):m.j.get()).data(),int(std::min(m.v.size(),m.j.size())),style);}
             PlotBadge("RUNNING (partial)",IM_COL32(255,140,25,230),IM_COL32(0,0,0,255),0);
@@ -2950,6 +3019,7 @@ void Panel::BatchPlots() {
     double lo=INFINITY,hi=-INFINITY;for(const auto& row:rows){const double v=ParameterNumber(*row,path);lo=std::min(lo,v);hi=std::max(hi,v);}
     const bool compact=CompactBatchLegend(rows.size());
     if(compact && w->plotSession.settings.plots["Batch I-V overlay"].legend.value_or(true))BatchColourScale((path+" ["+table.at("spec").at("axes")[0].at("unit").get<std::string>()+"]").c_str(),lo,hi);
+    stack.Next();
     if(BeginSavedPlot(*w,"Batch I-V overlay",ImVec2(-1,-1))) {ImPlot::SetupLegend(ImPlotLocation_NorthWest);ImPlot::SetupAxes("Voltage [V] (left minus right)","J [A/m^2]",ImPlotAxisFlags_None,ImPlotAxisFlags_None);SetupSavedPlot(w->plotSession,"Batch I-V overlay",compact);double nearest=64;int hit=-1;
         for(int i=0;i<int(rows.size());++i) {
             const auto& r=*rows[i];const auto& curve=batchPlotCurves[i];
@@ -2964,6 +3034,8 @@ void Panel::BatchPlots() {
 
 namespace SST::ScapsLab {
 void Panel::GenerationRecombination() {
+    PlotStack stack(w->plotSession.settings,("GenerationRecombination/"+std::to_string(GetId())).c_str(),2,w->projectDirty,.5f,true);
+
     grFollow=w->plotSession.settings.grFollow;grHidden=w->plotSession.settings.grHidden;grBias=Json{{"voltage_V",w->plotSession.settings.grVoltage}};
     const int savedTab=w->plotSession.settings.grTab;const bool restoreTab=grTab!=savedTab;
     auto &device=w->Current();const auto ivRef=device.ProfileSweep();const auto& iv=*ivRef;
@@ -3067,6 +3139,7 @@ void Panel::GenerationRecombination() {
         const auto& p=history->points[std::clamp(device.selectedBias,0,int(history->points.size())-1)];
         if(p.details && hasSheets(p.details->generation_recombination)){sheets=true;break;}
     }
+    stack.Next();
     if(BeginSavedPlot(*w,"G(x), R(x)",ImVec2(-1,-1))) {
         ImPlot::SetupAxes("Position [um]","Bulk rate [m^-3 s^-1]",ImPlotAxisFlags_None,ImPlotAxisFlags_None);
         ImPlot::SetupAxisScale(ImAxis_Y1,ImPlotScale_Log10);
@@ -3128,8 +3201,9 @@ void Panel::GenerationRecombination() {
         for(const auto &l:gr.layers) {ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::TextUnformatted(l.layer_id.c_str());ImGui::TableNextColumn();ImGui::TextUnformatted("TOTAL");ImGui::TableNextColumn();ImGui::Text("%.9g",l.recombination_current_A_m2);}
         ImGui::EndTable();
     }
+    stack.Next();
     ImGui::TextUnformatted("Loss breakdown | signed A/m^2 | sheets assigned to left layer");
-    if(BeginSavedPlot(*w,"Integrated loss breakdown",ImVec2(-1,std::max(150.f,ImGui::GetContentRegionAvail().y-4)))) {
+    if(BeginSavedPlot(*w,"Integrated loss breakdown",ImVec2(-1,-1))) {
         ImPlot::SetupAxes("Mechanism index","J_R [A/m^2]",ImPlotAxisFlags_None,ImPlotAxisFlags_None);
         ImPlot::SetupLegend(ImPlotLocation_North,ImPlotLegendFlags_Outside|ImPlotLegendFlags_Horizontal);
         SetupSavedPlot(w->plotSession,"Integrated loss breakdown");
