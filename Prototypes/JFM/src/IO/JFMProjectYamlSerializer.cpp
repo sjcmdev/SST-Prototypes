@@ -104,6 +104,8 @@ namespace SST::Prototypes::JFM
 		node["delimiter"] = options.delimiter;
 		node["decimal_separator"] = options.decimalSeparator;
 		node["temperature_extraction"] = options.temperatureExtraction;
+        node["series_layout"] = options.seriesLayout; node["split_forward_reverse"] = options.splitForwardReverse;
+        for (const auto& [key,t] : options.seriesTemperaturesK) node["series_temperatures_K"][key] = t;
 		node["custom_script_path"] = options.customScriptPath;
 		YAML::Node variablesNode(YAML::NodeType::Sequence);
 		for (const JFMNameVariableRule &rule : options.customVariables)
@@ -135,6 +137,10 @@ namespace SST::Prototypes::JFM
 		options.delimiter = readOr<std::string>(node, "delimiter", {});
 		options.decimalSeparator = readOr<std::string>(node, "decimal_separator", "auto");
 		options.temperatureExtraction = readOr<std::string>(node, "temperature_extraction", "auto");
+        options.seriesLayout = readOr<std::string>(node, "series_layout", "auto");
+        options.splitForwardReverse = readOr<bool>(node, "split_forward_reverse", true);
+        if (const auto temperatures = node["series_temperatures_K"]; temperatures && temperatures.IsMap())
+            for (const auto& entry : temperatures) options.seriesTemperaturesK[entry.first.as<std::string>()] = entry.second.as<double>();
 		options.customScriptPath = readOr<std::string>(node, "custom_script_path", {});
 		for (const YAML::Node &ruleNode : node["variables"])
 		{

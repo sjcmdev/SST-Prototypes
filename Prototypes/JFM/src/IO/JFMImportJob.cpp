@@ -128,6 +128,8 @@ namespace SST::Prototypes::JFM
 				}
 
 				JFMImportBatchResult batch = std::move(result).Value();
+				const bool fileSeries = batch.characteristics.size()>1 && group.targetSeriesId.empty();
+				std::vector<JFMCharacteristicRecord> fileRecords;
 				for (std::string &warning : batch.warnings)
 					groupWarnings.emplace_back(std::move(warning));
 				records.reserve(records.size() + batch.characteristics.size());
@@ -135,9 +137,13 @@ namespace SST::Prototypes::JFM
 				{
                     try { if (fingerprint==ReadJFMSourceFingerprint(path)) characteristic.info.sourceFingerprint=fingerprint; }
                     catch (const std::exception&) { /* No baseline: the next refresh must read this file again. */ }
-                    records.emplace_back(JFMCharacteristicRecord{
+					(fileSeries ? fileRecords : records).emplace_back(JFMCharacteristicRecord{
 						std::move(characteristic.info),
 						CreateRef<const JFMCharacteristicData>(std::move(characteristic.data))});
+				}
+				if(fileSeries && m_EventBus) {
+					importedCount+=fileRecords.size();
+					m_EventBus->Queue(ImportCompleted{std::move(fileRecords),{}, {},group.groupPath,path.filename().Utf8(),false,m_Project,m_Operation});
 				}
 			}
 

@@ -32,7 +32,8 @@ namespace SST::Prototypes::JFM
 
 		const char *ParserOptions[] = {"auto", "dat", "scaps_iv", "custom", "dat_python"};
 		const char *DecimalOptions[] = {"auto", ".", ","};
-		const char *TemperatureOptions[] = {"auto", "filename", "header", "off"};
+		const char *LayoutOptions[] = {"auto", "single", "sweeps", "wide", "blocks", "long", "pairs"};
+        const char *TemperatureOptions[] = {"auto", "filename", "header", "off"};
 		const char *VariableSources[] = {
 			"stem",
 			"file_name",
@@ -366,6 +367,10 @@ namespace SST::Prototypes::JFM
 			sst::ui::widgets::Text("Delimiter", m_Delimiter.data(), m_Delimiter.size());
 			sst::ui::widgets::Combo("Decimal", &m_DecimalSeparator, DecimalOptions, IM_ARRAYSIZE(DecimalOptions));
 			sst::ui::widgets::Combo("Temperature", &m_TemperatureExtraction, TemperatureOptions, IM_ARRAYSIZE(TemperatureOptions));
+            sst::ui::widgets::Combo("Series layout", &m_SeriesLayout, LayoutOptions, IM_ARRAYSIZE(LayoutOptions));
+            ImGui::SetItemTooltip("Auto detects sweeps, wide columns, blocks, T groups or voltage/current pairs.");
+            sst::ui::widgets::Checkbox("Split forward/reverse", &m_SplitForwardReverse);
+            ImGui::SetItemTooltip("Split at reversals; off keeps a full loop. Repeated sweeps still split at a voltage reset.");
 
 			if (m_Parser == 3)
 			{
@@ -395,6 +400,7 @@ namespace SST::Prototypes::JFM
 		if (currentPreviewOptionsKey != m_LastPreviewOptionsKey)
 		{
 			m_LastPreviewOptionsKey = currentPreviewOptionsKey;
+			if (!m_ImportSubmitted) resetStaging();
 			requestPreview();
 		}
 
@@ -1466,7 +1472,7 @@ namespace SST::Prototypes::JFM
 			m_Request.project = m_Store->GetActiveProjectHandle();
 		m_Parser = 0;
 		m_DecimalSeparator = 0;
-		m_TemperatureExtraction = 0;
+		m_TemperatureExtraction = 0; m_SeriesLayout=0; m_SplitForwardReverse=true; m_SeriesTemperaturesK.clear();
 		m_Delimiter.fill('\0');
 		m_ShortNamePattern.fill('\0');
 		m_VariableDelimiter.fill('\0');
@@ -1789,7 +1795,23 @@ namespace SST::Prototypes::JFM
 		renderPreviewPlot("Preview Plot##import_preview_window", plotHeight);
 
 		const JFMImportPreviewItem *selectedItem = previewItem(selectedPreviewPath());
-		ImGui::SeparatorText("Text");
+		if (selectedItem) for (const auto& record:selectedItem->characteristics) {
+            const auto& info=record.info; ImGui::PushID(info.sourceRecordKey.c_str());
+            ImGui::Text("%s | %s | %s",info.name.c_str(),info.sweep.direction.c_str(),info.temperatureSource.c_str());
+            ImGui::TextUnformatted("Temperature"); ImGui::SameLine();
+            double t=info.temperatureK.value_or(300.0);
+            if(auto found=m_SeriesTemperaturesK.find(info.sourcePath.Utf8()+"|"+info.sourceRecordKey);found!=m_SeriesTemperaturesK.end()) t=found->second;
+            if(ImGui::DragScalar("##series_T",ImGuiDataType_Double,&t,0.1f,nullptr,nullptr,"%.2f K") && std::isfinite(t) && t>0) {
+                m_SeriesTemperaturesK[info.sourcePath.Utf8()+"|"+info.sourceRecordKey]=t;
+                if (!m_ImportSubmitted) resetStaging();
+                requestPreview();
+            }
+            ImGui::SetItemTooltip("Manual temperature in K; Ctrl+click for exact entry.");
+            if(m_SeriesTemperaturesK.contains(info.sourcePath.Utf8()+"|"+info.sourceRecordKey)) { ImGui::SameLine();ImGui::TextUnformatted("manual"); }
+            if(!info.temperatureK) {ImGui::SameLine();ImGui::TextUnformatted("temperature_missing");}
+            ImGui::PopID();
+        }
+        ImGui::SeparatorText("Text");
 		ImGui::BeginChild("##jfm_import_text_preview", ImVec2(0.0f, 220.0f), true, ImGuiWindowFlags_HorizontalScrollbar);
 		if (selectedItem != nullptr && !selectedItem->warning.empty())
 			ImGui::TextWrapped("Warning: %s", selectedItem->warning.c_str());
@@ -1810,6 +1832,7 @@ namespace SST::Prototypes::JFM
 		options.delimiter = m_Delimiter.data();
 		options.decimalSeparator = DecimalOptions[static_cast<std::size_t>(m_DecimalSeparator)];
 		options.temperatureExtraction = TemperatureOptions[static_cast<std::size_t>(m_TemperatureExtraction)];
+        options.seriesLayout=LayoutOptions[m_SeriesLayout]; options.splitForwardReverse=m_SplitForwardReverse; options.seriesTemperaturesK=m_SeriesTemperaturesK;
 		options.customScriptPath = m_CustomScriptPath.data();
 		return options;
 	}
@@ -1891,7 +1914,7 @@ namespace SST::Prototypes::JFM
 			<< options.variableDelimiter << '\x1f'
 			<< options.delimiter << '\x1f'
 			<< options.decimalSeparator << '\x1f'
-			<< options.temperatureExtraction << '\x1f'
+			<< options.seriesLayout << options.splitForwardReverse << options.temperatureExtraction << '\x1f'
 			<< options.customScriptPath;
 		for (const JFMNameVariableRule &rule : options.customVariables)
 			key << '\x1e' << rule.name << '\x1f' << rule.source << '\x1f' << rule.tokenIndex << '\x1f' << rule.substringStart << '\x1f' << rule.substringLength;

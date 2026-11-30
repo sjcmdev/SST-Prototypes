@@ -28,6 +28,8 @@ namespace SST::Prototypes::JFM
 		characteristic.importOptions.delimiter = "\t";
 		characteristic.importOptions.decimalSeparator = ".";
 		characteristic.importOptions.temperatureExtraction = "filename";
+        characteristic.importOptions.seriesLayout="wide";characteristic.importOptions.splitForwardReverse=false;
+        characteristic.importOptions.seriesTemperaturesK["file|curve-0"]=345;
 		characteristic.importOptions.customVariables.push_back({"sample", "stem", 1, 0, 4});
 		characteristic.prefit = JFMPrefitState{};
 		characteristic.prefit->modelId = "SD-RsRsh-alpha-Rsh2";
@@ -81,6 +83,9 @@ namespace SST::Prototypes::JFM
 		auto loaded = JFMProjectYamlSerializer::Deserialize(*text);
 		ASSERT_TRUE(loaded) << loaded.Error().technicalDetails;
 		EXPECT_EQ(loaded->name, "JFM test");
+        EXPECT_EQ(loaded->characteristics.front().importOptions.seriesLayout,"wide");
+        EXPECT_FALSE(loaded->characteristics.front().importOptions.splitForwardReverse);
+        EXPECT_EQ(loaded->characteristics.front().importOptions.seriesTemperaturesK.at("file|curve-0"),345);
         ASSERT_TRUE(loaded->characteristics.front().monteCarlo);
         EXPECT_EQ(loaded->characteristics.front().monteCarlo->convergedCount,400);
 		ASSERT_EQ(loaded->series.size(), 1);

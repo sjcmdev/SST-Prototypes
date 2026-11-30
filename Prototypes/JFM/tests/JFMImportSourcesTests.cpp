@@ -55,3 +55,51 @@ TEST(JFMNativeDat, ImportsWithoutPythonAndReportsActionableFileErrors) {
     JFMImportOptions custom;custom.namePattern="{T}";EXPECT_FALSE(CanImportNativeDat({path},custom));
     custom={};custom.parser="dat_python";EXPECT_FALSE(CanImportNativeDat({path},custom));
 }
+
+TEST(JFMNativeDat, SeriesLayoutsTemperaturesAndStableKeys) {
+    using namespace SST;using namespace SST::Prototypes::JFM;
+    const Path path=Path::FromResolved(FileSystem::TempDirectoryPath()/"series_290K.dat");
+    struct Cleanup {Path path;~Cleanup(){FileSystem::Remove(path.Native());}} cleanup{path};
+    const auto load=[&](const std::string& text,JFMImportOptions options=JFMImportOptions{}) {
+        std::string error;EXPECT_TRUE(TextFileIO::Save(path,text,error));
+        return ImportNativeDat({path},options,{});
+    };
+    auto sweeps=load("0 1\n1 2\n2 3\n0 4\n1 5\n2 6\n");
+    ASSERT_TRUE(sweeps);ASSERT_EQ(sweeps->characteristics.size(),2u);
+    EXPECT_EQ(sweeps->characteristics[1].data.current,(std::vector<double>{4,5,6}));
+    EXPECT_EQ(sweeps->characteristics[0].info.sweep.direction,"increasing");
+    auto reverse=load("0 1\n1 2\n2 3\n1 4\n0 5\n");
+    ASSERT_TRUE(reverse);ASSERT_EQ(reverse->characteristics.size(),2u);
+    EXPECT_EQ(reverse->characteristics[1].info.sweep.direction,"decreasing");
+    JFMImportOptions loop;loop.splitForwardReverse=false;
+    auto full=load("0 1\n1 2\n2 3\n1 4\n0 5\n",loop);
+    ASSERT_TRUE(full);EXPECT_EQ(full->characteristics.size(),1u);
+    auto wide=load("V;I_300K;I_310K\n0;1;2\n1;3;4\n");
+    ASSERT_TRUE(wide);ASSERT_EQ(wide->characteristics.size(),2u);
+    EXPECT_EQ(wide->characteristics[0].info.temperatureK,300);
+    EXPECT_EQ(wide->characteristics[1].info.temperatureSource,"column_header");
+    auto chosen=wide->characteristics[0].info.importOptions;
+    chosen.seriesTemperaturesK[path.Utf8()+"|"+wide->characteristics[0].info.sourceRecordKey]=330;
+    auto manual=ImportNativeDat({path},chosen,{});ASSERT_TRUE(manual);
+    EXPECT_EQ(manual->characteristics[0].info.temperatureK,330);
+    EXPECT_EQ(manual->characteristics[0].info.temperatureSource,"manual");
+    EXPECT_EQ(manual->characteristics[1].info.sourceRecordKey,wide->characteristics[1].info.sourceRecordKey);
+    auto blocks=load("# T=27°C\n0 1\n1 2\n\n# T=310 K\n0 3\n1 4\n");
+    ASSERT_TRUE(blocks);ASSERT_EQ(blocks->characteristics.size(),2u);
+    EXPECT_NEAR(*blocks->characteristics[0].info.temperatureK,300.15,1e-9);
+    EXPECT_EQ(blocks->characteristics[1].info.temperatureK,310);
+    auto paired=load("V1;I1;V2;I2\n0;1;2;3\n1;2;3;4\n");
+    ASSERT_TRUE(paired);ASSERT_EQ(paired->characteristics.size(),2u);
+    EXPECT_EQ(paired->characteristics[1].data.voltage,(std::vector<double>{2,3}));
+    auto longData=load("V;I_320K;T [K]\n0;1;300\n1;2;300.000001\n0;3;310\n1;4;310\n");
+    ASSERT_TRUE(longData);ASSERT_EQ(longData->characteristics.size(),2u);
+    EXPECT_EQ(longData->characteristics[0].info.temperatureK,300);
+    EXPECT_EQ(longData->characteristics[0].info.temperatureSource,"column");
+    auto single=load("0 1\n1 2\n");ASSERT_TRUE(single);
+    EXPECT_EQ(single->characteristics[0].info.sourceRecordKey,"0");
+    EXPECT_EQ(single->characteristics[0].info.temperatureK,290);
+    JFMImportOptions off;off.temperatureExtraction="off";
+    auto missing=load("0 1\n1 2\n",off);ASSERT_TRUE(missing);
+    EXPECT_TRUE(missing->characteristics[0].info.qc.hasMissingTemperature);
+    EXPECT_FALSE(missing->warnings.empty());
+}

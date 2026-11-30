@@ -1187,7 +1187,7 @@ TEST(JFMUIFix, OwnerProjectMaterializesAllNumericDataWithoutPython) {
 namespace SST::Prototypes::JFM {
 namespace {
 Path RefreshTestFile(const char* name) {
-    const Path root("D:/SJCM/01_SemiconductorStudio/tools/agents/runs/jfmref1/fixtures");
+    const Path root("D:/SJCM/01_SemiconductorStudio/tools/agents/runs/jfmser1/fixtures");
     std::filesystem::create_directories(root.Native()); return root/Path(name);
 }
 void WriteRefreshData(const Path& path,double scale=1) {
@@ -1221,6 +1221,29 @@ TEST(JFMRefreshTests, SkipsUnchangedUnlessForcedAndDetectsSameSizeSameTimeEdit) 
     auto pos=text.find("e-"); ASSERT_NE(pos,std::string::npos); text[pos-1]=text[pos-1]=='1'?'2':'1';
     ASSERT_TRUE(TextFileIO::Save(path,text,error)); std::filesystem::last_write_time(path.Native(),time);
     auto changed=RefreshForTest(state); EXPECT_EQ(changed.refreshed,1u); EXPECT_EQ(changed.skipped,0u);
+}
+TEST(JFMRefreshTests, MultiSeriesKeepsSplitKeysAndPerSeriesState) {
+    const auto path=RefreshTestFile("multi_300K.dat");std::string error;
+    ASSERT_TRUE(TextFileIO::Save(path,"V;I_300K;I_310K\n0;1;2\n1;3;4\n",error));
+    JFMPythonImportBridge bridge(Path("Prototypes/JFM/python"));
+    auto imported=bridge.ImportFiles({path},{},{});ASSERT_TRUE(imported);ASSERT_EQ(imported->characteristics.size(),2u);
+    JFMProjectStateSnapshot state;
+    for(std::size_t i=0;i<2;++i) {
+        auto& c=imported->characteristics[i];c.info.id=i+1;
+        c.info.temperatureK=350+i;c.info.temperatureSource="manual";c.info.name="custom "+std::to_string(i);
+        state.project.characteristics.push_back(c.info);
+        state.characteristicData[i+1]=CreateRef<const JFMCharacteristicData>(std::move(c.data));
+    }
+    ASSERT_TRUE(TextFileIO::Save(path,"V;I_300K;I_310K\n0;5;6\n1;7;8\n",error));
+    auto refreshed=RefreshForTest(state,true);ASSERT_TRUE(refreshed.snapshot);EXPECT_EQ(refreshed.refreshed,2u);
+    EXPECT_EQ(refreshed.snapshot->characteristicData[1]->current,(std::vector<double>{5,7}));
+    EXPECT_EQ(refreshed.snapshot->characteristicData[2]->current,(std::vector<double>{6,8}));
+    for(std::size_t i=0;i<2;++i) {
+        const auto& c=refreshed.snapshot->project.characteristics[i];
+        EXPECT_EQ(c.sourceRecordKey,state.project.characteristics[i].sourceRecordKey);
+        EXPECT_EQ(c.temperatureK,350+i);EXPECT_EQ(c.name,"custom "+std::to_string(i));
+        EXPECT_EQ(c.importOptions.seriesLayout,"wide");
+    }
 }
 TEST(JFMRefreshTests, MissingAndChangedColumnsKeepOldDataWhileOthersContinue) {
     auto good=RefreshTestFile("good_300K.dat"),missing=RefreshTestFile("missing_300K.dat");
@@ -1328,5 +1351,21 @@ TEST(JFMRefreshTests, CancellationPublishesNothing) {
     auto subscription=bus->Subscribe<RefreshCompleted>([&](const auto&){published=true;});
     JobContext ctx([](float,float){},[](const std::string&){},[](const std::string&){},[](JobLogLevel,const std::string&){},[]{return true;});
     JFMRefreshJob job(bus,1,state,{},true,Path("Prototypes/JFM/python"));EXPECT_ANY_THROW(job.Execute(ctx));bus->ProcessQueue();EXPECT_FALSE(published);
+}
+TEST(JFMRefreshTests, PythonDetectAndImportSeriesUseSharedJob) {
+#if DS_PYTHON_CAPI_AVAILABLE
+    auto runtime=EnsurePythonRuntimeForBridgeTests();ASSERT_TRUE(runtime);
+    const auto path=RefreshTestFile("python_300K.dat");std::string error;
+    ASSERT_TRUE(TextFileIO::Save(path,"V;I_300K;I_310K\n0;1;2\n1;3;4\n",error));
+    PythonGilAcquireScope gil;
+    auto module=nanobind::module_::import_("sst_jfm");
+    auto detected=module.attr("detect_series")(path.Utf8());
+    EXPECT_EQ(nanobind::cast<std::string>(detected["layout"]),"wide");
+    auto imported=module.attr("import_series")(path.Utf8(),"wide",false,nanobind::dict{});
+    EXPECT_TRUE(nanobind::cast<bool>(imported["ok"]));
+    EXPECT_EQ(nanobind::len(nanobind::cast<nanobind::list>(imported["series"])),2u);
+#else
+    GTEST_SKIP()<<"Python unavailable";
+#endif
 }
 }

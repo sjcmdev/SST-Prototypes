@@ -8519,6 +8519,150 @@
       "sha256": "ff6f69efd25a850a10dcdc744d92dd7f8e431551deda99f21b11a6a507dbf280",
       "count": 1,
       "reason": "Python binding edge: refresh selection converts at nanobind, delegates to the shared Core command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 280,
+      "code": "nb::class_<JFMImportOptions>(module,\"JFMImportOptions\")",
+      "sha256": "78b87f55e1730e6452295c4e2a926c2a5dbdae2475f8e79a519177fd3ef98d56",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 288,
+      "code": "nb::dict detected; nb::list series;",
+      "sha256": "2b8c7852d8eb1e665674aa81c0bbd2ca1d26d5c486e7b2e59510fec259bfa90a",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 288,
+      "code": "nb::dict detected; nb::list series;",
+      "sha256": "2b8c7852d8eb1e665674aa81c0bbd2ca1d26d5c486e7b2e59510fec259bfa90a",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 290,
+      "code": "nb::dict item;",
+      "sha256": "3dff7b94abc3191e6b7863cb0a163e4f6ab15389b672a89eeca557aab2aa6bc6",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 292,
+      "code": "item[\"temperature_K\"]=nb::cast(curve.info.temperatureK);item[\"temperature_source\"]=curve.info.temperatureSource;",
+      "sha256": "feade6c8206e9bd2dc3d05af5b715e12bf09974f6271b7fb5662b6524b3ac654",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 297,
+      "code": "},nb::arg(\"path\"));",
+      "sha256": "cfc88999849ea1baf647b071f2caa379af64f0d0ef371cf6b02f61c59c5ff4ee",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 330,
+      "code": "nb::dict result;result[\"ok\"]=failure.empty();result[\"error_code\"]=failure.empty()?\"\":\"jfm.import.failed\";",
+      "sha256": "4503f93f01866606288366cece4e14b0fa528ca495bcb9c74c781e93f70cf905",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 331,
+      "code": "result[\"error\"]=failure;nb::list series;",
+      "sha256": "79a43d11625fc1ffee59a1453c872aa60a85e55a9b00acef004833fffa97a039",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 333,
+      "code": "nb::dict item;item[\"key\"]=record.info.sourceRecordKey;item[\"name\"]=record.info.name;",
+      "sha256": "b0e055349ed57c815a02f353c37ee211c2196b9a02fc1c9673ed726bf4ba189d",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 334,
+      "code": "item[\"temperature_K\"]=nb::cast(record.info.temperatureK);item[\"temperature_source\"]=record.info.temperatureSource;",
+      "sha256": "b37b5ea29c6b93bc5cabbca355e3a4c5fb41403fd34aa0480fe372228e556d73",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 338,
+      "code": "},nb::arg(\"path\"),nb::arg(\"layout\")=\"auto\",nb::arg(\"split_forward_reverse\")=true,",
+      "sha256": "ada53a1264e44bf2af503dd3f51a18f6f140a489979e04ee29109cd7998defff",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 338,
+      "code": "},nb::arg(\"path\"),nb::arg(\"layout\")=\"auto\",nb::arg(\"split_forward_reverse\")=true,",
+      "sha256": "ada53a1264e44bf2af503dd3f51a18f6f140a489979e04ee29109cd7998defff",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 338,
+      "code": "},nb::arg(\"path\"),nb::arg(\"layout\")=\"auto\",nb::arg(\"split_forward_reverse\")=true,",
+      "sha256": "ada53a1264e44bf2af503dd3f51a18f6f140a489979e04ee29109cd7998defff",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 339,
+      "code": "nb::arg(\"temperatures_K\")=std::unordered_map<std::string,double>{});",
+      "sha256": "0356e5bc463c691830eb01b4d9ae0131ffd784fecb391d928f4c6a6017568111",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 433,
+      "code": "nb::gil_scoped_release release;",
+      "sha256": "96a0a3ab12552ad59a721d91469ff03b82ccdffe88f2b7e26afff9bb076764a9",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 553,
+      "code": ".def(nb::init<>())",
+      "sha256": "68f06a6518666757336a330488b3c320b82cf2c691328752a882274d351cb41c",
+      "count": 1,
+      "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
     }
   ],
   "known-debt": [

@@ -8,6 +8,22 @@
 #include <regex>
 
 namespace SST::Prototypes::JFM {
+namespace {
+std::optional<double> Temperature(std::string value) {
+    static const std::regex pattern(R"(([-+]?\d+(?:[.,]\d+)?)\s*(?:°|\xC2\xB0)?\s*([KC])\b)", std::regex::icase);
+    static const std::regex fallback(R"(T(?:emp(?:erature)?)?\s*[_:= -]?\s*([-+]?\d+(?:[.,]\d+)?))", std::regex::icase);
+    std::smatch match;
+    const bool unit = std::regex_search(value, match, pattern);
+    if (!unit && !std::regex_search(value, match, fallback)) return {};
+    auto number = match[1].str();
+    std::replace(number.begin(), number.end(), ',', '.');
+    double kelvin = 0;
+    const auto parsed = std::from_chars(number.data(), number.data() + number.size(), kelvin);
+    if (unit && (match[2].str() == "C" || match[2].str() == "c")) kelvin += 273.15;
+    if (parsed.ec != std::errc{} || !std::isfinite(kelvin) || kelvin <= 0) return {};
+    return kelvin;
+}
+}
 bool CanImportNativeDat(const std::vector<Path>& paths, const JFMImportOptions& options) {
     if (options.parser != "auto" && options.parser != "dat") return false;
     // Custom naming/variable rules remain with the scripted parser until a shared typed metadata evaluator exists.
@@ -26,15 +42,27 @@ Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, con
         std::string text, error;
         if (!TextFileIO::Load(path, text, error)) throw std::runtime_error(error);
         std::string numeric, header, columnHeader;
+        std::vector<std::size_t> blocks;
+        std::vector<std::optional<double>> blockTemperatures(1);
+        std::size_t block = 0;
+        bool separator = false;
         for (std::size_t begin = 0; begin < text.size();) {
             const auto end = text.find('\n', begin);
             auto line = text.substr(begin, end == std::string::npos ? end : end - begin);
             begin = end == std::string::npos ? text.size() : end + 1;
             const auto first = line.find_first_not_of(" \t\r");
-            if (first == std::string::npos) continue;
+            if (first == std::string::npos) { separator = !blocks.empty() && blocks.back()==block; continue; }
             const char c = line[first];
-            if ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.') numeric += line + '\n';
+            if ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.') {
+                if (separator) { ++block; blockTemperatures.push_back({}); separator = false; }
+                blocks.push_back(block); numeric += line + '\n';
+            }
             else {
+                if (!blocks.empty() && blocks.back()==block) separator = true;
+                if (auto t = (c=='#' || c=='%' || line.compare(first,2,"//")==0) ? Temperature(line) : std::optional<double>{}) {
+                    if (separator) { ++block; blockTemperatures.push_back(t); separator = false; }
+                    else blockTemperatures[block] = t;
+                }
                 header += line + '\n';
                 if (numeric.empty() && c != '#' && c != '%' && line.compare(first,2,"//") != 0) columnHeader = line;
                 else if (!numeric.empty() && c != '#' && c != '%' && line.compare(first,2,"//") != 0)
@@ -62,18 +90,9 @@ Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, con
         info.importOptions = options; info.importOptions.parser = "dat";
         info.metadata = {{"stem", info.name}, {"file_name", path.filename().Utf8()}, {"source_path", path.Utf8()},
                          {"folder", path.parent_path().filename().Utf8()}, {"folder_path", path.parent_path().Utf8()}, {"parser", "dat"}};
-        static const std::regex temperature(R"((\d+(?:[.,]\d+)?)\s*K\b|T(?:emp(?:erature)?)?\s*[_:= -]?(\d+(?:[.,]\d+)?))", std::regex::icase);
-        const auto detect = [&](std::string value, const char* source) {
-            std::smatch match;
-            if (!std::regex_search(value, match, temperature)) return false;
-            auto number = match[1].matched ? match[1].str() : match[2].str();
-            std::replace(number.begin(), number.end(), ',', '.');
-            double kelvin = 0;
-            const auto parsed = std::from_chars(number.data(), number.data() + number.size(), kelvin);
-            if (parsed.ec != std::errc{} || !std::isfinite(kelvin)) return false;
-            info.temperatureK = kelvin; info.temperatureSource = source;
-            info.metadata["T"] = info.metadata["temperature_K"] = number;
-            return true;
+        const auto detect = [&](const std::string& value, const char* source) {
+            if(auto t=Temperature(value)) {info.temperatureK=t;info.temperatureSource=source;return true;}
+            return false;
         };
         if (options.temperatureExtraction != "off") {
             if (options.temperatureExtraction != "header") {
@@ -83,7 +102,7 @@ Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, con
                     const auto parent = part.parent_path(); if (part == parent) break; part = parent;
                 }
             }
-            if (!info.temperatureK && options.temperatureExtraction != "filename") detect(header, "header");
+
         }
         info.qc.hasMissingTemperature = !info.temperatureK;
         if (!info.temperatureK) info.qc.warnings.push_back("temperature_missing");
@@ -97,21 +116,108 @@ Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, con
             else if (lower.find("current") != std::string::npos || lower == "i" || lower == "a") { role = "current"; if (!currentRole) currentRole = i; }
             info.columns.push_back({std::move(name), table.columns[i].units, std::move(role)});
         }
-        const auto currentColumn = currentRole.value_or(1), densityColumn = densityRole.value_or(currentColumn);
-        curve.data.voltage = std::move(std::get<std::vector<double>>(table.columns[0].values));
-        curve.data.current = std::move(std::get<std::vector<double>>(table.columns[currentColumn].values));
-        if (densityColumn == currentColumn) curve.data.currentDensity = curve.data.current;
-        else curve.data.currentDensity = std::move(std::get<std::vector<double>>(table.columns[densityColumn].values));
-        info.sweep.pointCount = curve.data.voltage.size();
-        if (curve.data.voltage.empty()) throw std::runtime_error("No numeric rows found.");
-        info.sweep.vStart = curve.data.voltage.front(); info.sweep.vStop = curve.data.voltage.back();
-        const bool ascending = std::is_sorted(curve.data.voltage.begin(), curve.data.voltage.end());
-        const bool descending = std::is_sorted(curve.data.voltage.rbegin(), curve.data.voltage.rend());
-        info.sweep.direction = ascending ? "increasing" : descending ? "decreasing" : "non_monotonic";
-        info.qc.nonMonotonicSweep = !ascending && !descending;
-        if (info.qc.nonMonotonicSweep) info.qc.warnings.push_back("non_monotonic_sweep");
-        batch.warnings.insert(batch.warnings.end(), info.qc.warnings.begin(), info.qc.warnings.end());
-        batch.characteristics.push_back(std::move(curve));
+        const auto currentColumn = currentRole.value_or(1);
+        const auto values = [&](std::size_t c) -> const std::vector<double>& { return std::get<std::vector<double>>(table.columns[c].values); };
+        std::optional<std::size_t> tcol;
+        std::vector<std::size_t> vcols{0};
+        for (std::size_t c=1;c<info.columns.size();++c) {
+            auto n=info.columns[c].name;
+            std::transform(n.begin(),n.end(),n.begin(),[](unsigned char ch){return std::tolower(ch);});
+            if (n=="t" || n=="t_k" || n=="t_c" || n.find("temp")==0) tcol=c;
+            if (n=="v" || n.find("voltage")==0 || (n.size()>1 && n[0]=='v' && std::isdigit(n[1]))) vcols.push_back(c);
+        }
+        auto layout=options.seriesLayout;
+        if(layout=="auto") layout=tcol?"long":vcols.size()>1?"pairs":block>0?"blocks":table.columns.size()>2 && !densityRole?"wide":"sweeps";
+        if(layout!="single" && layout!="sweeps" && layout!="wide" && layout!="blocks" && layout!="long" && layout!="pairs") throw std::invalid_argument("Unknown series layout.");
+        if(layout=="long" && !tcol) throw std::invalid_argument("Long layout requires a T column.");
+        if(layout=="pairs" && table.columns.size()%2) throw std::invalid_argument("Column pairs require an even column count.");
+        if(blocks.empty() || blocks.size()!=values(0).size()) throw std::runtime_error("Inconsistent numeric rows.");
+        std::vector<std::pair<std::size_t,std::size_t>> pairs;
+        if(layout=="pairs") for(std::size_t c=0;c<table.columns.size();c+=2) pairs.emplace_back(c,c+1);
+        else if(layout=="wide") {
+            for(std::size_t c=1;c<table.columns.size();++c) if(c!=tcol && c!=densityRole) pairs.emplace_back(0,c);
+        } else pairs.emplace_back(0,currentColumn);
+        std::vector<JFMCharacteristic> series;
+        for(const auto [vc,ic]:pairs) {
+            std::vector<std::vector<std::size_t>> groups;
+            std::vector<double> temperatures;
+            for(std::size_t r=0;r<values(vc).size();++r) {
+                std::size_t g=0;
+                if(layout=="long") {
+                    const auto t=values(*tcol)[r];
+                    if(!std::isfinite(t)) throw std::runtime_error("Invalid temperature column.");
+                    for(;g<temperatures.size();++g) if(std::abs(temperatures[g]-t)<=1e-6*std::max(1.0,std::abs(t))) break;
+                    if(g==temperatures.size()) {temperatures.push_back(t);groups.emplace_back();}
+                } else if(layout=="blocks") {g=blocks[r];if(groups.size()<=g) groups.resize(g+1);}
+                else if(groups.empty()) groups.emplace_back();
+                groups[g].push_back(r);
+            }
+            for(std::size_t g=0;g<groups.size();++g) {
+                const auto& rows=groups[g];if(rows.empty()) continue;
+                std::vector<std::vector<std::size_t>> sweeps(1);
+                int direction=0;
+                for(std::size_t k=0;k<rows.size();++k) {
+                    const auto r=rows[k];
+                    if(k && (layout=="sweeps" || layout=="long" || layout=="blocks")) {
+                        const double delta=values(vc)[r]-values(vc)[rows[k-1]];
+                        const int sign=(delta>1e-12)-(delta< -1e-12);
+                        if(sign && direction && sign!=direction) {
+                            const bool reset=sweeps.back().size()>1 && std::abs(values(vc)[r]-values(vc)[sweeps.back().front()])<1e-9;
+                            if(reset || options.splitForwardReverse) {
+                                sweeps.emplace_back();if(!reset) sweeps.back().push_back(rows[k-1]);direction=reset?0:sign;
+                                sweeps.back().push_back(r);continue;
+                            }
+                        }
+                        if(sign) direction=sign;
+                    }
+                    sweeps.back().push_back(r);
+                }
+                for(std::size_t s=0;s<sweeps.size();++s) {
+                    JFMCharacteristic part;part.info=info;
+                    auto& pi=part.info;
+                    pi.importOptions.seriesLayout=layout;
+                    pi.sourceRecordKey=layout+":"+std::to_string(vc)+":"+std::to_string(ic)+":"+std::to_string(g)+":"+std::to_string(s);
+                    pi.metadata["series_layout"]=layout;
+                    pi.metadata["series_label"]=(pairs.size()>1?info.columns[ic].name+" ":"")+std::string("sweep ")+std::to_string(s+1);
+                    if(groups.size()>1) pi.metadata["series_label"]="block "+std::to_string(g+1)+" "+pi.metadata["series_label"];
+                    if(options.temperatureExtraction!="off" && options.temperatureExtraction!="filename") {
+                        const auto set=[&](std::optional<double> t,const char* source){if(t){pi.temperatureK=t;pi.temperatureSource=source;}};
+                        set(Temperature(info.columns[ic].name),"column_header");
+                        set(blockTemperatures[blocks[rows.front()]],"block_comment");
+                        if(tcol) {
+                            double t=values(*tcol)[rows.front()];
+                            if(info.columns[*tcol].unit.find('C')!=std::string::npos || info.columns[*tcol].name=="T_C") t+=273.15;
+                            if(!std::isfinite(t) || t<=0) throw std::runtime_error("Temperature must be positive in K.");
+                            set(t,"column");
+                        }
+                    }
+                    for(auto r:sweeps[s]) {
+                        part.data.voltage.push_back(values(vc)[r]);part.data.current.push_back(values(ic)[r]);
+                        part.data.currentDensity.push_back(values(densityRole.value_or(ic))[r]);
+                    }
+                    pi.sweep.pointCount=part.data.voltage.size();pi.sweep.vStart=part.data.voltage.front();pi.sweep.vStop=part.data.voltage.back();
+                    const bool up=std::is_sorted(part.data.voltage.begin(),part.data.voltage.end());
+                    const bool down=std::is_sorted(part.data.voltage.rbegin(),part.data.voltage.rend());
+                    pi.sweep.direction=up?"increasing":down?"decreasing":"non_monotonic";
+                    pi.qc.nonMonotonicSweep=!up && !down;
+                    pi.qc.warnings.clear();if(pi.qc.nonMonotonicSweep) pi.qc.warnings.push_back("non_monotonic_sweep");
+                    series.push_back(std::move(part));
+                }
+            }
+        }
+        for(auto& part:series) {
+            auto& pi=part.info;
+            if(series.size()==1) pi.sourceRecordKey="0";
+            if(auto t=options.seriesTemperaturesK.find(path.Utf8()+"|"+pi.sourceRecordKey);t!=options.seriesTemperaturesK.end()) {
+                if(!std::isfinite(t->second) || t->second<=0) throw std::invalid_argument("Manual temperature must be positive in K.");
+                pi.temperatureK=t->second;pi.temperatureSource="manual";
+            }
+            if(series.size()>1) pi.name+=" · "+pi.metadata["series_label"];
+            if(pi.temperatureK) pi.metadata["T"]=pi.metadata["temperature_K"]=std::to_string(*pi.temperatureK);
+            pi.qc.hasMissingTemperature=!pi.temperatureK;if(!pi.temperatureK) pi.qc.warnings.push_back("temperature_missing");
+            batch.warnings.insert(batch.warnings.end(),pi.qc.warnings.begin(),pi.qc.warnings.end());
+            batch.characteristics.push_back(std::move(part));
+        }
         if (progress) progress(batch.characteristics.size(), paths.size(), path.filename().Utf8());
     } catch (const std::exception& error) {
         return StructuredError{ErrorCategory::IO, Severity::Error, "Could not import " + path.filename().Utf8(),

@@ -97,6 +97,9 @@ namespace SST::Prototypes::JFM
 		std::string delimiter;
 		std::string decimalSeparator = "auto";
 		std::string temperatureExtraction = "auto";
+		std::string seriesLayout = "auto";
+		bool splitForwardReverse = true;
+		std::unordered_map<std::string, double> seriesTemperaturesK;
 		std::string customScriptPath;
 	};
 

@@ -165,6 +165,8 @@ namespace SST::Prototypes::JFM
 		int m_Parser = 0;
 		int m_DecimalSeparator = 0;
 		int m_TemperatureExtraction = 0;
+        int m_SeriesLayout = 0; bool m_SplitForwardReverse = true;
+        std::unordered_map<std::string,double> m_SeriesTemperaturesK;
 		int m_PreviewFileIndex = 0;
 		int m_PreviewScale = 0;
 		int m_PreviewFolderIndex = 0;

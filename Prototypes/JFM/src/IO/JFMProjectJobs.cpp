@@ -58,6 +58,7 @@ namespace SST::Prototypes::JFM
 			AppendCacheField(key, info.importOptions.delimiter);
 			AppendCacheField(key, info.importOptions.decimalSeparator);
 			AppendCacheField(key, info.importOptions.temperatureExtraction);
+            AppendCacheField(key, info.importOptions.seriesLayout); AppendCacheField(key, info.importOptions.splitForwardReverse ? "split" : "loop");
 			AppendCacheField(key, info.importOptions.customScriptPath);
 			for (const JFMNameVariableRule &rule : info.importOptions.customVariables)
 			{

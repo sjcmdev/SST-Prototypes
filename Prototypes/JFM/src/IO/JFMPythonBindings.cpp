@@ -2,6 +2,8 @@
 #include "Core/ScientificRuntime/Python/OperationErrorJson.hpp"
 
 #include "IO/JFMPythonBindings.hpp"
+#include "IO/JFMNativeDat.hpp"
+#include "IO/JFMImportJob.hpp"
 
 #include "Core/Logging/Logger.hpp"
 #include "Domain/JFMTypes.hpp"
@@ -275,6 +277,66 @@ NB_MODULE(sst_jfm, module)
     SST::PlotEditingPython::Bind<SST::Prototypes::JFM::JFMPlotDocument>(module);
 	using namespace SST::Prototypes::JFM;
 	module.attr("schema_version") = JFMProjectSchemaVersion;
+    nb::class_<JFMImportOptions>(module,"JFMImportOptions")
+        .def(nb::init<>())
+        .def_rw("series_layout",&JFMImportOptions::seriesLayout)
+        .def_rw("split_forward_reverse",&JFMImportOptions::splitForwardReverse)
+        .def_rw("series_temperatures_K",&JFMImportOptions::seriesTemperaturesK);
+    module.def("detect_series",[](const std::string& path) {
+        const auto result=ImportNativeDat({SST::Path{path}}, {}, {});
+        if(!result) throw std::runtime_error(result.Error().technicalDetails);
+        nb::dict detected; nb::list series;
+        for(const auto& curve:result->characteristics) {
+            nb::dict item;
+            item["key"]=curve.info.sourceRecordKey;item["label"]=curve.info.name;
+            item["temperature_K"]=nb::cast(curve.info.temperatureK);item["temperature_source"]=curve.info.temperatureSource;
+            item["direction"]=curve.info.sweep.direction;series.append(item);
+            detected["layout"]=curve.info.importOptions.seriesLayout;
+        }
+        detected["series"]=series;return detected;
+    },nb::arg("path"));
+    module.def("import_series",[](const std::string& path,const std::string& layout,bool split,
+                                  const std::unordered_map<std::string,double>& temperatures) {
+        auto bus=SST::CreateRef<SST::EventBus>();std::vector<JFMCharacteristicRecord> records;std::string failure;
+        auto completed=bus->Subscribe<ImportCompleted>([&](const auto& event){
+            records.insert(records.end(),event.characteristics.begin(),event.characteristics.end());
+        });
+        auto failed=bus->Subscribe<ImportFailed>([&](const auto& event){failure=event.error;});
+        JFMImportOptions options;options.seriesLayout=layout;options.splitForwardReverse=split;
+        for(const auto& [key,t]:temperatures) options.seriesTemperaturesK[path+"|"+key]=t;
+        auto jobs=FitJobs();auto commands=FitCommands();auto id=SST::CreateRef<SST::JobId>(0);
+        const SST::CommandID command{"jfm.import.headless"};
+        if(!commands->HasCommand(command)) {
+            auto registered=commands->Register({command,"Import JFM data","JFM","Import using the shared import job.",{},SST::CommandFlags::HiddenFromPalette | SST::CommandFlags::AsyncCapable},
+                [](SST::CommandContext& context) {
+                    return SST::CreateUnique<SubmitFitCommand>(**context.TryGet<SST::JobSystem*>("jobs"),*context.TryGet<SST::Ref<SST::IJob>>("job"),*context.TryGet<SST::Ref<SST::JobId>>("job_id"));
+                });
+            if(!registered) throw std::runtime_error(registered.Error().technicalDetails);
+        }
+        SST::CommandContext context;context.Set("jobs",jobs.get());context.Set("job_id",id);
+        SST::Ref<SST::IJob> job=SST::CreateRef<JFMImportJob>(bus,std::vector<SST::Path>{SST::Path{path}},SST::Path{},options);
+        context.Set("job",job);
+        {
+            nb::gil_scoped_release release;
+            if(!commands->Execute(command,std::move(context))) throw std::runtime_error("Import submission failed");
+            while(true) {
+                auto status=jobs->GetJob(*id);if(!status) throw std::runtime_error("Import job disappeared");
+                if(status->status==SST::JobStatus::Completed) break;
+                if(status->status==SST::JobStatus::Failed || status->status==SST::JobStatus::Cancelled) throw std::runtime_error("Import job failed");
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            bus->ProcessQueue();
+        }
+        nb::dict result;result["ok"]=failure.empty();result["error_code"]=failure.empty()?"":"jfm.import.failed";
+        result["error"]=failure;nb::list series;
+        for(const auto& record:records) {
+            nb::dict item;item["key"]=record.info.sourceRecordKey;item["name"]=record.info.name;
+            item["temperature_K"]=nb::cast(record.info.temperatureK);item["temperature_source"]=record.info.temperatureSource;
+            item["voltage_V"]=record.data->voltage;item["current_A"]=record.data->current;series.append(item);
+        }
+        result["series"]=series;return result;
+    },nb::arg("path"),nb::arg("layout")="auto",nb::arg("split_forward_reverse")=true,
+      nb::arg("temperatures_K")=std::unordered_map<std::string,double>{});
     module.def("refresh", [](std::optional<std::vector<CharacteristicId>> selection,bool force) {
         SST::CommandContext context;
         if (selection) context.Set("characteristic_ids",std::move(*selection));
