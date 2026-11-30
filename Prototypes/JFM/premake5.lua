@@ -222,6 +222,7 @@ project "JFMTests"
     }
 
     includedirs {
+        _SST_ROOT .. "/Vendor/GLAD/generated/include",
         _SST_ROOT,
         _SST_ROOT .. "/Core",
         _SST_ROOT .. "/Prototypes/JFM/src",

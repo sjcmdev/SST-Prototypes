@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include "Core/Presentation/PlotColours.hpp"
 
 #include "Presentation/Panels/RawPlotPanel.hpp"
 #include "Presentation/JFMPlotWidgets.hpp"
@@ -35,12 +36,7 @@ namespace SST::Prototypes::JFM
 		{
 			if (const auto it = info.metadata.find("plot_color"); it != info.metadata.end())
 			{
-				float r = 0.0f;
-				float g = 0.0f;
-				float b = 0.0f;
-				float a = 1.0f;
-				if (std::sscanf(it->second.c_str(), "%f,%f,%f,%f", &r, &g, &b, &a) >= 3)
-					return {r, g, b, a};
+                if(auto c=ReadPlotColour(it->second))return {(*c)[0],(*c)[1],(*c)[2],(*c)[3]};
 			}
 			const float hue = static_cast<float>(std::fmod(static_cast<double>((info.id * 37) % 997) / 997.0, 1.0));
 			return ImColor::HSV(hue, 0.78f, 0.96f).Value;
@@ -150,12 +146,7 @@ namespace SST::Prototypes::JFM
 			return {};
 		}
 
-		std::string colorToMetadata(const std::array<float, 4> &color)
-		{
-			char buffer[96]{};
-			std::snprintf(buffer, sizeof(buffer), "%.6g,%.6g,%.6g,%.6g", color[0], color[1], color[2], color[3]);
-			return buffer;
-		}
+		using SST::WritePlotColour;
 
 		template <typename Curve>
 		void copyFitRange(const Curve &curve, const JFMFitRange &range, std::vector<double> &x, std::vector<double> &y)
@@ -866,7 +857,7 @@ namespace SST::Prototypes::JFM
 									CommandContext context;
 									context.Set("project", area.project);
 									context.Set("characteristic_ids", std::vector<CharacteristicId>{id});
-									context.Set("plot_color", colorToMetadata(editedColor));
+									context.Set("plot_color", WritePlotColour(editedColor));
 									Execute(JFMSetPlotColorCommandId, std::move(context));
 									if (const auto before = m_ColorEditBefore.find(colorEditKey); before != m_ColorEditBefore.end())
 									{

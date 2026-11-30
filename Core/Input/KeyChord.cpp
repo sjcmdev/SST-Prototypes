@@ -16,6 +16,7 @@ namespace SST
 
 		switch (key)
 		{
+		case KeyCode::GraveAccent: return "`";
 		case KeyCode::Space:
 			return "Space";
 		case KeyCode::Enter:

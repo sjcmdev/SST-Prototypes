@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include "Core/Presentation/PlotExport.hpp"
 #include "Core/PlotExport/PlotExportJobs.hpp"
 #include "Core/ScientificRuntime/PlotExport/PlotExport.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
@@ -26,31 +27,7 @@ namespace SST
             static auto headless = CreateRef<CommandRegistry>();
             return headless;
         }
-        class ExportJob final : public IJob {
-        public:
-            std::shared_ptr<const pl::GraphSnapshot> snapshot;
-            std::string path, format;
-            double dpi;
-            PlotSize size;
-            std::string GetName() const override { return "Export JFM figure"; }
-            std::string GetType() const override { return "jfm.plot.export"; }
-            void Execute(JobContext &context) override {
-                context.ThrowIfCancellationRequested();
-                // The shared adapter acquires the GIL inside this job.
-                const auto request = MakePlotExportRequest(snapshot, std::filesystem::u8path(path), format, dpi, size);
-                ExportPlotsJson(context, {&request, 1});
-                context.SetProgress(1, 1);
-            }
-        };
-        class ExportCommand final : public ICommand {
-        public:
-            JobSystem &jobs;
-            Ref<ExportJob> job;
-            Ref<JobId> id;
-            ExportCommand(JobSystem &j, Ref<ExportJob> e, Ref<JobId> i) : jobs(j), job(std::move(e)), id(i) {}
-            Result<void> Execute(CommandContext &) override { *id = jobs.Submit(job); return {}; }
-            std::string Description() const override { return "Export JFM figure"; }
-        };
+
     }
     Path PlotExportDirectory()
     {
@@ -77,15 +54,18 @@ namespace SST
                 throw std::invalid_argument("Expected SVG/PDF/PNG, a destination, positive width_mm, height_mm and dpi");
             auto jobs = Jobs(); auto commands = Commands();
             auto id = CreateRef<JobId>(0);
-            auto job = CreateRef<ExportJob>(); job->snapshot = std::move(snapshot); job->path = path; job->format = format; job->dpi = dpi; job->size = publication;
+            auto job = CreateRef<PlotExportJob>(); job->snapshot = std::move(snapshot); job->path = path; job->format = format; job->dpi = dpi; job->writer=[publication](JobContext& context, auto data,const auto& path,const auto& format,double dpi) {
+                const auto request=MakePlotExportRequest(std::move(data),std::filesystem::u8path(path),format,dpi,publication);
+                ExportPlotsJson(context,{&request,1});
+            };
             const CommandID commandId{"jfm.plot.export"};
             if (!commands->HasCommand(commandId)) {
                 auto registered = commands->Register({commandId, "Export JFM figure", "JFM"},
                     [](CommandContext &context) {
-                        if (!context.TryGet<JobSystem *>("jobs") || !context.TryGet<Ref<ExportJob>>("job") || !context.TryGet<Ref<JobId>>("job_id"))
+                        if (!context.TryGet<JobSystem *>("jobs") || !context.TryGet<Ref<PlotExportJob>>("job") || !context.TryGet<Ref<JobId>>("job_id"))
                             throw std::invalid_argument("Missing JFM plot export context");
-                        return CreateUnique<ExportCommand>(**context.TryGet<JobSystem *>("jobs"),
-                            *context.TryGet<Ref<ExportJob>>("job"), *context.TryGet<Ref<JobId>>("job_id"));
+                        return CreateUnique<PlotExportCommand>(**context.TryGet<JobSystem *>("jobs"),
+                            *context.TryGet<Ref<PlotExportJob>>("job"), *context.TryGet<Ref<JobId>>("job_id"));
                     });
                 if (!registered) throw std::runtime_error(registered.Error().technicalDetails);
             }

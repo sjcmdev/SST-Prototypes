@@ -53,6 +53,7 @@ namespace SST
 		X = 88,
 		Y = 89,
 		Z = 90,
+        GraveAccent = 96,
 
 		Escape = 256,
 		Enter = 257,

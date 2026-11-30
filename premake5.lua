@@ -194,6 +194,8 @@ project "Core"
     files {
         "Core/dspch.hpp",
         "Core/dspch.cpp",
+        "Core/Presentation/CommandMenu.cpp",
+        "Core/Presentation/CommandMenu.hpp",
         "Core/CoreLayer.hpp",
         "Core/CoreLayer.cpp",
         "Core/BuildInfo.hpp",

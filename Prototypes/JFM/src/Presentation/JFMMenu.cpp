@@ -122,13 +122,18 @@ namespace SST::Prototypes::JFM
 				ImGui::EndMenu();
 			}
 			ImGui::Separator();
-			commandMenuItem(services, "Quit", "Ctrl+Shift+W", "app.quit");
+			commandMenuItem(services,"Send Graphs to PowerPoint...",nullptr,"plot.send_powerpoint");
+            commandMenuItem(services,"Send Graphs to Word...",nullptr,"plot.send_word");
+            commandMenuItem(services, "Quit", "Ctrl+Shift+W", "app.quit");
 			ImGui::EndMenu();
 		}
 
 		if (ImGui::BeginMenu("Edit"))
 		{
-			commandMenuItem(services, "Undo", "Ctrl+Z", "edit.undo");
+			commandMenuItem(services,"Copy Page","Ctrl+J","plot.copy_page");
+            commandMenuItem(services,"Copy Graph as Image...","Ctrl+Alt+J","plot.copy_image");
+            commandMenuItem(services,"Python Console","Ctrl+`","python.console.show");
+            commandMenuItem(services, "Undo", "Ctrl+Z", "edit.undo");
 			commandMenuItem(services, "Redo", "Ctrl+Y", "edit.redo");
 			commandMenuItem(services, "Redo", "Ctrl+Shift+Z", "edit.redo");
 			ImGui::Separator();

@@ -57,6 +57,7 @@ namespace SST
         { m_Factories[std::move(type)] = std::move(factory); }
         [[nodiscard]] bool IsLocked() const { return m_Locked; }
         void SetActive(WindowId id) { if (!m_FocusRequested) m_Active = id; }
+        [[nodiscard]] std::vector<std::uint32_t> MainGroups() const;
         void RenderMenu();
         void SetDefaultLayout(std::function<void()> reset) { m_DefaultLayout = std::move(reset); }
         // One startup check; saved user layouts change only through explicit Reset layout.
@@ -90,6 +91,8 @@ namespace SST
         WeakRef<CommandRegistry> m_Commands;
         std::size_t m_CommandObserver = 0;
         bool m_Locked = false;
+        double m_LockNoticeUntil = 0;
+        double m_GroupNoticeUntil = 0;
         WindowId m_Active = 0;
         float m_X = 0, m_Y = 30, m_Width = 1280, m_Height = 690;
         std::map<std::string, std::pair<WindowLayout, Ref<const ImGuiLayout>>> m_Workspaces;

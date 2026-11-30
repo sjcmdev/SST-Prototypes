@@ -476,3 +476,16 @@ TEST(JFMDockTests, WorkAreaPolicyAndSharedPanelHomes) {
     EXPECT_EQ(curves.Capabilities().home,DockZone::Main);
 }
 }
+
+namespace SST::Prototypes::JFM {
+TEST(JFMPlotDocumentTests, TransferSnapshotOwnsVisibleDataAndScreenGeometry) {
+    JFMPlotDocument doc; const double x[]={0,1},y[]={2,3};
+    doc.BeginFrame();doc.SetSeries({"Raw###raw",{x,y,2}});doc.EndFrame({});
+    doc.view.viewport=plot::Bounds{0,1,2,3}; doc.transferName="Raw";
+    doc.screen.widthMm=120;doc.screen.heightMm=80;doc.screen.plotRect={.1,.1,.9,.8};
+    const auto snapshot=doc.TransferSnapshot();
+    ASSERT_EQ(snapshot->series.size(),1u);EXPECT_EQ(snapshot->series[0].y,(std::vector<double>{2,3}));
+    EXPECT_EQ(snapshot->title,"Raw");EXPECT_EQ(snapshot->widthMm,120);EXPECT_EQ(snapshot->plotRect[2],.9);
+    doc.BeginFrame();doc.EndFrame({});EXPECT_EQ(snapshot->series[0].y.size(),2u);
+}
+}

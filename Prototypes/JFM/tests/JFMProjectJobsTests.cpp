@@ -1373,6 +1373,7 @@ TEST(JFMRefreshTests, PythonDetectAndImportSeriesUseSharedJob) {
 
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 #include "Core/Input/KeyBinding.hpp"
+#include "Core/Presentation/PlotTransferUi.hpp"
 namespace SST::Prototypes::JFM {
 TEST(JFMDockTests, JFMBindingsCoexistWithCoreSequencesAndKeepF5) {
     PanelRegistry panels;
@@ -1383,11 +1384,30 @@ TEST(JFMDockTests, JFMBindingsCoexistWithCoreSequencesAndKeepF5) {
     auto settings=CreateRef<JFMUserSettingsStore>(RefreshTestFile("dock-settings"));
     auto dialog=CreateRef<JFMImportDialogState>();
     RegisterJFMCommands({bus,commands,keys,store,settings,dialog});
+    auto jobs=CreateRef<JobSystem>(bus,1);nlohmann::json config;
+    PlotTransferUi transfers(*jobs,*commands,config,{});transfers.Register(*keys);
+    ASSERT_TRUE(keys->RegisterBinding({"python.console.show",*ParseKeyChord("Ctrl+`"),CommandID{"python.console.show"}}));
     EXPECT_TRUE(keys->GetConflicts().empty());
     ContextManager contexts;
     auto refresh=keys->Resolve(*ParseKeyChord("F5"),contexts);
     ASSERT_TRUE(refresh); EXPECT_EQ(refresh->commandId,CommandID{JFMRefreshCommandId});
     EXPECT_TRUE(keys->Resolve(*ParseKeyChord("Ctrl+N, Ctrl+P"),contexts));
     EXPECT_TRUE(keys->Resolve(*ParseKeyChord("Ctrl+Shift+S, Ctrl+S"),contexts));
+    for(const auto* chord:{"Ctrl+E, Ctrl+N","Ctrl+E, Ctrl+P","Ctrl+1","Ctrl+9","Ctrl+J","Ctrl+Alt+J","Ctrl+Shift+J","Ctrl+`"}) EXPECT_TRUE(keys->Resolve(*ParseKeyChord(chord),contexts))<<chord;
+}
+}
+
+namespace SST::Prototypes::JFM {
+TEST(JFMDockTests, ConsoleRetainsVariablesAndCapturesErrorsThroughBinding) {
+#if DS_PYTHON_CAPI_AVAILABLE
+    ASSERT_TRUE(EnsurePythonRuntimeForBridgeTests());
+    nanobind::gil_scoped_acquire gil;
+    auto module=nanobind::module_::import_("sst_jfm");
+    module.attr("console")("jfmdock_value=40");
+    EXPECT_EQ(nanobind::cast<std::string>(module.attr("console")("jfmdock_value+2")),"42\n");
+    EXPECT_NE(nanobind::cast<std::string>(module.attr("console")("1/0")).find("ZeroDivisionError"),std::string::npos);
+#else
+    GTEST_SKIP()<<"Python embedding unavailable";
+#endif
 }
 }

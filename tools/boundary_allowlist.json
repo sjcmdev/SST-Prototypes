@@ -8681,6 +8681,357 @@
       "sha256": "3f80a9ec762d92c844b0cf07a11accd89dfd37ae8851637f7f1ea70790c6aa9b",
       "count": 2,
       "reason": "Moved JFM Python plotting edge: callback invoked under GIL; typed GraphSnapshot remains in C++ until Python export conversion."
+    },
+    {
+      "file": "Core/Presentation/PlotClipboard.hpp",
+      "rule": "text-json",
+      "line": 253,
+      "code": "if(page || image || png || svg || emf){out.snapshot=Encode(s).dump();if(out.snapshot.size()>64*1024*1024)throw std::invalid_argument(\"Editable plot metadata exceeds 64 MiB\");}",
+      "sha256": "56f89b2d00aa01094d540105245cc56474c94f6d793c19abd097ae3521f92c6b",
+      "count": 1,
+      "reason": "Clipboard and PNG/SVG/EMF file metadata edge; typed PlotSnapshot inside C++."
+    },
+    {
+      "file": "Core/Presentation/PlotClipboard.hpp",
+      "rule": "text-json",
+      "line": 314,
+      "code": "return Decode(Json::parse(data.begin()+at+21,data.begin()+at+8+size));",
+      "sha256": "adb2be4d021cfc960ad65c8ce2a54d1d45f9ba5ec3b612f6a6d2c69a86a7825d",
+      "count": 1,
+      "reason": "Clipboard and PNG/SVG/EMF file metadata edge; typed PlotSnapshot inside C++."
+    },
+    {
+      "file": "Core/Presentation/PlotClipboard.hpp",
+      "rule": "text-json",
+      "line": 325,
+      "code": "return Decode(Json::parse(text));",
+      "sha256": "722f9c732dbd0da46829ea278988b5f49c62c7de371a86cb0d0871f6186e6016",
+      "count": 1,
+      "reason": "Clipboard and PNG/SVG/EMF file metadata edge; typed PlotSnapshot inside C++."
+    },
+    {
+      "file": "Core/Presentation/PlotClipboard.hpp",
+      "rule": "text-json",
+      "line": 338,
+      "code": "const auto end=std::find(bytes.begin(),bytes.end(),0);return Decode(Json::parse(bytes.begin(),end));",
+      "sha256": "56f5b3ded60c18b137b3611c24704a88bc81d4c864f9408f02a474d246d4170f",
+      "count": 1,
+      "reason": "Clipboard and PNG/SVG/EMF file metadata edge; typed PlotSnapshot inside C++."
+    },
+    {
+      "file": "Core/Presentation/PlotTransferJobs.hpp",
+      "rule": "python",
+      "line": 48,
+      "code": "namespace nb=nanobind;nb::gil_scoped_acquire gil;",
+      "sha256": "df90e71ad08c3c6bfc4f827fce0f333fbff063abca0dc7e9624fd4bf2a12e2b8",
+      "count": 1,
+      "reason": "Office file adapter: typed plots convert to Python objects at embedded Python edge."
+    },
+    {
+      "file": "Core/Presentation/PlotTransferJobs.hpp",
+      "rule": "python",
+      "line": 50,
+      "code": "nb::dict vars;nb::list entries;",
+      "sha256": "39c5a3cd433b0b20295b0a0d946df57dc5db43dd5d5eb2d697bfa3d92849f5a1",
+      "count": 2,
+      "reason": "Office file adapter: typed plots convert to Python objects at embedded Python edge."
+    },
+    {
+      "file": "Core/Presentation/PlotTransferJobs.hpp",
+      "rule": "python",
+      "line": 51,
+      "code": "for(std::size_t i=0;i<plots.size();++i){const auto& picture=emf?images[i].emf:images[i].png;entries.append(nb::make_tuple(plots[i].name,nb::bytes(picture.data(),picture.size()),nb::bytes(images[i].png.data(),images[i].png.size()),images[i].width,images[i].height));}",
+      "sha256": "9f5bb66109faa50f36cff2152ac07bdd079801b4b97347a4e886a92e2ae3a176",
+      "count": 3,
+      "reason": "Office file adapter: typed plots convert to Python objects at embedded Python edge."
+    },
+    {
+      "file": "Core/Presentation/PlotTransferJobs.hpp",
+      "rule": "python",
+      "line": 52,
+      "code": "const auto target=path.u8string();vars[\"plots\"]=entries;vars[\"destination\"]=nb::str(reinterpret_cast<const char*>(target.c_str()));vars[\"use_emf\"]=emf;",
+      "sha256": "2105973ad7610712f4eecb0d458dc3721d1a9d8962af36c2945b5a4307c263c6",
+      "count": 1,
+      "reason": "Office file adapter: typed plots convert to Python objects at embedded Python edge."
+    },
+    {
+      "file": "Core/Presentation/PlotTransferJobs.hpp",
+      "rule": "python",
+      "line": 54,
+      "code": "nb::exec(R\"PY(",
+      "sha256": "4905c01fab6cfa5cb23d44ec5c0e27d2e0c5fa7c8db3168f64b3105fd9663acb",
+      "count": 1,
+      "reason": "Office file adapter: typed plots convert to Python objects at embedded Python edge."
+    },
+    {
+      "file": "Core/Presentation/PlotTransferJobs.hpp",
+      "rule": "python",
+      "line": 99,
+      "code": "}catch(const nb::python_error& e){throw std::runtime_error(e.what());}",
+      "sha256": "e3e6f56d6c56b13803b74b36e760d6c491ef5f28cf7e251752b584ed771423e2",
+      "count": 1,
+      "reason": "Office file adapter: typed plots convert to Python objects at embedded Python edge."
+    },
+    {
+      "file": "Core/Presentation/PythonConsolePanel.hpp",
+      "rule": "python",
+      "line": 25,
+      "code": "PythonConsolePanel(Ref<JobSystem> jobs,Ref<CommandRegistry> commands):EditorWindow(\"python.console\",\"Console\",false,{.home=DockZone::Bottom}),jobs(std::move(jobs)),commands(std::move(commands)){}",
+      "sha256": "b1fe995d95e2d8d8d5d86417d3f3d3de5ac5e6e8645b4d76d349d333870573e9",
+      "count": 1,
+      "reason": "PythonConsolePanel name matches scanner; UI command/job submission remains typed."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 8,
+      "code": "if(!PythonInterpreter::IsRuntimeInitialized())throw std::runtime_error(\"Embedded Python is unavailable\");",
+      "sha256": "8ffe4e83f8808c7b64618169beb867a2071470841bb05c47c8e7ced1891bdb7f",
+      "count": 1,
+      "reason": "Embedded Python Console evaluator; source text is intentional Python language input."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 9,
+      "code": "const auto gil=PythonInterpreter::AcquireRuntimeGil();",
+      "sha256": "31b9c345e22e4dd236a0f7edf82d6c17410a70d00b10cc6bb0870b28561b2c07",
+      "count": 1,
+      "reason": "Embedded Python Console evaluator; source text is intentional Python language input."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 10,
+      "code": "auto* module=PyImport_AddModule(\"sst_console\");",
+      "sha256": "d7f1b72c12ce89e25ae1c95501d804bb9de3e8b0c621df72ef3c977478137a3f",
+      "count": 1,
+      "reason": "Embedded Python Console evaluator; source text is intentional Python language input."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 11,
+      "code": "auto* globals=module?PyModule_GetDict(module):nullptr;",
+      "sha256": "02e546d97f986302d8db0d2ac1a131ff4e492bb54315e79b802e245e68f4aa64",
+      "count": 1,
+      "reason": "Embedded Python Console evaluator; source text is intentional Python language input."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 30,
+      "code": "auto* initialized=globals?PyRun_String(helper,Py_file_input,globals,globals):nullptr;",
+      "sha256": "805bb6ac28764e2fdc407ae470afd8374e8769eb62555039fed9c69aba13745e",
+      "count": 1,
+      "reason": "Embedded Python Console evaluator; source text is intentional Python language input."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 31,
+      "code": "auto* function=initialized?PyDict_GetItemString(globals,\"_console_run\"):nullptr;",
+      "sha256": "0cf29b9c1bef763429e22ed6a659d31504d6cfefcb9a600499c94d3e5e9f31ad",
+      "count": 1,
+      "reason": "Embedded Python Console evaluator; source text is intentional Python language input."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 32,
+      "code": "auto* input=PyUnicode_FromStringAndSize(source.data(),Py_ssize_t(source.size()));",
+      "sha256": "1974413061c7f8123f2a416b91b4f489cf42dd47ae3180614509bb6d2355609d",
+      "count": 2,
+      "reason": "Embedded Python Console evaluator; source text is intentional Python language input."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 33,
+      "code": "auto* result=function && input?PyObject_CallOneArg(function,input):nullptr;",
+      "sha256": "274f54376f9821f91e2ed50fcd69535d804da6119aeb3d4aa8f22de8b91bdcb6",
+      "count": 1,
+      "reason": "Embedded Python Console evaluator; source text is intentional Python language input."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 35,
+      "code": "if(result){const auto* value=PyUnicode_AsUTF8(result);if(value)output=value;}",
+      "sha256": "33c5dd50860678e2e98c858ec258872200ef8d10fc1527e1fe36f497f217bded",
+      "count": 1,
+      "reason": "Embedded Python Console evaluator; source text is intentional Python language input."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 36,
+      "code": "const bool failed=!result || PyErr_Occurred();",
+      "sha256": "f5f76adec3aa5bb46f5da3282372e69237b2c6e51f1c84b6f067fb891fdaa82a",
+      "count": 1,
+      "reason": "Embedded Python Console evaluator; source text is intentional Python language input."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 37,
+      "code": "if(failed)PyErr_Clear();",
+      "sha256": "e551d57a5dcf2bbcf42bd467780df23efe6c92107b73fef4ddbab4bfdad996a3",
+      "count": 1,
+      "reason": "Embedded Python Console evaluator; source text is intentional Python language input."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 38,
+      "code": "Py_XDECREF(result);Py_XDECREF(input);Py_XDECREF(initialized);",
+      "sha256": "b48ec45c66777b0f056a2e384cbcd92edc435497983271c16719ed1576ab7938",
+      "count": 3,
+      "reason": "Embedded Python Console evaluator; source text is intentional Python language input."
+    },
+    {
+      "file": "Core/ScientificRuntime/Python/PythonConsole.hpp",
+      "rule": "python",
+      "line": 39,
+      "code": "PythonInterpreter::ReleaseRuntimeGil(gil);",
+      "sha256": "2bf9f883cebea458e974a5dc07a3b08b7fe1fe4cf790b05e986d011160521888",
+      "count": 1,
+      "reason": "Embedded Python Console evaluator; source text is intentional Python language input."
+    },
+    {
+      "file": "Prototypes/JFM/src/App.cpp",
+      "rule": "text-json",
+      "line": 156,
+      "code": "if(TextFileIO::Load(transferPath,saved,loadError))try{*transferConfig=PlotClipboard::Json::parse(saved);}catch(const std::exception& e){DS_LOG_WARN(\"Plot transfer settings: {}\",e.what());}",
+      "sha256": "fc31fb9ef9968f54fa49edf606c0422b35f0a7ce856357308668e4c8f64ca1ac",
+      "count": 1,
+      "reason": "Per-app plot-transfers.json settings file read/write edge."
+    },
+    {
+      "file": "Prototypes/JFM/src/App.cpp",
+      "rule": "text-json",
+      "line": 166,
+      "code": ".persist=[transferConfig,transferPath] {std::string error;if(!TextFileIO::Save(transferPath,transferConfig->dump(2),error))throw std::runtime_error(error);},.cancel=[ready] {ready->clear();}});",
+      "sha256": "cb9308a251f0a9478ea9c4b0b3b63a18085d07bccbbc774105cb6a2b4db4126b",
+      "count": 1,
+      "reason": "Per-app plot-transfers.json settings file read/write edge."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "text-json",
+      "line": 296,
+      "code": "for(auto plot:plots){auto entry=nb::cast<nb::dict>(plot);job->plots.push_back({nb::cast<std::string>(entry[\"name\"]),SST::PlotClipboard::Decode(nlohmann::json::parse(nb::cast<std::string>(json.attr(\"dumps\")(entry[\"snapshot\"]))))});}",
+      "sha256": "b55f9395e5ec5dbc00e802fe6a291a50d37d49342455ceaf36a71371e6d4eb21",
+      "count": 1,
+      "reason": "nanobind input/output adapter for Console and Office; typed command/job beneath binding."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 289,
+      "code": "{nb::gil_scoped_release release;for(;;){auto state=jobs->TryGetStatus(*id);if(!state || *state==SST::JobStatus::Completed || *state==SST::JobStatus::Failed || *state==SST::JobStatus::Cancelled)break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}}",
+      "sha256": "680742c1339d97a93bb4d8e3c48fc05a187074120a9978f65241cc9b2e7828b7",
+      "count": 2,
+      "reason": "nanobind input/output adapter for Console and Office; typed command/job beneath binding."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 293,
+      "code": "module.def(\"send_graphs\",[](nb::list plots,const std::string& destination,bool emf) {",
+      "sha256": "ca343c551bcb59bde44f679f7d3d2ae4a6dc1790b081137ace72f028889fc71b",
+      "count": 1,
+      "reason": "nanobind input/output adapter for Console and Office; typed command/job beneath binding."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 295,
+      "code": "auto json=nb::module_::import_(\"json\");",
+      "sha256": "3718ea980752910cf4fb4123204cc4e61a3ea6bd698094f12cfa4b48ae6e7f36",
+      "count": 1,
+      "reason": "nanobind input/output adapter for Console and Office; typed command/job beneath binding."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 296,
+      "code": "for(auto plot:plots){auto entry=nb::cast<nb::dict>(plot);job->plots.push_back({nb::cast<std::string>(entry[\"name\"]),SST::PlotClipboard::Decode(nlohmann::json::parse(nb::cast<std::string>(json.attr(\"dumps\")(entry[\"snapshot\"]))))});}",
+      "sha256": "b55f9395e5ec5dbc00e802fe6a291a50d37d49342455ceaf36a71371e6d4eb21",
+      "count": 4,
+      "reason": "nanobind input/output adapter for Console and Office; typed command/job beneath binding."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 304,
+      "code": "nb::dict out;out[\"job_id\"]=*id;out[\"path\"]=destination;return out;",
+      "sha256": "5417a96c1bf9a29bf67e4eae0e30c996564caa855e009863ecf6e6ee90717520",
+      "count": 1,
+      "reason": "nanobind input/output adapter for Console and Office; typed command/job beneath binding."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 305,
+      "code": "},nb::arg(\"plots\"),nb::arg(\"destination\"),nb::arg(\"emf\")=true);",
+      "sha256": "46fe47276a870a1013de0b0f9038ffff4d86125fb4a2ff54fd196b455d8a02e2",
+      "count": 3,
+      "reason": "nanobind input/output adapter for Console and Office; typed command/job beneath binding."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "text-json",
+      "line": 295,
+      "code": "job->snapshot=SST::PlotClipboard::Decode(nlohmann::json::parse(nb::cast<std::string>(nb::module_::import_(\"json\").attr(\"dumps\")(snapshot))));",
+      "sha256": "43722f30bd2791e853490e5030722036d7c19290b486a01c53589b40dc97f449",
+      "count": 1,
+      "reason": "nanobind clipboard input/output edge; typed PlotSnapshot and command/job below the binding."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 293,
+      "code": "module.def(\"copy_graph\",[](nb::dict snapshot,bool page) {",
+      "sha256": "275596916d675bb9850ed1b2ba7e0e0ab2a9e48c4a755d5abaa226b0d5bb8c36",
+      "count": 1,
+      "reason": "nanobind clipboard input/output edge; typed PlotSnapshot and command/job below the binding."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 295,
+      "code": "job->snapshot=SST::PlotClipboard::Decode(nlohmann::json::parse(nb::cast<std::string>(nb::module_::import_(\"json\").attr(\"dumps\")(snapshot))));",
+      "sha256": "43722f30bd2791e853490e5030722036d7c19290b486a01c53589b40dc97f449",
+      "count": 2,
+      "reason": "nanobind clipboard input/output edge; typed PlotSnapshot and command/job below the binding."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 304,
+      "code": "nb::dict out;out[\"job_id\"]=*id;out[\"width_px\"]=job->image.width;out[\"height_px\"]=job->image.height;return out;",
+      "sha256": "8ed73e721b655161293d900d27e26f9766b8f78c5a84cabf1105ef48ef7dd452",
+      "count": 1,
+      "reason": "nanobind clipboard input/output edge; typed PlotSnapshot and command/job below the binding."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 305,
+      "code": "},nb::arg(\"snapshot\"),nb::arg(\"page\")=true);",
+      "sha256": "4b07189f424d0a806006d3802044539d542b311fd187f2f913ff90ef28b88d4e",
+      "count": 2,
+      "reason": "nanobind clipboard input/output edge; typed PlotSnapshot and command/job below the binding."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 315,
+      "code": "{nb::gil_scoped_release release;for(;;){auto state=jobs->TryGetStatus(*id);if(!state || *state==SST::JobStatus::Completed || *state==SST::JobStatus::Failed || *state==SST::JobStatus::Cancelled)break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}}",
+      "sha256": "680742c1339d97a93bb4d8e3c48fc05a187074120a9978f65241cc9b2e7828b7",
+      "count": 1,
+      "reason": "nanobind clipboard input/output edge; typed PlotSnapshot and command/job below the binding."
     }
   ],
   "known-debt": [

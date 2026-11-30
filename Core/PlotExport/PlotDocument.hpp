@@ -1,5 +1,6 @@
 #pragma once
 #include <sst/plotlab/GraphSnapshot.hpp>
+#include "Core/Presentation/PlotSnapshot.hpp"
 #include <map>
 #include <sst/ui/Plot/Editor.hpp>
 #include "Core/Commands/CommandRegistry.hpp"
@@ -15,6 +16,11 @@ namespace SST
         PlotDocument();
         void BeginFrame();
         static WeakRef<PlotDocument> Active;
+        static std::map<std::string, WeakRef<PlotDocument>> Open;
+        std::string transferName;
+        PlotSnapshot screen;
+        std::shared_ptr<const PlotSnapshot> TransferSnapshot();
+        std::function<std::shared_ptr<sst::plotlab::GraphSnapshot>(const PlotDocument&)> makeTransferSnapshot;
         sst::plotlab::Id SetSeries(const sst::ui::plot::SeriesEntryView &, bool positiveCurrentOnly = false);
         void SetSpec(sst::ui::plot::PlotSpec);
         void Save(const std::filesystem::path&) const;

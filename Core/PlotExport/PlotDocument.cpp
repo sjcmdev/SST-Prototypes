@@ -14,6 +14,7 @@ namespace SST
     namespace pl = sst::plotlab;
     namespace plot = sst::ui::plot;
     WeakRef<PlotDocument> PlotDocument::Active;
+    std::map<std::string, WeakRef<PlotDocument>> PlotDocument::Open;
     PlotDocument::PlotDocument()
     {
         editCommands->SetUndoStack(editUndo);
@@ -21,7 +22,16 @@ namespace SST
         project.change("JFM figure", {{graph, project.root(), "Figure", 0, pl::Graph{}},
             {layer, graph, "Axes", 0, pl::Layer{}}, {workbook, project.root(), "Results", 0, pl::Workbook{}}}).apply(project);
     }
-    void PlotDocument::BeginFrame() { if (ImGui::GetCurrentContext() && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) Active=weak_from_this(); active.clear(); rendered.clear(); autoFitInterrupted = false; }
+    void PlotDocument::BeginFrame() { if (ImGui::GetCurrentContext() && GImGui->CurrentWindow && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) Active=weak_from_this(); active.clear(); rendered.clear(); autoFitInterrupted = false; }
+    std::shared_ptr<const PlotSnapshot> PlotDocument::TransferSnapshot() {
+        auto out=std::make_shared<PlotSnapshot>(screen);
+        // Snapshot() creates an exclusively owned mutable GraphSnapshot before publishing const ownership.
+        auto base=makeTransferSnapshot?makeTransferSnapshot(*this):std::const_pointer_cast<pl::GraphSnapshot>(Snapshot());
+        static_cast<pl::GraphSnapshot&>(*out)=std::move(*base);
+        out->title=transferName.substr(0,transferName.find("###"));
+        if(screen.widthMm>0 && screen.heightMm>0){out->widthMm=screen.widthMm;out->heightMm=screen.heightMm;}
+        return out;
+    }
     pl::Id PlotDocument::SetSeries(const plot::SeriesEntryView &entry, bool positiveCurrentOnly)
     {
         auto delimiter = entry.id.find("###");

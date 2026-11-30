@@ -5,6 +5,7 @@
 #include "Events/JFMEvents.hpp"
 #include "Presentation/Panels/EditorWindow.hpp"
 #include "Workspace/JFMWorkspaceStore.hpp"
+#include "Presentation/JFMPlotDocument.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -34,7 +35,9 @@ namespace SST::Prototypes::JFM
 			std::string modelId;
 			double temperatureK = 0.0;
 			int iteration = -1;
-			std::vector<std::vector<double>> fitted, noisy;
+			struct Cache {std::vector<std::vector<double>> fitted,noisy;};
+            Ref<Cache> cache=CreateRef<Cache>();
+            Ref<JFMPlotDocument> document=CreateRef<JFMPlotDocument>();
 		};
 		std::vector<PlotPreview> m_Plots;
 		bool m_ShowIdeal = true;

@@ -28,6 +28,10 @@
 #include "Presentation/Panels/JFMSettingsPanel.hpp"
 #include "Presentation/JFMWorkspaces.hpp"
 #include "Core/PlotExport/PlotTools.hpp"
+#include "Core/Presentation/PlotTransferUi.hpp"
+#include "Core/Presentation/EditablePlotWindow.hpp"
+#include "Core/Presentation/PythonConsolePanel.hpp"
+#include "Core/IO/TextFileIO.hpp"
 #include "Core/Events/EditorUiEvents.hpp"
 #include "Presentation/Panels/MonteCarloScatterPanel.hpp"
 #include "Presentation/Panels/MonteCarloSettingsPanel.hpp"
@@ -130,6 +134,38 @@ namespace SST
             if (std::filesystem::is_regular_file(layout,error)) bus->Queue(EditorUiEvents::LayoutLoadRequested{Path::FromResolved(layout)});
         });
         windows->EnableDockZones();
+        const auto services=editorLayer.GetServices();
+        auto jobs=services.jobSystem.lock(); auto commands=services.commandRegistry.lock();
+        RegisterPlotTransferJobs(*commands,*jobs);
+        const auto consoleId=editorLayer.RegisterPanel<PythonConsolePanel>(jobs,commands);
+        auto console=std::dynamic_pointer_cast<PythonConsolePanel>(editorLayer.FindPanel(consoleId).lock());
+        class ShowConsole final:public ICommand {
+            Ref<PythonConsolePanel> panel; Ref<WindowWorkspace> windows;
+        public: ShowConsole(Ref<PythonConsolePanel> panel,Ref<WindowWorkspace> windows):panel(std::move(panel)),windows(std::move(windows)){}
+            Result<void> Execute(CommandContext&) override{panel->FocusInput();return windows->Apply({WindowAction::Activate,panel->GetId()});}
+            std::string Description() const override{return "Show Python Console";}
+        };
+        auto registered=commands->Register({CommandID{"python.console.show"},"Python Console","View"},[console,windows](CommandContext&){return CreateUnique<ShowConsole>(console,windows);});
+        if(!registered)throw std::runtime_error(registered.Error().userMessage);
+        auto keys=services.keymapResolver.lock();
+        registered=keys->RegisterBinding({"python.console.show",*ParseKeyChord("Ctrl+`"),CommandID{"python.console.show"}});
+        if(!registered)throw std::runtime_error(registered.Error().userMessage);
+        auto transferConfig=CreateRef<PlotClipboard::Json>();
+        const auto transferPath=application.GetRuntimeServices().configDirectory/"plot-transfers.json";
+        std::string saved,loadError;
+        if(TextFileIO::Load(transferPath,saved,loadError))try{*transferConfig=PlotClipboard::Json::parse(saved);}catch(const std::exception& e){DS_LOG_WARN("Plot transfer settings: {}",e.what());}
+        auto ready=CreateRef<std::vector<NamedPlot>>();
+        auto transfer=CreateRef<PlotTransferUi>(*jobs,*commands,*transferConfig,PlotTransferUi::Host{
+            .active=[] {auto doc=PlotDocument::Active.lock();return doc?doc->transferName:std::string{};},
+            .names=[](int scope) {std::vector<std::string> names;std::erase_if(PlotDocument::Open,[](const auto& item){return item.second.expired();});
+                if(scope<2){if(auto doc=PlotDocument::Active.lock())names.push_back(doc->transferName);}
+                else for(const auto& [name,doc]:PlotDocument::Open)names.push_back(name);return names;},
+            .capture=[ready](const auto& names) {ready->clear();for(const auto& name:names){auto it=PlotDocument::Open.find(name);if(it==PlotDocument::Open.end())throw std::runtime_error("Activate a plot first");if(auto doc=it->second.lock())ready->push_back({name.substr(0,name.find("###")),doc->TransferSnapshot()});}},
+            .take=[ready] {return std::exchange(*ready,{});},
+            .open=[&editorLayer](auto snapshot) {editorLayer.RegisterPanel<EditablePlotWindow>(std::move(snapshot));},
+            .persist=[transferConfig,transferPath] {std::string error;if(!TextFileIO::Save(transferPath,transferConfig->dump(2),error))throw std::runtime_error(error);},.cancel=[ready] {ready->clear();}});
+        transfer->Register(*keys);
+        editorLayer.RegisterMenuRenderer("jfm.transfers",[transfer,transferConfig,ready](EditorServices&) {transfer->Draw(false);});
         editorLayer.RegisterPanel<PlotTools>(false);
         editorLayer.RegisterPanel<PlotTools>(true);
         editorLayer.RegisterMenuRenderer("jfm.layout", [windows, panelIds, initialized = false](EditorServices&) mutable {

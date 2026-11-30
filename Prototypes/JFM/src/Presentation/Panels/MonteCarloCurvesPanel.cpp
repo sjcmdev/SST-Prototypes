@@ -2,6 +2,7 @@
 #include <map>
 
 #include "Presentation/Panels/MonteCarloCurvesPanel.hpp"
+#include "Presentation/JFMPlotWidgets.hpp"
 
 #include "Analysis/JFMFitEngine.hpp"
 
@@ -33,9 +34,10 @@ namespace SST::Prototypes::JFM
 			return current;
 		}
 
-		void PlotCurrent(const char *label, const std::vector<double> &voltage, const double *current, std::size_t count, ImPlotSpec spec, bool semiLog)
+		void PlotCurrent(std::vector<sst::ui::plot::SeriesEntryView>& sources,const char *label, const std::vector<double> &voltage, const double *current, std::size_t count, ImPlotSpec spec, bool semiLog)
 		{
 			count = std::min(count, voltage.size());
+            sources.push_back({label,{voltage.data(),current,count},sst::ui::plot::SeriesKind::Line,sst::ui::plot::FromImPlotStyle(spec)});
 			if (!semiLog)
 			{
 				sst::ui::plot::RenderSeries({label, {voltage.data(), current, count}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(spec)});
@@ -156,6 +158,8 @@ namespace SST::Prototypes::JFM
                 ImGui::Text("Method: %s | Stop: %s", s.fitMethod.c_str(), s.stopReason.c_str());
             }
             const std::size_t pointCount = result->voltage.size();
+            const auto document=plotPreview.document;
+            std::vector<sst::ui::plot::SeriesEntryView> sources;
 			const std::size_t sampleCount = result->noiseSeed ? result->samples.size() : std::min(result->samples.size(), result->noisyCurrent.size() / pointCount);
 			if (sampleCount == 0)
 				continue;
@@ -185,7 +189,7 @@ namespace SST::Prototypes::JFM
 					spec.LineColor = ImVec4(1.0f, 0.88f, 0.05f, 1.0f);
 					if (previous) spec.LineColor.w *= 0.45f;
 					spec.LineWeight = 2.5f;
-					PlotCurrent("Ideal", result->voltage, result->idealCurrent.data(), pointCount, spec, m_SemiLog);
+					PlotCurrent(sources,"Ideal", result->voltage, result->idealCurrent.data(), pointCount, spec, m_SemiLog);
 				}
 
 				// Bound frame work while retaining the full ensemble for inspection and export.
@@ -195,10 +199,10 @@ namespace SST::Prototypes::JFM
 				const int iteration = m_SingleIteration ? m_Iteration : -1;
 				if (plotPreview.result.lock() != result || plotPreview.modelId != modelId ||
 					plotPreview.temperatureK != temperatureK || plotPreview.iteration != iteration)
-					plotPreview = PlotPreview{ref, result, modelId, temperatureK, iteration};
+					{plotPreview = PlotPreview{ref, result, modelId, temperatureK, iteration};plotPreview.document=document;}
 				// Cache only requested previews; single-iteration inspection reuses one slot.
-				plotPreview.fitted.resize(drawCount);
-				plotPreview.noisy.resize(drawCount);
+				plotPreview.cache->fitted.resize(drawCount);
+				plotPreview.cache->noisy.resize(drawCount);
 				for (std::size_t preview = 0; preview < drawCount; ++preview)
 				{
 					const std::size_t sampleIndex = m_SingleIteration ? static_cast<std::size_t>(m_Iteration)
@@ -214,16 +218,16 @@ namespace SST::Prototypes::JFM
 						spec.Flags = ImPlotItemFlags_NoLegend;
 						const std::string label = "##mc_noisy_" + std::to_string(sampleIndex);
                         if(sampleIndex<result->noisyCurrent.size()/pointCount)
-                            PlotCurrent(label.c_str(),result->voltage,result->noisyCurrent.data()+sampleIndex*pointCount,pointCount,spec,m_SemiLog);
+                            PlotCurrent(sources,label.c_str(),result->voltage,result->noisyCurrent.data()+sampleIndex*pointCount,pointCount,spec,m_SemiLog);
                         else {
-                            auto &curve = plotPreview.noisy[preview];
+                            auto &curve = plotPreview.cache->noisy[preview];
                             if (curve.empty()) curve = JFMMonteCarloNoisyCurve(*result,sampleIndex);
-                            PlotCurrent(label.c_str(),result->voltage,curve.data(),curve.size(),spec,m_SemiLog);
+                            PlotCurrent(sources,label.c_str(),result->voltage,curve.data(),curve.size(),spec,m_SemiLog);
                         }
 					}
 					if (m_ShowFitted)
 					{
-						auto &fitted = plotPreview.fitted[preview];
+						auto &fitted = plotPreview.cache->fitted[preview];
 						if (fitted.empty()) fitted = FitCurveForSample(*result, result->samples[sampleIndex], modelId, temperatureK);
 						ImPlotSpec spec;
 						spec.LineColor = ImVec4(0.10f, 0.56f, 1.0f, rejected ? 0.08f : m_SingleIteration ? 1.0f : 0.28f);
@@ -231,10 +235,28 @@ namespace SST::Prototypes::JFM
 						spec.LineWeight = 2.5;
 						spec.Flags = ImPlotItemFlags_NoLegend;
 						const std::string label = "##mc_fit_" + std::to_string(sampleIndex);
-						PlotCurrent(label.c_str(), result->voltage, fitted.data(), std::min(pointCount, fitted.size()), spec, m_SemiLog);
+						PlotCurrent(sources,label.c_str(), result->voltage, fitted.data(), std::min(pointCount, fitted.size()), spec, m_SemiLog);
 					}
 				}
-				ImPlot::EndPlot();
+                CaptureJFMPlotView(*document,title.c_str());
+                // Keep source arrays alive; copy only the displayed preview on an explicit transfer.
+                document->makeTransferSnapshot=[sources=std::move(sources),result,cache=plotPreview.cache,semiLog=m_SemiLog](const PlotDocument& doc) {
+                    auto out=std::make_shared<sst::plotlab::GraphSnapshot>();
+                    out->project=doc.project.root();out->graph=doc.graph;
+                    out->ranges=*doc.view.viewport;out->xTicks=doc.view.xTicks;out->yTicks=doc.view.yTicks;
+                    out->spec.x.label="Voltage (V)";out->spec.y.label="Current";
+                    out->spec.y.scale=semiLog?sst::ui::plot::AxisScale::Log10:sst::ui::plot::AxisScale::Linear;
+                    for(const auto& entry:sources) {
+                        sst::plotlab::SnapshotSeries line;line.plot=out->series.size()+1;
+                        line.label=entry.id.substr(0,entry.id.find("##"));line.kind=entry.kind;line.style=entry.style;
+                        for(std::size_t i=0;i<entry.data.count;++i){const double y=semiLog?std::abs(entry.data.y[i]):entry.data.y[i];
+                            if(!std::isfinite(entry.data.x[i]) || !std::isfinite(y) || (semiLog && y<=0))continue;
+                            line.x.push_back(entry.data.x[i]);line.y.push_back(y);}
+                        out->series.push_back(std::move(line));
+                    }
+                    return out;
+                };
+                ImPlot::EndPlot();
 			}
 		}
 		if (m_Plots.empty())

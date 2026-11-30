@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -44,6 +45,8 @@ namespace SST
 		std::string description;
 		std::vector<CapabilityID> requiredCapabilities;
 		CommandFlags flags = CommandFlags::None;
+        std::string menuPath, shortcut;
+        std::function<bool()> enabled, checked;
 	};
 
 	class ICommand;

@@ -1,5 +1,6 @@
 #include "Core/PlotExport/PlotExportControls.hpp"
 #include "Presentation/JFMPlotWidgets.hpp"
+#include "Core/Presentation/PlotSnapshotUi.hpp"
 #include "Core/PlotExport/PlotEditing.hpp"
 #include "IO/JFMPlotExport.hpp"
 #include "Core/ScientificRuntime/PlotExport/PlotExport.hpp"
@@ -47,6 +48,19 @@ namespace SST::Prototypes::JFM
         }
         plot::SetupPlotEditorAxes(spec, doc.view, doc.preview.metrics, &doc.editor);
     }
+    void CaptureJFMPlotView(JFMPlotDocument& doc,const char* plotId) {
+        const auto* currentPlot=ImPlot::GetCurrentPlot();
+        if(ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))PlotDocument::Active=doc.weak_from_this();
+        const auto limits=ImPlot::GetPlotLimits();
+        doc.view.viewport=plot::Bounds{limits.X.Min,limits.X.Max,limits.Y.Min,limits.Y.Max};
+        doc.transferName=std::string(ImGui::GetCurrentWindow()->Name)+" / "+plotId;
+        PlotDocument::Open[doc.transferName]=doc.weak_from_this();
+        const auto rect=currentPlot->FrameRect, area=currentPlot->PlotRect;
+        doc.screen.widthMm=rect.GetWidth()*25.4/96.; doc.screen.heightMm=rect.GetHeight()*25.4/96.;
+        doc.screen.plotRect={(area.Min.x-rect.Min.x)/rect.GetWidth(),(area.Min.y-rect.Min.y)/rect.GetHeight(),(area.Max.x-rect.Min.x)/rect.GetWidth(),(area.Max.y-rect.Min.y)/rect.GetHeight()};
+        CapturePlotTicks(currentPlot->Axes[ImAxis_X1],doc.view.xTicks);
+        CapturePlotTicks(currentPlot->Axes[ImAxis_Y1],doc.view.yTicks);
+    }
     void EndJFMPlot(JFMPlotDocument &doc, plot::PlotSpec requested, const char* plotId)
     {
         const auto id = std::string(plotId);
@@ -68,6 +82,7 @@ namespace SST::Prototypes::JFM
         const auto* currentPlot = ImPlot::GetCurrentPlot();
         doc.autoFitInterrupted |= currentPlot->Held || currentPlot->Selecting
             || (currentPlot->Hovered && ImGui::GetIO().MouseWheel != 0);
+        CaptureJFMPlotView(doc,plotId);
         ImPlot::EndPlot();
         doc.EndFrame(std::move(requested));
         plot::RenderPlotEditor(id.c_str(), spec, entries.data(), entries.size(), doc.view, doc.editor, doc.preview.metrics);
