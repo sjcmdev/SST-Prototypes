@@ -686,6 +686,144 @@ TEST_F(PolishUi,ControlsWithoutPlotUseAvailableHeight) {
 }
 
 #include "ToolWindows.hpp"
+#include "Core/Presentation/PlotClipboard.hpp"
+#include "Core/Presentation/PlotTransferUi.hpp"
+#include "Core/Presentation/EditablePlotWindow.hpp"
+#include "Core/Presentation/Panels/WindowWorkspace.hpp"
+TEST(PlotClipboard,IndependentViewsKeepTransferRequestsShared) {
+    PlotSession shared,own;shared.activePlot="Band";shared.activePlotPanel=42;shared.transferPanel=42;shared.transferTargets.insert("Band");shared.plotOwners["Band"]={42,7};own.settings.margin=20;
+    shared.SwapView(own);EXPECT_EQ(shared.settings.margin,20);EXPECT_EQ(shared.activePlot,"Band");EXPECT_EQ(shared.activePlotPanel,42u);EXPECT_EQ(shared.transferPanel,42u);EXPECT_TRUE(shared.transferTargets.contains("Band"));EXPECT_EQ(shared.plotOwners.at("Band").panel,42u);
+    shared.SwapView(own);EXPECT_NE(shared.settings.margin,20);EXPECT_TRUE(shared.transferTargets.contains("Band"));
+}
+TEST(PlotClipboard,DialogRestoresLastUsedDefaultsAndNamedThemesWithNoShortcutConflicts) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));auto keys=CreateRef<KeymapResolver>();PanelRegistry panels;auto workspace=CreateRef<WindowWorkspace>(panels);ASSERT_TRUE(workspace->Bind(w.commands,keys));
+    PlotClipboard::Settings last;last.width=810;last.dpi=144;last.transparent=true;last.format=2;
+    PlotClipboard::Settings defaults;defaults.width=900;
+    Json stored={{"last_used",PlotClipboard::WriteSettings(last)},{"default",PlotClipboard::WriteSettings(defaults)},{"presets",{{"Paper",PlotClipboard::WriteSettings(defaults)}}}};
+    const auto path=std::filesystem::path("D:/SJCM/01_SemiconductorStudio/tools/agents/runs/dockz4/copy-settings.json");{std::ofstream file(path);file<<stored;}
+    Json loaded;{std::ifstream file(path);file>>loaded;}
+    PlotTransferUi ui(*w.jobs,*w.commands,loaded,{});ui.Register(*keys);
+    Json empty;{PlotTransferUi firstRun(*w.jobs,*w.commands,empty,{});EXPECT_TRUE(empty.is_object());EXPECT_EQ(firstRun.CurrentSettings().format,0);}
+    EXPECT_EQ(ui.CurrentSettings().width,810);EXPECT_EQ(ui.CurrentSettings().format,2);EXPECT_TRUE(ui.CurrentSettings().transparent);
+    ui.LoadTheme("<Default>");EXPECT_EQ(ui.CurrentSettings().width,900);
+    ui.LoadTheme("<Last used>");EXPECT_EQ(ui.CurrentSettings().dpi,144);
+    ui.LoadTheme("Paper");EXPECT_EQ(ui.CurrentSettings().width,900);
+    ContextManager contexts;EXPECT_TRUE(keys->GetConflicts().empty());
+    EXPECT_EQ(keys->Resolve(*ParseKeyChord("Ctrl+J"),contexts)->commandId,CommandID{"plot.copy_page"});
+    EXPECT_EQ(keys->Resolve(*ParseKeyChord("Ctrl+Alt+J"),contexts)->commandId,CommandID{"plot.copy_image"});
+    EXPECT_EQ(keys->Resolve(*ParseKeyChord("Ctrl+Shift+J"),contexts)->commandId,CommandID{"window.zone.bottom"});
+}
+TEST(PlotClipboard,SettingsAndSnapshotRoundTrip) {
+    using namespace SST::PlotClipboard;
+    Settings settings;settings.transparent=true;settings.width=830;settings.quality=82;
+    const auto restored=ReadSettings(WriteSettings(settings));EXPECT_EQ(restored.width,830);EXPECT_EQ(restored.quality,82);EXPECT_TRUE(restored.transparent);
+    Snapshot snapshot;snapshot.ranges={0,1,0,1};snapshot.spec.x.label="Voltage [V]";
+    auto& line=snapshot.series.emplace_back();line.label="Device <A>";line.kind=sst::ui::plot::SeriesKind::Line;line.x={0,1};line.y={.2,.8};
+    const auto copy=Decode(Encode(snapshot));EXPECT_EQ(copy->series[0].y,line.y);EXPECT_EQ(copy->spec.x.label,snapshot.spec.x.label);
+    settings.format=2;const auto svgOnly=Render(snapshot,settings,RenderPurpose::File);EXPECT_FALSE(svgOnly.svg.empty());EXPECT_TRUE(svgOnly.png.empty());EXPECT_TRUE(svgOnly.emf.empty());EXPECT_TRUE(svgOnly.dibV5.empty());
+    line.y[0]=std::numeric_limits<double>::quiet_NaN();EXPECT_TRUE(std::isnan(Decode(Encode(snapshot))->series[0].y[0]));
+    auto bad=Encode(snapshot);bad["series_axes"]={{99,3}};EXPECT_THROW(Decode(bad),std::invalid_argument);
+    bad=Encode(snapshot);bad["series"][0]["label"]=std::string("bad")+char(0);EXPECT_THROW(Decode(bad),std::invalid_argument);
+    bad=Encode(snapshot);bad["series"][0]["x"]={{"not-an-array",1}};EXPECT_THROW(Decode(bad),std::invalid_argument);
+    settings.dpi=0;EXPECT_THROW(Validate(settings),std::invalid_argument);
+}
+TEST_F(PolishUi,CopyCapturesScreenGeometrySecondaryAxesAndBarsAndReopensEditable) {
+    PlotSession session;session.activePlot="Geometry";
+    const double x[]={0,1,2},y[]={1,2,1},secondary[]={10,30,20};
+    for(int frame=0;frame<2;++frame){if(frame==1){session.transferTargets.insert("Geometry");session.transferCapturing=true;}
+        ImGui::NewFrame();ImGui::SetNextWindowSize({900,700});ImGui::Begin("Geometry source");
+        if(BeginSavedPlot(session,"Geometry",{-1,-1})){ImPlot::SetupAxes("Voltage [V]","Energy [eV]");ImPlot::SetupAxis(ImAxis_Y2,"Current [A]",ImPlotAxisFlags_Opposite);SetupSavedPlot(session,"Geometry");
+            DrawPlotLine("Band",x,y,0);CaptureDashedPlotLine("Band",x,y,3);ImPlot::SetAxes(ImAxis_X1,ImAxis_Y2);DrawPlotLine("Current",x,secondary,3);ImPlot::SetAxes(ImAxis_X1,ImAxis_Y1);DrawPlotBars("Bars",x,y,3,.2);EndSavedPlot(session,"Geometry");}
+        ImGui::End();ImGui::Render();}
+    ASSERT_TRUE(session.transferSnapshots.contains("Geometry"));const auto snapshot=session.transferSnapshots.at("Geometry");
+    EXPECT_EQ(snapshot->series.size(),2u);EXPECT_TRUE(snapshot->seriesDashed[0]);EXPECT_EQ(snapshot->bars.size(),3u);EXPECT_TRUE(snapshot->axes[ImAxis_Y2].enabled);EXPECT_EQ(snapshot->seriesAxes[1][1],ImAxis_Y2);EXPECT_GT(snapshot->plotRect[2],snapshot->plotRect[0]);
+    const auto restored=PlotClipboard::Decode(PlotClipboard::Encode(*snapshot));EXPECT_EQ(restored->bars.size(),3u);EXPECT_EQ(restored->axes[ImAxis_Y2].label,"Current [A]");
+    EditablePlotWindow editable(restored);bool active=false;editable.onActivated=[&]{active=true;};
+    ImGui::NewFrame();ImGui::SetNextWindowSize({900,700});ImGui::Begin("Reopened snapshot");editable.Render();ImGui::End();ImGui::Render();
+    const auto result=editable.Capture();EXPECT_EQ(result->series.size(),2u);EXPECT_EQ(result->bars.size(),3u);
+    PlotClipboard::Settings options;options.dpi=96;const auto image=PlotClipboard::Render(*snapshot,options);EXPECT_FALSE(image.emf.empty());EXPECT_NE(image.svg.find("Current [A]"),std::string::npos);
+    const auto folder=std::filesystem::path("D:/SJCM/01_SemiconductorStudio/tools/agents/runs/dockz4");
+    PlotClipboard::Save(image,folder/"geometry.png",0);PlotClipboard::Save(image,folder/"geometry.svg",2);
+    EXPECT_EQ(PlotClipboard::FromFile(folder/"geometry.png")->bars.size(),3u);EXPECT_EQ(PlotClipboard::FromFile(folder/"geometry.svg")->seriesAxes[1][1],ImAxis_Y2);
+    EXPECT_EQ(GImGui->DebugDrawIdConflictsId,0u);
+}
+TEST_F(PolishUi,ImportedHiddenSeriesHaveUniqueIdsAndLabelsAreNotTruncated) {
+    auto snapshot=std::make_shared<PlotClipboard::Snapshot>();snapshot->ranges={0,1,0,1};snapshot->spec.x.label=std::string(400,'x');
+    for(int i=0;i<2;++i){auto& line=snapshot->series.emplace_back();line.kind=sst::ui::plot::SeriesKind::Line;line.style.legend=false;line.x={0,1};line.y={double(i),1};}
+    EditablePlotWindow editable(snapshot);
+    for(int i=0;i<2;++i){ImGui::NewFrame();ImGui::SetNextWindowSize({900,700});editable.Render();ImGui::Render();}
+    auto& plots=ImPlot::GetCurrentContext()->Plots;ASSERT_EQ(plots.GetBufSize(),1);const auto* plot=plots.GetByIndex(0);EXPECT_EQ(plot->Items.GetItemCount(),2);EXPECT_EQ(plot->Items.GetLegendCount(),0);
+    EXPECT_EQ(editable.Capture()->spec.x.label,snapshot->spec.x.label);EXPECT_EQ(GImGui->DebugDrawIdConflictsId,0u);
+}
+TEST(PlotClipboard,WindowsClipboardPublishesAllFormats) {
+    using namespace SST::PlotClipboard;
+    Snapshot snapshot;snapshot.ranges={0,1,0,1};snapshot.xTicks={{0,"0",true},{1,"1",true}};snapshot.yTicks=snapshot.xTicks;
+    auto& line=snapshot.series.emplace_back();line.kind=sst::ui::plot::SeriesKind::Line;line.label="A";line.x={0,1};line.y={0,1};
+    Settings settings;settings.asShown=false;settings.width=640;settings.height=480;settings.dpi=300;settings.transparent=true;
+    const auto image=Render(snapshot,settings);Copy(image);
+    {ClipboardLock lock;
+        for(UINT format:{UINT(CF_ENHMETAFILE),SvgFormat(),PngFormat(),UINT(CF_DIB),UINT(CF_DIBV5),PrivateFormat()})EXPECT_TRUE(IsClipboardFormatAvailable(format));
+        const auto emf=static_cast<HENHMETAFILE>(GetClipboardData(CF_ENHMETAFILE));EXPECT_GT(GetEnhMetaFileBits(emf,0,nullptr),100u);
+        ENHMETAHEADER emfHeader{};ASSERT_NE(GetEnhMetaFileHeader(emf,sizeof(emfHeader),&emfHeader),0u);EXPECT_NEAR(emfHeader.rclFrame.right-emfHeader.rclFrame.left,640.*2540/settings.dpi,3);
+        const auto dib=GetClipboardData(CF_DIBV5);const auto* header=static_cast<const BITMAPV5HEADER*>(GlobalLock(dib));ASSERT_NE(header,nullptr);EXPECT_EQ(header->bV5Width,640);EXPECT_EQ(header->bV5Height,-480);GlobalUnlock(dib);
+        const auto png=GetClipboardData(PngFormat());const auto* data=static_cast<const BYTE*>(GlobalLock(png));ASSERT_NE(data,nullptr);EXPECT_EQ(std::memcmp(data,"\x89PNG",4),0);GlobalUnlock(png);
+    }
+    const auto copy=Read();ASSERT_TRUE(copy);EXPECT_EQ(copy->series[0].y,line.y);EXPECT_NE(image.svg.find("<metadata"),std::string::npos);
+    const auto pngCopy=FromImage(image.png);ASSERT_TRUE(pngCopy);EXPECT_EQ(pngCopy->series[0].x,line.x);
+    const auto svgCopy=FromImage({reinterpret_cast<const unsigned char*>(image.svg.data()),image.svg.size()});ASSERT_TRUE(svgCopy);EXPECT_EQ(svgCopy->series[0].x,line.x);
+    auto damaged=image.png;const auto it=std::search(damaged.begin(),damaged.end(),"SST plot","SST plot"+8);ASSERT_NE(it,damaged.end());*it='X';EXPECT_FALSE(FromImage(damaged));
+    IStream* stream=nullptr;ASSERT_TRUE(SUCCEEDED(CreateStreamOnHGlobal(nullptr,TRUE,&stream)));ULONG written=0;ASSERT_TRUE(SUCCEEDED(stream->Write(image.png.data(),ULONG(image.png.size()),&written)));LARGE_INTEGER zero{};stream->Seek(zero,STREAM_SEEK_SET,nullptr);
+    {Gdiplus::Bitmap decoded(stream);ASSERT_EQ(decoded.GetLastStatus(),Gdiplus::Ok);EXPECT_EQ(decoded.GetWidth(),640u);EXPECT_EQ(decoded.GetHeight(),480u);Gdiplus::Color corner;ASSERT_EQ(decoded.GetPixel(0,0,&corner),Gdiplus::Ok);EXPECT_EQ(corner.GetAlpha(),0);}stream->Release();
+}
+TEST(PlotClipboard,TransferCommandsUseJobsAndOfficePackagesContainThreePictures) {
+    PythonInterpreter python;ASSERT_TRUE(python.Start());
+    (void)Prototypes::PlotLab::ResolveFont("DejaVu Sans","",SCAPSLAB_PLOTLAB_PYTHON);
+    Workflow w(CreateRef<JobSystem>(nullptr,1));
+    auto snapshot=std::make_shared<PlotClipboard::Snapshot>();snapshot->ranges={0,1,0,1};
+    auto& line=snapshot->series.emplace_back();line.kind=sst::ui::plot::SeriesKind::Line;line.label="Device";line.x={0,1};line.y={0,1};line.style.color={0,.3f,.8f,1};
+    for(const auto& extension:{"pptx","docx"})for(bool emf:{false,true}) {
+        auto job=CreateRef<PlotOfficeJob>();job->settings.asShown=false;job->settings.width=640;job->settings.height=480;job->settings.dpi=96;
+        job->emf=emf;job->plots={{"Band",snapshot},{"IV",snapshot},{"QE",snapshot}};
+        job->path=std::filesystem::path("D:/SJCM/01_SemiconductorStudio/tools/agents/runs/dockz4")/(std::string("office-")+(emf?"emf.":"png.")+extension);
+        std::filesystem::remove(job->path);auto id=CreateRef<JobId>(0);CommandContext c;c.Set("plot.transfer.job",Ref<IJob>(job));c.Set("plot.transfer.id",id);
+        ASSERT_TRUE(w.commands->Execute(CommandID{"plot.transfer.submit"},std::move(c)));ASSERT_NE(*id,0u);
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(60);
+        while(std::chrono::steady_clock::now()<deadline){const auto status=w.jobs->TryGetStatus(*id);if(status && (*status==JobStatus::Completed || *status==JobStatus::Failed))break;std::this_thread::sleep_for(std::chrono::milliseconds(5));}
+        const auto status=w.jobs->GetJob(*id);ASSERT_EQ(status->status,JobStatus::Completed)<<status->errorMessage;
+#if DS_PYTHON_CAPI_AVAILABLE
+        namespace nb=nanobind;nb::gil_scoped_acquire gil;nb::dict vars;vars["path"]=job->path.string();
+        vars["svg"]=PlotClipboard::Render(*snapshot,job->settings).svg;
+        nb::exec(R"PY(
+import xml.etree.ElementTree as ET
+root = ET.fromstring(svg)
+assert root.tag.endswith('svg')
+assert any(child.tag.endswith('metadata') for child in root)
+from pathlib import Path
+if Path(path).suffix == '.pptx':
+    from pptx import Presentation
+    deck = Presentation(path)
+    assert len(deck.slides) == 3
+    assert sum(sum(s.shape_type == 13 for s in slide.shapes) for slide in deck.slides) == 3
+else:
+    from docx import Document
+    doc = Document(path)
+    assert len(doc.inline_shapes) == 3
+    assert len([p for p in doc.paragraphs if p.style.name == 'Caption']) == 3
+)PY",vars);
+#endif
+    }
+}
+TEST(PlotClipboard,FileAndClipboardImportUseTheSameTypedCommandJob) {
+    using namespace SST::PlotClipboard;
+    Snapshot source;source.graph=73;source.ranges={0,1,0,1};auto& series=source.series.emplace_back();series.kind=sst::ui::plot::SeriesKind::Line;series.label="Import";series.x={0,1};series.y={.3,.7};
+    Settings options;options.asShown=false;options.width=320;options.height=240;options.dpi=96;const auto image=Render(source,options);Copy(image);
+    const auto path=std::filesystem::path("D:/SJCM/01_SemiconductorStudio/tools/agents/runs/dockz4/import-job.png");Save(image,path,0);
+    Workflow w(CreateRef<JobSystem>(nullptr,1));
+    for(bool clipboard:{false,true}){auto job=CreateRef<PlotImportJob>();job->path=path;job->clipboard=clipboard;auto id=CreateRef<JobId>(0);CommandContext context;context.Set("plot.transfer.job",Ref<IJob>(job));context.Set("plot.transfer.id",id);ASSERT_TRUE(w.commands->Execute(CommandID{"plot.transfer.submit"},std::move(context)));
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);while(std::chrono::steady_clock::now()<deadline){const auto status=w.jobs->TryGetStatus(*id);if(status && (*status==JobStatus::Completed || *status==JobStatus::Failed))break;std::this_thread::sleep_for(std::chrono::milliseconds(5));}
+        const auto status=w.jobs->GetJob(*id);ASSERT_EQ(status->status,JobStatus::Completed)<<status->errorMessage;ASSERT_TRUE(job->snapshot);EXPECT_EQ(job->snapshot->graph,73u);EXPECT_EQ(job->snapshot->series[0].y,series.y);
+    }
+}
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 TEST_F(PolishUi,ConsoleFocusSelectsAnAlreadyCreatedInactiveDockTab) {
     Workflow w(CreateRef<JobSystem>(nullptr,1));

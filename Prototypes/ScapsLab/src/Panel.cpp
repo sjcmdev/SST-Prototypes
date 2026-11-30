@@ -287,7 +287,7 @@ void MovingLine(Workflow& w,const char* key,const char* label,const std::vector<
     const ImPlotSpec style(ImPlotProp_LineColor,colour,ImPlotProp_LineWeight,weight,ImPlotProp_MarkerSize,ImPlotSpec{}.MarkerSize*(ghostLabel.empty()?1.f:.75f),ImPlotProp_MarkerFillColor,colour,ImPlotProp_MarkerLineColor,colour);
     if(!dashed && xx->size()==1 && std::string_view(key)!="terminal")DrawPlotScatter(label,xx->data(),yy->data(),1,style);
     else DrawPlotLine(label,xx->data(),yy->data(),dashed?0:int(xx->size()),style);
-    if(dashed)if(const auto* item=ImPlot::GetItem(label);item && item->Show){FitDrawnSeries(label,*xx,*yy);ImPlot::PushPlotClipRect();DashedLine(*xx,*yy,colour,7.f,4.f,weight);ImPlot::PopPlotClipRect();}
+    if(dashed)if(const auto* item=ImPlot::GetItem(label);item && item->Show){CaptureDashedPlotLine(label,xx->data(),yy->data(),int(xx->size()),style);FitDrawnSeries(label,*xx,*yy);ImPlot::PushPlotClipRect();DashedLine(*xx,*yy,colour,7.f,4.f,weight);ImPlot::PopPlotClipRect();}
 }
 void ReferenceProfileLine(Workflow& w,const std::string& name,const std::vector<double>& x,const std::vector<double>& y,ImVec4 colour,bool dashed=false) {
     if(x.empty() || x.size()!=y.size())return;
@@ -296,7 +296,7 @@ void ReferenceProfileLine(Workflow& w,const std::string& name,const std::vector<
     const ImPlotSpec style(ImPlotProp_LineColor,colour,ImPlotProp_LineWeight,2.f,ImPlotProp_MarkerFillColor,colour,ImPlotProp_MarkerLineColor,colour);
     if(!dashed && x.size()==1)DrawPlotScatter(label,x.data(),y.data(),1,style);
     else DrawPlotLine(label,x.data(),y.data(),dashed?0:int(x.size()),style);
-    if(dashed)if(const auto* item=ImPlot::GetItem(label);item && item->Show){FitDrawnSeries(label,x,y);ImPlot::PushPlotClipRect();DashedLine(x,y,colour);ImPlot::PopPlotClipRect();}
+    if(dashed)if(const auto* item=ImPlot::GetItem(label);item && item->Show){CaptureDashedPlotLine(label,x.data(),y.data(),int(x.size()),style);FitDrawnSeries(label,x,y);ImPlot::PushPlotClipRect();DashedLine(x,y,colour);ImPlot::PopPlotClipRect();}
 }
 // Layer type from net doping Nd-Na (graded doping: base value; ponytail: grading ignored, upgrade via ProfileSamples mean).
 // Shaded band + boundary line + name per layer; x in um. Call inside a plot after the data.
@@ -1069,9 +1069,10 @@ void Panel::RenderContent() {
     w->WatchPlots();
     struct PlotScope {
         PlotSession& shared;std::optional<PlotSession>& own;
-        PlotScope(PlotSession& s,std::optional<PlotSession>& o):shared(s),own(o){if(own)std::swap(shared,*own);}
-        ~PlotScope(){if(own)std::swap(shared,*own);}
+        PlotScope(PlotSession& s,std::optional<PlotSession>& o):shared(s),own(o){if(own)shared.SwapView(*own);}
+        ~PlotScope(){if(own)shared.SwapView(*own);}
     } plotScope(w->plotSession,independentPlots);
+    w->plotSession.renderingPanel=GetId();
     struct RunDrop {
         Workflow& w;int view;
         ~RunDrop(){if(view!=5 && view!=6 && view!=7 && view!=8 && view!=9 && view!=10 && view!=17 && view!=22 && view!=25)return;
@@ -2462,7 +2463,7 @@ void Panel::Devices() {
                     if(ImGui::IsItemClicked(ImGuiMouseButton_Right))select(d);
                     groupMenu("results-menu");
                     if(resultsOpen) {
-                        static std::set<std::string> multi;static std::string anchor; // Ctrl/Shift multi-selection of runs
+                        auto& multi=w->selectedPlotRuns[d.id];static std::string anchor; // Ctrl/Shift multi-selection of runs
                         std::vector<Json> deferred; // history edits run after the list (they may replace the history under our references)
                         for(int r=int(history.size())-1;r>=0;--r) {
                             const auto &run=history[r];const auto id=run.at("run_id").get<std::string>();

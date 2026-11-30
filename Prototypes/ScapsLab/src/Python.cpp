@@ -20,6 +20,30 @@ NB_MODULE(sst_scapslab, m) {
         .def("start",[](Workflow &s,const std::string &request) {
             try {
                 auto value=Json::parse(request);const auto op=value.at("operation").get<std::string>();
+                if(op=="plot_copy_settings") {
+                    if(value.contains("settings")){const auto settings=PlotClipboard::ReadSettings(value.at("settings"));s.settings["plot_copy"]["last_used"]=PlotClipboard::WriteSettings(settings);s.SaveSettings();}
+                    return Json{{"ok",true},{"settings",s.settings.value("plot_copy",Json::object())}}.dump();
+                }
+                if(op=="plot_image_open" || op=="plot_paste") {
+                    auto job=CreateRef<PlotImportJob>();job->clipboard=op=="plot_paste";if(!job->clipboard)job->path=std::filesystem::u8path(value.at("path").get<std::string>());
+                    auto id=CreateRef<JobId>(0);CommandContext context;context.Set("plot.transfer.job",Ref<IJob>(job));context.Set("plot.transfer.id",id);
+                    const auto result=s.commands->Execute(CommandID{"plot.transfer.submit"},std::move(context));if(!result)throw std::invalid_argument(result.Error().userMessage);
+                    {nb::gil_scoped_release release;while(true){const auto status=s.jobs->TryGetStatus(*id);if(status && (*status==JobStatus::Completed || *status==JobStatus::Failed || *status==JobStatus::Cancelled))break;std::this_thread::sleep_for(std::chrono::milliseconds(5));}}
+                    const auto status=s.jobs->GetJob(*id);if(status->status!=JobStatus::Completed)throw std::runtime_error(status->errorMessage);
+                    return Json{{"ok",true},{"job_id",*id},{"snapshot",PlotClipboard::Encode(*job->snapshot)}}.dump();
+                }
+                if(op=="plot_copy" || op=="plot_send_office") {
+                    Ref<IJob> job;Ref<PlotCopyJob> copy;
+                    const auto settings=PlotClipboard::ReadSettings(value.value("settings",s.settings.value("plot_copy",Json::object()).value("last_used",Json())));
+                    if(op=="plot_copy"){copy=CreateRef<PlotCopyJob>();copy->settings=settings;copy->page=value.value("page",true);copy->snapshot=PlotClipboard::Decode(value.at("snapshot"));job=copy;}
+                    else {auto office=CreateRef<PlotOfficeJob>();office->settings=settings;office->path=std::filesystem::u8path(value.at("path").get<std::string>());office->emf=value.value("emf",true);for(const auto& plot:value.at("plots"))office->plots.push_back({plot.at("name"),PlotClipboard::Decode(plot.at("snapshot"))});job=office;}
+                    auto id=CreateRef<JobId>(0);CommandContext context;context.Set("plot.transfer.job",job);context.Set("plot.transfer.id",id);
+                    const auto result=s.commands->Execute(CommandID{"plot.transfer.submit"},std::move(context));if(!result)throw std::invalid_argument(result.Error().userMessage);
+                    {nb::gil_scoped_release release;while(true){const auto status=s.jobs->TryGetStatus(*id);if(status && (*status==JobStatus::Completed || *status==JobStatus::Failed || *status==JobStatus::Cancelled))break;std::this_thread::sleep_for(std::chrono::milliseconds(5));}}
+                    const auto status=s.jobs->GetJob(*id);if(status->status!=JobStatus::Completed)throw std::runtime_error(status->errorMessage);
+                    if(copy)PlotClipboard::Copy(copy->image,value.value("page",true),settings.format);
+                    return Json{{"ok",true},{"job_id",*id}}.dump();
+                }
                 if(op=="palette_apply") {
                     CommandContext context;context.Set("args",PaletteRequest{value.at("plot_id"),value.at("colours_rgba").get<std::vector<PlotColour>>()});
                     const auto result=s.commands->Execute(CommandID{"scapslab.palette.apply"},std::move(context));

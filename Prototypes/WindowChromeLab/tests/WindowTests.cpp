@@ -74,6 +74,9 @@ namespace SST
     {
         ContextManager contexts;
         EXPECT_TRUE(keymap->GetConflicts().empty());
+        const auto bottom=keymap->Resolve(*ParseKeyChord("Ctrl+Shift+J"),contexts);
+        ASSERT_TRUE(bottom);EXPECT_EQ(bottom->commandId,CommandID{"window.zone.bottom"});
+        EXPECT_FALSE(keymap->Resolve(*ParseKeyChord("Ctrl+J"),contexts));
         KeyInputProcessor input(*keymap,contexts);
         EXPECT_EQ(input.HandleKeyPressed(*ParseKeyChord("Ctrl+3"),false,true)->commandId,
             std::optional<CommandID>{CommandID{"window.group.3"}});

@@ -227,7 +227,7 @@ namespace SST
             for(auto [id,name,chord,action,zone,direction]:{
                 std::tuple{"window.zone.left","Toggle Left zone","Ctrl+B",WindowAction::ToggleZone,DockZone::Left,-1},
                 std::tuple{"window.zone.right","Toggle Right zone","Ctrl+Alt+I",WindowAction::ToggleZone,DockZone::Right,-1},
-                std::tuple{"window.zone.bottom","Toggle Bottom zone","Ctrl+J",WindowAction::ToggleZone,DockZone::Bottom,-1},
+                std::tuple{"window.zone.bottom","Toggle Bottom zone","Ctrl+Shift+J",WindowAction::ToggleZone,DockZone::Bottom,-1},
                 std::tuple{"window.move.left","Move window left","Ctrl+Alt+Left",WindowAction::MoveDirection,DockZone::Left,0},
                 std::tuple{"window.move.right","Move window right","Ctrl+Alt+Right",WindowAction::MoveDirection,DockZone::Right,1},
                 std::tuple{"window.move.up","Move window up","Ctrl+Alt+Up",WindowAction::MoveDirection,DockZone::Main,2},

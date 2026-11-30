@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include <glad/gl.h>
 #include "Core/App/Application.hpp"
 #include "Core/Platform/NativeFileDialog.hpp"
 #include "Core/IO/TextFileIO.hpp"
@@ -6,6 +7,8 @@
 #include "Core/Presentation/EditorLayer.hpp"
 #include "Panel.hpp"
 #include "ToolWindows.hpp"
+#include "Core/Presentation/PlotTransferUi.hpp"
+#include "Core/Presentation/EditablePlotWindow.hpp"
 #include "Core/Platform/ProcessRunner.hpp"
 #include "PlotUi.hpp"
 #include "Io.hpp"
@@ -64,6 +67,14 @@ class ScapsCloseGuard final : public Layer {
     Application &app;ScapsLab::Workflow &w;
     bool requested=false,saving=false,closing=false,creating=false;
     std::vector<Ref<ScapsLab::Panel>> panels;
+    std::unique_ptr<PlotTransferUi> plotTransfers;
+    int transferScope=0;
+    bool captureHidden=false,captureDone=false;
+    std::vector<std::string> transferRequested;
+    std::set<WindowId> transferPanels;
+    std::vector<std::filesystem::path> droppedPlots;
+    inline static ScapsCloseGuard* dropOwner=nullptr;
+    GLFWdropfun previousDrop=nullptr;
     ScapsLab::PlotSettings loadedSettings,observedSettings,persistedSettings;
     unsigned appliedEpoch=~0u;
     std::chrono::steady_clock::time_point changedAt=std::chrono::steady_clock::now(),capturedAt{};
@@ -111,6 +122,32 @@ class ScapsCloseGuard final : public Layer {
     }
 public:
     ScapsCloseGuard(Application &app,ScapsLab::Workflow &w,std::vector<Ref<ScapsLab::Panel>> panels):Layer("ScapsLab file actions"),app(app),w(w),panels(std::move(panels)) {
+        PlotTransferUi::Host host;
+        host.active=[this]{return this->w.plotSession.activePlot;};
+        host.names=[this](int scope){transferScope=scope;std::vector<std::string> names;auto& s=this->w.plotSession;
+            if(scope==0){if(!s.activePlot.empty())names.push_back(s.activePlot);}
+            else if(scope==1){for(const auto& [device,runs]:this->w.selectedPlotRuns)for(const auto& run:runs)names.push_back(device+"/"+run);if(names.empty())names.push_back(this->w.Current().id+"/"+this->w.Current().selectedRun);}
+            else for(const auto& [name,r]:s.runtime)if(r.hasData){const auto owner=s.plotOwners.find(name);if(owner==s.plotOwners.end())continue;for(const auto& panel:this->panels)if(panel->GetId()==owner->second.panel && (scope==3 || panel->IsVisible()) && (panel->Capabilities().kind==PanelKind::Document || owner->second.frame>=ImGui::GetFrameCount()-1)){names.push_back(name);break;}}return names;};
+        host.capture=[this](const std::vector<std::string>& names){transferRequested=names;auto& s=this->w.plotSession;s.transferSnapshots.clear();s.transferTargets={names.begin(),names.end()};s.transferCapturing=true;
+            s.transferPanel=transferScope==0?s.activePlotPanel:0;transferPanels.clear();
+            if(transferScope==2 || transferScope==3)for(const auto& name:names){const auto owner=s.plotOwners.find(name);if(owner==s.plotOwners.end() || !owner->second.panel)throw std::runtime_error("Plot owner is unavailable");transferPanels.insert(owner->second.panel);}
+            for(const auto& name:names)DS_LOG_INFO("Plot transfer capture requested: {} (scope {})",name,transferScope);
+            if(transferScope==0 && s.externalSnapshot){auto snapshot=s.externalSnapshot();if(!snapshot)throw std::runtime_error("Imported plot has been closed");s.transferSnapshots[s.activePlot]=std::move(snapshot);s.transferTargets.clear();}
+            captureHidden=transferScope!=0;captureDone=false;};
+        host.take=[this]{auto& s=this->w.plotSession;std::vector<NamedPlot> out;if(!s.transferCapturing || (!captureDone && !s.transferTargets.empty()))return out;
+            for(auto& [name,snapshot]:s.transferSnapshots)out.push_back({name,std::move(snapshot)});s.transferSnapshots.clear();s.transferCapturing=false;s.transferPanel=0;
+            if(transferScope==2 && out.size()!=transferRequested.size())throw std::runtime_error("Some selected plots have no current data; activate them and try again");
+            if(out.empty())throw std::runtime_error("No rendered plot data in the selected scope");return out;};
+        host.open=[this](auto snapshot){auto window=CreateRef<EditablePlotWindow>(std::move(snapshot));this->app.GetEditorLayer().RegisterWindow(window);
+            window->onActivated=[this,weak=WeakRef<EditablePlotWindow>(window)]{if(auto p=weak.lock()){auto& s=this->w.plotSession;s.activePlot=p->GetTitle();s.activePlotWindow=ImGui::GetCurrentWindow()->ID;s.externalSnapshot=[weak]{auto p=weak.lock();return p?p->Capture():std::shared_ptr<const PlotSnapshot>{};};}};
+            window->RequestActivation();};
+        host.persist=[this]{this->w.SaveSettings();};
+        host.cancel=[this]{auto& s=this->w.plotSession;s.transferTargets.clear();s.transferSnapshots.clear();s.transferCapturing=false;s.transferPanel=0;captureHidden=false;};
+        plotTransfers=std::make_unique<PlotTransferUi>(*w.jobs,*w.commands,w.settings["plot_copy"],std::move(host));
+        if(auto keys=app.GetKeymapResolverHandle().lock())plotTransfers->Register(*keys);
+        w.plotSession.transferAction=[this](int action){plotTransfers->Request(action);};
+        app.GetEditorLayer().RegisterSettingsTab({"scapslab.plots","Plots",[this]{plotTransfers->DrawPreferences();}});
+        dropOwner=this;previousDrop=glfwSetDropCallback(glfwGetCurrentContext(),[](GLFWwindow* window,int count,const char** paths){if(!dropOwner)return;for(int i=0;i<count;++i){const auto path=std::filesystem::u8path(paths[i]);if(path.extension()==".png" || path.extension()==".svg")dropOwner->droppedPlots.push_back(path);else if(dropOwner->previousDrop){const char* file=paths[i];dropOwner->previousDrop(window,1,&file);}}});
         if(!std::getenv("SCAPSLAB_GALLERY_EXPORT") && !std::getenv("SCAPSLAB_NO_IDLE_THROTTLE")) app.SetIdleWaitProvider([this,generation=w.plotGen,busy=w.Pending()]() mutable ->double { // idle: sleep until input; keep result/morph frames active
             const bool changed=std::exchange(generation,this->w.plotGen)!=this->w.plotGen;
             const bool pending=this->w.Pending(),finished=std::exchange(busy,pending) && !pending;
@@ -120,10 +157,34 @@ public:
         persistedSettings=w.plotSession.settings;
         if(const auto config=app.GetConfigManager().lock()) w.SetRecentPath((config->GetConfigDirectory()/Path{"scapslab-recent.json"}).Utf8()); // async read/write; Workflow::OnUpdate persists changes
     }
+    ~ScapsCloseGuard() override{w.plotSession.transferAction={};if(dropOwner==this){if(glfwGetCurrentContext())glfwSetDropCallback(glfwGetCurrentContext(),previousDrop);dropOwner=nullptr;}}
     void OnUpdate(float) override {
         if(ImGui::GetFrameCount()>=3 && appliedEpoch!=w.epoch)ApplySession();
     }
     void OnImGuiRender() override {
+        if(captureHidden) {
+            captureHidden=false;auto& s=w.plotSession;s.transferAll=transferScope==1;
+            const auto activeDevice=w.project.active_device;const auto activePlot=s.activePlot;
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha,0);ImGui::SetNextWindowSize({1000,800});
+            ImGui::Begin("##SST plot capture",nullptr,ImGuiWindowFlags_NoInputs|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoBringToFrontOnFocus|ImGuiWindowFlags_NoDocking);
+            if(transferScope==2){for(const auto& panel:panels)if(transferPanels.contains(panel->GetId())){ImGui::PushID(int(panel->GetId()));ImGui::SetCursorPos({10,30});panel->RenderContent();ImGui::PopID();}}
+            else for(const auto& device:w.project.devices) {
+                w.project.active_device=device->id;const auto run=device->selectedRun;std::set<std::string> runs;
+                if(transferScope==1){if(const auto it=w.selectedPlotRuns.find(device->id);it!=w.selectedPlotRuns.end())runs=it->second;if(runs.empty() && device->id==activeDevice)runs.insert(run);}
+                else {runs.insert("");for(const auto& item:device->history)runs.insert(item.at("run_id").get<std::string>());}
+                for(const auto& selected:runs){if(transferScope==1 && std::find(transferRequested.begin(),transferRequested.end(),device->id+"/"+selected)==transferRequested.end())continue;device->selectedRun=selected;s.transferPrefix=device->id+"/"+(selected.empty()?"Live":selected)+"/";++w.plotGen;
+                    if(transferScope==3)s.transferTargets={transferRequested.begin(),transferRequested.end()};
+                    for(const auto& panel:panels)if(transferScope==3?transferPanels.contains(panel->GetId()):panel==panels[18]){ImGui::PushID(int(panel->GetId()));ImGui::SetCursorPos({10,30});panel->RenderContent();ImGui::PopID();}}
+                device->selectedRun=run;
+            }
+            ImGui::End();ImGui::PopStyleVar();w.project.active_device=activeDevice;s.activePlot=activePlot;++w.plotGen;
+            s.transferAll=false;s.transferPrefix.clear();s.transferTargets.clear();captureDone=true;
+        }
+        for(const auto& path:droppedPlots)plotTransfers->OfferImage(path);droppedPlots.clear();
+        bool plotFocused=false;for(const auto& panel:panels)if(panel->Capabilities().kind==PanelKind::Document)if(auto* native=ImGui::FindWindowByName(panel->ImGuiName().c_str());native && GImGui->NavWindow && ImGui::IsWindowChildOf(GImGui->NavWindow,native,false,false))plotFocused=true;
+        const auto& rect=w.plotSession.activePlotRect;const auto mouse=ImGui::GetIO().MousePos;
+        if(ImGui::IsMouseClicked(ImGuiMouseButton_Left) && (mouse.x<rect[0] || mouse.y<rect[1] || mouse.x>rect[2] || mouse.y>rect[3]))w.plotSession.copyFocus=false;
+        plotTransfers->Draw(plotFocused && w.plotSession.copyFocus);
         w.interacting=ImGui::IsAnyItemActive();w.dragging=std::exchange(w.dragSeen,false); // dragSeen: a slider was held last frame
         ScapsLab::Library::DrawDropChoice(w);
         if(ImGui::GetFrameCount()<3)return; // apply after Core's deferred window settings

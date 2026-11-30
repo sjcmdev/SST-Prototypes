@@ -383,6 +383,7 @@ public:
     PlotSession plotSession;
     bool plotPreferences=false, clearSimulations=false, deleteTreeRecord=false;
     int treeClipboardAction=0;
+    std::map<std::string,std::set<std::string>> selectedPlotRuns;
     bool createDeviceGroup=false,focusTreeSearch=false;
     std::optional<bool> expandProjectTree;
     Ref<ContextManager> inputContexts;

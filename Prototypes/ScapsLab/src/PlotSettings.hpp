@@ -3,6 +3,7 @@
 #include "DockLayout.hpp"
 #include "CurveMorph.hpp"
 #include <sst/plotlab/GraphSnapshot.hpp>
+#include "Core/Presentation/PlotSnapshot.hpp"
 #include "Core/Presentation/PlotColours.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -159,10 +161,23 @@ struct PlotRuntime {
 struct PlotSession {
     PlotSettings settings;
     std::string activePlot;
+    std::uint64_t renderingPanel=0,activePlotPanel=0,transferPanel=0;
+    struct PlotOwner {std::uint64_t panel=0;int frame=-1;};
+    std::map<std::string,PlotOwner> plotOwners;
+    ImGuiID activePlotWindow=0;
+    std::array<float,4> activePlotRect{};
+    bool copyFocus=false;
     bool exportRequested=false;
     double exportWidthMm=0,exportHeightMm=0;
-    std::shared_ptr<sst::plotlab::GraphSnapshot> exportCapture;
+    std::shared_ptr<PlotSnapshot> exportCapture;
     std::shared_ptr<const sst::plotlab::GraphSnapshot> exportSnapshot;
+    std::set<std::string> transferTargets;
+    std::map<std::string,std::shared_ptr<const PlotSnapshot>> transferSnapshots;
+    std::function<void(int)> transferAction;
+    std::function<std::shared_ptr<const PlotSnapshot>()> externalSnapshot;
+    bool transferCapturing=false;
+    bool transferAll=false;
+    std::string transferPrefix;
 
     std::map<std::string,CurveMorph> curves;
     int morphFrame=-1;
@@ -170,6 +185,11 @@ struct PlotSession {
     unsigned epoch=~0u;
     std::uint64_t revision=0;
     bool smoothFit=false,holdFit=false,liveData=false;
+    void SwapView(PlotSession& other) {
+        using std::swap;swap(settings,other.settings);swap(curves,other.curves);swap(runtime,other.runtime);
+        swap(epoch,other.epoch);swap(revision,other.revision);swap(morphFrame,other.morphFrame);
+        swap(smoothFit,other.smoothFit);swap(holdFit,other.holdFit);swap(liveData,other.liveData);
+    }
     void ResetRanges() {settings.ClearRanges();runtime.clear();++revision;}
 };
 }

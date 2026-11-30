@@ -1623,6 +1623,150 @@
       "sha256": "d7fff4c9261d9442cf56574f15f2e47740093fcbb37ce3ffdb14c196fdf3a736",
       "count": 1,
       "reason": "Embedded Python console/export adapter at the Python binding boundary."
+    },
+    {
+      "file": "Core/Presentation/PlotClipboard.hpp",
+      "rule": "text-json",
+      "line": 226,
+      "code": "ValidateSnapshot(s);Init();Image out;std::tie(out.width,out.height)=Dimensions(s,o);if(!bitmapOnly)out.snapshot=Encode(s).dump();",
+      "sha256": "b36704095a8356131f39198e33eeb3632bc7855dbd16c7f608c603b622eb2bb1",
+      "count": 1,
+      "reason": "Plot snapshot codec at Windows clipboard and PNG/SVG/EMF image file edges; typed PlotSnapshot crosses C++ modules."
+    },
+    {
+      "file": "Core/Presentation/PlotClipboard.hpp",
+      "rule": "text-json",
+      "line": 280,
+      "code": "return Decode(Json::parse(data.begin()+at+21,data.begin()+at+8+size));",
+      "sha256": "adb2be4d021cfc960ad65c8ce2a54d1d45f9ba5ec3b612f6a6d2c69a86a7825d",
+      "count": 1,
+      "reason": "Plot snapshot codec at Windows clipboard and PNG/SVG/EMF image file edges; typed PlotSnapshot crosses C++ modules."
+    },
+    {
+      "file": "Core/Presentation/PlotClipboard.hpp",
+      "rule": "text-json",
+      "line": 291,
+      "code": "return Decode(Json::parse(text));",
+      "sha256": "722f9c732dbd0da46829ea278988b5f49c62c7de371a86cb0d0871f6186e6016",
+      "count": 1,
+      "reason": "Plot snapshot codec at Windows clipboard and PNG/SVG/EMF image file edges; typed PlotSnapshot crosses C++ modules."
+    },
+    {
+      "file": "Core/Presentation/PlotClipboard.hpp",
+      "rule": "text-json",
+      "line": 304,
+      "code": "const auto end=std::find(bytes.begin(),bytes.end(),0);return Decode(Json::parse(bytes.begin(),end));",
+      "sha256": "56f5b3ded60c18b137b3611c24704a88bc81d4c864f9408f02a474d246d4170f",
+      "count": 1,
+      "reason": "Plot snapshot codec at Windows clipboard and PNG/SVG/EMF image file edges; typed PlotSnapshot crosses C++ modules."
+    },
+    {
+      "file": "Core/Presentation/PlotTransferJobs.hpp",
+      "rule": "python",
+      "line": 40,
+      "code": "namespace nb=nanobind;nb::gil_scoped_acquire gil;",
+      "sha256": "df90e71ad08c3c6bfc4f827fce0f333fbff063abca0dc7e9624fd4bf2a12e2b8",
+      "count": 1,
+      "reason": "PPTX/DOCX file writer: embedded Python receives typed names, dimensions and encoded image bytes; no JSON round trip."
+    },
+    {
+      "file": "Core/Presentation/PlotTransferJobs.hpp",
+      "rule": "python",
+      "line": 42,
+      "code": "nb::dict vars;nb::list entries;",
+      "sha256": "39c5a3cd433b0b20295b0a0d946df57dc5db43dd5d5eb2d697bfa3d92849f5a1",
+      "count": 2,
+      "reason": "PPTX/DOCX file writer: embedded Python receives typed names, dimensions and encoded image bytes; no JSON round trip."
+    },
+    {
+      "file": "Core/Presentation/PlotTransferJobs.hpp",
+      "rule": "python",
+      "line": 43,
+      "code": "for(std::size_t i=0;i<plots.size();++i){const auto& picture=emf?images[i].emf:images[i].png;entries.append(nb::make_tuple(plots[i].name,nb::bytes(picture.data(),picture.size()),nb::bytes(images[i].png.data(),images[i].png.size()),images[i].width,images[i].height));}",
+      "sha256": "9f5bb66109faa50f36cff2152ac07bdd079801b4b97347a4e886a92e2ae3a176",
+      "count": 3,
+      "reason": "PPTX/DOCX file writer: embedded Python receives typed names, dimensions and encoded image bytes; no JSON round trip."
+    },
+    {
+      "file": "Core/Presentation/PlotTransferJobs.hpp",
+      "rule": "python",
+      "line": 46,
+      "code": "nb::exec(R\"PY(",
+      "sha256": "4905c01fab6cfa5cb23d44ec5c0e27d2e0c5fa7c8db3168f64b3105fd9663acb",
+      "count": 1,
+      "reason": "PPTX/DOCX file writer: embedded Python receives typed names, dimensions and encoded image bytes; no JSON round trip."
+    },
+    {
+      "file": "Core/Presentation/PlotTransferJobs.hpp",
+      "rule": "python",
+      "line": 88,
+      "code": "}catch(const nb::python_error& e){throw std::runtime_error(e.what());}",
+      "sha256": "e3e6f56d6c56b13803b74b36e760d6c491ef5f28cf7e251752b584ed771423e2",
+      "count": 1,
+      "reason": "PPTX/DOCX file writer: embedded Python receives typed names, dimensions and encoded image bytes; no JSON round trip."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "text-json",
+      "line": 25,
+      "code": "return Json{{\"ok\",true},{\"settings\",s.settings.value(\"plot_copy\",Json::object())}}.dump();",
+      "sha256": "c0fc4f307c2a1d27334280742c1d420a9d146dfcd592ab29b7123e95d0c2a6b0",
+      "count": 1,
+      "reason": "nanobind public input/output adapter; calls the same typed Core plot transfer command/job as the GUI."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "text-json",
+      "line": 29,
+      "code": "if(!snapshot)throw std::invalid_argument(\"No SST plot metadata\");return Json{{\"ok\",true},{\"snapshot\",PlotClipboard::Encode(*snapshot)}}.dump();",
+      "sha256": "34945648a28d2fea609219a1d695785dc6df12fa3f2b282bbf780632edf0effd",
+      "count": 1,
+      "reason": "nanobind public input/output adapter; calls the same typed Core plot transfer command/job as the GUI."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "text-json",
+      "line": 42,
+      "code": "return Json{{\"ok\",true},{\"job_id\",*id}}.dump();",
+      "sha256": "00ff5c2c9f285fe8c2e9e8420279d1ab3e1fd035b2ea8d7b09bad4835b9645c6",
+      "count": 1,
+      "reason": "nanobind public input/output adapter; calls the same typed Core plot transfer command/job as the GUI."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "python",
+      "line": 39,
+      "code": "{nb::gil_scoped_release release;while(true){const auto status=s.jobs->TryGetStatus(*id);if(status && (*status==JobStatus::Completed || *status==JobStatus::Failed || *status==JobStatus::Cancelled))break;std::this_thread::sleep_for(std::chrono::milliseconds(5));}}",
+      "sha256": "ed4605a7105e48a730107d4b4950b968b83d976ac6ff66fffa764ab2625e1ebe",
+      "count": 2,
+      "reason": "nanobind public input/output adapter; calls the same typed Core plot transfer command/job as the GUI."
+    },
+    {
+      "file": "Core/Presentation/PlotTransferJobs.hpp",
+      "rule": "python",
+      "line": 44,
+      "code": "const auto target=path.u8string();vars[\"plots\"]=entries;vars[\"destination\"]=nb::str(reinterpret_cast<const char*>(target.c_str()));vars[\"use_emf\"]=emf;",
+      "sha256": "2105973ad7610712f4eecb0d458dc3721d1a9d8962af36c2945b5a4307c263c6",
+      "count": 1,
+      "reason": "PPTX/DOCX file writer: embedded Python receives typed names, dimensions and encoded image bytes; no JSON round trip."
+    },
+    {
+      "file": "Core/Presentation/PlotClipboard.hpp",
+      "rule": "text-json",
+      "line": 245,
+      "code": "if(page || image || png || svg || emf){out.snapshot=Encode(s).dump();if(out.snapshot.size()>64*1024*1024)throw std::invalid_argument(\"Editable plot metadata exceeds 64 MiB\");}",
+      "sha256": "56f89b2d00aa01094d540105245cc56474c94f6d793c19abd097ae3521f92c6b",
+      "count": 1,
+      "reason": "Plot snapshot codec at Windows clipboard and PNG/SVG/EMF image file edges; typed PlotSnapshot crosses C++ modules."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Python.cpp",
+      "rule": "text-json",
+      "line": 33,
+      "code": "return Json{{\"ok\",true},{\"job_id\",*id},{\"snapshot\",PlotClipboard::Encode(*job->snapshot)}}.dump();",
+      "sha256": "98e5f3daac6da8feaba16343857a5077f68510026dc94c80b1233d3c0e9fed64",
+      "count": 1,
+      "reason": "nanobind public input/output adapter; calls the same typed Core plot transfer command/job as the GUI."
     }
   ],
   "known-debt": [

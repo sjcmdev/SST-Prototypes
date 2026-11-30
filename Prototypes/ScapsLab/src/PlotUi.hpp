@@ -15,6 +15,7 @@ void FitDrawnSeries(const char *label,std::span<const double> x,std::span<const 
 void DrawPlotLine(const char *label,const double *x,const double *y,int count,ImPlotSpec spec={});
 void DrawPlotScatter(const char *label,const double *x,const double *y,int count,ImPlotSpec spec={});
 void DrawPlotBars(const char *label,const double *x,const double *y,int count,double width,ImPlotSpec spec={});
+void CaptureDashedPlotLine(const char* label,const double* x,const double* y,int count,ImPlotSpec spec={});
 inline const ImVec4 SingleShotColour{.25f,.65f,.95f,1.f};
 inline const ImVec4 LiveCurveColour{.90f,.42f,.07f,1.f};
 inline ImVec4 XColour(const std::string &key,int shade=0) {

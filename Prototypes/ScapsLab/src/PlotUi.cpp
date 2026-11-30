@@ -1,5 +1,6 @@
 #include "PlotUi.hpp"
 #include "Core/Presentation/PlotSnapshotUi.hpp"
+#include "Core/Logging/Logger.hpp"
 #include <implot_internal.h>
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 namespace SST::ScapsLab {
@@ -20,13 +21,21 @@ void CaptureSeries(const char* label,const double* x,const double* y,int count,c
     if(!drawingSession || !drawingSession->exportCapture || count<=0)return;
     const auto* item=ImPlot::GetItem(label);if(!item || !item->Show)return;
     auto& out=drawingSession->exportCapture->series.emplace_back();
+    drawingSession->exportCapture->seriesAxes.push_back({ImPlot::GetCurrentPlot()->CurrentX,ImPlot::GetCurrentPlot()->CurrentY});
+    drawingSession->exportCapture->seriesDashed.push_back(false);
     out.label=std::string(label).substr(0,std::string(label).find("##"));out.kind=scatter?sst::ui::plot::SeriesKind::Scatter:sst::ui::plot::SeriesKind::Line;
+    out.style.legend=!out.label.empty();
     out.x.assign(x,x+count);out.y.assign(y,y+count);
     const auto& axis=ImPlot::GetCurrentPlot()->Axes[ImPlot::GetCurrentPlot()->CurrentY];
     if(axis.Scale==ImPlotScale_Log10)for(auto& value:out.y)value=value==0?axis.Range.Min:std::abs(value);
     const auto c=ImGui::ColorConvertU32ToFloat4(item->Color);out.style.color={c.x,c.y,c.z,c.w};out.style.markerFill=out.style.markerOutline=out.style.color;
-    out.style.lineWidthPt=spec.LineWeight>0?spec.LineWeight:1.5f;
+    out.style.lineWidthPt=(spec.LineWeight>0?spec.LineWeight:1.5f)*72.f/96.f;
+    out.style.markerSizePt=(spec.MarkerSize>0?spec.MarkerSize:4.f)*72.f/96.f;
 }
+}
+void CaptureDashedPlotLine(const char* label,const double* x,const double* y,int count,ImPlotSpec spec) {
+    if(!drawingSession || !drawingSession->exportCapture)return;const auto before=drawingSession->exportCapture->series.size();CaptureSeries(label,x,y,count,spec);
+    if(drawingSession->exportCapture->series.size()>before)drawingSession->exportCapture->seriesDashed.back()=true;
 }
 
 std::optional<PlotBounds> FitPlotBounds(std::span<const double> x,std::span<const double> y,bool logX,bool logY) {
@@ -77,6 +86,7 @@ void DrawPlotBars(const char *label,const double *x,const double *y,int count,do
     spec=PaletteSpec(spec,int(ImGui::GetID(label)&0x7fffffff));
     const bool fit=!(spec.Flags&ImPlotItemFlags_NoFit);spec.Flags|=ImPlotItemFlags_NoFit;
     ImPlot::PlotBars(label,x,y,count,width,spec);
+    if(drawingSession && drawingSession->exportCapture)if(const auto* item=ImPlot::GetItem(label);item && item->Show){const auto c=ImGui::ColorConvertU32ToFloat4(item->Color);for(int i=0;i<count;++i)drawingSession->exportCapture->bars.push_back({x[i],y[i],width,ImPlot::GetCurrentPlot()->CurrentX,ImPlot::GetCurrentPlot()->CurrentY,{c.x,c.y,c.z,c.w},i==0?std::string(label).substr(0,std::string(label).find("##")):""});}
     if(fit)for(int i=0;i<count;++i){const double xx[]={x[i]-width/2,x[i]+width/2},yy[]={y[i],y[i]};FitDrawnSeries(label,xx,yy);if(std::isfinite(y[i])){const double zero=0;FitDrawnSeries(label,{x+i,1},{&zero,1});}}
 }
 bool CaptureDockLayout(PlotSettings &settings,bool shuttingDown) {
@@ -107,8 +117,12 @@ bool BeginSavedPlot(PlotSession &s,const char *title,ImVec2 size) {
     ImPlot::PushStyleColor(ImPlotCol_AxisBgActive,ImVec4(.5f,.5f,.5f,.2f));
     if(ImPlot::BeginPlot(title,size)) {
         drawingSession=&s;drawingTitle=title;
+        s.plotOwners[title]={s.renderingPanel,ImGui::GetFrameCount()};
         if(s.activePlot.empty())s.activePlot=title;
-        if(s.exportRequested && s.activePlot==title)s.exportCapture=std::make_shared<sst::plotlab::GraphSnapshot>();
+        const auto owner=ImGui::GetCurrentWindow()->RootWindow->ID;
+        if(ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && s.activePlotWindow!=owner){s.activePlot=title;s.activePlotPanel=s.renderingPanel;s.activePlotWindow=owner;s.externalSnapshot={};}
+        const bool targetPanel=!s.transferPanel || s.transferPanel==s.renderingPanel;
+        if((s.exportRequested && s.activePlot==title && (!s.activePlotPanel || s.activePlotPanel==s.renderingPanel)) || (s.transferTargets.contains(title) && targetPanel) || s.transferAll)s.exportCapture=std::make_shared<PlotSnapshot>();
         return true;
     }
     ImPlot::PopStyleColor(2);ImPlot::PopStyleVar();return false;
@@ -191,9 +205,11 @@ bool EndSavedPlot(PlotSession &s,const char *title) {
     }
     r.hasData=data;
     const auto flags=plot->Flags;const auto location=plot->Items.Legend.Location;const auto legendFlags=plot->Items.Legend.Flags;
-    if(ImPlot::IsPlotHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))s.activePlot=title;
+    if(ImPlot::IsPlotHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)){s.activePlot=title;s.activePlotPanel=s.renderingPanel;s.activePlotWindow=ImGui::GetCurrentWindow()->RootWindow->ID;s.copyFocus=true;}
+    if(s.activePlot==title)s.activePlotRect={plot->FrameRect.Min.x,plot->FrameRect.Min.y,plot->FrameRect.Max.x,plot->FrameRect.Max.y};
     if(s.exportCapture) {
         auto& snapshot=*s.exportCapture;const auto limits=ImPlot::GetPlotLimits();
+        snapshot.graph=plot->ID;
         snapshot.ranges={limits.X.Min,limits.X.Max,limits.Y.Min,limits.Y.Max};
         CapturePlotTicks(plot->Axes[ImAxis_X1],snapshot.xTicks);CapturePlotTicks(plot->Axes[ImAxis_Y1],snapshot.yTicks);
         snapshot.spec.legend.visible=!(plot->Flags&ImPlotFlags_NoLegend);snapshot.spec.legend.outside=bool(plot->Items.Legend.Flags&ImPlotLegendFlags_Outside);
@@ -202,9 +218,27 @@ bool EndSavedPlot(PlotSession &s,const char *title) {
         snapshot.spec.x.scale=plot->Axes[ImAxis_X1].Scale==ImPlotScale_Log10?sst::ui::plot::AxisScale::Log10:sst::ui::plot::AxisScale::Linear;
         snapshot.spec.y.scale=plot->Axes[ImAxis_Y1].Scale==ImPlotScale_Log10?sst::ui::plot::AxisScale::Log10:sst::ui::plot::AxisScale::Linear;
         snapshot.widthMm=s.exportWidthMm>0?s.exportWidthMm:plot->PlotRect.GetWidth()*25.4/96.;snapshot.heightMm=s.exportHeightMm>0?s.exportHeightMm:plot->PlotRect.GetHeight()*25.4/96.;
-        s.exportSnapshot=std::move(s.exportCapture);s.exportRequested=false;
+        snapshot.fontSizePt=ImGui::GetFontSize()*72./96.;
+        const auto normal=[&](const ImRect& r){return std::array<double,4>{(r.Min.x-plot->FrameRect.Min.x)/plot->FrameRect.GetWidth(),(r.Min.y-plot->FrameRect.Min.y)/plot->FrameRect.GetHeight(),(r.Max.x-plot->FrameRect.Min.x)/plot->FrameRect.GetWidth(),(r.Max.y-plot->FrameRect.Min.y)/plot->FrameRect.GetHeight()};};
+        snapshot.plotRect=normal(plot->PlotRect);if(plot->Items.Legend.Rect.GetWidth()>0 && plot->Items.Legend.Rect.GetHeight()>0)snapshot.legendRect=normal(plot->Items.Legend.Rect);
+        snapshot.title=plot->HasTitle()?std::string(plot->GetTitle()).substr(0,std::string(plot->GetTitle()).find("##")):"";
+        for(int i=0;i<ImAxis_COUNT;++i){const auto& a=plot->Axes[i];auto& out=snapshot.axes[i];out.enabled=a.Enabled;out.vertical=a.Vertical;out.opposite=bool(a.Flags&ImPlotAxisFlags_Opposite);out.inverted=bool(a.Flags&ImPlotAxisFlags_Invert);out.log=a.Scale==ImPlotScale_Log10;out.grid=!(a.Flags&ImPlotAxisFlags_NoGridLines);out.min=a.Range.Min;out.max=a.Range.Max;out.label=a.HasLabel()?plot->GetAxisLabel(a):"";out.datum=a.Vertical?(a.Datum1-plot->FrameRect.Min.x)/plot->FrameRect.GetWidth():(a.Datum1-plot->FrameRect.Min.y)/plot->FrameRect.GetHeight();CapturePlotTicks(a,out.ticks);}
+        const auto& annotations=ImPlot::GetCurrentContext()->Annotations;for(int i=0;i<annotations.Size;++i){const auto& a=annotations.Annotations[i];snapshot.annotations.push_back({(a.Pos.x+a.Offset.x-plot->FrameRect.Min.x)/plot->FrameRect.GetWidth(),(a.Pos.y+a.Offset.y-plot->FrameRect.Min.y)/plot->FrameRect.GetHeight(),annotations.TextBuffer.Buf.Data+a.TextOffset});}
+        if(s.transferCapturing){snapshot.widthMm=plot->FrameRect.GetWidth()*25.4/96.;snapshot.heightMm=plot->FrameRect.GetHeight()*25.4/96.;}
+        if(s.transferTargets.erase(title) || s.transferAll)if(!snapshot.series.empty() || !snapshot.bars.empty()){s.transferSnapshots[s.transferPrefix+title]=s.exportCapture;DS_LOG_INFO("Captured plot snapshot: {} ({} series)",title,snapshot.series.size());}
+        if(s.exportRequested && s.activePlot==title){s.exportSnapshot=std::move(s.exportCapture);s.exportRequested=false;}
+        s.exportCapture.reset();
     }
     drawingSession=nullptr;
+    const auto popup=std::string("SST plot transfer##")+title;
+    if(s.transferAction && hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {s.activePlot=title;plot->ContextLocked=true;ImGui::OpenPopup(popup.c_str());}
+    if(s.transferAction && ImGui::BeginPopup(popup.c_str())) {
+        plot->ContextLocked=true;
+        if(ImGui::MenuItem("Copy Page","Ctrl+J"))s.transferAction(0);
+        if(ImGui::MenuItem("Copy Graph as Image...","Ctrl+Alt+J"))s.transferAction(1);
+        ImGui::Separator();ImPlot::ShowPlotContextMenu(*plot);
+        ImGui::EndPopup();
+    }
     ImPlot::EndPlot();ImPlot::PopStyleColor(2);ImPlot::PopStyleVar();
     // ImPlot applies legend/context-menu edits in EndPlot. Persist only those edits, never default rendering state.
     if((flags^plot->Flags)&ImPlotFlags_NoLegend){v.legend=!(plot->Flags&ImPlotFlags_NoLegend);changed=true;}

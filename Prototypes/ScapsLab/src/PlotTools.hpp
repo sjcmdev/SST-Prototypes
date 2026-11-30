@@ -2,6 +2,7 @@
 #include "Workflow.hpp"
 #include "Core/Presentation/Panels/EditorWindow.hpp"
 #include "Core/Presentation/PlotExport.hpp"
+#include "Core/Presentation/PlotTransferJobs.hpp"
 #include "Core/ScientificRuntime/Python/PythonConsole.hpp"
 #include "Core/Input/KeymapResolver.hpp"
 #include "Core/Input/KeyBinding.hpp"
@@ -72,6 +73,7 @@ public:
     std::string Description() const override{return "Run Python Console";}
 };
 inline void RegisterPlotTools(Workflow& w) {
+    RegisterPlotTransferJobs(*w.commands,*w.jobs);
     auto check=[](const auto& result){if(!result)throw std::runtime_error(result.Error().userMessage);};
     check(w.commands->Register({CommandID{"scapslab.plot.export"},"Export plot","ScapsLab",{}, {},CommandFlags::HiddenFromPalette},[&w](CommandContext& context){
         const auto* job=context.TryGet<Ref<PlotExportJob>>("job");const auto* id=context.TryGet<Ref<JobId>>("job_id");
