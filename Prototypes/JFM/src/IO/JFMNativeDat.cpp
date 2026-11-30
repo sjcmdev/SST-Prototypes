@@ -62,7 +62,7 @@ Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, con
         info.importOptions = options; info.importOptions.parser = "dat";
         info.metadata = {{"stem", info.name}, {"file_name", path.filename().Utf8()}, {"source_path", path.Utf8()},
                          {"folder", path.parent_path().filename().Utf8()}, {"folder_path", path.parent_path().Utf8()}, {"parser", "dat"}};
-        static const std::regex temperature(R"((\d+(?:[.,]\d+)?)\s*K\b|T(?:emp(?:erature)?)?\s*[_:= -]?(\d+(?:[.,]\d+)?))", std::regex::icase);
+        static const std::regex temperature(R"((\d+(?:[.,]\d+)?)\s*K(?![A-Za-z0-9])|T(?:emp(?:erature)?)?\s*[_:= -]?(\d+(?:[.,]\d+)?))", std::regex::icase);
         const auto detect = [&](std::string value, const char* source) {
             std::smatch match;
             if (!std::regex_search(value, match, temperature)) return false;

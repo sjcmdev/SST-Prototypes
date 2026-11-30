@@ -28,7 +28,7 @@ class ParseOptions:
 
 
 _TEMP_PATTERNS = [
-    re.compile(r"(?P<temp>\d+(?:[.,]\d+)?)\s*K\b", re.IGNORECASE),
+    re.compile(r"(?P<temp>\d+(?:[.,]\d+)?)\s*K(?![A-Za-z0-9])", re.IGNORECASE),
     re.compile(r"T(?:emp(?:erature)?)?\s*[_:= -]?\s*(?P<temp>\d+(?:[.,]\d+)?)", re.IGNORECASE),
 ]
 

@@ -273,3 +273,23 @@ def test_cpp_adapter_custom_script(monkeypatch, tmp_path: Path) -> None:
 
     assert result["parser"] == "custom"
     assert result["characteristics"][0].info.name == "custom_curve"
+
+
+@pytest.mark.parametrize(
+    "file_name, expected",
+    [
+        ("IV_sample2_test_fz_mb_dark_290,0K_Rled1.dat", 290.0),
+        ("IV_sample2_test_fz_mb_light_331,0K_Rled1_Bled100.dat", 331.0),
+        ("IV_C002_Z015_6_300,0K.dat", 300.0),
+        ("sweep-77K-run2.dat", 77.0),
+    ],
+)
+def test_temperature_from_filename_with_trailing_tokens(tmp_path, file_name, expected) -> None:
+    path = tmp_path / file_name
+    path.write_text("U\tI\nV\tA\n0,0\t1,0E-6\n0,1\t2,0E-6\n0,2\t4,0E-6\n", encoding="utf-8")
+
+    result = parse_dat(path)
+
+    assert result["temperature_K"] == expected
+    assert result["curves"][0]["metadata"]["temperature_source"] == "filename"
+    assert "temperature_missing" not in result["curves"][0]["warnings"]
