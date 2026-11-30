@@ -17,6 +17,10 @@ namespace SST
             return StructuredError{ErrorCategory::Validation, Severity::Error, message,
                 message, "Check the window capabilities or layout data.", "WindowWorkspace", "window.invalid"};
         }
+        bool docked(const EditorWindow& window) {
+            if(ImGui::GetCurrentContext())if(const auto* native=ImGui::FindWindowByName(window.ImGuiName().c_str()))return native->DockIsActive;
+            return window.GetState().dockId!=0;
+        }
         bool validName(const std::string &name)
         {
             return !name.empty() && name.size() < 256 && name.find('#') == std::string::npos &&
@@ -172,6 +176,12 @@ namespace SST
             std::tuple{"window.action", "EditorWindow action", WindowAction::Activate},
             std::tuple{"window.next", "Next window", WindowAction::Next},
             std::tuple{"window.previous", "Previous window", WindowAction::Previous},
+            std::tuple{"window.cascade", "Cascade floating windows", WindowAction::Cascade},
+            std::tuple{"window.tile_horizontal", "Tile floating windows horizontally", WindowAction::TileHorizontal},
+            std::tuple{"window.tile_vertical", "Tile floating windows vertically", WindowAction::TileVertical},
+            std::tuple{"window.grid", "Arrange floating windows as grid", WindowAction::ArrangeGrid},
+            std::tuple{"window.minimize_all", "Minimize all floating windows", WindowAction::MinimizeAll},
+            std::tuple{"window.restore_all", "Restore all floating windows", WindowAction::RestoreAll},
             std::tuple{"app.layout.reset", "Reset layout", WindowAction::ResetLayout}})
         {
             auto result = commands->Register({CommandID{id}, name, "EditorWindow", {}, {},
@@ -237,6 +247,15 @@ namespace SST
         auto windows = Windows();
         auto window = Find(request.id ? request.id : m_Active);
         if (action == WindowAction::LockLayout) { m_Locked = !m_Locked; return {}; }
+        if(action == WindowAction::MinimizeAll || action == WindowAction::RestoreAll) {
+            for(auto& w:windows) {
+                auto s=w->GetState();const auto hosted=std::dynamic_pointer_cast<HostedEditorWindow>(w);
+                if(!s.visible || docked(*w) || s.pinned || (hosted && !hosted->claimed) || !w->Capabilities().minimizable)continue;
+                if(action==WindowAction::MinimizeAll && s.mode!=WindowMode::Minimized) {s.restoreMode=s.mode;s.mode=WindowMode::Minimized;w->ApplyState(s);}
+                if(action==WindowAction::RestoreAll && s.mode==WindowMode::Minimized) {s.mode=s.restoreMode;s.restoreMode=WindowMode::Normal;w->ApplyState(s);}
+            }
+            return {};
+        }
         if (action == WindowAction::ShowMinimized)
         {
             for (auto &w : windows) if (w->IsVisible() && w->GetState().mode == WindowMode::Minimized)
@@ -252,10 +271,10 @@ namespace SST
             index = (index + (action == WindowAction::Next ? 1 : windows.size() - 1)) % windows.size();
             window = windows[index];
         }
-        if (action == WindowAction::Cascade || action == WindowAction::TileHorizontal || action == WindowAction::TileVertical)
+        if (action == WindowAction::Cascade || action == WindowAction::TileHorizontal || action == WindowAction::TileVertical || action == WindowAction::ArrangeGrid)
         {
             if (m_Locked) return invalid("Layout is locked.");
-            std::erase_if(windows, [](const auto &w) { const auto hosted = std::dynamic_pointer_cast<HostedEditorWindow>(w); return w->GetTitle().empty() || (hosted && !hosted->claimed) || !w->IsVisible() || w->GetState().pinned || w->GetState().mode == WindowMode::Minimized; });
+            std::erase_if(windows, [](const auto &w) { const auto hosted = std::dynamic_pointer_cast<HostedEditorWindow>(w); return w->GetTitle().empty() || (hosted && !hosted->claimed) || !w->IsVisible() || docked(*w) || w->GetState().pinned || w->GetState().mode == WindowMode::Minimized; });
             for (std::size_t i = 0; i < windows.size(); ++i)
             {
                 auto s = windows[i]->GetState(); s.dockId = 0; s.mode = WindowMode::Normal;
@@ -263,7 +282,15 @@ namespace SST
                 s.x = m_X; s.y = m_Y; s.width = m_Width; s.height = m_Height;
                 if (action == WindowAction::TileHorizontal) { s.y += index * m_Height / count; s.height /= count; }
                 else if (action == WindowAction::TileVertical) { s.x += index * m_Width / count; s.width /= count; }
-                else { s.x += index * 24; s.y += index * 24; s.width *= .65f; s.height *= .65f; }
+                else if(action==WindowAction::ArrangeGrid) {
+                    const auto columns=static_cast<std::size_t>(std::ceil(std::sqrt(count)));
+                    const auto rows=(windows.size()+columns-1)/columns;
+                    s.width/=float(columns);s.height/=float(rows);s.x+=float(i%columns)*s.width;s.y+=float(i/columns)*s.height;
+                }
+                else {
+                    s.width*=.65f;s.height*=.65f;
+                    s.x+=std::fmod(index*24,std::max(1.f,m_Width-s.width));s.y+=std::fmod(index*24,std::max(1.f,m_Height-s.height));
+                }
                 windows[i]->ApplyState(s);
             }
             return {};

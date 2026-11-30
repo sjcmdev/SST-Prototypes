@@ -996,10 +996,40 @@ TEST_F(PlotLabApp, PlotSessionPythonCallsTheTypedCoreHistory) {
         "assert s.undo() and s.redo()\n"+
         "assert s.edit("+std::to_string(layer)+", {'action':'axis','side':'bottom','axis':{'scale':4,'range':[1,4],'ticks':{'mode':2,'count':4}}})['ok']\n"+
         "snapshot=s.snapshot("+std::to_string(graph)+",[1,4,1,8])\nassert snapshot['x_axis']['spec']['scale']==4\nassert snapshot['series'][0]['label']=='Python legend'\n"+
-        "assert not s.edit("+std::to_string(layer)+", {'action':'axis','axis':{'range':[-1,1]}})['ok']\n";
+        "assert not s.edit("+std::to_string(layer)+", {'action':'axis','axis':{'range':[-1,1]}})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'frame','frame':[0.15,0.2,0.6,0.6]})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'legend','legend':{'relative_position':[1.05,-0.1]}})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'layout_lock','locked':True})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'layer_frame','frame':[0,0,0.5,0.5]})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'layout_lock','locked':False})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'select_layer','target_layer_id':"+std::to_string(layer)+"})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'reorder_layer','source_layer_id':"+std::to_string(layer)+",'target_layer_id':"+std::to_string(layer)+"})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'frame','frame':[-1,0,1,1]})['ok']\n"+
+        "assert s.snapshot("+std::to_string(graph)+",[1,4,1,8])['legend']['relative_position'][0]>1\n";
     const int result=PyRun_SimpleString(code.c_str());PythonInterpreter::ReleaseRuntimeGil(gil);EXPECT_EQ(result,0);
 #else
     GTEST_SKIP();
 #endif
 }
 
+
+TEST_F(PlotLabApp, LayoutSelectionDoesNotSplitGestureUndoAndLayerViewsSurviveReorder) {
+    const auto layer=doc.project->children(graph).front();
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),0u);
+    edit.kind=plot::PlotEditKind::Frame;edit.frame={.15f,.2f,.6f,.6f};
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),1u);
+    ASSERT_TRUE(undo->Undo());EXPECT_FALSE(std::get<pl::Layer>(doc.project->object(layer).data).spec.manualFrame);
+    ASSERT_TRUE(undo->Redo());
+    plot::LegendSpec legend;legend.relativePosition=std::array<float,2>{1.05f,-.1f};
+    edit.kind=plot::PlotEditKind::Legend;edit.legend=legend;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),2u);
+    ASSERT_TRUE(undo->Undo());EXPECT_FALSE(std::get<pl::Layer>(doc.project->object(layer).data).spec.legend.relativePosition);
+    doc.graphViews[layer].viewport=plot::Bounds{.2,1.5,1.2,2.5};
+    pl::Layer inset;inset.frame={.55,.55,.35,.35};
+    doc.Execute(pl::createLayer(*doc.project,graph,"Inset",inset));const auto other=doc.project->children(graph).back();
+    doc.graphViews[other].viewport=plot::Bounds{2,3,4,6};
+    edit={};edit.kind=plot::PlotEditKind::ReorderLayer;edit.sourceLayer=other;edit.targetLayer=layer;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));
+    EXPECT_EQ(doc.SnapshotGraph(graph)->ranges.minX,2);EXPECT_EQ(doc.SnapshotGraph(graph)->layers.front()->ranges.minX,.2);
+}

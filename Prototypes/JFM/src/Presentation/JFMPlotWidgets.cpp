@@ -47,6 +47,7 @@ namespace SST::Prototypes::JFM
                 if(spec.autoFit==plot::AutoFit::Always || spec.y.rescale==plot::RescaleMode::Auto) ImPlot::SetupAxisLimits(ImAxis_Y1,bounds->minY,bounds->maxY,ImPlotCond_Always);
             }
         }
+        ConfigurePlotLayout(doc.project,doc.layer,doc.editor);
         plot::SetupPlotEditorAxes(spec, doc.view, doc.preview.metrics, &doc.editor);
     }
     void EndJFMPlot(JFMPlotDocument &doc, plot::PlotSpec requested, const char* plotId)

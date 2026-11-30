@@ -334,7 +334,7 @@ namespace SST::Prototypes::PlotLab
         return *workflow;
     }
     std::shared_ptr<const pl::GraphSnapshot> Document::SnapshotGraph(pl::Id graph,std::optional<std::array<double,2>> sizeMm) const {
-        const auto found=graphViews.find(graph);return PublicationSnapshot(*project,graph,found==graphViews.end()?nullptr:&found->second,sizeMm,&graphViews);
+        auto found=graphViews.find(project->children(graph).front());if(found==graphViews.end())found=graphViews.find(graph);return PublicationSnapshot(*project,graph,found==graphViews.end()?nullptr:&found->second,sizeMm,&graphViews);
     }
     pl::Id Document::Create(pl::Id parent, int type, std::string name)
     {

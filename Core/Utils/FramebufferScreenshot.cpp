@@ -186,9 +186,11 @@ static std::string ExecuteApplicationRequest(const char *requestJson)
         {
             const auto request = json::parse(requestJson);
             const auto id = request.at("command_id").get<std::string>();
-            if (id != "app.screenshot" && id != "app.open" && id != "app.layout.reset")
+            const bool windowLayout = id == "window.cascade" || id == "window.tile_horizontal" || id == "window.tile_vertical" ||
+                id == "window.grid" || id == "window.minimize_all" || id == "window.restore_all";
+            if (id != "app.screenshot" && id != "app.open" && id != "app.layout.reset" && !windowLayout)
                 return json{{"ok", false}, {"error", {{"code", "app.command.unknown"}}}}.dump();
-            const auto path = id == "app.layout.reset" ? std::string{} : request.at(id == "app.open" ? "path" : "path_png").get<std::string>();
+            const auto path = id == "app.layout.reset" || windowLayout ? std::string{} : request.at(id == "app.open" ? "path" : "path_png").get<std::string>();
             auto commands = ApplicationDetail::pythonCommands.lock();
             if (!commands || !Threading::IsMainThread())
                 return json{{"ok", false}, {"error", {{"code", id == "app.screenshot" ? "app.screenshot.no_gl_context" : "app.runtime.unavailable"},

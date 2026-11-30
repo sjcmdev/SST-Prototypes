@@ -320,6 +320,11 @@ def _draw_legend(fig, snapshot, font):
     if position == 4: x, y = right+gap, top
     if position == 5: x, y = left, top-box_height-40
     if position == 6: x, y = left, bottom+40
+    relative = legend.get("relative_position")
+    if relative is not None:
+        if len(relative) != 2 or any(not math.isfinite(v) or abs(v) > 100000 for v in relative):
+            raise ValueError("Invalid relative legend position")
+        x, y = left+relative[0]*(right-left), top+relative[1]*(bottom-top)
     layout = snapshot.get("legend_geometry")
     if layout:
         x,y,box_width,box_height = layout["box_pt"]
@@ -541,7 +546,11 @@ def build_figure(snapshot, dpi=300, _figure=None):
     if snapshot.get("legend_entries"):
         _draw_legend(fig, snapshot, font)
     elif legend["visible"] and ax.get_legend_handles_labels()[0]:
-        ax.legend(prop=font, loc="upper right", **({"bbox_to_anchor": (1, 1.28)} if legend["outside"] else {}))
+        relative = legend.get("relative_position")
+        if relative is not None:
+            ax.legend(prop=font, loc="upper left", bbox_to_anchor=(relative[0], 1-relative[1]), borderaxespad=0)
+        else:
+            ax.legend(prop=font, loc="upper right", **({"bbox_to_anchor": (1, 1.28)} if legend["outside"] else {}))
     for layer in snapshot.get("layers", []):
         build_figure(layer, dpi, _figure=fig)
     return fig

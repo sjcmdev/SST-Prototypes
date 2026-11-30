@@ -59,6 +59,7 @@ namespace SST
 		// Global accessor for layers and demos
 		// Precondition: Application was created.
 		static Application &Get();
+		static Application* TryGet() { return s_Instance ? &s_Instance->get() : nullptr; }
 
 		// Runtime service accessors
 		// Precondition: CoreLayer initialized.

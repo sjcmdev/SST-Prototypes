@@ -16,7 +16,7 @@ namespace nb = nanobind;
 // Called only at nanobind edges; GUI callers construct PlotEdit directly.
 inline plot::PlotEdit Decode(const Json& request, const pl::Project& project, pl::Id layer) {
     plot::PlotEdit edit;
-    const char* actions[]={"axis","legend","style","group_style","visibility","rename","move","remove","rescale","group_colors","kind","errors","group","transfer","independent_style"};
+    const char* actions[]={"axis","legend","style","group_style","visibility","rename","move","remove","rescale","group_colors","kind","errors","group","transfer","independent_style","frame","layer_frame","select_layer","reorder_layer","layout_lock"};
     const auto action=request.at("action").get<std::string>();
     if(action=="page" || action=="layer" || action=="type" || action=="details_default") {
         const auto context=pl::describePlotDetails(project,layer);edit.kind=plot::PlotEditKind::Details;
@@ -76,6 +76,7 @@ inline plot::PlotEdit Decode(const Json& request, const pl::Project& project, pl
         legend.visible=value.value("visible",legend.visible);legend.outside=value.value("outside",legend.outside);
         legend.interactive=value.value("interactive",legend.interactive);legend.frame=value.value("frame",legend.frame);
         legend.columns=value.value("columns",legend.columns);legend.fontSizePt=value.value("font_pt",legend.fontSizePt);
+        if(value.contains("relative_position"))legend.relativePosition=value.at("relative_position").is_null()?std::nullopt:std::optional{value.at("relative_position").get<std::array<float,2>>()};
         legend.position=static_cast<plot::LegendPosition>(value.value("position",static_cast<int>(legend.position)));
     }
     if(edit.kind==plot::PlotEditKind::Style || edit.kind==plot::PlotEditKind::GroupStyle) {
@@ -90,7 +91,11 @@ inline plot::PlotEdit Decode(const Json& request, const pl::Project& project, pl
         style.baseline=value.value("baseline_y_units",style.baseline);style.offsetX=value.value("offset_x_units",style.offsetX);style.offsetY=value.value("offset_y_units",style.offsetY);
         style.histogramBins=value.value("bins",style.histogramBins);style.density=value.value("density",style.density);style.fillAlpha=value.value("fill_alpha",style.fillAlpha);
     }
-    edit.visible=request.value("visible",true);edit.text=request.value("text",std::string{});edit.offset=request.value("offset",0);
+    if(edit.kind==plot::PlotEditKind::Frame || edit.kind==plot::PlotEditKind::LayerFrame)edit.frame=request.at("frame").get<std::array<float,4>>();
+    if(request.contains("data_frame"))edit.preserveFrame=request.at("data_frame").get<std::array<float,4>>();
+    edit.sourceLayer=request.value("source_layer_id",pl::Id{});
+    if(edit.kind==plot::PlotEditKind::LayoutLock)edit.visible=request.at("locked").get<bool>();
+    if(edit.kind!=plot::PlotEditKind::LayoutLock)edit.visible=request.value("visible",true);edit.text=request.value("text",std::string{});edit.offset=request.value("offset",0);
     edit.seriesKind=static_cast<plot::SeriesKind>(request.value("kind",0));edit.xError=request.value("x_error_column_id",pl::Id{});edit.yError=request.value("y_error_column_id",pl::Id{});edit.xErrorPlus=request.value("x_error_plus_column_id",pl::Id{});edit.yErrorPlus=request.value("y_error_plus_column_id",pl::Id{});edit.targetLayer=request.value("target_layer_id",pl::Id{});
     return edit;
 }

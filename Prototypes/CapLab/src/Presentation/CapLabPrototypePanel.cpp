@@ -113,7 +113,7 @@ void CapLabPrototypePanel::RenderImport() {
                     unit == "F" ? std::vector<std::string>{"F","nF","pF"} : unit == "S" ? std::vector<std::string>{"S","mS","uS"} :
                     unit == "V" ? std::vector<std::string>{"V","mV"} : unit == "Ohm" ? std::vector<std::string>{"Ohm","kOhm"} : std::vector<std::string>{"K"};
                 if (unitChoice[i] >= static_cast<int>(choices.size())) unitChoice[i]=0;
-                auto unitLabel = [](const std::string &value) { return value == "Ohm" ? "Ω" : value == "kOhm" ? "kΩ" : value.c_str(); };
+                auto unitLabel = [](const std::string &value) { return value == "Ohm" ? "Î©" : value == "kOhm" ? "kÎ©" : value.c_str(); };
                 if (sst::ui::widgets::BeginCombo("Input unit", unitLabel(choices[unitChoice[i]]))) {
                     for (std::size_t u=0;u<choices.size();++u) if (ImGui::Selectable(unitLabel(choices[u]),unitChoice[i] == static_cast<int>(u))) unitChoice[i]=static_cast<int>(u);
                     sst::ui::widgets::EndCombo();
@@ -268,7 +268,7 @@ void CapLabPrototypePanel::RenderImport() {
         } else {
         ImGui::SeparatorText("Import preview: lab Cp/Rp (SI)");
         ImGui::TextWrapped("%s", preview.at("source").get<std::string>().c_str());
-        ImGui::TextUnformatted("Columns: f [Hz], Cp [F], Rp [Ω]; additional columns kept as source data.");
+        ImGui::TextUnformatted("Columns: f [Hz], Cp [F], Rp [Î©]; additional columns kept as source data.");
         ImGui::Text("Header T: %s K; filename suggestion: %s K", preview.at("temperature_K").dump().c_str(),
             preview.at("suggested_temperature_K").dump().c_str());
         ImGui::TextUnformatted("Confirm temperature below; filename is only a suggestion.");
@@ -280,7 +280,7 @@ void CapLabPrototypePanel::RenderImport() {
         const auto columns = preview.at("columns").get<std::vector<std::vector<double>>>();
         ImGui::Text("%zu points; %zu columns", columns[0].size(), columns.size());
         if (ImGui::BeginTable("preview", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY, ImVec2(0, 150))) {
-            for (auto name : {"Source row", "f (Hz)", "Cp (F)", "Rp (Ω)"}) ImGui::TableSetupColumn(name);
+            for (auto name : {"Source row", "f (Hz)", "Cp (F)", "Rp (Î©)"}) ImGui::TableSetupColumn(name);
             ImGui::TableHeadersRow();
             ImGuiListClipper clipper; clipper.Begin(static_cast<int>(columns[0].size()));
             while (clipper.Step()) for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
@@ -530,6 +530,8 @@ void CapLabPrototypePanel::RenderPlot() {
         editor.source=[owner=state](pl::Id sheet) {return pl::describePlotSource(*owner->Document().project.engine,sheet);};
         editor.undo=[history=state->undo] {(void)history->Undo();};
         editor.redo=[history=state->undo] {(void)history->Redo();};
+        ConfigurePlotLayout(p,layer,editor);
+        editor.layoutEditable=!state->analysisDraft;
         const auto preview=sst::ui::plot::InteractivePreview({ImGui::GetContentRegionAvail().x,ImGui::GetContentRegionAvail().y});
         try {
             ImGui::PushFont(nullptr, 0);

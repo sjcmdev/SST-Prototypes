@@ -285,3 +285,27 @@ namespace SST
     }
 
 }
+
+
+namespace SST {
+TEST_F(WindowStateTest, AllArrangementsLeaveDockedWindowsAndUndoRestoresFloatingGeometry) {
+    auto docked=get(tools)->GetState();docked.dockId=42;get(tools)->ApplyState(docked);
+    workspace->SetAvailableArea(10,30,1000,800);
+    for(const auto action:{WindowAction::Cascade,WindowAction::TileHorizontal,WindowAction::TileVertical,WindowAction::ArrangeGrid}) {
+        const auto before=get(a)->GetState();ASSERT_TRUE(act(action));
+        EXPECT_EQ(get(tools)->GetState(),docked);
+        for(const auto id:{a,b}) {const auto s=get(id)->GetState();EXPECT_GE(s.x,10);EXPECT_GE(s.y,30);EXPECT_LE(s.x+s.width,1010);EXPECT_LE(s.y+s.height,830);}
+        ASSERT_TRUE(undo->Undo());EXPECT_EQ(get(a)->GetState(),before);ASSERT_TRUE(undo->Redo());
+    }
+    const auto snapshot=workspace->Save();ASSERT_TRUE(workspace->Load(snapshot));EXPECT_EQ(workspace->Save(),snapshot);
+}
+TEST_F(WindowStateTest, BulkMinimizeRestorePreservesMaximizedStateAndDockedWindows) {
+    auto docked=get(tools)->GetState();docked.dockId=42;get(tools)->ApplyState(docked);
+    ASSERT_TRUE(act(WindowAction::Maximize,a));ASSERT_TRUE(act(WindowAction::MinimizeAll));
+    EXPECT_EQ(get(a)->GetState().mode,WindowMode::Minimized);EXPECT_EQ(get(b)->GetState().mode,WindowMode::Minimized);EXPECT_EQ(get(tools)->GetState(),docked);
+    ASSERT_TRUE(act(WindowAction::RestoreAll));EXPECT_EQ(get(a)->GetState().mode,WindowMode::Maximized);EXPECT_EQ(get(b)->GetState().mode,WindowMode::Normal);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(get(a)->GetState().mode,WindowMode::Minimized);
+    ASSERT_TRUE(act(WindowAction::LockLayout));EXPECT_FALSE(act(WindowAction::ArrangeGrid));
+    EXPECT_TRUE(commands->HasCommand(CommandID{"window.grid"}));EXPECT_TRUE(commands->HasCommand(CommandID{"window.restore_all"}));
+}
+}

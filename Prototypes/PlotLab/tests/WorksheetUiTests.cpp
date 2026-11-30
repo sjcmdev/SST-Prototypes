@@ -80,6 +80,11 @@ protected:
         auto* window = ImGui::FindWindowByName("Worksheet test");
         return GImGui->Tables.GetByKey(ImHashStr("data", 0, window->GetID(std::to_string(sheet).c_str())));
     }
+    pl::Id Layer(pl::Id graph) const { return doc->project->children(graph).front(); }
+    ImPlotPlot* Chart(pl::Id graph) {
+        const auto& surface=session->plotEditors[Layer(graph)].surface;
+        return surface ? GImPlot->Plots.GetByKey(surface->inputId) : nullptr;
+    }
     void GraphFrame(pl::Id graph) {
         ImGui::NewFrame(); ImGui::SetNextWindowPos({0, 0}); ImGui::SetNextWindowSize({1300, 800});
         ImGui::Begin("Graph test"); panel.GraphContents(graph); ImGui::End(); ImGui::Render();
@@ -380,8 +385,8 @@ TEST_F(WorksheetUi, ImplicitXColumnBoundsGroupColoursAndF2UseSharedEditor) {
     GraphFrame(graph); GraphFrame(graph);
     ImGui::GetIO().AddKeyEvent(ImGuiKey_F2, true); GraphFrame(graph);
     ImGui::GetIO().AddKeyEvent(ImGuiKey_F2, false); GraphFrame(graph);
-    EXPECT_TRUE(session->plotEditors[graph].details);
-    EXPECT_FALSE(session->plotEditors[graph].selected.empty());
+    EXPECT_TRUE(session->plotEditors[Layer(graph)].details);
+    EXPECT_FALSE(session->plotEditors[Layer(graph)].selected.empty());
 }
 TEST_F(WorksheetUi, NewProjectDiscardsOldDialogAndSelection) {
     WorkspaceTestAccess::SelectColumn(panel, sheet, columns[1]); Key(ImGuiKey_Q, true, false, true);
@@ -425,19 +430,19 @@ TEST_F(WorksheetUi, GraphContextAndMaskedSnapshotKeepSourceValues) {
     const auto graph = doc->PlotColumns(sheet, {columns[1]}, plot::SeriesKind::LineScatter);
     WorkspaceTestAccess::SelectCell(panel, sheet, columns[1], rows[1]); WorkspaceTestAccess::Mask(panel, sheet, true);
     GraphFrame(graph); GraphFrame(graph);
-    auto* window = ImGui::FindWindowByName("Graph test"); auto* chart = GImPlot->Plots.GetByKey(window->GetID("##graph"));
+    auto* window = ImGui::FindWindowByName("Graph test"); auto* chart = Chart(graph);
     ASSERT_NE(chart, nullptr); const auto point = chart->PlotRect.GetCenter();
     auto& io = ImGui::GetIO(); io.AddMousePosEvent(point.x, point.y); GraphFrame(graph);
     io.AddMouseButtonEvent(1, true); GraphFrame(graph); io.AddMouseButtonEvent(1, false); GraphFrame(graph);
     ASSERT_GT(GImGui->OpenPopupStack.Size, 0);
     ASSERT_NE(GImGui->OpenPopupStack.back().Window, nullptr);
-    EXPECT_EQ(GImGui->OpenPopupStack.back().PopupId, window->GetID("Graph actions"));
-    const auto snapshot = pl::snapshotGraph(*doc->project, graph, session->views.at(graph), std::array<double,2>{100, 70});
+    EXPECT_EQ(GImGui->OpenPopupStack.back().PopupId, GImGui->OpenPopupStack.back().Window->ParentWindow->GetID("Graph actions"));
+    const auto snapshot = pl::snapshotGraph(*doc->project, graph, session->views.at(Layer(graph)), std::array<double,2>{100, 70});
     ASSERT_EQ(snapshot->series.size(), 1u); EXPECT_EQ(snapshot->series[0].maskedRows, (std::vector<std::size_t>{1}));
     EXPECT_EQ(snapshot->series[0].y[1], 2); EXPECT_EQ(snapshot->widthMm, 100);
     const auto restored = pl::snapshotFromJson(pl::snapshotJson(*snapshot));
     EXPECT_EQ(restored.series[0].maskedRows, snapshot->series[0].maskedRows);
-    EXPECT_THROW(pl::snapshotGraph(*doc->project, graph, session->views.at(graph), std::array<double,2>{-1, 70}), std::invalid_argument);
+    EXPECT_THROW(pl::snapshotGraph(*doc->project, graph, session->views.at(Layer(graph)), std::array<double,2>{-1, 70}), std::invalid_argument);
 }
 TEST_F(WorksheetUi, UnmaskCellPreservesOtherCellsFromWholeRowMask) {
     auto o = doc->project->object(sheet); std::get<pl::Worksheet>(o.data).masks[rows[1]] = IM_COL32(255, 65, 65, 180);
@@ -484,12 +489,12 @@ TEST_F(WorksheetUi, NormalRescalesDataAndFormulaEditsWithMarginAndFixedAxisStays
     const auto graph = doc->PlotColumns(sheet, {columns[1]}, plot::SeriesKind::LineScatter);
     GraphFrame(graph); GraphFrame(graph);
     doc->Execute(doc->project->setCells(columns[1], 0, std::vector<double>{0, 100, 200, 300, 400}));
-    GraphFrame(graph); ASSERT_TRUE(session->views[graph].viewport);
-    EXPECT_GT(session->views[graph].viewport->maxY, 400);
+    GraphFrame(graph); ASSERT_TRUE(session->views[Layer(graph)].viewport);
+    EXPECT_GT(session->views[Layer(graph)].viewport->maxY, 400);
     pl::Formula formula; formula.expression = "col(A)*.2";
     doc->SetColumnValues(columns[1], formula); doc->project->recompute().wait(); GraphFrame(graph);
-    EXPECT_LT(session->views[graph].viewport->maxY, 2);
-    EXPECT_GT(session->views[graph].viewport->maxY, 1);
+    EXPECT_LT(session->views[Layer(graph)].viewport->maxY, 2);
+    EXPECT_GT(session->views[Layer(graph)].viewport->maxY, 1);
     const auto layer = doc->project->children(graph).front();
     plot::PlotEdit edit; edit.kind = plot::PlotEditKind::Axis; edit.side = plot::AxisSide::Left;
     edit.axis = std::get<pl::Layer>(doc->project->object(layer).data).spec.y;
@@ -497,9 +502,9 @@ TEST_F(WorksheetUi, NormalRescalesDataAndFormulaEditsWithMarginAndFixedAxisStays
     doc->Execute(pl::editPlot(*doc->project, layer, edit)); GraphFrame(graph);
     doc->Execute(doc->project->setCells(columns[0], 0, std::vector<double>{10, 20, 30, 40, 50}));
     doc->project->recompute().wait(); GraphFrame(graph);
-    EXPECT_DOUBLE_EQ(session->views[graph].viewport->minY, -10); EXPECT_DOUBLE_EQ(session->views[graph].viewport->maxY, 500);
-    EXPECT_GT(session->views[graph].viewport->maxX, 50);
-    auto* window = ImGui::FindWindowByName("Graph test"); auto* plot = GImPlot->Plots.GetByKey(window->GetID("##graph"));
+    EXPECT_DOUBLE_EQ(session->views[Layer(graph)].viewport->minY, -10); EXPECT_DOUBLE_EQ(session->views[Layer(graph)].viewport->maxY, 500);
+    EXPECT_GT(session->views[Layer(graph)].viewport->maxX, 50);
+    auto* window = ImGui::FindWindowByName("Graph test"); auto* plot = Chart(graph);
     ASSERT_NE(plot, nullptr); EXPECT_GT(plot->FrameRect.GetWidth(), 1150);
     EXPECT_GT(plot->PlotRect.GetWidth() / plot->FrameRect.GetWidth(), .65f);
 }
@@ -608,7 +613,7 @@ TEST_F(WorksheetUi, StaleIniSplitWithoutCentralNodeRebuildsLayout) {
 }
 TEST_F(WorksheetUi, PlotDialogsUseOwnerUiFontAndStayInsideMainViewport) {
     const auto graph = doc->PlotColumns(sheet, {columns[1]}, plot::SeriesKind::LineScatter);
-    auto& editor = session->plotEditors[graph];
+    auto& editor = session->plotEditors[Layer(graph)];
     editor.details = true; editor.axisDialog = plot::AxisSide::Bottom;
     editor.Select(std::to_string(doc->project->children(doc->project->children(graph).front()).front()), false);
     ImGui::GetStyle().FontScaleMain = .75f; GraphFrame(graph); GraphFrame(graph);
@@ -640,12 +645,12 @@ TEST_F(WorksheetUi, ExplorerGraphClickRequestsActivationAndWorkbookShowsExisting
 TEST_F(WorksheetUi, SaveAndReopenRestoreTheTypedGraphViewport) {
     const auto graph = doc->PlotColumns(sheet, {columns[1]}, plot::SeriesKind::LineScatter);
     session->RefreshWindows(); GraphFrame(graph); GraphFrame(graph);
-    session->views[graph].viewport = plot::Bounds{1,4,1,6};
+    session->views[Layer(graph)].viewport = plot::Bounds{1,4,1,6};
     const auto file = std::filesystem::temp_directory_path()/"plotui2-workspace-view.plotlab";
     doc->path = file; ASSERT_TRUE(session->Save()); EXPECT_FALSE(session->recentFiles.empty());
-    doc->Open(file); session->RefreshWindows(); ASSERT_TRUE(session->views[graph].viewport);
-    EXPECT_EQ(*session->views[graph].viewport, (plot::Bounds{1,4,1,6}));
-    GraphFrame(graph); EXPECT_EQ(*session->views[graph].viewport, (plot::Bounds{1,4,1,6}));
+    doc->Open(file); session->RefreshWindows(); ASSERT_TRUE(session->views[Layer(graph)].viewport);
+    EXPECT_EQ(*session->views[Layer(graph)].viewport, (plot::Bounds{1,4,1,6}));
+    GraphFrame(graph); EXPECT_EQ(*session->views[Layer(graph)].viewport, (plot::Bounds{1,4,1,6}));
     std::filesystem::remove(file);
 }
 
@@ -657,12 +662,12 @@ TEST_F(WorksheetUi, PhysicalExportSizeAndFontsDoNotScaleTheInteractiveGraph) {
     for (float scale : {1.f,1.5f}) {
         ImGui::GetStyle().FontScaleMain=scale; GraphFrame(graph); GraphFrame(graph);
         auto* owner=ImGui::FindWindowByName("Graph test");
-        const auto* plot=GImPlot->Plots.GetByKey(owner->GetID("##graph")); ASSERT_NE(plot,nullptr);
+        const auto* plot=Chart(graph); ASSERT_NE(plot,nullptr);
         EXPECT_GE(plot->FrameRect.GetWidth(),owner->InnerRect.GetWidth()*.9f);
         EXPECT_GE(plot->FrameRect.GetHeight(),(owner->WorkRect.Max.y-plot->FrameRect.Min.y)*.9f);
-        ASSERT_TRUE(session->views[graph].legendLayout);
+        ASSERT_TRUE(session->views[Layer(graph)].legendLayout);
         const auto preview=plot::PreviewMetrics{(96.f/72)*scale,true};
-        EXPECT_NEAR(preview.ToPixels(session->views[graph].legendLayout->fontSizePt),owner->FontRefSize,owner->FontRefSize*.15f);
+        EXPECT_NEAR(preview.ToPixels(session->views[Layer(graph)].legendLayout->fontSizePt),owner->FontRefSize,owner->FontRefSize*.15f);
     }
     const auto& saved=std::get<pl::Graph>(doc->project->object(graph).data);
     EXPECT_DOUBLE_EQ(saved.widthMm,300); EXPECT_DOUBLE_EQ(saved.heightMm,20); EXPECT_DOUBLE_EQ(saved.fontSizePt,72);
@@ -706,17 +711,17 @@ TEST_F(WorksheetUi, HeatmapInsetRoutesEditorsAndZoomToItsOwnLayer) {
     session->plotEditors[inset].axisDialog=plot::AxisSide::Bottom;
     GraphFrame(graph);GraphFrame(graph);
     bool visible=false;for(auto* w:GImGui->Windows)if(w->Active && std::string_view(w->Name).starts_with("Axis editor###"))visible=true;
-    EXPECT_TRUE(visible);EXPECT_FALSE(session->plotEditors[graph].axisDialog);
+    EXPECT_TRUE(visible);EXPECT_FALSE(session->plotEditors[Layer(graph)].axisDialog);
     session->plotEditors[inset].axisDialog.reset();GraphFrame(graph);GraphFrame(graph);
     ASSERT_GE(GImPlot->Plots.GetAliveCount(),2);
     auto* a=GImPlot->Plots.GetByIndex(GImPlot->Plots.GetAliveCount()-2);auto* b=GImPlot->Plots.GetByIndex(GImPlot->Plots.GetAliveCount()-1);
     auto* child=a->FrameRect.GetWidth()<b->FrameRect.GetWidth()?a:b;
-    const auto parentRange=*session->views[graph].viewport;const auto initial=*session->views[inset].viewport;
+    const auto parentRange=*session->views[Layer(graph)].viewport;const auto initial=*session->views[inset].viewport;
     auto& io=ImGui::GetIO();const auto centre=child->PlotRect.GetCenter();
     io.AddMousePosEvent(centre.x,centre.y);GraphFrame(graph);io.AddMouseWheelEvent(0,1);GraphFrame(graph);GraphFrame(graph);
     const auto zoomed=*session->views[inset].viewport;
     EXPECT_LT(zoomed.maxX-zoomed.minX,initial.maxX-initial.minX);
-    EXPECT_DOUBLE_EQ(session->views[graph].viewport->minX,parentRange.minX);EXPECT_DOUBLE_EQ(session->views[graph].viewport->maxY,parentRange.maxY);
+    EXPECT_DOUBLE_EQ(session->views[Layer(graph)].viewport->minX,parentRange.minX);EXPECT_DOUBLE_EQ(session->views[Layer(graph)].viewport->maxY,parentRange.maxY);
     const auto start=child->PlotRect.GetTL(),extent=child->PlotRect.GetSize();
     io.AddMousePosEvent(start.x+extent.x*.2f,start.y+extent.y*.2f);GraphFrame(graph);
     io.AddMouseButtonEvent(1,true);GraphFrame(graph);
@@ -725,7 +730,7 @@ TEST_F(WorksheetUi, HeatmapInsetRoutesEditorsAndZoomToItsOwnLayer) {
     const auto boxed=*session->views[inset].viewport;
     EXPECT_LT(boxed.maxX-boxed.minX,zoomed.maxX-zoomed.minX);EXPECT_TRUE(GImGui->OpenPopupStack.empty());
     GraphFrame(graph);EXPECT_DOUBLE_EQ(session->views[inset].viewport->minX,boxed.minX);
-    EXPECT_DOUBLE_EQ(session->views[graph].viewport->minX,parentRange.minX);EXPECT_DOUBLE_EQ(session->views[graph].viewport->maxY,parentRange.maxY);
+    EXPECT_DOUBLE_EQ(session->views[Layer(graph)].viewport->minX,parentRange.minX);EXPECT_DOUBLE_EQ(session->views[Layer(graph)].viewport->maxY,parentRange.maxY);
 }
 TEST_F(WorksheetUi, DefaultInsetStaysInsideParentDataFrame) {
     const auto graph=doc->PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line);
@@ -752,8 +757,8 @@ TEST_F(WorksheetUi, PublicationLegendReservesPageSpaceWithoutChangingPreview) {
     auto object=p.object(layer);std::get<pl::Layer>(object.data).spec.legend.outside=true;p.change("Outside legend",{object}).apply(p);
     auto curve=p.object(p.children(layer).front());curve.name="Signal";p.change("Legend label",{curve}).apply(p);
     GraphFrame(graph);GraphFrame(graph);
-    const auto before=session->views[graph].legendLayout;ASSERT_TRUE(before);EXPECT_GT(before->boxPt[0],80*72/25.4);
-    const auto snapshot=pl::snapshotGraph(p,graph,session->views[graph],std::array<double,2>{80,60});
+    const auto before=session->views[Layer(graph)].legendLayout;ASSERT_TRUE(before);EXPECT_GT(before->boxPt[0],80*72/25.4);
+    const auto snapshot=pl::snapshotGraph(p,graph,session->views[Layer(graph)],std::array<double,2>{80,60});
     const auto f=*snapshot->frame;const double width=80*72/25.4;
     const auto& measured=*snapshot->legendLayout;
     const double font=snapshot->spec.legend.fontSizePt>0?snapshot->spec.legend.fontSizePt:snapshot->fontSizePt;
@@ -761,14 +766,14 @@ TEST_F(WorksheetUi, PublicationLegendReservesPageSpaceWithoutChangingPreview) {
     EXPECT_NEAR(measured.boxPt[0],(f[0]+f[2])*width+6,1e-4);
     EXPECT_GE(measured.boxPt[0],0);EXPECT_LE(measured.boxPt[0]+measured.boxPt[2],width-5.9);
     EXPECT_GE(measured.boxPt[1],0);EXPECT_LE(measured.boxPt[1]+measured.boxPt[3],60*72/25.4);
-    EXPECT_THROW(pl::snapshotGraph(p,graph,session->views[graph],std::array<double,2>{10,10}),std::invalid_argument);
-    EXPECT_EQ(session->views[graph].legendLayout,before);
+    EXPECT_THROW(pl::snapshotGraph(p,graph,session->views[Layer(graph)],std::array<double,2>{10,10}),std::invalid_argument);
+    EXPECT_EQ(session->views[Layer(graph)].legendLayout,before);
     if(const auto* output=std::getenv("AXISUI1_ARTIFACT_DIR")) {
         std::ofstream out(std::filesystem::path(output)/"cpp-outside-legend.json");out<<pl::snapshotJson(*snapshot);ASSERT_TRUE(out.good());
     }
     for(auto position:{plot::LegendPosition::OutsideRight,plot::LegendPosition::OutsideTop,plot::LegendPosition::OutsideBottom}) {
         auto changed=p.object(layer);std::get<pl::Layer>(changed.data).spec.legend.position=position;p.change("Legend position",{changed}).apply(p);
-        const auto publication=pl::snapshotGraph(p,graph,session->views[graph],std::array<double,2>{80,60});
+        const auto publication=pl::snapshotGraph(p,graph,session->views[Layer(graph)],std::array<double,2>{80,60});
         const auto& box=publication->legendLayout->boxPt;
         EXPECT_GE(box[0],0);EXPECT_LE(box[0]+box[2],width);
         EXPECT_GE(box[1],0);EXPECT_LE(box[1]+box[3],60*72/25.4);
@@ -785,4 +790,29 @@ TEST_F(WorksheetUi, AxisEditorListsLayersAndRestoresEachLayerViewport) {
     GraphFrame(graph);ASSERT_EQ(editor.layers.size(),2u);EXPECT_EQ(editor.layer,first);
     editor.layer=second.id;GraphFrame(graph);EXPECT_EQ(editor.viewLayer,second.id);
     ASSERT_TRUE(session->views[graph].viewport);EXPECT_NEAR(session->views[graph].viewport->minX,10,1e-9);
+}
+TEST_F(WorksheetUi, InsetHandlesAndOutsideLegendCommitOneUndoPerGesture) {
+    const auto graph=doc->PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line);
+    auto& p=*doc->project;const auto parent=Layer(graph);
+    doc->Execute(pl::duplicateLayer(p,parent,"Inset",{.35,.35,.4,.4}));
+    const auto inset=p.children(graph).back();plot::PlotEdit select;select.kind=plot::PlotEditKind::SelectLayer;
+    pl::editPlot(p,inset,select).apply(p);GraphFrame(graph);GraphFrame(graph);
+    auto& editor=session->plotEditors[inset];ASSERT_TRUE(editor.dataRect);
+    auto& io=ImGui::GetIO();const auto before=std::get<pl::Layer>(p.object(inset).data).frame;
+    const auto depth=undo->GetUndoDepth();const auto rect=*editor.dataRect;
+    io.AddMousePosEvent(rect[2],(rect[1]+rect[3])*.5f);GraphFrame(graph);
+    io.AddMouseButtonEvent(0,true);GraphFrame(graph);ASSERT_TRUE(editor.frameGesture.active);
+    io.AddMousePosEvent(rect[2]+35,(rect[1]+rect[3])*.5f);GraphFrame(graph);GraphFrame(graph);
+    EXPECT_EQ(undo->GetUndoDepth(),depth);io.AddMouseButtonEvent(0,false);GraphFrame(graph);GraphFrame(graph);
+    EXPECT_EQ(undo->GetUndoDepth(),depth+1);EXPECT_GT(std::get<pl::Layer>(p.object(inset).data).frame[2],before[2]);
+    ASSERT_TRUE(undo->Undo());GraphFrame(graph);GraphFrame(graph);EXPECT_EQ(std::get<pl::Layer>(p.object(inset).data).frame,before);
+    ASSERT_TRUE(editor.legendRect);const auto legend=*editor.legendRect;
+    io.AddMousePosEvent((legend[0]+legend[2])*.5f,(legend[1]+legend[3])*.5f);GraphFrame(graph);
+    io.AddMouseButtonEvent(0,true);GraphFrame(graph);ASSERT_TRUE(editor.legendDragging);
+    io.AddMousePosEvent(80,650);GraphFrame(graph);GraphFrame(graph);EXPECT_EQ(undo->GetUndoDepth(),depth);
+    io.AddMouseButtonEvent(0,false);GraphFrame(graph);GraphFrame(graph);
+    const auto& spec=std::get<pl::Layer>(p.object(inset).data).spec;
+    ASSERT_TRUE(spec.legend.relativePosition);EXPECT_LT((*spec.legend.relativePosition)[0],0);
+    EXPECT_EQ(undo->GetUndoDepth(),depth+1);EXPECT_EQ(std::get<pl::Layer>(p.object(inset).data).frame,before);
+    ASSERT_TRUE(undo->Undo());GraphFrame(graph);EXPECT_FALSE(std::get<pl::Layer>(p.object(inset).data).spec.legend.relativePosition);
 }
