@@ -7,6 +7,15 @@
              ],
     "edges":  [
                   {
+                      "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
+                      "rule": "python",
+                      "line": 546,
+                      "code": "if(!nb::cast<bool>(paths.attr(\"__contains__\")(SST_IMPORT_PYTHON_ROOT)))paths.attr(\"append\")(SST_IMPORT_PYTHON_ROOT);",
+                      "sha256": "9b7298e3bf133b7ccf6eae4f8959bcaef1a73b67a7bc0fde12a30bd536bdc49f",
+                      "count": 3,
+                      "reason": "Python binding edge: adds the compiled import package root to Python sys.path; no C++ data is serialized or transported."
+                  },
+                  {
                       "file":  "Core/App/Serialization/YamlConfigSerializer.cpp",
                       "rule":  "text-yaml",
                       "line":  32,
