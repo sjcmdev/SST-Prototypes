@@ -1,5 +1,5 @@
-#include "Core/PlotExport/PlotEditing.hpp"
-#include "Core/ScientificRuntime/PlotExport/GraphExportUi.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
+#include "sst/plotlab/host/GraphExportUi.hpp"
 #include "Core/dspch.hpp"
 #include "Presentation/CapLabPrototypePanel.hpp"
 #include "Presentation/SelectionLabel.hpp"

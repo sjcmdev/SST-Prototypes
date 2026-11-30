@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 #include "Presentation/JFMPlotDocument.hpp"
-#include "Core/PlotExport/PlotEditing.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
 #include "Core/EventSystem/BusEventSystem/EventBus.hpp"
 #include "Core/Notifications/NotificationEvents.hpp"
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
@@ -29,9 +29,9 @@ namespace SST::Prototypes::JFM
         {
             JFMPlotDocument doc;const double x[]={1,2,3},y[]={2,4,6};
             ImGui::NewFrame();ImGui::SetNextWindowSize({900,700});ImGui::Begin("Saved graph");
-            EXPECT_FALSE(RenderStoredJFMPlot(doc));
+            EXPECT_FALSE(RenderStoredPlotDocument(doc));
             doc.BeginFrame();doc.SetSeries({"Saved scatter###cached",{x,y,3}});doc.EndFrame({});
-            EXPECT_TRUE(RenderStoredJFMPlot(doc));ImGui::End();ImGui::Render();
+            EXPECT_TRUE(RenderStoredPlotDocument(doc));ImGui::End();ImGui::Render();
             EXPECT_EQ(context->Plots.GetBufSize(),1);
             EXPECT_EQ(doc.project.children(doc.layer).size(),1);
             doc.view.viewport=plot::Bounds{0,4,1,7};
@@ -372,7 +372,7 @@ TEST(JFMUIFix, AutoFitUsesCurrentVisibleFinitePointsAcrossLinearAndLogFrames) {
         if (frame!=4) doc.SetSeries({"Curve###curve",{x,y,4}},frame==2);
         p::SeriesEntryView other{"Other###other",{otherX,otherY,2}};other.visible=frame==1;if(frame!=4) doc.SetSeries(other,frame==2);
         ASSERT_TRUE(ImPlot::BeginPlot("raw",{700,500}));
-        SetupJFMPlotAxes(doc,true);ImPlot::SetupLock();const auto limits=ImPlot::GetPlotLimits();
+        SetupPlotDocumentAxes(doc,true);ImPlot::SetupLock();const auto limits=ImPlot::GetPlotLimits();
         if (frame==1) EXPECT_GT(limits.X.Max,30);else if(frame!=4) EXPECT_LT(limits.X.Max,4);
         if (frame==2) {EXPECT_GT(limits.Y.Min,0);EXPECT_LT(limits.Y.Max,3);}
         else if(frame!=4) {EXPECT_LT(limits.Y.Min,-100);EXPECT_GT(limits.Y.Max,2);}
@@ -398,7 +398,7 @@ TEST(JFMPlotDocumentTests, SharedDetailsTypeStyleAndPageSurviveDomainRefresh) {
 #include "Presentation/Panels/ArrheniusPlotPanel.hpp"
 #include "Presentation/Panels/MonteCarloScatterPanel.hpp"
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
-#include "Core/ScientificRuntime/PlotExport/GraphExportUi.hpp"
+#include "sst/plotlab/host/GraphExportUi.hpp"
 #include "IO/JFMProjectJobs.hpp"
 #include "Core/JobSystem/JobContext.hpp"
 

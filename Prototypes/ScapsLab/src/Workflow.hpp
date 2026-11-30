@@ -10,7 +10,7 @@
 #include <set>
 #include <scaps_core/device_project.hpp>
 #include <sst/plotlab/PlotEditing.hpp>
-#include "Core/ScientificRuntime/PlotExport/NativeGraph.hpp"
+#include "sst/plotlab/host/NativeGraph.hpp"
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 namespace SST::ScapsLab {
 using Json = nlohmann::json;

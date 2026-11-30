@@ -6,8 +6,8 @@
 #include "Presentation/Panels/EditorWindow.hpp"
 #include "Workspace/JFMWorkspaceStore.hpp"
 #include "Presentation/JFMPlotDocument.hpp"
-#include "Core/ScientificRuntime/PlotExport/NativeGraph.hpp"
-#include "Core/ScientificRuntime/PlotExport/NativeGraphJson.hpp"
+#include "sst/plotlab/host/NativeGraph.hpp"
+#include "sst/plotlab/host/NativeGraphJson.hpp"
 #include "Presentation/JFMPlotSessionJson.hpp"
 
 #include <cstdint>

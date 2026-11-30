@@ -1,3 +1,4 @@
+#include <sst/plotlab/host/HostServices.hpp>
 #include "Core/dspch.hpp"
 #include "Core/Presentation/ProjectRecoveryLayer.hpp"
 #include "Core/App/Application.hpp"
@@ -50,6 +51,13 @@ namespace SST
     } // namespace
     void SetupApplication(Application &application)
     {
+        auto& plotEditor=application.GetEditorLayer();
+        const auto plotWindows=plotEditor.GetWindows();
+        const auto& plotRuntime=application.GetRuntimeServices();
+        ConfigurePlotHost(plotEditor, {plotRuntime.configDirectory.Native(), plotRuntime.commandRegistry,
+            plotRuntime.notifier, plotRuntime.jobSystem, plotRuntime.keymapResolver, [plotWindows] { return plotWindows->IsLocked(); },
+            [plotWindows] { return plotWindows->ClearProjectViewSettings(); }}, application.GetEventBusRef());
+
         const auto &runtime = application.GetRuntimeServices();
         auto doc =
             CreateRef<Document>(runtime.commandRegistry.lock(), runtime.undoStack.lock(), runtime.eventBus.lock(), runtime.jobSystem.lock());

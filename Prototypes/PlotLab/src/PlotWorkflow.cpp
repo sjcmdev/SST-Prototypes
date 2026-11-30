@@ -1,5 +1,6 @@
 #include "PlotWorkflow.hpp"
 #include "PlotLabExport.hpp"
+#include <sst/plotlab/host/PlotExport.hpp>
 #include "Core/JobSystem/JobContext.hpp"
 #include <chrono>
 #include <thread>
@@ -29,7 +30,12 @@ public:
     bool UsesPythonRuntime() const override {return true;}
     void Execute(JobContext& context) override {
         context.ThrowIfCancellationRequested();if(parentStop.stop_requested())throw JobCancelledException();context.SetStage("Writing publication/data file");
-        if(request.graph)ExportGraph(*request.graph,request.destination,request.format,request.dpi,request.pythonRoot,request.background);
+        if(request.graph) {
+            PlotExportRequest graph;graph.snapshot=request.graph;graph.destination=request.destination;graph.format=request.format;graph.dpi=request.dpi;
+            graph.options.format=request.format;graph.options.widthMm=request.graph->widthMm;graph.options.heightMm=request.graph->heightMm;graph.options.dpi=request.dpi;
+            std::copy(request.background.begin(),request.background.end(),graph.options.background.begin());
+            ExportPlotsJson(context,std::span{&graph,1});
+        }
         else ExportData(*request.data,request.destination,request.format,request.pythonRoot,[&]{return context.IsCancellationRequested() || parentStop.stop_requested();});
         request.graph.reset();request.data.reset();context.SetProgress(1,1);
     }

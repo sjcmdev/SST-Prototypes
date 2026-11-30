@@ -1,3 +1,4 @@
+#include <sst/plotlab/host/HostServices.hpp>
 #include "Core/dspch.hpp"
 #include "Presentation/JFMProjectSessionLayer.hpp"
 #include "Core/Presentation/ProjectRecoveryLayer.hpp"
@@ -142,6 +143,13 @@ namespace SST
 
 	void SetupApplication(Application &application)
 	{
+        auto& plotEditor=application.GetEditorLayer();
+        const auto plotWindows=plotEditor.GetWindows();
+        const auto& plotRuntime=application.GetRuntimeServices();
+        ConfigurePlotHost(plotEditor, {plotRuntime.configDirectory.Native(), plotRuntime.commandRegistry,
+            plotRuntime.notifier, plotRuntime.jobSystem, plotRuntime.keymapResolver, [plotWindows] { return plotWindows->IsLocked(); },
+            [plotWindows] { return plotWindows->ClearProjectViewSettings(); }}, application.GetEventBusRef());
+
 		const ApplicationRuntimeServices &runtime = application.GetRuntimeServices();
 		DS_ASSERT(runtime.config != nullptr, "JFM setup requires application config");
 		Ref<EventBus> eventBus = runtime.eventBus.lock();

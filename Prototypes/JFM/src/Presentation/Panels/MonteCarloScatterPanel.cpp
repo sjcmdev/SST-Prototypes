@@ -607,7 +607,7 @@ namespace SST::Prototypes::JFM
             const auto title=(plot.title.empty()?std::string("MC scatter"):plot.title)+"###mc_scatter_plot_"+std::to_string(plot.document->project.id());
             m_Windows.Render(title,plot.open,ImGuiWindowFlags_HorizontalScrollbar,[&] {
                 ImGui::TextDisabled("Saved plot. Run Monte Carlo to update samples.");
-                JFMPlotExportControls(*plot.document);RenderStoredJFMPlot(*plot.document);
+                JFMPlotExportControls(*plot.document);RenderStoredPlotDocument(*plot.document);
             });
             return;
         }

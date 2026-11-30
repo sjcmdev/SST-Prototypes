@@ -975,7 +975,7 @@ TEST_F(PlotLabApp, TypedCommandsKeepStableDependenciesThroughCoreHistorySaveLoad
     doc.Delete(x);EXPECT_FALSE(doc.project->objects().contains(y));ASSERT_TRUE(undo->Undo());verify(7);ASSERT_TRUE(undo->Redo());EXPECT_FALSE(doc.project->objects().contains(x));ASSERT_TRUE(undo->Undo());verify(7);
     auto file=Temp("-typed-dependencies.plotlab");doc.Save(file);doc.Open(file);doc.WorksheetCommand(formula);verify(7);ASSERT_TRUE(undo->Undo());verify(7);ASSERT_TRUE(undo->Redo());verify(7);std::filesystem::remove(file);
 }
-#include "Core/PlotExport/PlotEditing.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
 TEST_F(PlotLabApp, TypedPlotEditsUseCoreHistoryAndMergeOneLiveGesture) {
     const auto layer=doc.project->children(graph).front();const auto series=doc.project->children(layer).front();
     plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Rename;edit.series={std::to_string(series)};edit.text="one";edit.gesture=77;

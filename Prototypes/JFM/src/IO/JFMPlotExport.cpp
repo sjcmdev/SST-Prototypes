@@ -1,6 +1,5 @@
 #include "IO/JFMPlotExport.hpp"
-#include "Core/ScientificRuntime/PlotExport/PlotExport.hpp"
-#include "IO/JFMPythonBindings.hpp"
+#include "sst/plotlab/host/PlotExport.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
 #include "Core/JobSystem/JobContext.hpp"
@@ -12,6 +11,12 @@
 
 namespace SST::Prototypes::JFM
 {
+    SST::PlotExportRequest MakeJFMPlotExportRequest(std::shared_ptr<const sst::plotlab::GraphSnapshot> snapshot,
+        const std::filesystem::path& path,const std::string& format,double dpi,JFMPlotSize size) {
+        PlotExportRequest request{std::move(snapshot),path,format,dpi};
+        request.options.format=format;request.options.dpi=dpi;request.options.widthMm=size.widthMm;request.options.heightMm=size.heightMm;
+        return request;
+    }
     namespace pl = sst::plotlab;
     namespace {
         WeakRef<CommandRegistry> appCommands;

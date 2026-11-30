@@ -18,7 +18,7 @@
 #include "Presentation/Panels/IPanel.hpp"
 #include "Workspace/JFMWorkspaceStore.hpp"
 #include "Presentation/JFMPlotDocument.hpp"
-#include "Core/ScientificRuntime/PlotExport/NativeGraph.hpp"
+#include "sst/plotlab/host/NativeGraph.hpp"
 
 namespace SST
 {

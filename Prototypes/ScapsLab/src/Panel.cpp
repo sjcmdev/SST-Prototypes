@@ -13,7 +13,7 @@
 #include <implot_internal.h>
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
 #include <sst/ui/Plot/Axis.hpp>
-#include "Core/PlotExport/PlotEditing.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
 #include "Core/Platform/NativeFileDialog.hpp"
 namespace SST::ScapsLab {
 namespace plot=sst::ui::plot;

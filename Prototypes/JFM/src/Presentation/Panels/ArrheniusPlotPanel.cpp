@@ -1103,11 +1103,11 @@ namespace SST::Prototypes::JFM
         figureSpec.y.label = JFMArrheniusQuantityName(quantity);
         window.document->SetSpec(figureSpec);
 		const float tableHeight = fitColumns ? ImGui::GetFrameHeightWithSpacing() * (window.series.size() + 2) : 0;
-        const bool plotFont = BeginJFMPlotFrame(*window.document, {ImGui::GetContentRegionAvail().x, std::max(100.f, ImGui::GetContentRegionAvail().y - tableHeight)});
+        const bool plotFont = BeginPlotDocumentFrame(*window.document, {ImGui::GetContentRegionAvail().x, std::max(100.f, ImGui::GetContentRegionAvail().y - tableHeight)});
 		if (plotFont && ImPlot::BeginPlot(("##arrhenius_plot_" + std::to_string(window.id)).c_str(), window.document->preview.size))
 		{
 			ImPlot::SetupAxes(JFMArrheniusUsesInvTemperature(quantity) ? "1000/T" : "T (K)", JFMArrheniusQuantityName(quantity));
-			SetupJFMPlotAxes(*window.document);
+			SetupPlotDocumentAxes(*window.document);
 			bool rangeCursor = false;
 
 			for (std::size_t seriesIndex = 0; seriesIndex < window.series.size(); ++seriesIndex)
@@ -1156,12 +1156,12 @@ namespace SST::Prototypes::JFM
 					spec.MarkerSize = style.pointSize;
 					spec.LineWeight = style.lineWeight;
 					const auto kind = style.drawMode == 1 ? sst::ui::plot::SeriesKind::Line : sst::ui::plot::SeriesKind::Scatter;
-					AddJFMPlotSeries(*window.document, {plotLabel, {x.data(), y.data(), x.size()}, kind, sst::ui::plot::FromImPlotStyle(spec)});
+					AddPlotDocumentSeries(*window.document, {plotLabel, {x.data(), y.data(), x.size()}, kind, sst::ui::plot::FromImPlotStyle(spec)});
 					if (style.drawMode != 0 && style.drawMode != 1)
 					{
 						// Preserve JFM's overlay ID and draw order for existing legends and markers.
 						spec.Flags = ImPlotItemFlags_NoLegend;
-						AddJFMPlotSeries(*window.document, {"##line_" + plotLabel.substr(plotLabel.find("###") + 3), {x.data(), y.data(), x.size()}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(spec)});
+						AddPlotDocumentSeries(*window.document, {"##line_" + plotLabel.substr(plotLabel.find("###") + 3), {x.data(), y.data(), x.size()}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(spec)});
 					}
 				};
 				if (series.style.visible && !excludedX.empty())
@@ -1174,7 +1174,7 @@ namespace SST::Prototypes::JFM
 					excludedSpec.MarkerSize = std::max(2.0f, series.style.pointSize - 1.0f);
 					excludedSpec.LineWeight = 0.0f;
 					excludedSpec.Flags = ImPlotItemFlags_NoLegend;
-					AddJFMPlotSeries(*window.document, {("##excluded_" + sourceKey).c_str(), {excludedX.data(), excludedY.data(), static_cast<std::size_t>(excludedX.size())}, sst::ui::plot::SeriesKind::Scatter, sst::ui::plot::FromImPlotStyle(excludedSpec)});
+					AddPlotDocumentSeries(*window.document, {("##excluded_" + sourceKey).c_str(), {excludedX.data(), excludedY.data(), static_cast<std::size_t>(excludedX.size())}, sst::ui::plot::SeriesKind::Scatter, sst::ui::plot::FromImPlotStyle(excludedSpec)});
 				}
 
 				if (series.style.visible && !includedX.empty())
@@ -1186,7 +1186,7 @@ namespace SST::Prototypes::JFM
 						errorSpec.Size = 10.0f;
 						errorSpec.LineWeight = 2.4f;
 						errorSpec.Flags = ImPlotItemFlags_NoLegend;
-						AddJFMPlotSeries(*window.document, {("##arrhenius_err_" + sourceKey).c_str(), {includedX.data(), includedY.data(), static_cast<std::size_t>(includedX.size()), includedErr.data()}, sst::ui::plot::SeriesKind::ErrorBars, sst::ui::plot::FromImPlotStyle(errorSpec)});
+						AddPlotDocumentSeries(*window.document, {("##arrhenius_err_" + sourceKey).c_str(), {includedX.data(), includedY.data(), static_cast<std::size_t>(includedX.size()), includedErr.data()}, sst::ui::plot::SeriesKind::ErrorBars, sst::ui::plot::FromImPlotStyle(errorSpec)});
 					}
 					plotPoints(label, includedX, includedY, series.style);
 				}
@@ -1264,9 +1264,9 @@ namespace SST::Prototypes::JFM
 					if (!fit.plotKey) fit.plotKey = window.document->project.reserveId();
 					const std::string fitLabel = series.title + " " + fit.name + "###arrhenius_fit_" + std::to_string(fit.plotKey);
 					if (fit.fitX.size() == fit.fitY.size() && fit.fitX.size() >= 2)
-						AddJFMPlotSeries(*window.document, {fitLabel.c_str(), {fit.fitX.data(), fit.fitY.data(), static_cast<std::size_t>(fit.fitX.size())}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(fitSpec)});
+						AddPlotDocumentSeries(*window.document, {fitLabel.c_str(), {fit.fitX.data(), fit.fitY.data(), static_cast<std::size_t>(fit.fitX.size())}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(fitSpec)});
 					else
-						AddJFMPlotSeries(*window.document, {fitLabel.c_str(), {xx, yy, static_cast<std::size_t>(2)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(fitSpec)});
+						AddPlotDocumentSeries(*window.document, {fitLabel.c_str(), {xx, yy, static_cast<std::size_t>(2)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(fitSpec)});
 					if (ImPlot::BeginLegendPopup(fitLabel.c_str()))
 					{
 						ImGui::Checkbox("Show", &fit.visible);
@@ -1287,7 +1287,7 @@ namespace SST::Prototypes::JFM
 					ImPlot::EndLegendPopup();
 				}
 			}
-			EndJFMPlot(*window.document, figureSpec, ("##arrhenius_plot_" + std::to_string(window.id)).c_str());
+			EndPlotDocument(*window.document, figureSpec, ("##arrhenius_plot_" + std::to_string(window.id)).c_str());
 			if (rangeCursor)
 				ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
 		}

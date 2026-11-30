@@ -2,7 +2,7 @@
 #include "TestProject.hpp"
 #include "IO/PrototypeWorkflow.hpp"
 #include "CapLabCommands.hpp"
-#include "Core/ScientificRuntime/PlotExport/GraphExportUi.hpp"
+#include "sst/plotlab/host/GraphExportUi.hpp"
 
 namespace SST::Prototypes::CapLab {
 TEST(CapLabTypedBoundary, ExportSettingsPreserveUndoSnapshotsAndFollowCopyOnWrite) {

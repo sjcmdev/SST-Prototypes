@@ -1080,7 +1080,7 @@ namespace SST::Prototypes::JFM
             figureSpec.legend = {area.showLegend, true, true}; figureSpec.padding=area.fitPadding;
             figureSpec.autoFit = area.autoFit ? sst::ui::plot::AutoFit::Always : sst::ui::plot::AutoFit::Manual;
             area.document->SetSpec(figureSpec);
-			const bool plotFont = BeginJFMPlotFrame(*area.document);
+			const bool plotFont = BeginPlotDocumentFrame(*area.document);
 			if (plotFont && ImPlot::BeginPlot(plotId.c_str(), area.document->preview.size, plotFlags))
 			{
 				ImPlot::SetupAxes("Voltage (V)", "Current (A)");
@@ -1119,7 +1119,7 @@ namespace SST::Prototypes::JFM
 							rawSpec.LineWeight = plotSettings.hoveredCurveLineWeight;
 						const std::string curveLabel = group.title + " / " + shortName(characteristic->second.info)
 							+ "###curve_" + group.key + "_" + std::to_string(id);
-						AddJFMPlotSeries(*area.document, {curveLabel.c_str(), {x.data(), rawY.data(), static_cast<std::size_t>(count)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(rawSpec)}, area.scale == PlotScale::SemiLog);
+						AddPlotDocumentSeries(*area.document, {curveLabel.c_str(), {x.data(), rawY.data(), static_cast<std::size_t>(count)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(rawSpec)}, area.scale == PlotScale::SemiLog);
 						const auto fitCurve = m_Store->GetFitCurve({area.project, id});
 						if (plotSettings.showFitCurves && fitCurve)
 						{
@@ -1141,7 +1141,7 @@ namespace SST::Prototypes::JFM
 								fitSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.fitCurveLineWeight;
 								fitSpec.Flags = ImPlotItemFlags_NoLegend;
 								const std::string fitLabel = "##jfm_raw_fit_" + group.key + "_" + std::to_string(id);
-								AddJFMPlotSeries(*area.document, {fitLabel.c_str(), {fitX->data(), fitY->data(), static_cast<std::size_t>(fitCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(fitSpec)}, area.scale == PlotScale::SemiLog);
+								AddPlotDocumentSeries(*area.document, {fitLabel.c_str(), {fitX->data(), fitY->data(), static_cast<std::size_t>(fitCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(fitSpec)}, area.scale == PlotScale::SemiLog);
 							}
 						}
 						if (plotSettings.showTunedCurves && characteristic->second.info.temperatureK && (characteristic->second.info.fit || characteristic->second.info.prefit))
@@ -1174,7 +1174,7 @@ namespace SST::Prototypes::JFM
 								tunedSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.tunedCurveLineWeight;
 								tunedSpec.Flags = ImPlotItemFlags_NoLegend;
 								const std::string tunedLabel = "##jfm_raw_tuned_" + group.key + "_" + std::to_string(id);
-								AddJFMPlotSeries(*area.document, {tunedLabel.c_str(), {tunedX.data(), tunedY.data(), static_cast<std::size_t>(tunedCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(tunedSpec)}, area.scale == PlotScale::SemiLog);
+								AddPlotDocumentSeries(*area.document, {tunedLabel.c_str(), {tunedX.data(), tunedY.data(), static_cast<std::size_t>(tunedCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(tunedSpec)}, area.scale == PlotScale::SemiLog);
 							}
 						}
                         // Keep the thinner prefit visible when fit and prefit coincide.
@@ -1202,14 +1202,14 @@ namespace SST::Prototypes::JFM
 								prefitSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.prefitCurveLineWeight;
 								prefitSpec.Flags = ImPlotItemFlags_NoLegend;
 								const std::string prefitLabel = "##jfm_raw_prefit_" + group.key + "_" + std::to_string(id);
-								AddJFMPlotSeries(*area.document, {prefitLabel.c_str(), {prefitX->data(), prefitY->data(), static_cast<std::size_t>(curveCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(prefitSpec)}, area.scale == PlotScale::SemiLog);
+								AddPlotDocumentSeries(*area.document, {prefitLabel.c_str(), {prefitX->data(), prefitY->data(), static_cast<std::size_t>(curveCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(prefitSpec)}, area.scale == PlotScale::SemiLog);
 							}
 						}
 					}
 				}
-				SetupJFMPlotAxes(*area.document, true);
+				SetupPlotDocumentAxes(*area.document, true);
 				const bool rangeCursor = RenderRangeDragLines(area, records);
-				EndJFMPlot(*area.document, figureSpec, plotId.c_str());
+				EndPlotDocument(*area.document, figureSpec, plotId.c_str());
                 if (area.document->autoFitInterrupted) area.autoFit = false;
 				if (rangeCursor)
 					ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);

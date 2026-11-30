@@ -19,7 +19,7 @@
 #include <sst/ui/Theme/ScientificPlotPreset.hpp>
 #if DS_PYTHON_CAPI_AVAILABLE
 #include <nanobind/nanobind.h>
-#include "Core/PlotExport/PlotEditingPython.hpp"
+#include "sst/plotlab/host/PlotEditingPython.hpp"
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/vector.h>

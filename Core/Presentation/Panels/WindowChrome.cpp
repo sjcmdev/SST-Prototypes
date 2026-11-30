@@ -3,7 +3,6 @@
 #include "Presentation/Panels/HostedEditorWindow.hpp"
 #include <imgui.h>
 #include "IconsFontAwesome6.h"
-#include <sst/ui/Plot/Editor.hpp>
 #include <imgui_internal.h>
 #include <nlohmann/json.hpp>
 #include "Core/IO/TextFileIO.hpp"
@@ -450,7 +449,7 @@ namespace SST
         if(m_Locked) {
             ImGui::SetNextWindowPos({viewport->WorkPos.x+viewport->WorkSize.x-250,viewport->WorkPos.y+4});
             ImGui::Begin("Layout lock###sst-layout-lock",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoDocking|ImGuiWindowFlags_NoSavedSettings);
-            if(sst::ui::plot::LayoutLockButton("##unlock",true))(void)Execute({WindowAction::LockLayout});
+            if(ImGui::SmallButton(ICON_FA_LOCK "##unlock"))(void)Execute({WindowAction::LockLayout});
             ImGui::SameLine();if(ImGui::SmallButton("Layout locked - Unlock"))(void)Execute({WindowAction::LockLayout});
             ImGui::End();
         }

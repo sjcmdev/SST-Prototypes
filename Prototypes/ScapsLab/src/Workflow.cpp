@@ -1,7 +1,7 @@
 #include "Core/IO/RecentFiles.hpp"
-#include "Core/PlotExport/PlotEditing.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
 #include "Workflow.hpp"
-#include "Core/ScientificRuntime/PlotExport/NativeGraphJson.hpp"
+#include "sst/plotlab/host/NativeGraphJson.hpp"
 #include <sst/ui/Plot/ExportOptionsJson.hpp>
 #include "Core/IO/TextFileIO.hpp"
 #include <scaps_core/api.hpp>

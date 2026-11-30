@@ -1,10 +1,10 @@
 #include "Domain/CapLabBundleImport.hpp"
 #include "Domain/CapLabSourceOperations.hpp"
 #include "CapLabCommands.hpp"
-#include "Core/PlotExport/PlotEditing.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
 #include "Domain/CapLabIS.hpp"
 #include "Domain/CapLabProjectTree.hpp"
-#include "Core/ScientificRuntime/PlotExport/GraphExportUi.hpp"
+#include "sst/plotlab/host/GraphExportUi.hpp"
 namespace SST::Prototypes::CapLab {
 GraphExportSource CapLabGraphExportSource(CapLabWorkflow& state,pl::Id graph) {
     const auto require=[owner=&state,handle=state.workspace.active]() -> Project& {

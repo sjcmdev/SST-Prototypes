@@ -1,8 +1,8 @@
 #include <gtest/gtest.h>
 #include "Workflow.hpp"
 #include "Core/IO/TextFileIO.hpp"
-#include "Core/PlotExport/PlotEditing.hpp"
-#include "Core/ScientificRuntime/PlotExport/NativeGraphJson.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
+#include "sst/plotlab/host/NativeGraphJson.hpp"
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
 #include <scaps_core/api.hpp>
 #include <scaps_core/device_project_yaml.hpp>

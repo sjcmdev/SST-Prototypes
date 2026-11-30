@@ -135,6 +135,7 @@ for _, target in ipairs { "PlotLab", "PlotLabTests" } do
     project(target)
     sst_link_ui()
     sst_link_plotlab()
+    sst_link_plotlab_host()
     filter "configurations:Debug"
         runtime "Debug"
     filter "configurations:Release or Dist"
@@ -161,7 +162,7 @@ project "PlotLabTests"
         _SST_ROOT .. "/Prototypes/PlotLab/src/PlotWorkflowPersistence.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/PlotWorkflowPython.cpp",
         _SST_ROOT .. "/Prototypes/PlotLab/src/PlotWorkflowPanel.cpp" }
     files { _SST_ROOT .. "/Prototypes/PlotLab/src/ImportWorkflow.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/ImportPanel.cpp",
-        _SST_ROOT .. "/Prototypes/PlotLab/src/PlotLabDocument.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/PlotLabExport.cpp",
+        _SST_ROOT .. "/Prototypes/PlotLab/src/PlotLabDocument.cpp",
         _SST_ROOT .. "/Prototypes/PlotLab/src/WorksheetRuntime.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/WorksheetPythonUi.cpp",
             _SST_ROOT .. "/Prototypes/PlotLab/src/PlotLabWorkspace.cpp", _SST_ROOT .. "/Vendor/ImGui/misc/cpp/imgui_stdlib.cpp" }
 for _, target in ipairs { "PlotLab", "PlotLabTests" } do
@@ -173,4 +174,4 @@ project "PlotLab"
     postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/Prototypes/PlotLab/python" "%{cfg.targetdir}/python"' }
 
 project "PlotLab"
-    postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/Core/ScientificRuntime/Python/sst_plot_export" "%{cfg.targetdir}/python/sst_plot_export"' }
+    postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/../SST-Libraries/PlotLab-Host/python/sst_plot_export" "%{cfg.targetdir}/python/sst_plot_export"' }

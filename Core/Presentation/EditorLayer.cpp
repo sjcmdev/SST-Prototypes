@@ -1,5 +1,4 @@
 #include "Core/dspch.hpp"
-#include "Core/ScientificRuntime/PlotExport/GraphExportUi.hpp"
 
 #include "Presentation/EditorLayer.hpp"
 #include "Presentation/Panels/ViewHost.hpp"
@@ -151,7 +150,7 @@ namespace SST
 		}
 	}
 
-	void EditorLayer::RegisterMenuRenderer(std::string id, EditorMenuRenderer renderer)
+	void EditorLayer::RegisterMenuRenderer(std::string id, EditorMenuRenderer renderer, EditorMenuRenderer dialogs, std::function<void()> reset)
 	{
 		if (!renderer)
 			return;
@@ -163,10 +162,12 @@ namespace SST
 		if (existing != m_MenuRenderers.end())
 		{
 			existing->renderer = std::move(renderer);
+            existing->dialogs = std::move(dialogs);
+            existing->reset = std::move(reset);
 			return;
 		}
 
-		m_MenuRenderers.push_back(MenuRendererEntry{std::move(id), std::move(renderer)});
+		m_MenuRenderers.push_back(MenuRendererEntry{std::move(id), std::move(renderer), std::move(dialogs), std::move(reset)});
 	}
 
 	void EditorLayer::RegisterSettingsTab(SettingsTabExtension extension)
@@ -189,7 +190,7 @@ namespace SST
 
 	void EditorLayer::OnDetach()
 	{
-        ResetGraphExportUi();
+        for(auto& entry : m_MenuRenderers) if(entry.reset) entry.reset();
 		// ImGuiLayer saves after EditorLayer detaches; retain its settings payload until then.
 		m_Windows->FreezeSettings();
 		m_Panels.Clear();
@@ -355,7 +356,6 @@ namespace SST
 				entry.renderer(services);
 		}
 
-        RenderGraphExportMenu(m_CommandRegistry.lock(),m_JobSystem.lock());
 		m_Windows->RenderMenu();
         if(ImGui::BeginMenu("Support")) {
             if(ImGui::MenuItem("About Semiconductor Studio")) m_ShowAbout=true;
@@ -368,7 +368,7 @@ namespace SST
         for (auto& entry : m_MenuRenderers) if (entry.id == "help" && entry.renderer) entry.renderer(services);
         const float menuBottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
         ImGui::EndMainMenuBar();
-        RenderGraphExportDialog(m_CommandRegistry.lock(),m_JobSystem.lock());
+        for(auto& entry : m_MenuRenderers) if(entry.dialogs) entry.dialogs(services);
         // ImGui applies menu work-area reservations on the following frame.
         auto *viewport = ImGui::GetMainViewport();
         const float reserved = std::max(0.0f, menuBottom - viewport->WorkPos.y);
