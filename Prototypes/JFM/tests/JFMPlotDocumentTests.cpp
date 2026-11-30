@@ -455,3 +455,24 @@ TEST(JFMUIFix, AutoFitUsesCurrentVisibleFinitePointsAcrossLinearAndLogFrames) {
         ImPlot::EndPlot();doc.EndFrame(spec);ImGui::End();ImGui::Render();
     }
 }
+
+#include "Presentation/JFMWorkspaces.hpp"
+#include "Core/PlotExport/PlotTools.hpp"
+#include "Presentation/Panels/HostedEditorWindow.hpp"
+namespace SST::Prototypes::JFM {
+TEST(JFMDockTests, WorkAreaPolicyAndSharedPanelHomes) {
+    EXPECT_TRUE(UseLaptopWorkspace(1366,768));
+    EXPECT_TRUE(UseLaptopWorkspace(1920,900));
+    EXPECT_FALSE(UseLaptopWorkspace(1600,1000));
+    EXPECT_FALSE(UseLaptopWorkspace(2560,1440));
+    PlotTools exportPanel(false), palettes(true);
+    EXPECT_EQ(exportPanel.Capabilities().home,DockZone::Bottom);
+    EXPECT_EQ(palettes.Capabilities().kind,PanelKind::Tool);
+    HostedEditorWindow plot("Raw###jfm_raw_plot_1"), log("Logging Panel");
+    EXPECT_EQ(plot.Capabilities().kind,PanelKind::Document);
+    EXPECT_EQ(plot.Capabilities().home,DockZone::Main);
+    EXPECT_EQ(log.Capabilities().home,DockZone::Bottom);
+    MonteCarloCurvesPanel curves({},{});
+    EXPECT_EQ(curves.Capabilities().home,DockZone::Main);
+}
+}

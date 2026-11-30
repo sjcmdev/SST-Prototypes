@@ -1,3 +1,4 @@
+#include "Presentation/Panels/JFMImportDialogPanel.hpp"
 #include <gtest/gtest.h>
 #include <yaml-cpp/yaml.h>
 #include "JFMRealData.hpp"
@@ -1367,5 +1368,26 @@ TEST(JFMRefreshTests, PythonDetectAndImportSeriesUseSharedJob) {
 #else
     GTEST_SKIP()<<"Python unavailable";
 #endif
+}
+}
+
+#include "Core/Presentation/Panels/WindowWorkspace.hpp"
+#include "Core/Input/KeyBinding.hpp"
+namespace SST::Prototypes::JFM {
+TEST(JFMDockTests, JFMBindingsCoexistWithCoreSequencesAndKeepF5) {
+    PanelRegistry panels;
+    auto commands=CreateRef<CommandRegistry>(); auto keys=CreateRef<KeymapResolver>();
+    auto windows=CreateRef<WindowWorkspace>(panels);
+    ASSERT_TRUE(windows->Bind(commands,keys));
+    auto bus=CreateRef<EventBus>(); auto store=CreateRef<JFMWorkspaceStore>();
+    auto settings=CreateRef<JFMUserSettingsStore>(RefreshTestFile("dock-settings"));
+    auto dialog=CreateRef<JFMImportDialogState>();
+    RegisterJFMCommands({bus,commands,keys,store,settings,dialog});
+    EXPECT_TRUE(keys->GetConflicts().empty());
+    ContextManager contexts;
+    auto refresh=keys->Resolve(*ParseKeyChord("F5"),contexts);
+    ASSERT_TRUE(refresh); EXPECT_EQ(refresh->commandId,CommandID{JFMRefreshCommandId});
+    EXPECT_TRUE(keys->Resolve(*ParseKeyChord("Ctrl+N, Ctrl+P"),contexts));
+    EXPECT_TRUE(keys->Resolve(*ParseKeyChord("Ctrl+Shift+S, Ctrl+S"),contexts));
 }
 }

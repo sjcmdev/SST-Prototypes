@@ -92,7 +92,8 @@ namespace SST::Prototypes::JFM
 		Ref<EventBus> eventBus,
 		std::string title,
 		bool visibleByDefault)
-		: EditorWindow("jfm.mc_scatter", std::move(title), visibleByDefault, {.duplicable = true}),
+		: EditorWindow("jfm.mc_scatter", std::move(title), visibleByDefault, {.duplicable = true, .kind = PanelKind::Document, .home = DockZone::Main}),
+		  m_Curves(store,eventBus),
 		  m_Store(std::move(store)),
 		  m_Settings(std::move(settings)),
 		  m_EventBus(std::move(eventBus))
@@ -578,6 +579,15 @@ namespace SST::Prototypes::JFM
 	}
 
 	void MonteCarloScatterPanel::RenderContent()
+    {
+        if (ImGui::BeginTabBar("##monte_carlo_views")) {
+            if (ImGui::BeginTabItem("Curves")) { m_Curves.RenderContent(); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Scatter")) { RenderScatterContent(); ImGui::EndTabItem(); }
+            ImGui::EndTabBar();
+        }
+    }
+
+    void MonteCarloScatterPanel::RenderScatterContent()
 	{
         m_Windows.BeginFrame();
 		if (m_Store == nullptr)

@@ -8663,6 +8663,24 @@
       "sha256": "68f06a6518666757336a330488b3c320b82cf2c691328752a882274d351cb41c",
       "count": 1,
       "reason": "Python binding edge: typed series metadata/options convert only in nanobind; import delegates to Core command and shared JFMImportJob."
+    },
+    {
+      "file": "Core/ScientificRuntime/PlotExport/PlotExport.cpp",
+      "rule": "python",
+      "line": 18,
+      "code": "request.pythonSnapshot = [snapshot = std::move(snapshot), size]() -> nanobind::object {",
+      "sha256": "f3d1ef10d3cd42869c24131a44054ef28017a2e18af6c3f2c81645e75a64fdb7",
+      "count": 1,
+      "reason": "Moved JFM Python plotting edge: callback invoked under GIL; typed GraphSnapshot remains in C++ until Python export conversion."
+    },
+    {
+      "file": "Core/ScientificRuntime/PlotExport/PlotExport.cpp",
+      "rule": "python",
+      "line": 19,
+      "code": "auto value = nanobind::module_::import_(\"json\").attr(\"loads\")(nanobind::str(sst::plotlab::SnapshotJson(*snapshot).c_str()));",
+      "sha256": "3f80a9ec762d92c844b0cf07a11accd89dfd37ae8851637f7f1ea70790c6aa9b",
+      "count": 2,
+      "reason": "Moved JFM Python plotting edge: callback invoked under GIL; typed GraphSnapshot remains in C++ until Python export conversion."
     }
   ],
   "known-debt": [

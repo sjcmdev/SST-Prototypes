@@ -14,7 +14,7 @@
 namespace SST::Prototypes::JFM
 {
 	JFMSettingsPanel::JFMSettingsPanel(Ref<JFMUserSettingsStore> settings)
-		: EditorWindow("jfm.settings", "JFM Settings", false, {.duplicable = true}), m_Settings(std::move(settings))
+		: EditorWindow("jfm.settings", "JFM Settings", false, {.duplicable = true, .kind = PanelKind::Tool, .home = DockZone::Bottom}), m_Settings(std::move(settings))
 	{
 	}
 

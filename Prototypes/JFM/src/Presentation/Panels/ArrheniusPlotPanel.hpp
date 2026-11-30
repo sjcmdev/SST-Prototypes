@@ -5,7 +5,7 @@
 
 #include "Analysis/JFMArrheniusAnalysis.hpp"
 #include "Core/Utils/Memory.hpp"
-#include "Presentation/Panels/IPanel.hpp"
+#include "Presentation/Panels/EditorWindow.hpp"
 #include "Workspace/JFMWorkspaceStore.hpp"
 
 #include <array>
@@ -16,13 +16,13 @@
 namespace SST { class CommandRegistry; }
 namespace SST::Prototypes::JFM
 {
-	class ArrheniusPlotPanel final : public IPanel
+	class ArrheniusPlotPanel final : public EditorWindow
 	{
 	public:
 		explicit ArrheniusPlotPanel(Ref<JFMWorkspaceStore> store, WeakRef<CommandRegistry> registry = {});
 
-		[[nodiscard]] Ref<IPanel> Clone() const override;
-		void Render() override;
+		[[nodiscard]] WindowDuplicate Duplicate() const override;
+		void RenderContent() override;
 
 		struct FitLine
 		{

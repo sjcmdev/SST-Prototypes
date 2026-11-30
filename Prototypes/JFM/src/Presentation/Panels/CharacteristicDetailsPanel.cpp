@@ -8,7 +8,7 @@
 namespace SST::Prototypes::JFM
 {
 	CharacteristicDetailsPanel::CharacteristicDetailsPanel(Ref<JFMWorkspaceStore> store)
-		: EditorWindow("jfm.details", "Characteristic Details", true, {.duplicable = true}), m_Store(std::move(store))
+		: EditorWindow("jfm.details", "Characteristic Details", true, {.duplicable = true, .kind = PanelKind::Document, .home = DockZone::Main}), m_Store(std::move(store))
 	{
 	}
 

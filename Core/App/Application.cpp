@@ -212,6 +212,11 @@ namespace SST
 		auto coreLayer = m_LayerStack.FindLayerAs<CoreLayer>(LayerId::Core).lock();
 		return coreLayer != nullptr ? coreLayer->GetKeymapResolverHandle() : WeakRef<KeymapResolver>{};
 	}
+	std::string Application::GetKeySequenceHint() const
+	{
+		auto coreLayer=m_LayerStack.FindLayerAs<CoreLayer>(LayerId::Core).lock();
+		return coreLayer?coreLayer->GetKeySequenceHint():"";
+	}
 
 
 	WeakRef<ContextManager> Application::GetContextManagerHandle() const

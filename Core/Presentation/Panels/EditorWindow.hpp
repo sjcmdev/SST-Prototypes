@@ -20,6 +20,8 @@ namespace SST
     };
 
     enum class WindowMode { Normal, Minimized, Maximized };
+    enum class PanelKind { Tool, Document };
+    enum class DockZone { Main, Left, Right, Bottom, Float };
     struct WindowCapabilities
     {
         bool closable = true, renamable = true, duplicable = false;
@@ -27,6 +29,8 @@ namespace SST
         bool projectItem = false;
         bool auxiliary = false;
         std::string openCommand, closeCommand;
+        PanelKind kind = PanelKind::Tool;
+        DockZone home = DockZone::Left;
     };
     struct WindowState
     {
@@ -43,7 +47,8 @@ namespace SST
         Close, Minimize, Maximize, Restore, Pin, Rename, Duplicate, Float, Dock,
         CloseOthers, CloseType, Reveal, Activate, Next, Previous,
         Cascade, TileHorizontal, TileVertical, ShowMinimized, LockLayout,
-        SaveWorkspace, LoadWorkspace, ResetLayout
+        SaveWorkspace, LoadWorkspace, ResetLayout, TileGrid, Tabbed, MoveTo,
+        ToggleZonePin, RenameWorkspace, DeleteWorkspace, ToggleZone, MoveDirection, DuplicateDirection, Enlarge, Shrink
     };
     struct WindowRequest
     {
@@ -52,6 +57,8 @@ namespace SST
         std::string shortName, longName;
         std::uint32_t dockId = 0;
         bool confirmed = false;
+        DockZone zone = DockZone::Main;
+        int direction = -1; // Left, Right, Up, Down (ImGuiDir).
     };
 
     // Content-only base for new SST windows; IPanel remains the migration adapter.

@@ -175,7 +175,7 @@ namespace SST::Prototypes::JFM
 		Ref<EventBus> eventBus,
 		WeakRef<CommandRegistry> commandRegistry,
 		WeakRef<UndoStack> undoStack)
-		: EditorWindow("jfm.control", "Control Panel", true, {.duplicable = true}),
+		: EditorWindow("jfm.control", "Control Panel", true, {.duplicable = true, .kind = PanelKind::Tool, .home = DockZone::Right}),
 		  m_Store(std::move(store)),
 		  m_Settings(std::move(settings)),
 		  m_EventBus(std::move(eventBus)),

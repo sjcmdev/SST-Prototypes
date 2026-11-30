@@ -46,7 +46,7 @@ namespace SST::Prototypes::JFM
 	class JFMImportDialogState
 	{
 	public:
-		void Open(JFMImportDialogRequest request);
+		void Open(JFMImportDialogRequest request) { std::scoped_lock lock(m_Mutex); m_Request=std::move(request); }
 		[[nodiscard]] std::optional<JFMImportDialogRequest> ConsumeOpenRequest();
 
 	private:

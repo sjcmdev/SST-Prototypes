@@ -84,7 +84,7 @@ namespace SST::Prototypes::JFM
 	{
 		if (ImGui::BeginMenu("File"))
 		{
-			commandMenuItem(services, "New Project", "Ctrl+N", "jfm.project.new");
+			commandMenuItem(services, "New Project", "Ctrl+N, Ctrl+P", "jfm.project.new");
 			commandMenuItem(services, "Open New Project Window", nullptr, "jfm.project.open_new_window");
 			commandMenuItem(services, "Open Project...", "Ctrl+O", "jfm.project.open");
 			commandMenuItem(services, "Open Project Bundle...", nullptr, JFMOpenProjectBundleCommandId);
@@ -99,7 +99,7 @@ namespace SST::Prototypes::JFM
 			}
 			ImGui::Separator();
 			commandMenuItem(services, "Save Project", "Ctrl+S", "jfm.project.save");
-			commandMenuItem(services, "Save Project As...", "Ctrl+Shift+S", "jfm.project.save_as");
+			commandMenuItem(services, "Save Project As...", "Ctrl+Shift+S, Ctrl+S", "jfm.project.save_as");
 			commandMenuItem(services, "Save Project Bundle As...", nullptr, JFMSaveProjectBundleAsCommandId);
 			ImGui::Separator();
 			if (ImGui::BeginMenu("Import"))
@@ -162,7 +162,7 @@ namespace SST::Prototypes::JFM
 			panelMenuItem(editorLayer, panelIds.details, "Characteristic Details");
 			panelMenuItem(editorLayer, panelIds.control, "Control Panel");
 			panelMenuItem(editorLayer, panelIds.monteCarloSettings, "MC Settings");
-			panelMenuItem(editorLayer, panelIds.monteCarloScatter, "MC Scatter");
+			panelMenuItem(editorLayer, panelIds.monteCarloScatter, "Monte Carlo");
 			panelMenuItem(editorLayer, panelIds.arrhenius, "Arrhenius Plots");
 			ImGui::Separator();
 			editorLayer.RenderCorePanelMenuItems();

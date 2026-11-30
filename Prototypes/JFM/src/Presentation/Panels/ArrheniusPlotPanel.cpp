@@ -374,13 +374,13 @@ namespace SST::Prototypes::JFM
 	}
 
 	ArrheniusPlotPanel::ArrheniusPlotPanel(Ref<JFMWorkspaceStore> store, WeakRef<CommandRegistry> registry)
-		: IPanel("Arrhenius Plots", true), m_CommandRegistry(std::move(registry)), m_Store(std::move(store))
+		: EditorWindow("jfm.arrhenius", "Arrhenius Plots", false, {.duplicable=true,.kind=PanelKind::Document,.home=DockZone::Main}), m_CommandRegistry(std::move(registry)), m_Store(std::move(store))
 	{
 	}
 
-	Ref<IPanel> ArrheniusPlotPanel::Clone() const
+	WindowDuplicate ArrheniusPlotPanel::Duplicate() const
 	{
-		return CreateRef<ArrheniusPlotPanel>(*this);
+		return {CreateRef<ArrheniusPlotPanel>(*this), {}};
 	}
 
 	std::vector<JFMCharacteristicRecord> ArrheniusPlotPanel::RecordsForSeries(ProjectHandle project, const JFMSeries &series) const
@@ -1377,15 +1377,10 @@ namespace SST::Prototypes::JFM
         if (!rendered) for (auto &series : window.series) (void)series.rangeInteraction.Finish();
 	}
 
-	void ArrheniusPlotPanel::Render()
+	void ArrheniusPlotPanel::RenderContent()
 	{
         m_Windows.BeginFrame();
-        if (m_Store == nullptr) {
-            if (!IsVisible()) { m_Windows.EndFrame(); return; }
-            bool visible = IsVisible();
-            m_Windows.Render(GetTitle(), visible, 0, [] { ImGui::TextDisabled("Workspace unavailable"); });
-            m_Windows.EndFrame(); SetVisible(visible); return;
-        }
+        if (!m_Store) { ImGui::TextDisabled("Workspace unavailable"); m_Windows.EndFrame(); return; }
 
 		const ProjectHandle projectHandle = m_Store->GetActiveProjectHandle();
 		if (projectHandle != m_LayoutProject)
@@ -1403,8 +1398,7 @@ namespace SST::Prototypes::JFM
 		}
 		const JFMProject snapshot = m_Store->GetProjectSnapshot(projectHandle);
         if (IsVisible()) {
-            bool visible = IsVisible();
-            m_Windows.Render(GetTitle(), visible, ImGuiWindowFlags_HorizontalScrollbar, [&] {
+
 				RenderSelector(projectHandle, snapshot);
 				ImGui::Separator();
 				if (m_PlotWindows.empty())
@@ -1434,8 +1428,6 @@ namespace SST::Prototypes::JFM
 					}
 					ImGui::EndTable();
 				}
-            });
-            SetVisible(visible);
         }
 
 		RenderDockspaceHost();

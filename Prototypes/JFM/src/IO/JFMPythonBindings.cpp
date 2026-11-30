@@ -591,14 +591,6 @@ namespace SST::Prototypes::JFM {
 SST::PlotExportRequest MakeJFMPlotExportRequest(std::shared_ptr<const sst::plotlab::GraphSnapshot> snapshot,
     const std::filesystem::path &path, const std::string &format, double dpi, JFMPlotSize size)
 {
-    SST::PlotExportRequest request{{}, path, format, dpi};
-#if DS_PYTHON_CAPI_AVAILABLE
-    request.pythonSnapshot = [snapshot = std::move(snapshot), size]() -> nanobind::object {
-        auto value = nanobind::module_::import_("json").attr("loads")(nanobind::str(sst::plotlab::SnapshotJson(*snapshot).c_str()));
-        value["width_mm"] = size.widthMm; value["height_mm"] = size.heightMm;
-        return value;
-    };
-#endif
-    return request;
+    return SST::MakePlotExportRequest(std::move(snapshot),path,format,dpi,size);
 }
 }

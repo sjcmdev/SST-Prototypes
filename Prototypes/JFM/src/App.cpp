@@ -26,7 +26,9 @@
 #include "Presentation/Panels/JFMImportDialogPanel.hpp"
 #include "Presentation/Panels/JFMOverviewPanel.hpp"
 #include "Presentation/Panels/JFMSettingsPanel.hpp"
-#include "Presentation/Panels/MonteCarloCurvesPanel.hpp"
+#include "Presentation/JFMWorkspaces.hpp"
+#include "Core/PlotExport/PlotTools.hpp"
+#include "Core/Events/EditorUiEvents.hpp"
 #include "Presentation/Panels/MonteCarloScatterPanel.hpp"
 #include "Presentation/Panels/MonteCarloSettingsPanel.hpp"
 #include "Presentation/Panels/ProjectTreePanel.hpp"
@@ -80,9 +82,7 @@ namespace SST
 			workspace,
 			settings,
 			application.GetEventBusRef());
-		panelIds.monteCarloCurves = editorLayer.RegisterPanel<MonteCarloCurvesPanel>(
-			workspace,
-			application.GetEventBusRef());
+        panelIds.monteCarloCurves = panelIds.monteCarloScatter;
 		panelIds.arrhenius = editorLayer.RegisterPanel<ArrheniusPlotPanel>(workspace, application.GetRuntimeServices().commandRegistry);
 		// Keep analysis tools available from View without occupying the startup plot dock.
 		for (auto id : {panelIds.details, panelIds.control, panelIds.monteCarloSettings, panelIds.arrhenius})
@@ -111,36 +111,40 @@ namespace SST
 				jfmSettingsPanel->RenderContent();
 			}});
         const auto windows = editorLayer.GetWindows();
-        windows->SetDefaultLayout([owner = WeakRef<WindowWorkspace>(windows), panelIds] {
-            const auto windows = owner.lock(); if (!windows) return;
-            const auto* viewport = ImGui::GetMainViewport();
-            ImGuiID center = viewport->ID;
-            ImGui::DockBuilderRemoveNode(center);
-            ImGui::DockBuilderAddNode(center, ImGuiDockNodeFlags_DockSpace);
-            ImGui::DockBuilderSetNodePos(center, viewport->WorkPos);
-            ImGui::DockBuilderSetNodeSize(center, viewport->WorkSize);
-            const auto left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, .22f, nullptr, &center);
-            const auto bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, .25f, nullptr, &center);
-            const auto right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, .28f, nullptr, &center);
-            for (const auto& window : windows->Windows()) {
-                const auto& type = window->GetType();
-                const bool rawPlot = type.starts_with("hosted.###jfm_raw_plot_");
-                if ((!type.starts_with("jfm.") && !rawPlot) || type == "jfm.settings") continue;
-                auto state = window->GetState();
-                state.mode = state.restoreMode = WindowMode::Normal; state.pinned = false; state.visible = true;
-                state.dockId = window->GetId() == panelIds.projectTree ? left :
-                    window->GetId() == panelIds.overview || window->GetId() == panelIds.importStatus ? bottom :
-                    window->GetId() == panelIds.details || window->GetId() == panelIds.control || window->GetId() == panelIds.monteCarloSettings ? right : center;
-                window->ApplyState(state);
-                ImGui::DockBuilderDockWindow(window->ImGuiName().c_str(), state.dockId);
-            }
-            ImGui::DockBuilderFinish(viewport->ID);
+        auto layoutSubscriptions=CreateRef<std::vector<SubscriptionHandle>>();
+        const auto bus=application.GetEventBusRef();
+        const auto saveLayout=[workspace,bus](const auto& event) {
+            if (workspace->GetActiveProjectHandle()!=event.project) return;
+            auto path=event.path.Native(); path += ".workspace.ini";
+            bus->Queue(EditorUiEvents::LayoutSaveRequested{Path::FromResolved(path)});
+        };
+        layoutSubscriptions->push_back(bus->Subscribe<ProjectSaveCompleted>(saveLayout));
+        layoutSubscriptions->push_back(bus->Subscribe<ProjectBundleSaveCompleted>(saveLayout));
+        editorLayer.RegisterMenuRenderer("jfm.project-layout", [workspace,bus,layoutSubscriptions,previous=std::optional<Path>{}](EditorServices&) mutable {
+            const auto path=workspace->GetProjectPath();
+            if (path==previous) return;
+            previous=path;
+            if (!path) return;
+            auto layout=path->Native(); layout += ".workspace.ini";
+            std::error_code error;
+            if (std::filesystem::is_regular_file(layout,error)) bus->Queue(EditorUiEvents::LayoutLoadRequested{Path::FromResolved(layout)});
         });
-        editorLayer.RegisterMenuRenderer("jfm.layout", [windows, initialized = false](EditorServices&) mutable {
-            if (!initialized) {
-                initialized = true; windows->RestoreDefaultLayoutIfNeeded("jfm.");
-                windows->RestoreDefaultLayoutIfNeeded("hosted.###jfm_raw_plot_");
-            }
+        windows->EnableDockZones();
+        editorLayer.RegisterPanel<PlotTools>(false);
+        editorLayer.RegisterPanel<PlotTools>(true);
+        editorLayer.RegisterMenuRenderer("jfm.layout", [windows, panelIds, initialized = false](EditorServices&) mutable {
+            if (initialized) return;
+            initialized = true;
+            const auto* vp = ImGui::GetMainViewport();
+            const auto& monitors = ImGui::GetPlatformIO().Monitors;
+            const ImVec2 work = monitors.empty() ? vp->WorkSize : monitors[0].WorkSize;
+            const float dpi = monitors.empty() ? vp->DpiScale : monitors[0].DpiScale;
+            const bool laptop = UseLaptopWorkspace(work.x / dpi, work.y / dpi);
+            auto addLaptop = [&] { windows->RegisterBuiltinWorkspace("Laptop", {}, panelIds.rawPlot, WindowAction::Tabbed, {false,false,false}); };
+            auto addWide = [&] { windows->RegisterBuiltinWorkspace("Wide", {}, panelIds.rawPlot); };
+            if (laptop) { addLaptop(); addWide(); } else { addWide(); addLaptop(); }
+            windows->RegisterBuiltinWorkspace("Fitting", {panelIds.rawPlot,panelIds.details,panelIds.arrhenius}, panelIds.control);
+            if (windows->ActiveWorkspace().empty()) windows->BuildDefaultDockZones();
         });
 		editorLayer.RegisterMenuRenderer(
 			"jfm.menu",

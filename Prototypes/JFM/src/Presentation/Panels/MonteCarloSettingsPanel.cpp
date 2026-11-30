@@ -111,7 +111,7 @@ namespace SST::Prototypes::JFM
 		WeakRef<CommandRegistry> commandRegistry,
 		std::string title,
 		bool visibleByDefault)
-		: EditorWindow("jfm.mc-settings", std::move(title), visibleByDefault, {.duplicable = true}),
+		: EditorWindow("jfm.mc-settings", std::move(title), visibleByDefault, {.duplicable = true, .kind = PanelKind::Tool, .home = DockZone::Right}),
 		  m_Store(std::move(store)),
 		  m_Settings(std::move(settings)),
 		  m_EventBus(std::move(eventBus)),

@@ -199,12 +199,6 @@ namespace SST::Prototypes::JFM
 	} // namespace ImportDialogDetail
 	using namespace ImportDialogDetail;
 
-	void JFMImportDialogState::Open(JFMImportDialogRequest request)
-	{
-		std::scoped_lock lock(m_Mutex);
-		m_Request = std::move(request);
-	}
-
 	std::optional<JFMImportDialogRequest> JFMImportDialogState::ConsumeOpenRequest()
 	{
 		std::scoped_lock lock(m_Mutex);

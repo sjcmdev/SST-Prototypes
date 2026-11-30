@@ -110,7 +110,7 @@ namespace SST::Prototypes::JFM
 		WeakRef<ContextManager> contextManager,
 		std::string title,
 		bool visibleByDefault)
-		: EditorWindow("jfm.project-tree", std::move(title), visibleByDefault, {.duplicable = true}),
+		: EditorWindow("jfm.project-tree", std::move(title), visibleByDefault, {.duplicable = true, .kind = PanelKind::Tool, .home = DockZone::Left}),
 		  m_Store(std::move(store)),
 		  m_Settings(std::move(settings)),
 		  m_ImportDialog(std::move(importDialog)),

@@ -1,4 +1,5 @@
-﻿#include "Core/PlotExport/PlotExport.hpp"
+#include "Core/dspch.hpp"
+#include "Core/PlotExport/PlotExport.hpp"
 #include "Core/ScientificRuntime/Python/PythonApi.hpp"
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
 #include <nlohmann/json.hpp>

@@ -15,7 +15,7 @@ namespace SST::Prototypes::JFM
 	
 
 	JFMOverviewPanel::JFMOverviewPanel(Ref<JFMWorkspaceStore> store, std::string title, bool visibleByDefault)
-		: EditorWindow("jfm.overview", std::move(title), visibleByDefault, {.duplicable = true}), m_Store(std::move(store))
+		: EditorWindow("jfm.overview", std::move(title), visibleByDefault, {.duplicable = true, .kind = PanelKind::Document, .home = DockZone::Main}), m_Store(std::move(store))
 	{
 	}
 

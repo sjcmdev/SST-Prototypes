@@ -58,7 +58,7 @@ namespace SST::Prototypes::JFM
 	}
 
 	MonteCarloCurvesPanel::MonteCarloCurvesPanel(Ref<JFMWorkspaceStore> store, Ref<EventBus> eventBus, std::string title, bool visibleByDefault)
-		: EditorWindow("jfm.mc-curves", std::move(title), visibleByDefault, {.duplicable = true}),
+		: EditorWindow("jfm.mc-curves", std::move(title), visibleByDefault, {.duplicable = true, .kind = PanelKind::Document, .home = DockZone::Main}),
 		  m_Store(std::move(store)),
 		  m_EventBus(std::move(eventBus))
 	{

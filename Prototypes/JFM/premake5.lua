@@ -318,3 +318,11 @@ for _, target in ipairs { "JFM", "JFMTests" } do
         vectorextensions "AVX2"
     filter {}
 end
+
+project "JFMTests"
+    filter "system:windows"
+        buildoptions { "/bigobj" }
+    filter {}
+
+project "JFMTests"
+    files { _SST_ROOT .. "/Prototypes/JFM/src/App/JFMCommands.cpp" }

@@ -230,7 +230,7 @@ namespace SST::Prototypes::JFM
 		WeakRef<UndoStack> undoStack,
 		std::string title,
 		bool visibleByDefault)
-		: EditorWindow("jfm.raw_plots", std::move(title), visibleByDefault, {.duplicable = true}),
+		: EditorWindow("jfm.raw_plots", std::move(title), visibleByDefault, {.duplicable = true, .kind = PanelKind::Document, .home = DockZone::Main}),
 		  m_Store(std::move(store)),
 		  m_Settings(std::move(settings)),
 		  m_EventBus(std::move(eventBus)),

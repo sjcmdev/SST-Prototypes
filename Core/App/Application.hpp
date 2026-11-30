@@ -76,6 +76,7 @@ namespace SST
 		ProgressTracker &GetProgressTracker();
 		[[nodiscard]] WeakRef<ProgressTracker> GetProgressTrackerHandle() const;
 		[[nodiscard]] WeakRef<KeymapResolver> GetKeymapResolverHandle() const;
+		[[nodiscard]] std::string GetKeySequenceHint() const;
 		[[nodiscard]] WeakRef<ContextManager> GetContextManagerHandle() const;
 		[[nodiscard]] WeakRef<CommandRegistry> GetCommandRegistryHandle() const;
 		[[nodiscard]] IOLayer &GetIOLayer();

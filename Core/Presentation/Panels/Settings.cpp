@@ -20,6 +20,10 @@
 #include "Core/JobSystem/JobSystem.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Core/Input/KeymapResolver.hpp"
+#include "Core/Input/KeyBindingEvents.hpp"
+#include "Core/Utils/Input.hpp"
+#include "Core/App/Application.hpp"
+#include "Core/App/Managers/ConfigManager.hpp"
 #include "Core/Logging/Logger.hpp"
 #include "App/Serialization/YamlConfigSerializer.hpp"
 #include "Events/EditorUiEvents.hpp"
@@ -94,7 +98,7 @@ namespace SST
 	                   std::vector<SettingsTabExtension> tabExtensions,
 	                   std::string title,
 	                   bool visibleByDefault)
-		: IPanel(std::move(title), visibleByDefault),
+		: EditorWindow("core.settings", std::move(title), visibleByDefault, {.duplicable=true,.home=DockZone::Bottom}),
 		  m_DraftConfig(std::move(initialConfig)),
 		  m_TabExtensions(std::move(tabExtensions)),
 		  m_EventBus(std::move(eventBus)),
@@ -109,7 +113,7 @@ namespace SST
 	}
 
 	SettingsPanel::SettingsPanel(const SettingsPanel &other)
-		: IPanel(other.GetTitle(), other.IsVisible()),
+		: EditorWindow(other),
 		  m_DraftInitialized(other.m_DraftInitialized),
 		  m_DraftDirty(other.m_DraftDirty),
 		  m_LayoutListRequested(other.m_LayoutListRequested),
@@ -140,9 +144,9 @@ namespace SST
 		bindConfigEvents();
 	}
 
-	Ref<IPanel> SettingsPanel::Clone() const
+	WindowDuplicate SettingsPanel::Duplicate() const
 	{
-		return CreateRef<SettingsPanel>(*this);
+		return {CreateRef<SettingsPanel>(*this), {}};
 	}
 
 	bool SettingsPanel::IsUrgentWorkerReserved() const
@@ -160,22 +164,13 @@ namespace SST
 		return m_DraftInitialized ? m_DraftConfig.ui.fontScale : 1.0f;
 	}
 
-	void SettingsPanel::Render()
+	void SettingsPanel::RenderContent()
 	{
 		ensureDraftInitialized();
 		if (!IsVisible())
 			return;
 		const ApplicationConfig frameStartConfig = m_DraftConfig;
 
-		bool visible = IsVisible();
-		ImGui::SetNextWindowSize(ImVec2(980.0f, 640.0f), ImGuiCond_FirstUseEver);
-		if (!ImGui::Begin(GetTitle().c_str(), &visible))
-		{
-			SetVisible(visible);
-			ImGui::End();
-			return;
-		}
-		SetVisible(visible);
 
 		if (m_ShowSidebar)
 		{
@@ -250,7 +245,6 @@ namespace SST
 		captureHistoryAfterRender(frameStartConfig);
 		ImGui::EndChild();
 
-		ImGui::End();
 	}
 
 	void SettingsPanel::ensureDraftInitialized()
@@ -1275,7 +1269,7 @@ namespace SST
 			return;
 
 		ImGui::TableSetupScrollFreeze(0, 1);
-		ImGui::TableSetupColumn("Shortcut", ImGuiTableColumnFlags_WidthFixed, 110.0f);
+		ImGui::TableSetupColumn("Shortcut", ImGuiTableColumnFlags_WidthFixed, 210.0f);
 		ImGui::TableSetupColumn("Command", ImGuiTableColumnFlags_WidthStretch, 0.3f);
 		ImGui::TableSetupColumn("Description", ImGuiTableColumnFlags_WidthStretch, 0.5f);
 		ImGui::TableSetupColumn("Context", ImGuiTableColumnFlags_WidthStretch, 0.2f);
@@ -1326,7 +1320,9 @@ namespace SST
 			ImGui::TableNextRow();
 
 			ImGui::TableNextColumn();
-			ImGui::TextUnformatted(chordStr.c_str());
+			ImGui::PushID(binding.id.c_str());
+			if(ImGui::Selectable(chordStr.c_str())) {m_EditingBinding=binding;copyToBuffer(m_KeyBindingEditBuffer,chordStr);m_RecordingBinding=false;}
+			ImGui::PopID();
 
 			ImGui::TableNextColumn();
 			ImGui::TextUnformatted(commandName.c_str());
@@ -1348,6 +1344,39 @@ namespace SST
 		}
 
 		ImGui::EndTable();
+
+		if(m_EditingBinding) {
+			ImGui::OpenPopup("Edit shortcut");
+			if(ImGui::BeginPopupModal("Edit shortcut",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
+				ImGui::TextUnformatted(m_EditingBinding->commandId.value.c_str());
+				ImGui::TextUnformatted("Shortcut");ImGui::SameLine();ImGui::InputText("##chord",m_KeyBindingEditBuffer.data(),m_KeyBindingEditBuffer.size());
+				if(ImGui::Button("Record")){m_RecordingBinding=true;m_RecordedPrefix.reset();}
+				if(m_RecordingBinding) {
+					ImGui::TextUnformatted("Press one or two chords, then Apply. Esc cancels recording.");
+					if(ImGui::IsKeyPressed(ImGuiKey_Escape)){m_RecordingBinding=false;m_RecordedPrefix.reset();}
+					else if(!Input::IsKeyDown(KeyCode::RightAlt))for(int key=ImGuiKey_NamedKey_BEGIN;key<ImGuiKey_NamedKey_END;++key)if(ImGui::IsKeyPressed(ImGuiKey(key),false)) {
+						const auto code=ParseKeyCode(ImGui::GetKeyName(ImGuiKey(key)));if(!code)continue;
+						KeyChord chord{*code,Input::GetCurrentKeyModifiers()};
+						if(m_RecordedPrefix){m_RecordedPrefix->secondKey=chord.key;m_RecordedPrefix->secondModifiers=chord.modifiers;chord=*m_RecordedPrefix;m_RecordingBinding=false;}
+						else m_RecordedPrefix=chord;
+						copyToBuffer(m_KeyBindingEditBuffer,ToString(chord));break;
+					}
+				}
+				if(ImGui::Button("Apply")) {
+					if(const auto chord=ParseKeyChord(m_KeyBindingEditBuffer.data())) {
+						auto binding=*m_EditingBinding;binding.chord=*chord;
+						auto result=resolver->ReplaceBinding(std::move(binding));
+						if(result) {
+							if(m_EventBus)if(auto config=Application::Get().GetConfigManager().lock())m_EventBus->Queue(AppEvents::Keymap::BindingsSaveRequested{resolver->ListBindings(),ConfigManager::GetKeybindingsPath(config->GetConfigDirectory())});
+							m_EditingBinding.reset();m_RecordingBinding=false;ImGui::CloseCurrentPopup();
+						}else m_StatusMessage=result.Error().userMessage;
+					}else m_StatusMessage="Invalid shortcut. Use e.g. Ctrl+E, Ctrl+N.";
+				}
+				ImGui::SameLine();if(ImGui::Button("Cancel")){m_EditingBinding.reset();m_RecordingBinding=false;ImGui::CloseCurrentPopup();}
+				if(!m_StatusMessage.empty())ImGui::TextWrapped("%s",m_StatusMessage.c_str());
+				ImGui::EndPopup();
+			}
+		}
 
 		const auto &conflicts = resolver->GetConflicts();
 		if (!conflicts.empty())
