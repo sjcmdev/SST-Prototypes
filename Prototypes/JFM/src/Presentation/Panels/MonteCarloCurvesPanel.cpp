@@ -56,7 +56,7 @@ namespace SST::Prototypes::JFM
 			sst::ui::plot::RenderSeries({label, {x.data(), y.data(), x.size()}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(spec)});
 		}
         template<class Emit> void VisitCurves(const JFMMonteCarloResult& result, const JFMCharacteristicInfo& info,
-            const JFMMonteCarloCurveOptions& options, bool previous, Emit emit) {
+            const JFMMonteCarloCurveOptions& options, bool previous, Emit emit, std::size_t maxSamples=0) {
             const auto pointCount = result.voltage.size();
             if (!pointCount) return;
             const auto sampleCount = result.noiseSeed ? result.samples.size() : std::min(result.samples.size(), result.noisyCurrent.size()/pointCount);
@@ -71,9 +71,10 @@ namespace SST::Prototypes::JFM
 				}
 
 				const std::size_t first = options.singleIteration ? std::min(static_cast<std::size_t>(std::max(0,options.iteration)),sampleCount-1) : 0;
-				const std::size_t last = options.singleIteration ? first + 1 : sampleCount;
-				for (std::size_t sampleIndex = first; sampleIndex < last; ++sampleIndex)
-				{
+                const std::size_t drawCount=options.singleIteration?1:maxSamples?std::min(sampleCount,maxSamples):sampleCount;
+                for (std::size_t preview=0;preview<drawCount;++preview)
+                {
+                    const auto sampleIndex=options.singleIteration?first:drawCount>1?preview*(sampleCount-1)/(drawCount-1):0;
                     const bool rejected = !result.samples[sampleIndex].converged;
                     if (rejected && !options.showRejected) continue;
 					if (options.showNoisy)
@@ -205,7 +206,7 @@ namespace SST::Prototypes::JFM
             ImGui::Text("%s: %d/%d accepted, %d converged", record->info.name.c_str(), static_cast<int>(accepted), static_cast<int>(result->samples.size()), static_cast<int>(converged));
 			std::map<std::string, int> reasons;
             int fallback = 0, flat = 0;
-            for (const auto &s : result->samples) { ++reasons[s.stopReason]; fallback += s.fitMethod == "LMâ†’NM"; flat += s.flatDirections; }
+            for (const auto &s : result->samples) { ++reasons[s.stopReason]; fallback += s.fitMethod == "LM→NM"; flat += s.flatDirections; }
             ImGui::Text("LM fallback: %d | Flat directions: %d", fallback, flat);
             for (const auto &[reason, count] : reasons) ImGui::Text("%s: %d", reason.c_str(), count);
             if (options.singleIteration) {
@@ -238,7 +239,7 @@ namespace SST::Prototypes::JFM
 					ImPlot::SetupAxisScale(ImAxis_Y1, ImPlotScale_Log10);
                 ApplyNativeGraphState(view);
 
-                VisitCurves(*result,record->info,options,previous,PlotCurrent);
+                VisitCurves(*result,record->info,options,previous,PlotCurrent,256);
                 const auto document=ExportDocument(ref.project);
                 auto source=EngineGraphExportSource(document->engine,document->graph);
                 source.clearView=[owner=WeakRef<int>(m_Lifetime),this] {

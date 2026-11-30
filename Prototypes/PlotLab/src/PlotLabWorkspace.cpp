@@ -60,6 +60,7 @@ namespace SST::Prototypes::PlotLab
             {"import", "Import...", "File"}, {"export", "Export...", "File"},
             {"export_data", "Export worksheet data...", "File"}, {"image_map", "Import calibrated image...", "File"},
             {"undo", "Undo", "Edit", "Ctrl+Z"}, {"redo", "Redo", "Edit", "Ctrl+Y"},
+            {"copy_format", "Copy Format", "Edit", "Ctrl+Shift+C"}, {"paste_format", "Paste Format", "Edit", "Ctrl+Shift+V"},
             {"cut", "Cut", "Edit", "Ctrl+X"}, {"copy", "Copy", "Edit", "Ctrl+C"}, {"paste", "Paste", "Edit", "Ctrl+V"}, {"clear", "Delete", "Edit", "Delete"},
             {"explorer", "Project Explorer", "View"},
             {"python_console", "Python Console", "View"}, {"python_script", "Python Script", "View"}, {"python_history", "History as Python", "View"},
@@ -533,6 +534,7 @@ namespace SST::Prototypes::PlotLab
         if (action == "redo") return state->document->undo->GetRedoDepth() > 0;
         if (action == "analysis" || action == "global_fit" || action == "extrapolate" || action == "multi_peak" || action == "export_data") return CurrentSheet()!=0;
         if (action == "map_settings") return Exists(p,state->selected,4);
+        if(action=="copy_format" || action=="paste_format")return Exists(p,state->selected,4);
         if (action == "export" || action == "contents" || action == "details" || action == "axes" || action == "legend" || action == "rescale" || action == "layers" || action == "uncertainty") return Exists(p, state->selected, 4);
         if (action == "rename" || action == "delete_object") return p.objects().contains(state->selected) && state->selected != p.root();
         for (const auto& item : menuCommands) if (action == item.action) {
@@ -558,6 +560,26 @@ namespace SST::Prototypes::PlotLab
         for (const char* menu : {"File", "Edit", "View", "Plot", "Column", "Worksheet", "Graph", "Analysis"}) if (ImGui::BeginMenu(menu)) {
             if (std::string_view(menu) == "Column" && ImGui::BeginMenu("Set As...", CurrentSheet() != 0)) { drawItems("Column/Set As..."); ImGui::EndMenu(); }
             drawItems(menu);
+            if(std::string_view(menu)=="Edit" && ImGui::BeginMenu("Paste Format")) {
+                auto& p=*state->document->project;const bool graph=Exists(p,state->selected,4);
+                const char* scopes[]={"All","Series styles","Axes","Legend","Text"};
+                for(int scope=0;scope<5;++scope)if(ImGui::BeginMenu(scopes[scope],graph)) {
+                    for(int target=0;target<3;++target) {
+                        const char* targets[]={"Selected series","All series in active plot","All plots in project"};
+                        if(ImGui::MenuItem(targets[target]))Attempt([&] {
+                            const auto layer=pl::activeLayer(p,state->selected);auto& editor=state->plotEditors[layer];
+                            plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Format;edit.format=plot::GetFormatClipboard();edit.formatScope=static_cast<plot::FormatScope>(scope);
+                            if(target==0)for(const auto& key:editor.selected)edit.formatTargets.push_back(std::stoull(key));
+                            else if(target==1)edit.formatTargets={layer};
+                            else for(const auto& [id,o]:p.objects())if(std::holds_alternative<pl::Graph>(o->data))edit.formatTargets.push_back(id);
+                            const auto result=ExecutePlotEdit(*state->document->commands,state->document->project,layer,edit);
+                            if(!result)throw std::runtime_error(result.Error().technicalDetails);
+                        });
+                    }
+                    ImGui::EndMenu();
+                }
+                ImGui::EndMenu();
+            }
             if (std::string_view(menu) == "Column" && ImGui::BeginMenu("Fill", CurrentSheet() != 0)) { drawItems("Column/Fill"); ImGui::EndMenu(); }
             if (std::string_view(menu) == "File" && ImGui::BeginMenu("Recent", !state->recentFiles.empty())) {
                 for (const auto& file : state->recentFiles) {
@@ -617,6 +639,10 @@ namespace SST::Prototypes::PlotLab
         else if (action == "python_script") OpenScript();
         else if (action == "python_history") historyWindow=!historyWindow;
         else if (action == "cut") ColumnAction(sheet,{sst::ui::worksheet::ColumnAction::Cut});
+        else if(action=="copy_format" || action=="paste_format") {
+            auto& editor=state->plotEditors[pl::activeLayer(p,graph)];
+            if(action=="copy_format")plot::CopyPlotFormat(editor);else plot::PastePlotFormat(editor);
+        }
         else if (action == "copy") CopySelection(sheet);
         else if (action == "paste") PasteSelection(sheet, ImGui::GetClipboardText());
         else if (action == "clear") {
@@ -1368,9 +1394,9 @@ namespace SST::Prototypes::PlotLab
         const auto plotsInLayer = p.children(active);
         if(layerPopupGraph==id){ImGui::OpenPopup("Layers / inset");layerPopupGraph=0;}
         if(errorPopupGraph==id){ImGui::OpenPopup("Series / errors");errorPopupGraph=0;}
-        editor.layers.clear();
-        for (auto layer : p.children(id)) editor.layers.emplace_back(layer, p.object(layer).name);
-        editor.layer = active;
+        editor.axisLayers.clear();
+        for (auto layer : p.children(id)) editor.axisLayers.emplace_back(layer, p.object(layer).name);
+        if(!editor.layer)editor.layer = active;
         const auto details = [&] {
             if (editor.selected.empty() && !plotsInLayer.empty()) editor.Select(std::to_string(plotsInLayer.front()), false);
             editor.details = true;
@@ -1525,7 +1551,8 @@ namespace SST::Prototypes::PlotLab
     }
     void WorkspacePanel::ApplyPlotEdits(pl::Id id,pl::Id layer) {
         auto& doc=*state->document;auto& p=*doc.project;const auto viewId=layer;
-        auto& editor=state->plotEditors[layer];auto& view=state->views[layer];
+        auto& editor=state->plotEditors[layer];if(editor.pending.empty())return;
+        auto& view=state->views.try_emplace(layer,std::get<pl::Layer>(p.object(layer).data).view).first->second;
             auto pending = std::move(editor.pending); editor.pending.clear();
             for (const auto& edit : pending) Attempt([&] {
                 auto saved = p.object(layer); std::get<pl::Layer>(saved.data).view = view;
@@ -1590,7 +1617,8 @@ namespace SST::Prototypes::PlotLab
                 if ((p.series(series).data.yError || p.series(series).data.xError) && p.series(series).kind != plot::SeriesKind::ErrorBars && p.series(series).kind != plot::SeriesKind::ErrorBand)
                     entryPlots.push_back(series);
             }
-        auto &view = state->views[viewId];
+        auto [savedView,insertedView]=state->views.try_emplace(viewId,std::get<pl::Layer>(p.object(layer).data).view);
+        auto& view=savedView->second;if(insertedView && view.viewport)view.fitted=true;
             if(editor.details) editor.context=pl::describePlotDetails(p,layer);
             else editor.context.graph=0;
             const auto& page=std::get<pl::Graph>(p.object(id).data);

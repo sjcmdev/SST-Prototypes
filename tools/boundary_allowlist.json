@@ -8621,6 +8621,102 @@
                       "code":  "nb::module_::import_(\"sst_application\");",
                       "sha256":  "2beb10506bc0d697531cf7274972135d022aca89cbf6af556b24ddbdf1879ef5",
                       "reason":  "Embedded Python renderer boundary: initialize nanobind via the registered Core module before converting callbacks for the first export. No C++ data passes through text here."
+                  },
+                  {
+                      "file": "Core/PlotExport/PlotEditing.cpp",
+                      "rule": "text-json",
+                      "line": 25,
+                      "code": "const auto bytes=sst::plotlab::edges::plotFormat(value).dump();",
+                      "sha256": "62df18d90771fe1e1c90eeaecc23193511a4e9b3785e792692db35826f472583",
+                      "reason": "Private Windows clipboard edge: encode typed PlotFormat immediately before SetClipboardData; decode only bytes from GetClipboardData. C++ plot commands retain typed objects."
+                  },
+                  {
+                      "file": "Core/PlotExport/PlotEditing.cpp",
+                      "rule": "text-json",
+                      "line": 48,
+                      "code": "return sst::plotlab::edges::plotFormat(nlohmann::json::parse(bytes));",
+                      "sha256": "0783075bd36d5bad45eb3303ac8f405bbb07803a229b7b00f43d2c4f2ddbc860",
+                      "reason": "Private Windows clipboard edge: encode typed PlotFormat immediately before SetClipboardData; decode only bytes from GetClipboardData. C++ plot commands retain typed objects."
+                  },
+                  {
+                      "file": "Core/PlotExport/PlotEditingPython.hpp",
+                      "rule": "python",
+                      "line": 159,
+                      "code": ".def(\"get_style\",[](S& s,pl::Id target) {return Response(pl::edges::plotFormat(pl::getFormat(*s.project,target)));},nb::arg(\"target\"))",
+                      "sha256": "5ae95dd8e1495611090a9eca5d620d6f8ebfe7939891c9f65063235ce7b50ccf",
+                      "reason": "Nanobind edge: JSON-serializable public style API converts to typed PlotFormat/PlotEdit and the shared Core command path."
+                  },
+                  {
+                      "file": "Core/PlotExport/PlotEditingPython.hpp",
+                      "rule": "python",
+                      "line": 160,
+                      "code": ".def(\"set_style\",[](S& s,pl::Id target,nb::dict style) {",
+                      "sha256": "d74ab0cdb2b56fab347ee7904de6fcb50aa444038093ee0b8a5c692697e38ba1",
+                      "reason": "Nanobind edge: JSON-serializable public style API converts to typed PlotFormat/PlotEdit and the shared Core command path."
+                  },
+                  {
+                      "file": "Core/PlotExport/PlotEditingPython.hpp",
+                      "rule": "python",
+                      "line": 164,
+                      "code": "},nb::arg(\"target\"),nb::arg(\"style\"))",
+                      "sha256": "9850f969ab9d3dabdae0bde0c155df37406128bd16e1dfe3d9e7d1f01f76860c",
+                      "reason": "Nanobind edge: JSON-serializable public style API converts to typed PlotFormat/PlotEdit and the shared Core command path."
+                  },
+                  {
+                      "file": "Core/PlotExport/PlotEditingPython.hpp",
+                      "rule": "python",
+                      "line": 164,
+                      "code": "},nb::arg(\"target\"),nb::arg(\"style\"))",
+                      "sha256": "9850f969ab9d3dabdae0bde0c155df37406128bd16e1dfe3d9e7d1f01f76860c",
+                      "reason": "Nanobind edge: JSON-serializable public style API converts to typed PlotFormat/PlotEdit and the shared Core command path."
+                  },
+                  {
+                      "file": "Core/PlotExport/PlotEditingPython.hpp",
+                      "rule": "python",
+                      "line": 165,
+                      "code": ".def(\"copy_format\",[](S& s,pl::Id target) {auto f=pl::getFormat(*s.project,target);plot::SetFormatClipboard(f);return Response(pl::edges::plotFormat(f));},nb::arg(\"target\"))",
+                      "sha256": "ac8dd4567848294d26514dc00a9e497f7f6465815557d02fe33bad232f371416",
+                      "reason": "Nanobind edge: JSON-serializable public style API converts to typed PlotFormat/PlotEdit and the shared Core command path."
+                  },
+                  {
+                      "file": "Core/PlotExport/PlotEditingPython.hpp",
+                      "rule": "python",
+                      "line": 166,
+                      "code": ".def(\"paste_format\",[](S& s,nb::list targets,const std::string& scope) {",
+                      "sha256": "55c217107e8c818ce551cf1ac1361b235ac89376b633a750e5d854dd5e77864b",
+                      "reason": "Nanobind edge: JSON-serializable public style API converts to typed PlotFormat/PlotEdit and the shared Core command path."
+                  },
+                  {
+                      "file": "Core/PlotExport/PlotEditingPython.hpp",
+                      "rule": "python",
+                      "line": 170,
+                      "code": "for(auto target:targets)edit.formatTargets.push_back(nb::cast<pl::Id>(target));",
+                      "sha256": "b9a900478d7cbc66acf1ad5d10ed0ca36550339fbfed2ddde0d0ed6cc2f03eda",
+                      "reason": "Nanobind edge: JSON-serializable public style API converts to typed PlotFormat/PlotEdit and the shared Core command path."
+                  },
+                  {
+                      "file": "Core/PlotExport/PlotEditingPython.hpp",
+                      "rule": "python",
+                      "line": 174,
+                      "code": "},nb::arg(\"target\"),nb::arg(\"scope\")=\"all\")",
+                      "sha256": "dd0634ccffd46dda3b7dc556e3233b5a92ef64f56b7edf44b77a19c6bde32ac0",
+                      "reason": "Nanobind edge: JSON-serializable public style API converts to typed PlotFormat/PlotEdit and the shared Core command path."
+                  },
+                  {
+                      "file": "Core/PlotExport/PlotEditingPython.hpp",
+                      "rule": "python",
+                      "line": 174,
+                      "code": "},nb::arg(\"target\"),nb::arg(\"scope\")=\"all\")",
+                      "sha256": "dd0634ccffd46dda3b7dc556e3233b5a92ef64f56b7edf44b77a19c6bde32ac0",
+                      "reason": "Nanobind edge: JSON-serializable public style API converts to typed PlotFormat/PlotEdit and the shared Core command path."
+                  },
+                  {
+                      "file": "Core/ScientificRuntime/PlotExport/PlotExport.cpp",
+                      "rule": "python",
+                      "line": 95,
+                      "code": "nb::gil_scoped_acquire gil;",
+                      "sha256": "feedf923911cc3f7a3cf74760880942d7a14e0a0c9c8fb05dd36a0ca03ea90c5",
+                      "reason": "Python renderer binding edge: hold GIL while converting a graph snapshot to the Python publication exporter."
                   }
               ],
     "known-debt":  [

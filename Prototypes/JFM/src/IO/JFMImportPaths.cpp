@@ -24,6 +24,10 @@ namespace SST::Prototypes::JFM
 
 	Path ResolveJFMPythonRoot(const ApplicationConfig &config)
 	{
+        if(const auto* portable=std::getenv("SST_PORTABLE_ROOT")) {
+            const auto root=Path(portable)/"python";
+            if(FileSystem::Exists((root/"jfm_import"/"__init__.py").Native()))return root;
+        }
         if (const auto executable = Platform::CurrentExecutablePath()) {
             const auto bundled = executable->parent_path() / "python";
             if (FileSystem::Exists((bundled / "jfm_import" / "__init__.py").Native())) return bundled;

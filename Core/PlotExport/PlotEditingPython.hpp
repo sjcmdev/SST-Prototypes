@@ -6,6 +6,7 @@
 #include <sst/ui/Plot/ExportOptionsJson.hpp>
 #include <sst/plotlab/GraphSnapshot.hpp>
 #include <sst/ui/Plot/AxisJson.hpp>
+#include <sst/plotlab/edges/PlotDefaultsJson.hpp>
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 #include <nlohmann/json.hpp>
@@ -155,6 +156,22 @@ template<class Host> void Bind(nb::module_& module) {
             "Typed Core edits: page {width_mm,height_mm,background}; layer {background,equal_aspect,frame_fraction:[left,bottom,width,height]}; type {plot_id,kind}; details_default {target:page/layer/plot}. Returns ok and a stable error code.")
         .def("undo",[](S& s) {auto r=s.history->Undo();return bool(r);})
         .def("redo",[](S& s) {auto r=s.history->Redo();return bool(r);})
+        .def("get_style",[](S& s,pl::Id target) {return Response(pl::edges::plotFormat(pl::getFormat(*s.project,target)));},nb::arg("target"))
+        .def("set_style",[](S& s,pl::Id target,nb::dict style) {
+            plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Format;edit.format=std::make_shared<const plot::PlotFormat>(pl::edges::plotFormat(Request(style)));edit.formatTargets={target};
+            const auto& o=s.project->object(target);const auto layer=std::holds_alternative<pl::Plot>(o.data)?o.parent:std::holds_alternative<pl::Graph>(o.data)?s.project->children(target).at(0):target;
+            auto r=ExecutePlotEdit(*s.commands,s.project,layer,edit);return Response({{"ok",bool(r)},{"error",r?Json(nullptr):Json{{"code",r.Error().code},{"message",r.Error().technicalDetails}}}});
+        },nb::arg("target"),nb::arg("style"))
+        .def("copy_format",[](S& s,pl::Id target) {auto f=pl::getFormat(*s.project,target);plot::SetFormatClipboard(f);return Response(pl::edges::plotFormat(f));},nb::arg("target"))
+        .def("paste_format",[](S& s,nb::list targets,const std::string& scope) {
+            const std::vector<std::string> names={"all","series","axes","legend","text"};const auto found=std::find(names.begin(),names.end(),scope);
+            if(found==names.end())throw std::invalid_argument("plot.format.scope: expected all/series/axes/legend/text");
+            plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Format;edit.format=plot::GetFormatClipboard();edit.formatScope=static_cast<plot::FormatScope>(found-names.begin());
+            for(auto target:targets)edit.formatTargets.push_back(nb::cast<pl::Id>(target));
+            if(edit.formatTargets.empty())throw std::invalid_argument("plot.format.target: empty targets");
+            const auto& o=s.project->object(edit.formatTargets.front());const auto layer=std::holds_alternative<pl::Plot>(o.data)?o.parent:std::holds_alternative<pl::Graph>(o.data)?s.project->children(o.id).at(0):o.id;
+            auto r=ExecutePlotEdit(*s.commands,s.project,layer,edit);return Response({{"ok",bool(r)},{"error",r?Json(nullptr):Json{{"code",r.Error().code},{"message",r.Error().technicalDetails}}}});
+        },nb::arg("target"),nb::arg("scope")="all")
         .def("project_json",[](S& s) {return s.project->toJson();})
         .def("save",[](S& s,const std::string& path) {s.project->save(std::filesystem::u8path(path));})
         .def("export_graph",[](S& s,pl::Id graph,const std::string& path,nb::dict settings,bool clipboard) {

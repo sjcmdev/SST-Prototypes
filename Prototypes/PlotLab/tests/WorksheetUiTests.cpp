@@ -788,16 +788,19 @@ TEST_F(WorksheetUi, PublicationLegendReservesPageSpaceWithoutChangingPreview) {
     }
 }
 
-TEST_F(WorksheetUi, AxisEditorListsLayersAndRestoresEachLayerViewport) {
+TEST_F(WorksheetUi, AxisEditorListsLayersAndKeepsIndependentLayerViewports) {
     const auto graph=doc->PlotColumns(sheet,{columns[1]},plot::SeriesKind::LineScatter);
     const auto first=doc->project->children(graph).front();
     auto second=doc->project->object(first);second.id=doc->project->reserveId();second.name="Second layer";second.order=1;
     std::get<pl::Layer>(second.data).view.viewport=plot::Bounds{10,20,30,40};
+    std::get<pl::Layer>(second.data).spec.x.label="Second X";
     doc->Execute(doc->project->change("Second layer",{second}));
-    auto& editor=session->plotEditors[graph];editor.axisDialog=plot::AxisSide::Bottom;
-    GraphFrame(graph);ASSERT_EQ(editor.layers.size(),2u);EXPECT_EQ(editor.layer,first);
-    editor.layer=second.id;GraphFrame(graph);EXPECT_EQ(editor.viewLayer,second.id);
-    ASSERT_TRUE(session->views[graph].viewport);EXPECT_NEAR(session->views[graph].viewport->minX,10,1e-9);
+    auto& editor=session->plotEditors[first];editor.axisDialog=plot::AxisSide::Bottom;
+    GraphFrame(graph);ASSERT_EQ(editor.axisLayers.size(),2u);EXPECT_EQ(editor.layer,first);
+    editor.layer=second.id;GraphFrame(graph);EXPECT_EQ(editor.layer,second.id);
+    ASSERT_TRUE(editor.axesFor);EXPECT_EQ(editor.axesFor(second.id).x.label,"Second X");
+    EXPECT_NE(session->views.find(first),session->views.end());
+    ASSERT_TRUE(session->views[second.id].viewport);EXPECT_NEAR(session->views[second.id].viewport->minX,10,1e-9);
 }
 TEST_F(WorksheetUi, InsetHandlesAndOutsideLegendCommitOneUndoPerGesture) {
     const auto graph=doc->PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line);

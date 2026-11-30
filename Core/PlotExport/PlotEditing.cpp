@@ -13,10 +13,41 @@
 #include <sst/ui/Plot/AxisJson.hpp>
 #include <sst/plotlab/edges/PlotDefaultsJson.hpp>
 #include <nlohmann/json.hpp>
+#ifdef _WIN32
+#include <Windows.h>
+#endif
 
 namespace SST {
 namespace { WeakRef<EventBus> plotEvents; }
 void ConfigurePlotEditingNotifications(WeakRef<EventBus> events) {
+#ifdef _WIN32
+    sst::ui::plot::ConfigureFormatClipboard([](const sst::ui::plot::PlotFormat& value) {
+        const auto bytes=sst::plotlab::edges::plotFormat(value).dump();
+        const auto format=RegisterClipboardFormatW(L"SemiconductorStudio.PlotFormat.v1");
+        const auto owner=CreateWindowExW(0,L"STATIC",L"SST format clipboard",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if(!owner)throw std::runtime_error("Cannot create format clipboard owner");
+        const auto memory=GlobalAlloc(GMEM_MOVEABLE,bytes.size()+1);
+        if(!memory){DestroyWindow(owner);throw std::runtime_error("Cannot allocate format clipboard");}
+        auto* target=GlobalLock(memory);
+        if(!target){GlobalFree(memory);DestroyWindow(owner);throw std::runtime_error("Cannot lock format clipboard");}
+        std::memcpy(target,bytes.c_str(),bytes.size()+1);GlobalUnlock(memory);
+        if(!OpenClipboard(owner)){GlobalFree(memory);DestroyWindow(owner);throw std::runtime_error("Clipboard is busy");}
+        const bool saved=EmptyClipboard() && SetClipboardData(format,memory);
+        CloseClipboard();DestroyWindow(owner);
+        if(!saved){GlobalFree(memory);throw std::runtime_error("Cannot publish format clipboard");}
+    },[]()->std::optional<sst::ui::plot::PlotFormat> {
+        const auto format=RegisterClipboardFormatW(L"SemiconductorStudio.PlotFormat.v1");
+        if(!IsClipboardFormatAvailable(format))return {};
+        if(!OpenClipboard(nullptr))throw std::runtime_error("Clipboard is busy");
+        const auto memory=GetClipboardData(format);const auto size=memory?GlobalSize(memory):0;
+        const auto* data=memory?static_cast<const char*>(GlobalLock(memory)):nullptr;
+        std::string bytes;
+        if(data && size<=4*1024*1024)if(const auto* end=static_cast<const char*>(std::memchr(data,0,size)))bytes.assign(data,end);
+        if(data)GlobalUnlock(memory);CloseClipboard();
+        if(bytes.empty())throw std::invalid_argument("Invalid format clipboard payload");
+        return sst::plotlab::edges::plotFormat(nlohmann::json::parse(bytes));
+    });
+#endif
     plotEvents = std::move(events);
     const auto path=ConfigManager::GetUserSettingsPath(Path{}).Native().parent_path()/"axis-defaults.json";
     if(std::filesystem::exists(path)) try {
@@ -49,6 +80,19 @@ Result<void> SavePlotAxisDefault(sst::ui::plot::AxisSide side,const sst::ui::plo
         plot::SetDefaultAxisSpecs(std::move(x),std::move(y));return {};
     } catch(const std::exception& error) {return StructuredError{ErrorCategory::IO,Severity::Error,"Cannot save axis defaults",error.what(),{},"PlotEditing","plot.defaults.save"};}
 }
+namespace {
+Result<void> StorePlotDefaults(sst::ui::plot::PlotDefaults next) {
+    namespace plot=sst::ui::plot;
+    try {
+        const auto before=plot::DefaultPlotDefaults();
+        plot::SetDefaultPlotDefaults(next);plot::SetDefaultPlotDefaults(before);
+        const auto path=ConfigManager::GetUserSettingsPath(Path{}).Native().parent_path()/"plot-defaults.json";
+        std::string error;
+        if(!TextFileIO::Save(Path{path},sst::plotlab::edges::plotDefaults(next).dump(2),error)) throw std::runtime_error(error);
+        plot::SetDefaultPlotDefaults(std::move(next));return {};
+    }catch(const std::exception& error){return StructuredError{ErrorCategory::IO,Severity::Error,"Cannot save plot defaults",error.what(),{},"PlotEditing","plot.defaults.save"};}
+}
+}
 Result<void> SavePlotDetailsDefault(const sst::ui::plot::PlotEdit& edit) {
     namespace plot=sst::ui::plot;
     const auto before=plot::DefaultPlotDefaults();auto next=before;
@@ -57,17 +101,19 @@ Result<void> SavePlotDetailsDefault(const sst::ui::plot::PlotEdit& edit) {
             using T=std::decay_t<decltype(value)>;
             if constexpr(std::is_same_v<T,plot::PageSpec>) next.page=value;
             else if constexpr(std::is_same_v<T,plot::LayerAppearance>) {next.background=value.background;next.legend=value.legend;next.equalAspect=value.equalAspect;next.frame=value.frame;}
-            else next.style=value.style;
+            else if(edit.text.empty())next.style=value.style;
+            else next.roleStyles[edit.text]=value.style;
         },change.after);
-        plot::SetDefaultPlotDefaults(next);plot::SetDefaultPlotDefaults(before);
-        const auto path=ConfigManager::GetUserSettingsPath(Path{}).Native().parent_path()/"plot-defaults.json";
-        std::string error;
-        if(!TextFileIO::Save(Path{path},sst::plotlab::edges::plotDefaults(next).dump(2),error)) throw std::runtime_error(error);
-        plot::SetDefaultPlotDefaults(std::move(next));return {};
+        return StorePlotDefaults(std::move(next));
     } catch(const std::exception& error) {return StructuredError{ErrorCategory::IO,Severity::Error,"Cannot save plot defaults",error.what(),{},"PlotEditing","plot.defaults.save"};}
 }
 void ConfigurePlotLayout(const sst::plotlab::Project& project,sst::plotlab::Id layer,sst::ui::plot::PlotEditorState& editor,bool externalFrame) {
+    editor.formatFor=[&project](sst::plotlab::Id id) {return sst::plotlab::getFormat(project,id);};
+    editor.axesFor=[&project](sst::plotlab::Id id) {return std::get<sst::plotlab::Layer>(project.object(id).data).spec;};
+    editor.axisLayers.clear();for(auto id:project.children(project.object(layer).parent))editor.axisLayers.emplace_back(id,project.object(id).name);
+    if(!editor.layer)editor.layer=layer;
     const auto graph=project.object(layer).parent;
+    editor.graphId=graph;
     const auto* app=Application::TryGet();
     editor.workspaceLocked=app && Application::Get().GetEditorLayer().GetWindows()->IsLocked();
     editor.layoutLocked=editor.workspaceLocked || std::get<sst::plotlab::Graph>(project.object(graph).data).layoutLocked;
@@ -104,6 +150,21 @@ ImFont* ResolvePlotPreviewFont(const std::string& family, const std::string& fil
     return font;
 }
 namespace {
+class PlotDefaultsCommand final : public ICommand {
+public:
+    explicit PlotDefaultsCommand(sst::ui::plot::PlotEdit edit):edit(std::move(edit)),before(sst::ui::plot::DefaultPlotDefaults()) {}
+    Result<void> Execute(CommandContext&) override {
+        if(after)return StorePlotDefaults(*after);
+        auto result=SavePlotDetailsDefault(edit);if(result)after=sst::ui::plot::DefaultPlotDefaults();return result;
+    }
+    Result<void> Undo(CommandContext&) override {return StorePlotDefaults(before);}
+    bool IsUndoable() const noexcept override {return true;}
+    std::string Description() const override {return "Set default plot style";}
+private:
+    sst::ui::plot::PlotEdit edit;
+    sst::ui::plot::PlotDefaults before;
+    std::optional<sst::ui::plot::PlotDefaults> after;
+};
 class PlotEditCommand final : public ICommand {
 public:
     PlotEditCommand(Ref<sst::plotlab::Project> p, sst::plotlab::Id layer,
@@ -159,7 +220,6 @@ private:
 Result<void> ExecutePlotEdit(CommandRegistry& commands, Ref<sst::plotlab::Project> project,
                              sst::plotlab::Id layer, const sst::ui::plot::PlotEdit& edit,
                              std::function<void()> changed) {
-    if(edit.kind==sst::ui::plot::PlotEditKind::DetailsDefault) return SavePlotDetailsDefault(edit);
     if(edit.kind==sst::ui::plot::PlotEditKind::AxisDefault && edit.axis) return SavePlotAxisDefault(edit.side,*edit.axis);
     using K=sst::ui::plot::PlotEditKind;
     if(auto* app=Application::TryGet();app && app->GetEditorLayer().GetWindows()->IsLocked()) {
@@ -175,6 +235,8 @@ Result<void> ExecutePlotEdit(CommandRegistry& commands, Ref<sst::plotlab::Projec
             [](CommandContext& context) -> Unique<ICommand> {
                 if (!context.TryGet<Ref<sst::plotlab::Project>>("plot.project") || !context.TryGet<sst::plotlab::Id>("plot.layer") || !context.TryGet<sst::ui::plot::PlotEdit>("plot.edit") || !context.TryGet<std::function<void()>>("plot.changed"))
                     throw std::invalid_argument("Missing typed plot edit context");
+                if(context.TryGet<sst::ui::plot::PlotEdit>("plot.edit")->kind==sst::ui::plot::PlotEditKind::DetailsDefault)
+                    return CreateUnique<PlotDefaultsCommand>(*context.TryGet<sst::ui::plot::PlotEdit>("plot.edit"));
                 return CreateUnique<PlotEditCommand>(*context.TryGet<Ref<sst::plotlab::Project>>("plot.project"),
                     *context.TryGet<sst::plotlab::Id>("plot.layer"), *context.TryGet<sst::ui::plot::PlotEdit>("plot.edit"),
                     *context.TryGet<std::function<void()>>("plot.changed"));

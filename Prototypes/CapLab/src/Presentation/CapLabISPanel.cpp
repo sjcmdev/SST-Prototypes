@@ -327,7 +327,7 @@ void CapLabPrototypePanel::RenderISTabs(Project& project, const Json& analysis, 
                 if (&project==&state->Document().project) {
                     auto window=GetState();
                     if (window.shortName!=title) {window.shortName=title; window.longName=title; ApplyState(window);}
-                } else ImGui::TextWrapped("%s Ã¢â‚¬â€ fit draft",title.c_str());
+                } else ImGui::TextWrapped("%s — fit draft",title.c_str());
                 if (tab.index<3 && !modelOnly) refitPlot=sst::ui::widgets::Checkbox("Residual overlay (model - measured)",&residualOverlay);
                 if (ImGui::Button("Fit plot")) refitPlot=true;
                 const float available=std::max(1.f,ImGui::GetContentRegionAvail().y-ImGui::GetStyle().FramePadding.y*2);

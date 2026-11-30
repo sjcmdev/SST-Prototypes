@@ -540,3 +540,19 @@ TEST(JFMPlotDocumentTests, NewNumericRawGroupKeysRemainIndependent) {
     EXPECT_NE(first,second);EXPECT_EQ(doc->project.children(doc->layer).size(),2);
 }
 }
+
+TEST(PlotFormatDefaults, QuantityDefaultIsOneCoreUndoStepAndRedoRestoresIt) {
+    namespace plot=sst::ui::plot;
+    auto doc=SST::CreateRef<SST::Prototypes::JFM::JFMPlotDocument>();
+    const auto before=plot::DefaultPlotDefaults().roleStyles;
+    plot::PlotAppearance appearance;appearance.style.lineWidthPt=7;
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::DetailsDefault;edit.text="plotbase-test-role";
+    edit.details.push_back({0,appearance,appearance});
+    const auto depth=doc->editUndo->GetUndoDepth();
+    ASSERT_TRUE(SST::ExecutePlotEdit(*doc->editCommands,doc->engine,doc->layer,edit));
+    EXPECT_EQ(doc->editUndo->GetUndoDepth(),depth+1);
+    EXPECT_EQ(plot::DefaultPlotDefaults().roleStyles.at(edit.text).lineWidthPt,7);
+    ASSERT_TRUE(doc->editUndo->Undo());EXPECT_EQ(plot::DefaultPlotDefaults().roleStyles,before);
+    ASSERT_TRUE(doc->editUndo->Redo());EXPECT_EQ(plot::DefaultPlotDefaults().roleStyles.at(edit.text).lineWidthPt,7);
+    ASSERT_TRUE(doc->editUndo->Undo());
+}
