@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include "IO/JFMRefresh.hpp"
 
 #include "IO/JFMIORegistration.hpp"
 
@@ -295,7 +296,7 @@ namespace SST::Prototypes::JFM
 				continue;
 			auto characteristic = state->store->FindCharacteristicRecord(ref);
 			if (characteristic)
-				items.push_back(JFMFitWorkItem{ref, generation, std::move(*characteristic), settings, event.useTunedStart});
+				{ state->store->RememberAnalysisSettings(ref,settings,false,event.useTunedStart); items.push_back(JFMFitWorkItem{ref, generation, std::move(*characteristic), settings, event.useTunedStart}); }
 		}
 		if (!prefitIds.empty())
 			state->eventBus->Queue(PrefitRequested{event.project, std::move(prefitIds)});
@@ -363,7 +364,7 @@ namespace SST::Prototypes::JFM
 				continue;
 			auto characteristic = state->store->FindCharacteristicRecord(ref);
 			if (characteristic)
-				items.push_back(JFMMonteCarloWorkItem{ref, generation, std::move(*characteristic), *prefit, *fit, settings, outputRoot});
+				{ state->store->RememberAnalysisSettings(ref,settings,true); items.push_back(JFMMonteCarloWorkItem{ref, generation, std::move(*characteristic), *prefit, *fit, settings, outputRoot}); }
 		}
 		if (!fitIds.empty())
 			state->eventBus->Queue(FitRequested{event.project, std::move(fitIds)});
@@ -719,6 +720,42 @@ namespace SST::Prototypes::JFM
 		state->pythonRoot = std::move(context.pythonRoot);
 
 		RegisterImportHandlers(ioLayer, state);
+        ioLayer.RegisterHandler<RefreshRequested>([state](const RefreshRequested& event) {
+            auto snapshot=state->store->CaptureProjectState(event.project);
+            if (!snapshot) return;
+            state->store->SetStatusMessage(event.project,"Refresh queued; previous results remain visible.");
+            state->eventBus->Queue(JobSubmitRequested{CreateRef<JFMRefreshJob>(state->eventBus,event.project,
+                std::move(*snapshot),event.ids,event.force,state->pythonRoot),JobPriority::Normal,JFMIOJobSource});
+        });
+        ioLayer.RegisterHandler<RefreshCompleted>([state](const RefreshCompleted& event) {
+            if (!event.snapshot) return;
+            if (state->store->GetProjectRevision(event.project)!=event.revision) {
+                state->store->SetStatusMessage(event.project,"Refresh discarded: project changed during analysis. Refresh again."); return;
+            }
+            if (event.refreshed || !event.warnings.empty()) if (auto commands=state->commandRegistry.lock()) {
+                CommandContext ctx;
+                ctx.Set("edit",JFMProjectEditRequest{event.project,"Refresh "+std::to_string(event.refreshed)+" characteristics",
+                    [snapshot=event.snapshot](JFMWorkspaceStore& store,ProjectHandle handle) -> Result<void> {
+                        auto next=*snapshot;
+                        if (auto current=store.CaptureProjectState(handle)) {
+                            next.selectedSeriesId=current->selectedSeriesId;
+                            next.selectedCharacteristicId=current->selectedCharacteristicId;
+                            next.selectedCharacteristicIds=current->selectedCharacteristicIds;
+                        }
+                        ++next.revision;
+                        store.RestoreProjectState(handle,std::move(next),false); return {};
+                    },{}});
+                (void)commands->Execute(CommandID{JFMApplyProjectEditCommandId},std::move(ctx));
+            }
+            state->store->SetLastImportWarnings(event.project,event.warnings);
+            for (const auto& warning:event.warnings) {
+                const StructuredError error{ErrorCategory::IO,Severity::Warning,"Refresh kept the previous characteristic",warning,
+                    "Restore the source file or its original columns, then refresh again.","JFMRefresh","jfm.refresh.source"};
+                state->eventBus->Queue(NotificationRequestedEvent{ToNotification(error)});
+                DS_LOG_WARN("{}: {}",error.code,error.technicalDetails);
+            }
+            state->store->SetStatusMessage(event.project,"Refresh: "+std::to_string(event.refreshed)+" updated, "+std::to_string(event.skipped)+" unchanged, "+std::to_string(event.warnings.size())+" warnings.");
+        });
 		RegisterPrefitHandlers(ioLayer, state);
 		RegisterExportHandlers(ioLayer, state);
 		RegisterProjectSaveHandlers(ioLayer, state);

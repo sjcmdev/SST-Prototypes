@@ -381,6 +381,53 @@ namespace SST::Prototypes::JFM
 			: JFMGroupingMode::NumericStep;
 	}
 
+    YAML::Node refreshSettingsNode(const JFMFitMonteCarloSettings& settings) {
+        YAML::Node node(YAML::NodeType::Map);
+        node["autoCalibrateGpuSimplexIterations"]=settings.autoCalibrateGpuSimplexIterations;
+        node["fitMaxIterations"]=settings.fitMaxIterations;
+        node["fitMethod"]=settings.fitMethod;
+        node["fitReducedChiSquaredTolerance"]=settings.fitReducedChiSquaredTolerance;
+        node["monteCarloMaxIterations"]=settings.monteCarloMaxIterations;
+        node["monteCarloNoisePercent"]=settings.monteCarloNoisePercent;
+        node["monteCarloSamples"]=settings.monteCarloSamples;
+        node["monteCarloSeed"]=settings.monteCarloSeed;
+        node["monteCarloStartPerturbationPercent"]=settings.monteCarloStartPerturbationPercent;
+        node["objectiveMode"]=settings.objectiveMode;
+        node["objectiveSwitchK"]=settings.objectiveSwitchK;
+        node["preferGpu"]=settings.preferGpu;
+        node["savedSampleLimit"]=settings.savedSampleLimit;
+        node["saveSamples"]=settings.saveSamples;
+        node["sigmaAbsolute"]=settings.sigmaAbsolute;
+        node["simplexCalibrationExtraIterations"]=settings.simplexCalibrationExtraIterations;
+        node["simplexCalibrationRuns"]=settings.simplexCalibrationRuns;
+        node["useCpuWithGpu"]=settings.useCpuWithGpu;
+        for (const auto& [name,bound]:settings.parameters) { node["parameters"][name]["minimum"]=bound.minimum; node["parameters"][name]["maximum"]=bound.maximum; node["parameters"][name]["free"]=bound.monteCarloFree; }
+        return node;
+    }
+    std::optional<JFMFitMonteCarloSettings> readRefreshSettings(const YAML::Node& node) {
+        if (!node || !node.IsMap()) return std::nullopt;
+        JFMFitMonteCarloSettings settings;
+        settings.autoCalibrateGpuSimplexIterations=readOr<bool>(node,"autoCalibrateGpuSimplexIterations",settings.autoCalibrateGpuSimplexIterations);
+        settings.fitMaxIterations=readOr<int>(node,"fitMaxIterations",settings.fitMaxIterations);
+        settings.fitMethod=readOr<std::string>(node,"fitMethod",settings.fitMethod);
+        settings.fitReducedChiSquaredTolerance=readOr<double>(node,"fitReducedChiSquaredTolerance",settings.fitReducedChiSquaredTolerance);
+        settings.monteCarloMaxIterations=readOr<int>(node,"monteCarloMaxIterations",settings.monteCarloMaxIterations);
+        settings.monteCarloNoisePercent=readOr<double>(node,"monteCarloNoisePercent",settings.monteCarloNoisePercent);
+        settings.monteCarloSamples=readOr<int>(node,"monteCarloSamples",settings.monteCarloSamples);
+        settings.monteCarloSeed=readOr<std::uint32_t>(node,"monteCarloSeed",settings.monteCarloSeed);
+        settings.monteCarloStartPerturbationPercent=readOr<double>(node,"monteCarloStartPerturbationPercent",settings.monteCarloStartPerturbationPercent);
+        settings.objectiveMode=readOr<std::string>(node,"objectiveMode",settings.objectiveMode);
+        settings.objectiveSwitchK=readOr<double>(node,"objectiveSwitchK",settings.objectiveSwitchK);
+        settings.preferGpu=readOr<bool>(node,"preferGpu",settings.preferGpu);
+        settings.savedSampleLimit=readOr<int>(node,"savedSampleLimit",settings.savedSampleLimit);
+        settings.saveSamples=readOr<bool>(node,"saveSamples",settings.saveSamples);
+        settings.sigmaAbsolute=readOr<double>(node,"sigmaAbsolute",settings.sigmaAbsolute);
+        settings.simplexCalibrationExtraIterations=readOr<int>(node,"simplexCalibrationExtraIterations",settings.simplexCalibrationExtraIterations);
+        settings.simplexCalibrationRuns=readOr<int>(node,"simplexCalibrationRuns",settings.simplexCalibrationRuns);
+        settings.useCpuWithGpu=readOr<bool>(node,"useCpuWithGpu",settings.useCpuWithGpu);
+        if (node["parameters"]) for (const auto& pair:node["parameters"]) { const auto b=pair.second; settings.parameters[pair.first.as<std::string>()]={b["minimum"].as<double>(),b["maximum"].as<double>(),b["free"].as<bool>()}; }
+        return settings;
+    }
 	YAML::Node characteristicInfoNode(const JFMCharacteristicInfo &characteristic)
 	{
 		YAML::Node node(YAML::NodeType::Map);
@@ -427,7 +474,12 @@ namespace SST::Prototypes::JFM
 		{
 			node["monte_carlo"] = monteCarloStateNode(*characteristic.monteCarlo);
 		}
-		node["raw_data"] = "external_only";
+		if (characteristic.lastFitSettings) node["refresh_fit_settings"]=refreshSettingsNode(*characteristic.lastFitSettings);
+        if (characteristic.lastFitSettings) node["refresh_tuned_start"]=characteristic.lastFitUsedTunedStart;
+        if (characteristic.lastMonteCarloSettings) node["refresh_mc_settings"]=refreshSettingsNode(*characteristic.lastMonteCarloSettings);
+        if (characteristic.sourceFingerprint) node["source_fingerprint"]=std::vector<std::uint64_t>(characteristic.sourceFingerprint->begin(),characteristic.sourceFingerprint->end());
+        node["refresh_warning"]=characteristic.refreshWarning;
+        node["raw_data"] = "external_only";
 		node["raw_point_count"] = characteristic.sweep.pointCount;
 		return node;
 	}
@@ -465,7 +517,12 @@ namespace SST::Prototypes::JFM
 		characteristic.qc.hasMissingTemperature = readOr<bool>(qcNode, "missing_temperature", false);
 		if (qcNode && qcNode.IsMap() && qcNode["warnings"])
 			characteristic.qc.warnings = qcNode["warnings"].as<std::vector<std::string>>();
-		characteristic.prefit = readPrefitState(characteristicNode["prefit"]);
+		characteristic.lastFitSettings=readRefreshSettings(characteristicNode["refresh_fit_settings"]);
+        characteristic.lastFitUsedTunedStart=readOr<bool>(characteristicNode,"refresh_tuned_start",false);
+        characteristic.lastMonteCarloSettings=readRefreshSettings(characteristicNode["refresh_mc_settings"]);
+        characteristic.refreshWarning=readOr<std::string>(characteristicNode,"refresh_warning",{});
+        if (const auto stamp=characteristicNode["source_fingerprint"]; stamp && stamp.IsSequence() && stamp.size()==3) characteristic.sourceFingerprint=std::array<std::uint64_t,3>{stamp[0].as<std::uint64_t>(),stamp[1].as<std::uint64_t>(),stamp[2].as<std::uint64_t>()};
+        characteristic.prefit = readPrefitState(characteristicNode["prefit"]);
 		characteristic.fit = readFitState(characteristicNode["fit"]);
 		characteristic.monteCarlo = readMonteCarloState(characteristicNode["monte_carlo"]);
 

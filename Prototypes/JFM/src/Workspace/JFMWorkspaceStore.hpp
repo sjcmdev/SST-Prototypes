@@ -33,6 +33,9 @@ namespace SST::Prototypes::JFM
 		CharacteristicId selectedCharacteristicId = InvalidCharacteristicId;
 		std::vector<CharacteristicId> selectedCharacteristicIds;
 		std::uint64_t revision = 0;
+		std::unordered_map<CharacteristicId, Ref<const JFMPrefitCurve>> prefitCurves;
+		std::unordered_map<CharacteristicId, Ref<const JFMFitCurve>> fitCurves;
+		std::unordered_map<CharacteristicId, Ref<const JFMMonteCarloResult>> monteCarloResults;
 	};
 
 	class JFMWorkspaceStore
@@ -125,7 +128,8 @@ namespace SST::Prototypes::JFM
 		bool SetCharacteristicShortName(ProjectHandle handle, const CharacteristicId &id, std::string shortName);
 		bool SetCharacteristicPlotColor(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string color);
 		bool SetCharacteristicMetadata(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string key, std::string value);
-        bool SetTemperature(ProjectHandle handle, const std::vector<CharacteristicId> &ids, double temperatureK);
+		bool SetTemperature(ProjectHandle handle, const std::vector<CharacteristicId> &ids, double temperatureK);
+        void RememberAnalysisSettings(JFMCharacteristicRef ref, JFMFitMonteCarloSettings settings, bool monteCarlo, bool tunedStart = false);
 		bool SetPrefitModel(ProjectHandle handle, const std::vector<CharacteristicId> &ids, const std::string &modelId);
 		bool SetManualFitRange(ProjectHandle handle, CharacteristicId id, double lowerVoltage, double upperVoltage);
 		bool ResetFitRange(ProjectHandle handle, CharacteristicId id);

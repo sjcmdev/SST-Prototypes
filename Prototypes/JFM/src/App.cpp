@@ -9,6 +9,7 @@
 #include "IO/JFMFitJobs.hpp"
 #include "App/JFMUserSettings.hpp"
 #include "Core/EntryPoint.hpp"
+#include "Core/Commands/CommandRegistry.hpp"
 #include "Core/Utils/Assert.hpp"
 #include "Core/Utils/Memory.hpp"
 #include "Domain/JFMDomainLayer.hpp"
@@ -97,7 +98,16 @@ namespace SST
 		editorLayer.RegisterSettingsTab(SettingsTabExtension{
 			"jfm",
 			"JFM",
-			[jfmSettingsPanel]() {
+			[jfmSettingsPanel,workspace,commands=application.GetRuntimeServices().commandRegistry]() {
+                const auto project=workspace->GetProjectSnapshot();
+                const auto setting=project.metadata.find("auto_refresh");
+                bool enabled=setting!=project.metadata.end() && setting->second=="true";
+                ImGui::TextUnformatted("Project: auto-refresh source files"); ImGui::SameLine();
+                if (ImGui::Checkbox("##jfm_auto_refresh",&enabled)) {
+                    CommandContext context; context.Set("enabled",enabled);
+                    if (auto registry=commands.lock()) (void)registry->Execute(CommandID{JFMAutoRefreshCommandId},std::move(context));
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Refresh after source files remain stable for one second; saved in this project.");
 				jfmSettingsPanel->RenderContent();
 			}});
         const auto windows = editorLayer.GetWindows();
@@ -171,7 +181,7 @@ namespace SST
 				settings,
 				runtime.commandRegistry,
 				ResolveJFMPythonRoot(*runtime.config)});
-		application.InsertLayerBefore(LayerId::ImGui, CreateUnique<JFMDomainLayer>(workspace));
+		application.InsertLayerBefore(LayerId::ImGui, CreateUnique<JFMDomainLayer>(workspace,application.GetEventBusRef()));
 		RegisterJFMEditor(application, workspace, settings, importDialog);
 		ConfigureJFMPlotServices(runtime.commandRegistry, application.GetJobSystemHandle());
         ConfigureJFMFitServices(runtime.commandRegistry, application.GetJobSystemHandle());

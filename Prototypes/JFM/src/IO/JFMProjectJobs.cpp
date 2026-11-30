@@ -423,3 +423,157 @@ namespace SST::Prototypes::JFM
 				m_Operation});
 	}
 } // namespace SST::Prototypes::JFM
+#include "IO/JFMRefresh.hpp"
+#include "IO/JFMPythonPrefitBridge.hpp"
+#include "Analysis/JFMFitEngine.hpp"
+#include <fstream>
+
+namespace SST::Prototypes::JFM {
+JFMSourceFingerprint ReadJFMSourceFingerprint(const Path& path) {
+    const auto size=std::filesystem::file_size(path.Native());
+    const auto time=std::filesystem::last_write_time(path.Native());
+    std::ifstream stream(path.Native(),std::ios::binary);
+    if (!stream) throw std::runtime_error("Cannot read source file: "+path.Utf8());
+    std::uint64_t hash=14695981039346656037ull;
+    std::array<char,65536> buffer;
+    while (stream) {
+        stream.read(buffer.data(),buffer.size());
+        for (std::streamsize i=0;i<stream.gcount();++i) { hash^=static_cast<unsigned char>(buffer[i]); hash*=1099511628211ull; }
+    }
+    if (!stream.eof() || size!=std::filesystem::file_size(path.Native()) || time!=std::filesystem::last_write_time(path.Native()))
+        throw std::runtime_error("Source file changed while reading: "+path.Utf8());
+    return {size,static_cast<std::uint64_t>(time.time_since_epoch().count()),hash};
+}
+bool JFMFileDebounce::Poll(const Path& path, Clock::time_point now) {
+    std::error_code error;
+    const auto size=std::filesystem::file_size(path.Native(),error);
+    const auto time=std::filesystem::last_write_time(path.Native(),error);
+    const auto current=error ? std::nullopt : std::optional{std::pair{size,time}};
+    if (current!=observed) { observed=current; changedAt=now; pending=true; return false; }
+    if (pending && now-changedAt>=std::chrono::seconds(1)) { pending=false; return true; }
+    return false;
+}
+JFMRefreshJob::JFMRefreshJob(Ref<EventBus> bus, ProjectHandle project, JFMProjectStateSnapshot snapshot,
+    std::vector<CharacteristicId> ids, bool force, Path pythonRoot)
+    : m_Bus(std::move(bus)),m_Project(project),m_Snapshot(std::move(snapshot)),m_Ids(std::move(ids)),m_Force(force),m_PythonRoot(std::move(pythonRoot)) {}
+void JFMRefreshJob::Execute(JobContext& context) {
+    RefreshCompleted event; event.project=m_Project; event.revision=m_Snapshot.revision;
+    JFMPythonImportBridge importer(m_PythonRoot);
+    JFMPythonPrefitBridge prefit(m_PythonRoot);
+    std::unordered_map<std::string,Detail::MaterializedSource> imports;
+    std::size_t processed=0;
+    for (auto& info:m_Snapshot.project.characteristics) {
+        if (!m_Ids.empty() && std::find(m_Ids.begin(),m_Ids.end(),info.id)==m_Ids.end()) continue;
+        context.ThrowIfCancellationRequested();
+        context.SetMessage(info.name);
+        context.SetProgress(static_cast<float>(processed++),static_cast<float>(m_Ids.empty()?m_Snapshot.project.characteristics.size():m_Ids.size()));
+        try {
+            const auto stamp=ReadJFMSourceFingerprint(info.sourcePath);
+            if (!m_Force && info.sourceFingerprint==stamp && info.refreshWarning.empty()) { ++event.skipped; continue; }
+            const auto key=Detail::MaterializationCacheKey(info);
+            auto [cached,inserted]=imports.try_emplace(key);
+            if (inserted) {
+                auto loaded=importer.ImportFiles({info.sourcePath},info.importOptions,{});
+                if (!loaded) cached->second.failure=loaded.Error().userMessage+" "+loaded.Error().technicalDetails;
+                else for (auto& c:loaded->characteristics) cached->second.records.push_back({std::move(c.info),CreateRef<const JFMCharacteristicData>(std::move(c.data))});
+            }
+            if (!cached->second.failure.empty()) throw std::runtime_error(cached->second.failure);
+            const auto* match=Detail::FindMaterializedMatch(cached->second.records,info);
+            if (!match || !match->data || match->data->voltage.empty()) throw std::runtime_error("Source curve is missing or empty.");
+            if (match->info.columns.size()!=info.columns.size()) throw std::runtime_error("Source column layout changed.");
+            for (std::size_t i=0;i<info.columns.size();++i) {
+                const auto& a=info.columns[i]; const auto& b=match->info.columns[i];
+                if (a.name!=b.name || a.role!=b.role || a.unit!=b.unit) throw std::runtime_error("Source column layout changed.");
+            }
+            JFMCharacteristicRecord record{info,match->data};
+            record.info.sweep=match->info.sweep;
+            record.info.qc=match->info.qc;
+            if (info.temperatureSource!="manual") { record.info.temperatureK=match->info.temperatureK; record.info.temperatureSource=match->info.temperatureSource; }
+            Ref<const JFMPrefitCurve> preCurve;
+            Ref<const JFMFitCurve> fitCurve;
+            Ref<const JFMMonteCarloResult> samples;
+            const bool hadFit=info.fit && info.fit->status!="not_started";
+            const bool hadMC=info.monteCarlo && info.monteCarlo->status!="not_started";
+            if (info.prefit || hadFit || hadMC) {
+                if (!record.info.prefit) record.info.prefit=JFMPrefitState{};
+                // Replay the selected model and voltage interval, including an earlier automatic choice.
+                auto& pre=*record.info.prefit;
+                const auto range=hadFit ? info.fit->fitRange : pre.fitRange;
+                if (!pre.manualLowerVoltage && range.upperVoltage>range.lowerVoltage) {
+                    pre.manualLowerVoltage=range.lowerVoltage; pre.manualUpperVoltage=range.upperVoltage;
+                }
+                auto computed=prefit.Run(record);
+                if (!computed) throw std::runtime_error(computed.Error().technicalDetails);
+                if (range.upperVoltage>range.lowerVoltage) {
+                    computed->state.fitRange.lowerVoltage=range.lowerVoltage;
+                    computed->state.fitRange.upperVoltage=range.upperVoltage;
+                    computed->state.fitRange.reason=range.reason;
+                }
+                computed->state.manualLowerVoltage=info.prefit ? info.prefit->manualLowerVoltage : std::nullopt;
+                computed->state.manualUpperVoltage=info.prefit ? info.prefit->manualUpperVoltage : std::nullopt;
+                computed->state.autoModelSelection=info.prefit && info.prefit->autoModelSelection;
+                computed->state.status="completed";
+                record.info.prefit=std::move(computed->state);
+                preCurve=CreateRef<const JFMPrefitCurve>(std::move(computed->curve));
+            }
+            if (hadFit || hadMC) {
+                auto settings=info.lastFitSettings.value_or(JFMFitMonteCarloSettings{});
+                if (!info.lastFitSettings && info.fit) {
+                    settings.fitMethod=info.fit->fitMethod=="NM"?"nm":"lm";
+                    settings.objectiveMode=info.fit->objective.mode;
+                    settings.sigmaAbsolute=info.fit->objective.sigmaAbsolute;
+                    settings.objectiveSwitchK=info.fit->objective.switchK;
+                    settings.monteCarloNoisePercent=info.fit->objective.sigmaRelative*100;
+                    settings.preferGpu=info.fit->backend!="cpu";
+                }
+                auto computed=RunJFMSimplexFit(record,settings,info.lastFitUsedTunedStart);
+                if (!computed) throw std::runtime_error(computed.Error().technicalDetails);
+                record.info.fit=std::move(computed->state);
+                fitCurve=CreateRef<const JFMFitCurve>(std::move(computed->curve));
+            }
+            if (hadMC) {
+                auto settings=info.lastMonteCarloSettings.value_or(JFMFitMonteCarloSettings{});
+                if (!info.lastMonteCarloSettings) {
+                    settings.monteCarloSamples=info.monteCarlo->sampleCount; settings.monteCarloSeed=info.monteCarlo->seed;
+                    settings.monteCarloNoisePercent=info.monteCarlo->noisePercent;
+                    settings.monteCarloStartPerturbationPercent=info.monteCarlo->startPerturbationPercent;
+                    settings.objectiveMode=info.monteCarlo->objective.mode;
+                    settings.sigmaAbsolute=info.monteCarlo->objective.sigmaAbsolute;
+                    settings.objectiveSwitchK=info.monteCarlo->objective.switchK;
+                    settings.preferGpu=info.monteCarlo->backend!="cpu";
+                }
+                auto computed=RunJFMMonteCarlo(record,*record.info.prefit,*record.info.fit,settings,&context);
+                if (!computed) throw std::runtime_error(computed.Error().technicalDetails);
+                record.info.monteCarlo=std::move(computed->state);
+                samples=CreateRef<const JFMMonteCarloResult>(std::move(computed->result));
+                if (settings.saveSamples && !info.monteCarlo->outputPath.Empty()) {
+                    auto& mc=*record.info.monteCarlo;
+                    mc.outputPath=info.monteCarlo->outputPath.parent_path()/Path("refresh-"+std::to_string(
+                        std::chrono::steady_clock::now().time_since_epoch().count())+"-"+std::to_string(info.id));
+                    std::filesystem::create_directories(mc.outputPath.Native());
+                    auto saved=SaveJFMMonteCarloHdf5(mc.outputPath/Path("samples.h5"),*samples,[&context]{context.ThrowIfCancellationRequested();});
+                    if (!saved) throw std::runtime_error(saved.Error().technicalDetails);
+                    mc.sampleStorageId=mc.outputPath.filename().Utf8(); mc.sampleSaveStatus="saved";
+                }
+            }
+            context.ThrowIfCancellationRequested();
+            if (ReadJFMSourceFingerprint(info.sourcePath)!=stamp) throw std::runtime_error("Source changed during refresh; retry after the writer finishes.");
+            record.info.sourceFingerprint=stamp; record.info.refreshWarning.clear();
+            info=std::move(record.info);
+            m_Snapshot.characteristicData[info.id]=std::move(record.data);
+            if (preCurve) m_Snapshot.prefitCurves[info.id]=std::move(preCurve);
+            if (fitCurve) m_Snapshot.fitCurves[info.id]=std::move(fitCurve);
+            if (samples) m_Snapshot.monteCarloResults[info.id]=std::move(samples);
+            ++event.refreshed;
+        } catch (const std::exception& error) {
+            context.ThrowIfCancellationRequested();
+            info.refreshWarning=error.what();
+            event.warnings.push_back(info.name+": "+info.refreshWarning);
+        }
+    }
+    context.ThrowIfCancellationRequested();
+    event.snapshot=CreateRef<JFMProjectStateSnapshot>(std::move(m_Snapshot));
+    context.SetProgress(1,1);
+    if (m_Bus) m_Bus->Queue(std::move(event));
+}
+}

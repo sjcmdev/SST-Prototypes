@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Core/Utils/Memory.hpp"
+#include "Domain/JFMFitSettings.hpp"
 #include "Core/Utils/Path.hpp"
 
 #include <array>
@@ -315,6 +316,11 @@ namespace SST::Prototypes::JFM
 		std::optional<JFMPrefitState> prefit;
 		std::optional<JFMFitState> fit;
 		std::optional<JFMMonteCarloState> monteCarlo;
+		std::optional<JFMFitMonteCarloSettings> lastFitSettings;
+        bool lastFitUsedTunedStart = false;
+		std::optional<JFMFitMonteCarloSettings> lastMonteCarloSettings;
+		std::optional<std::array<std::uint64_t, 3>> sourceFingerprint;
+		std::string refreshWarning;
 	};
 
 	struct JFMCharacteristicData

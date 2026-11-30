@@ -174,8 +174,12 @@ namespace SST::Prototypes::JFM
 		}
 
 		const char *sortModes[] = {"Name", "Temperature"};
+        ImGui::TextUnformatted("Sort"); ImGui::SameLine();
 		ImGui::SetNextItemWidth(150.0f);
-		ImGui::Combo("Sort", &m_SortMode, sortModes, IM_ARRAYSIZE(sortModes));
+		ImGui::Combo("##Sort", &m_SortMode, sortModes, IM_ARRAYSIZE(sortModes));
+        ImGui::SameLine();
+        if (ImGui::Button("\xEF\x80\xA1##refresh")) ExecuteCommand(JFMRefreshCommandId);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Refresh source files and repeat analysis (F5)");
 
 		m_CurrentProject = m_Store->GetActiveProjectHandle();
 		const JFMProject project = m_Store->GetProjectSnapshot(m_CurrentProject);
@@ -393,6 +397,10 @@ namespace SST::Prototypes::JFM
 		if (ImGui::BeginPopupContextItem())
 		{
 			FocusItem(RenameTarget::Project, {});
+            if (ImGui::MenuItem("Refresh", "F5")) {
+                CommandContext context; context.Set("characteristic_ids",std::vector<CharacteristicId>{});
+                ExecuteCommand(JFMRefreshCommandId,std::move(context));
+            }
 			if (ImGui::MenuItem("Add Group"))
 				ExecuteCommand(JFMAddGroupCommandId);
 			if (ImGui::MenuItem("Add Series"))
@@ -632,7 +640,7 @@ namespace SST::Prototypes::JFM
 		const std::string name = characteristic ? characteristic->info.name : std::to_string(characteristicId);
 		const std::string shownName = characteristic ? displayName(characteristic->info.name, characteristic->info.metadata) : name;
 		const bool hasWarning = characteristic
-			&& (!characteristic->info.qc.warnings.empty()
+			&& (!characteristic->info.refreshWarning.empty() || !characteristic->info.qc.warnings.empty()
 				|| (!characteristic->info.sourcePath.Empty() && (!characteristic->data || characteristic->data->voltage.empty())));
 		const bool selected = containsId(state.selectedIds, characteristicId);
 		const std::string label = std::string(selected ? "[x] " : "[ ] ") + shownName + (hasWarning ? " [!]" : "") + "##" + std::to_string(characteristicId);
@@ -697,13 +705,17 @@ namespace SST::Prototypes::JFM
 			ImGui::EndDragDropSource();
 		}
 		if (hasWarning && ImGui::IsItemHovered())
-			ImGui::SetTooltip("Raw arrays unavailable; see Import Status.");
+			ImGui::SetTooltip("%s",characteristic->info.refreshWarning.empty()?"See Import Status for curve warnings.":characteristic->info.refreshWarning.c_str());
 		if (ImGui::BeginPopupContextItem())
 		{
 			FocusItem(RenameTarget::Characteristic, std::to_string(characteristicId));
 			const std::vector<CharacteristicId> targetIds = selected && state.selectedIds.size() > 1
 				? state.selectedIds
 				: std::vector<CharacteristicId>{characteristicId};
+            if (ImGui::MenuItem("Refresh", "F5")) {
+                CommandContext context; context.Set("characteristic_ids",targetIds);
+                ExecuteCommand(JFMRefreshCommandId,std::move(context));
+            }
 			if (ImGui::MenuItem("Delete"))
 			{
 				CommandContext context;

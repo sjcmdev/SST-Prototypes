@@ -275,6 +275,15 @@ NB_MODULE(sst_jfm, module)
     SST::PlotEditingPython::Bind<SST::Prototypes::JFM::JFMPlotDocument>(module);
 	using namespace SST::Prototypes::JFM;
 	module.attr("schema_version") = JFMProjectSchemaVersion;
+    module.def("refresh", [](std::optional<std::vector<CharacteristicId>> selection,bool force) {
+        SST::CommandContext context;
+        if (selection) context.Set("characteristic_ids",std::move(*selection));
+        context.Set("force",force);
+        const auto result=FitCommands()->Execute(SST::CommandID{JFMRefreshCommandId},std::move(context));
+        nb::dict response; response["ok"]=static_cast<bool>(result);
+        if (!result) response["error_code"]="refresh_command_failed";
+        return response;
+    },nb::arg("selection")=nb::none(),nb::arg("force")=false);
     module.def("set_temperature", [](ProjectHandle project, std::vector<CharacteristicId> ids, double kelvin) {
         nb::dict response;
         if (!std::isfinite(kelvin) || kelvin <= 0) { response["ok"]=false; response["error_code"]="invalid_temperature"; return response; }

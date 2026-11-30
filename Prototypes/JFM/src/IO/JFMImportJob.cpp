@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include "IO/JFMRefresh.hpp"
 
 #include "IO/JFMImportJob.hpp"
 
@@ -106,6 +107,8 @@ namespace SST::Prototypes::JFM
 			std::vector<std::string> groupWarnings = groupIndex == 0 ? allWarnings : std::vector<std::string>{};
 			for (const Path &path : group.paths)
 			{
+                std::optional<JFMSourceFingerprint> fingerprint;
+                try { fingerprint=ReadJFMSourceFingerprint(path); } catch (const std::exception&) { /* Import reports source errors below. */ }
 				auto result = bridge.ImportFiles(
 					{path},
 					m_Options,
@@ -130,7 +133,9 @@ namespace SST::Prototypes::JFM
 				records.reserve(records.size() + batch.characteristics.size());
 				for (JFMCharacteristic &characteristic : batch.characteristics)
 				{
-					records.emplace_back(JFMCharacteristicRecord{
+                    try { if (fingerprint==ReadJFMSourceFingerprint(path)) characteristic.info.sourceFingerprint=fingerprint; }
+                    catch (const std::exception&) { /* No baseline: the next refresh must read this file again. */ }
+                    records.emplace_back(JFMCharacteristicRecord{
 						std::move(characteristic.info),
 						CreateRef<const JFMCharacteristicData>(std::move(characteristic.data))});
 				}

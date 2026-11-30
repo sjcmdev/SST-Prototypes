@@ -8456,6 +8456,69 @@
       "sha256": "c2165b74efbbe928e9ad150404d9951d9684b8722eb97d3c5848c9066317211b",
       "count": 1,
       "reason": "Python binding edge: typed Arrhenius/light analysis inputs and results, temperature through the registered project edit command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+      "rule": "text-yaml",
+      "line": 384,
+      "code": "YAML::Node refreshSettingsNode(const JFMFitMonteCarloSettings& settings) {",
+      "sha256": "ef10bb2589508f94b1ca5d8fcb86e0421d404e6b2bfe3da402cb9c1d922e329e",
+      "count": 1,
+      "reason": "Project file edge: persisted typed refresh recipe and source fingerprint."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+      "rule": "text-yaml",
+      "line": 407,
+      "code": "std::optional<JFMFitMonteCarloSettings> readRefreshSettings(const YAML::Node& node) {",
+      "sha256": "4192f40d31572e64097119edfdc61f54a44a9619abd4b5688b8d0c6bee157316",
+      "count": 1,
+      "reason": "Project file edge: persisted typed refresh recipe and source fingerprint."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+      "rule": "text-yaml",
+      "line": 532,
+      "code": "YAML::Node node(YAML::NodeType::Map);",
+      "sha256": "b537eb7d37e86410ba847fbb54ddfad09c1a35bce90a1869988514d72ee148d7",
+      "count": 1,
+      "reason": "Project file edge: persisted typed refresh recipe and source fingerprint."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 283,
+      "code": "nb::dict response; response[\"ok\"]=static_cast<bool>(result);",
+      "sha256": "f580e585cdb65936cc1e6b6f85e9d072afe70378df0b7bd245ccf3dbdfae4d76",
+      "count": 1,
+      "reason": "Python binding edge: refresh selection converts at nanobind, delegates to the shared Core command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 286,
+      "code": "},nb::arg(\"selection\")=nb::none(),nb::arg(\"force\")=false);",
+      "sha256": "ff6f69efd25a850a10dcdc744d92dd7f8e431551deda99f21b11a6a507dbf280",
+      "count": 1,
+      "reason": "Python binding edge: refresh selection converts at nanobind, delegates to the shared Core command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 286,
+      "code": "},nb::arg(\"selection\")=nb::none(),nb::arg(\"force\")=false);",
+      "sha256": "ff6f69efd25a850a10dcdc744d92dd7f8e431551deda99f21b11a6a507dbf280",
+      "count": 1,
+      "reason": "Python binding edge: refresh selection converts at nanobind, delegates to the shared Core command."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 286,
+      "code": "},nb::arg(\"selection\")=nb::none(),nb::arg(\"force\")=false);",
+      "sha256": "ff6f69efd25a850a10dcdc744d92dd7f8e431551deda99f21b11a6a507dbf280",
+      "count": 1,
+      "reason": "Python binding edge: refresh selection converts at nanobind, delegates to the shared Core command."
     }
   ],
   "known-debt": [

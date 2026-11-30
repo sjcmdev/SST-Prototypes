@@ -270,7 +270,7 @@ namespace SST::Prototypes::JFM
 			value.selectedSeriesId,
 			value.selectedCharacteristicId,
 			value.selectedCharacteristicIds,
-			value.revision};
+			value.revision, value.prefitCurves, value.fitCurves, value.monteCarloResults};
 	}
 
 	std::optional<JFMProjectBundleSnapshot> JFMWorkspaceStore::CaptureProjectBundle(ProjectHandle handle) const
@@ -314,9 +314,10 @@ namespace SST::Prototypes::JFM
 		value.selectedCharacteristicId = snapshot.selectedCharacteristicId;
 		value.selectedCharacteristicIds = std::move(snapshot.selectedCharacteristicIds);
 		value.revision = snapshot.revision;
-		value.prefitCurves.clear();
-		value.fitCurves.clear();
-		value.monteCarloResults.clear();
+        m_NextRevision=std::max(m_NextRevision,value.revision+1);
+		value.prefitCurves = std::move(snapshot.prefitCurves);
+		value.fitCurves = std::move(snapshot.fitCurves);
+		value.monteCarloResults = std::move(snapshot.monteCarloResults);
 		for (auto &[id, generation] : value.prefitGenerations)
 		{
 			(void)id;
@@ -2258,3 +2259,16 @@ namespace SST::Prototypes::JFM
 		return value == info.metadata.end() || value->second.empty() ? std::nullopt : std::optional<std::string>{value->second};
 	}
 } // namespace SST::Prototypes::JFM
+
+namespace SST::Prototypes::JFM {
+void JFMWorkspaceStore::RememberAnalysisSettings(JFMCharacteristicRef ref,JFMFitMonteCarloSettings settings,bool monteCarlo,bool tunedStart) {
+    std::scoped_lock lock(m_Mutex);
+    auto document=findDocumentLocked(ref.project);
+    if (!document) return;
+    auto info=findInfoLocked(document->get(),ref.characteristic);
+    if (info) {
+        if (monteCarlo) info->get().lastMonteCarloSettings=std::move(settings);
+        else { info->get().lastFitSettings=std::move(settings); info->get().lastFitUsedTunedStart=tunedStart; }
+    }
+}
+}

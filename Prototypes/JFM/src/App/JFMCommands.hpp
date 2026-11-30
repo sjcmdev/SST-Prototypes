@@ -18,6 +18,9 @@ namespace SST
 
 namespace SST::Prototypes::JFM
 {
+    inline constexpr const char *JFMRefreshCommandId = "jfm.data.refresh";
+    inline constexpr const char *JFMForceRefreshCommandId = "jfm.data.force_refresh";
+    inline constexpr const char *JFMAutoRefreshCommandId = "jfm.data.auto_refresh";
     inline constexpr const char *JFMExportMonteCarloTsvCommandId = "jfm.export.mc_samples_tsv";
 	inline constexpr const char *JFMApplyProjectEditCommandId = "jfm.project.apply_edit";
     inline constexpr const char *JFMSetTemperatureCommandId = "jfm.characteristic.set_temperature";
@@ -73,4 +76,5 @@ namespace SST::Prototypes::JFM
 
 	[[nodiscard]] Unique<ICommand> CreateJFMProjectEditCommand(Ref<JFMWorkspaceStore> workspace, JFMProjectEditRequest request);
 	void RegisterJFMCommands(JFMCommandRegistrationContext context);
+    void RegisterJFMRefreshCommands(const JFMCommandRegistrationContext& context);
 } // namespace SST::Prototypes::JFM

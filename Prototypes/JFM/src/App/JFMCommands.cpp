@@ -993,6 +993,7 @@ namespace SST::Prototypes::JFM
 				}};
 			});
 
+        RegisterJFMRefreshCommands({eventBus,registry,resolver,workspace,settings,importDialog});
 		registerCommand(
 			registry,
 			CommandMeta{CommandID{JFMCopyTreeItemCommandId}, "Copy Project Tree Item", "JFM", "Copy the focused project tree item.", {}, CommandFlags::None},
