@@ -129,6 +129,7 @@ void WorkspacePanel::StartPythonFormula(pl::Id column,const std::string& source,
     PythonRequest request;request.action=previewOnly?PythonAction::Preview:PythonAction::Formula;
     request.column=column;request.worksheet=doc.project->object(column).parent;request.source=source;
     if(metadata==column && valuesDialog) {
+        if(!previewOnly)request.columns=metadataColumns;
         request.formula.rowFrom=rowFrom;request.formula.rowTo=rowTo;request.formula.recalculate=static_cast<pl::RecalculateMode>(recalculate);
         request.formula.excludeMasked=true;request.formula.excludeFiltered=excludeFiltered;
     } else request.formula=std::get<pl::Column>(doc.project->object(column).data).formula.value_or(pl::Formula{});

@@ -8357,6 +8357,15 @@
                       "sha256":  "e533bf04d247c501a8c16d3463452b35cca5fa97dd2a7b9adba5925b138cc04b",
                       "count":  1,
                       "reason":  "orp2 global plot defaults file edge: TextFileIO load/save only; runtime appearance edits remain typed."
+                  },
+                  {
+                      "file":  "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule":  "python",
+                      "line":  191,
+                      "code":  "RecordPython(\"project.by_id(\"+std::to_string(id)+\").set_values(\"+PythonString(work-\u003erequest.source)+\", mode=\u0027python\u0027)\");",
+                      "sha256":  "4f734464d42a38ce087956b3e6e4ebac56a8072ef94782e55daef5cd61327c2f",
+                      "count":  1,
+                      "reason":  "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
                   }
               ],
     "known-debt":  [

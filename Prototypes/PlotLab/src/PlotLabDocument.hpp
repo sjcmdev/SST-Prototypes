@@ -67,6 +67,7 @@ namespace SST::Prototypes::PlotLab
     enum class PythonAction { Script, Console, Formula, Preview, Completion, Parameters };
     enum class PythonErrorCode { None, Execution, Cancelled, Timeout, Conflict };
     struct PythonRequest {
+        std::vector<pl::Id> columns;
         PythonAction action = PythonAction::Script;
         std::string source;
         pl::Id worksheet = 0, column = 0;
