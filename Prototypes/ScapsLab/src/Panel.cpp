@@ -1581,7 +1581,7 @@ bool Panel::Defects(ProjectDraft &draft,bool sheet) {
     constexpr bool sheet=std::is_same_v<D,scaps_core::ProjectInterfaceDefect>;
     if(w->pendingDefect>=0 && w->pendingSheet==sheet){selectedDefect=w->pendingDefect;w->pendingDefect=-1;}
     if(ImGui::Button("Add defect")){selectedDefect=AddDraftDefect(draft,selected,sheet);changed=true;++gesture;}
-    const auto idOf=[&](int i)->const std::string& {if constexpr(sheet)return defects[i].id;else return draft.layers[selected].defects[i].id;};
+    const auto idOf=[&](int i)->const std::string& {if constexpr(std::is_same_v<D,scaps_core::ProjectInterfaceDefect>)return defects[i].id;else return draft.layers[selected].defects[i].id;};
     std::vector<int> indices;for(int i=0;i<int(defects.size());++i) {if constexpr(sheet){if(defects[i].left_layer_index==selected)indices.push_back(i);}else indices.push_back(i);}
     if(indices.empty()) {ImGui::TextUnformatted("No defects on this object.");return changed;}
     if(std::find(indices.begin(),indices.end(),selectedDefect)==indices.end()) selectedDefect=indices.front();
