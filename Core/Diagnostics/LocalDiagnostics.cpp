@@ -34,6 +34,8 @@ Path DiagnosticsDirectory() {
     if(const auto* root = _wgetenv(L"SST_DIAGNOSTICS_ROOT"); root && *root) return Path::FromResolved(std::filesystem::absolute(std::filesystem::path(root)));
     wchar_t executable[32768]{};
     GetModuleFileNameW(nullptr, executable, 32768);
+    if(const auto* portable = _wgetenv(L"SST_PORTABLE_ROOT"); portable && *portable)
+        return Path::FromResolved(std::filesystem::absolute(std::filesystem::path(portable)) / std::filesystem::path(executable).stem() / L"diagnostics");
     const auto* local = _wgetenv(L"LOCALAPPDATA");
     return Path::FromResolved((local ? std::filesystem::path(local) : FileSystem::TempDirectoryPath()) / L"SemiconductorStudio" / std::filesystem::path(executable).stem() / L"diagnostics");
 #else
