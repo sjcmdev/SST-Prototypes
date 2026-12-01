@@ -28,6 +28,8 @@ namespace SST::Prototypes::JFM
         unsigned char *pixels;int width,height;io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
         {
             JFMPlotDocument doc;const double x[]={1,2,3},y[]={2,4,6};
+            doc.font.Get("DejaVu Sans",{},400,8*96.f/72);
+            io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
             ImGui::NewFrame();ImGui::SetNextWindowSize({900,700});ImGui::Begin("Saved graph");
             EXPECT_FALSE(RenderStoredPlotDocument(doc));
             doc.BeginFrame();doc.SetSeries({"Saved scatter###cached",{x,y,3}});doc.EndFrame({});

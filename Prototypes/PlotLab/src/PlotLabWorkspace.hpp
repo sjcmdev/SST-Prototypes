@@ -9,6 +9,7 @@
 #include <set>
 #include <sst/ui/Worksheet/ColumnMenu.hpp>
 #include <imgui.h>
+#include <sst/plotlab/host/PlotFont.hpp>
 
 namespace SST::Prototypes::PlotLab
 {
@@ -157,6 +158,7 @@ namespace SST::Prototypes::PlotLab
         bool graphDialog = false;
         struct MaskPreview { std::weak_ptr<pl::Project> owner; std::uint64_t revision=0; std::vector<double> x,y; };
         std::map<pl::Id,MaskPreview> maskPreviews;
+        std::map<pl::Id,PlotFont> graphFonts;
         std::map<pl::Id, std::vector<std::pair<pl::Id, std::uint64_t>>> graphSources;
         struct SheetView {
             std::set<pl::Id> columns;

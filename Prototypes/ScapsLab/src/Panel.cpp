@@ -39,6 +39,22 @@ void Panel::BeginAxes(const char* key,const char* x,const char* y,plot::AxisScal
     state.editor.undo=[owner=w] {(void)owner->ApplyHistory(false);};
     state.editor.redo=[owner=w] {(void)owner->ApplyHistory(true);};
     state.dataChanged=state.dataRevision!=w->Current().plotDataRevision;state.dataRevision=w->Current().plotDataRevision;
+    auto migrated=w->plotSettings->object(state.layer);
+    auto& settings=std::get<pl::Layer>(migrated.data);
+    const auto legacy=w->Current().plotViews.find(std::to_string(view)+"."+key);
+    if(!settings.spec.customAxes && legacy!=w->Current().plotViews.end() && legacy->second.saved) {
+        const auto& saved=legacy->second;
+        settings.spec.customAxes=true;settings.spec.x.label=x;settings.spec.y.label=y;
+        const auto restore=[](auto& axis,int flags,int scale,double lo,double hi) {
+            axis.reverse=(flags&ImPlotAxisFlags_Invert)!=0;axis.grid=(flags&ImPlotAxisFlags_NoGridLines)==0;
+            axis.scale=scale==ImPlotScale_Log10?plot::AxisScale::Log10:plot::AxisScale::Linear;
+            axis.range=std::array<double,2>{lo,hi};axis.restoreRange=axis.range;axis.rescale=plot::RescaleMode::Restore;
+        };
+        restore(settings.spec.x,saved.xFlags,saved.xScale,saved.ranges.minX,saved.ranges.maxX);
+        restore(settings.spec.y,saved.yFlags,saved.yScale,saved.ranges.minY,saved.ranges.maxY);
+        settings.view.viewport=saved.ranges;
+        w->plotSettings->change("Migrate native plot axes",{std::move(migrated)}).apply(*w->plotSettings);
+    }
     const auto& layer=std::get<pl::Layer>(w->plotSettings->object(state.layer).data);
     state.spec=layer.spec;state.view=layer.view;
     if(!layer.spec.customAxes) {state.spec.x.label=x;state.spec.y.label=y;state.spec.x.scale=xs;state.spec.y.scale=ys;}

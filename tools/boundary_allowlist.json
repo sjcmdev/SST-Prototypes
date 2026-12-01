@@ -1117,9 +1117,9 @@
                       "file":  "Core/ScientificRuntime/Python/PythonInterpreter.cpp",
                       "rule":  "python",
                       "line":  68,
-                      "code":  "m_MainThreadState = PyEval_SaveThread();",
-                      "sha256":  "ad63abac1cf634014d27c0df57c1fb3d6ae669cb4aa53c51f681ebdefd4e7f34",
-                      "count":  1,
+                      "code":  "m_MainThreadState = PyGILState_Check() ? PyEval_SaveThread() : PyGILState_GetThisThreadState();",
+                      "sha256":  "1d3b09cadca45f800077e11064764b33da500bc8a95f0a030d679b10e6812ca5",
+                      "count":  3,
                       "reason":  "Embedded interpreter runtime owns Python lifetime/GIL and script execution."
                   },
                   {

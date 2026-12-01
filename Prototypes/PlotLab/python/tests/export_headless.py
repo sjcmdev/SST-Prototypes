@@ -21,8 +21,9 @@ editor = _sst_plotlab.PlotSession(project.read_text(encoding="utf-8"))
 layer = session._session.ids(5, graph.id)[0]
 assert editor.edit(layer, dict(action="legend", legend=dict(visible=True, outside=True, position=4)))["ok"]
 options = dict(format="png", width_mm=80., height_mm=60., dpi=254., quality=89,
-               pixels=False, transparent=False, as_shown=False, background=[1., 1., 1.])
-for format in ("png", "svg", "pdf", "eps", "jpeg", "tiff", "bmp", "webp"):
+               pixels=False, as_shown=False, transparent=False, background=[1., 1., 1.])
+for format in ("png", "svg", "pdf", "eps", "emf", "jpeg", "tiff", "bmp", "webp"):
+
     options.update(format=format, transparent=format in ("png", "tiff"))
     destination = root / ("graph." + format)
     result = editor.export_graph(graph.id, str(destination), options)
