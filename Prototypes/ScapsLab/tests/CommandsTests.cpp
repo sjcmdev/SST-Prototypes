@@ -210,8 +210,8 @@ TEST(CommandAdapter, DispatchReachesTheTypedCommandsAndKeepsTheReplyShape) {
     EXPECT_EQ(notRunning.at("error").at("code"), "command_rejected");EXPECT_EQ(notRunning.at("error").at("message"), "No running job");
     const auto typed = w.Exec(Cmd::Cancel::With()); // the typed API gives the same reply
     EXPECT_EQ(typed, notRunning);
-    EXPECT_EQ(w.Dispatch({{"operation", "device_select"}, {"device_id", "zz"}}).at("error").at("message"), "Unknown device_id: zz");
-    EXPECT_EQ(w.Exec(Cmd::SelectDevice::Make("zz")).at("error").at("message"), "Unknown device_id: zz");
+    EXPECT_EQ(w.Dispatch({{"operation", "device_select"}, {"device_id", "zz"}}).at("error").at("message"), "Command 'scapslab.device_select': Unknown device_id: zz");
+    EXPECT_EQ(w.Exec(Cmd::SelectDevice::Make("zz")).at("error").at("message"), "Command 'scapslab.device_select': Unknown device_id: zz");
     EXPECT_TRUE(w.Exec(Cmd::EditProject::With({{"name", "Typed"}})).at("ok").get<bool>());EXPECT_EQ(w.project.name, "Typed");
 }
 TEST(CommandAdapter, TypedRunProducesTheSameResultAsJson) {

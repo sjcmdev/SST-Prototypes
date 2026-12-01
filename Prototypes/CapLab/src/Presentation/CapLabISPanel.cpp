@@ -1,3 +1,5 @@
+#include "sst/plotlab/host/PlotEditing.hpp"
+#include "sst/plotlab/host/GraphExportUi.hpp"
 #include "Presentation/CapLabPrototypePanel.hpp"
 #include "Domain/CapLabAnalysis.hpp"
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
@@ -12,9 +14,9 @@ void CapLabPrototypePanel::RenderIS() {
         ImGui::SetNextItemOpen(std::string_view(gallery) == "IS", ImGuiCond_Once);
     if (!ImGui::CollapsingHeader("IS / CircuitCore schematic")) return;
     ImGui::PushID("IS");
-    auto &p=state->document.project;
-    if (circuitDocument!=state->document.path.Utf8()) {
-        circuitDocument=state->document.path.Utf8();
+    auto &p=state->Document().project;
+    if (circuitDocument!=std::to_string(state->workspace.active)) {
+        circuitDocument=std::to_string(state->workspace.active);
         circuitAutoReady=circuitRecalc=false;
     }
     if (std::getenv("SST_CAPLAB_GALLERY_SECTION") && !selectedCircuit && !p.circuits.empty())
@@ -29,22 +31,30 @@ void CapLabPrototypePanel::RenderIS() {
         ImGui::SeparatorText("Create circuit");
         sst::ui::widgets::Text("Circuit name", name, sizeof(name));
         sst::ui::widgets::Text("Topology", topology, sizeof(topology));
-        static pl::Id sample=0;
-        if (sst::ui::widgets::BeginCombo("Circuit sample", sample ? std::to_string(sample).c_str() : "Select sample")) {
-            for (const auto &s : p.samples) if (ImGui::Selectable(s.name.c_str(),sample==s.id)) sample=s.id;
+        auto &sample=state->Document().selectedSample;
+        static std::uint64_t selectionProject = 0;
+        if (selectionProject != state->workspace.active) { selectionProject=state->workspace.active; }
+        static char sampleName[128]="Simulation";
+        if (sample && std::none_of(p.samples.begin(),p.samples.end(),[&](const auto &s) {return s.id==sample;})) sample=0;
+        if (sst::ui::widgets::BeginCombo("Circuit sample", sample ? SelectionLabel(p,sample).c_str() : "New sample")) {
+            if (ImGui::Selectable("New sample",!sample)) sample=0;
+            for (const auto &s : p.samples) if (ImGui::Selectable((s.name+"##"+std::to_string(s.id)).c_str(),sample==s.id)) SelectObject("sample",s.id);
             sst::ui::widgets::EndCombo();
         }
+        if (!sample) sst::ui::widgets::Text("New sample name",sampleName,sizeof(sampleName));
         if (ImGui::Button("Create circuit")) {
             const auto old=p.circuits.size();
-            edit({{"action","create"},{"sample_id",sample},{"name",name},{"topology",topology}});
-            if (p.circuits.size()>old) { selectedCircuit=p.circuits.back().at("id"); circuitMeasurement=0; circuitRecalc=false; circuitAutoReady=false; circuitEditor.reset(); }
+            Json request{{"action","create"},{"name",name},{"topology",topology}};
+            if (sample) request["sample_id"]=sample; else request["sample_name"]=sampleName;
+            edit(std::move(request));
+            if (p.circuits.size()>old) { selectedCircuit=p.circuits.back().at("id"); SelectObject("circuit",selectedCircuit); circuitMeasurement=0; circuitRecalc=false; circuitAutoReady=false; circuitEditor.reset(); }
         }
         ImGui::Spacing(); ImGui::SeparatorText("Schematic and parameters");
         auto selected=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.at("id")==selectedCircuit;});
         if (sst::ui::widgets::BeginCombo("Schematic", selected==p.circuits.end() ? "Select circuit" : selected->at("name").get<std::string>().c_str())) {
             for (const auto &c : p.circuits) {
                 ImGui::PushID(std::to_string(c.at("id").get<pl::Id>()).c_str());
-                if (ImGui::Selectable(c.at("name").get<std::string>().c_str(),c.at("id")==selectedCircuit)) { selectedCircuit=c.at("id"); circuitMeasurement=0; circuitRecalc=false; circuitAutoReady=false; circuitEditor.reset(); }
+                if (ImGui::Selectable(c.at("name").get<std::string>().c_str(),c.at("id")==selectedCircuit)) { selectedCircuit=c.at("id"); SelectObject("circuit",selectedCircuit); circuitMeasurement=0; circuitRecalc=false; circuitAutoReady=false; circuitEditor.reset(); }
                 ImGui::PopID();
             }
             sst::ui::widgets::EndCombo();
@@ -68,39 +78,62 @@ void CapLabPrototypePanel::RenderIS() {
             }
             // Commands replace the project; never retain JSON iterators across one.
             selected=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.at("id")==selectedCircuit;});
+            ImGui::Spacing(); ImGui::SeparatorText("Model-only simulation");
+            static double startHz=.1, stopHz=1e6, modelTemperature=300., modelBias=0.;
+            static int density=20, gridMode=0;
+            static std::string explicitHz="[1, 10, 100, 1000]";
+            sst::ui::widgets::Combo("Frequency grid",&gridMode,"Log sweep\0Explicit list\0");
+            if (gridMode==0) {
+                sst::ui::widgets::LogValue("Sweep start [Hz]",&startHz);
+                sst::ui::widgets::LogValue("Sweep stop [Hz]",&stopHz);
+                sst::ui::widgets::Int("Points per decade",&density,1,1,1200);
+            } else sst::ui::widgets::Text("Frequency list [Hz] (JSON)",&explicitHz);
+            sst::ui::widgets::Double("Model temperature [K]",&modelTemperature,.1f);
+            sst::ui::widgets::Double("Model bias [V]",&modelBias,.01f);
+            ImGui::TextWrapped("1..1201 points. Same-sample measurements overlay on their own grids and retain their T / bias.");
+            ImGui::BeginDisabled(state->activeJob!=0);
+            const bool simulateModel=ImGui::Button("Preview model IS");
+            if (simulateModel) {modelAutoReady=true; circuitRecalc=false; circuitAutoReady=false;}
+            ImGui::EndDisabled();
+            if (modelAutoReady) {
+                Json settings{{"type","Circuit"},{"circuit_id",selectedCircuit},{"temperature_K",modelTemperature},{"bias_V",modelBias}};
+                if (gridMode==0) settings["frequency_sweep"]={{"start_Hz",startHz},{"stop_Hz",stopHz},{"points_per_decade",density}};
+                else settings["frequency_Hz"]=Json::parse(explicitHz);
+                PreviewAfterEdit(settings,simulateModel);
+            }
             ImGui::Spacing(); ImGui::SeparatorText("Measurement and simulation");
             if (sst::ui::widgets::BeginCombo("IS measurement", circuitMeasurement ? std::to_string(circuitMeasurement).c_str() : "Select sweep")) {
                 auto item=[&](pl::Id id) {
-                    const auto m=AnalysisMeasurement(p,id);
-                    if (m.at("kind")!="FrequencySweep" || m.at("sample_id")!=selected->at("sample_id")) return;
-                    const auto label=std::to_string(id)+" / "+m.at("temperature_K").dump()+" K";
-                    if (ImGui::Selectable(label.c_str(),id==circuitMeasurement)) {circuitMeasurement=id; circuitRecalc=true; circuitAutoReady=false;}
+                    const auto m=AnalysisMeasurement(p,id,false);
+                    if (m.metadata.at("kind")!="FrequencySweep" || m.metadata.at("sample_id")!=selected->at("sample_id")) return;
+                    const auto label=std::to_string(id)+" / "+m.metadata.at("temperature_K").dump()+" K";
+                    if (ImGui::Selectable(label.c_str(),id==circuitMeasurement)) {SelectObject("measurement",id); circuitMeasurement=id; circuitRecalc=true; circuitAutoReady=false;}
                 };
                 for (const auto &m : p.sweeps) item(m.id);
                 for (const auto &m : p.measurements) item(m.at("id").get<pl::Id>());
                 sst::ui::widgets::EndCombo();
             }
             if (circuitMeasurement) {
-                const auto m=AnalysisMeasurement(p,circuitMeasurement);
-                Json settings{{"type","Circuit"},{"measurement_id",circuitMeasurement},{"circuit_id",selectedCircuit}};
-                if (!m.contains("temperature_K") || m.at("temperature_K").is_null()) {
+                const auto m=AnalysisMeasurement(p,circuitMeasurement,false);
+                Json settings{{"preview",true},{"type","Circuit"},{"measurement_id",circuitMeasurement},{"circuit_id",selectedCircuit}};
+                if (!m.metadata.contains("temperature_K") || m.metadata.at("temperature_K").is_null()) {
                     if (sst::ui::widgets::Double("Confirm measurement temperature [K]", &confirmedTemperature, .01f, "%.6g")) circuitRecalc=true;
                     settings["temperature_K"]=confirmedTemperature;
-                } else ImGui::Text("Measured temperature: %s K",m.at("temperature_K").dump().c_str());
-                if (!m.contains("bias_V") || m.at("bias_V").is_null()) {
+                } else ImGui::Text("Measured temperature: %s K",m.metadata.at("temperature_K").dump().c_str());
+                if (!m.metadata.contains("bias_V") || m.metadata.at("bias_V").is_null()) {
                     if (sst::ui::widgets::Double("Confirm measurement bias [V]", &confirmedBias, .01f, "%.6g")) circuitRecalc=true;
                     settings["bias_V"]=confirmedBias;
-                } else ImGui::Text("Measured bias: %s V",m.at("bias_V").dump().c_str());
+                } else ImGui::Text("Measured bias: %s V",m.metadata.at("bias_V").dump().c_str());
                 ImGui::TextUnformatted("Exact measured frequencies; edits automatically resimulate the selected sweep in a cancellable Core job.");
                 ImGui::BeginDisabled(state->activeJob!=0);
-                const bool measuredConditions=m.contains("temperature_K") && !m.at("temperature_K").is_null() &&
-                    m.contains("bias_V") && !m.at("bias_V").is_null();
+                const bool measuredConditions=m.metadata.contains("temperature_K") && !m.metadata.at("temperature_K").is_null() &&
+                    m.metadata.contains("bias_V") && !m.metadata.at("bias_V").is_null();
                 if (!measuredConditions && !circuitAutoReady) ImGui::TextWrapped("Confirm unknown T / bias with Simulate IS before automatic recalculation.");
                 if (circuitRecalc && (measuredConditions || circuitAutoReady) && !state->activeJob && !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
                     circuitRecalc=false; state->analysisOptions=settings;
                     (void)commands->Execute(CommandID{"caplab.analyze"});
                 }
-                if (ImGui::Button("Simulate IS")) {circuitAutoReady=true; circuitRecalc=false; state->analysisOptions=settings; (void)commands->Execute(CommandID{"caplab.analyze"});}
+                if (ImGui::Button("Simulate IS")) {modelAutoReady=false; circuitAutoReady=true; circuitRecalc=false; state->analysisOptions=settings; (void)commands->Execute(CommandID{"caplab.analyze"});}
                 ImGui::EndDisabled();
                 ImGui::Spacing(); ImGui::SeparatorText("Fit parameters and bounds");
                 if (fitCircuit!=selectedCircuit || ImGui::Button("Reset fit parameters from schematic")) {
@@ -164,13 +197,13 @@ void CapLabPrototypePanel::RenderIS() {
                 ImGui::PushID("Draft plots");
                 RenderISTabs(draft,a,fitView);
                 ImGui::PopID();
-                ImGui::BeginDisabled(state->analysisRevision!=state->document.revision);
+                ImGui::BeginDisabled(state->analysisRevision!=state->Document().revision);
                 if (ImGui::Button("Accept fit (Undo)")) (void)commands->Execute(CommandID{"caplab.accept_analysis"});
                 ImGui::EndDisabled();
                 ImGui::SameLine(); if (ImGui::Button("Discard fit draft")) (void)commands->Execute(CommandID{"caplab.cancel"});
             }
         }
-        for (const auto &a : p.analyses) if (a.at("type")=="Circuit") {
+        for (const auto &a : p.analyses) if (a.at("type")=="Circuit" && AnalysisSample(a)==state->Document().selectedSample) {
             ImGui::PushID(std::to_string(a.at("id").get<pl::Id>()).c_str());
             ImGui::Text("IS %llu: %s / T=%s K / bias=%s V",a.at("id").get<pl::Id>(),a.at("status").get<std::string>().c_str(),a.at("temperature_K").dump().c_str(),a.at("bias_V").dump().c_str());
             if (a.contains("score")) ImGui::Text("Score %.9g / %s",a.at("score").get<double>(),a.at("stop_status").get<std::string>().c_str());
@@ -194,15 +227,16 @@ void CapLabPrototypePanel::RenderIS() {
 namespace SST::Prototypes::CapLab {
 void CapLabPrototypePanel::RenderISTabs(Project& project, const Json& analysis, sst::ui::plot::PlotViewState& viewState) {
     const auto& graphs=analysis.at("graphs");
-    if (graphs.size()<7) return;
+    if (graphs.size()<5) return;
     const auto analysisId=analysis.at("id").get<pl::Id>();
-    ImGui::PushID(state->document.path.Utf8().c_str());
+    ImGui::PushID(std::to_string(state->workspace.active).c_str());
     ImGui::PushID(std::to_string(analysisId).c_str());
     const auto current=project.engine->object(project.graph).name;
     const bool selectTab=isPlotAnalysis!=analysisId || isPlotGraph!=project.graph;
     isPlotAnalysis=analysisId;
     const auto sample=SelectionLabel(project,analysis.at("sample_id"));
-    const auto measurement=analysis.at("inputs").at(0).at("id").get<pl::Id>();
+    const bool modelOnly=analysis.value("grid_source",std::string("measurement"))=="model";
+    const auto measurement=modelOnly ? pl::Id{0} : analysis.at("inputs").at(0).at("id").get<pl::Id>();
     bool refitPlot=false;
     auto render=[&](std::size_t index, float height) {
         const auto graph=graphs.at(index).get<pl::Id>();
@@ -215,16 +249,16 @@ void CapLabPrototypePanel::RenderISTabs(Project& project, const Json& analysis, 
             series.push_back(std::move(entry));
         }
         // The two residual components share frequency and units, so overlay them.
-        if (index==5) {
+        if (index==5 && !series.empty()) {
             const auto other=project.engine->children(graphs.at(6).get<pl::Id>()).at(0);
-            series.front().id="Re residual";
+            series.front().id="Re residual###"+sst::ui::plot::SeriesKey(series.front().id);
             for (auto id : project.engine->children(other)) {
-                auto entry=project.engine->series(id); entry.id="Im residual";
+                auto entry=project.engine->series(id); entry.id="Im residual###"+entry.id;entry.style.legend=false;
                 entry.style.color={.85f,.25f,.12f,1}; series.push_back(std::move(entry));
             }
         }
         std::vector<double> x,y;
-        if (residualOverlay && index<3) {
+        if (residualOverlay && index<3 && !modelOnly) {
             const auto& re=analysis.at("residual_ReZ_Ohm");
             const auto& im=analysis.at("residual_ImZ_Ohm");
             for (std::size_t i=0;i<re.size();++i) {
@@ -235,35 +269,68 @@ void CapLabPrototypePanel::RenderISTabs(Project& project, const Json& analysis, 
                 y.push_back(index==0 ? -j : index==1 ? std::hypot(r,j) : std::atan2(j,r)*180/std::acos(-1.));
             }
             auto entry=series.front(); entry.id=index==0 ? "residual (model - measured)" : index==1 ? "|delta Z| (model - measured)" : "arg(delta Z) (model - measured)";
-            entry.data={x.data(),y.data(),x.size()}; entry.style.color={.3f,.75f,.4f,1};
+            entry.style.legend=false; entry.data={x.data(),y.data(),x.size()}; entry.style.color={.3f,.75f,.4f,1};
             series.push_back(std::move(entry));
         }
-        ImGui::PushID(static_cast<int>(index));
+        ImGui::PushID(std::to_string(graph).c_str());
         if (refitPlot) ImPlot::SetNextAxesToFit();
-        const auto scale=RenderISPlot("##IS",spec,series.data(),series.size(),index==2 ? bodePhaseView : viewState,ImVec2(-1,height));
-        if (spec.equalAspect) ImGui::Text("Equal scale: X %.9g px/Ohm | Y %.9g px/Ohm",scale.xPixelsPerOhm,scale.yPixelsPerOhm);
+        auto &currentView=index==2 ? bodePhaseView : viewState;
+        if (!currentView.viewport) currentView=std::get<pl::Layer>(project.engine->object(layer).data).view;
+        auto& editor=plotEditors[graph];
+        editor.layer=layer;
+        if(editor.details) editor.context=pl::describePlotDetails(*project.engine,layer);
+        else editor.context.graph=0;
+        const auto& page=std::get<pl::Graph>(project.engine->object(graph).data);
+        editor.context.page={page.widthMm,page.heightMm,page.background};
+        editor.source=[owner=state](pl::Id sheet) {return pl::describePlotSource(*owner->Document().project.engine,sheet);};
+        editor.undo=[history=state->undo] {(void)history->Undo();};
+        editor.redo=[history=state->undo] {(void)history->Redo();};
+        ConfigurePlotLayout(*project.engine,layer,editor);
+        editor.layoutEditable=&project==&state->Document().project;
+        BindGraphExport(editor,CapLabGraphExportSource(*state,graph));
+        const auto preview=sst::ui::plot::InteractivePreview({ImGui::GetContentRegionAvail().x,height});
+        ImGui::PushFont(nullptr, 0);
+        RenderISPlot("##IS",spec,series.data(),series.size(),currentView,preview.size,&editor,preview.metrics);
+        ImGui::PopFont();
+        if (&project==&state->Document().project) {
+            state->graphViews[graph]=currentView;
+            state->StoreGraphView(graph,currentView);
+            for (const auto& edit:editor.pending) {
+                const auto result=ExecuteCapLabPlotEdit(*state,layer,edit);
+                if (!result) editor.error=state->status=result.Error().technicalDetails;
+            }
+            currentView=state->GraphView(graph);
+        }
+        editor.pending.clear();
         ImGui::PopID();
     };
     if (ImGui::BeginTabBar("IS views")) {
         struct Tab {const char* label; std::size_t index;};
         for (const auto tab : {Tab{"Nyquist",0},Tab{"Bode",1},Tab{"Residuals",5},Tab{"C-f",3},Tab{"G/omega-f",4}}) {
+            if (modelOnly && tab.index==5) continue;
             const bool selected=tab.index==0 ? current=="Nyquist" : tab.index==1 ? current.starts_with("Bode") :
                 tab.index==5 ? current.ends_with("residual") : current==tab.label;
             if (ImGui::BeginTabItem(tab.label,nullptr,selectTab && selected ? ImGuiTabItemFlags_SetSelected : 0)) {
                 const auto graph=graphs.at(tab.index).get<pl::Id>();
-                if (isPlotGraph!=graph) {viewState={}; fitView={}; bodePhaseView={};}
+                if (isPlotGraph!=graph) {
+                    if (&project==&state->Document().project) {
+                        state->ShowGraph(graph); viewState=state->GraphView(graph);
+                        bodePhaseView=state->GraphView(graphs.at(2));
+                    } else {viewState={}; bodePhaseView={};}
+                    fitView={};
+                }
                 project.graph=graph; isPlotGraph=graph;
-                auto measurementLabel=SelectionLabel(project,measurement);
+                auto measurementLabel=modelOnly ? std::string("Model only") : SelectionLabel(project,measurement);
                 if (const auto temperature=measurementLabel.rfind(", T = "); temperature!=std::string::npos) measurementLabel.resize(temperature);
                 const std::string title=(measurementLabel==sample ? measurementLabel : sample+" / "+measurementLabel)+
                     ", T = "+analysis.at("temperature_K").dump()+" K \u2014 "+tab.label;
-                if (&project==&state->document.project) {
+                if (&project==&state->Document().project) {
                     auto window=GetState();
                     if (window.shortName!=title) {window.shortName=title; window.longName=title; ApplyState(window);}
                 } else ImGui::TextWrapped("%s — fit draft",title.c_str());
-                if (tab.index<3) refitPlot=sst::ui::widgets::Checkbox("Residual overlay (model - measured)",&residualOverlay);
+                if (tab.index<3 && !modelOnly) refitPlot=sst::ui::widgets::Checkbox("Residual overlay (model - measured)",&residualOverlay);
                 if (ImGui::Button("Fit plot")) refitPlot=true;
-                const float available=std::max(220.f,ImGui::GetContentRegionAvail().y-65);
+                const float available=std::max(1.f,ImGui::GetContentRegionAvail().y-ImGui::GetStyle().FramePadding.y*2);
                 if (tab.index==1) {
                     ImGui::TextUnformatted("Magnitude |Z|"); render(1,available*.5f-16);
                     ImGui::TextUnformatted("Phase (deg)"); render(2,available*.5f-16);

@@ -7,8 +7,8 @@
 #include "Core/Presentation/EditorLayer.hpp"
 #include "Panel.hpp"
 #include "ToolWindows.hpp"
-#include "Core/Presentation/PlotTransferUi.hpp"
-#include "Core/Presentation/EditablePlotWindow.hpp"
+#include "sst/plotlab/host/PlotTransferUi.hpp"
+#include "sst/plotlab/host/EditablePlotWindow.hpp"
 #include "Core/Platform/ProcessRunner.hpp"
 #include "PlotUi.hpp"
 #include "Io.hpp"
@@ -122,6 +122,7 @@ class ScapsCloseGuard final : public Layer {
     }
 public:
     ScapsCloseGuard(Application &app,ScapsLab::Workflow &w,std::vector<Ref<ScapsLab::Panel>> panels):Layer("ScapsLab file actions"),app(app),w(w),panels(std::move(panels)) {
+        PlotRaster::Start();
         PlotTransferUi::Host host;
         host.active=[this]{return this->w.plotSession.activePlot;};
         host.names=[this](int scope){transferScope=scope;std::vector<std::string> names;auto& s=this->w.plotSession;
@@ -139,7 +140,7 @@ public:
             if(transferScope==2 && out.size()!=transferRequested.size())throw std::runtime_error("Some selected plots have no current data; activate them and try again");
             if(out.empty())throw std::runtime_error("No rendered plot data in the selected scope");return out;};
         host.open=[this](auto snapshot){auto window=CreateRef<EditablePlotWindow>(std::move(snapshot));this->app.GetEditorLayer().RegisterWindow(window);
-            window->onActivated=[this,weak=WeakRef<EditablePlotWindow>(window)]{if(auto p=weak.lock()){auto& s=this->w.plotSession;s.activePlot=p->GetTitle();s.activePlotWindow=ImGui::GetCurrentWindow()->ID;s.externalSnapshot=[weak]{auto p=weak.lock();return p?p->Capture():std::shared_ptr<const PlotSnapshot>{};};}};
+            window->onActivated=[this,weak=WeakRef<EditablePlotWindow>(window)]{if(auto p=weak.lock()){auto& s=this->w.plotSession;s.activePlot=p->GetTitle();s.activePlotWindow=ImGui::GetCurrentWindow()->ID;s.externalSnapshot=[weak]{auto p=weak.lock();return p?p->Capture():std::shared_ptr<const sst::plotlab::GraphSnapshot>{};};}};
             window->RequestActivation();};
         host.persist=[this]{this->w.SaveSettings();};
         host.cancel=[this]{auto& s=this->w.plotSession;s.transferTargets.clear();s.transferSnapshots.clear();s.transferCapturing=false;s.transferPanel=0;captureHidden=false;};
@@ -157,7 +158,7 @@ public:
         persistedSettings=w.plotSession.settings;
         if(const auto config=app.GetConfigManager().lock()) w.SetRecentPath((config->GetConfigDirectory()/Path{"scapslab-recent.json"}).Utf8()); // async read/write; Workflow::OnUpdate persists changes
     }
-    ~ScapsCloseGuard() override{w.plotSession.transferAction={};if(dropOwner==this){if(glfwGetCurrentContext())glfwSetDropCallback(glfwGetCurrentContext(),previousDrop);dropOwner=nullptr;}}
+    ~ScapsCloseGuard() override{PlotRaster::Stop();ResetGraphExportUi();w.plotSession.transferAction={};if(dropOwner==this){if(glfwGetCurrentContext())glfwSetDropCallback(glfwGetCurrentContext(),previousDrop);dropOwner=nullptr;}}
     void OnUpdate(float) override {
         if(ImGui::GetFrameCount()>=3 && appliedEpoch!=w.epoch)ApplySession();
     }
@@ -185,6 +186,7 @@ public:
         const auto& rect=w.plotSession.activePlotRect;const auto mouse=ImGui::GetIO().MousePos;
         if(ImGui::IsMouseClicked(ImGuiMouseButton_Left) && (mouse.x<rect[0] || mouse.y<rect[1] || mouse.x>rect[2] || mouse.y>rect[3]))w.plotSession.copyFocus=false;
         plotTransfers->Draw(plotFocused && w.plotSession.copyFocus);
+        RenderGraphExportDialog(w.commands,w.jobs,false);
         w.interacting=ImGui::IsAnyItemActive();w.dragging=std::exchange(w.dragSeen,false); // dragSeen: a slider was held last frame
         ScapsLab::Library::DrawDropChoice(w);
         if(ImGui::GetFrameCount()<3)return; // apply after Core's deferred window settings

@@ -1,3 +1,4 @@
+newoption { trigger = "gui-tests", description = "Build isolated instrumented GUI test targets (MSVC only)" }
 local function readActivePrototypeName()
     local file = io.open(".sst-prototype", "r")
     if file == nil then
@@ -32,8 +33,21 @@ else
     outputdir = "%{cfg.buildcfg}-%{cfg.system}-%{cfg.architecture}"
 end
 
+if _OPTIONS["gui-tests"] then
+    if _ACTION ~= "vs2022" then error("GUI tests require MSVC / vs2022") end
+    outputdir = outputdir .. "-gui-tests"
+    _SST_LIBRARIES_BUILD_ROOT = path.getabsolute("../SST-Libraries/build/gui-tests")
+end
+
 _SST_ROOT = path.getabsolute(".")
 _DS_ROOT = _SST_ROOT
+
+workspace "SSTPrototypes"
+    filter "system:windows"
+        symbols "On"
+    filter { "system:windows", "kind:WindowedApp or ConsoleApp", "configurations:Release or Dist" }
+        linkoptions { "/DEBUG:FULL" }
+    filter {}
 
 local function trim(value)
     return (value or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -47,7 +61,7 @@ local function pythonConfig(command)
     return trim(os.outputof(executable .. " -c \"" .. command .. "\"") or "")
 end
 
-_SST_PYTHON_CONFIG_EXE = "python"
+_SST_PYTHON_CONFIG_EXE = os.getenv("SST_PYTHON_CONFIG_EXE") or "python"
 if os.isfile(".venv/Scripts/python.exe") then
     _SST_PYTHON_CONFIG_EXE = path.getabsolute(".venv/Scripts/python.exe")
 elseif os.isfile(".venv/bin/python") then
@@ -120,6 +134,20 @@ project "ImPlot"
     filter {}
 
 include "Vendor/thread-pool"
+project "ImPlot3D"
+    location (_SST_ROOT .. "/build/generated/%{_ACTION}/%{prj.name}")
+    kind "StaticLib"
+    language "C++"
+    cppdialect "C++17"
+    staticruntime "off"
+    targetdir (_SST_ROOT .. "/build/bin/" .. outputdir .. "/%{prj.name}")
+    objdir (_SST_ROOT .. "/build/bin-int/" .. outputdir .. "/%{prj.name}")
+    files { "Vendor/implot3d/implot3d*.h", "Vendor/implot3d/implot3d.cpp", "Vendor/implot3d/implot3d_items.cpp", "Vendor/implot3d/implot3d_meshes.cpp" }
+    includedirs { "Vendor/ImGui", "Vendor/implot3d" }
+    filter { "system:windows", "action:vs2022" }
+        buildoptions { "/utf-8" }
+    filter {}
+
 include "Vendor/json"
 include "Vendor/yaml-cpp"
 include "Vendor/ImGuiNotify"
@@ -146,6 +174,7 @@ end
 applyDependencyRuntimeFilters("GLAD")
 applyDependencyRuntimeFilters("ImGui")
 applyDependencyRuntimeFilters("ImPlot")
+applyDependencyRuntimeFilters("ImPlot3D")
 applyDependencyRuntimeFilters("yaml-cpp")
 applyDependencyRuntimeFilters("Tracy")
 applyDependencyRuntimeFilters("GoogleTest")
@@ -174,6 +203,8 @@ project "Core"
         "Core/dspch.cpp",
         "Core/CoreLayer.hpp",
         "Core/CoreLayer.cpp",
+        "Core/BuildInfo.hpp",
+        "Core/BuildInfo.cpp",
         "Core/EntryPoint.hpp",
         "Core/Layer.hpp",
         "Core/Layer.cpp",
@@ -181,6 +212,7 @@ project "Core"
         "Core/LayerStack.cpp",
         "Core/App/Application.hpp",
         "Core/App/Application.cpp",
+        "Core/App/ApplicationArguments.cpp",
         "Core/App/ApplicationBootstrap.cpp",
         "Core/App/ApplicationInternals.hpp",
         "Core/App/ApplicationLifecycle.hpp",
@@ -233,11 +265,11 @@ project "Core"
         "Core/Presentation/Tutorial*.cpp",
         "Core/Presentation/CommandMenu.hpp",
         "Core/Presentation/CommandMenu.cpp",
-        "Core/Presentation/PlotStack.hpp",
-        "Core/Presentation/PlotStack.cpp",
         "Core/Presentation/EditorUiState.hpp",
         "Core/Presentation/EditorLayer.hpp",
         "Core/Presentation/EditorLayer.cpp",
+        "Core/Presentation/ProjectRecoveryLayer.hpp",
+        "Core/Presentation/ProjectRecoveryLayer.cpp",
         "Core/Presentation/ImGuiLayer.hpp",
         "Core/Presentation/ImGuiLayer.cpp",
         "Core/Presentation/Panels/**.hpp",
@@ -279,6 +311,7 @@ project "Core"
         "Vendor/ImGui",
         "Vendor/ImGui/backends",
         "Vendor/implot",
+        "Vendor/implot3d",
         "Vendor/imgui-command-palette",
         "Vendor/ImGuiNotify/win32Example/backends",
         "Vendor/ImGuiNotify/win32Example/fonts",
@@ -288,9 +321,12 @@ project "Core"
         "Vendor/yaml-cpp/include"
     }
 
+    defines { 'SST_PLOT_EXPORT_PYTHON_ROOT="' .. _SST_ROOT .. '/../SST-Libraries/PlotLab-Host/python"' }
+    includedirs { _SST_ROOT .. "/build/generated/build-info" }
+    prebuildcommands { '"' .. _SST_PYTHON_CONFIG_EXE .. '" "' .. _SST_ROOT .. '/scripts/generate_build_info.py" --output "' .. _SST_ROOT .. '/build/generated/build-info/BuildInfo.generated.hpp"' }
     if _SST_PYTHON_EMBED_AVAILABLE == true then
-        includedirs { _SST_PYTHON_INCLUDE_DIR }
-        defines { "DS_PYTHON_CAPI_AVAILABLE=1", "Py_NO_LINK_LIB" }
+        includedirs { _SST_PYTHON_INCLUDE_DIR, "Vendor/nanobind/include" }
+        defines { "DS_PYTHON_CAPI_AVAILABLE=1", "Py_NO_LINK_LIB", "NB_STATIC" }
     else
         defines { "DS_PYTHON_CAPI_AVAILABLE=0" }
     end
@@ -306,6 +342,7 @@ project "Core"
         "GLAD",
         "ImGui",
         "ImPlot",
+        "ImPlot3D",
         "nfd",
         "yaml-cpp"
     }
@@ -361,11 +398,67 @@ project "Core"
 
 
 include (_SST_ROOT .. "/../SST-Libraries/sst_libraries.lua")
+include (_SST_ROOT .. "/../SST-Libraries/PlotLab-Host/premake5.lua")
+project "Core"
+    removefiles { "Core/IO/Hdf5/tests/**" }
+    sst_link_hdf5()
+    filter "files:Core/IO/Hdf5/**.cpp"
+        flags { "NoPCH" }
+    filter {}
+    sst_link_ui()
+    sst_link_plotlab()
 
     group "Prototypes"
+local selectedPrototypes = os.getenv("SST_BUILD_PROTOTYPES")
 for _, projectScript in ipairs(os.matchfiles("Prototypes/*/premake5.lua")) do
-    include(projectScript)
+    local name = path.getname(path.getdirectory(projectScript))
+    if not selectedPrototypes or ("," .. selectedPrototypes .. ","):find("," .. name .. ",", 1, true) then
+        include(projectScript)
+    end
 end
+
+project "CoreProfessionalTests"
+    location (_SST_ROOT .. "/build/generated/%{_ACTION}/%{prj.name}")
+    kind "ConsoleApp"
+    language "C++"
+    cppdialect "C++latest"
+    staticruntime "off"
+    targetdir (_SST_ROOT .. "/build/bin/" .. outputdir .. "/%{prj.name}")
+    objdir (_SST_ROOT .. "/build/bin-int/" .. outputdir .. "/%{prj.name}")
+    files { _SST_ROOT .. "/Core/tests/**.cpp" }
+    includedirs { _SST_ROOT, _SST_ROOT .. "/Core", _SST_ROOT .. "/Vendor/GoogleTest/googletest/include", _SST_ROOT .. "/Vendor/spdlog/include", _SST_ROOT .. "/Vendor/thread-pool/include", _SST_ROOT .. "/Vendor/json/include", _SST_ROOT .. "/Vendor/yaml-cpp/include" }
+    links { "Core", "GoogleTest", "GoogleTestMain" }
+    sst_link_plotlab()
+    defines { "YAML_CPP_STATIC_DEFINE" }
+    sst_link_libraries()
+    filter "system:windows"
+        defines { "DS_PLATFORM_WINDOWS" }
+        buildoptions { "/utf-8" }
+    filter "configurations:Debug"
+        runtime "Debug"
+    filter "configurations:Release or Dist"
+        runtime "Release"
+        optimize "On"
+    filter {}
 group ""
 
+-- Core's HDF5 adapter needs the runtime beside each host executable.
+workspace "SSTPrototypes"
+    filter { "system:windows", "kind:ConsoleApp or WindowedApp" }
+        files { _SST_ROOT .. "/build/generated/build-info/BuildInfo.generated.rc" }
+        postbuildcommands { '"' .. _SST_PYTHON_CONFIG_EXE .. '" "' .. _SST_ROOT .. '/scripts/write_artifact_manifest.py" --artifact "%{cfg.buildtarget.abspath}" --pdb "%{cfg.targetdir}/%{prj.name}.pdb" --identity "' .. _SST_ROOT .. '/build/generated/build-info/BuildInfo.generated.json"' }
+    filter "kind:ConsoleApp or WindowedApp"
+        sst_link_plotlab_host()
+        sst_link_hdf5()
+        if _SST_PYTHON_EMBED_AVAILABLE then
+            libdirs { _SST_PYTHON_LIB_DIR }
+            links { "nanobind", _SST_PYTHON_LIB_NAME }
+            if _SST_PYTHON_DLL_PATH ~= "" then
+                postbuildcommands { '{COPYFILE} "' .. _SST_PYTHON_DLL_PATH .. '" "%{cfg.targetdir}"' }
+            end
+        end
+    filter {}
 
+
+
+if _OPTIONS["gui-tests"] then include "Core/Testing/gui-tests.premake5.lua" end

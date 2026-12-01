@@ -1,5 +1,5 @@
 #include "Core/dspch.hpp"
-#include "Core/Presentation/PlotColours.hpp"
+#include "sst/plotlab/host/PlotColours.hpp"
 
 #include "Presentation/Panels/RawPlotPanel.hpp"
 #include "Presentation/JFMPlotWidgets.hpp"
@@ -111,11 +111,6 @@ namespace SST::Prototypes::JFM
 		{
 			if (const auto it = info.metadata.find("short_name"); it != info.metadata.end() && !it->second.empty())
 				return it->second;
-			const std::size_t separator = info.name.find('_');
-			if (separator != std::string::npos && separator > 0 && separator <= 16)
-				return info.name.substr(0, separator);
-			if (info.name.size() > 32)
-				return info.name.substr(0, 29) + "...";
 			return info.name.empty() ? std::to_string(info.id) : info.name;
 		}
 
@@ -248,6 +243,58 @@ namespace SST::Prototypes::JFM
         copy->m_Windows.UseInstanceIdentity();
         return {copy, {}};
 	}
+
+    std::any RawPlotPanel::CaptureViewState() const {
+        std::vector<PlotArea> areas;
+        const auto project = m_Store->GetActiveProjectHandle();
+        for(const auto& area:m_PlotAreas)if(area.project==project) {
+            auto& saved=areas.emplace_back(area);saved.document=area.document->Clone();
+        }
+        return areas;
+    }
+    bool RawPlotPanel::ClearProjectViewSettings() {
+        const auto defaults=m_Settings?m_Settings->GetSnapshot():JFMUserSettings{};
+        for(auto& area:m_PlotAreas)if(area.project==m_Store->GetActiveProjectHandle()) {
+            area.scale=defaults.defaultPlotSemiLog?PlotScale::SemiLog:PlotScale::Linear;
+            area.showLegend=defaults.defaultPlotShowLegend;area.autoFit=defaults.defaultPlotAutoFit;area.fitPadding=defaults.defaultPlotFitPadding;
+            for(auto& group:area.groups) {group.gradientStart={.15f,.75f,1.f,1.f};group.gradientEnd={1.f,.12f,.55f,1.f};ApplyColorRange(group);}
+            area.document->ClearViewSettings();
+        }
+        return true;
+    }
+    bool RawPlotPanel::RestoreViewState(const std::any& state) {
+        if (!state.has_value()) return true;
+        const auto* areas = std::any_cast<std::vector<PlotArea>>(&state);
+        if (!areas) return false;
+        auto restored = *areas;
+        const auto project = m_Store->GetActiveProjectHandle();
+        std::erase_if(m_PlotAreas, [this,project](const auto& area) { return area.project == project || !m_Store->GetProjectRevision(area.project); });
+        for (auto& area : restored) {
+            area.project = project; area.document = area.document->Clone();
+            if(std::any_of(m_PlotAreas.begin(),m_PlotAreas.end(),[&](const auto& existing){return existing.id==area.id;}))area.id=m_NextPlotAreaId++;
+            m_NextPlotAreaId = std::max(m_NextPlotAreaId, area.id + 1);
+            m_PlotAreas.push_back(std::move(area));
+        }
+        return true;
+    }
+    std::string RawPlotPanel::EncodeViewState(const std::any& state) const {
+        return state.has_value() ? nlohmann::json(std::any_cast<const std::vector<PlotArea>&>(state)).dump() : std::string{};
+    }
+    std::any RawPlotPanel::DecodeViewState(const std::string& text) const {
+        if (text.empty()) return {};
+        auto areas = nlohmann::json::parse(text).get<std::vector<PlotArea>>();
+        std::set<std::uint64_t> ids;
+        for (const auto& area : areas) {
+            if (!area.id || area.id == UINT64_MAX || !ids.insert(area.id).second ||
+                int(area.scale) < 0 || int(area.scale) > 1 || !std::isfinite(area.fitPadding) || area.fitPadding < 0 || area.fitPadding > 1)
+                throw std::invalid_argument("Invalid saved Raw plot state");
+            for(const auto& group:area.groups) {
+                ValidateSessionColor(group.gradientStart);ValidateSessionColor(group.gradientEnd);
+                for(const auto& [id,color]:group.colors)ValidateSessionColor(color);
+            }
+        }
+        return areas;
+    }
 
 	RawPlotPanel::PlotArea RawPlotPanel::CreatePlotArea(ProjectHandle project)
 	{
@@ -718,112 +765,23 @@ namespace SST::Prototypes::JFM
 				}),
 				area.groups.end());
 
-			bool plotVisible = true;
-			const std::string windowTitle = area.title + "###jfm_raw_plot_window_" + std::to_string(area.id);
-			const bool rendered = m_Windows.Render(windowTitle, plotVisible, 0, [&] {
-
-			ImGui::PushID(static_cast<int>(area.id));
-			if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
-				(void)HandleUndoShortcuts();
-			if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F2))
-			{
-				area.renaming = true;
-				std::snprintf(area.renameBuffer.data(), area.renameBuffer.size(), "%s", area.title.c_str());
-			}
-			if (area.renaming)
-			{
-				ImGui::SetNextItemWidth(260.0f);
-				const bool accepted = ImGui::InputText("##plot_rename", area.renameBuffer.data(), area.renameBuffer.size(), ImGuiInputTextFlags_EnterReturnsTrue);
-				ImGui::SameLine();
-				if (accepted || ImGui::Button("OK"))
-				{
-					if (area.renameBuffer[0] != '\0')
-						area.title = area.renameBuffer.data();
-					area.renaming = false;
-				}
-			}
-
-			if (ImGui::Button("Use Selection") && area.project == m_Store->GetActiveProjectHandle())
-			{
-				auto group = std::find_if(area.groups.begin(), area.groups.end(), [](const PlotCurveGroup &candidate) {
-					return candidate.key == "selection";
-				});
-				if (group == area.groups.end())
-				{
-					area.groups.emplace_back(CreateCurveGroup({"selection", "Selection", {}, {}, {}}));
-					group = std::prev(area.groups.end());
-				}
-				appendUnique(group->characteristicIds, m_Store->GetSelectedCharacteristicIds());
-				ApplyColorRange(*group);
-			}
-			ImGui::SameLine();
-			if (ImGui::Button("Clear"))
-			{
-				std::vector<PlotArea> before = m_PlotAreas;
-				area.groups.clear();
-				PushPlotUndo(std::move(before), "Clear raw plot");
-			}
-			ImGui::SameLine();
-			if (m_PlotAreas.size() > 1 && ImGui::Button("Close Plot"))
-			{
-				ImGui::PopID();
-				plotVisible = false;
-				return;
-			}
-
-			int scale = static_cast<int>(area.scale);
-			ImGui::SameLine();
-			ImGui::RadioButton("Linear", &scale, static_cast<int>(PlotScale::Linear));
-			ImGui::SameLine();
-			ImGui::RadioButton("Semi-log", &scale, static_cast<int>(PlotScale::SemiLog));
-			area.scale = static_cast<PlotScale>(scale);
-			ImGui::SameLine();
-			ImGui::Checkbox("Auto fit", &area.autoFit);
-			ImGui::SameLine();
-			ImGui::SetNextItemWidth(140.0f);
-			ImGui::SliderFloat("Scroll out", &area.fitPadding, 0.0f, 0.5f, "%.2f");
-			ImGui::SameLine();
-			ImGui::Checkbox("Legend", &area.showLegend);
-			ImGui::SameLine();
-			if (ImGui::SmallButton("Expand all"))
-				area.groupTreeOpenRequest = 1;
-			ImGui::SameLine();
-			if (ImGui::SmallButton("Collapse all"))
-				area.groupTreeOpenRequest = -1;
-			ImGui::SameLine();
-			if (ImGui::SmallButton("Hide all"))
-			{
-				std::vector<PlotArea> before = m_PlotAreas;
-				for (PlotCurveGroup &group : area.groups)
-					SetGroupVisible(group, false);
-				PushPlotUndo(std::move(before), "Hide raw plot curves");
-			}
-			ImGui::SameLine();
-			if (ImGui::SmallButton("Unhide all"))
-			{
-				std::vector<PlotArea> before = m_PlotAreas;
-				for (PlotCurveGroup &group : area.groups)
-					SetGroupVisible(group, true);
-				PushPlotUndo(std::move(before), "Unhide raw plot curves");
-			}
-			ImGui::SameLine();
-			ImGui::Checkbox("Curves", &area.curvesWindowVisible);
-
 			area.hoveredCharacteristicId = InvalidCharacteristicId;
 			const auto areaSelection = m_Store->CaptureProjectState(area.project);
 			const std::vector<CharacteristicId> areaSelectedIds = areaSelection ? areaSelection->selectedCharacteristicIds : std::vector<CharacteristicId>{};
 			const CharacteristicId areaActiveId = areaSelection ? areaSelection->selectedCharacteristicId : InvalidCharacteristicId;
-			if (area.showOnlyActive && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive())
-			{
-				if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false))
-					SelectAdjacentCurveInWorkspace(area, areaActiveId, 1);
-				else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false))
-					SelectAdjacentCurveInWorkspace(area, areaActiveId, -1);
-			}
-			const std::string curvesTitle = area.title + " Curves###jfm_raw_plot_curves_" + std::to_string(area.id);
+			bool plotVisible = true;
+			const auto *viewport = ImGui::GetMainViewport();
+			const float gap = ImGui::GetStyle().ItemSpacing.x;
+			const float listWidth = viewport->WorkSize.x * 0.28f;
+			const float top = viewport->WorkPos.y + ImGui::GetFrameHeightWithSpacing();
+			const float height = viewport->WorkSize.y - 2.0f * ImGui::GetFrameHeightWithSpacing();
+            // Sibling windows must be submitted even while the plot tab is inactive.
+			const std::string curvesTitle = area.title + " Curves###jfm_raw_plot_curves_" + std::to_string(area.document->project.id());
 			if (area.curvesWindowVisible)
 			{
-				m_Windows.Render(curvesTitle, area.curvesWindowVisible, ImGuiWindowFlags_AlwaysAutoResize, [&] {
+				ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x, top), ImGuiCond_FirstUseEver);
+				ImGui::SetNextWindowSize(ImVec2(listWidth, height), ImGuiCond_FirstUseEver);
+				m_Windows.Render(curvesTitle, area.curvesWindowVisible, 0, [&] {
 					if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
 						(void)HandleUndoShortcuts();
 					if (area.showOnlyActive && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive())
@@ -1000,13 +958,121 @@ namespace SST::Prototypes::JFM
 			}
 			area.groupTreeOpenRequest = 0;
 
+			ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + listWidth + gap, top), ImGuiCond_FirstUseEver);
+			ImGui::SetNextWindowSize(ImVec2(viewport->WorkSize.x - listWidth - gap, height), ImGuiCond_FirstUseEver);
+			const std::string windowTitle = area.title + "###jfm_raw_plot_window_" + std::to_string(area.document->project.id());
+			const bool rendered = m_Windows.Render(windowTitle, plotVisible, 0, [&] {
+
+			ImGui::PushID(static_cast<int>(area.id));
+			if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
+				(void)HandleUndoShortcuts();
+			if (ImGui::Button("Rename figure..."))
+			{
+				area.renaming = true;
+				std::snprintf(area.renameBuffer.data(), area.renameBuffer.size(), "%s", area.title.c_str());
+			}
+			ImGui::SameLine();
+			if (area.renaming)
+			{
+				ImGui::SetNextItemWidth(260.0f);
+				const bool accepted = ImGui::InputText("##plot_rename", area.renameBuffer.data(), area.renameBuffer.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+				ImGui::SameLine();
+				if (accepted || ImGui::Button("OK"))
+				{
+					if (area.renameBuffer[0] != '\0')
+						area.title = area.renameBuffer.data();
+					area.renaming = false;
+				}
+			}
+
+			if (ImGui::Button("Use Selection") && area.project == m_Store->GetActiveProjectHandle())
+			{
+				auto group = std::find_if(area.groups.begin(), area.groups.end(), [](const PlotCurveGroup &candidate) {
+					return candidate.key == "selection";
+				});
+				if (group == area.groups.end())
+				{
+					area.groups.emplace_back(CreateCurveGroup({"selection", "Selection", {}, {}, {}}));
+					group = std::prev(area.groups.end());
+				}
+				appendUnique(group->characteristicIds, m_Store->GetSelectedCharacteristicIds());
+				ApplyColorRange(*group);
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Clear"))
+			{
+				std::vector<PlotArea> before = m_PlotAreas;
+				area.groups.clear();
+				PushPlotUndo(std::move(before), "Clear raw plot");
+			}
+			ImGui::SameLine();
+			if (m_PlotAreas.size() > 1 && ImGui::Button("Close Plot"))
+			{
+				ImGui::PopID();
+				plotVisible = false;
+				return;
+			}
+
+			int scale = static_cast<int>(area.scale);
+			ImGui::SameLine();
+			ImGui::RadioButton("Linear", &scale, static_cast<int>(PlotScale::Linear));
+			ImGui::SameLine();
+			ImGui::RadioButton("Semi-log", &scale, static_cast<int>(PlotScale::SemiLog));
+			area.scale = static_cast<PlotScale>(scale);
+			ImGui::SameLine();
+			ImGui::Checkbox("Auto fit", &area.autoFit);
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(140.0f);
+			ImGui::SliderFloat("Scroll out", &area.fitPadding, 0.0f, 0.5f, "%.2f");
+			ImGui::SameLine();
+			ImGui::Checkbox("Legend", &area.showLegend);
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Expand all"))
+				area.groupTreeOpenRequest = 1;
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Collapse all"))
+				area.groupTreeOpenRequest = -1;
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Hide all"))
+			{
+				std::vector<PlotArea> before = m_PlotAreas;
+				for (PlotCurveGroup &group : area.groups)
+					SetGroupVisible(group, false);
+				PushPlotUndo(std::move(before), "Hide raw plot curves");
+			}
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Unhide all"))
+			{
+				std::vector<PlotArea> before = m_PlotAreas;
+				for (PlotCurveGroup &group : area.groups)
+					SetGroupVisible(group, true);
+				PushPlotUndo(std::move(before), "Unhide raw plot curves");
+			}
+			ImGui::SameLine();
+			ImGui::Checkbox("Curves", &area.curvesWindowVisible);
+
+
+			if (area.showOnlyActive && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive())
+			{
+				if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false))
+					SelectAdjacentCurveInWorkspace(area, areaActiveId, 1);
+				else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false))
+					SelectAdjacentCurveInWorkspace(area, areaActiveId, -1);
+			}
+
+
 			const std::string plotId = "##jfm_raw_plot_" + std::to_string(area.id);
 
 			const ImPlotFlags plotFlags = area.showLegend ? ImPlotFlags_None : ImPlotFlags_NoLegend;
 			JFMPlotExportControls(*area.document);
-			const bool plotFont = BeginJFMPlotFrame(*area.document);
-            const float plotHeight = std::max(1.0f, ImGui::GetContentRegionAvail().y);
-			if (plotFont && ImPlot::BeginPlot(plotId.c_str(), ImVec2(-1.0f, plotHeight), plotFlags))
+            sst::ui::plot::PlotSpec figureSpec;
+            figureSpec.x.label = "Voltage (V)"; figureSpec.y.label = "Current (A)";
+            figureSpec.y.scale = area.scale == PlotScale::SemiLog ? sst::ui::plot::AxisScale::Log10 : sst::ui::plot::AxisScale::Linear;
+            figureSpec.legend = {area.showLegend, true, true}; figureSpec.padding=area.fitPadding;
+            figureSpec.autoFit = area.autoFit ? sst::ui::plot::AutoFit::Always : sst::ui::plot::AutoFit::Manual;
+            area.document->SetSpec(figureSpec);
+			const bool plotFont = BeginPlotDocumentFrame(*area.document);
+			if (plotFont && ImPlot::BeginPlot(plotId.c_str(), area.document->preview.size, plotFlags))
 			{
 				ImPlot::SetupAxes("Voltage (V)", "Current (A)");
 				if (area.showLegend)
@@ -1014,62 +1080,10 @@ namespace SST::Prototypes::JFM
 				if (area.scale == PlotScale::SemiLog)
 					ImPlot::SetupAxisScale(ImAxis_Y1, ImPlotScale_Log10);
 
-				bool hasBounds = false;
-				double minX = 0.0;
-				double maxX = 0.0;
-				double minY = 0.0;
-				double maxY = 0.0;
-				for (const PlotCurveGroup &group : area.groups)
-				{
-					if (!group.visible)
-						continue;
-					for (CharacteristicId id : group.characteristicIds)
-					{
-						if (area.showOnlyActive && id != areaActiveId)
-							continue;
-						if (containsId(group.hiddenCharacteristicIds, id))
-							continue;
-						const auto characteristic = records.find(id);
-						if (characteristic == records.end() || !characteristic->second.data)
-							continue;
-						const JFMCharacteristicData &data = *characteristic->second.data;
-						const std::vector<double> &x = data.voltage;
-						const std::vector<double> &rawY = selectYValues(data);
-						for (std::size_t index = 0; index < x.size() && index < rawY.size(); ++index)
-						{
-							const double y = area.scale == PlotScale::SemiLog ? std::abs(rawY[index]) : rawY[index];
-							if (area.scale == PlotScale::SemiLog && y <= 0.0)
-								continue;
-							sst::ui::plot::IncludeBounds(x[index], y, hasBounds, minX, maxX, minY, maxY);
-						}
-					}
-				}
-				if (area.autoFit && hasBounds)
-				{
-					double dx = maxX - minX;
-					double dy = maxY - minY;
-					if (dx <= 0.0)
-						dx = std::max(1.0, std::abs(maxX) * 0.1);
-					if (dy <= 0.0)
-						dy = std::max(1.0, std::abs(maxY) * 0.1);
-					minX -= dx * area.fitPadding;
-					maxX += dx * area.fitPadding;
-					if (area.scale == PlotScale::SemiLog)
-					{
-						minY = std::max(1.0e-30, minY / (1.0 + area.fitPadding * 4.0));
-						maxY *= 1.0 + area.fitPadding * 4.0;
-					}
-					else
-					{
-						minY -= dy * area.fitPadding;
-						maxY += dy * area.fitPadding;
-					}
-					ImPlot::SetupAxesLimits(minX, maxX, minY, maxY, ImPlotCond_Always);
-				}
-
 				const JFMUserSettings plotSettings = m_Settings != nullptr ? m_Settings->GetSnapshot() : JFMUserSettings{};
 				for (const PlotCurveGroup &group : area.groups)
 				{
+                    area.document->currentGroup=group.key;
 					if (!group.visible)
 						continue;
 					for (CharacteristicId id : group.characteristicIds)
@@ -1095,8 +1109,8 @@ namespace SST::Prototypes::JFM
 						if (area.hoveredCharacteristicId == id)
 							rawSpec.LineWeight = plotSettings.hoveredCurveLineWeight;
 						const std::string curveLabel = group.title + " / " + shortName(characteristic->second.info)
-							+ "###curve_" + std::to_string(area.project) + "_" + group.key + "_" + std::to_string(id);
-						AddJFMPlotSeries(*area.document, {curveLabel.c_str(), {x.data(), rawY.data(), static_cast<std::size_t>(count)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(rawSpec)}, area.scale == PlotScale::SemiLog);
+							+ "###curve_" + group.key + "_" + std::to_string(id);
+						AddPlotDocumentSeries(*area.document, {curveLabel.c_str(), {x.data(), rawY.data(), static_cast<std::size_t>(count)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(rawSpec)}, area.scale == PlotScale::SemiLog);
 						const auto fitCurve = m_Store->GetFitCurve({area.project, id});
 						if (plotSettings.showFitCurves && fitCurve)
 						{
@@ -1117,8 +1131,8 @@ namespace SST::Prototypes::JFM
 								fitSpec.LineColor = toVec4(plotSettings.fitCurveColor);
 								fitSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.fitCurveLineWeight;
 								fitSpec.Flags = ImPlotItemFlags_NoLegend;
-								const std::string fitLabel = "##jfm_raw_fit_" + std::to_string(area.project) + "_" + group.key + "_" + std::to_string(id);
-								AddJFMPlotSeries(*area.document, {fitLabel.c_str(), {fitX->data(), fitY->data(), static_cast<std::size_t>(fitCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(fitSpec)}, area.scale == PlotScale::SemiLog);
+								const std::string fitLabel = "##jfm_raw_fit_" + group.key + "_" + std::to_string(id);
+								AddPlotDocumentSeries(*area.document, {fitLabel.c_str(), {fitX->data(), fitY->data(), static_cast<std::size_t>(fitCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(fitSpec)}, area.scale == PlotScale::SemiLog);
 							}
 						}
 						if (plotSettings.showTunedCurves && characteristic->second.info.temperatureK && (characteristic->second.info.fit || characteristic->second.info.prefit))
@@ -1150,8 +1164,8 @@ namespace SST::Prototypes::JFM
 								tunedSpec.LineColor = toVec4(plotSettings.tunedCurveColor);
 								tunedSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.tunedCurveLineWeight;
 								tunedSpec.Flags = ImPlotItemFlags_NoLegend;
-								const std::string tunedLabel = "##jfm_raw_tuned_" + std::to_string(area.project) + "_" + group.key + "_" + std::to_string(id);
-								AddJFMPlotSeries(*area.document, {tunedLabel.c_str(), {tunedX.data(), tunedY.data(), static_cast<std::size_t>(tunedCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(tunedSpec)}, area.scale == PlotScale::SemiLog);
+								const std::string tunedLabel = "##jfm_raw_tuned_" + group.key + "_" + std::to_string(id);
+								AddPlotDocumentSeries(*area.document, {tunedLabel.c_str(), {tunedX.data(), tunedY.data(), static_cast<std::size_t>(tunedCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(tunedSpec)}, area.scale == PlotScale::SemiLog);
 							}
 						}
                         // Keep the thinner prefit visible when fit and prefit coincide.
@@ -1178,18 +1192,16 @@ namespace SST::Prototypes::JFM
 								prefitSpec.LineColor = toVec4(plotSettings.prefitCurveColor);
 								prefitSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.prefitCurveLineWeight;
 								prefitSpec.Flags = ImPlotItemFlags_NoLegend;
-								const std::string prefitLabel = "##jfm_raw_prefit_" + std::to_string(area.project) + "_" + group.key + "_" + std::to_string(id);
-								AddJFMPlotSeries(*area.document, {prefitLabel.c_str(), {prefitX->data(), prefitY->data(), static_cast<std::size_t>(curveCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(prefitSpec)}, area.scale == PlotScale::SemiLog);
+								const std::string prefitLabel = "##jfm_raw_prefit_" + group.key + "_" + std::to_string(id);
+								AddPlotDocumentSeries(*area.document, {prefitLabel.c_str(), {prefitX->data(), prefitY->data(), static_cast<std::size_t>(curveCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(prefitSpec)}, area.scale == PlotScale::SemiLog);
 							}
 						}
 					}
 				}
+				SetupPlotDocumentAxes(*area.document, true);
 				const bool rangeCursor = RenderRangeDragLines(area, records);
-				sst::ui::plot::PlotSpec figureSpec;
-				figureSpec.x.label = "Voltage (V)"; figureSpec.y.label = "Current (A)";
-				figureSpec.y.scale = area.scale == PlotScale::SemiLog ? sst::ui::plot::AxisScale::Log10 : sst::ui::plot::AxisScale::Linear;
-				figureSpec.legend = {area.showLegend, true, false};
-				EndJFMPlot(*area.document, figureSpec);
+				EndPlotDocument(*area.document, figureSpec, plotId.c_str());
+                if (area.document->autoFitInterrupted) area.autoFit = false;
 				if (rangeCursor)
 					ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
 			}
@@ -1218,7 +1230,7 @@ namespace SST::Prototypes::JFM
 				ImGui::EndDragDropTarget();
 			}
 			ImGui::PopID();
-            });
+            }, false, GetState().dockId);
             if (!rendered) FinishRangeUndoGroup(area);
 
 			if (!plotVisible)

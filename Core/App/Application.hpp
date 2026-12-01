@@ -63,6 +63,7 @@ namespace SST
 		// Global accessor for layers and demos
 		// Precondition: Application was created.
 		static Application &Get();
+		static Application* TryGet() { return s_Instance ? &s_Instance->get() : nullptr; }
 
 		// Runtime service accessors
 		// Precondition: CoreLayer initialized.
@@ -187,4 +188,6 @@ namespace SST
 		// Singleton ownership
 		static std::optional<std::reference_wrapper<Application>> s_Instance;
 	};
+	[[nodiscard]] std::optional<int> HandleEarlyApplicationArguments(int argc, char** argv);
+	int RunApplication(int argc, char** argv, Application::ApplicationSetup setup);
 } // namespace SST

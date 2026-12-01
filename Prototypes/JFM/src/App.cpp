@@ -1,4 +1,9 @@
+#include <sst/plotlab/host/HostServices.hpp>
 #include "Core/dspch.hpp"
+#include "Presentation/JFMProjectSessionLayer.hpp"
+#include "Core/Presentation/ProjectRecoveryLayer.hpp"
+#include "IO/JFMProjectBundleSerializer.hpp"
+#include "IO/JFMProjectJobs.hpp"
 
 #include "App/Application.hpp"
 #include "App/JFMCommands.hpp"
@@ -28,10 +33,13 @@
 #include "Presentation/Panels/ProjectTreePanel.hpp"
 #include "Presentation/Panels/RawPlotPanel.hpp"
 #include "Workspace/JFMWorkspaceStore.hpp"
+#include "Presentation/Panels/WindowWorkspace.hpp"
+#include <imgui_internal.h>
 
 namespace SST
 {	
 	using namespace Prototypes::JFM;
+
 
 	void RegisterJFMEditor(
 		Application &application,
@@ -51,7 +59,7 @@ namespace SST
 			application.GetRuntimeServices().commandRegistry,
 			application.GetRuntimeServices().contextManager);
 		panelIds.overview = editorLayer.RegisterPanel<JFMOverviewPanel>(workspace);
-		panelIds.importStatus = editorLayer.RegisterPanel<ImportStatusPanel>(workspace);
+		panelIds.importStatus = editorLayer.RegisterPanel<ImportStatusPanel>(workspace, "Import Status", true, application.GetEventBusRef());
 		panelIds.rawPlot = editorLayer.RegisterPanel<RawPlotPanel>(
 			workspace,
 			settings,
@@ -95,6 +103,38 @@ namespace SST
 			[jfmSettingsPanel]() {
 				jfmSettingsPanel->RenderContent();
 			}});
+        const auto windows = editorLayer.GetWindows();
+        windows->SetDefaultLayout([owner = WeakRef<WindowWorkspace>(windows), panelIds] {
+            const auto windows = owner.lock(); if (!windows) return;
+            const auto* viewport = ImGui::GetMainViewport();
+            ImGuiID center = viewport->ID;
+            ImGui::DockBuilderRemoveNode(center);
+            ImGui::DockBuilderAddNode(center, ImGuiDockNodeFlags_DockSpace);
+            ImGui::DockBuilderSetNodePos(center, viewport->WorkPos);
+            ImGui::DockBuilderSetNodeSize(center, viewport->WorkSize);
+            const auto left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, .22f, nullptr, &center);
+            const auto bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, .25f, nullptr, &center);
+            const auto right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, .28f, nullptr, &center);
+            for (const auto& window : windows->Windows()) {
+                const auto& type = window->GetType();
+                const bool rawPlot = type.starts_with("hosted.###jfm_raw_plot_");
+                if ((!type.starts_with("jfm.") && !rawPlot) || type == "jfm.settings") continue;
+                auto state = window->GetState();
+                state.mode = state.restoreMode = WindowMode::Normal; state.pinned = false; state.visible = true;
+                state.dockId = window->GetId() == panelIds.projectTree ? left :
+                    window->GetId() == panelIds.overview || window->GetId() == panelIds.importStatus ? bottom :
+                    window->GetId() == panelIds.details || window->GetId() == panelIds.control || window->GetId() == panelIds.monteCarloSettings ? right : center;
+                window->ApplyState(state);
+                ImGui::DockBuilderDockWindow(window->ImGuiName().c_str(), state.dockId);
+            }
+            ImGui::DockBuilderFinish(viewport->ID);
+        });
+        editorLayer.RegisterMenuRenderer("jfm.layout", [windows, initialized = false](EditorServices&) mutable {
+            if (!initialized) {
+                initialized = true; windows->RestoreDefaultLayoutIfNeeded("jfm.");
+                windows->RestoreDefaultLayoutIfNeeded("hosted.###jfm_raw_plot_");
+            }
+        });
 		editorLayer.RegisterMenuRenderer(
 			"jfm.menu",
 			std::bind(&RenderJFMMenu, std::ref(editorLayer), panelIds, workspace, settings, std::placeholders::_1));
@@ -103,6 +143,13 @@ namespace SST
 
 	void SetupApplication(Application &application)
 	{
+        auto& plotEditor=application.GetEditorLayer();
+        const auto plotWindows=plotEditor.GetWindows();
+        const auto& plotRuntime=application.GetRuntimeServices();
+        ConfigurePlotHost(plotEditor, {plotRuntime.configDirectory.Native(), plotRuntime.commandRegistry,
+            plotRuntime.notifier, plotRuntime.jobSystem, plotRuntime.keymapResolver, [plotWindows] { return plotWindows->IsLocked(); },
+            [plotWindows] { return plotWindows->ClearProjectViewSettings(); }}, application.GetEventBusRef());
+
 		const ApplicationRuntimeServices &runtime = application.GetRuntimeServices();
 		DS_ASSERT(runtime.config != nullptr, "JFM setup requires application config");
 		Ref<EventBus> eventBus = runtime.eventBus.lock();
@@ -112,6 +159,15 @@ namespace SST
 		RegisterJFMPythonBindings();
 
 		auto workspace = CreateRef<JFMWorkspaceStore>();
+        application.InsertLayerBefore(LayerId::ImGui, CreateUnique<ProjectRecoveryLayer>(runtime.configDirectory/"recovery",runtime.jobSystem.lock(),
+            [workspace](ProjectRecoveryPlan& recovery) {
+                PrepareJFMRecovery(workspace,recovery);
+            },
+            [workspace](const RecoveryCandidate& candidate) {
+                auto restored=JFMProjectBundleSerializer::Load(candidate.snapshot);
+                if (!restored) throw std::runtime_error(restored.Error().userMessage+" "+restored.Error().technicalDetails);
+                (void)workspace->AttachProjectBundle(std::move(restored.Value().snapshot),{},true,true);
+            }));
 		auto settings = CreateRef<JFMUserSettingsStore>(runtime.configDirectory);
 		settings->Load();
 		workspace->EnsureDefaultScripts(settings->GetDefaultScriptsDirectory());
@@ -127,6 +183,8 @@ namespace SST
 				ResolveJFMPythonRoot(*runtime.config)});
 		application.InsertLayerBefore(LayerId::ImGui, CreateUnique<JFMDomainLayer>(workspace));
 		RegisterJFMEditor(application, workspace, settings, importDialog);
+        application.InsertLayerBefore(LayerId::ImGui, CreateUnique<JFMProjectSessionLayer>(workspace,
+            application.GetEditorLayer().GetWindows(), eventBus));
 		ConfigureJFMPlotServices(runtime.commandRegistry, application.GetJobSystemHandle());
         ConfigureJFMFitServices(runtime.commandRegistry, application.GetJobSystemHandle());
 		RegisterJFMCommands(JFMCommandRegistrationContext{

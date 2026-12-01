@@ -503,27 +503,28 @@ namespace SST::Prototypes::JFM
 	{
 		MonteCarloCompleted() = default;
 		MonteCarloCompleted(JFMCharacteristicRef completedRef, std::uint64_t completedGeneration, JFMMonteCarloState completedState, JFMMonteCarloResult completedResult)
-			: ref(completedRef), generation(completedGeneration), state(std::move(completedState)), result(std::move(completedResult))
+			: ref(completedRef), generation(completedGeneration), state(std::move(completedState)), result(CreateRef<const JFMMonteCarloResult>(std::move(completedResult)))
 		{
 		}
 
 		JFMCharacteristicRef ref;
 		std::uint64_t generation = 0;
 		JFMMonteCarloState state;
-		JFMMonteCarloResult result;
+		Ref<const JFMMonteCarloResult> result;
 	};
 
 	struct MonteCarloFailed final : public BusEvent
 	{
 		MonteCarloFailed() = default;
-		MonteCarloFailed(JFMCharacteristicRef failedRef, std::uint64_t failedGeneration, std::string failure)
-			: ref(failedRef), generation(failedGeneration), error(std::move(failure))
+		MonteCarloFailed(JFMCharacteristicRef failedRef, std::uint64_t failedGeneration, std::string failure, bool wasCancelled = false)
+			: ref(failedRef), generation(failedGeneration), error(std::move(failure)), cancelled(wasCancelled)
 		{
 		}
 
 		JFMCharacteristicRef ref;
 		std::uint64_t generation = 0;
 		std::string error;
+		bool cancelled = false;
 	};
 
 	struct ExportRawTsvRequested final : public BusEvent

@@ -1,20 +1,23 @@
-# CapLab ? M8 v1 workflow and export
+# CapLab — laboratory analysis and circuit simulation
 
 Core owns commands, EventBus, Undo, jobs, progress, diagnostics and embedded
 Python. PlotLab-Engine owns tables, row/object IDs and graphs. No dependencies
 were added. M4 reuses the Arrhenius fit and adds only the explicit historical
 cross-section conversion in SST-Physics.
 
-Run from the SST-Prototypes root, with one build/test at a time:
+Hold the global build lock separately for Premake, one MSBuild invocation, and
+each test suite. See the claccept1 section for embedded Python test setup.
+
+Run from the SST-Prototypes root:
 
 ```powershell
-bash D:/SJCM/01_SemiconductorStudio/tools/agents/build-lock.sh python Prototypes/CapLab/check.py CapLab --app --configuration Debug
-bash D:/SJCM/01_SemiconductorStudio/tools/agents/build-lock.sh python Prototypes/CapLab/check.py CapLab --require-embedding
-bash D:/SJCM/01_SemiconductorStudio/tools/agents/build-lock.sh python Prototypes/CapLab/check.py PlotLab --require-embedding
-bash D:/SJCM/01_SemiconductorStudio/tools/agents/build-lock.sh python Prototypes/CapLab/check.py JFM --require-embedding
+bash D:/SJCM/01_SemiconductorStudio/tools/agents/build-lock.sh Vendor/Binaries/Premake/Windows/premake5.exe --scaps-core=D:/SJCM/01_SemiconductorStudio/scaps_core-wt/ui vs2022
+$msbuild = & 'C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe' -latest -requires Microsoft.Component.MSBuild -find 'MSBuild/**/Bin/MSBuild.exe' | Select-Object -First 1
+bash D:/SJCM/01_SemiconductorStudio/tools/agents/build-lock.sh "$msbuild" build/generated/vs2022/SSTPrototypes.sln -p:Configuration=Debug -p:Platform=x64 -nr:false -m:1 -p:CL_MPCount=6
+bash D:/SJCM/01_SemiconductorStudio/tools/agents/build-lock.sh build/bin/Debug-windows-x86_64/CapLabTests/CapLabTests.exe
 ```
 
-The runner builds in root `build/`, with MSBuild `-nr:false -m:1`.
+Outputs are in root `build/`, with MSBuild `-nr:false -m:1`.
 The app is `build/bin/Debug-windows-x86_64/CapLab/CapLab.exe`.
 
 Choose an import profile, set input columns/units and read the preview.
@@ -63,7 +66,7 @@ The ambiguous legacy SCAPS `Rp` field requires explicit C/G confirmation.
 `Ea_eV` remains source metadata and never becomes Eg.
 
 Ctrl+S atomically saves a self-contained `*.caplab.json`; Ctrl+O validates
-before replacing the document. Old M1 projects remain readable.
+and adds the project to the workspace. Old M1 projects remain readable.
 The Python entry points are `caplab.import_preview`, `parse_measurement`,
 `parse_lab_as` (M1 compatibility) and the real embedded
 `project_from_preview` / `sst_caplab.roundtrip` bindings.
@@ -106,6 +109,37 @@ VISUAL QA NOT RUN.
 
 
 ## M4 ? AS and Arrhenius
+
+AS temperature maps are available in **Compare stored data / AS maps** as
+`AS C(f,T)` and `AS G/omega(f,T)`. Select measurements from one sample/bias at
+distinct confirmed temperatures, then choose per-temperature 3D lines, surface
+or heatmap. Measured grids are the default. Unequal grids remain separate 3D
+lines with a diagnostic; only an explicit `interpolate_log_f` policy creates
+a common requested grid. Interpolation is linear in ln(f), never in T, never
+outside measured bounds and never across missing endpoints. Missing values
+remain holes; source columns and row IDs are unchanged.
+
+The existing nanobind `caplab.execute` command/job path accepts:
+
+```python
+result = execute(project, {
+    "operation": "plot", "plot_type": "AS C(f,T)",
+    "measurement_ids": measurement_ids, "view_kind": "surface",
+    "grid_policy": "interpolate_log_f", "frequency_Hz": [100, 1000, 10000],
+})
+```
+
+Omit `frequency_Hz` with `grid_policy="measured"`. The default `view_kind` is
+`lines`; other values are `surface` and `heatmap`. Failures return typed
+`plot_failed` errors and leave the project unchanged. Comparison records retain
+the source snapshots, policy, requested grid, actual view and diagnostics.
+The shared cl3d1 renderer supplies log-frequency axes, units, colour scale and
+camera interaction. Camera, zoom, visibility, colormap and colour limits persist
+per graph. Existing `plot`/`action="view"` accepts `colormap` (Viridis, Plasma,
+Greys) and `color_range_F` (two increasing limits, or null for automatic).
+Existing single/batch PNG/SVG/PDF export uses the saved/rendered view, including
+the camera, colour limits and missing cells; headless 3D export needs a resolved
+camera in `view`, as in `python/tests/test_as_map.py`.
 
 The AS section accepts both old M1 Cp/Rp sweeps and M2 FrequencySweep C/G or
 Cp/Rp data. Select the sample and measurement, then calculate AS in a Core
@@ -453,3 +487,287 @@ per-parameter `sigma` in the accompanying `unit`. The estimate is
 for the weighted complex residual Jacobian at the optimum. Unidentifiable parameters
 or insufficient degrees of freedom give null covariance and an explicit
 `covariance_status`; fixed parameters have null sigma. Saved older fits remain readable.
+
+## Model-only IS (clis2)
+
+The IS panel can create a **New sample** and circuit in an empty project, then run
+**Simulate model IS** without importing a measurement. The existing nanobind
+`caplab.execute` command/job path accepts the same operation:
+
+```python
+created = execute(project, {"operation": "edit_circuit", "edit": {
+    "action": "create", "sample_name": "Simulation", "name": "Randles",
+    "topology": "R0-p(R1,CPE1)-W1"}})
+assert created["ok"], created["error"]
+project = created["project"]
+result = execute(project, {"operation": "simulate", "settings": {
+    "circuit_id": project["circuits"][-1]["id"],
+    "temperature_K": 298.15, "bias_V": 0,
+    "frequency_sweep": {"start_Hz": .1, "stop_Hz": 1e6,
+                        "points_per_decade": 20}}})
+```
+
+Supply an existing `sample_id` instead of `sample_name` to attach a circuit to a
+sample. Omit `measurement_id` for model-only simulation. T and bias are required;
+there is no measurement object or implicit condition. Choose exactly one grid:
+`frequency_Hz: [1000, .3, 25]` preserves explicit order, while `frequency_sweep`
+uses positive start/stop Hz and integer points per decade, always including both
+endpoints (one point if start equals stop). Frequencies must be positive, finite
+and unique. Supplying a measured grid and an explicit grid together is an error.
+
+The shared limit is **1..1201 points** for either grid. This preserves the existing
+measured-grid budget: each frequency requires a CircuitCore AC solve (including
+DC linearization), and results persist model arrays and plotting columns. The cap
+bounds job cost, project size and UI/export work; it is not a physics limit.
+For example, six decades at 200 points/decade use 1201 points. Larger sweeps fail
+with `simulation_failed` rather than truncating or silently coarsening the grid.
+Cancellation remains available between solves.
+
+Results contain `grid_source: "model"`, explicit `frequency_Hz`, `temperature_K`,
+`bias_V`, model Z, and five graphs: Nyquist, Bode magnitude/phase, C-f and G/omega-f.
+`row_ids`, measured Z and residual arrays are empty; there are no residual graphs.
+Every compatible same-sample measurement overlays on its original frequency grid;
+legend entries retain its stable ID, T and bias, including unknown conditions.
+Overlay inputs are snapshotted for staleness checks. Invalid measurement points
+produce gaps and warning diagnostics without invalidating an otherwise valid model.
+Project save/open, Undo, graph selection and PNG export use the existing workflow.
+
+`fit` continues to require `measurement_id` and exact measured frequencies/T/bias.
+The robustness fixtures independently evaluate R-CPE and R-CPE-W formulas over
+7.5 decades, with clean/0.2% seeded-noise spectra and starts at 0.6/1.6 of truth.
+The real-data case uses every 60th acquisition row of the existing frozen
+`tests/fixtures/cf_100K_7.dat` (PFS I2, provenance in `tests/fixtures/manifest.json`),
+without interpolation. It checks finite bounded fitting and score reduction;
+it does not claim that this empirical topology identifies the device physics.
+
+## Shared publication export (clshare3)
+
+JFM and CapLab use `Core/ScientificRuntime/PlotExport` and the Core-free
+`PlotLab-Engine/SnapshotJson` boundary. They no longer compile or deploy PlotLab
+app sources. PlotLab retains its paused copy.
+
+The figure panel exposes PNG, SVG and PDF, plus batch selection. Render every
+selected graph first so its ranges and legend visibility are captured. Batch
+files use `<chosen stem>-<graph_id>.<format>`, independent of editable labels.
+Data tables remain available alongside the figure controls.
+
+The existing nanobind `caplab.execute` uses the same command/job path:
+
+```python
+execute(project, {"operation": "export", "path": "figure.svg",
+                  "graph_id": graph_id, "ranges": [xmin, xmax, ymin, ymax],
+                  "visibility": [{"plot_id": plot_id, "visible": False}], "dpi": 300})
+execute(project, {"operation": "export", "path": "figures.pdf", "graphs": [
+    {"graph_id": first_id, "ranges": [xmin, xmax, ymin, ymax]},
+    {"graph_id": second_id, "ranges": [xmin2, xmax2, ymin2, ymax2]}]})
+```
+
+Single export returns the actual JSON snapshot in `export`. Batch returns
+`export.graphs`, each with `graph_id`, `path` and `snapshot`. Optional `x_ticks`
+and `y_ticks` contain `{value, label, major}` objects per graph. A batch needs
+distinct existing graph IDs and explicit finite increasing ranges. Nyquist
+preserves equal physical axis scales. Rendering/commit failure leaves existing
+files intact; errors use the existing `invalid_request` / `export_failed` codes.
+
+CSV keeps its lossless `path,value_json` contents and adds `<stem>.results.csv`.
+XLSX keeps Metadata and measurement sheets, and adds a Results sheet. Results
+are tidy lab rows with analysis ID/type/model/status, section, row ID, quantity,
+value and unit: CV profiles, DLCP coefficients, AS points, Arrhenius fits,
+Walter spectra/integrals and circuit fit parameters. Blank values remain
+unavailable; stale/invalid statuses are retained. Both CSV files commit as one
+batch. `export.results_path` and `export.result_rows` identify the lab table.
+
+## Shared document lifecycle (clshare1)
+
+Core `App/DocumentState.hpp` tracks path and saved revision. Core
+`App/ProjectWorkspace.hpp` keeps stable project handles and document addresses;
+JFM retains its domain store, selection and analysis data. `IO/RecentFiles.hpp`
+implements the shared newest-first, deduplicated, ten-file list used by JFM,
+ScapsLab and CapLab without changing their existing settings formats.
+
+The CapLab menu provides New/Open/Save/Save As/Close and Recent projects.
+The Project control switches among open documents; each retains its own data,
+dirty state and Undo history. Opening another project keeps existing documents.
+Application close reviews every dirty project with Save/Discard/Cancel. Active
+jobs block destructive actions. Save failures keep the project open; a completed
+save only marks its snapshot revision as saved, so later edits stay dirty.
+Recent projects persist as `recent_projects` in `caplab-recent.json` beside the
+application configuration. Autosave/recovery is outside this change.
+
+Headless operations use `caplab.execute(project, request)` and the same Core
+commands/jobs. Requests can include the previous response's `workspace` to retain
+multiple documents across calls. Operations: `workspace`, `new`, `activate`
+(`project_id`), `close` (`application` optional), `close_decision`
+(`decision`: `save`, `discard`, `cancel`; `path` required for unsaved documents),
+and `save_as` (`path`). Responses include stable `active_project_id`, each
+project's data/path/revision/saved_revision/dirty, recent projects and a typed
+error envelope. Live Undo command objects are not serialized into JSON.
+
+For full Python regression with the built-in nanobind modules, set
+`SST_RUN_PYTEST` to the app's `python/tests` directory and run the embedded
+GTest host: CapLab `PrototypePython.EmbeddedRoundtrip`, JFM
+`JFMProjectJobsTests.NanobindFitAcceptsJsonAndMethodKeyword`.
+`SST_ROOT_PYTHON_PATHS` carries the repository environment's JSON `sys.path`.
+
+The inherited plotting dependency mismatch was repaired with the existing shared
+axis implementation and Core `ScientificRuntime/PlotExport` adapter plus the
+PlotLab-Engine snapshot serializer. JFM and CapLab use that adapter; paused
+PlotLab app sources were not modified. Frozen fixture bytes were restored only
+when they matched the existing SHA256 after undoing checkout CRLF conversion;
+fixture attributes now prevent that conversion. Scientific expected values were
+not changed.
+
+## Project tree and module windows (clproj1)
+
+Each open project retains its own selection and Undo history. The tree groups
+measurements by kind, temperature [K], frequency [Hz] and bias [V]; unknown
+conditions are shown as `?`. Select an object to update details and the plot.
+CV/DLCP, AS/Arrhenius, Walter and IS have separate Core windows and share this
+selection. WindowWorkspace persists their docking and tab layout.
+
+Context actions and details use Core commands: create/rename/duplicate/delete
+sample, edit area/material/notes, move selected measurements (Ctrl+click for
+several), merge all measurements into another sample, delete analyses/circuits.
+Merging preserves the source sample metadata and historical/accepted results.
+Moving a measurement out of a defect's sample disables its old point and keeps
+its original measurement/row IDs in `moved_from`; no point is rebound.
+Deletion preserves engine snapshots used by saved results. Undo restores the
+same IDs; a deleted selection remains empty after Undo until explicitly selected.
+
+The import window offers an explicit target sample or creation of new samples.
+Historical bundles keep their own samples; their measurements can be moved
+after import. No filename-derived condition becomes confirmed metadata.
+
+Analysis edits recalculate a preview after editing ends, in cancellable Core
+jobs. In AS/Arrhenius, the selected measurement or defect determines the preview.
+Accepted results retain their own status (`valid`, `stale`, `missing_input`).
+Accept preview is a separate Undo command; discard leaves accepted data intact.
+IS simulation previews and fit drafts use the same acceptance path.
+
+Headless parity: `caplab.execute(project, {"operation":"tree", "edit":...})`
+exposes the actions documented in `python/caplab/__init__.py`; `operation=select`
+uses `{kind, id}`. `operation=import` accepts `target_sample_id`. Responses return
+stable selection IDs and a workspace that retains each project's selection.
+No schema version change or additional dependency is required.
+
+## Compare browser (2D)
+
+The plot window selects saved graphs by ID and compares stored measurements or
+analysis graphs across samples and temperatures. Raw actions cover C-V,
+Mott-Schottky (requires area), imported N_CV(W)/N_DLCP(W), C-f, G/omega-f,
+Nyquist and Bode magnitude/phase. Imported profiles also have direct plot buttons
+in selection details. Select existing analysis graphs for calculated profiles,
+Arrhenius defects and Walter spectra; no analysis runs when building comparisons.
+Graphs with different quantities or scales cannot share axes. CV-derived profiles
+cannot be presented as measured DLCP. Missing values remain gaps.
+
+Legend order is sample name, numeric temperature and stable source ID. Colors
+depend on sample ID and temperature, so selection order does not change them.
+Axis scales, per-graph zoom, hidden curves and resolved tick labels survive
+save/open. Engineering and power-of-ten labels use the shared axis renderer.
+The existing exporter handles selected/batch PNG/SVG/PDF with each graph's saved
+or explicitly supplied view. A graph needs resolved ranges before export.
+
+`caplab.execute(p, {"operation":"plot", "plot_type":"C-f",
+"measurement_ids":[id1,id2]})` returns `graph_id` and an updated project.
+`graph_ids` selects existing analysis plots instead. `action="view"`, `graph_id`
+and the shared `view` JSON persist ranges in the labelled axis SI units,
+visibility and ticks. `x_scale`/`y_scale` accept `linear` or `log10` and refit the
+changed axes. GUI and Python use `caplab.plot`, a Core job and one Undo entry.
+Failures return `plot_failed`; cancellation keeps the original project.
+
+## Import profiles and source updates (clfiles1)
+
+The import preview accepts an existing sample ID, a single new sample name for
+the whole batch, or separate new samples per source. Series groups show T [K],
+f [Hz], bias [V] and measurement kind/variant before the atomic Undoable import.
+Saved, named formats reuse PlotLab-Engine `ImportOptions`; they round-trip in
+the project and persist in the app's `caplab-import-profiles.json` configuration.
+Cp/Rp and C/G remain separate profiles. Z import requires `ImZ` or `-ImZ`.
+
+Filename/folder rules provide candidates using `{stem_0}`, `{folder_0}`,
+`{parent_folder_0}` and JFM's shared custom token/slice variables. Headers win
+by default. Applying candidates is explicit and conflicting values require
+confirmation. Every new preview resets that confirmation; import and source
+diffs have independent confirmation controls, including the legacy SI preview.
+
+Re-import parses the saved mapping and units in a Core job, then shows changed
+cells and metadata before acceptance. Measurement/column IDs are retained;
+changed grids get new row IDs and disable dependent approved defect points.
+Accepted results become stale when their inputs change. A schema change must
+be imported as a new measurement. Relink verifies the original SHA-256 and
+updates provenance only, without reinterpreting a renamed file or its extension.
+OS file drop opens the same preview and never imports automatically.
+
+Python uses the same `caplab.execute` commands: `preview`, `import`, `profile`,
+`reimport`, `relink`, `accept_source`. See its docstring for JSON request fields,
+stable IDs, explicit units, typed errors and source-draft acceptance.
+
+Open question for the owner: which additional instrument export formats are
+actually used in the laboratory? Provide one valid and one damaged export per
+format before adding adapters. The current adapters cover the repository's
+Lab AS/CV/DLCP/IS, ProPho and SCAPS text/JSON fixtures; no instrument-specific
+support is inferred from a compatible column layout.
+
+## Integrated acceptance (claccept1, 2026-11-20)
+
+The existing embedded `caplab.execute(project, request)` surface is the batch
+interface; no separate CLI or server is needed. `python/tests/test_owner_workflow.py`
+opens two projects, imports a folder into an existing sample, compares stored
+curves, runs CV/DLCP/AS/defect/Arrhenius/apparent Walter analysis, creates AS maps,
+saves/closes/reopens/exports, then simulates a circuit on an explicit model grid
+and fits/accepts its measured spectrum. It reuses the established command/job path.
+Pass the returned `workspace` on every subsequent workspace operation; its active
+project is authoritative. SI values and IDs are JSON serializable; failures retain
+stable error codes. See `caplab.execute.__doc__` for the complete request contract.
+
+The real AS folder is `tests/fixtures/m2/data_Cd/#133_Ann250C_10.7mm2/AS`:
+34 acquisitions, 33 distinct temperatures, 40 frequencies. The acceptance test
+explicitly excludes the repeated `140K_REL_1.dat` acquisition from the map while
+retaining every imported measurement. It does not average or synthesize data.
+
+Plot labels use compact SI notation (`800 pF`), including 3D axes and colour scales.
+Raw comparison legends default to sample and temperature; source/series IDs are
+available in tooltips. The source list has a checkbox and a colour picker.
+`plot.source_colors` maps source ID strings to RGBA arrays with channels in [0,1].
+AS lines also accept measurement colours; surfaces and heatmaps use the colormap.
+Styles persist in the engine and use the existing save/export path.
+
+3D Z and colour ranges fit the measured values by default. **Include zero (Z /
+colour)** is explicit. Python uses `plot`, `action="view"`, `graph_id`, and
+`z_range_F` / `color_range_F` (two increasing finite limits or null for automatic).
+Existing view camera/ranges remain authoritative when reopening a saved graph.
+Headless views without captured ticks obtain labels from the same C++ axis
+formatter. Export consumes the saved font, colormap, camera, ranges and labels.
+It uses the existing Matplotlib vector/raster exporter, so rasterization and
+3D text placement are not pixel-identical to ImPlot3D.
+
+Logging starts hidden and remains available from Window. Unchecked controls have
+a visible shared frame border. Build comparison and Edit / Undo are separate.
+The broader standard menu bar and the Origin-like import redesign remain planned.
+
+Builds use MSVC Debug x64 in this worktree's `build/`, with sibling library outputs
+in `../SST-Libraries/build/`. Generate with the vendored Premake and an explicit
+`--scaps-core` checkout, then build `build/generated/vs2022/SSTPrototypes.sln` with
+`-p:Configuration=Debug -p:Platform=x64 -nr:false -m:1 -p:CL_MPCount=6`.
+Each command and each test executable must have its own `build-lock.sh` call.
+For Python suites, use the embedded GTest host with `SST_REQUIRE_EMBEDDING=1`,
+`SST_ROOT_PYTHON_PATHS` set to JSON-encoded environment `sys.path`, and
+`SST_RUN_PYTEST` pointing at the application's Python test directory. Set
+`PYTEST_ADDOPTS=--basetemp=build/<unique-suite-directory>` (forward slashes).
+Set `SST_CAPLAB_ACCEPTANCE_OUTPUT` to retain the workflow projects and figures.
+Current counts and evidence are in VALIDATION.md.
+
+## Diagnostics, CLI and build identity
+
+Use **Support ? About Semiconductor Studio** for build identity and **Support ? Export diagnostics?** to preview a redacted local report. `--version` and `--export-diagnostics report.txt` work without opening a window; invalid CLI syntax returns 2. Session/run logs rotate; native crash evidence stays local. See [shared runtime documentation](../../docs/PROFESSIONAL_RUNTIME.md) for retention, crash probes, recovery notices, Python metadata and EXE/PDB manifests.
+
+
+## Settings and crash recovery
+
+Settings validate a complete candidate before applying it. Preferences use a per-user root;
+`SST_PORTABLE_ROOT` explicitly selects a portable root. Settings sections provide a reset preview,
+Undo and Apply & Save. Dirty projects receive a separate recovery snapshot every 30 seconds;
+after interruption, **Recover project** opens a copy for review and Save As. Errors distinguish
+partial completion, cancellation and timeout. See the [shared contracts](../../docs/PROFESSIONAL_RUNTIME.md#error-settings-and-recovery-contracts)
+for paths, Python reset, CLI exit contract v1, retention and safe `.writing` recovery.

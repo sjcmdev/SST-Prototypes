@@ -1,7 +1,12 @@
-﻿#include "PlotLabDocument.hpp"
+#include "PlotLabDocument.hpp"
+#include "WorksheetPython.hpp"
+#include "PlotWorkflow.hpp"
+#include "ProjectFiles.hpp"
+#include <sst/plotlab/edges/CommandJson.hpp>
 #include "Core/IO/TextFileIO.hpp"
 #include "Core/JobSystem/JobContext.hpp"
 #include <cctype>
+#include <cmath>
 #include <algorithm>
 #include <charconv>
 #include <limits>
@@ -11,9 +16,13 @@
 #include <stdexcept>
 #include <nlohmann/json.hpp>
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
+#include <sst/ui/Theme/ScientificPlotPreset.hpp>
 #if DS_PYTHON_CAPI_AVAILABLE
 #include <nanobind/nanobind.h>
+#include "sst/plotlab/host/PlotEditingPython.hpp"
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/map.h>
+#include <nanobind/stl/vector.h>
 #endif
 namespace SST::Prototypes::PlotLab
 {
@@ -22,7 +31,7 @@ namespace SST::Prototypes::PlotLab
         class DataJob final : public IJob {
         public:
             std::unique_ptr<pl::Project> snapshot;
-            std::string request;
+            pl::DataRequest request;
             std::optional<pl::Operation> operation;
             Ref<pl::Project> base;
             std::uint64_t revision = 0;
@@ -64,7 +73,11 @@ namespace SST::Prototypes::PlotLab
         context.ThrowIfCancellationRequested();
         auto extension = path.Native().extension().string();
         std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return std::tolower(c); });
-        if (extension == ".plotlab") project = CreateRef<pl::Project>(pl::Project::load(path.Native()));
+        if (extension == ".plotlab") {
+            ProjectFilesLock lock(path.Native());
+            project=CreateRef<pl::Project>(pl::Project::load(path.Native()));
+            sidecars=LoadProjectSidecars(path.Native());
+        }
         else if (extension == ".csv" || extension == ".txt" || extension == ".dat") {
             std::string text, error;
             if (!TextFileIO::Load(path, text, error)) throw std::runtime_error(error);
@@ -81,6 +94,16 @@ namespace SST::Prototypes::PlotLab
         if (error != std::errc{} || end != text.data() + text.size())
             throw std::invalid_argument("Use a number with decimal point, or leave the cell blank");
         return value;
+    }
+    std::vector<double> ParseNumericList(const std::string& text) {
+        std::vector<double> values;if(text.empty())return values;
+        for(std::size_t first=0;;) {
+            auto end=text.find(',',first);auto token=text.substr(first,end==std::string::npos?end:end-first);
+            const auto begin=token.find_first_not_of(" \t\r\n"),last=token.find_last_not_of(" \t\r\n");
+            if(begin==std::string::npos)throw std::invalid_argument("Expected comma-separated numbers");
+            values.push_back(ParseNumericCell(token.substr(begin,last-begin+1)));
+            if(end==std::string::npos)return values;first=end+1;
+        }
     }
     Result<void> EngineCommand::Execute(CommandContext &)
     {
@@ -129,8 +152,17 @@ namespace SST::Prototypes::PlotLab
     }
     Document::~Document()
     {
-        if(ownsDataJobs) dataJobs->Shutdown(true);
+        workflow.reset();
+        try{StopImport();}catch(...){}
+        if(ownsDataJobs) {
+#if DS_PYTHON_CAPI_AVAILABLE
+            std::optional<nanobind::gil_scoped_release> release;
+            if(PythonInterpreter::IsRuntimeInitialized() && PyGILState_Check())release.emplace();
+#endif
+            dataJobs->Shutdown(true);
+        }
         else if(dataJob) (void)dataJobs->RequestCancel(dataJob);
+        try {ResetPython();} catch(...) {}
         StopWorker(*project);
         project->unsubscribe(*this);
     }
@@ -149,6 +181,10 @@ namespace SST::Prototypes::PlotLab
     }
     void Document::Replace(Ref<pl::Project> next)
     {
+        recovered=false;
+        workflow.reset();workflowState={};workflowDirty=false;graphViews.clear();
+        StopImport();trustedImportRecipes.clear();importPresets.clear();importRecipes.clear();importPresetsDirty=false;importUi={};
+        ResetPython();
         if (project)
         {
             StopWorker(*project);
@@ -156,12 +192,17 @@ namespace SST::Prototypes::PlotLab
         }
         undo->Clear();
         project = std::move(next);
-        project->setBeforeFormulaRunner([](const std::string& script,const std::string& data) {
+        project->setBeforeFormulaRunner([](const std::string& script,const pl::Project::FormulaInputs& data) {
 #if DS_PYTHON_CAPI_AVAILABLE
             if(!PythonInterpreter::IsRuntimeInitialized()) throw std::runtime_error("Embedded Python is unavailable");
             nanobind::gil_scoped_acquire gil;
-            auto result=nanobind::module_::import_("sst_plotlab.formula_script").attr("run")(script,data);
-            return nlohmann::json::parse(nanobind::cast<std::string>(result)).get<std::map<std::string,double>>();
+            nanobind::dict inputs;
+            for(const auto& [id,values]:data) {
+                nanobind::list column;
+                for(double value:values) {if(std::isfinite(value))column.append(value);else column.append(nanobind::none());}
+                inputs[nanobind::str(std::to_string(id).c_str())]=std::move(column);
+            }
+            return nanobind::cast<std::map<std::string,double>>(nanobind::module_::import_("sst_plotlab.formula_script").attr("run_typed")(script,inputs));
 #else
             (void)script; (void)data;
             throw std::runtime_error("Embedded Python is unavailable");
@@ -169,37 +210,143 @@ namespace SST::Prototypes::PlotLab
 #endif
         });
         project->subscribe(*this);
+        activeSheet=0;pythonHistory=std::get<pl::Folder>(project->object(project->root()).data).pythonHistory;scriptDrafts.clear();scriptParameterDrafts.clear();pythonTrusted=true;
+        InstallPythonEvaluator();
         undo->MarkClean();
     }
     void Document::Execute(pl::Operation operation)
     {
+        const auto recorded=recordedOperations?std::optional<pl::Operation>(operation):std::nullopt;
         CommandContext context;
         context.Set("project", project);
         context.Set("operation", std::move(operation));
         auto result = commands->Execute(CommandID{"plotlab.edit"}, std::move(context));
         if (!result)
             throw std::runtime_error(result.Error().technicalDetails);
+        if(recorded)recordedOperations->push_back(*recorded);
     }
     void Document::New()
     {
+        projectSessionRestored = false;
         Replace(CreateRef<pl::Project>("Untitled"));
         path.clear();
     }
     void Document::Open(const std::filesystem::path &source)
     {
-        auto next = CreateRef<pl::Project>(pl::Project::load(source));
-        Open(std::move(next), source);
+        Open({},source);
     }
-    void Document::Open(Ref<pl::Project> next, const std::filesystem::path &source)
+    void Document::Open(Ref<pl::Project> next, const std::filesystem::path &source, std::optional<ProjectSidecars> sidecars)
     {
+        std::unique_ptr<ProjectFilesLock> lock;
+        if(!sidecars) {
+            lock=std::make_unique<ProjectFilesLock>(source);
+            if(!next || lock->Recovered())next=CreateRef<pl::Project>(pl::Project::load(source));
+            sidecars=LoadProjectSidecars(source);
+        }
         Replace(std::move(next));
+        workflowState=std::move(sidecars->workflow);
         path = source;
+        importPresets=std::move(sidecars->presets);importRecipes=std::move(sidecars->recipes);importUi=std::move(sidecars->ui);
+        pythonTrusted=!HasPython();
+#if DS_PYTHON_CAPI_AVAILABLE
+        if(HasPython() && !source.empty()) {
+            try {pythonTrusted=PythonBinding::TrustedFile(source);}
+            catch(const std::exception&){pythonTrusted=false;}
+        }
+#endif
+        InstallPythonEvaluator();
+        projectSessionRestored = false;
+        if (auto owner = windows.lock()) {
+            const auto result = owner->LoadProjectSession(source);
+            if (!result) throw std::runtime_error(result.Error().userMessage + ": " + result.Error().technicalDetails);
+            auto session = source; session += L".windows.json";
+            projectSessionRestored = std::filesystem::exists(session);
+        }
+    }
+    namespace {
+    void StoreGraphViews(pl::Project& project,const std::map<pl::Id,plot::PlotViewState>& graphViews) {
+        std::vector<pl::Object> views;
+        for(const auto& [id,view]:graphViews)if(project.objects().contains(id)) {
+            pl::Id layerId=id;if(!std::holds_alternative<pl::Layer>(project.object(id).data)){const auto layers=project.children(id);if(layers.empty())continue;layerId=layers.front();}auto layer=project.object(layerId);
+            if(!plot::StoredViewEqual(std::get<pl::Layer>(layer.data).view,view)){std::get<pl::Layer>(layer.data).view=CapturePublicationView(view);views.push_back(std::move(layer));}
+        }
+        if(!views.empty())project.change("Graph view",std::move(views)).apply(project);
+    }
+    }
+    std::function<void(const Path&)> Document::RecoverySnapshot() const
+    {
+        Ref<pl::Project> snapshot=project->operationSnapshot();
+        StoreGraphViews(*snapshot,graphViews);
+        std::vector<pl::Object> updates;
+        for (const auto& [id,source]:scriptDrafts) if(snapshot->objects().contains(id)) {
+            auto object=snapshot->object(id); std::get<pl::Script>(object.data).source=source; updates.push_back(std::move(object));
+        }
+        if(!updates.empty()) snapshot->change("Recover script drafts",std::move(updates)).apply(*snapshot);
+        updates.clear();
+        for (const auto& [id,parameters]:scriptParameterDrafts) if(snapshot->objects().contains(id)) {
+            auto object=snapshot->object(id); std::get<pl::Script>(object.data).parameters=parameters; updates.push_back(std::move(object));
+        }
+        auto root=snapshot->object(snapshot->root()); std::get<pl::Folder>(root.data).pythonHistory=pythonHistory; updates.push_back(std::move(root));
+        snapshot->change("Recover Python workspace",std::move(updates)).apply(*snapshot);
+        ProjectSidecars sidecars{workflowState,importPresets,importRecipes,importUi};
+        if(workflow) {
+            sidecars.workflow.recipe=workflow->panel.Recipe();sidecars.workflow.analysisOpen=workflow->panel.open;
+            sidecars.workflow.previewView=CapturePublicationView(workflow->panel.previewView);
+            sidecars.workflow.residualView=CapturePublicationView(workflow->panel.residualView);
+        }
+        std::erase_if(sidecars.workflow.acceptedRecipes,[&](const auto& item){return !snapshot->objects().contains(item.first);});
+        return [snapshot=std::move(snapshot),sidecars=std::move(sidecars)](const Path& target) {
+            SaveProjectFiles(target.Native(),[&](const auto& staged) {
+                snapshot->stageSave(target.Native(),staged);
+                SaveWorkflowState(staged,sidecars.workflow);
+                auto imports=staged;imports+=".imports.json";SaveImportPresets(imports,sidecars.presets,&sidecars.ui,&sidecars.recipes);
+                return true;
+            });
+        };
     }
     void Document::Save(const std::filesystem::path &destination)
     {
-        project->save(destination);
+        StoreGraphViews(*project,graphViews);
+        if(workflow)workflow->StoreState();
+        std::erase_if(workflowState.acceptedRecipes,[&](const auto& item){return !project->objects().contains(item.first);});
+        for(const auto& [id,source]:scriptDrafts)if(project->objects().contains(id))SaveScript(project->object(id).name,source,id);
+        scriptDrafts.clear();
+        std::vector<pl::Object> updates;
+        for(const auto& [id,parameters]:scriptParameterDrafts)if(project->objects().contains(id)){auto object=project->object(id);std::get<pl::Script>(object.data).parameters=parameters;updates.push_back(std::move(object));}
+        scriptParameterDrafts.clear();
+        auto root=project->object(project->root());auto& history=std::get<pl::Folder>(root.data).pythonHistory;
+        if(history!=pythonHistory){history=pythonHistory;updates.push_back(std::move(root));}
+        if(!updates.empty())Execute(project->change("Save Python workspace",std::move(updates)));
+        auto presets=destination;presets+=".imports.json";
+        const bool saveImports=!importPresets.empty() || !importRecipes.empty() || importUi.open || std::filesystem::exists(presets);
+        SaveProjectFiles(destination,[&](const auto& staged) {
+            project->stageSave(destination,staged);
+            SaveWorkflowState(staged,workflowState);
+            if(saveImports){auto imports=staged;imports+=".imports.json";SaveImportPresets(imports,importPresets,&importUi,&importRecipes);}
+            return saveImports;
+        });
+        workflowDirty=false;
+        if (auto owner = windows.lock()) {
+            const auto result = owner->SaveProjectSession(destination, owner->CaptureProjectSession());
+            if (!result) throw std::runtime_error(result.Error().userMessage + ": " + result.Error().technicalDetails);
+        }
+        importPresetsDirty=false;
         path = destination;
+        recovered=false;
         undo->MarkClean();
+        if(pythonTrusted && HasPython()) {
+#if DS_PYTHON_CAPI_AVAILABLE
+            PythonBinding::RememberTrustedFile(path);
+#endif
+        }
+    }
+    PlotWorkflow& Document::Workflow() {
+        if(!dataJobs){dataJobs=CreateRef<JobSystem>(bus,1);ownsDataJobs=true;}
+        if(!workflow)workflow=std::make_unique<PlotWorkflow>(*this,dataJobs);
+        return *workflow;
+    }
+    std::shared_ptr<const pl::GraphSnapshot> Document::SnapshotGraph(pl::Id graph,std::optional<std::array<double,2>> sizeMm) const {
+        auto found=graphViews.find(project->children(graph).front());if(found==graphViews.end())found=graphViews.find(graph);return PublicationSnapshot(*project,graph,found==graphViews.end()?nullptr:&found->second,sizeMm,&graphViews);
     }
     pl::Id Document::Create(pl::Id parent, int type, std::string name)
     {
@@ -242,7 +389,7 @@ namespace SST::Prototypes::PlotLab
             {
                 bool dependent = remove.contains(o->parent);
                 if (const auto *p = std::get_if<pl::Plot>(&o->data))
-                    for (auto input : {p->worksheet, p->x, p->y, p->z, p->yError, p->label})
+                    for (auto input : {p->worksheet, p->x, p->y, p->z, p->yError, p->label, p->xError, p->xErrorPlus, p->yErrorPlus})
                         dependent |= input && remove.contains(input);
                 if (const auto *c = std::get_if<pl::Column>(&o->data))
                 {
@@ -251,6 +398,7 @@ namespace SST::Prototypes::PlotLab
                         for (const auto &[name, input] : c->formula->bindings) dependent |= remove.contains(input);
                         for (auto input:c->formula->scriptInputs) dependent |= remove.contains(input);
                     }
+                    for(const auto& [row,formula]:c->cellFormulas)for(const auto& [token,input]:formula.bindings)dependent |= remove.contains(input);
                 }
                 if (dependent)
                     changed |= remove.insert(key).second;
@@ -260,7 +408,9 @@ namespace SST::Prototypes::PlotLab
     }
     void Document::Delete(pl::Id id)
     {
+        const auto& object=project->object(id);const auto line=std::holds_alternative<pl::Column>(object.data)?"del project.by_id("+std::to_string(object.parent)+")["+PythonString(object.name)+"]":"";
         Execute(project->change("Delete objects and confirmed dependents", {}, RemovalIds(id)));
+        if(!line.empty())RecordPython(line);
     }
     void Document::ResizeRows(pl::Id id, std::optional<std::size_t> eraseRow)
     {
@@ -279,6 +429,7 @@ namespace SST::Prototypes::PlotLab
         {
             auto o = project->object(column);
             auto &c = std::get<pl::Column>(o.data);
+            if(eraseRow)c.cellFormulas.erase(std::get<pl::Worksheet>(project->object(id).data).rows[*eraseRow]);
             std::visit(
                 [&](auto &values)
                 {
@@ -308,33 +459,113 @@ namespace SST::Prototypes::PlotLab
             column.values = std::vector<double>(count, std::numeric_limits<double>::quiet_NaN());
         const auto id = project->reserveId();
         Execute(project->change("Add column", {{id, sheet, "C" + std::to_string(id), 0, std::move(column), id}}));
+        RecordPython("project.by_id("+std::to_string(sheet)+").add_column('C"+std::to_string(id)+"')");
         return id;
     }
     pl::Id Document::AddGraph(pl::Id folder, pl::Id sheet, pl::Id x, pl::Id y, pl::Id error)
     {
         const auto graph = project->reserveId(), layer = project->reserveId(), series = project->reserveId();
         pl::Layer l;
-        l.spec.x.label = project->object(x).name;
+        l.spec.x.label = x ? project->object(x).name : "Row";
         l.spec.y.label = project->object(y).name;
         l.spec.autoFit = plot::AutoFit::Once;
+        l.spec.legend.outside = true; l.spec.legend.position = plot::LegendPosition::OutsideRight;
         pl::Plot p{sheet, x, y, 0, error};
         p.kind = plot::SeriesKind::LineScatter;
         p.style.color = plot::Color{0.12f, 0.45f, 0.78f, 1};
         p.style.lineWidthPt = 1;
         p.style.markerSizePt = 4;
         p.style.marker = plot::Marker::Circle;
-        Execute(project->change("Create graph", {{graph, folder, "Graph" + std::to_string(graph), 0, pl::Graph{}},
+        Execute(project->change("Create graph", {{graph, folder, NextName(4, "Graph"), 0, pl::Graph{}},
                                                  {layer, graph, "Layer1", 0, l},
                                                  {series, layer, project->object(y).name, 0, p}}));
         return graph;
     }
-    void Document::AddSeries(pl::Id graph, pl::Id sheet, pl::Id x, pl::Id y, pl::Id error)
+    void Document::ClearCells(pl::Id sheet, const std::vector<pl::Id>& columns, const std::vector<pl::Id>& rowIds) {
+        auto& p = *project; const auto& rows = std::get<pl::Worksheet>(p.object(sheet).data).rows;
+        if (columns.empty()) throw std::invalid_argument("Select cells or columns first.");
+        for (auto column : columns) if (p.object(column).parent != sheet || !std::holds_alternative<pl::Column>(p.object(column).data)) throw std::invalid_argument("Selected column belongs to another worksheet.");
+        const std::set<pl::Id> selectedRows(rowIds.begin(), rowIds.end());
+        std::vector<std::pair<std::size_t,std::size_t>> runs;
+        std::size_t found = 0;
+        for (std::size_t row = 0; row < rows.size(); ++row) if (rowIds.empty() || selectedRows.contains(rows[row])) {
+            ++found;
+            if (p.rowVisible(sheet, row)) { if (runs.empty() || runs.back().second != row) runs.emplace_back(row, row + 1); else ++runs.back().second; }
+        }
+        if (!rowIds.empty() && found != selectedRows.size()) throw std::invalid_argument("Unknown worksheet row ID.");
+        auto group = undo->ScopedGroup("Clear cells");
+        try {
+            for (auto column : columns) for (const auto& [first,end] : runs) {
+                const auto& c = std::get<pl::Column>(p.object(column).data);
+                Execute(p.setCells(column, first, c.values.index() == 0 ? pl::Values{std::vector<double>(end-first, std::numeric_limits<double>::quiet_NaN())} : pl::Values{std::vector<std::string>(end-first)}));
+            }
+            const auto result = group.Commit(); if (!result) throw std::runtime_error(result.Error().technicalDetails);
+        } catch (...) { (void)group.Cancel(); throw; }
+    }
+    std::string Document::NextName(std::size_t type, std::string_view prefix, pl::Id parent) const {
+        for (unsigned i = 1;; ++i) {
+            auto name = std::string(prefix) + std::to_string(i);
+            if (std::none_of(project->objects().begin(), project->objects().end(), [&](const auto& entry) {
+                const auto& o = *entry.second; return o.data.index() == type && (!parent || o.parent == parent) && o.name == name;
+            })) return name;
+        }
+    }
+    pl::Id Document::AddSeries(pl::Id graph, pl::Id sheet, pl::Id x, pl::Id y, pl::Id error)
     {
-        const auto layer = project->children(graph).at(0);
+        const auto layer = pl::activeLayer(*project,graph);
         pl::Plot p{sheet, x, y, 0, error};
         p.kind = plot::SeriesKind::LineScatter;
         const auto id = project->reserveId();
         Execute(project->change("Add series", {{id, layer, project->object(y).name, 0, p}}));
+        return id;
+    }
+    pl::Id Document::PlotColumns(pl::Id sheet, const std::vector<pl::Id>& selected, plot::SeriesKind kind,
+                                 pl::Id graph, pl::Id explicitX, pl::Id error)
+    {
+        if (kind != plot::SeriesKind::Line && kind != plot::SeriesKind::Scatter && kind != plot::SeriesKind::LineScatter && kind != plot::SeriesKind::Column && !plot::IsChart(kind))
+            throw std::invalid_argument("Choose a 2D plot type; use the X/Y/Z gallery for spatial data");
+        auto& p = *project; const auto columns = p.children(sheet);
+        for (auto column : selected) if (std::find(columns.begin(), columns.end(), column) == columns.end()) throw std::invalid_argument("Selected column belongs to another worksheet");
+        for (auto column : selected) {
+            const auto role=std::get<pl::Column>(p.object(column).data).role;
+            if(role==pl::Role::X)explicitX=column;
+            if(role==pl::Role::YError && !error)error=column;
+        }
+        auto group = undo->ScopedGroup(graph ? "Add Plot to Layer" : "Plot selected columns");
+        bool added = false;
+        try {
+            for (auto column : columns) if (std::find(selected.begin(), selected.end(), column) != selected.end()) {
+                const auto& c = std::get<pl::Column>(p.object(column).data);
+                if (c.values.index() != 0 || c.role == pl::Role::X || c.role == pl::Role::YError || c.role == pl::Role::XError || c.role == pl::Role::Label || c.role == pl::Role::Disregard) continue;
+                const auto x = explicitX ? explicitX : p.pairedX(column);
+                pl::Id addedSeries = 0;
+                if (!graph) graph = AddGraph(p.root(), sheet, x, column, error);
+                else addedSeries = AddSeries(graph, sheet, x, column, error);
+                const auto layer = addedSeries?p.object(addedSeries).parent:pl::activeLayer(p,graph);
+                auto o = p.object(addedSeries ? addedSeries : p.children(layer).front()); auto& series = std::get<pl::Plot>(o.data);
+                series.kind = kind; series.style.color = plot::ScientificColor(p.children(layer).size() - 1);
+                series.style.marker = kind == plot::SeriesKind::Line || kind == plot::SeriesKind::Column || kind >= plot::SeriesKind::HorizontalStep ? plot::Marker::None : plot::Marker::Circle;
+                series.style.markerAuto = false; series.group = "Worksheet selection";
+                if(kind==plot::SeriesKind::Box)series.style.offsetX=static_cast<double>(p.children(layer).size()-1);
+                if(kind==plot::SeriesKind::Waterfall) {const auto& values=std::get<std::vector<double>>(c.values);double lo=0,hi=0;for(double value:values)if(std::isfinite(value)){lo=std::min(lo,value);hi=std::max(hi,value);}series.style.offsetY=(hi>lo?hi-lo:1)*.2*(p.children(layer).size()-1);}
+                Execute(p.change("Plot type", {std::move(o)})); added = true;
+                auto settings=p.object(layer);auto& spec=std::get<pl::Layer>(settings.data).spec;
+                spec.x.unit=x?std::get<pl::Column>(p.object(x).data).units:"";spec.y.unit=c.units;
+                if(plot::IsHorizontalBar(kind)){spec.y.label=x?p.object(x).name:"Category";spec.x.label=p.object(column).name;std::swap(spec.x.unit,spec.y.unit);}
+                if(kind==plot::SeriesKind::PercentBar || kind==plot::SeriesKind::PercentColumn)(plot::IsHorizontalBar(kind)?spec.x:spec.y).unit="%";
+                if(kind==plot::SeriesKind::Histogram){spec.x.label=p.object(column).name;spec.x.unit=c.units;spec.y.label="Count";spec.y.unit="";}
+                if(kind==plot::SeriesKind::Box){spec.x.label="Series";spec.x.unit="";}
+                Execute(p.change("Plot axes",{std::move(settings)}));
+            }
+            if (!added) throw std::invalid_argument("Select at least one numeric Y column first.");
+            const auto result = group.Commit(); if (!result) throw std::runtime_error(result.Error().technicalDetails);
+            for(auto column:selected)if(std::get<pl::Column>(p.object(column).data).role!=pl::Role::X) {
+                const auto x=explicitX?explicitX:p.pairedX(column);
+                const char* names[]={"line","scatter","line+symbol","error","surface","scatter3d","line3d","heatmap","column","bar","stacked-column","percent-column","stacked-bar","percent-bar","histogram","box","area","waterfall","error-band","horizontal-step","vertical-step","spline"};const char* name=names[static_cast<int>(kind)];
+                if(x)RecordPython("plot(project.by_id("+std::to_string(x)+"), project.by_id("+std::to_string(column)+"), kind='"+name+"')");
+            }
+            return graph;
+        } catch (...) { (void)group.Cancel(); throw; }
     }
     void Document::SelectRow(pl::Id sheet, std::size_t row, pl::Id view, bool toggle, pl::Id series)
     {
@@ -356,6 +587,8 @@ namespace SST::Prototypes::PlotLab
     }
 
     void Document::PollDataOperation() {
+        (void)PollImport();
+        PollPythonJobs();
         if(!dataJob) return;
         const auto status=dataJobs->GetJob(dataJob);
         if(!status || status->status==JobStatus::Queued || status->status==JobStatus::Running) return;
@@ -364,20 +597,70 @@ namespace SST::Prototypes::PlotLab
             if(status->status!=JobStatus::Completed) throw std::runtime_error(status->errorMessage);
             if(project!=work->base || project->revision()!=work->revision) throw std::runtime_error("Project changed while data job was running; retry operation");
             std::vector<pl::Id> created;
-            const auto request=nlohmann::json::parse(work->request);
-            const auto parent=project->object(request.at("worksheet_id").get<pl::Id>()).parent;
+            const auto parent=project->object(work->request.worksheet).parent;
             const auto before=project->children(parent);
             project->acceptOperationSnapshot(*work->snapshot);
             Execute(std::move(*work->operation));
+            if(work->request.action==pl::DataAction::Sort && work->request.keys.size()==1 && !work->request.columnOnly) {
+                const auto [column,descending]=work->request.keys.front();RecordPython("project.by_id("+std::to_string(work->request.worksheet)+").sort(project.by_id("+std::to_string(column)+"), descending="+(descending?"True":"False")+")");
+            }
             for(auto id:project->children(parent)) if(std::find(before.begin(),before.end(),id)==before.end()) created.push_back(id);
-            dataResult=nlohmann::json{{"ok",true},{"result",{{"job_id",dataJob},{"elapsed_ms",work->elapsedMs},{"state","completed"},{"worksheet_ids",created}}}}.dump();
-        } catch(const std::exception& e) {dataResult=nlohmann::json{{"ok",false},{"error",{{"type",status->status==JobStatus::Completed?"conflict":"validation"},{"message",e.what()}}}}.dump();}
-        work->operation.reset();work->snapshot.reset();work->base.reset();std::string{}.swap(work->request);
+            dataResult={DataState::Completed,dataJob,work->elapsedMs,std::move(created)};
+        } catch(const std::exception& e) {dataResult={};dataResult.error=status->status==JobStatus::Completed?WorksheetError::Conflict:WorksheetError::Validation;dataResult.message=e.what();}
+        work->operation.reset();work->snapshot.reset();work->base.reset();work->request={};
         dataJob=0;dataWork.reset();
     }
-    std::string Document::WorksheetCommand(const std::string& requestJson)
+    void Document::SetColumnValues(pl::Id column, pl::Formula definition) {
+        WorksheetCommand(pl::SetColumnValues{column, std::move(definition)});
+    }
+    DataResult Document::DataStatus() {
+        PollDataOperation();return dataJob?DataResult{DataState::Running,dataJob}:dataResult;
+    }
+    DataResult Document::WorksheetCommand(pl::DataRequest request,bool wait) {
+        PollDataOperation();if(dataJob)throw std::invalid_argument("A data operation is running");
+        if(!dataJobs){dataJobs=CreateRef<JobSystem>(bus,1);ownsDataJobs=true;}
+        auto work=CreateRef<DataJob>();work->snapshot=project->operationSnapshot();work->base=project;work->revision=project->revision();work->request=std::move(request);
+        dataWork=work;dataResult={};dataJob=dataJobs->Submit(work);
+        if(!dataJob){dataWork.reset();throw std::runtime_error("Could not submit data job");}
+        if(!wait)return {DataState::Running,dataJob};
+        while(dataJob){PollDataOperation();if(dataJob)std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        return dataResult;
+    }
+    void Document::WorksheetCommand(pl::WorksheetEdit request) {
+        if(auto* values=std::get_if<pl::SetColumnValues>(&request)) {
+            if(values->formula.language==pl::FormulaLanguage::Python) {
+                PythonRequest python;python.action=PythonAction::Formula;python.column=values->column;python.worksheet=project->object(values->column).parent;python.source=values->formula.expression;python.formula=values->formula;
+                const auto result=WaitPython(SubmitPython(std::move(python)));if(!result.ok)throw std::runtime_error(result.error);return;
+            }
+            auto& f=values->formula;f.variables.clear();f.scriptInputs.clear();
+            if(!f.beforeScript.empty()) {
+#if DS_PYTHON_CAPI_AVAILABLE
+                if(!PythonInterpreter::IsRuntimeInitialized())throw std::invalid_argument("Embedded Python is unavailable");
+                nanobind::gil_scoped_acquire gil;
+                auto validator=nanobind::module_::import_("sst_plotlab.formula_script");
+                f.variables=nanobind::cast<std::vector<std::string>>(validator.attr("declared")(f.beforeScript));
+                f.scriptInputs=nanobind::cast<std::vector<pl::Id>>(validator.attr("inputs")(f.beforeScript));
+#else
+                throw std::invalid_argument("Embedded Python is unavailable");
+#endif
+            }
+        }
+        Execute(project->worksheetEdit(request));
+        if(const auto* values=std::get_if<pl::SetColumnValues>(&request))RecordPython("project.by_id("+std::to_string(values->column)+").set_values("+PythonString(values->formula.expression)+", mode='origin')");
+    }
+    namespace PythonBinding {
+    nlohmann::json DataResponse(const DataResult& r) {
+        using Json=nlohmann::json;
+        if(r.error)return Json{{"ok",false},{"error",{{"type",*r.error==WorksheetError::Conflict?"conflict":"validation"},{"message",r.message}}}};
+        const char* states[]={"idle","running","completed"};Json result={{"state",states[static_cast<unsigned>(r.state)]}};
+        if(r.state!=DataState::Idle)result["job_id"]=r.job;
+        if(r.state==DataState::Completed){result["elapsed_ms"]=r.elapsedMs;result["worksheet_ids"]=r.worksheets;}
+        return Json{{"ok",true},{"result",std::move(result)}};
+    }
+    std::string WorksheetCommandJson(Document& doc,const std::string& requestJson)
     {
         using Json = nlohmann::json;
+        auto& project=doc.project;auto& undo=doc.undo;
         try {
             auto request = Json::parse(requestJson);
             const auto action = request.at("action").get<std::string>();
@@ -387,28 +670,28 @@ namespace SST::Prototypes::PlotLab
                     throw std::invalid_argument("Expected positive integer ID");
             }
             Json result = Json::object();
-            if(action=="data_status") { PollDataOperation(); return dataJob?Json{{"ok",true},{"result",{{"state","running"},{"job_id",dataJob}}}}.dump():dataResult.empty()?Json{{"ok",true},{"result",{{"state","idle"}}}}.dump():dataResult; }
-            static const std::set<std::string> dataActions={"sort","filter","mask","find_replace","transpose","stack","unstack","split","join","extract","reduce","normalize","interpolate","statistics"};
-            if(dataActions.contains(action)) {
-                PollDataOperation(); if(dataJob) throw std::invalid_argument("A data operation is running");
-                if(!dataJobs) {dataJobs=CreateRef<JobSystem>(bus,1);ownsDataJobs=true;}
-                auto work=CreateRef<DataJob>(); work->snapshot=project->operationSnapshot(); work->base=project; work->revision=project->revision(); work->request=request.dump();
-                dataWork=work;dataResult.clear();dataJob=dataJobs->Submit(work);
-                if(!dataJob) throw std::runtime_error("Could not submit data job");
-                if(!request.value("wait",true)) return Json{{"ok",true},{"result",{{"job_id",dataJob},{"state","running"}}}}.dump();
-                while(dataJob) {PollDataOperation();if(dataJob) std::this_thread::sleep_for(std::chrono::milliseconds(1));}
-                return dataResult;
-            }
+            if(action=="data_status")return DataResponse(doc.DataStatus()).dump();
+            if(std::find(std::begin(pl::dataActionNames),std::end(pl::dataActionNames),action)!=std::end(pl::dataActionNames))
+                return DataResponse(doc.WorksheetCommand(pl::edges::dataRequest(request),request.value("wait",true))).dump();
             if(action=="analysis_column") {
                 const auto id=request.at("column_id").get<pl::Id>();
                 result["values_column_units"]=project->analysisValues(id,request.value("exclude_filtered",false));
                 const auto& o=project->object(id);result["units"]=std::get<pl::Column>(o.data).units;
                 result["row_ids"]=std::get<pl::Worksheet>(project->object(o.parent).data).rows;
             } else if (action == "snapshot") result = Json::parse(project->toJson());
-            else if (action == "load_project") Open(CreateRef<pl::Project>(pl::Project::fromJson(request.at("project").dump())), {});
+            else if (action == "load_project") doc.Open(CreateRef<pl::Project>(pl::Project::fromJson(request.at("project").dump())), {});
             else if (action == "undo" || action == "redo") {
                 auto changed = action == "undo" ? undo->Undo() : undo->Redo();
                 if (!changed) throw std::runtime_error(changed.Error().technicalDetails);
+            } else if (action == "clear_cells") {
+                const auto ids = [&](const char* key) {
+                    std::vector<pl::Id> values;
+                    if (!request.contains(key) && std::string_view(key) == "row_ids") return values;
+                    const auto& input = request.at(key); if (!input.is_array()) throw std::invalid_argument("Expected ID array");
+                    for (const auto& value : input) values.push_back(pl::edges::id(value));
+                    return values;
+                };
+                doc.ClearCells(pl::edges::id(request.at("worksheet_id")), ids("column_ids"), ids("row_ids"));
             } else if (action == "paired_x") result["column_id"] = project->pairedX(request.at("column_id").get<pl::Id>());
             else if (action == "render_cell" || action == "copy_cell") {
                 const auto& c = std::get<pl::Column>(project->object(request.at("column_id").get<pl::Id>()).data);
@@ -419,20 +702,7 @@ namespace SST::Prototypes::PlotLab
                     result["text"] = action == "copy_cell" ? pl::fullPrecision(values->at(row)) : pl::formatValue(values->at(row), c.display);
                 else result["text"] = std::get<std::vector<std::string>>(c.values).at(row);
             } else if(action=="set_column_values") {
-#if DS_PYTHON_CAPI_AVAILABLE
-                auto script=request.value("before_script",std::string{});
-                request["variables"]=Json::array(); request["script_input_ids"]=Json::array();
-                if(!script.empty()) {
-                    if(!PythonInterpreter::IsRuntimeInitialized()) throw std::invalid_argument("Embedded Python is unavailable");
-                    nanobind::gil_scoped_acquire gil;
-                    auto validator=nanobind::module_::import_("sst_plotlab.formula_script");
-                    request["variables"]=Json::parse(nanobind::cast<std::string>(validator.attr("declared_json")(script)));
-                    request["script_input_ids"]=Json::parse(nanobind::cast<std::string>(validator.attr("inputs_json")(script)));
-                }
-#else
-                if(!request.value("before_script",std::string{}).empty()) throw std::invalid_argument("Embedded Python is unavailable");
-#endif
-                Execute(project->worksheetEdit(request.dump()));
+                doc.WorksheetCommand(pl::edges::worksheetEdit(request));
             } else if(action=="recompute") {
 #if DS_PYTHON_CAPI_AVAILABLE
                 std::optional<nanobind::gil_scoped_release> release;
@@ -444,7 +714,7 @@ namespace SST::Prototypes::PlotLab
                 const auto& info=project->recomputeInfo(request.at("column_id").get<pl::Id>());
                 const char* states[]={"Clean","Dirty","Running","Failed","Blocked"};
                 result={{"state",states[static_cast<int>(info.state)]},{"stale",info.stale},{"diagnostic",info.diagnostic},{"runs",info.runs}};
-            } else Execute(project->worksheetEdit(request.dump()));
+            } else doc.WorksheetCommand(pl::edges::worksheetEdit(request));
             return Json{{"ok",true},{"result",result}}.dump();
         } catch (const std::out_of_range& e) {
             return Json{{"ok",false},{"error",{{"type","not_found"},{"message",e.what()}}}}.dump();
@@ -457,6 +727,7 @@ namespace SST::Prototypes::PlotLab
             return Json{{"ok",false},{"error",{{"type",type},{"message",message}}}}.dump();
         }
     }
+    } // namespace PythonBinding
     void InstallWorksheetPython(Document* active, const std::filesystem::path& pythonRoot)
     {
 #if DS_PYTHON_CAPI_AVAILABLE
@@ -470,6 +741,7 @@ namespace SST::Prototypes::PlotLab
         if(!nb::cast<bool>(paths.attr("__contains__")(path))) paths.attr("append")(path);
         auto module = nb::module_::import_("_sst_plotlab");
         if (active) module.attr("active_document") = nb::cast(active, nb::rv_policy::reference);
+        else if(!nb::hasattr(module,"active_document"))module.attr("active_document")=module.attr("WorksheetSession")();
 #else
         (void)active; (void)pythonRoot;
         throw std::runtime_error("Rebuild with embedded Python");
@@ -482,11 +754,29 @@ NB_MODULE(_sst_plotlab, module)
 {
     using namespace SST;
     using namespace SST::Prototypes::PlotLab;
-    nanobind::class_<Document>(module, "WorksheetSession")
+    SST::PlotEditingPython::Bind<Document>(module);
+    auto session=nanobind::class_<Document>(module, "WorksheetSession");
+    PythonBinding::BindWorksheetRuntime(module,session);
+    PythonBinding::BindPlotWorkflow(module,session);
+    session
         .def("__init__", [](Document* self) {
             new (self) Document(CreateRef<CommandRegistry>(), CreateRef<UndoStack>(), CreateRef<EventBus>());
         })
-        .def("command_json", &Document::WorksheetCommand);
+        .def("command_json", [](Document& doc,const std::string& request){return PythonBinding::WorksheetCommandJson(doc,request);})
+        .def("plot_columns", [](Document& doc, pl::Id sheet, const std::vector<pl::Id>& columns, int kind, pl::Id graph, pl::Id x, pl::Id error) {
+            try {
+                const auto result = doc.PlotColumns(sheet, columns, static_cast<plot::SeriesKind>(kind), graph, x, error);
+                return SST::PlotEditingPython::Response(nlohmann::json{{"ok",true},{"graph_id",result},{"error",nullptr}});
+            } catch (const std::exception& e) {
+                return SST::PlotEditingPython::Response(nlohmann::json{{"ok",false},{"error",{{"code","plot.columns"},{"message",e.what()}}}});
+            }
+        }, nanobind::arg("worksheet_id"), nanobind::arg("column_ids"), nanobind::arg("kind") = 2,
+           nanobind::arg("graph_id") = 0, nanobind::arg("x_column_id") = 0, nanobind::arg("y_error_column_id") = 0)
+        .def("plot_edit", [](Document& doc, pl::Id layer, nanobind::dict request) {
+            auto edit=SST::PlotEditingPython::Decode(SST::PlotEditingPython::Request(request),*doc.project,layer);
+            auto result=SST::ExecutePlotEdit(*doc.commands,doc.project,layer,edit);
+            return SST::PlotEditingPython::Response(result ? nlohmann::json{{"ok",true},{"error",nullptr}} : nlohmann::json{{"ok",false},{"error",{{"code",result.Error().code},{"message",result.Error().technicalDetails}}}});
+        });
 }
 namespace {
     const bool worksheetModuleRegistered = [] {

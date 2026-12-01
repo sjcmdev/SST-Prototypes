@@ -1,6 +1,5 @@
 #include "IO/JFMPlotExport.hpp"
-#include "Core/Presentation/PlotExport.hpp"
-#include "Prototypes/PlotLab/src/PlotLabExport.hpp"
+#include "sst/plotlab/host/PlotExport.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
 #include "Core/JobSystem/JobContext.hpp"
@@ -12,8 +11,13 @@
 
 namespace SST::Prototypes::JFM
 {
+    SST::PlotExportRequest MakeJFMPlotExportRequest(std::shared_ptr<const sst::plotlab::GraphSnapshot> snapshot,
+        const std::filesystem::path& path,const std::string& format,double dpi,JFMPlotSize size) {
+        PlotExportRequest request{std::move(snapshot),path,format,dpi};
+        request.options.format=format;request.options.dpi=dpi;request.options.widthMm=size.widthMm;request.options.heightMm=size.heightMm;
+        return request;
+    }
     namespace pl = sst::plotlab;
-    namespace host = SST::Prototypes::PlotLab;
     namespace {
         WeakRef<CommandRegistry> appCommands;
         WeakRef<JobSystem> appJobs;
@@ -27,7 +31,31 @@ namespace SST::Prototypes::JFM
             static auto headless = CreateRef<CommandRegistry>();
             return headless;
         }
-
+        class ExportJob final : public IJob {
+        public:
+            std::shared_ptr<const pl::GraphSnapshot> snapshot;
+            std::string path, format;
+            double dpi;
+            JFMPlotSize size;
+            std::string GetName() const override { return "Export JFM figure"; }
+            std::string GetType() const override { return "jfm.plot.export"; }
+            void Execute(JobContext &context) override {
+                context.ThrowIfCancellationRequested();
+                // The shared adapter acquires the GIL inside this job.
+                const auto request = MakeJFMPlotExportRequest(snapshot, std::filesystem::u8path(path), format, dpi, size);
+                ExportPlotsJson(context, {&request, 1});
+                context.SetProgress(1, 1);
+            }
+        };
+        class ExportCommand final : public ICommand {
+        public:
+            JobSystem &jobs;
+            Ref<ExportJob> job;
+            Ref<JobId> id;
+            ExportCommand(JobSystem &j, Ref<ExportJob> e, Ref<JobId> i) : jobs(j), job(std::move(e)), id(i) {}
+            Result<void> Execute(CommandContext &) override { *id = jobs.Submit(job); return {}; }
+            std::string Description() const override { return "Export JFM figure"; }
+        };
     }
     Path JFMPlotExportDirectory()
     {
@@ -43,22 +71,27 @@ namespace SST::Prototypes::JFM
     }
     void ConfigureJFMPlotServices(WeakRef<CommandRegistry> commands, WeakRef<JobSystem> jobs)
     { appCommands = std::move(commands); appJobs = std::move(jobs); }
-    nlohmann::json ExportJFMPlot(const pl::GraphSnapshot &snapshot, const std::string &path, const std::string &format, double dpi)
+    Result<JobId> ExportJFMPlot(std::shared_ptr<const pl::GraphSnapshot> snapshot, const std::string &path, const std::string &format, double dpi, std::optional<JFMPlotSize> size)
     {
         try {
-            ValidatePlotExport(snapshot,path,format,dpi);
+            if (!snapshot) throw std::invalid_argument("Missing graph snapshot");
+            const auto publication = size.value_or(JFMPlotSize{snapshot->widthMm, snapshot->heightMm});
+            bool supported=false;for(auto name:sst::ui::plot::exportFormats)supported|=format==name;
+            if (!supported || path.empty()
+                || !std::isfinite(dpi) || dpi <= 0 || !std::isfinite(publication.widthMm) || publication.widthMm <= 0
+                || !std::isfinite(publication.heightMm) || publication.heightMm <= 0)
+                throw std::invalid_argument("Expected a supported image format, a destination, positive width_mm, height_mm and dpi");
             auto jobs = Jobs(); auto commands = Commands();
             auto id = CreateRef<JobId>(0);
-            auto job = CreateRef<PlotExportJob>(); job->snapshot = std::make_shared<const pl::GraphSnapshot>(snapshot); job->path = path; job->format = format; job->dpi = dpi;
-            job->writer=[](const auto& data,const auto& destination,const auto& type,double resolution){host::ExportGraph(data,std::filesystem::u8path(destination),type,resolution,SST_PLOTLAB_PYTHON_ROOT);};
+            auto job = CreateRef<ExportJob>(); job->snapshot = std::move(snapshot); job->path = path; job->format = format; job->dpi = dpi; job->size = publication;
             const CommandID commandId{"jfm.plot.export"};
             if (!commands->HasCommand(commandId)) {
                 auto registered = commands->Register({commandId, "Export JFM figure", "JFM"},
                     [](CommandContext &context) {
-                        if (!context.TryGet<JobSystem *>("jobs") || !context.TryGet<Ref<PlotExportJob>>("job") || !context.TryGet<Ref<JobId>>("job_id"))
+                        if (!context.TryGet<JobSystem *>("jobs") || !context.TryGet<Ref<ExportJob>>("job") || !context.TryGet<Ref<JobId>>("job_id"))
                             throw std::invalid_argument("Missing JFM plot export context");
-                        return CreateUnique<PlotExportCommand>(**context.TryGet<JobSystem *>("jobs"),
-                            *context.TryGet<Ref<PlotExportJob>>("job"), *context.TryGet<Ref<JobId>>("job_id"));
+                        return CreateUnique<ExportCommand>(**context.TryGet<JobSystem *>("jobs"),
+                            *context.TryGet<Ref<ExportJob>>("job"), *context.TryGet<Ref<JobId>>("job_id"));
                     });
                 if (!registered) throw std::runtime_error(registered.Error().technicalDetails);
             }
@@ -68,51 +101,17 @@ namespace SST::Prototypes::JFM
             if (!executed) throw std::runtime_error(executed.Error().technicalDetails);
             if (!*id) throw std::runtime_error("Export job submission failed");
 
-            return {{"ok", true}, {"job_id", *id}, {"status", "queued"}, {"project_id", snapshot.project}, {"graph_id", snapshot.graph}, {"path", path}};
+            return *id;
         } catch (const std::invalid_argument &e) {
-            return {{"ok", false}, {"error", {{"code", "jfm.plot.validation"}, {"message", e.what()}}}};
+            return StructuredError{ErrorCategory::Validation, Severity::Error, e.what(), e.what(), {}, "JFMPlotExport", "jfm.plot.validation"};
         } catch (const std::exception &e) {
-            return {{"ok", false}, {"error", {{"code", "jfm.plot.export_failed"}, {"message", e.what()}}}};
+            return StructuredError{ErrorCategory::Internal, Severity::Error, e.what(), e.what(), {}, "JFMPlotExport", "jfm.plot.export_failed"};
         }
     }
-    nlohmann::json RunJFMPlotRequest(const nlohmann::json &request)
+    Result<JobSnapshot> JFMPlotExportStatus(JobId id)
     {
-        try {
-            if (request.at("operation") == "status") {
-                const auto id = request.at("job_id").get<JobId>();
-                const auto job = Jobs()->GetJob(id);
-                if (!job) throw std::invalid_argument("Unknown job_id");
-                static constexpr const char *names[] = {"queued", "running", "completed", "failed", "cancelled"};
-                nlohmann::json result = {{"ok", true}, {"job_id", id}, {"status", names[static_cast<int>(job->status)]}};
-                if (job->status == JobStatus::Failed || job->status == JobStatus::Cancelled) {
-                    result["ok"] = false;
-                    result["error"] = {{"code", job->status == JobStatus::Cancelled ? "jfm.plot.cancelled" : "jfm.plot.export_failed"},
-                        {"message", job->errorMessage}};
-                }
-                return result;
-            }
-            auto project = pl::Project::fromJson(request.at("project").dump());
-            sst::ui::plot::PlotViewState view;
-            const auto &r = request.at("ranges");
-            if (r.size() != 4) throw std::invalid_argument("ranges requires four values");
-            view.viewport = sst::ui::plot::Bounds{r.at(0), r.at(1), r.at(2), r.at(3)};
-            for (const auto &[key, value] : request.value("visibility", nlohmann::json::object()).items()) view.visibility[key] = value.get<bool>();
-            auto ticks = [&](const char *key, auto &out) {
-                for (const auto &tick : request.value(key, nlohmann::json::array()))
-                    out.push_back({tick.at("value"), tick.value("label", ""), tick.value("major", true)});
-            };
-            ticks("x_ticks", view.xTicks); ticks("y_ticks", view.yTicks);
-            auto snapshot = *pl::snapshotGraph(project, request.at("graph_id"), view);
-            snapshot.widthMm = request.value("width_mm", snapshot.widthMm);
-            snapshot.heightMm = request.value("height_mm", snapshot.heightMm);
-            if (!std::isfinite(snapshot.widthMm) || snapshot.widthMm <= 0 || !std::isfinite(snapshot.heightMm) || snapshot.heightMm <= 0)
-                throw std::invalid_argument("width_mm and height_mm must be positive");
-            const auto operation = request.at("operation").get<std::string>();
-            if (operation == "snapshot") return {{"ok", true}, {"snapshot", nlohmann::json::parse(host::SnapshotJson(snapshot))}};
-            if (operation != "export") throw std::invalid_argument("Unknown plot operation");
-            return ExportJFMPlot(snapshot, request.at("path"), request.at("format"), request.value("dpi", 300.0));
-        } catch (const std::exception &e) {
-            return {{"ok", false}, {"error", {{"code", "jfm.plot.validation"}, {"message", e.what()}}}};
-        }
+        auto job = Jobs()->GetJob(id);
+        if (!job) return StructuredError{ErrorCategory::Validation, Severity::Error, "Unknown job_id", "Unknown job_id", {}, "JFMPlotExport", "jfm.plot.validation"};
+        return std::move(*job);
     }
 }

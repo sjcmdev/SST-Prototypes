@@ -1,3 +1,4 @@
+#include "Core/IO/RecentFiles.hpp"
 #include <gtest/gtest.h>
 
 #include "App/JFMCommands.hpp"
@@ -498,16 +499,20 @@ namespace SST::Prototypes::JFM
 		monteCarlo.modelId = "SD-0";
         monteCarlo.acceptedCount = 2;
         monteCarlo.convergedCount = 1;
-		ASSERT_TRUE(store.ApplyMonteCarloResult(ref, mcGeneration, monteCarlo, {{"I0", "A"}, {}}));
+		ASSERT_TRUE(store.ApplyMonteCarloResult(ref, mcGeneration, monteCarlo, CreateRef<const JFMMonteCarloResult>(JFMMonteCarloResult{{"I0", "A"}, {}})));
 		EXPECT_NE(store.GetFitCurve(ref), nullptr);
 		EXPECT_NE(store.GetMonteCarloResult(ref), nullptr);
+		const auto shared=store.GetMonteCarloResult(ref);
+		for(int run=0;run<300;++run)ASSERT_TRUE(store.ApplyMonteCarloResult(ref,store.BeginMonteCarlo(ref),monteCarlo,shared));
+		EXPECT_EQ(store.GetMonteCarloResult(ref),shared);
+		EXPECT_EQ(store.GetProjectSnapshot().monteCarloRuns.size(),256);
 		ASSERT_TRUE(store.ClearMonteCarloResults(project, {id}));
 		EXPECT_FALSE(store.GetMonteCarloState(ref).has_value());
 		EXPECT_EQ(store.GetMonteCarloResult(ref), nullptr);
 		const std::uint64_t rerunGeneration = store.BeginMonteCarlo(ref);
         EXPECT_EQ(store.GetMonteCarloState(ref)->acceptedCount,0);
         EXPECT_EQ(store.GetMonteCarloState(ref)->convergedCount,0);
-		ASSERT_TRUE(store.ApplyMonteCarloResult(ref, rerunGeneration, monteCarlo, {{"I0", "A"}, {}}));
+		ASSERT_TRUE(store.ApplyMonteCarloResult(ref, rerunGeneration, monteCarlo, CreateRef<const JFMMonteCarloResult>(JFMMonteCarloResult{{"I0", "A"}, {}})));
 
         fit.accepted = fit.converged = true; fit.fitMethod = "LM"; fit.stopReason = "converged";
         ASSERT_TRUE(store.ApplyFitResult(ref,store.BeginFit(ref),fit,{}));
@@ -548,3 +553,19 @@ namespace SST::Prototypes::JFM
     }
 
 } // namespace SST::Prototypes::JFM
+
+TEST(SharedDocumentLifecycle, WorkspaceAndRecentFiles) {
+    struct Document : SST::DocumentState { std::uint64_t handle = 0; int value = 0; };
+    SST::ProjectWorkspace<Document> workspace;
+    const auto first=workspace.Open(Document{}); auto *stable=workspace.Find(first); stable->value=42;
+    const auto second=workspace.Open(Document{}); EXPECT_EQ(stable,workspace.Find(first));
+    stable->revision=2; stable->MarkSaved(SST::Path{"shared-project.json"},1); EXPECT_TRUE(stable->IsDirty());
+    stable->MarkSaved(*stable->path,2); EXPECT_FALSE(stable->IsDirty());
+    EXPECT_EQ(workspace.FindByPath(SST::Path{"./shared-project.json"}),first);
+    EXPECT_TRUE(workspace.Activate(first)); EXPECT_FALSE(workspace.Close(999)); EXPECT_TRUE(workspace.Close(first));
+    EXPECT_EQ(workspace.active,second); EXPECT_EQ(workspace.Find(first),nullptr);
+    std::vector<std::string> recent;
+    for (int i=0;i<15;++i) SST::TouchRecent(recent,std::to_string(i));
+    EXPECT_EQ(recent.size(),10); SST::TouchRecent(recent,recent.back()); EXPECT_EQ(recent.front(),"5");
+    SST::TouchRecent(recent,std::string{}); EXPECT_EQ(recent.size(),10);
+}

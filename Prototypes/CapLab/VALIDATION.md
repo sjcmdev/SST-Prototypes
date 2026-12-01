@@ -776,3 +776,447 @@ launcher or alternate UI control bypassed the rejection. VISUAL QA NOT RUN.
 Closed question: should CapLab be enabled in Computer Use for start/exit and
 visual smoke of all modules? Recommendation: yes; this is the remaining M8
 runtime acceptance blocker. No new physics/model decision is needed.
+
+## CLSCI1 science acceptance (2026-11-19)
+
+A7 source investigation is frozen in `python/tests/fixtures/a7_sources.json`,
+with original file SHA-256, JSON pointers and every source point (including duplicates).
+M p.46 Table 4.2, anneal 250 C, reports 0.170 eV and 2.54e-17 cm2.
+D `projects/samples_Cd_diffusion.json`, `/samples/1/defects/0`, contains
+15 points and gives 0.156167135802 eV (standard error 0.006640690648 eV),
+prefactor 4.08159312349e8 Hz (standard error 1.72439124480e8 Hz),
+capture cross-section 1.020398280872e-17 cm2.
+D `projects/samples_Cd_diffusion_WIP.json`, same pointer, contains 12 points
+and gives 0.173038521238 eV (standard error 0.005370141003 eV),
+prefactor 1.01433391191e9 Hz (standard error 3.26980888132e8 Hz),
+capture cross-section 2.535834779773e-17 cm2, which rounds to M's 2.54e-17.
+The final project adds (190 K,31579 Hz) and two copies of (140 K,1579 Hz).
+The WIP set is evidence for the table's cross-section, not proof of the exact
+0.170 eV entry: it rounds to 0.173 eV at that precision. The text of M provides
+no numeric list of selected points (figure 4.3c/d on p.47 is graphical).
+Exact energy agreement remains unresolved; no points or constants were tuned.
+Independent NumPy OLS and the embedded kernel reproduce both project regressions.
+
+Arrhenius adds `E_a_standard_error_eV` and `prefactor_standard_error` (in
+`prefactor_unit`); `sigma_cm2` remains the physical capture cross-section.
+These are square roots of the transformed covariance diagonal. They are
+standard errors, not confidence intervals; two points leave both null.
+
+CV adds `V_b_standard_error_V`, `N_standard_error_m3`, and `x_d_fit`
+(`bias_V`, `value_m`, `standard_error_m`). Full coefficient covariance is
+propagated with J Cov J^T for Vb=-b/m, N=-2/(q epsilon m),
+and fitted width epsilon sqrt(b+mV). The width is evaluated at explicit AS
+bias, or 0 V if absent, only inside the selected fit interval. It does not
+replace the historical `x_d` measured/profile/manual estimator.
+Raw DLCP adds group `x_e_standard_error_m` and `N_DL_standard_error_m3`;
+the latter includes the C0/C1 covariance cross term for N proportional to C0^3/C1.
+Selected/interpolated raw-DLCP `x_d.standard_error_m` propagates the group
+width variances, assuming independent bias groups. Imported DL profiles and
+manual/measured widths lack supplied measurement covariance: their error
+stays null with an explicit unavailable status. Area, permittivity, calibration
+and temperature/frequency uncertainties are held fixed throughout.
+
+`test_science_acceptance.py` checks independent NumPy covariance on the five
+existing noisy lab CV profiles C1-C5, both Arrhenius models, noisy synthetic
+raw DLCP with correlated coefficients, width interpolation, zero dof,
+no extrapolation, and the JSON Core command/job workflow. Existing laboratory
+DL files contain derived profiles, not raw amplitude sweeps or fit covariance;
+raw-DLCP laboratory uncertainty acceptance therefore remains open.
+
+Walter results and plot axes say **apparent DOS** (CL-04); JSON carries the
+interpretation and historical limits. W1-W3 remain saved-slice integral checks.
+Full historical spectra and the parabolic-field variant remain unsupported.
+
+### Resume verification (2026-11-20)
+
+The original final/WIP files were read again: their SHA-256 and all points
+match `a7_sources.json`. The thesis text extraction, PAGE 46 / Table 4.2,
+contains the 250 C row with 0.170 eV and 2.54e-17 cm2; its path, SHA-256 and
+locator are now frozen in the same evidence file. Independent NumPy OLS
+reproduces the two values and errors above using the historical conversion
+`sigma_cm2 = prefactor_Hz / (2 * 2e18 * 1e7)`. No deduplication or point
+selection was used to force energy agreement.
+
+Independent expected CV values from the frozen noisy laboratory profiles
+(one SE, area/material/calibration fixed; fitted x_d evaluated at the midpoint
+of the original acceptance range, not the historical measured x_d):
+
+| Case | Points | V_b [V] | SE V_b [V] | N [m^-3] | SE N [m^-3] | Fit bias [V] | Fitted x_d [m] | SE x_d [m] |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| C1 | 14 | 0.761846577 | 0.009422705 | 5.93464872e21 | 7.32023345e19 | 0.025 | 3.70446241e-7 | 6.24949216e-10 |
+| C2 | 5 | 0.457216186 | 0.008027087 | 7.22833434e20 | 2.65004814e19 | 0.250 | 5.62894348e-7 | 3.52106262e-9 |
+| C3 | 11 | 0.424348122 | 0.000787352 | 5.43737877e20 | 1.05350613e18 | 0.050 | 8.72322757e-7 | 3.56934916e-10 |
+| C4 | 6 | 0.367984307 | 0.007418404 | 1.53104844e20 | 4.40995820e18 | 0.125 | 1.32442940e-6 | 6.70315922e-9 |
+| C5 | 6 | 0.759699431 | 0.023791749 | 3.14683217e21 | 1.16905923e20 | 0.125 | 4.72151561e-7 | 1.17993929e-9 |
+
+`test_science_acceptance.py` compares all three propagated errors against
+independent NumPy covariance at relative tolerance 1e-8. The resumed change
+also accepts a null optional fit bias as 0 V, rejects nonfinite bias, checks
+degree-1/2 DLCP selection/interpolation and unavailable covariance, and puts
+the W1-W3 limitations directly beside Walter results in the panel.
+
+The checkpoint also fixed inherited build/API mismatches: this worktree's
+UI-Library has neither `PlotSpec.customAxes` nor `Plot/Axis.hpp`. The CapLab
+Nyquist path therefore uses its existing ImPlot renderer, and PNG dimensions
+use the existing exporter's equal fractional axis spans. The physical
+equal-scale PNG assertion remains in `test_m8_workflow.py`. Frozen fixture
+line endings are pinned to LF so their original SHA-256 survives Windows
+checkouts. These are compatibility fixes, not new analysis models.
+
+Fresh resumed gates, MSVC Release in this worktree's existing repository
+`build/` (no temporary build directory):
+
+- CapLab app and CapLabTests host/dependencies: PASS, each build in a separate
+  shared build-lock call, `-nr:false -m:1 -p:CL_MPCount=6`; 0 errors, 6 existing
+  C4996 warnings in each target. Logs: `build/clsci1r3-app.log` and
+  `build/clsci1r3-tests-build.log`.
+- Full CapLab C++ suite: **40 passed, 0 failed/skipped**, at 02:20:15.
+  Evidence: `build/clsci1r3-cpp.xml` / `.log`.
+- Full embedded CapLab Python suite: **209 passed, 0 failed/skipped**, at
+  02:20:19; includes 14 science acceptance cases, PFS A/C/W checks, JSON
+  command/job round-trip and export parity. Evidence:
+  `build/clsci1r3-pytest-python.xml`, `build/clsci1r3-python.log`.
+- The C++ suite and embedded Python suite each used their own shared lock.
+  The local lock wrapper only replaces denied CIM memory inspection with
+  `GlobalMemoryStatusEx`; it keeps the same four shared slots and limits.
+- `graphify update .`: PASS (76,077 nodes / 149,391 edges); unsupported JSON,
+  MATLAB and SQL extraction warnings remain explicit in
+  `build/clsci1r3-graphify.log`. No semantic/API extraction was requested.
+
+No Core, JFM or SST-Libraries sources changed; JFM suites were not rerun.
+A7 exact thesis energy and raw laboratory DLCP covariance remain open as
+described above; the passing regressions do not remove these limits.
+
+Visual QA remains **OPEN**, not a passing gate. The required
+`tools/agents/snap-app.ps1` was run under separate GPU locks before and after
+the resumed change; images were inspected in
+`tools/agents/runs/clsci1/shots/`:
+
+- `before-resume.png` shows the loaded project, apparent-DOS plot and panel
+  headers. Earlier `before.png` captured only the main viewport.
+- `after-resume.png` captures the Logging Panel; `after-analysis.png` still
+  omits the detached analysis viewport despite an isolated test-layout retry.
+  These are framebuffer captures from the app's `--screenshot` command.
+- The script's desktop `CopyFromScreen` fails with an invalid handle in the
+  sandbox; its `.screen-copy.png` outputs are not visual acceptance evidence.
+- Each captured app run exited with code 0. The screenshot issue is not
+  evidence that the expanded result values were visually checked.
+- An interactive Computer Use launch was attempted with a shared GPU lock
+  held. Automatic approval review rejected it with the exact message:
+  `Computer Use was not approved to use caplab`. No interactive instance was
+  launched and no alternate UI-control path bypassed the rejection. The lock
+  was released. The local final GPU wrapper shortened only its acquisition
+  retry interval; the shared four-slot limit was unchanged.
+
+Remaining visual gate: inspect expanded Ea/prefactor SE, CV/DLCP derived SE
+and Walter CL-04 / W1-W3 labels in an approved interactive CapLab session.
+
+## clis2: model-only IS and fit robustness (2026-11-20)
+
+Built from scratch with MSVC Debug in this worktree's `SST-Prototypes/build/`
+and sibling `SST-Libraries/build/`. CapLab, CapLabTests and their Core/library
+dependencies built successfully. Every generation, build, test suite and GPU
+capture used `tools/agents/build-lock.sh`; MSBuild used `-nr:false -m:1`
+and `-p:CL_MPCount=6`. No Git commands or GCC builds were run.
+
+Inherited build failures were missing sibling CircuitCore paths and references
+to `Axis.hpp` / `PlotSpec.customAxes` absent from this pair's UI-Library.
+CapLab now falls back to the owner's root CircuitCore sources and uses the
+available native plot API. Equal-scale PNG sizing follows the current exporter's
+equal fractional margins; its existing physical pixels-per-unit assertion remains.
+The obsolete assertion requiring a particular `custom_axes` implementation was removed.
+
+Changed code: `Domain/CapLabIS.*`, `IO/PrototypeWorkflow.cpp`,
+`Storage/CapLabDocument.hpp`, `Presentation/CapLabISPanel.cpp`,
+`Presentation/CapLabISPlot.hpp`, Python API documentation and the IS tests.
+No JFM, Core, SST-Libraries or PlotLab application sources were changed.
+
+Coverage includes empty-project sample/circuit creation, JSON list/log grids,
+exact order/endpoints, the 1..1201-point boundary, invalid requests, cancellation,
+save/roundtrip, circuit deletion/staleness, same-sample measurement overlays on
+their original grids/conditions, no fabricated measurement rows/residuals, and
+model-only ImGui rendering with zero ID conflicts. Model-only results have five
+graphs; measured-grid simulations/fits retain seven.
+
+The nine independent fit fixtures cover R-CPE and R-CPE-W, clean and seeded 0.2%
+noise, two distant starting vectors, parameter bounds, covariance, draft acceptance
+and finite residuals on real frozen PFS I2 Cp/Rp data (every 60th row, no interpolation).
+All nine passed on the final native build. No optimizer replacement was needed.
+
+The first full Python run had 215 passes and three fixture-hash failures caused
+by checkout CRLF conversion. Restored 181 fixture files to the exact LF bytes
+matching the existing SHA-256 manifests, without changing expected hashes or
+numerical values. `tests/fixtures/.gitattributes` prevents future text conversion.
+After repair, the other 209 Python tests passed; all 218 collected cases therefore
+passed in this job, with no skipped cases. Evidence: `build/clis2/pytest-full.xml`
+(nine robustness cases passed) and `build/clis2/pytest-final.xml` (209 passed).
+The embedded host also completed successfully after the final Python suite.
+Full C++ evidence: `build/clis2/cpp-full.xml` (43 passed, zero disabled/errors).
+
+Visual QA: ran the requested `snap-app.ps1` for before/after. Its desktop
+`CopyFromScreen` failed with "The handle is invalid", so used the existing app
+framebuffer capture and inspected both PNGs. Evidence is in
+`tools/agents/runs/clis2/shots/before.png` and `after.png` under the studio root.
+The after image shows a model-only Nyquist curve plus measured data on a different
+grid, equal axis scales, explicit overlay T/bias, and no residual tab.
+Both framebuffer runs exited cleanly. Temporary layouts remained in `build/clis2/`.
+
+`graphify update .` completed: 76084 nodes, 149424 edges, 2225 communities.
+JFM suites were not run because neither JFM nor Core changed. Larger frequency
+grids remain explicitly rejected; real-data fit improvement does not establish
+unique physical parameter identification.
+
+## merge-clis2 integration (2026-11-20)
+
+Resolved all five conflicted CapLab files: `src/IO/PrototypeWorkflow.cpp`,
+`premake5.lua`, `python/tests/test_m8_workflow.py`, `tests/fixtures/.gitattributes`
+and this document. SST-Libraries had no conflict markers. Model-only IS,
+measured-grid fitting/overlays, shared PNG/SVG/PDF export, equal-aspect Nyquist
+and the existing 3D/science work remain together. CircuitCore configuration
+retains environment overrides and the studio-root fallback; fixture bytes remain
+protected with `* -text`. Both branches' validation records are preserved above.
+
+Fresh MSVC Release builds passed for CapLab, CapLabTests, JFM and JFMTests in
+`SST-Prototypes/build/`, with library dependencies in `SST-Libraries/build/`.
+Standalone library build/tests used `SST-Libraries/build/standalone/`.
+Premake, each build and each test invocation used `tools/agents/build-lock.sh`;
+MSBuild used `-nr:false -m:1`, with at most six compiles. The existing native
+memory helper supplied the lock's RAM check because sandbox CIM access is denied.
+
+Results from this integration job (all reports under `build/merge-clis2-*`):
+
+- CapLab C++: **43/43 passed**, no skips.
+- CapLab embedded Python: **242/242 passed**, no skips; nanobind host also passed.
+- JFM C++: **103/103 passed**, no skips.
+- JFM Python: **204 passed, 18 skipped, 24 xfailed**, no failures/errors across
+  246 unique cases. The full suite was split into five non-overlapping runs;
+  every SCAPS gold group held its own lock for less than eight minutes.
+- SST-Libraries C++: **130/130 passed**.
+- Shared exporter Python: **64/64 passed**.
+
+`graphify update .` completed (77015 nodes, 151436 edges). Final source scan
+found no remaining conflict markers in either repository. No manual GUI smoke
+was performed; automated display/ID-conflict tests are included in CapLab C++.
+The merge index and commits remain for the owner/chain; no Git writes were run.
+
+## clproj1 - project tree and navigation (2026-11-20)
+
+Implemented in `Domain/CapLabProjectTree.hpp`, `CapLabCommands.cpp`,
+`IO/PrototypeWorkflow.*`, `IO/PrototypePythonBindings.cpp`, `Storage/CapLabDocument.hpp`,
+`Presentation/CapLabProjectPanel.cpp`, the separate CV/AS/Walter/IS panel files,
+`Presentation/CapLabPrototypePanel.*`, `App.cpp` and `premake5.lua`.
+Python contracts are documented in `python/caplab/__init__.py` and README.
+
+- Tree actions use Core commands and per-project Undo: sample creation, rename,
+  metadata, duplication, deletion, measurement move/merge and analysis/circuit deletion.
+- Stable object and row IDs survive Undo/Redo, save after Undo and reopen.
+  Deletion clears selection without selecting a replacement. Moved defect points
+  retain original IDs and are disabled; historical references become explicitly
+  unresolved, with originals retained in `moved_references`.
+- Each open project retains its selection; module windows share it. Measurements
+  are grouped by kind and explicit T/f/bias, including unknown conditions.
+- Analysis previews use cancellable jobs after editing ends. Accepted results
+  stay separate, show stale/missing-input status, and require an explicit acceptance.
+- Existing Core WindowWorkspace persists module windows. Existing app/Core window
+  IDs remain stable; startup reload reattaches saved dock nodes before rendering.
+
+Gates executed in this job, MSVC Debug, from scratch in this worktree:
+
+| Gate | Result |
+|---|---|
+| CapLab and linked Core/SST-Math/SST-Physics/UI/PlotLab-Engine/CircuitCore libraries | Build passed |
+| CapLabTests | Build passed; 69/69 GTest, 0 skipped |
+| Full embedded Python suite | 273/273 pytest; host GTest passed, 0 skipped |
+| GUI offscreen | Migration and restart captures reviewed; all 6 window IDs/types/dock IDs, sizes, modes and visibility preserved |
+| ImGui ID conflicts | 0 in render checks, including duplicate names and near-equal T group labels |
+
+Build directories: `SST-Prototypes/build` and sibling `SST-Libraries/build` under
+`D:/SJCM/01_SemiconductorStudio/wt-cl/clproj1/`. Every build, suite and GPU capture
+used `tools/agents/build-lock.sh`; MSBuild used `-nr:false -m:1`, with a 6-compile cap.
+Scientific packages came from the existing local CPython 3.13.2 environment
+(NumPy 2.5.1, SciPy 1.18.0, pytest 9.1.1), because network restrictions blocked
+`uv sync`. The gate runner supplies that environment to the embedded host.
+
+Inherited fixture failures: six files had LF while their frozen SHA-256 values
+required original CRLF bytes. Exact matching bytes were restored; no expected
+hash or numerical value was changed. `tests/fixtures/.gitattributes` prevents
+future text conversion. New coverage: 8 C++ tree tests and 6 Python parity tests,
+plus an embedded preview/acceptance check.
+
+Evidence: `tools/agents/runs/clproj1/` contains build logs, GTest XML, pytest log,
+`shots/before.png`, `shots/migration.png`, `shots/restart.png` and INI snapshots.
+The before capture used the earlier binary and captures only its main framebuffer;
+its detached viewports are excluded. The final captures show the freshly built
+worktree binary. Absolute desktop coordinates translate with the native window;
+relative layout, dimensions and docking remain unchanged.
+
+JFM and Core sources were not changed, so JFM suites were not run. Manual GUI
+interaction and the complete owner laboratory workflow remain for claccept1.
+
+Final navigation replay also covers result-to-circuit context, clearing a previous
+plot on empty-sample selection, and resetting the schematic editor when its
+circuit selection changes. Final GTest replay remains 69/69. An additional
+headless check duplicated a sample containing a circuit, its model-only IS result
+and measurement overlays: 1/1 pytest passed through `caplab.execute`.
+
+After the final navigation changes, all 6 `test_project_tree.py` JSON parity
+cases were replayed successfully. The supplementary model-only IS duplication
+check also passed. Frozen files restored byte-for-byte were
+`m2/#1_CF_test_200K.dat`, `m2/CV_test_230K_DL1e+03Hz_REL.dat`,
+`m2/samples_Cd_diffusion.json`, `m8/synthetic.json`,
+`scaps-gold1/reference.json` and `scaps-gold1/README.md`.
+
+## clfiles1 — import workflows and confirmation regression (2026-11-20)
+
+The checkout already contained target-sample batch import, named PlotLab-Engine
+format profiles, shared JFM filename/folder rules, source diff/relink commands
+and OS file drop. This job verified those flows and closed a confirmation gap:
+the import acknowledgement survived a new preview and was shared with the
+source-diff acknowledgement. Preview creation now resets import confirmation;
+source diffs use their own flag in GUI, commands and nanobind `execute`.
+Legacy SI previews now enforce the same conflict check and expose its control.
+
+Regression coverage added: three C++ cases (fresh preview, independent import /
+source acknowledgements, legacy conflicts) and one embedded Python case
+(re-import acceptance with a header/filename conflict on a Unicode source path).
+The existing I1–I5/D1, Unicode, unit/sign, target-sample, profile persistence,
+re-import invalidation, stale diff, relink and atomic failure cases all passed.
+
+| Gate executed in this job | Result |
+|---|---|
+| MSVC Debug CapLab, CapLabTests, JFM, JFMTests and linked libraries | Passed |
+| Full CapLab C++ | 76/76 passed, no skipped tests |
+| Full embedded CapLab Python | 288/288 passed, no skipped tests |
+| Full JFM C++ | 105/105 passed, no skipped tests |
+| Full embedded JFM Python | 222 passed + 24 existing strict xfail; no errors or ordinary skips |
+| Offscreen GUI / native OS drop | Before and after reviewed; both app runs exited 0 |
+| ImGui ID conflicts | Render assertions passed; no conflicts in capture logs |
+| graphify | AST update completed: 77,496 nodes / 152,433 edges |
+
+Build directories were this worktree's `SST-Prototypes/build` and sibling
+`SST-Libraries/build`, under `D:/SJCM/01_SemiconductorStudio/wt-cl/clfiles1/`.
+Premake, every build, every suite and each GPU capture used the global
+`tools/agents/build-lock.sh`. MSBuild used `-nr:false -m:1`, with `/MP6`.
+JFM Python ran as 13 separately locked groups; their reports contain exactly
+246 unique test cases, with no overlap or omissions. Embedded host invocations
+are not counted again as additional C++ cases. A transient LNK1163 was resolved
+by recompiling `SourceOperationsTests.obj`; the subsequent build and full suites
+passed without a source or compiler-setting workaround.
+
+Evidence in `build/`: `clfiles1-job-build-*.log`,
+`clfiles1-job-CapLab-cpp.xml`, `clfiles1-job-CapLab-pytest.xml`,
+`clfiles1-job-JFM-gtest.xml`, the 13 `clfiles1-job-JFM-*.xml` pytest reports,
+`clfiles1-job-JFM-python-results.json` and `clfiles1-job-graphify.log`.
+Reviewed captures: `tools/agents/runs/clfiles1/shots/review-before.png` and
+`review-after.png` (1280 × 720, nonuniform framebuffers). The capture runner
+used `--screenshot` and an isolated portable configuration, injected a native
+file-drop event, and left the project unmodified at the import preview.
+Desktop capture and Computer Use were not used.
+
+Manual owner workflow remains untested. Additional instrument adapters remain
+an owner question: identify the actual export formats and supply valid/damaged
+fixtures before extending the existing Lab/ProPho/SCAPS adapters.
+
+## claccept1 — integrated acceptance — 2026-11-20
+
+This job used the fresh `wt-cl/claccept1` worktree pair. All targets were built
+from scratch with MSVC Debug x64; final solution rebuilds returned 0. Outputs:
+`SST-Prototypes/build/` and sibling `SST-Libraries/build/`; standalone library
+checks are in `SST-Libraries/build/claccept1-tests/`. No TEMP build fallback was
+needed. Premake, every build, each test suite and each GPU capture had its own
+`tools/agents/build-lock.sh` call. MSBuild used `-nr:false -m:1 -p:CL_MPCount=6`.
+No Git commands, commits or edits to `Prototypes/PlotLab` application sources.
+
+Changes:
+- CapLab compare/browser: readable raw legends, source ID tooltips, explicit
+  checkbox/colour swatch, JSON-callable RGBA overrides, separate Edit / Undo.
+- Shared axis renderer: compact SI labels (including legacy bracketed units),
+  no trailing zeros, the same formatter for 2D/heatmap/3D, measured 3D limits,
+  a larger 3D box, relative padding for constant small-valued colour data.
+- Explicit include-zero view via `z_range_F` and `color_range_F`; axis ranges
+  persist in PlotLab-Engine and reject malformed JSON. RGBA requires four
+  channels and range requests require exactly two finite increasing limits.
+- Shared export: native tick-label fallback for headless views; SI colour
+  scales; explicit logarithmic 3D coordinates, fixing distorted mplot3d geometry.
+- Core: visible frame borders and Logging hidden on a fresh layout.
+- Inherited build fixes: ScapsCore excludes the standalone batch/illumination
+  Python extension translation units; Core hosts receive Python link paths.
+  ScapsLab retains an omitted optional contact `flat_band` field on YAML load.
+  Existing round-trip coverage caught and now verifies that regression.
+
+| Gate actually run in claccept1 | Result |
+|---|---|
+| Clean MSVC solution build, all generated targets | Passed; final rebuild returned 0 |
+| Full CapLab C++ | 87/87 passed |
+| Full embedded CapLab Python | 353/353 passed |
+| Additional JSON boundary retest | 2 passed, 351 deselected; enclosing 87/87 C++ passed |
+| Full JFM C++ | 105/105 passed |
+| Full embedded JFM Python | 222 passed, 24 existing xfailed; 1377 existing numerical warnings |
+| Full ScapsLab C++ including embedded Python/headless parity | 25/25 passed |
+| SST-Libraries C++ | 158/158 passed |
+| Additional standalone PlotLab-Engine / UI-Library suites | 58/58 and 52/52 passed; overlap with the library suite |
+| Shared exporter Python, using the active ScientificRuntime package | 65/65 passed |
+
+The full CapLab Python run preceded the final strict array-length checks; the
+modified range/RGBA tests were then repeated through the embedded execute path,
+including malformed 2D/AS-line colours and excess range elements. The full
+CapLab C++ and SST-Libraries suites passed again after those checks. Embedded
+pytest host invocations are not added again to the C++ case counts.
+
+`python/tests/test_owner_workflow.py` exercised two open projects, activation,
+folder preview/import into an existing sample, compare, CV/DLCP/AS, approved
+defect points, Arrhenius, apparent Walter DOS, surface/heatmap, PNG/SVG/PDF,
+save/close/reopen, model-grid circuit simulation, fit and explicit acceptance.
+The independent Randles target is R0=20 Ohm, R1=500 Ohm, C1=20 microfarad;
+accepted values must match within relative 1e-3. Model-grid rows remain separate
+from optional same-sample measurement overlays.
+
+The real ProPho/lab AS folder contains 34 acquisitions, 33 distinct temperatures
+and 40 frequencies. The duplicate `140K_REL_1.dat` is explicitly excluded from
+the map, with every imported measurement retained. The 33 x 40 map has 1320
+measured cells; no interpolation or averaging is enabled. The saved projects,
+six exported figures and `workflow.json` are in `build/claccept1-final-artifacts/`.
+Both final PNG figures were visually reviewed. Surface geometry, logarithmic f,
+SI labels and colour range agree with the measured inputs.
+
+Reviewed offscreen application captures are under
+`D:/SJCM/01_SemiconductorStudio/tools/agents/runs/claccept1/shots/`:
+`AS-surface.png`, `AS-heatmap.png`, `compare.png`, `compare-plot.png`.
+The reference before images were the owner-supplied clplots1/clplots2 captures;
+they are not claimed to use the same real-data fixture. The new captures show
+nonblack framebuffers, hidden Logging, visible checkbox borders/colour swatches,
+compact pF/nF ticks, a legend without internal IDs and the real AS map. Each
+capture used `--screenshot --exit-after-screenshot`; shutdown logs were reviewed,
+no ID-conflict diagnostics were found, and no GUI mutex or launched app remains.
+
+The `gui` MCP tools were absent. Interactive native-picker, mouse/circuit-editor,
+Save/Discard/Cancel dialog and UI-07 restart/layout acceptance remain an owner
+retest; offscreen capture is not a substitute. The Vault plan
+`50_Development/UI Testing/CapLab.md` now has concrete CL-02..09 / UI-07 cases.
+The original ProPho `AS_3d_plot.png` was not found in its source checkout, so
+interactive ProPho parity is not claimed. The existing A7 source discrepancy
+remains documented in the science acceptance records above.
+
+GUI/export share font, colormap, units, camera and ranges; captured ticks take
+precedence. Headless views without ticks use the shared C++ formatter. The
+Matplotlib vector/raster backend uses different text placement, rasterization
+and flat quad colouring from ImPlot3D, so pixel identity is not claimed.
+
+`uv sync --frozen --offline` could not provision the cache. The local `.venv`
+uses installed CPython 3.13.2 packages: NumPy 2.5.0, SciPy 1.18.0, Matplotlib 3.8.4,
+pytest 8.3.5. These are the versions actually tested, not a claim of frozen-lock
+reproduction. Ignored JFM measurement files were restored read-only from the
+main checkout; 144 local files and source SHA-256 values are recorded in
+`build/claccept1-fixture-sources.json`.
+
+Evidence: `build/claccept1-build-json-validation.log`,
+`claccept1-caplab-final.log/.xml`, `claccept1-json-validation.log/.xml`,
+`claccept1-jfm.log`, `claccept1-jfm-cpp-final.log/.xml`,
+`claccept1-scapslab-final.log/.xml`, `claccept1-exporter.log/.xml`;
+ sibling `build/claccept1-libraries-json-validation.log/.xml`.
+Graphify AST updates ran in both repositories; logs are
+`build/claccept1-graphify-complete.log`. Missing optional MATLAB/SQL extractors
+were reported by graphify; no semantic/API extraction was requested.
+The root graphify command returned 1 after reporting a completed rebuild
+(77,720 nodes / 152,953 edges); graph.json and GRAPH_REPORT.md were refreshed.
+The sibling library graph was also rebuilt (9,413 nodes / 12,718 edges).

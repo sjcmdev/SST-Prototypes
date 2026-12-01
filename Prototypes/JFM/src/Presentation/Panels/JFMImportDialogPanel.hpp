@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/IO/ImportPreview.hpp"
 #include "Presentation/Panels/HostedWindows.hpp"
 #include <sst/ui/Plot/RangeSelector.hpp>
 
@@ -16,6 +17,8 @@
 #include "Events/JFMEvents.hpp"
 #include "Presentation/Panels/IPanel.hpp"
 #include "Workspace/JFMWorkspaceStore.hpp"
+#include "Presentation/JFMPlotDocument.hpp"
+#include "sst/plotlab/host/NativeGraph.hpp"
 
 namespace SST
 {
@@ -101,6 +104,7 @@ namespace SST::Prototypes::JFM
 		void renderCustomVariables();
 		void renderVariablePreviewTable() const;
 		void renderPreviewPlot(const char *plotId, float plotHeight) const;
+        void bindPublicationExport(const char*, NativeSnapshotSource) const;
 		void renderPreviewWindow();
 		void renderAnalysisTab(bool fitMode);
 		void renderAnalysisTree(const JFMProject &project);
@@ -128,6 +132,8 @@ namespace SST::Prototypes::JFM
 		Ref<EventBus> m_EventBus;
 		Ref<JFMWorkspaceStore> m_Store;
 		Ref<JFMImportDialogState> m_State;
+        Ref<JFMPlotDocument> m_ExportDocument = CreateRef<JFMPlotDocument>();
+        mutable std::map<std::string, NativeGraphState> m_ExportViews;
 		Ref<JFMUserSettingsStore> m_Settings;
 		WeakRef<CommandRegistry> m_CommandRegistry;
 		WeakRef<UndoStack> m_UndoStack;
@@ -167,7 +173,7 @@ namespace SST::Prototypes::JFM
 		int m_PreviewFileIndex = 0;
 		int m_PreviewScale = 0;
 		int m_PreviewFolderIndex = 0;
-		std::uint64_t m_PreviewGeneration = 0;
+		PreviewGeneration m_PreviewGeneration;
 		bool m_PreviewLoading = false;
 		std::string m_PreviewError;
 		std::string m_LastPreviewOptionsKey;

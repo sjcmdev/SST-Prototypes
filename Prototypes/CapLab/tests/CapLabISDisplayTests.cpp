@@ -3,8 +3,38 @@
 #include "Presentation/CapLabISPlot.hpp"
 #include <limits>
 #include "Presentation/SelectionLabel.hpp"
+#include "Presentation/CapLabPrototypePanel.hpp"
+#include "Domain/CapLabIS.hpp"
+#include "Domain/CapLabAnalysis.hpp"
 
 namespace SST::Prototypes::CapLab {
+TEST(CapLabISDisplay, ModelOnlyPlotAndControlsRenderWithoutMeasurementOrIdConflicts) {
+    const auto oldGui=ImGui::GetCurrentContext();
+    const auto oldPlot=ImPlot::GetCurrentContext();
+    auto* gui=ImGui::CreateContext(); auto* plot=ImPlot::CreateContext();
+    auto& io=ImGui::GetIO(); io.IniFilename=nullptr; io.DisplaySize={1600,1800}; io.DeltaTime=1.f/60;
+    io.ConfigDebugHighlightIdConflicts=true;
+    unsigned char* pixels; int width,height; io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+    auto jobs=CreateRef<JobSystem>(nullptr,1); auto bus=CreateRef<EventBus>();
+    auto undo=CreateRef<UndoStack>(); auto commands=CreateRef<CommandRegistry>();
+    CapLabWorkflow workflow(jobs,bus,undo); RegisterCommands(commands,bus,workflow);
+    auto& p=workflow.Document().project;
+    EditCircuit(p,{{"action","create"},{"sample_name","Simulation"},{"name","RC"},{"topology","R0-C0"}});
+    JobContext context({}, {}, {}, {}, [] {return false;});
+    AppendAnalysis(p,SimulateIS(AnalysisMeasurementData{},p.circuits[0],{{"frequency_Hz",{1.,10.,100.}},
+        {"temperature_K",300.},{"bias_V",0.}},context));
+    CapLabPrototypePanel panel(&workflow,commands,CapLabPrototypePanel::View::Plot);
+    for (int frame=0;frame<3;++frame) {
+        ImGui::NewFrame(); ImGui::SetNextWindowPos({0,0}); ImGui::SetNextWindowSize({1500,1700});
+        ImGui::Begin("Model-only IS"); panel.RenderContent();
+        ImGui::SetNextItemOpen(true); panel.RenderIS();
+        ImGui::End(); ImGui::Render();
+        EXPECT_EQ(gui->DebugDrawIdConflictsCount,0);
+        EXPECT_TRUE(workflow.status.empty()) << workflow.status;
+    }
+    ImPlot::DestroyContext(plot); ImGui::DestroyContext(gui);
+    ImGui::SetCurrentContext(oldGui); ImPlot::SetCurrentContext(oldPlot);
+}
 TEST(CapLabISDisplay, ConversionAnnotationIsNotAMeasurementPath) {
     Project p;
     p.measurements.push_back({{"id",123u},{"metadata",{{"source","D:/data/cf_100K_7.dat (Cp/Rp -> C/G)"},{"temperature_K",100}}}});
@@ -72,4 +102,26 @@ TEST(CapLabISDisplay, RenderedNyquistEqualScaleOnResizeAndWheelZoom) {
     ImPlot::DestroyContext(plot); ImGui::DestroyContext(gui);
     ImGui::SetCurrentContext(oldGui); ImPlot::SetCurrentContext(oldPlot);
 }
+}
+
+TEST(CapLabISDisplay, SharedInteractiveEditorKeepsNyquistScaleAndFillsContentAtUiScales) {
+    ImGui::CreateContext(); ImPlot::CreateContext(); auto& io=ImGui::GetIO();
+    io.IniFilename=nullptr; io.DisplaySize={1600,1100}; io.Fonts->AddFontDefault(); io.Fonts->Build();
+    const double x[]={0,100,200},y[]={0,80,0};
+    sst::ui::plot::SeriesEntryView series{"R-C",{x,y,3}};
+    sst::ui::plot::PlotSpec spec; spec.equalAspect=true; spec.autoFit=sst::ui::plot::AutoFit::Once;
+    sst::ui::plot::PlotViewState state; sst::ui::plot::PlotEditorState editor;
+    for(float scale : {1.f,1.5f}) {
+        ImGui::GetStyle().FontScaleMain=scale;
+        for(int frame=0;frame<2;++frame) {
+            ImGui::NewFrame(); ImGui::SetNextWindowSize({1400,950}); ImGui::Begin("IS interactive");
+            const auto available=ImGui::GetContentRegionAvail(); const auto preview=sst::ui::plot::InteractivePreview(available);
+            const auto actual=SST::Prototypes::CapLab::RenderISPlot("Nyquist shared",spec,&series,1,state,preview.size,&editor,preview.metrics);
+            EXPECT_NEAR(actual.xPixelsPerOhm,actual.yPixelsPerOhm,actual.xPixelsPerOhm*.01) << "scale " << scale << " frame " << frame;
+            const auto* plot=ImPlot::GetPlot("Nyquist shared"); ASSERT_NE(plot,nullptr);
+            EXPECT_GE(plot->FrameRect.GetWidth(),available.x*.9f); EXPECT_GE(plot->FrameRect.GetHeight(),available.y*.9f);
+            ImGui::End(); ImGui::Render();
+        }
+    }
+    ImPlot::DestroyContext(); ImGui::DestroyContext();
 }

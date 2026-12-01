@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <fstream>
+#include "Core/Platform/ProcessRunner.hpp"
 
 #include "Core/Platform/PlatformPythonRuntime.hpp"
 #include "Core/Platform/ProcessRunner.hpp"
@@ -55,6 +56,28 @@ namespace SST::Platform
 
 		return {};
 	}
+    static Path findNearbyVenvExecutable(Path root)
+    {
+#if defined(DS_PLATFORM_WINDOWS)
+        const Path relative("Scripts/python.exe");
+#else
+        const Path relative("bin/python");
+#endif
+        for (int depth = 0; depth < 8 && !root.Empty(); ++depth)
+        {
+            for (const char *name : {".venv", "venv"})
+            {
+                const Path venv = root / name;
+                const Path executable = venv / relative;
+                if (FileSystem::Exists((venv / "pyvenv.cfg").Native()) && FileSystem::Exists(executable.Native()))
+                    return executable;
+            }
+            const Path parent = root.parent_path();
+            if (parent == root) break;
+            root = parent;
+        }
+        return {};
+    }
 
 	Path GetVenvSitePackages(const Path &venvRoot)
 	{
@@ -110,14 +133,6 @@ namespace SST::Platform
 #endif
 	}
 
-	static Path getVenvPythonExecutable()
-	{
-#if defined(DS_PLATFORM_WINDOWS)
-		return Path(".venv") / "Scripts" / "python.exe";
-#else
-		return Path(".venv") / "bin" / "python";
-#endif
-	}
 
 	Path GetAppPythonRoot()
 	{
@@ -151,8 +166,11 @@ namespace SST::Platform
 		if (FileSystem::Exists(genericPython.Native()))
 			return genericPython;
 
-		const Path venvPython = getVenvPythonExecutable();
-		if (FileSystem::Exists(venvPython.Native()))
+		Path venvPython = findNearbyVenvExecutable(Path::FromResolved(FileSystem::CurrentPath()));
+        if (venvPython.Empty())
+            if (const auto executable = CurrentExecutablePath(); executable)
+                venvPython = findNearbyVenvExecutable(executable.Value().parent_path());
+		if (!venvPython.Empty() && FileSystem::Exists(venvPython.Native()))
 			return venvPython;
 
 		return Path("python");
@@ -172,13 +190,16 @@ namespace SST::Platform
 			return venvHome;
 
 		const Path platformRoot = GetAppPythonPlatformRoot();
-		if (!platformRoot.Empty() && FileSystem::Exists(platformRoot.Native()))
+		if (!platformRoot.Empty() && FileSystem::Exists(getAppPythonPlatformExecutable().Native()))
 			return platformRoot;
 
 		const Path appRoot = GetAppPythonRoot();
-		if (FileSystem::Exists(appRoot.Native()))
+		if (FileSystem::Exists((getAppPythonGenericExecutable()).Native()))
 			return appRoot;
 
+        const Path executable = ResolvePreferredPythonExecutable();
+        const Path preferredHome = executable == Path("python") ? Path{} : readVenvHome(executable.parent_path().parent_path());
+        if (!preferredHome.Empty() && FileSystem::Exists(preferredHome.Native())) return preferredHome;
 		return {};
 	}
 

@@ -1,4 +1,4 @@
-﻿# SST-PlotLab — PL3
+# SST-PlotLab — PL3
 
 Minimal Core host for PlotLab-Engine: one project, multiple worksheet/graph windows,
 Core docking and one Core undo stack. Generated with
@@ -25,12 +25,13 @@ export uses the root `.venv` during development. This is not a portable packaged
 1. **Import CSV / TXT** → `Prototypes/PlotLab/examples/demo.csv`. Inspect detected
    delimiter, decimal, header and units; explicit overrides refresh the preview.
    Import commits one undoable operation. The source file is never modified.
-2. In the worksheet click **Calculated**. Set formula `Y * 2`, then close the dialog.
+2. Select the **Calculated** column header and press **Ctrl+Q**. Set formula `Y * 2`, then **OK**.
    Watch clean/dirty/running/failed/blocked and stale diagnostics. Edit `Y` and press
    **Enter**: calculated values and graphs refresh. Detach freezes current results
    and permits raw editing; an unfinished/stale calculation cannot be detached.
-3. **Create graph from columns…** → worksheet, X=`X`, Y=`Calculated`, yErr=`yErr`.
-   **Add series…** can add `Y` to that graph. All references use engine IDs.
+3. Select Y headers and use the **Line**, **Scatter**, **Line + Symbol** or **Column** toolbar icon.
+   X defaults to the nearest designated X column or row numbers. **Layer Contents**
+   adds/removes curves; its X/yErr pickers override the defaults. All references use engine IDs.
 4. Select a worksheet row; the graph highlights it. **Ctrl+click** a graph point
    selects and opens its source worksheet. Ctrl+click row toggles selection;
    Ctrl+Shift+click point toggles a point. Selection stays outside undo history.
@@ -47,7 +48,15 @@ Rename and delete use Core Commands. Delete lists the subtree and all dependent
 formulas/plots/error columns before confirmation; one undo restores the operation.
 The worksheet supports numeric/text cells, rows, columns, role, units and long name.
 Enter commits a cell; invalid numeric text is rejected. Blank numeric cells become NaN.
-Rows are virtualized; wide sheets use pages of 64 columns and horizontal scrolling.
+Rows are virtualized; up to 510 data columns share one horizontally scrolling grid.
+Larger worksheets retain every column in the model; horizontal virtualization remains future work.
+Workbook tabs switch sheets. Shift/Ctrl extend header selection; drag or Shift+click/arrows
+select cell ranges. Ctrl+wheel zooms the grid; Ctrl+C/V copy/paste plain TSV with atomic undo.
+Right-click a header or use Shift+F10 for designation, properties, sort, fill, mask and plot menus.
+Ctrl+Q opens **Set Values**, Ctrl+D adds a column, F4 opens **Column Properties**.
+Graph F2 opens the shared **Plot Details**; **Axes** and **Legend** use the shared editors.
+Masked cells are red; plots and exports mark their points with red crosses. Analysis skips masks.
+New saves use project format v9 (reads v1–v9); older v8 applications reject these files.
 Import preview shows up to five rows/eight columns; the full table is imported.
 
 Ctrl+N: new; Ctrl+O: open; Ctrl+S: save; Ctrl+Z/Y: Core undo/redo.
@@ -76,14 +85,87 @@ Save copies custom .ttf/.otf files into `<project>.fonts/` beside the project,
 using an FNV-1a 64-bit checksum. Move that directory together with the project.
 Open uses the checksum-verified copy first, then the original path as fallback;
 if neither matches, opening fails with a diagnostic and keeps the current document.
-Missing/corrupt/mismatched fonts show a diagnostic and block rendering/export.
+Missing Python export dependencies show a short message and keep the graph interactive
+using the UI font. Install the dependencies and use **Font > Retry** to restore the publication font.
 Preview converts pt to logical pixels at 96 DPI with ImGui display scaling.
 Live ImPlot layout and matplotlib remain separate; 0.5 mm UI/export layout parity
 is not claimed. See `experiments/README.md` for the native/Cairo comparison.
-No annotations, style editor, analysis, Python
-console, bulk paste or JPEG in PL3. No portable runtime packaging, autosave/recovery,
+No annotations or JPEG. No portable runtime packaging, autosave/recovery,
 non-Windows/Release validation, or million-point interactive performance gate here.
 The engine remains responsible for its existing formula worker/lifecycle policy.
+
+## Python in worksheets, formulas and scripts
+
+**View > Python Console / Python Script / History as Python** share the same
+`sst_plotlab` objects and Core command path. In embedded/headless Python:
+
+```python
+from sst_plotlab import project, books, sheets, sheet, plot
+import numpy as np
+
+iv = sheets["I-V 300 K"]       # also sheets.IV_300_K or books["Sample A"][0]
+iv["Voltage"].units = "V"      # short name, long name, letter or zero-based index
+iv.columns[0] = range(0, 10, 2) # rows grow; other columns retain their data
+iv["J"] = iv["I"] / 0.105
+iv.J.long_name = "Current density"
+iv.J.units = "A/cm²"
+iv.J.mask[1:3] = True
+usable = iv.J.valid
+iv.rows.append(Voltage=0.85, I=1e-3)
+iv.add_column("P", -iv.Voltage * iv.J, units="W/cm²", role="Y")
+frame = iv.to_pandas()
+sheets.new("Copy", frame)
+plot(iv.Voltage, iv.J, kind="line+symbol")
+```
+
+References keep stable IDs after rename. Ambiguous names list the candidates;
+typos suggest close names. Row slices are views by row ID, including after sort.
+`np.asarray(column)` exposes an immutable snapshot: assign through the column
+to record undo. `project.run(code)` and every GUI run commit one Core undo step;
+a failed/cancelled script leaves the worksheet unchanged. Returned run results
+are JSON-serializable dictionaries (`ok`, `output`, `error`, `error_code`, `row`,
+`line`), with attribute access for interactive use. Standalone sessions use
+`sst_plotlab.WorksheetSession().project` and the same methods.
+
+**Ctrl+Q > Language** selects Python or the existing Origin `col(A)` syntax.
+Python accepts expressions or blocks assigning `result` / using `return`:
+
+```python
+np.log10(abs(I)) * 2
+# or a block:
+result = np.asarray(Voltage) * 2 + i
+return result
+```
+
+Current-sheet names are available directly; `i` is one-based and `x`/`y`
+resolve uniquely designated role columns. Live preview retains the previous
+results while computing and reports sample errors by row. Auto recalc tracks
+the columns actually read. The language and stable bindings survive save/load.
+F(x) keeps that language; prefix a new header formula with `py:` or use `np.`
+to select Python. Double-click F(x) opens the full editor and live preview.
+
+Completion is available in Ctrl+Q, F(x), the console and Script editor, including
+object members, names, keywords, NumPy signatures and help. Ctrl+Space requests
+completion; select a suggestion (Tab inserts the first suggestion in F(x)).
+The locked environment has pandas and no Jedi, so completion uses safe API
+metadata and never evaluates calls in the text being completed.
+
+Script windows include line numbers, basic syntax colours, Run / Run selection /
+Stop, output and error line navigation. Scripts are normal project objects under
+**Scripts** in Project Explorer; source can also be opened/saved as `.py` files.
+Declare a parameter form with `params(area=0.105, T=(200, 330))`; scalar parameters
+use drag fields and ranges use sliders. Parameter overrides are saved with the
+project. History records set-values, add/delete-column, mask, sort and plotting
+operations and can be sent to a new script.
+
+Loaded Python content stays disabled until **Trust this project**. Trust is
+remembered for the absolute path and SHA-256 of the file in user settings;
+changed/moved files need trust again. Locally created projects start trusted.
+Python runs on Core workers against immutable snapshots, with cancellation and
+an execution budget (2 seconds for recalc, 5 seconds for normal runs, maximum
+30 seconds headlessly). Cancellation/time limits are cooperative at Python
+opcode boundaries: a native extension call finishes before Python can stop it.
+Trusted Python has normal Python access to files and imports; it is not a sandbox.
 
 ## Verification
 
@@ -217,6 +299,59 @@ Rows/ranges in data operations are zero-based, `[row_from,row_to)`. Formula rang
 | interpolate | `column_id,x_column_id,new_x_column_units`; linear, strictly increasing usable source X, NaN outside source range; creates a sheet |
 | statistics | `axis=column/row`, optional `column_ids,exclude_filtered,name`; linked mean/sum/min/max/sample std/count producers |
 
-Filters never change source arrays and hide rows in worksheets, graphs and exports. Raw edits refresh filter visibility. Formula requests explicitly opt in with `exclude_filtered=True`; default false. Masks follow row IDs, colour cells and appear as cross markers in graph previews. Statistics always omit masks. `analysis_column` with `column_id` returns `values_column_units,units,row_ids`, with masked samples represented by JSON null, for future fit adapters; it optionally excludes filters. No fit engine is registered in PlotLab yet.
+Filters never change source arrays and hide rows in worksheets, graphs and exports. Raw edits refresh filter visibility. Formula requests explicitly opt in with `exclude_filtered=True`; default false. Masks follow row IDs, colour cells and appear as cross markers in graph previews. Statistics always omit masks. `analysis_column` with `column_id` returns `values_column_units,units,row_ids`, with masked samples represented by JSON null; it optionally excludes filters.
 
 Normalization, interpolation and group averaging omit masked/nonfinite input samples. Derived transformations create independent sheets with their source operation recorded in worksheet metadata; statistics alone stay linked and automatically recompute. Worksheet sort supports automatic full-range producers; frozen/ranged producers retain the engine's existing detach guard. Transpose/stack require homogeneous column types; join is row append, not a relational key join. Undo restores source value bytes (including signed zero and NaN payloads); commit/revision and ID reservation counters intentionally remain monotonic.
+
+## Diagnostics, CLI and build identity
+
+Use **Support ? About Semiconductor Studio** for build identity and **Support ? Export diagnostics?** to preview a redacted local report. `--version` and `--export-diagnostics report.txt` work without opening a window; invalid CLI syntax returns 2. Session/run logs rotate; native crash evidence stays local. See [shared runtime documentation](../../docs/PROFESSIONAL_RUNTIME.md) for retention, crash probes, recovery notices, Python metadata and EXE/PDB manifests.
+
+
+## Settings and crash recovery
+
+Settings validate a complete candidate before applying it. Preferences use a per-user root;
+`SST_PORTABLE_ROOT` explicitly selects a portable root. Settings sections provide a reset preview,
+Undo and Apply & Save. Dirty projects receive a separate recovery snapshot every 30 seconds;
+after interruption, **Recover project** opens a copy for review and Save As. Errors distinguish
+partial completion, cancellation and timeout. See the [shared contracts](../../docs/PROFESSIONAL_RUNTIME.md#error-settings-and-recovery-contracts)
+for paths, Python reset, CLI exit contract v1, retention and safe `.writing` recovery.
+
+## Scientific analysis, maps, templates and export
+
+The **Analysis** menu and worksheet toolbar open the native scientific editor; **Batch...** maps X/Y/sigma explicitly per worksheet, checks source mappings before Run, and accepts successful reports with one undo. Python uses the same `plotlab.analysis.run` Core command, shared jobs and owner-thread acceptance:
+
+```python
+from sst_plotlab import WorksheetSession
+s = WorksheetSession(active=True)
+result = s.analysis.run(dict(
+    id="fit-1", version=1, worksheet_id=sheet_id,
+    x_column_id=x_id, y_column_id=y_id,
+    settings=dict(operation="linear", weights="unweighted")))
+if result["stage"] == "preview_ready":
+    s.analysis.accept(result["job_id"])
+```
+
+Operations: `linear`, `exponential`, `gaussian`, `user`, `interpolate`, `mean3`, `sg5`, `constant_baseline`, `linear_baseline`, `differentiate`, `integrate`, `peaks`. Ranges use `x_from_x_units` / `x_to_x_units`; interpolation uses `target_x_units`. Parameters declare `name`, `units`, `start_parameter_units`, `lower_parameter_units`, `upper_parameter_units`, `fixed`. Sigma weights are `absolute_sigma` or `relative_sigma`, with `sigma_column_id` in Y units. Nonfinite results become Python `None`; rank deficiency and nonconvergence retain explicit error/status fields. User functions use `sst_plotlab.analysis.NamedModel` and explicit project trust; reopen does not execute them.
+
+The user-model editor's **Load Python model...** explicitly executes a trusted `.py` file defining `model = NamedModel(...)` and `parameters = [...]` in the parameter format above. `s.analysis.load_model(path)` exposes the same load headlessly and returns its recipe/settings; subsequent `analysis.run` calls resolve the loaded callable by its stable model ID. Loading and evaluation use the existing five-second Python budget. Reopen restores metadata and requires an explicit reload of the callable.
+
+`analysis.status(job_id)` returns scalar progress and report metadata; use `include_arrays=True` to request curves/covariance/peak arrays. Wait returns the requested result once; Accept/Cancel do not resend full arrays. Worksheet scripts use Core's cooperative child-job submit/wait path, including with a single worker. GUI and active-Python figure export capture the same current viewport; render caches are excluded from worker snapshots. Export rejects destinations that identify a known source file, including hard links.
+
+Peak detection accepts one constant baseline anchor `{x_x_units: 0, y_y_units: baseline}` or two increasing X/Y anchors for a linear baseline. Detection and half-height crossings use the baseline-corrected signal. Reports contain strict interior maxima and linearly interpolated physical FWHM, with `None` when crossings cannot be resolved without crossing a mask/gap or another peak. Endpoints and plateaus are excluded; detection alone does not separate overlapping peaks. `include_curves=False` produces scalar fit/peak summaries; curve-only operations require `True`.
+
+**Analysis → Global fit (shared / local)** fits the primary dataset and additional explicitly mapped datasets in one objective. The same worksheet may supply several different Y columns. Set each named parameter's `shared=True` for a common value; otherwise each dataset gets its own local value. Additional datasets can override local starts/bounds through their `parameters` list; shared definitions must agree. X/Y units must match across datasets. Python: `s.analysis.global_fit(recipe, [dict(id="330K", worksheet_id=sheet2, x_column_id=x2, y_column_id=y2)], model=optional_named_model)`. The equivalent recipe field is `global_inputs`. Results include each dataset and a `model_id="global"` summary with all qualified parameter names, joint covariance and global degrees of freedom. Member objectives/DoF also refer to the complete fit (`global_fit=True`). Accept creates all reports and the global covariance table in one undo step. A trusted `NamedModel` can supply an IRF-convolved TRPL model with shared IRF width and local lifetimes; each input grid crosses the Python edge once per job, and retained NumPy inputs remain valid.
+
+**Analysis → Extrapolate (explicit range)** uses `operation="extrapolate"`, `target_x_units`, finite increasing `output_from_x_units` / `output_to_x_units`, and `acknowledge_extrapolation=True`. The stated model is linear continuation of the first/last two usable samples; gaps between those endpoint samples are rejected. Targets must remain within the explicit output range. The warning and range are retained in the recipe, and accepted curves are named `Extrapolated (linear endpoints)`. Interpolation keeps its original out-of-domain NaN policy. Generated X and measured X are separate (`x_x_units`, `observed_x_units`); raw measurements remain unchanged.
+
+**Analysis → Multi-peak fit** uses `operation="multi_peak"`, one/two explicit baseline anchors and `peaks=[{id, shape}, ...]` (up to 32 components). Shapes are `gaussian`, `lorentzian`, `voigt` (Gaussian/Cauchy convolution), and `split_gaussian` (asymmetric left/right Gaussian widths). Parameter names are `<id>_height`, `<id>_center`, then `<id>_sigma`, `<id>_gamma`, or `<id>_sigma_left` / `<id>_sigma_right` as appropriate; Voigt uses both sigma and gamma. Height uses Y units and all widths/centres use X units. Heights are nonnegative and widths strictly positive. Baselines are fixed by the explicit anchors. Fit reports retain component positions, heights and physical FWHM; requested curves include baseline, individual baseline-subtracted components, total and residuals. Profiles are mathematical components, not physical identifications. All accepted curves use the shared plot renderer and existing PNG/SVG/PDF/JPEG export.
+
+**Worksheet → Statistics** and the worksheet toolbar/context menu retain linked row/column count, sum, mean, min, max and sample standard deviation (N−1). Masks and missing/nonfinite values are omitted; `count` is the usable N, and filter exclusion is explicit. One sample has no sample standard deviation. Choose matching units when combining row values; existing mixed-unit rows retain their numeric convention and have no output unit. The `statistics` command remains the Python/headless entry point, with `axis="row"|"column"`, `column_ids` and `exclude_filtered`. Source edits recompute the linked results after save/reopen. The analysis sidecar now writes version 2 and reads version 1 with unshared parameters, no extra datasets and no extrapolation opt-in.
+
+`s.create_map(request)` takes `worksheet_id`, explicit `x_column_id`, `y_column_id`, `z_column_id`, `grid_columns` (X fastest), optional `log_color`, `nonpositive="mask"|"error"`, `contour_levels_z_units`, `color_range_z_units`, `colormap`, `name`. Native **Plot → Heatmap / contour** has cancellable previews; **Graph → Map / contour settings** edits an existing map with one undo. `s.import_image(path, calibration)` accepts single-channel intensity images and explicit `first_x_x_units`, `first_y_y_units`, `step_x_x_units`, `step_y_y_units`, `x_units`, `y_units`, `z_units`; image row order is retained.
+
+`s.save_graph_template(graph_id, path)` writes a versioned `.plottemplate`. `s.template_batch(path, [{worksheet_id, destination, bindings}], format="png")` preflights names/roles/units and output collisions, then publishes each graph and exports through Core jobs. The native **Graph templates / batch** window exposes the mapping overrides before Run. Successful items survive cancellation, and completion leaves the active worksheet unchanged.
+
+`s.export_figure(graph_id, path, format, dpi=300, width_mm=None, height_mm=None, background_rgb=(1,1,1))` supports PNG/JPEG/SVG/PDF, explicit physical size and an opaque JPEG background. `s.export_data(request)` supports CSV/TSV/DAT with explicit `worksheet_id`, `column_ids`, `row_indices`, `destination`, `format`, `mask_policy="preserve"|"missing"|"omit_rows"`, `missing_policy="empty"|"nan"`. Both return `{ok, result}` or `{ok: False, error: {type, message}}`.
+
+Keep `.plotlab`, `.plotlab.imports.json` and `.plotlab.analysis.json` together. The analysis sidecar restores the editor recipe/views and immutable accepted recipes (`s.analysis_recipes`); older projects without it use closed/default editor state. Unsupported or malformed editor state is rejected before replacing the current document. Saves stage a complete generation; interrupted commits finish before the next open/save. Recovery copies include these sidecars, current graph views, custom fonts and Python drafts.

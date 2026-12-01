@@ -18,6 +18,10 @@ namespace SST
             return StructuredError{ErrorCategory::Validation, Severity::Error, message,
                 message, "Check the window capabilities or layout data.", "WindowWorkspace", "window.invalid"};
         }
+        bool docked(const EditorWindow& window) {
+            if(ImGui::GetCurrentContext())if(const auto* native=ImGui::FindWindowByName(window.ImGuiName().c_str()))return native->DockIsActive;
+            return window.GetState().dockId!=0;
+        }
         bool validName(const std::string &name)
         {
             return !name.empty() && name.size() < 256 && name.find('#') == std::string::npos &&
@@ -192,6 +196,12 @@ namespace SST
             std::tuple{"window.previous", "Previous window", WindowAction::Previous},
             std::tuple{"window.group.next", "Next window in group", WindowAction::NextInGroup},
             std::tuple{"window.group.previous", "Previous window in group", WindowAction::PreviousInGroup},
+            std::tuple{"window.cascade", "Cascade floating windows", WindowAction::Cascade},
+            std::tuple{"window.tile_horizontal", "Tile floating windows horizontally", WindowAction::TileHorizontal},
+            std::tuple{"window.tile_vertical", "Tile floating windows vertically", WindowAction::TileVertical},
+            std::tuple{"window.grid", "Arrange floating windows as grid", WindowAction::ArrangeGrid},
+            std::tuple{"window.minimize_all", "Minimize all floating windows", WindowAction::MinimizeAll},
+            std::tuple{"window.restore_all", "Restore all floating windows", WindowAction::RestoreAll},
             std::tuple{"app.layout.reset", "Reset layout", WindowAction::ResetLayout}})
         {
             auto result = commands->Register({CommandID{id}, name, "EditorWindow", {}, {},
@@ -406,7 +416,11 @@ namespace SST
         if (action == WindowAction::ResetLayout)
         {
             ResetWindowStates();
-            if (ImGui::GetCurrentContext()) { ImGui::ClearIniSettings(); ImGui::MarkIniSettingsDirty(); }
+            if (ImGui::GetCurrentContext()) {
+                m_DefaultLayoutChecked = true;
+                ImGui::ClearIniSettings(); ImGui::MarkIniSettingsDirty();
+            }
+            if (m_DefaultLayout && ImGui::GetCurrentContext()) m_DefaultLayout();
             if (m_Zones) BuildDefaultDockZones();
             return {};
         }
@@ -472,6 +486,15 @@ namespace SST
             state.width=std::clamp(state.width*scale,100.f,m_Width);state.height=std::clamp(state.height*scale,80.f,m_Height);window->ApplyState(state);return {};
         }
         if (action == WindowAction::LockLayout) { m_Locked = !m_Locked; return {}; }
+        if(action == WindowAction::MinimizeAll || action == WindowAction::RestoreAll) {
+            for(auto& w:windows) {
+                auto s=w->GetState();const auto hosted=std::dynamic_pointer_cast<HostedEditorWindow>(w);
+                if(!s.visible || docked(*w) || s.pinned || (hosted && !hosted->claimed) || !w->Capabilities().minimizable)continue;
+                if(action==WindowAction::MinimizeAll && s.mode!=WindowMode::Minimized) {s.restoreMode=s.mode;s.mode=WindowMode::Minimized;w->ApplyState(s);}
+                if(action==WindowAction::RestoreAll && s.mode==WindowMode::Minimized) {s.mode=s.restoreMode;s.restoreMode=WindowMode::Normal;w->ApplyState(s);}
+            }
+            return {};
+        }
         if (action == WindowAction::ShowMinimized)
         {
             for (auto &w : windows) if (w->IsVisible() && w->GetState().mode == WindowMode::Minimized)
@@ -523,10 +546,10 @@ namespace SST
             m_ZonePinned[index] = !m_ZonePinned[index]; m_SlideOut = 0;
             return {};
         }
-        if (action == WindowAction::Cascade || action == WindowAction::TileHorizontal || action == WindowAction::TileVertical)
+        if (action == WindowAction::Cascade || action == WindowAction::TileHorizontal || action == WindowAction::TileVertical || action == WindowAction::ArrangeGrid)
         {
             if (m_Locked) return invalid("Layout is locked.");
-            std::erase_if(windows, [](const auto &w) { return !w->IsVisible() || w->GetState().pinned || w->GetState().mode == WindowMode::Minimized; });
+            std::erase_if(windows, [](const auto &w) { const auto hosted = std::dynamic_pointer_cast<HostedEditorWindow>(w); return w->GetTitle().empty() || (hosted && !hosted->claimed) || !w->IsVisible() || docked(*w) || w->GetState().pinned || w->GetState().mode == WindowMode::Minimized; });
             for (std::size_t i = 0; i < windows.size(); ++i)
             {
                 auto s = windows[i]->GetState(); s.dockId = 0; s.mode = WindowMode::Normal;
@@ -534,7 +557,15 @@ namespace SST
                 s.x = m_X; s.y = m_Y; s.width = m_Width; s.height = m_Height;
                 if (action == WindowAction::TileHorizontal) { s.y += index * m_Height / count; s.height /= count; }
                 else if (action == WindowAction::TileVertical) { s.x += index * m_Width / count; s.width /= count; }
-                else { s.x += index * 24; s.y += index * 24; s.width *= .65f; s.height *= .65f; }
+                else if(action==WindowAction::ArrangeGrid) {
+                    const auto columns=static_cast<std::size_t>(std::ceil(std::sqrt(count)));
+                    const auto rows=(windows.size()+columns-1)/columns;
+                    s.width/=float(columns);s.height/=float(rows);s.x+=float(i%columns)*s.width;s.y+=float(i/columns)*s.height;
+                }
+                else {
+                    s.width*=.65f;s.height*=.65f;
+                    s.x+=std::fmod(index*24,std::max(1.f,m_Width-s.width));s.y+=std::fmod(index*24,std::max(1.f,m_Height-s.height));
+                }
                 windows[i]->ApplyState(s);
             }
             return {};
@@ -621,149 +652,141 @@ namespace SST
         window->ApplyState(s); return {};
     }
 
-    std::string WindowWorkspace::Save() const
+    WindowLayout WindowWorkspace::CaptureLayout() const { return CaptureLayout(true); }
+    WindowLayout WindowWorkspace::CaptureLayout(bool projectViews) const
     {
-        nlohmann::json result = {{"version", 1}, {"locked", m_Locked}, {"windows", nlohmann::json::array()},
-            {"zone_pinned",m_ZonePinned},{"zone_nodes",m_ZoneNodes},{"active_workspace",m_ActiveWorkspace}};
-        for (const auto &w : Windows()) if (!w->Capabilities().auxiliary) result["windows"].push_back({{"id", w->GetId()}, {"type", w->GetType()},
-            {"state", encode(w->GetState())}, {"view", w->SaveViewState()}});
+        WindowLayout layout; layout.locked = m_Locked; layout.active = m_Active;
+        layout.zonePinned=m_ZonePinned;layout.zoneNodes=m_ZoneNodes;layout.activeWorkspace=m_ActiveWorkspace;
+        for (const auto &w : Windows()) if (!w->Capabilities().auxiliary)
+            layout.items.push_back({{w->GetId(), w}, w->GetState(), projectViews || !w->ProjectViewOnly() ? w->CaptureViewState() : std::any{}});
+        if (std::none_of(layout.items.begin(), layout.items.end(), [&](const auto& item) { return item.entry.id == layout.active; })) layout.active = 0;
+        return layout;
+    }
+    bool WindowWorkspace::ClearProjectViewSettings() {
+        bool handled=false;
+        for(const auto& window:Windows()) handled=window->ClearProjectViewSettings() || handled;
+        return handled;
+    }
+    std::string WindowWorkspace::SaveLayout(const WindowLayout &layout, bool projectViews) const
+    {
+        nlohmann::json result = {{"version", 1}, {"locked", layout.locked}, {"active", layout.active}, {"windows", nlohmann::json::array()},
+            {"zone_pinned",layout.zonePinned},{"zone_nodes",layout.zoneNodes},{"active_workspace",layout.activeWorkspace}};
+        for (const auto &item : layout.items) {
+            const auto w = std::static_pointer_cast<EditorWindow>(item.entry.panel);
+            result["windows"].push_back({{"id", item.entry.id}, {"type", w->GetType()},
+                {"state", encode(item.state)}, {"view", w->EncodeViewState(projectViews || !w->ProjectViewOnly() ? item.view : std::any{})}});
+        }
         return result.dump();
     }
-    Result<void> WindowWorkspace::WorkspaceOperation(const WindowRequest &request)
+    std::string WindowWorkspace::Save() const { return SaveLayout(CaptureLayout(false), false); }
+    Result<WindowLayout> WindowWorkspace::ParseLayout(const std::string &json, bool rebind) const
     {
-        if (!validName(request.shortName)) return invalid("Invalid workspace name.");
-        if (request.action == WindowAction::RenameWorkspace || request.action == WindowAction::DeleteWorkspace)
-        {
-            auto it = m_Workspaces.find(request.shortName);
-            if (it == m_Workspaces.end()) return invalid("Select a saved workspace.");
-            if (request.action == WindowAction::RenameWorkspace) {
-                if (!validName(request.longName) || m_Workspaces.contains(request.longName) || m_Builtins.contains(request.longName)) return invalid("Workspace name is already used or invalid.");
-                m_Workspaces.emplace(request.longName, std::move(it->second));
-            }
-            m_Workspaces.erase(it);
-            if (m_ActiveWorkspace == request.shortName) m_ActiveWorkspace = request.action == WindowAction::RenameWorkspace ? request.longName : std::string{};
-            return {};
-        }
-        if (!ImGui::GetCurrentContext()) return invalid("Workspace operations require ImGui.");
-        if (request.action == WindowAction::SaveWorkspace) {
-            if (m_Builtins.contains(request.shortName)) return invalid("Use a new name for a built-in workspace.");
-            m_CapturingIni = true;
-            const std::string ini = ImGui::SaveIniSettingsToMemory();
-            m_CapturingIni = false;
-            m_ActiveWorkspace = request.shortName;
-            m_Workspaces[request.shortName] = {Capture(), ini}; return {};
-        }
-        if (const auto it = m_Workspaces.find(request.shortName); it != m_Workspaces.end()) {
-            Restore(it->second.state);
-            if(it->second.state.dockTree.empty())ImGui::LoadIniSettingsFromMemory(it->second.ini.c_str());
-            m_ActiveWorkspace = request.shortName; return {};
-        }
-        if (const auto it = m_Builtins.find(request.shortName); it != m_Builtins.end()) {
-            if (!GImGui->WithinFrameScope) {m_LoadBuiltinRequested=request.shortName;return {};}
-            ResetWindowStates(); BuildDefaultDockZones();
-            m_ActiveWorkspace = request.shortName;
-            if(it->second.focus)(void)Apply({WindowAction::Activate,it->second.focus});
-            if (!it->second.documents.empty()) {
-                for (auto &w : Windows()) if (w->Capabilities().kind == PanelKind::Document) w->SetVisible(std::find(it->second.documents.begin(),it->second.documents.end(),w->GetId()) != it->second.documents.end());
-                return ArrangeDocuments(WindowAction::TileGrid);
-            }
-            if (m_Zones) return ArrangeDocuments(WindowAction::TileVertical);
-            return {};
-        }
-        return invalid("Workspace does not exist.");
-    }
-    std::string WindowWorkspace::SettingsPayload() const
-    {
-        if (!m_FrozenSettings.empty()) return m_FrozenSettings;
-        // Disk INI adapter: named workspaces stay typed during application actions.
-        const auto encodeState = [](const WindowSnapshot &snapshot) {
-            nlohmann::json state = {{"version",1},{"locked",snapshot.locked},{"windows",nlohmann::json::array()},
-                {"zone_pinned",snapshot.zonePinned},{"zone_nodes",snapshot.zoneNodes},{"active_workspace",snapshot.activeWorkspace}};
-            for (const auto &item : snapshot.items) {
-                auto w = std::static_pointer_cast<EditorWindow>(item.entry.panel);
-                if (!w->Capabilities().auxiliary) state["windows"].push_back({{"id",item.entry.id},{"type",w->GetType()},{"state",encode(item.state)},{"view",w->SaveViewState()}});
-            }
-            return state;
-        };
-        nlohmann::json named = nlohmann::json::object();
-        for (const auto &[name, saved] : m_Workspaces) named[name] = {encodeState(saved.state),saved.ini};
-        return nlohmann::json{{"state",encodeState(Capture())},{"workspaces",named}}.dump();
-    }
-    Result<void> WindowWorkspace::Load(const std::string &json)
-    {
-        try
-        {
+        try {
             const auto document = nlohmann::json::parse(json);
-            return ReadSettingsState(document);
-        }
-        catch (const std::exception &error) { return invalid(std::string("Invalid window layout: ") + error.what()); }
-    }
-    Result<void> WindowWorkspace::ReadSettingsState(const nlohmann::json &document)
-    {
-        try
-        {
-            if (document.at("version") != 1 || !document.at("windows").is_array()) return invalid("Unsupported window layout.");
-            const bool locked = document.at("locked").get<bool>();
-            WindowSnapshot staged; staged.locked = locked;
-            staged.zonePinned = document.value("zone_pinned", std::array<bool,3>{true,true,true});
-            staged.zoneNodes = document.value("zone_nodes", std::array<std::uint32_t,4>{});
-            staged.activeWorkspace = document.value("active_workspace", std::string{});
+            if (document.at("version") != 1 || !document.at("windows").is_array()) return invalid("Unsupported window layout.").Error();
+            WindowLayout layout; layout.locked = document.at("locked").get<bool>();
+            layout.zonePinned=document.value("zone_pinned",std::array<bool,3>{true,true,true});
+            layout.zoneNodes=document.value("zone_nodes",std::array<std::uint32_t,4>{});
+            layout.activeWorkspace=document.value("active_workspace",std::string{});
+            layout.active = document.value("active", WindowId{0});
             std::set<WindowId> ids;
-            struct View { Ref<EditorWindow> window; std::string previous, next; };
-            std::vector<View> views;
-            for (const auto &item : document.at("windows"))
-            {
-                if (!item.at("id").is_number_integer()) return invalid("Window IDs must be integers.");
+            std::set<WindowId> runtimeIds;
+            std::map<WindowId,WindowId> rebound;
+            WindowId nextId=1;
+            for(const auto id:m_Panels.GetIds())nextId=std::max(nextId,id+1);
+            for (const auto &item : document.at("windows")) {
+                if (!item.at("id").is_number_integer()) return invalid("Window IDs must be integers.").Error();
                 const auto signedId = item.at("id").get<std::int64_t>();
                 if (signedId <= 0 || signedId >= std::numeric_limits<std::int64_t>::max() || !ids.insert(WindowId(signedId)).second)
-                    return invalid("Duplicate or invalid window ID in layout.");
-                const auto id = WindowId(signedId);
+                    return invalid("Duplicate or invalid window ID in layout.").Error();
+                auto id = WindowId(signedId);
                 const auto type = item.at("type").get<std::string>();
                 auto window = Find(id);
-                if (window && window->GetType() != type) return invalid("EditorWindow type does not match layout.");
+                if(rebind) {
+                    if(window && (window->GetType()!=type || runtimeIds.contains(id)))window.reset();
+                    if(!window)for(const auto& candidate:Windows())if(candidate->GetType()==type && !runtimeIds.contains(candidate->GetId())) {window=candidate;break;}
+                    if(window)id=window->GetId();
+                    else if(m_Panels.Contains(id) || runtimeIds.contains(id)) {
+                        while(m_Panels.Contains(nextId) || runtimeIds.contains(nextId))++nextId;
+                        if(nextId>=std::numeric_limits<std::int64_t>::max())return invalid("Window IDs are exhausted.").Error();
+                        id=nextId++;
+                    }
+                    rebound[WindowId(signedId)]=id;
+                }
+                if(!runtimeIds.insert(id).second)return invalid("Duplicate runtime window ID.").Error();
+                if (window && window->GetType() != type) return invalid("EditorWindow type does not match layout.").Error();
                 if (!window)
                 {
-                    if (m_Panels.Contains(id)) return invalid("Layout ID conflicts with a legacy panel.");
+                    if (m_Panels.Contains(id)) return invalid("Layout ID conflicts with a legacy panel.").Error();
                     if (type.starts_with("hosted.")) window = CreateRef<HostedEditorWindow>(type.substr(7));
+                    if (auto factory = m_Factories.find(type); !window && factory != m_Factories.end()) window = factory->second();
                     for (auto &candidate : Windows()) if (!window && candidate->GetType() == type && candidate->Capabilities().duplicable)
                     {
                         auto factory = candidate->Duplicate();
-                        if (factory.contentCommand) return invalid("Restore engine-backed windows from the project before loading its layout.");
+                        if (factory.contentCommand) return invalid("Restore engine-backed windows from the project before loading its layout.").Error();
                         window = factory.window; break;
                     }
-                    if (!window || window->GetId() != 0 || window->GetType() != type) return invalid("No factory for saved window type: " + type);
+                    if (!window || window->GetId() != 0 || window->GetType() != type) return invalid("No factory for saved window type: " + type).Error();
                 }
-                auto state = decode(item.at("state"));
+                layout.items.push_back({{id, window}, decode(item.at("state")), window->DecodeViewState(item.at("view").get<std::string>())});
+            }
+            if (layout.active && !ids.contains(layout.active)) layout.active = 0;
+            else if(layout.active && rebind)layout.active=rebound.at(layout.active);
+            return layout;
+        } catch (const std::exception &error) { return invalid(std::string("Invalid window layout: ") + error.what()).Error(); }
+    }
+    Result<void> WindowWorkspace::Load(const std::string &json)
+    {
+        auto layout = ParseLayout(json);
+        if (!layout) return layout.Error();
+        return LoadLayout(*layout);
+    }
+    Result<void> WindowWorkspace::LoadLayout(const WindowLayout &layout)
+    {
+        try {
+            WindowSnapshot staged; staged.locked = layout.locked; staged.active = layout.active;
+            staged.zonePinned=layout.zonePinned;staged.zoneNodes=layout.zoneNodes;staged.activeWorkspace=layout.activeWorkspace;
+            std::set<WindowId> ids;
+            struct View { Ref<EditorWindow> window; std::any previous, next; };
+            std::vector<View> views;
+            for (const auto &item : layout.items) {
+                const auto id = item.entry.id;
+                auto window = std::dynamic_pointer_cast<EditorWindow>(item.entry.panel);
+                if (!window || !id || id >= std::numeric_limits<std::int64_t>::max() || !ids.insert(id).second)
+                    return invalid("Duplicate or invalid window ID in layout.");
+                if (auto current = Find(id); current && current != window) return invalid("Layout ID conflicts with another window.");
+                if (!Find(id) && m_Panels.Contains(id)) return invalid("Layout ID conflicts with a legacy panel.");
+                auto state = item.state;
+                if (!validName(state.shortName) || !validName(state.longName) ||
+                    int(state.mode) < 0 || int(state.mode) > 2 || int(state.restoreMode) < 0 || int(state.restoreMode) > 2 || state.restoreMode == WindowMode::Minimized ||
+                    !std::isfinite(state.x) || !std::isfinite(state.y) || !std::isfinite(state.width) || !std::isfinite(state.height) ||
+                    std::abs(state.x) > 100000 || std::abs(state.y) > 100000 || state.width < 1 || state.height < 1 || state.width > 100000 || state.height > 100000)
+                    return invalid("Invalid window state");
                 const auto &cap = window->Capabilities();
                 if (cap.auxiliary) state = window->m_DefaultState;
                 if ((!cap.pinnable && state.pinned) || (!cap.minimizable && state.mode == WindowMode::Minimized) ||
                     (!cap.maximizable && state.mode == WindowMode::Maximized) || (!cap.closable && !state.visible) ||
                     (!cap.dockable && state.dockId)) return invalid("Saved state exceeds window capabilities.");
                 staged.items.push_back({{id, window}, state});
-                views.push_back({window, window->SaveViewState(), item.at("view").get<std::string>()});
+                views.push_back({window, window->CaptureViewState(), item.view});
             }
-            // Retained windows must still be able to import legacy INI geometry on their first render.
             std::vector<std::pair<Ref<EditorWindow>, bool>> retainedGeometry;
-            for (auto &w : Windows()) if (!ids.contains(w->GetId()))
-            {
+            for (auto &w : Windows()) if (!ids.contains(w->GetId())) {
                 staged.items.push_back({{w->GetId(), w}, w->GetState()});
                 retainedGeometry.emplace_back(w, w->m_ApplyGeometry);
             }
-            for (std::size_t i = 0; i < views.size(); ++i)
-            {
+            for (std::size_t i = 0; i < views.size(); ++i) {
                 bool accepted = false;
-                try { accepted = views[i].window->LoadViewState(views[i].next); }
+                try { accepted = views[i].window->RestoreViewState(views[i].next); }
                 catch (const std::exception &) { /* Roll back earlier views below as well. */ }
-                if (!accepted)
-                {
-                    for (std::size_t j = 0; j <= i; ++j) (void)views[j].window->LoadViewState(views[j].previous);
+                if (!accepted) {
+                    for (std::size_t j = 0; j <= i; ++j) (void)views[j].window->RestoreViewState(views[j].previous);
                     return invalid("Window rejected saved view state.");
                 }
             }
             Restore(staged);
             for (auto &[window, applyGeometry] : retainedGeometry) window->m_ApplyGeometry = applyGeometry;
             return {};
-        }
-        catch (const std::exception &error) { return invalid(std::string("Invalid window layout: ") + error.what()); }
+        } catch (const std::exception &error) { return invalid(std::string("Invalid window layout: ") + error.what()); }
     }
 }

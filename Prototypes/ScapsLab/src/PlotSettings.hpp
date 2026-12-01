@@ -1,10 +1,10 @@
 #pragma once
-#include "Core/Presentation/PlotStack.hpp"
+#include "sst/ui/Plot/PlotStack.hpp"
 #include "DockLayout.hpp"
 #include "CurveMorph.hpp"
 #include <sst/plotlab/GraphSnapshot.hpp>
-#include "Core/Presentation/PlotSnapshot.hpp"
-#include "Core/Presentation/PlotColours.hpp"
+#include "sst/plotlab/GraphSnapshot.hpp"
+#include "sst/plotlab/host/PlotColours.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -169,12 +169,12 @@ struct PlotSession {
     bool copyFocus=false;
     bool exportRequested=false;
     double exportWidthMm=0,exportHeightMm=0;
-    std::shared_ptr<PlotSnapshot> exportCapture;
+    std::shared_ptr<sst::plotlab::GraphSnapshot> exportCapture;
     std::shared_ptr<const sst::plotlab::GraphSnapshot> exportSnapshot;
     std::set<std::string> transferTargets;
-    std::map<std::string,std::shared_ptr<const PlotSnapshot>> transferSnapshots;
+    std::map<std::string,std::shared_ptr<const sst::plotlab::GraphSnapshot>> transferSnapshots;
     std::function<void(int)> transferAction;
-    std::function<std::shared_ptr<const PlotSnapshot>()> externalSnapshot;
+    std::function<std::shared_ptr<const sst::plotlab::GraphSnapshot>()> externalSnapshot;
     bool transferCapturing=false;
     bool transferAll=false;
     std::string transferPrefix;

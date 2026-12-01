@@ -1,14 +1,19 @@
-﻿#pragma once
+#pragma once
+#include <sst/ui/Plot/Editor.hpp>
 #include "Core/JobSystem/JobSystem.hpp"
 #include "Core/Layer.hpp"
 #include "Core/Presentation/Panels/HostedWindows.hpp"
 #include "PlotLabDocument.hpp"
 #include "PlotLabExport.hpp"
+#include "ImportPanel.hpp"
 #include <set>
+#include <sst/ui/Worksheet/ColumnMenu.hpp>
 #include <imgui.h>
+#include <sst/plotlab/host/PlotFont.hpp>
 
 namespace SST::Prototypes::PlotLab
 {
+    class PlotWorkflowPanel;
     enum class FileAction
     {
         None,
@@ -19,14 +24,21 @@ namespace SST::Prototypes::PlotLab
     struct Session
     {
         Session(Ref<Document> document, Ref<JobSystem> jobs, std::filesystem::path pythonRoot)
-            : document(std::move(document)), jobs(std::move(jobs)), pythonRoot(std::move(pythonRoot))
+            : document(std::move(document)), jobs(std::move(jobs)), pythonRoot(std::move(pythonRoot)),views(this->document->graphViews)
         {
         }
         Ref<Document> document;
         Ref<JobSystem> jobs;
-        std::filesystem::path pythonRoot;
+        std::filesystem::path pythonRoot, examplesRoot;
         std::set<pl::Id> sheets, graphs;
-        std::map<pl::Id, plot::PlotViewState> views;
+        pl::Id activate = 0;
+        std::vector<std::pair<CommandID, Path>> uiRequests;
+        std::vector<std::filesystem::path> recentFiles;
+        std::map<pl::Id, plot::PlotViewState>& views;
+        std::map<pl::Id, plot::PlotEditorState> plotEditors;
+        Ref<ImportPanel> importPanel;
+        Ref<PlotWorkflowPanel> workflowPanel;
+        WeakRef<pl::Project> importProject;
         pl::Id selected = 0;
         std::string status = "Create a Workbook and Worksheet, or import CSV/TXT.";
         FileAction pending = FileAction::None;
@@ -61,7 +73,7 @@ namespace SST::Prototypes::PlotLab
     {
       public:
         explicit WorkspacePanel(Ref<Session> session, pl::Id previewColumn = 0, int dataPreview = 0)
-            : IPanel("Project Explorer"), state(std::move(session)), previewColumn(previewColumn), dataAction(dataPreview) {}
+            : IPanel("Project Explorer"), state(std::move(session)), previewColumn(previewColumn), previewData(dataPreview != 0), dataAction(dataPreview) { RegisterCommands(); }
         Ref<IPanel> Clone() const override
         {
             auto copy = CreateRef<WorkspacePanel>(state);
@@ -69,28 +81,111 @@ namespace SST::Prototypes::PlotLab
             return copy;
         }
         void Render() override;
+        // Component entry points also used by backend-free ImGui validation.
+        void WorksheetContents(pl::Id);
+        void GraphContents(pl::Id);
+        void GraphLayer(pl::Id,pl::Id);
+        void ApplyPlotEdits(pl::Id,pl::Id);
+        pl::Id layerPopupGraph=0,errorPopupGraph=0;
+        void Dialogs();
+        void ResetLayout() { SetVisible(true); layoutReady = false; resetLayoutRequested = true; }
+        void RegisterCommands(Ref<KeymapResolver> keymap = {});
+        void RenderMenus(bool helpOnly = false);
+        void RenderToolbar();
+        void RenderExamples();
+        void PythonWindows(bool hosted=false);
+        void PythonFormulaEditor(pl::Id);
+        void PythonTrustBanner();
 
       private:
+        friend struct WorkspaceTestAccess;
         HostedWindows windows;
+        bool layoutReady = false, layoutRebuilt = false, resetLayoutRequested = false;
+        ImGuiID explorerDock = 0, contentDock = 0;
+        void PrepareLayout();
+        void Activate(pl::Id);
+        void ProcessCommands();
+        void RunAction(const std::string&, const Path& = {});
+        bool ActionEnabled(const std::string&) const;
+        pl::Id CurrentSheet() const;
+        bool keymapRegistered = false, helpDialog = false;
         Ref<Session> state;
+        std::weak_ptr<pl::Project> viewProject;
+        bool projectSeen = false;
+        void SyncProject();
         pl::Id rename = 0, remove = 0, metadata = 0, exportGraph = 0;
         pl::Id previewColumn = 0;
+        bool previewData = false;
         bool previewLibrary = false;
-        pl::Id targetGraph = 0, sheetChoice = 0, xChoice = 0, yChoice = 0, errorChoice = 0;
+        pl::Id targetGraph = 0, sheetChoice = 0, xChoice = 0, errorChoice = 0;
+        std::set<pl::Id> availableColumns, plottedSeries;
+        int plotType = 2;
+        void BeginGraphDialog(pl::Id graph = 0, pl::Id sheet = 0);
+        void AddAvailablePlots();
         std::string name, units, longName, formula, comments, parameterName, cellText;
+        bool fillDragging=false;
+        int cellFocusFrames=0;
+        pl::Id fillColumn=0;
+        std::size_t fillRow=0;
         int displayMode = 0, displayDigits = 6;
         int rowFrom = 1, rowTo = 0, recalculate = 1;
+        int formulaMode = 0;
+        struct CodeState {
+            int cursor=0, first=0, last=0, jumpLine=0, moveCursor=-1;
+            bool refocus=false;
+            JobId completionJob=0;
+            std::string completionSource;
+            std::vector<PythonCompletion> completions;
+        };
+        CodeState formulaCode, scriptCode, consoleCode;
+        std::map<pl::Id,std::string> headerDrafts;
+        std::map<pl::Id,CodeState> headerCodes;
+        bool PythonHeader(pl::Id);
+        bool CodeEditor(const char*,std::string&,CodeState&,pl::Id,float editorHeight);
+        void OpenScript(pl::Id id=0, const std::string& source={});
+        void StartPythonFormula(pl::Id, const std::string&, bool preview);
+        bool scriptWindow=false, consoleWindow=false, historyWindow=false;
+        pl::Id scriptId=0;
+        std::string scriptSource, scriptName="Script1", consoleSource, pythonOutput, lastPreviewSource;
+        std::vector<ScriptParameter> scriptParameters;
+        JobId pythonRun=0, previewJob=0, parameterJob=0;
+        PythonResult formulaPreview;
+        pl::Id headerPreviewColumn=0;
+        double previewDue=0;
         std::string beforeScript;
         int role = 0, format = 0;
-        bool textColumn = false, graphDialog = false, importDialog = false;
-        std::string importText, importName, importPath;
-        pl::ImportOptions importOptions;
-        std::optional<pl::Table> preview;
+        std::array<float,3> exportBackground{1,1,1};
+        bool graphDialog = false;
         struct MaskPreview { std::weak_ptr<pl::Project> owner; std::uint64_t revision=0; std::vector<double> x,y; };
         std::map<pl::Id,MaskPreview> maskPreviews;
-        std::map<pl::Id, int> columnPages;
-        std::map<std::string, ImFont *> graphFonts;
-        std::map<pl::Id, std::string> fontErrors;
+        std::map<pl::Id,PlotFont> graphFonts;
+        std::map<pl::Id, std::vector<std::pair<pl::Id, std::uint64_t>>> graphSources;
+        struct SheetView {
+            std::set<pl::Id> columns;
+            pl::Id anchorColumn = 0, column = 0, anchorRow = 0, row = 0;
+            float zoom = 1;
+        };
+        std::map<pl::Id, SheetView> sheetViews;
+        std::map<pl::Id, pl::Id> activeSheets, renderedSheets;
+        void NewWorkbook(pl::Id folder);
+        void NewWorksheet(pl::Id book);
+        pl::Id contextColumn = 0, operationsSheet = 0;
+        bool valuesDialog = false;
+        void SelectColumn(pl::Id, pl::Id, bool extend, bool toggle);
+        void SelectCell(pl::Id, pl::Id, pl::Id, bool extend);
+        void ColumnMenu(pl::Id);
+        void ColumnAction(pl::Id, sst::ui::worksheet::ColumnMenuResult);
+        void ApplyColumnSettings(const std::vector<pl::Id>&, pl::ColumnSettings);
+        std::vector<pl::Id> metadataColumns, removeColumns, copyColumns;
+        bool formatOnly = false;
+        pl::Id copySource = 0, copyDestination = 0;
+        std::string copyName = "Copied columns";
+        void HeaderMenu(pl::Id);
+        void MaskSelection(pl::Id, bool);
+        void FillSelection(pl::Id, bool);
+        void CopySelection(pl::Id);
+        void PasteSelection(pl::Id, const char*);
+        void PlotSelection(pl::Id, plot::SeriesKind);
         double width = 80, height = 60;
         int dpi = 300;
         void Tree(pl::Id);
@@ -105,10 +200,8 @@ namespace SST::Prototypes::PlotLab
         ImVec4 maskTint{1,.35f,.35f,.6f};
         std::string filterText, replacement, operationName="Result";
         void Graph(pl::Id);
-        void Dialogs();
         void EditColumn(pl::Id);
         void BeginImport();
-        void PreviewImport();
         template <class F> void Attempt(F &&operation)
         {
             try

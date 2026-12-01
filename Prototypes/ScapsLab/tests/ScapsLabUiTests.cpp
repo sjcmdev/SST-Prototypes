@@ -378,7 +378,7 @@ TEST(ScapsLab,MainLoopPreservesProjectAndReportsLayerExceptions) {
     if(const char* portable=std::getenv("SST_PORTABLE_ROOT");portable && *portable){
         const auto expected=std::filesystem::weakly_canonical(std::filesystem::u8path(portable)/"install"/"app"/"config");
         EXPECT_EQ(std::filesystem::weakly_canonical(app.GetConfig().directory.Native()),expected);
-        EXPECT_EQ(std::filesystem::weakly_canonical(std::filesystem::u8path(app.GetConfig().layout.imGuiIniPath)).parent_path(),expected/"layouts");
+        EXPECT_EQ(std::filesystem::weakly_canonical(std::filesystem::u8path(app.GetConfig().layout.imGuiIniPath)).parent_path(),std::filesystem::weakly_canonical(app.GetConfig().paths.layoutsDirectory.Native()));
     }
     EXPECT_EQ(app.Run(),0);EXPECT_EQ(updates,1);EXPECT_EQ(renders,1);EXPECT_TRUE(dialogSeen);EXPECT_EQ(project.Workspace(),before);EXPECT_TRUE(project.projectDirty);EXPECT_TRUE(std::filesystem::exists(file));
 }

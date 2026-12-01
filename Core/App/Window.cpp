@@ -128,7 +128,11 @@ namespace SST
 	{
 		DS_ASSERT(m_Handle == nullptr, "Window already created");
 
-		glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+		#ifdef SST_GUI_TESTS
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_FALSE);
+#endif
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
 		glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
 		glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
@@ -149,6 +153,13 @@ namespace SST
 		glfwSetMouseButtonCallback(m_Handle, OnGlfwMouseButton);
 		glfwSetCursorPosCallback(m_Handle, OnGlfwCursorPos);
 		glfwSetScrollCallback(m_Handle, OnGlfwScroll);
+        glfwSetDropCallback(m_Handle, [](GLFWwindow *window, int count, const char **names) {
+            if (auto *instance=GetWindowInstance(window)) {
+                std::vector<Path> paths;
+                for (int i=0;i<count;++i) paths.push_back(Path::FromResolved(std::filesystem::u8path(names[i])));
+                instance->DispatchEvent(FilesDroppedEvent{std::move(paths)});
+            }
+        });
 
 		Platform::InitializeWindowPlatform(m_Handle, iconPath);
 		DS_LOG_INFO("GLFW window created");

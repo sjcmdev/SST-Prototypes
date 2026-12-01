@@ -6,6 +6,8 @@
 
 #include <string_view>
 
+namespace SST { class JobContext; }
+
 namespace SST::Prototypes::JFM
 {
 	struct JFMFitComputation
@@ -18,13 +20,10 @@ namespace SST::Prototypes::JFM
 	{
 		JFMMonteCarloState state;
 		JFMMonteCarloResult result;
-		std::vector<double> voltage;
-		std::vector<double> idealCurrent;
-		std::vector<double> sigma;
-		std::vector<double> noisyCurrent;
 	};
 
 	[[nodiscard]] const std::vector<std::string_view> &JFMModelParameterNames(std::string_view modelId);
+	[[nodiscard]] int JFMMonteCarloSampleLimit(std::string_view modelId);
 	[[nodiscard]] double EvaluateJFMCurrent(
 		std::string_view modelId,
 		double voltage,
@@ -38,6 +37,8 @@ namespace SST::Prototypes::JFM
 		const JFMCharacteristicRecord &characteristic,
 		const JFMPrefitState &prefit,
 		const JFMFitState &fit,
-		const JFMFitMonteCarloSettings &settings);
+		const JFMFitMonteCarloSettings &settings, JobContext* context = nullptr);
+	// One curve of scratch space; live results regenerate noise with the original sample index.
+	[[nodiscard]] std::vector<double> JFMMonteCarloNoisyCurve(const JFMMonteCarloResult &result, std::size_t sample);
 	[[nodiscard]] bool JFMGpuAvailable(std::string *message = nullptr);
 } // namespace SST::Prototypes::JFM

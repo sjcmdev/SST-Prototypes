@@ -2,6 +2,29 @@
 
 Minimal executable project generated from `PrototypeTemplate`.
 
+### Real-measurement tests
+
+Python and native tests look under `example-data/real-measurement` by default.
+This private dataset is gitignored. Set `SST_JFM_REAL_DATA` to an external data
+root containing `dat/ivd_HZB25_T*.dat` and/or `C002/IVT .../*.dat` to test it
+without copying files into the repository. Tests skip only missing measurement
+files, with the missing path and this variable in the reason; existing files
+still run all assertions. Synthetic and other self-contained tests always run.
+For datasets stored separately, run each group with its corresponding root:
+
+```powershell
+$env:SST_JFM_REAL_DATA = 'D:/data/HZB' # contains dat/
+# Run test_jfm_hzb_ground_truth.py, or SelectedHzbCharacteristicHasVisibleSemilogPoints.
+$env:SST_JFM_REAL_DATA = 'D:/data/measurements' # contains C002/
+# Run test_jfm_import_smoke.py and the native import/descending-sweep tests.
+```
+
+Completed fit and Monte Carlo jobs append to the project's persistent run registry
+(`fit_runs` / `monte_carlo_runs`: stable ID, characteristic name, completion status).
+Save/reopen retains these entries; reruns keep earlier entries. Imported completed
+analysis also registers its latest fit and MC. Per-characteristic results and MC
+output files retain their existing storage contract.
+
 
 
 ### PlotLab figures (J2)
@@ -94,3 +117,17 @@ chi-square with free-parameter dof). These statistics have different dof, not di
 Legacy zero-noise MC reports a zero confidence sentinel. Legacy retains its historical final statistic
 and relative noise for regression only: 1-log(model)/log(data) is singular at 1 current unit,
 unit dependent, and cannot be interpreted as statistical chi-square.
+
+## Diagnostics, CLI and build identity
+
+Use **Support ? About Semiconductor Studio** for build identity and **Support ? Export diagnostics?** to preview a redacted local report. `--version` and `--export-diagnostics report.txt` work without opening a window; invalid CLI syntax returns 2. Session/run logs rotate; native crash evidence stays local. See [shared runtime documentation](../../docs/PROFESSIONAL_RUNTIME.md) for retention, crash probes, recovery notices, Python metadata and EXE/PDB manifests.
+
+
+## Settings and crash recovery
+
+Settings validate a complete candidate before applying it. Preferences use a per-user root;
+`SST_PORTABLE_ROOT` explicitly selects a portable root. Settings sections provide a reset preview,
+Undo and Apply & Save. Dirty projects receive a separate recovery snapshot every 30 seconds;
+after interruption, **Recover project** opens a copy for review and Save As. Errors distinguish
+partial completion, cancellation and timeout. See the [shared contracts](../../docs/PROFESSIONAL_RUNTIME.md#error-settings-and-recovery-contracts)
+for paths, Python reset, CLI exit contract v1, retention and safe `.writing` recovery.

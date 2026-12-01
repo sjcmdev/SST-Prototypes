@@ -1,8 +1,12 @@
 #pragma once
 #include "Storage/CapLabDocument.hpp"
 #include "Core/JobSystem/JobContext.hpp"
+#include <complex>
+#include <span>
 namespace SST::Prototypes::CapLab {
 void EditCircuit(Project &project, const Json &edit);
-Json SimulateIS(const Json &measurement, const Json &circuit, const Json &settings, JobContext &context, bool plots = true);
-Json FitIS(const Json &measurement, const Json &circuit, const Json &settings, JobContext &context);
+AnalysisResult SimulateIS(const AnalysisMeasurementData &measurement, const Json &circuit, const Json &settings, JobContext &context, bool plots = true);
+void OverlayISMeasurement(AnalysisResult &result, const AnalysisMeasurementData &measurement);
+using ISEvaluationObserver = std::function<void(const ccui::CircuitDocument &, std::span<const std::complex<double>>, double)>;
+AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const Json &circuit, const Json &settings, JobContext &context, const ISEvaluationObserver &observer = {});
 }

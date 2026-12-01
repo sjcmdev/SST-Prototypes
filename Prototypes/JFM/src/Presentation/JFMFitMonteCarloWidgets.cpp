@@ -63,7 +63,11 @@ namespace SST::Prototypes::JFM
 			changed = true;
 		}
 		ImGui::SeparatorText("Monte Carlo");
-		changed |= sst::ui::widgets::Int("N", &settings.monteCarloSamples);
+		const int sampleLimit = JFMMonteCarloSampleLimit(modelId);
+		changed |= sst::ui::widgets::SliderInt("N", &settings.monteCarloSamples, 1, std::max(1, sampleLimit), "%d", 0,
+			"Samples per characteristic; limited to 64 MiB of parameter results. Ctrl+click to type an exact count.");
+		if (settings.monteCarloSamples < 1 || settings.monteCarloSamples > sampleLimit)
+			ImGui::TextWrapped("MC disabled: choose 1 to %d samples (64 MiB memory budget).", sampleLimit);
 		changed |= sst::ui::widgets::Checkbox("Save samples", &settings.saveSamples);
 		int seed = static_cast<int>(settings.monteCarloSeed);
 		if (sst::ui::widgets::Int("Seed", &seed))
@@ -89,7 +93,7 @@ namespace SST::Prototypes::JFM
 
 		if (showParameterBounds) ImGui::TextWrapped("Bounds retain the fitted voltage/current (or current-density) column units.");
 		const auto &names = JFMModelParameterNames(modelId);
-		if (showParameterBounds && ImGui::BeginTable("##parameters", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollX | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings, ImVec2(0.0f, (names.size()+2)*ImGui::GetFrameHeightWithSpacing()+ImGui::GetStyle().ScrollbarSize+8.0f)))
+		if (showParameterBounds && ImGui::BeginTable("##parameters", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollX | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings, ImVec2(0.0f, (names.size()+2)*(ImGui::GetFrameHeightWithSpacing()+ImGui::GetTextLineHeightWithSpacing())+ImGui::GetStyle().ScrollbarSize+8.0f)))
 		{
 			ImGui::TableSetupColumn("Parameter", ImGuiTableColumnFlags_WidthFixed, std::max(190.0f, 14.0f*ImGui::GetFontSize()));
 			ImGui::TableSetupColumn("Free", ImGuiTableColumnFlags_WidthFixed, std::max(44.0f, ImGui::CalcTextSize("Free").x+2*ImGui::GetStyle().CellPadding.x));
@@ -293,11 +297,11 @@ namespace SST::Prototypes::JFM
 		}
 
         JFMPlotExportControls(document);
-        const bool plotFont = BeginJFMPlotFrame(document);
+        const bool plotFont = BeginPlotDocumentFrame(document,{ImGui::GetContentRegionAvail().x,std::min(height,std::max(1.f,ImGui::GetContentRegionAvail().y))});
         const auto xLabel = JFMParameterLabel(result.parameterNames[options.xParameter], characteristic);
         const auto yLabel = JFMParameterLabel(result.parameterNames[options.yParameter], characteristic);
         const auto bounds = PopulateJFMMonteCarloPlot(document, *statistics, options, xLabel, yLabel);
-		if (plotFont && ImPlot::BeginPlot("##Covariance", ImVec2(-1.0f, std::min(height, std::max(1.0f, ImGui::GetContentRegionAvail().y))), ImPlotFlags_NoTitle))
+		if (plotFont && ImPlot::BeginPlot("##Covariance", document.preview.size, ImPlotFlags_NoTitle))
 		{
 			ImPlot::SetupAxes(xLabel.c_str(), yLabel.c_str());
             ImPlot::SetupAxisFormat(ImAxis_X1, "%.6g");
@@ -305,10 +309,7 @@ namespace SST::Prototypes::JFM
             ImPlot::SetupLegend(ImPlotLocation_NorthEast, ImPlotLegendFlags_Outside);
             if (options.autoFit)
                 ImPlot::SetupAxesLimits(bounds.minX, bounds.maxX, bounds.minY, bounds.maxY, ImGuiCond_Always);
-            for (const auto &[plotId, label] : document.rendered) {
-                auto entry = document.project.series(plotId); entry.id = label;
-                sst::ui::plot::RenderSeries(entry);
-            }
+            SetupPlotDocumentAxes(document);
 			const ImPlotRect limits = ImPlot::GetPlotLimits();
 			options.xMinimum = limits.X.Min;
 			options.xMaximum = limits.X.Max;
@@ -319,9 +320,7 @@ namespace SST::Prototypes::JFM
 			figureSpec.x.label = xLabel;
 			figureSpec.y.label = yLabel;
             figureSpec.legend.outside = true;
-            figureSpec.x.labels.format = figureSpec.y.labels.format = sst::ui::plot::LabelFormat::Custom;
-            figureSpec.x.labels.formatString = figureSpec.y.labels.formatString = "%.6g";
-			EndJFMPlot(document, figureSpec);
+			EndPlotDocument(document, figureSpec, "##Covariance");
 		}
 		if (plotFont) ImGui::PopFont();
 		ImGui::PopID();

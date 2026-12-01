@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Core/Utils/Memory.hpp"
+#include "Core/App/ProjectWorkspace.hpp"
 #include "Core/Utils/Path.hpp"
 #include "Domain/JFMTypes.hpp"
 
@@ -45,7 +46,7 @@ namespace SST::Prototypes::JFM
 		[[nodiscard]] ProjectHandle CreateProject(std::string name = "Untitled JFM Project");
 		[[nodiscard]] ProjectHandle CreateTransientProject(std::string name = "Transient JFM Project");
 		[[nodiscard]] ProjectHandle AttachProject(JFMProject project, std::optional<Path> path, bool activate = true);
-		[[nodiscard]] ProjectHandle AttachProjectBundle(JFMProjectBundleSnapshot snapshot, std::optional<Path> path, bool activate = true);
+		[[nodiscard]] ProjectHandle AttachProjectBundle(JFMProjectBundleSnapshot snapshot, std::optional<Path> path, bool activate = true, bool recovered = false);
 		[[nodiscard]] std::optional<ProjectHandle> FindProjectByPath(const Path &path) const;
 
 		[[nodiscard]] JFMProject GetProjectSnapshot() const;
@@ -138,8 +139,8 @@ namespace SST::Prototypes::JFM
 		bool FailFit(JFMCharacteristicRef ref, std::uint64_t generation, std::string error);
 		[[nodiscard]] std::uint64_t BeginMonteCarlo(JFMCharacteristicRef ref);
 		[[nodiscard]] bool IsMonteCarloGenerationCurrent(JFMCharacteristicRef ref, std::uint64_t generation) const;
-		bool ApplyMonteCarloResult(JFMCharacteristicRef ref, std::uint64_t generation, JFMMonteCarloState state, JFMMonteCarloResult result);
-		bool FailMonteCarlo(JFMCharacteristicRef ref, std::uint64_t generation, std::string error);
+		bool ApplyMonteCarloResult(JFMCharacteristicRef ref, std::uint64_t generation, JFMMonteCarloState state, Ref<const JFMMonteCarloResult> result);
+		bool FailMonteCarlo(JFMCharacteristicRef ref, std::uint64_t generation, std::string error, bool cancelled = false);
 		bool ClearMonteCarloResults(ProjectHandle handle, const std::vector<CharacteristicId> &ids);
 
 		JFMGroupingDefinition AddGrouping(ProjectHandle handle, JFMGroupingDefinition grouping);
@@ -163,6 +164,7 @@ namespace SST::Prototypes::JFM
 		void SetProjectPath(Path path);
 		void SetProjectPath(ProjectHandle handle, Path path);
 		void MarkProjectSaved(ProjectHandle handle, Path path, std::uint64_t revision = 0);
+		void MarkProjectUnsaved(ProjectHandle handle);
 		void SetStatusMessage(std::string message);
 		void SetStatusMessage(ProjectHandle handle, std::string message);
 		void SetImportRunning(bool running);
@@ -187,7 +189,7 @@ namespace SST::Prototypes::JFM
 		template <typename T>
 		using OptionalRef = std::optional<std::reference_wrapper<T>>;
 
-		struct ProjectDocument
+		struct ProjectDocument : DocumentState
 		{
 			ProjectHandle handle = InvalidProjectHandle;
 			JFMProject project;
@@ -199,7 +201,6 @@ namespace SST::Prototypes::JFM
 			std::unordered_map<CharacteristicId, Ref<const JFMMonteCarloResult>> monteCarloResults;
 			std::unordered_map<CharacteristicId, std::uint64_t> monteCarloGenerations;
 			std::optional<JFMArrheniusLayoutDocument> arrheniusLayout;
-			std::optional<Path> path;
 			std::string selectedSeriesId;
 			std::string selectedGroupId;
 			CharacteristicId selectedCharacteristicId = InvalidCharacteristicId;
@@ -210,8 +211,6 @@ namespace SST::Prototypes::JFM
 			bool hidden = false;
 			std::size_t nextId = 1;
 			CharacteristicId nextCharacteristicId = 1;
-			std::uint64_t revision = 1;
-			std::uint64_t savedRevision = 1;
 		};
 
 		[[nodiscard]] static JFMProject MakeDefaultProject(std::string name);
@@ -245,9 +244,7 @@ namespace SST::Prototypes::JFM
 
 	private:
 		mutable std::mutex m_Mutex;
-		std::vector<ProjectDocument> m_Projects;
-		ProjectHandle m_ActiveProject = InvalidProjectHandle;
-		ProjectHandle m_NextProjectHandle = 1;
+		ProjectWorkspace<ProjectDocument> m_Workspace;
 		std::uint64_t m_NextRevision = 2;
 		JFMTreeItemRef m_FocusedTreeItem;
 		std::optional<JFMTreeItemRef> m_TreeClipboard;

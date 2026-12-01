@@ -1,4 +1,5 @@
 #include "Domain/CapLabIS.hpp"
+#include "Domain/PreparedISModel.hpp"
 #include "AnalysisRunner.h"
 #include <sst/physics/impedance.hpp>
 #include <complex>
@@ -9,7 +10,17 @@ void EditCircuit(Project &p, const Json &edit) {
     const std::string action=edit.at("action");
     if (action=="create") {
         const auto schematic=edit.contains("topology") ? CircuitJson(ccui::importString(edit.at("topology"))) : CircuitJson(ReadCircuit(edit.at("schematic")));
-        p.circuits.push_back({{"id",p.engine->reserveId()},{"sample_id",edit.at("sample_id")},
+        pl::Id sample;
+        if (edit.contains("sample_id")) sample=edit.at("sample_id");
+        else {
+            const std::string name=edit.at("sample_name");
+            if (name.find_first_not_of(" \t\r\n")==std::string::npos) throw std::runtime_error("Sample name is required");
+            sample=p.engine->reserveId();
+            auto change=p.engine->change("Create circuit sample",{{sample,p.engine->root(),name,0,pl::Workbook{}}});
+            change.apply(*p.engine);
+            p.samples.push_back({sample,name,std::nullopt});
+        }
+        p.circuits.push_back({{"id",p.engine->reserveId()},{"sample_id",sample},
             {"name",edit.at("name")},{"schematic",schematic}});
     } else {
         const auto it=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.at("id")==edit.at("circuit_id");});
@@ -42,40 +53,84 @@ const char *Code(circuitcore::DiagnosticCode code) {
     default: return "circuit_error";
     }
 }
-double Condition(const Json &m, const Json &s, const char *key, bool positive) {
-    const auto value=m.contains(key) && !m.at(key).is_null() ? m.at(key) : s.at(key);
+double Condition(const AnalysisMeasurementData &m, const Json &s, const char *key, bool positive) {
+    const auto value=m.metadata.contains(key) && !m.metadata.at(key).is_null() ? m.metadata.at(key) : s.at(key);
     const double v=value.get<double>();
     if (!std::isfinite(v) || (positive && v<=0)) throw std::runtime_error(std::string("Invalid/missing ")+key);
     return v;
 }
+const std::vector<double>& ISColumn(const AnalysisMeasurementData &m, const char *name, const char *unit) {
+    const auto &names=m.metadata.at("names");
+    const auto it=std::find(names.begin(),names.end(),Json(name));
+    if (it==names.end()) throw std::runtime_error(std::string("Missing IS column ")+name);
+    const auto i=std::distance(names.begin(),it);
+    if (m.metadata.at("units").at(i)!=unit) throw std::runtime_error("Invalid IS SI units");
+    return *m.columns.at(i);
 }
-Json SimulateIS(const Json &m, const Json &c, const Json &settings, JobContext &context, bool plots) {
+std::vector<double> ModelFrequencies(const Json &settings) {
+    if (settings.contains("frequency_Hz")==settings.contains("frequency_sweep"))
+        throw std::runtime_error("Specify frequency_Hz or frequency_sweep, exclusively");
+    if (settings.contains("frequency_Hz")) {
+        const auto &f=settings.at("frequency_Hz");
+        if (!f.is_array() || f.empty() || f.size()>1201) throw std::runtime_error("IS requires 1..1201 frequencies");
+        return f.get<std::vector<double>>();
+    }
+    const auto &s=settings.at("frequency_sweep");
+    const double start=s.at("start_Hz"), stop=s.at("stop_Hz"), density=s.at("points_per_decade");
+    if (!std::isfinite(start) || !std::isfinite(stop) || !std::isfinite(density) ||
+        start<=0 || stop<start || density<1 || density!=std::floor(density))
+        throw std::runtime_error("Invalid logarithmic frequency sweep");
+    const double intervals=(std::log10(stop)-std::log10(start))*density;
+    // Keep exact decade endpoints from gaining a point through floating-point roundoff.
+    const double count=std::abs(intervals-std::round(intervals))<1e-10 ? std::round(intervals) : std::ceil(intervals);
+    if (!std::isfinite(count) || count>1200) throw std::runtime_error("IS requires 1..1201 frequencies");
+    std::vector<double> f{start};
+    for (int i=1;i<count;++i) f.push_back(std::pow(10.,std::log10(start)+i/density));
+    if (stop>start) f.push_back(stop);
+    return f;
+}
+AnalysisCurveData ISCurve(const std::string &kind, const std::string &name, const std::vector<double> &f,
+    const Json &real, const Json &imaginary, bool model) {
+    AnalysisCurveData curve;curve.name=name;curve.fit=model;
+    const double nan=std::numeric_limits<double>::quiet_NaN();
+    for (std::size_t i=0;i<f.size();++i) {
+        const auto &re=real.at(i), &im=imaginary.at(i);
+        curve.x.push_back(kind=="Nyquist" ? (re.is_null()?nan:re.get<double>()) : f[i]);
+        if (re.is_null() || im.empty()) {curve.y.push_back(nan); continue;}
+        const std::complex<double> z{re.get<double>(),im.get<double>()};
+        const double omega=2*std::acos(-1.)*f[i];
+        const auto admittance=sst::physics::reciprocalImmittance(z);
+        curve.y.push_back(kind=="Nyquist" ? -z.imag() : kind=="Bode magnitude" ? std::abs(z) :
+            kind=="Bode phase" ? std::arg(z)*180/std::acos(-1.) : kind=="C-f" ? admittance.imag()/omega : admittance.real()/omega);
+    }
+    return curve;
+}
+}
+static AnalysisResult SimulateISResult(const AnalysisMeasurementData &m, const Json &c, const Json &settings, JobContext &context, bool plots, const PreparedISModel *prepared) {
     using namespace circuitcore;
     using namespace sst::physics;
-    if (m.at("kind")!="FrequencySweep" || m.at("sample_id")!=c.at("sample_id")) throw std::runtime_error("Circuit requires a same-sample FrequencySweep");
+    const bool measuredGrid=!m.empty();
+    if (measuredGrid && (m.metadata.at("kind")!="FrequencySweep" || m.metadata.at("sample_id")!=c.at("sample_id"))) throw std::runtime_error("Circuit requires a same-sample FrequencySweep");
+    if (measuredGrid && (settings.contains("frequency_Hz") || settings.contains("frequency_sweep")))
+        throw std::runtime_error("Measured grid cannot be combined with an explicit grid");
     const double temperature=Condition(m,settings,"temperature_K",true), bias=Condition(m,settings,"bias_V",false);
-    auto column=[&](const char *name,const char *unit) {
-        const auto &names=m.at("names");
-        const auto it=std::find(names.begin(),names.end(),Json(name));
-        if (it==names.end()) throw std::runtime_error(std::string("Missing IS column ")+name);
-        const auto i=std::distance(names.begin(),it);
-        if (m.at("units").at(i)!=unit) throw std::runtime_error("Invalid IS SI units");
-        return m.at("columns").at(i).get<std::vector<double>>();
-    };
-    const auto f=column("f","Hz");
-    if (f.empty() || f.size()>1201 || f.size()!=m.at("row_ids").size()) throw std::runtime_error("IS requires 1..1201 measured frequencies");
+    auto column=[&](const char *name,const char *unit) {return ISColumn(m,name,unit);};
+    const auto f=measuredGrid ? column("f","Hz") : ModelFrequencies(settings);
+    if (f.empty() || f.size()>1201 || (measuredGrid && f.size()!=m.rowIds->size())) throw std::runtime_error("IS requires 1..1201 frequencies");
     std::set<double> unique;
     for (double v : f) if (!std::isfinite(v) || v<=0 || !unique.insert(v).second) throw std::runtime_error("Invalid/duplicate IS frequency");
-    const std::string variant=m.at("variant");
+    const std::string variant=measuredGrid ? m.metadata.at("variant").get<std::string>() : "";
     std::vector<double> a,b;
     if (variant=="ReZ_ImZ") {a=column("ReZ","Ohm"); b=column("ImZ","Ohm");}
     else if (variant=="C_G" || variant=="Cp_Rp") {a=column("C","F"); b=variant=="C_G" ? column("G","S") : column("Rp","Ohm");}
-    else throw std::runtime_error("Unsupported IS variant");
-    if (a.size()!=f.size() || b.size()!=f.size()) throw std::runtime_error("Unequal IS columns");
-    Json out{{"type","Circuit"},{"model","CircuitCore-AC"},{"kernel_version",1},{"sample_id",c.at("sample_id")},
-        {"circuit",c},{"inputs",Json::array({m})},{"settings",settings},{"temperature_K",temperature},{"bias_V",bias},
-        {"frequency_Hz",f},{"row_ids",m.at("row_ids")},{"diagnostics",Json::array()},
-        {"status","valid"},{"computed_status","valid"},{"plots",Json::array()},
+    else if (measuredGrid) throw std::runtime_error("Unsupported IS variant");
+    if (measuredGrid && (a.size()!=f.size() || b.size()!=f.size())) throw std::runtime_error("Unequal IS columns");
+    AnalysisResult output;
+    if(measuredGrid)output.inputs.push_back(m);
+    Json &out=output.record;out=Json{{"type","Circuit"},{"model","CircuitCore-AC"},{"kernel_version",1},{"sample_id",c.at("sample_id")},
+        {"circuit",c},{"settings",settings},{"temperature_K",temperature},{"bias_V",bias},
+        {"frequency_Hz",f},{"grid_source",measuredGrid ? "measurement" : "model"},{"row_ids",measuredGrid ? Json(*m.rowIds) : Json::array()},{"diagnostics",Json::array()},
+        {"status","valid"},{"computed_status","valid"},
         {"source","CircuitCore-UI compileDocument; CircuitCore AC linearization; PFS pp.94-96 Y=G+j*omega*C"}};
     for (const char *key : {"measured_ReZ_Ohm","measured_ImZ_Ohm","model_ReZ_Ohm","model_ImZ_Ohm",
         "residual_ReZ_Ohm","residual_ImZ_Ohm"}) out[key]=Json::array();
@@ -85,6 +140,7 @@ Json SimulateIS(const Json &m, const Json &c, const Json &settings, JobContext &
     };
     // The registry must outlive the compiled circuit. The virtual source applies
     // the measured bias and supplies a unit AC voltage; it is never persisted.
+    if (!prepared) {
     auto registry=DeviceRegistry::createWithBuiltinDevices();
     auto built=ccui::compileDocument(ReadCircuit(c.at("schematic")),true);
     DiagnosticSink sink;
@@ -102,9 +158,9 @@ Json SimulateIS(const Json &m, const Json &c, const Json &settings, JobContext &
     AcSweepOptions options; options.observations.observeDeviceCurrent(built.portSource);
     for (std::size_t i=0;i<f.size();++i) {
         context.ThrowIfCancellationRequested();
-        const auto row=m.at("row_ids").at(i);
+        const Json row=measuredGrid ? Json(m.rowIds->at(i)) : Json(nullptr);
         std::optional<std::complex<double>> measured,model;
-        try {
+        if (measuredGrid) try {
             measured=variant=="ReZ_ImZ" ? std::complex<double>{a[i],b[i]} :
                 reciprocalImmittance(parallelAdmittance(f[i],a[i],variant=="C_G" ? b[i] : parallelConductance(b[i])));
             (void)reciprocalImmittance(*measured);
@@ -120,45 +176,88 @@ Json SimulateIS(const Json &m, const Json &c, const Json &settings, JobContext &
             try { model=reciprocalImmittance(-result.points[0].deviceCurrents[0]); }
             catch (const std::exception &e) { diagnostic("invalid_model",e.what(),row); }
         }
-        if (!model) diagnostic("unusable_point","CircuitCore failed AC at measured frequency",row);
+        if (!model) diagnostic("unusable_point","CircuitCore failed AC at requested frequency",row);
         auto append=[&](const char *key,std::optional<double> v) {out[key].push_back(v ? Json(*v) : Json(nullptr));};
-        append("measured_ReZ_Ohm",measured ? std::optional(measured->real()) : std::nullopt);
-        append("measured_ImZ_Ohm",measured ? std::optional(measured->imag()) : std::nullopt);
+        if (measuredGrid) {
+            append("measured_ReZ_Ohm",measured ? std::optional(measured->real()) : std::nullopt);
+            append("measured_ImZ_Ohm",measured ? std::optional(measured->imag()) : std::nullopt);
+        }
         append("model_ReZ_Ohm",model ? std::optional(model->real()) : std::nullopt);
         append("model_ImZ_Ohm",model ? std::optional(model->imag()) : std::nullopt);
-        append("residual_ReZ_Ohm",measured && model ? std::optional(model->real()-measured->real()) : std::nullopt);
-        append("residual_ImZ_Ohm",measured && model ? std::optional(model->imag()-measured->imag()) : std::nullopt);
+        if (measuredGrid) {
+            append("residual_ReZ_Ohm",measured && model ? std::optional(model->real()-measured->real()) : std::nullopt);
+            append("residual_ImZ_Ohm",measured && model ? std::optional(model->imag()-measured->imag()) : std::nullopt);
+        }
         context.SetProgress(float(i+1)/f.size(),1);
+    }
+    } else {
+        for (const auto &entry : prepared->diagnostics()) {
+            const auto &d=entry.value;
+            out["diagnostics"].push_back({{"code",Code(d.code)},{"message",d.message},
+                {"row_id",entry.row ? Json(m.rowIds->at(*entry.row)) : Json(nullptr)},
+                {"severity",d.severity==DiagnosticSeverity::Error ? "error" : "warning"}});
+        }
+        for (std::size_t i=0;i<f.size();++i) {
+            const auto measured=prepared->measured()[i], model=prepared->model()[i], residual=prepared->residuals()[i];
+            out["measured_ReZ_Ohm"].push_back(measured.real()); out["measured_ImZ_Ohm"].push_back(measured.imag());
+            out["model_ReZ_Ohm"].push_back(model.real()); out["model_ImZ_Ohm"].push_back(model.imag());
+            out["residual_ReZ_Ohm"].push_back(residual.real()); out["residual_ImZ_Ohm"].push_back(residual.imag());
+        }
     }
     if (plots) for (const auto &kind : {"Nyquist","Bode magnitude","Bode phase","C-f","G/omega-f","ReZ residual","ImZ residual"}) {
         const std::string k=kind;
-        Json plot{{"name",k},{"x_label",k=="Nyquist" ? "Re Z [Ohm]" : "f [Hz]"},
-            {"y_label",k=="Nyquist" ? "-Im Z [Ohm]" : k=="Bode magnitude" ? "|Z| [Ohm]" : k=="Bode phase" ? "phase [deg]" :
-                k=="C-f" ? "C [F]" : k=="G/omega-f" ? "G/omega [F]" : "model - measurement [Ohm]"},
-            {"log_x",k!="Nyquist"},{"equal_aspect",k=="Nyquist"},{"curves",Json::array()}};
+        if (!measuredGrid && k.ends_with("residual")) continue;
+        AnalysisPlotData plot;plot.name=k;plot.xLabel=k=="Nyquist" ? "Re Z (Ohm)" : "Frequency (Hz)";
+        plot.yLabel=k=="Nyquist" ? "-Im Z (Ohm)" : k=="Bode magnitude" ? "|Z| (Ohm)" : k=="Bode phase" ? "Phase (deg)" :
+            k=="C-f" ? "Capacitance (F)" : k=="G/omega-f" ? "G/omega (F)" : "model - measurement (Ohm)";
+        plot.logX=k!="Nyquist";plot.equalAspect=k=="Nyquist";
         const bool residual=k=="ReZ residual" || k=="ImZ residual";
-        if (residual) plot["curves"].push_back({{"name","residual"},{"x",f},{"y",out.at(k=="ReZ residual" ? "residual_ReZ_Ohm" : "residual_ImZ_Ohm")}});
-        else for (const std::string prefix : {"measured","model"}) {
-            Json x=Json::array(),y=Json::array();
-            for (std::size_t i=0;i<f.size();++i) {
-                const auto &re=out.at(prefix+"_ReZ_Ohm").at(i), &im=out.at(prefix+"_ImZ_Ohm").at(i);
-                x.push_back(k=="Nyquist" ? re : Json(f[i]));
-                if (re.is_null() || im.is_null()) {y.push_back(nullptr); continue;}
-                const std::complex<double> z{re.get<double>(),im.get<double>()};
-                const double omega=2*std::acos(-1.)*f[i];
-                const auto admittance=reciprocalImmittance(z);
-                y.push_back(k=="Nyquist" ? -z.imag() : k=="Bode magnitude" ? std::abs(z) :
-                    k=="Bode phase" ? std::arg(z)*180/std::acos(-1.) : k=="C-f" ? admittance.imag()/omega : admittance.real()/omega);
-            }
-            plot["curves"].push_back({{"name",prefix},{"x",x},{"y",y},{"fit",prefix=="model"}});
+        if (residual && measuredGrid) {
+            AnalysisCurveData curve;curve.name="residual";curve.x=f;
+            for(const auto &v:out.at(k=="ReZ residual" ? "residual_ReZ_Ohm" : "residual_ImZ_Ohm"))curve.y.push_back(v.is_null()?std::numeric_limits<double>::quiet_NaN():v.get<double>());
+            plot.curves.push_back(std::move(curve));
+        } else if (!residual) for (const std::string prefix : {"measured","model"}) {
+            if (prefix=="measured" && !measuredGrid) continue;
+            plot.curves.push_back(ISCurve(k,prefix,f,out.at(prefix+"_ReZ_Ohm"),out.at(prefix+"_ImZ_Ohm"),prefix=="model"));
         }
-        out["plots"].push_back(std::move(plot));
+        output.plots.push_back(std::move(plot));
     }
-    context.ThrowIfCancellationRequested(); return out;
+    context.ThrowIfCancellationRequested(); return output;
+}
+AnalysisResult SimulateIS(const AnalysisMeasurementData &m, const Json &c, const Json &settings, JobContext &context, bool plots) {
+    return SimulateISResult(m,c,settings,context,plots,nullptr);
+}
+void OverlayISMeasurement(AnalysisResult &result, const AnalysisMeasurementData &m) {
+    auto &out=result.record;
+    if (m.metadata.at("sample_id")!=out.at("sample_id")) throw std::runtime_error("Overlay requires the same sample");
+    const auto f=ISColumn(m,"f","Hz");
+    const std::string variant=m.metadata.at("variant");
+    const auto a=ISColumn(m,variant=="ReZ_ImZ" ? "ReZ" : "C",variant=="ReZ_ImZ" ? "Ohm" : "F");
+    const auto b=ISColumn(m,variant=="ReZ_ImZ" ? "ImZ" : variant=="C_G" ? "G" : "Rp",variant=="C_G" ? "S" : "Ohm");
+    if (a.size()!=f.size() || b.size()!=f.size()) throw std::runtime_error("Unequal overlay columns");
+    Json re=Json::array(),im=Json::array();
+    for (std::size_t i=0;i<f.size();++i) {
+        try {
+            if (!std::isfinite(f[i]) || f[i]<=0) throw std::runtime_error("Invalid overlay frequency");
+            const auto z=variant=="ReZ_ImZ" ? std::complex<double>{a[i],b[i]} :
+                sst::physics::reciprocalImmittance(sst::physics::parallelAdmittance(f[i],a[i],variant=="C_G" ? b[i] : sst::physics::parallelConductance(b[i])));
+            (void)sst::physics::reciprocalImmittance(z);
+            re.push_back(z.real()); im.push_back(z.imag());
+        } catch (const std::exception &e) {
+            re.push_back(nullptr); im.push_back(nullptr);
+            out["diagnostics"].push_back({{"code","invalid_overlay"},{"message",e.what()},{"row_id",Json(m.rowIds->at(i))},{"measurement_id",m.metadata.at("id")},{"severity","warning"}});
+        }
+    }
+    for (std::size_t i=0;i<5;++i) {
+        auto curve=ISCurve(result.plots[i].name,"measured / "+m.metadata.at("id").dump()+" / T="+m.metadata.value("temperature_K",Json(nullptr)).dump()+" K / bias="+m.metadata.value("bias_V",Json(nullptr)).dump()+" V",f,re,im,false);
+        curve.temperature_K=Optional(m.metadata.value("temperature_K",Json(nullptr)));
+        result.plots[i].curves.push_back(std::move(curve));
+    }
+    result.inputs.push_back(m);
 }
 }
 namespace SST::Prototypes::CapLab {
-Json FitIS(const Json &measurement, const Json &circuit, const Json &settings, JobContext &context) {
+AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const Json &circuit, const Json &settings, JobContext &context, const ISEvaluationObserver &observer) {
     context.ThrowIfCancellationRequested();
     auto m=measurement;
     const double floor=settings.at("Z_floor_Ohm");
@@ -168,15 +267,12 @@ Json FitIS(const Json &measurement, const Json &circuit, const Json &settings, J
         throw std::runtime_error("Invalid floor, iteration limit or score tolerance");
     const double lower=settings.value("frequency_min_Hz",0.), upper=settings.value("frequency_max_Hz",std::numeric_limits<double>::max());
     if (!std::isfinite(lower) || !std::isfinite(upper) || lower<0 || upper<lower) throw std::runtime_error("Invalid frequency range");
-    const auto names=m.at("names").get<std::vector<std::string>>();
+    const auto names=m.metadata.at("names").get<std::vector<std::string>>();
     const auto fi=std::find(names.begin(),names.end(),"f");
     if (fi==names.end()) throw std::runtime_error("Missing frequency column");
-    const auto frequencies=m.at("columns").at(std::distance(names.begin(),fi));
+    const auto &frequencies=*m.columns.at(std::distance(names.begin(),fi));
     std::set<double> unique;
-    for (const auto &v : frequencies) {
-        const double f=v.get<double>();
-        if (!std::isfinite(f) || f<=0 || !unique.insert(f).second) throw std::runtime_error("Invalid/duplicate IS frequency");
-    }
+    for (double f:frequencies) if (!std::isfinite(f) || f<=0 || !unique.insert(f).second) throw std::runtime_error("Invalid/duplicate IS frequency");
     std::vector<double> sigma;
     if (settings.contains("sigma_Ohm")) {
         sigma=settings.at("sigma_Ohm").get<std::vector<double>>();
@@ -184,13 +280,13 @@ Json FitIS(const Json &measurement, const Json &circuit, const Json &settings, J
         for (double s : sigma) if (!std::isfinite(s) || s<=0) throw std::runtime_error("Invalid sigma_Ohm");
     }
     std::vector<double> selectedSigma;
-    for (auto &col : m["columns"]) col=Json::array();
-    m["row_ids"]=Json::array();
-    for (std::size_t i=0;i<frequencies.size();++i) if (frequencies[i].get<double>()>=lower && frequencies[i].get<double>()<=upper) {
-        for (std::size_t j=0;j<names.size();++j) m["columns"][j].push_back(measurement.at("columns").at(j).at(i));
-        m["row_ids"].push_back(measurement.at("row_ids").at(i));
-        if (!sigma.empty()) selectedSigma.push_back(sigma[i]);
+    std::vector<std::vector<double>> columns(names.size());std::vector<pl::Id> selectedRows;
+    for(std::size_t i=0;i<frequencies.size();++i)if(frequencies[i]>=lower && frequencies[i]<=upper) {
+        for(std::size_t j=0;j<columns.size();++j)columns[j].push_back(measurement.columns[j]->at(i));
+        selectedRows.push_back(measurement.rowIds->at(i));if(!sigma.empty())selectedSigma.push_back(sigma[i]);
     }
+    m.columns.clear();for(auto &c:columns)m.columns.push_back(std::make_shared<const std::vector<double>>(std::move(c)));
+    m.rowIds=std::make_shared<const std::vector<pl::Id>>(std::move(selectedRows));
     const auto schematic=circuit.at("schematic");
     const auto document=ReadCircuit(schematic);
     for (const auto &e : document.elements) if (e.kind==ccui::Kind::V || e.kind==ccui::Kind::I)
@@ -239,10 +335,53 @@ Json FitIS(const Json &measurement, const Json &circuit, const Json &settings, J
     // SST-CapLab Spec 4.3: modulus-weighted complex residual sum, not statistical chi-squared.
     std::vector<double> weights;
     JobContext evaluation({}, {}, {}, {}, [&] {return context.IsCancellationRequested();});
-    const auto initial=SimulateIS(m,circuit,settings,evaluation,false);
-    if (initial.at("status")!="valid") throw std::runtime_error("Invalid initial simulation/measurement: "+initial.at("diagnostics").dump());
-    for (std::size_t i=0;i<initial.at("frequency_Hz").size();++i)
-        weights.push_back(selectedSigma.empty() ? std::max(std::hypot(initial.at("measured_ReZ_Ohm").at(i).get<double>(),initial.at("measured_ImZ_Ohm").at(i).get<double>()),floor) : selectedSigma[i]);
+    if (m.metadata.at("kind")!="FrequencySweep" || m.metadata.at("sample_id")!=circuit.at("sample_id")) throw std::runtime_error("Circuit requires a same-sample FrequencySweep");
+    if (settings.contains("frequency_Hz") || settings.contains("frequency_sweep")) throw std::runtime_error("Measured grid cannot be combined with an explicit grid");
+    const auto frequency=ISColumn(m,"f","Hz");
+    if (frequency.empty() || frequency.size()>1201 || frequency.size()!=m.rowIds->size()) throw std::runtime_error("IS requires 1..1201 frequencies");
+    const std::string variant=m.metadata.at("variant");
+    if (variant!="ReZ_ImZ" && variant!="C_G" && variant!="Cp_Rp") throw std::runtime_error("Unsupported IS variant");
+    const auto a=ISColumn(m,variant=="ReZ_ImZ" ? "ReZ" : "C",variant=="ReZ_ImZ" ? "Ohm" : "F");
+    const auto b=ISColumn(m,variant=="ReZ_ImZ" ? "ImZ" : variant=="C_G" ? "G" : "Rp",variant=="C_G" ? "S" : "Ohm");
+    if (a.size()!=frequency.size() || b.size()!=frequency.size()) throw std::runtime_error("Unequal IS columns");
+    auto invalidInitial=[&] {
+        const auto initial=SimulateIS(m,circuit,settings,evaluation,false);
+        throw std::runtime_error("Invalid initial simulation/measurement: "+initial.record.at("diagnostics").dump());
+    };
+    std::vector<std::complex<double>> measured;
+    for (std::size_t i=0;i<frequency.size();++i) {
+        std::complex<double> z;
+        try {
+            z=variant=="ReZ_ImZ" ? std::complex<double>{a[i],b[i]} :
+                sst::physics::reciprocalImmittance(sst::physics::parallelAdmittance(frequency[i],a[i],variant=="C_G" ? b[i] : sst::physics::parallelConductance(b[i])));
+            (void)sst::physics::reciprocalImmittance(z);
+        } catch (const std::exception &) {invalidInitial();}
+        measured.push_back(z);
+        weights.push_back(selectedSigma.empty() ? std::max(std::hypot(z.real(),z.imag()),floor) : selectedSigma[i]);
+    }
+    PreparedISModel prepared(document,frequency,std::move(measured),Condition(m,settings,"temperature_K",true),Condition(m,settings,"bias_V",false));
+    std::vector<std::size_t> slots;
+    std::vector<double> minimum,maximum,offsets;
+    for (std::size_t i=0;i<specs.size();++i) {
+        slots.push_back(prepared.bind(elements[i],fields[i]));
+        minimum.push_back(specs[i].at("min")); maximum.push_back(specs[i].at("max"));
+        offsets.push_back(specs[i].at("start").get<double>()==0 ? 1. : 0.);
+    }
+    bool evaluationValid=false;
+    auto evaluate=[&] {
+        evaluationValid=prepared.evaluate(evaluation);
+        if (!evaluationValid) return std::numeric_limits<double>::infinity();
+        double sum=0;
+        const auto residuals=prepared.residuals();
+        for (std::size_t i=0;i<weights.size();++i) {
+            const double re=residuals[i].real()/weights[i], im=residuals[i].imag()/weights[i];
+            sum+=re*re+im*im;
+        }
+        if (observer) observer(prepared.document(),residuals,sum);
+        return sum;
+    };
+    const double initialScore=evaluate();
+    if (!evaluationValid) invalidInitial();
     auto score=[&](const Json &r) {
         if (r.at("status")!="valid") return std::numeric_limits<double>::infinity();
         double sum=0;
@@ -256,7 +395,9 @@ Json FitIS(const Json &measurement, const Json &circuit, const Json &settings, J
     sst::math::SANelderMead optimizer(parameters,[&](const auto &values) {
         context.ThrowIfCancellationRequested();
         try {
-            const double s=score(SimulateIS(m,candidate(values),settings,evaluation,false));
+            for (std::size_t i=0;i<values.size();++i) if (parameters[i].free)
+                prepared.set(slots[i],std::clamp((values[i]-offsets[i])*scales[i],minimum[i],maximum[i]));
+            const double s=evaluate();
             if (!std::isfinite(s)) ++invalid;
             return s;
         } catch (const JobCancelledException &) {throw;}
@@ -272,13 +413,17 @@ Json FitIS(const Json &measurement, const Json &circuit, const Json &settings, J
     }
     if (optimizer.bestChiSquared()<=tolerance) stop="score_tolerance";
     auto fitted=candidate(optimizer.bestFullParams());
-    auto out=SimulateIS(m,fitted,settings,evaluation);
+    for (std::size_t i=0;i<specs.size();++i)
+        prepared.set(slots[i],fitted.at("schematic").at("elements").at(elements[i]).at(fields[i]));
+    if (!prepared.evaluate(evaluation,true)) throw std::runtime_error("No valid fitted simulation");
+    auto result=SimulateISResult(m,fitted,settings,evaluation,true,&prepared);
+    auto &out=result.record;
     if (out.at("status")!="valid" || !std::isfinite(score(out))) throw std::runtime_error("No valid fitted simulation");
-    out["inputs"]=Json::array({measurement}); out["initial_circuit"]=circuit;
+    result.inputs={measurement}; out["initial_circuit"]=circuit;
     out["model"]="CircuitCore-AC-fit"; out["optimizer"]="SST-Math SANelderMead";
     out["weighting"]=selectedSigma.empty() ? "modulus_floor" : "sigma_Ohm";
     out["Z_floor_Ohm"]=floor; out["scale_Ohm"]=weights;
-    out["score"]=score(out); out["initial_score"]=score(initial); out["score_kind"]="weighted_complex_residual_sum";
+    out["score"]=score(out); out["initial_score"]=initialScore; out["score_kind"]="weighted_complex_residual_sum";
     out["stop_status"]=stop; out["iterations"]=optimizer.iteration(); out["invalid_evaluations"]=invalid;
     out["covariance"]=nullptr;
     out["covariance_status"]="insufficient_degrees_of_freedom";
@@ -295,23 +440,27 @@ Json FitIS(const Json &measurement, const Json &circuit, const Json &settings, J
         // Differentiate in scaled coordinates; convert covariance back to each parameter's SI units.
         std::vector<std::vector<double>> jacobian(n,std::vector<double>(rows));
         bool valid=true;
+        for (std::size_t i=0;i<specs.size();++i) prepared.set(slots[i],specs[i].at("fitted").get<double>());
+        std::vector<std::complex<double>> leftResiduals(weights.size());
         for (std::size_t j=0;j<n;++j) {
             context.ThrowIfCancellationRequested();
             const auto i=free[j];
             const double value=specs[i]["fitted"], lo=specs[i]["min"], hi=specs[i]["max"];
             const double step=std::cbrt(std::numeric_limits<double>::epsilon())*scales[i];
             const double a=std::max(lo,value-step), b=std::min(hi,value+step);
-            auto left=fitted, right=fitted;
-            left["schematic"]["elements"][elements[i]][fields[i]]=a;
-            right["schematic"]["elements"][elements[i]][fields[i]]=b;
-            Json l,r;
-            try {l=SimulateIS(m,left,settings,evaluation,false); r=SimulateIS(m,right,settings,evaluation,false);}
+            bool leftValid=false, rightValid=false;
+            try {
+                prepared.set(slots[i],a); leftValid=prepared.evaluate(evaluation);
+                std::copy(prepared.residuals().begin(),prepared.residuals().end(),leftResiduals.begin());
+                prepared.set(slots[i],b); rightValid=prepared.evaluate(evaluation);
+                prepared.set(slots[i],value);
+            }
             catch (const JobCancelledException&) {throw;}
             catch (const std::exception&) {valid=false; break;}
-            if (b<=a || l.at("status")!="valid" || r.at("status")!="valid") {valid=false; break;}
+            if (b<=a || !leftValid || !rightValid) {valid=false; break;}
             for (std::size_t k=0;k<weights.size();++k) for (int part=0;part<2;++part) {
-                const char* key=part ? "residual_ImZ_Ohm" : "residual_ReZ_Ohm";
-                jacobian[j][2*k+part]=(r.at(key).at(k).get<double>()-l.at(key).at(k).get<double>())*scales[i]/((b-a)*weights[k]);
+                const auto r=prepared.residuals()[k], l=leftResiduals[k];
+                jacobian[j][2*k+part]=((part ? r.imag() : r.real())-(part ? l.imag() : l.real()))*scales[i]/((b-a)*weights[k]);
             }
         }
         std::vector<std::vector<double>> matrix(n,std::vector<double>(2*n));
@@ -351,6 +500,6 @@ Json FitIS(const Json &measurement, const Json &circuit, const Json &settings, J
         }
     }
     out["parameters"]=specs;
-    context.ThrowIfCancellationRequested(); return out;
+    context.ThrowIfCancellationRequested(); return result;
 }
 }

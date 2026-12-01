@@ -1,4 +1,6 @@
 #include "Core/dspch.hpp"
+#include "Core/Presentation/Panels/ImportSourceList.hpp"
+#include <sst/ui/Widgets/LabelledControls.hpp>
 
 #include "Presentation/Panels/JFMImportDialogPanel.hpp"
 
@@ -28,7 +30,7 @@ namespace SST::Prototypes::JFM
 	{
 		constexpr NativeFileDialogFilter PythonScriptFilter{"Python", "py"};
 
-		const char *ParserOptions[] = {"auto", "dat", "scaps_iv", "custom"};
+		const char *ParserOptions[] = {"auto", "dat", "scaps_iv", "custom", "dat_python"};
 		const char *DecimalOptions[] = {"auto", ".", ","};
 		const char *TemperatureOptions[] = {"auto", "filename", "header", "off"};
 		const char *VariableSources[] = {
@@ -300,7 +302,7 @@ namespace SST::Prototypes::JFM
 		ImGui::Text("Project: %s", targetProject.name.c_str());
 		int placement = static_cast<int>(m_Request.placement);
 		const char *placementLabels[] = {"New series", "Existing series", "Preserve folder tree"};
-		if (ImGui::Combo("Placement", &placement, placementLabels, IM_ARRAYSIZE(placementLabels)))
+		if (sst::ui::widgets::Combo("Placement", &placement, placementLabels, IM_ARRAYSIZE(placementLabels)))
 		{
 			m_Request.placement = static_cast<JFMImportPlacement>(placement);
 			if (m_Request.placement != JFMImportPlacement::ExistingSeries)
@@ -314,7 +316,7 @@ namespace SST::Prototypes::JFM
 				if (series.id == m_Request.targetSeriesId)
 					seriesLabel = series.name;
 			}
-			if (ImGui::BeginCombo("Series", seriesLabel.c_str()))
+			if (sst::ui::widgets::BeginCombo("Series", seriesLabel.c_str()))
 			{
 				for (const JFMSeries &series : targetProject.series)
 				{
@@ -324,7 +326,7 @@ namespace SST::Prototypes::JFM
 						m_Request.targetGroupId = series.groupId;
 					}
 				}
-				ImGui::EndCombo();
+				sst::ui::widgets::EndCombo();
 			}
 		}
 		else
@@ -335,7 +337,7 @@ namespace SST::Prototypes::JFM
 				if (group.id == m_Request.targetGroupId)
 					groupLabel = group.name;
 			}
-			if (ImGui::BeginCombo("Parent group", groupLabel.c_str()))
+			if (sst::ui::widgets::BeginCombo("Parent group", groupLabel.c_str()))
 			{
 				if (ImGui::Selectable("Project root", m_Request.targetGroupId.empty()))
 					m_Request.targetGroupId.clear();
@@ -344,7 +346,7 @@ namespace SST::Prototypes::JFM
 					if (ImGui::Selectable(group.name.c_str(), group.id == m_Request.targetGroupId))
 						m_Request.targetGroupId = group.id;
 				}
-				ImGui::EndCombo();
+				sst::ui::widgets::EndCombo();
 			}
 		}
 
@@ -354,20 +356,20 @@ namespace SST::Prototypes::JFM
 			ImGui::TableSetupColumn("Variables", ImGuiTableColumnFlags_WidthStretch, 0.54f);
 			ImGui::TableNextRow();
 			ImGui::TableSetColumnIndex(0);
-			ImGui::Combo("Parser", &m_Parser, ParserOptions, IM_ARRAYSIZE(ParserOptions));
-			ImGui::InputText("Name pattern", m_NamePattern.data(), m_NamePattern.size());
-			ImGui::InputText("Short name", m_ShortNamePattern.data(), m_ShortNamePattern.size());
-			ImGui::InputText("Variable delimiter", m_VariableDelimiter.data(), m_VariableDelimiter.size());
+			sst::ui::widgets::Combo("Parser", &m_Parser, ParserOptions, IM_ARRAYSIZE(ParserOptions));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("auto/dat: native numeric .dat reader. Custom naming rules and dat_python use bundled Python.");
+			sst::ui::widgets::Text("Name pattern", m_NamePattern.data(), m_NamePattern.size());
+			sst::ui::widgets::Text("Short name", m_ShortNamePattern.data(), m_ShortNamePattern.size());
+			sst::ui::widgets::Text("Variable delimiter", m_VariableDelimiter.data(), m_VariableDelimiter.size());
 			ImGui::TextDisabled("Variables: {stem}, {file_name}, {folder}, {parent_folder}, {parent_folder_2}, {source_path}, {T}, {stem_0}, {folder_0}");
 			renderCustomVariables();
-			ImGui::InputText("Delimiter", m_Delimiter.data(), m_Delimiter.size());
-			ImGui::Combo("Decimal", &m_DecimalSeparator, DecimalOptions, IM_ARRAYSIZE(DecimalOptions));
-			ImGui::Combo("Temperature", &m_TemperatureExtraction, TemperatureOptions, IM_ARRAYSIZE(TemperatureOptions));
+			sst::ui::widgets::Text("Delimiter", m_Delimiter.data(), m_Delimiter.size());
+			sst::ui::widgets::Combo("Decimal", &m_DecimalSeparator, DecimalOptions, IM_ARRAYSIZE(DecimalOptions));
+			sst::ui::widgets::Combo("Temperature", &m_TemperatureExtraction, TemperatureOptions, IM_ARRAYSIZE(TemperatureOptions));
 
 			if (m_Parser == 3)
 			{
-				ImGui::InputText("Script", m_CustomScriptPath.data(), m_CustomScriptPath.size());
-				ImGui::SameLine();
+				sst::ui::widgets::Text("Script", m_CustomScriptPath.data(), m_CustomScriptPath.size());
 				if (ImGui::Button("..."))
 				{
 					if (auto script = OpenFileDialog(PythonScriptFilter))
@@ -378,7 +380,7 @@ namespace SST::Prototypes::JFM
 					const JFMProject project = m_Store->GetProjectSnapshot(m_Request.project);
 					for (const JFMScriptInfo &script : project.scripts)
 					{
-						ImGui::SameLine();
+						sst::ui::widgets::SameLineIfFits(ImGui::CalcTextSize(script.name.c_str()).x + 2.0f * ImGui::GetStyle().FramePadding.x);
 						if (ImGui::SmallButton(script.name.c_str()))
 							std::snprintf(m_CustomScriptPath.data(), m_CustomScriptPath.size(), "%s", script.path.Utf8().c_str());
 					}
@@ -405,8 +407,8 @@ namespace SST::Prototypes::JFM
 			ImGui::TextDisabled("Refreshing preview...");
 		else if (!m_PreviewError.empty())
 			ImGui::TextWrapped("Preview failed: %s", m_PreviewError.c_str());
-		ImGui::Checkbox("Preview window", &m_PreviewOpen);
-		ImGui::Checkbox("Plot after add", &m_PlotAfterImport);
+		sst::ui::widgets::Checkbox("Preview window", &m_PreviewOpen);
+		sst::ui::widgets::Checkbox("Plot after add", &m_PlotAfterImport);
 
 		const bool validDestination = m_Request.placement != JFMImportPlacement::ExistingSeries || !m_Request.targetSeriesId.empty();
 		if (!validDestination)
@@ -1158,6 +1160,38 @@ namespace SST::Prototypes::JFM
 				}
 			}
 		}
+        bindPublicationExport(showFit ? "fit-preview" : "prefit-preview",
+            [store=WeakRef<JFMWorkspaceStore>(m_Store),settingsOwner=WeakRef<JFMUserSettingsStore>(m_Settings),project,ids,active,
+             raw=m_AnalysisShowCurves,prefit=m_AnalysisShowPrefitCurves,showFit,semiLog=m_AnalysisScale==1](std::array<double,2> size) {
+                const auto owner=store.lock();if(!owner)throw std::invalid_argument("Import workspace is closed");
+                const auto preferences=settingsOwner.lock();const auto settings=preferences?preferences->GetSnapshot():JFMUserSettings{};
+                auto snapshot=std::make_shared<sst::plotlab::GraphSnapshot>();snapshot->widthMm=size[0];snapshot->heightMm=size[1];
+                for(std::size_t index=0;index<ids.size();++index) {
+                    const auto record=owner->FindCharacteristicRecord({project,ids[index]});if(!record || !record->data)continue;
+                    if(raw) {
+                        ImPlotSpec style;style.LineColor=PreviewColor(index);if(ids[index]==active)style.LineWeight=settings.hoveredCurveLineWeight;
+                        const auto& y=AnalysisCurrent(*record->data);
+                        const auto label=record->info.name+"##jfm_analysis_raw_"+std::to_string(ids[index]);
+                        AppendNativeSeries(*snapshot,{label,{record->data->voltage.data(),y.data(),std::min(record->data->voltage.size(),y.size())},sst::ui::plot::SeriesKind::Line,sst::ui::plot::FromImPlotStyle(style)},semiLog);
+                    }
+                    const auto addFit=[&](const auto& curve,const char* prefix,const auto& color,float width,const std::optional<JFMFitRange>& range) {
+                        if(!curve)return;
+                        ImPlotSpec style;style.LineColor={color[0],color[1],color[2],color[3]};style.LineWeight=width;style.Flags=ImPlotItemFlags_NoLegend;
+                        const auto label=std::string(prefix)+std::to_string(ids[index]);
+                        std::vector<double> x,y;
+                        if(range && range->upperVoltage>range->lowerVoltage) {
+                            CopyFitRange(*curve,*range,x,y);
+                            AppendNativeSeries(*snapshot,{label,{x.data(),y.data(),x.size()},sst::ui::plot::SeriesKind::Line,sst::ui::plot::FromImPlotStyle(style)},semiLog);
+                        } else AppendNativeSeries(*snapshot,{label,{curve->voltage.data(),curve->current.data(),std::min(curve->voltage.size(),curve->current.size())},sst::ui::plot::SeriesKind::Line,sst::ui::plot::FromImPlotStyle(style)},semiLog);
+                    };
+                    const auto prefitState=owner->GetPrefitState({project,ids[index]});
+                    if(prefit)addFit(owner->GetPrefitCurve({project,ids[index]}),"##jfm_analysis_prefit_",settings.prefitCurveColor,settings.prefitCurveLineWeight,
+                        settings.prefitCurvesFitRangeOnly && prefitState?std::optional{prefitState->fitRange}:std::nullopt);
+                    if(showFit)addFit(owner->GetFitCurve({project,ids[index]}),"##jfm_analysis_fit_",settings.fitCurveColor,settings.fitCurveLineWeight,
+                        settings.fitCurvesFitRangeOnly && record->info.fit?std::optional{record->info.fit->fitRange}:std::nullopt);
+                }
+                return snapshot;
+            });
 		ImPlot::EndPlot();
 		if (rangeCursor)
 			ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
@@ -1509,12 +1543,12 @@ namespace SST::Prototypes::JFM
 			return;
 		m_PreviewLoading = true;
 		m_PreviewError.clear();
-		m_EventBus->Queue(ImportPreviewRequested{++m_PreviewGeneration, m_Request.paths, m_Request.recursive, buildOptions()});
+		m_EventBus->Queue(ImportPreviewRequested{m_PreviewGeneration.Next(), m_Request.paths, m_Request.recursive, buildOptions()});
 	}
 
 	void JFMImportDialogPanel::handlePreviewCompleted(const ImportPreviewCompleted &event)
 	{
-		if (event.generation != m_PreviewGeneration)
+		if (!m_PreviewGeneration.IsCurrent(event.generation))
 			return;
 		m_PreviewPayload = event.payload;
 		m_PreviewLoading = false;
@@ -1524,7 +1558,7 @@ namespace SST::Prototypes::JFM
 
 	void JFMImportDialogPanel::handlePreviewFailed(const ImportPreviewFailed &event)
 	{
-		if (event.generation != m_PreviewGeneration)
+		if (!m_PreviewGeneration.IsCurrent(event.generation))
 			return;
 		m_PreviewLoading = false;
 		m_PreviewError = event.error;
@@ -1723,9 +1757,31 @@ namespace SST::Prototypes::JFM
 				sst::ui::plot::RenderSeries({label.c_str(), {x.data(), y.data(), static_cast<std::size_t>(std::min(x.size(), y.size()))}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(spec)});
 			}
 		}
+        bindPublicationExport(plotId,[payload=WeakRef<const JFMImportPreviewPayload>(m_PreviewPayload),previewPaths,semiLog=m_PreviewScale==1](std::array<double,2> size) {
+            const auto preview=payload.lock();if(!preview)throw std::invalid_argument("Import preview is closed");
+            auto snapshot=std::make_shared<sst::plotlab::GraphSnapshot>();snapshot->widthMm=size[0];snapshot->heightMm=size[1];
+            for(std::size_t index=0;index<previewPaths.size();++index) {
+                const auto item=std::find_if(preview->items.begin(),preview->items.end(),[&](const auto& item){return item.path==previewPaths[index];});
+                if(item==preview->items.end())continue;
+                for(std::size_t curve=0;curve<item->characteristics.size();++curve) {
+                    const auto& record=item->characteristics[curve];if(!record.data)continue;
+                    const auto& y=AnalysisCurrent(*record.data);const auto& x=record.data->voltage;
+                    const auto label=record.info.name+"##preview_plot_"+std::to_string(index)+"_"+std::to_string(curve);
+                    const ImPlotSpec style(ImPlotProp_LineColor,PreviewColor(index+curve));
+                    AppendNativeSeries(*snapshot,{label,{x.data(),y.data(),std::min(x.size(),y.size())},sst::ui::plot::SeriesKind::Line,sst::ui::plot::FromImPlotStyle(style)},semiLog);
+                }
+            }
+            return snapshot;
+        });
 		ImPlot::EndPlot();
 	}
 
+    void JFMImportDialogPanel::bindPublicationExport(const char* id,NativeSnapshotSource data) const {
+        auto source=EngineGraphExportSource(m_ExportDocument->engine,m_ExportDocument->graph);
+        source.name="Import preview";
+        source.settingsScope="preview";source.clearView={};
+        NativeGraphContext(id,m_ExportViews[id],std::move(source),std::move(data));
+    }
 	void JFMImportDialogPanel::renderPreviewWindow()
 	{
 		if (!m_PreviewOpen)
@@ -1740,37 +1796,17 @@ namespace SST::Prototypes::JFM
 			return;
 		}
 
-		ImGui::BeginChild("##jfm_preview_files", ImVec2(360.0f, 0.0f), true, ImGuiWindowFlags_HorizontalScrollbar);
-		ImGui::Separator();
-		for (std::size_t index = 0; index < m_PreviewFiles.size(); ++index)
-		{
-			const int itemIndex = static_cast<int>(index);
-			const bool selected = ContainsIndex(m_SelectedPreviewFileIndices, itemIndex);
-			const JFMImportPreviewItem *item = previewItem(m_PreviewFiles[index]);
-			const std::string visibleLabel = item != nullptr && !item->relativePath.empty() ? item->relativePath : m_PreviewFiles[index].filename().Utf8();
-			const std::string label = visibleLabel + "##preview_file_" + std::to_string(index);
-			if (ImGui::Selectable(label.c_str(), selected))
-			{
-				const bool append = ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyShift;
-				if (!append)
-					m_SelectedPreviewFileIndices.clear();
-				if (selected && append)
-					m_SelectedPreviewFileIndices.erase(std::remove(m_SelectedPreviewFileIndices.begin(), m_SelectedPreviewFileIndices.end(), itemIndex), m_SelectedPreviewFileIndices.end());
-				else if (!ContainsIndex(m_SelectedPreviewFileIndices, itemIndex))
-					m_SelectedPreviewFileIndices.push_back(itemIndex);
-				m_PreviewFileIndex = itemIndex;
-			}
-			if (ImGui::IsItemHovered())
-				ImGui::SetTooltip("%s", m_PreviewFiles[index].Utf8().c_str());
+		std::vector<ImportSourceRow> rows;
+		for (const auto &path : m_PreviewFiles) {
+			const auto *item = previewItem(path);
+			rows.push_back({item && !item->relativePath.empty() ? item->relativePath : path.filename().Utf8(),
+				path.Utf8(), item ? item->warning : std::string{}});
 		}
-		ImGui::EndChild();
-		ImGui::SameLine();
-
-		ImGui::BeginChild("##jfm_preview_plot_and_text", ImVec2(0.0f, 0.0f), false);
+		RenderImportSources(rows, m_SelectedPreviewFileIndices, m_PreviewFileIndex, [&](int) {
 		if (m_PreviewFolders.size() > 1)
 		{
 			ImGui::SetNextItemWidth(320.0f);
-			if (ImGui::BeginCombo("Folder", m_PreviewFolderLabels[static_cast<std::size_t>(m_PreviewFolderIndex)].c_str()))
+			if (sst::ui::widgets::BeginCombo("Folder", m_PreviewFolderLabels[static_cast<std::size_t>(m_PreviewFolderIndex)].c_str()))
 			{
 				for (std::size_t index = 0; index < m_PreviewFolderLabels.size(); ++index)
 				{
@@ -1784,7 +1820,7 @@ namespace SST::Prototypes::JFM
 					if (ImGui::IsItemHovered() && index < m_PreviewFolders.size())
 						ImGui::SetTooltip("%s", m_PreviewFolders[index].c_str());
 				}
-				ImGui::EndCombo();
+				sst::ui::widgets::EndCombo();
 			}
 		}
 		ImGui::RadioButton("Linear", &m_PreviewScale, 0);
@@ -1811,7 +1847,7 @@ namespace SST::Prototypes::JFM
 			ImGui::TextWrapped("Warning: %s", selectedItem->warning.c_str());
 		ImGui::TextUnformatted(selectedItem == nullptr || selectedItem->text.empty() ? "No preview" : selectedItem->text.c_str());
 		ImGui::EndChild();
-		ImGui::EndChild();
+		});
         });
 	}
 

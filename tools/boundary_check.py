@@ -17,7 +17,7 @@ RULES = {
     "text-number": r"\bstd\s*::\s*sto[fdl]+\s*\(",
     "packed-result": r"\bPack\s*\(|\bPJson\s*[({]",
     "json-api": r"\b\w+_json\s*\(",
-    "python": r"\b(?:nb|py|nanobind|pybind11)\s*::|\bPyObject\b|\bPy\w+\s*\(|\b(?:scoped_interpreter|PythonInterpreter)\b",
+    "python": r"\b(?:nb|py|nanobind|pybind11)\s*::|\bPyObject\b|\bPy[A-Z_]\w*\s*\(|\b(?:scoped_interpreter|PythonInterpreter)\b",
 }
 PATTERNS = {name: re.compile(pattern) for name, pattern in RULES.items()}
 # Keep strings (arguments) for stable fingerprints, but do not scan their contents.
@@ -43,9 +43,16 @@ def inventory(root: Path, config: dict) -> list[dict]:
     for path in sorted(paths):
         source = path.read_text(encoding="utf-8-sig")
         clean = scrub(source)
+        # Only nanobind declarations at an actual binding adapter are Python edges.
+        binding = path.suffix in {".cpp", ".hpp", ".h"} and (
+            "Python" in path.stem or re.search(r"\bNB_MODULE\s*\(", clean)
+            or "bindings" in path.relative_to(root).parts)
+        aliases = {"nanobind"} | set(re.findall(r"namespace\s+(\w+)\s*=\s*nanobind\s*;", clean))
         lines = scrub(source, strings=False).splitlines()
         for rule, pattern in PATTERNS.items():
             for match in pattern.finditer(clean):
+                if rule == "python" and binding and match.group().split(":", 1)[0].strip() in aliases:
+                    continue
                 line = clean.count("\n", 0, match.start()) + 1
                 code = re.sub(r"\s+", " ", lines[line - 1]).strip()
                 hits.append({"file": path.relative_to(root).as_posix(), "rule": rule,
@@ -105,6 +112,22 @@ def self_test():
                              "python": 'nb::module_::import("solver");'}.items():
             file.write_text(sample, encoding="utf-8")
             assert any(h["rule"] == rule for h in inventory(root, config)), rule
+        file.write_text('document.PythonTrusted();', encoding="utf-8")
+        assert not inventory(root, config), "ordinary C++ Python-prefixed methods are not Python API calls"
+        file.unlink()
+        for name, prefix in (("SolverPython.cpp", ""), ("AdapterPython.hpp", ""),
+                             ("module.cpp", "NB_MODULE(example, module) {}\n"),
+                             ("bindings/typed.cpp", "")):
+            adapter = root / name
+            adapter.parent.mkdir(parents=True, exist_ok=True)
+            adapter.write_text(prefix + 'namespace nb=nanobind; nb::class_<Model>(m,"Model");\n'
+                               'nanobind::arg("input");\n', encoding="utf-8")
+            assert not inventory(root, config), "typed binding declarations are edges"
+            adapter.write_text(adapter.read_text() + 'auto data=Json::parse(value.dump());\n', encoding="utf-8")
+            assert {h["rule"] for h in inventory(root, config)} == {"text-json"}, "binding files must still flag JSON transport"
+            adapter.unlink()
+        file.write_text('namespace nb=nanobind; nb::class_<Model>(m,"Model");', encoding="utf-8")
+        assert inventory(root, config), "nanobind outside binding adapters must still be flagged"
     print("boundary-check self-test: PASS (deliberate bad patch rejected)")
 
 

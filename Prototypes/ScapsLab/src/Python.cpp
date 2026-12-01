@@ -5,6 +5,7 @@
 #include "Library/PythonLibrary.hpp"
 #include <thread>
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
+#include "Core/Threading/ThreadAffinity.hpp"
 #if DS_PYTHON_CAPI_AVAILABLE
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
@@ -20,6 +21,8 @@ NB_MODULE(sst_scapslab, m) {
         .def("start",[](Workflow &s,const std::string &request) {
             try {
                 auto value=Json::parse(request);const auto op=value.at("operation").get<std::string>();
+                if(op=="plot_copy" || op=="plot_send_office" || op=="plot_export")
+                    if(Threading::IsMainThread())PlotRaster::Start();
                 if(op=="plot_copy_settings") {
                     if(value.contains("settings")){const auto settings=PlotClipboard::ReadSettings(value.at("settings"));s.settings["plot_copy"]["last_used"]=PlotClipboard::WriteSettings(settings);s.SaveSettings();}
                     return Json{{"ok",true},{"settings",s.settings.value("plot_copy",Json::object())}}.dump();
@@ -28,7 +31,7 @@ NB_MODULE(sst_scapslab, m) {
                     auto job=CreateRef<PlotImportJob>();job->clipboard=op=="plot_paste";if(!job->clipboard)job->path=std::filesystem::u8path(value.at("path").get<std::string>());
                     auto id=CreateRef<JobId>(0);CommandContext context;context.Set("plot.transfer.job",Ref<IJob>(job));context.Set("plot.transfer.id",id);
                     const auto result=s.commands->Execute(CommandID{"plot.transfer.submit"},std::move(context));if(!result)throw std::invalid_argument(result.Error().userMessage);
-                    {nb::gil_scoped_release release;while(true){const auto status=s.jobs->TryGetStatus(*id);if(status && (*status==JobStatus::Completed || *status==JobStatus::Failed || *status==JobStatus::Cancelled))break;std::this_thread::sleep_for(std::chrono::milliseconds(5));}}
+                    {nb::gil_scoped_release release;while(true){if(Threading::IsMainThread())PlotRaster::Pump();const auto status=s.jobs->TryGetStatus(*id);if(status && (*status==JobStatus::Completed || *status==JobStatus::Failed || *status==JobStatus::Cancelled))break;std::this_thread::sleep_for(std::chrono::milliseconds(5));}}
                     const auto status=s.jobs->GetJob(*id);if(status->status!=JobStatus::Completed)throw std::runtime_error(status->errorMessage);
                     return Json{{"ok",true},{"job_id",*id},{"snapshot",PlotClipboard::Encode(*job->snapshot)}}.dump();
                 }
@@ -39,7 +42,7 @@ NB_MODULE(sst_scapslab, m) {
                     else {auto office=CreateRef<PlotOfficeJob>();office->settings=settings;office->path=std::filesystem::u8path(value.at("path").get<std::string>());office->emf=value.value("emf",true);for(const auto& plot:value.at("plots"))office->plots.push_back({plot.at("name"),PlotClipboard::Decode(plot.at("snapshot"))});job=office;}
                     auto id=CreateRef<JobId>(0);CommandContext context;context.Set("plot.transfer.job",job);context.Set("plot.transfer.id",id);
                     const auto result=s.commands->Execute(CommandID{"plot.transfer.submit"},std::move(context));if(!result)throw std::invalid_argument(result.Error().userMessage);
-                    {nb::gil_scoped_release release;while(true){const auto status=s.jobs->TryGetStatus(*id);if(status && (*status==JobStatus::Completed || *status==JobStatus::Failed || *status==JobStatus::Cancelled))break;std::this_thread::sleep_for(std::chrono::milliseconds(5));}}
+                    {nb::gil_scoped_release release;while(true){if(Threading::IsMainThread())PlotRaster::Pump();const auto status=s.jobs->TryGetStatus(*id);if(status && (*status==JobStatus::Completed || *status==JobStatus::Failed || *status==JobStatus::Cancelled))break;std::this_thread::sleep_for(std::chrono::milliseconds(5));}}
                     const auto status=s.jobs->GetJob(*id);if(status->status!=JobStatus::Completed)throw std::runtime_error(status->errorMessage);
                     if(copy)PlotClipboard::Copy(copy->image,value.value("page",true),settings.format);
                     return Json{{"ok",true},{"job_id",*id}}.dump();
@@ -101,7 +104,7 @@ NB_MODULE(sst_scapslab, m) {
             catch(const std::exception &e) {return Json{{"ok",false},{"error",{{"code","invalid_request"},{"message",e.what()}}}}.dump();}
         })
         .def("poll",[](Workflow &s) {
-            s.OnUpdate(0); Json j={{"running",s.Pending() || s.boundsFileBusy || s.tutorial.Automatic()},{"auto_recalculate_pending",(s.autoRecalculate && s.Current().needsRecalculate) || (s.autoRecalculateBand && s.Current().needsBand)},{"status",s.status},{"response",s.response}};
+            if(Threading::IsMainThread())PlotRaster::Pump();s.OnUpdate(0); Json j={{"running",s.Pending() || s.boundsFileBusy || s.tutorial.Automatic()},{"auto_recalculate_pending",(s.autoRecalculate && s.Current().needsRecalculate) || (s.autoRecalculateBand && s.Current().needsBand)},{"status",s.status},{"response",s.response}};
             const auto& d=s.Current();j["live"]={{"revision",d.revision},{"iv_preview_revision",d.previewRev},{"voltage_V",d.previewV},{"J_A_m2",d.previewJ},{"band_revision",d.bandRevision},{"resolution_every_nth",s.livePreviewStride},{"gesture_stride",d.liveStride}};
             if(s.bindingBoundsReply && !s.boundsFileDiagnostic.empty())j["response"]={{"ok",false},{"error",{{"code","invalid_bounds_file"},{"message",s.boundsFileDiagnostic}}}};
             j["tutorial"]=s.tutorial.Report();
@@ -142,4 +145,3 @@ void RegisterPython() {
 #endif
 }
 }
-

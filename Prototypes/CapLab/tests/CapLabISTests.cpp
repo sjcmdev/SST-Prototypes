@@ -22,6 +22,51 @@ std::complex<double> Z(const Json &r,std::size_t i) {
     return {r.at("model_ReZ_Ohm").at(i).get<double>(),r.at("model_ImZ_Ohm").at(i).get<double>()};
 }
 }
+TEST(CapLabIS, ModelOnlyUsesExplicitConditionsAndNoMeasurementRows) {
+    JobContext context({}, {}, {}, {}, [] {return false;});
+    auto c=Circuit("R0-C0");
+    Json settings{{"frequency_Hz",{1000.,1.,123.45}},{"temperature_K",315.},{"bias_V",-.2}};
+    auto r=SimulateIS(nullptr,c,settings,context);
+    EXPECT_EQ(r.at("status"),"valid"); EXPECT_EQ(r.at("grid_source"),"model");
+    EXPECT_TRUE(r.at("inputs").empty()); EXPECT_TRUE(r.at("row_ids").empty());
+    EXPECT_TRUE(r.at("measured_ReZ_Ohm").empty()); EXPECT_TRUE(r.at("residual_ReZ_Ohm").empty());
+    EXPECT_EQ(r.at("frequency_Hz"),settings.at("frequency_Hz"));
+    EXPECT_EQ(r.at("temperature_K"),315.); EXPECT_EQ(r.at("bias_V"),-.2);
+    const auto d=ReadCircuit(c.at("schematic"));
+    for (std::size_t i=0;i<3;++i) {
+        const double f=settings["frequency_Hz"][i];
+        const std::complex<double> expected{d.elements[0].value,-1./(2*std::acos(-1.)*f*d.elements[1].value)};
+        EXPECT_LT(std::abs(Z(r,i)-expected)/std::abs(expected),1e-8);
+    }
+    for (std::size_t i=0;i<5;++i) EXPECT_EQ(r["plots"][i]["curves"].size(),1);
+    auto m=Measurement({7.25,100.});
+    OverlayISMeasurement(r,m);
+    EXPECT_EQ(r["plots"][1]["curves"][1]["x"],m["columns"][0]);
+    EXPECT_EQ(r["inputs"][0],m);
+    EXPECT_TRUE(r["residual_ReZ_Ohm"].empty());
+}
+TEST(CapLabIS, LogSweepEndpointsLimitAndValidation) {
+    JobContext context({}, {}, {}, {}, [] {return false;});
+    const auto c=Circuit("R0");
+    Json s{{"temperature_K",300.},{"bias_V",0.},
+        {"frequency_sweep",{{"start_Hz",.1},{"stop_Hz",1e5},{"points_per_decade",200}}}};
+    const auto r=SimulateIS(nullptr,c,s,context);
+    EXPECT_EQ(r["frequency_Hz"].size(),1201);
+    EXPECT_EQ(r["frequency_Hz"].front(),.1); EXPECT_EQ(r["frequency_Hz"].back(),1e5);
+    s["frequency_sweep"]["stop_Hz"]=2e5;
+    EXPECT_THROW(SimulateIS(nullptr,c,s,context),std::exception);
+    s["frequency_sweep"]={{"start_Hz",7.},{"stop_Hz",7.},{"points_per_decade",1}};
+    EXPECT_EQ(SimulateIS(nullptr,c,s,context)["frequency_Hz"],Json::array({7.}));
+    s.erase("frequency_sweep");
+    for (const auto f : {Json::array(),Json::array({0.}),Json::array({1.,1.}),Json::array({-1.})}) {
+        s["frequency_Hz"]=f; EXPECT_THROW(SimulateIS(nullptr,c,s,context),std::exception);
+    }
+    s["frequency_Hz"]={1.}; s.erase("temperature_K");
+    EXPECT_THROW(SimulateIS(nullptr,c,s,context),std::exception);
+    s["temperature_K"]=300.;
+    JobContext cancelled({}, {}, {}, {}, [] {return true;});
+    EXPECT_THROW(SimulateIS(nullptr,c,s,cancelled),JobCancelledException);
+}
 TEST(CapLabIS, AnalyticR_C_SeriesRC_RandlesAtExactMeasuredFrequencies) {
     const std::vector<double> f{1234.5,.001,7.25,94001,9e7};
     auto m=Measurement(f);
@@ -140,44 +185,44 @@ TEST(CapLabIS, DiodeBiasTemperatureAndSpiceFCContinuation) {
 TEST(CapLabIS, CircuitCommandsPersistenceUndoAndLateJobRejection) {
     auto bus=CreateRef<EventBus>(); auto jobs=CreateRef<JobSystem>(nullptr,1);
     auto undo=CreateRef<UndoStack>(); auto commands=CreateRef<CommandRegistry>();
-    CapLabWorkflow w(jobs,bus,undo); RegisterCommands(commands,bus,w); w.document.project=FixtureProject();
-    const auto sample=w.document.project.samples[0].id, mid=w.document.project.sweeps[0].id;
+    CapLabWorkflow w(jobs,bus,undo); RegisterCommands(commands,bus,w); w.Document().project=FixtureProject();
+    const auto sample=w.Document().project.samples[0].id, mid=w.Document().project.sweeps[0].id;
     auto edit=[&](Json value) {CommandContext c; c.Set("edit",value); return commands->Execute(CommandID{"caplab.circuit"},std::move(c));};
     ASSERT_TRUE(edit({{"action","create"},{"sample_id",sample},{"name","Randles"},{"topology","R0-p(R1,C1)"}}));
-    const auto cid=w.document.project.circuits[0].at("id");
-    const auto created=Serialize(w.document.project);
+    const auto cid=w.Document().project.circuits[0].at("id");
+    const auto created=Serialize(w.Document().project);
     EXPECT_EQ(Serialize(Parse(created)),created);
-    ASSERT_TRUE(undo->Undo()); EXPECT_TRUE(w.document.project.circuits.empty());
-    ASSERT_TRUE(undo->Redo()); EXPECT_EQ(Serialize(w.document.project),created);
-    auto schematic=w.document.project.circuits[0].at("schematic"); schematic["elements"][0]["x"]=321.;
+    ASSERT_TRUE(undo->Undo()); EXPECT_TRUE(w.Document().project.circuits.empty());
+    ASSERT_TRUE(undo->Redo()); EXPECT_EQ(Serialize(w.Document().project),created);
+    auto schematic=w.Document().project.circuits[0].at("schematic"); schematic["elements"][0]["x"]=321.;
     ASSERT_TRUE(edit({{"action","replace"},{"circuit_id",cid},{"schematic",schematic}}));
-    ASSERT_TRUE(undo->Undo()); EXPECT_EQ(Serialize(w.document.project),created);
+    ASSERT_TRUE(undo->Undo()); EXPECT_EQ(Serialize(w.Document().project),created);
     auto invalid=schematic; invalid["elements"][0]["value_unit"]="F";
-    EXPECT_FALSE(edit({{"action","replace"},{"circuit_id",cid},{"schematic",invalid}})); EXPECT_EQ(Serialize(w.document.project),created);
+    EXPECT_FALSE(edit({{"action","replace"},{"circuit_id",cid},{"schematic",invalid}})); EXPECT_EQ(Serialize(w.Document().project),created);
     invalid=schematic; invalid["port"]={999,0};
-    EXPECT_FALSE(edit({{"action","replace"},{"circuit_id",cid},{"schematic",invalid}})); EXPECT_EQ(Serialize(w.document.project),created);
+    EXPECT_FALSE(edit({{"action","replace"},{"circuit_id",cid},{"schematic",invalid}})); EXPECT_EQ(Serialize(w.Document().project),created);
     auto sub=bus->Subscribe<DocumentRequested>([&](const auto &e) {w.Start(e.operation,e.target);});
     w.analysisOptions={{"type","Circuit"},{"measurement_id",mid},{"circuit_id",cid},{"bias_V",0}};
     ASSERT_TRUE(jobs->PauseAllJobs());
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.analyze"})); bus->ProcessQueue(); ASSERT_NE(w.activeJob,0);
     ASSERT_TRUE(edit({{"action","replace"},{"circuit_id",cid},{"schematic",schematic}}));
     ASSERT_TRUE(jobs->ResumeAllJobs()); jobs->Shutdown(); w.OnUpdate(0);
-    EXPECT_TRUE(w.document.project.analyses.empty()); EXPECT_NE(w.status.find("Stale"),std::string::npos);
+    EXPECT_TRUE(w.Document().project.analyses.empty()); EXPECT_NE(w.status.find("Stale"),std::string::npos);
     w.jobs=CreateRef<JobSystem>(nullptr,1);
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.analyze"})); bus->ProcessQueue();
     w.jobs->Shutdown(); w.OnUpdate(0);
-    ASSERT_EQ(w.document.project.analyses.size(),1) << w.status;
-    EXPECT_EQ(w.document.project.analyses[0]["status"],"valid");
-    EXPECT_EQ(w.document.project.analyses[0]["circuit"],w.document.project.circuits[0]);
-    const auto analyzed=Serialize(w.document.project);
+    ASSERT_EQ(w.Document().project.analyses.size(),1) << w.status;
+    EXPECT_EQ(w.Document().project.analyses[0]["status"],"valid");
+    EXPECT_EQ(w.Document().project.analyses[0]["circuit"],w.Document().project.circuits[0]);
+    const auto analyzed=Serialize(w.Document().project);
     EXPECT_EQ(Serialize(Parse(analyzed)),analyzed);
-    ASSERT_TRUE(undo->Undo()); EXPECT_TRUE(w.document.project.analyses.empty());
-    ASSERT_TRUE(undo->Redo()); EXPECT_EQ(Serialize(w.document.project),analyzed);
+    ASSERT_TRUE(undo->Undo()); EXPECT_TRUE(w.Document().project.analyses.empty());
+    ASSERT_TRUE(undo->Redo()); EXPECT_EQ(Serialize(w.Document().project),analyzed);
     schematic["elements"][0]["value"]=200.;
     ASSERT_TRUE(edit({{"action","replace"},{"circuit_id",cid},{"schematic",schematic}}));
-    EXPECT_EQ(w.document.project.analyses[0]["status"],"stale");
-    ASSERT_TRUE(edit({{"action","delete"},{"circuit_id",cid}})); EXPECT_EQ(w.document.project.analyses[0]["status"],"missing_input");
-    ASSERT_TRUE(undo->Undo()); EXPECT_EQ(w.document.project.circuits.size(),1);
+    EXPECT_EQ(w.Document().project.analyses[0]["status"],"stale");
+    ASSERT_TRUE(edit({{"action","delete"},{"circuit_id",cid}})); EXPECT_EQ(w.Document().project.analyses[0]["status"],"missing_input");
+    ASSERT_TRUE(undo->Undo()); EXPECT_EQ(w.Document().project.circuits.size(),1);
 }
 }
 #include <random>
@@ -272,20 +317,20 @@ TEST(CapLabISFit, InvalidSettingsPointsNoFreeAndCancellationLeaveCircuitUntouche
 }
 TEST(CapLabISFit, DraftRequiresAcceptanceUndoRedoStaleAndCancel) {
     auto jobs=CreateRef<JobSystem>(nullptr,1); auto bus=CreateRef<EventBus>(); auto undo=CreateRef<UndoStack>(); auto commands=CreateRef<CommandRegistry>();
-    CapLabWorkflow w(jobs,bus,undo); RegisterCommands(commands,bus,w); w.document.project=FixtureProject();
-    CommandContext edit; edit.Set("edit",Json{{"action","create"},{"sample_id",w.document.project.samples[0].id},{"name","R"},{"topology","R0"}});
+    CapLabWorkflow w(jobs,bus,undo); RegisterCommands(commands,bus,w); w.Document().project=FixtureProject();
+    CommandContext edit; edit.Set("edit",Json{{"action","create"},{"sample_id",w.Document().project.samples[0].id},{"name","R"},{"topology","R0"}});
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.circuit"},std::move(edit)));
-    w.analysisOptions={{"type","Circuit"},{"fit",true},{"circuit_id",w.document.project.circuits[0]["id"]},
-        {"measurement_id",w.document.project.sweeps[0].id},{"bias_V",0},{"Z_floor_Ohm",1.},{"max_iterations",1},
+    w.analysisOptions={{"type","Circuit"},{"fit",true},{"circuit_id",w.Document().project.circuits[0]["id"]},
+        {"measurement_id",w.Document().project.sweeps[0].id},{"bias_V",0},{"Z_floor_Ohm",1.},{"max_iterations",1},
         {"parameters",Json::array({{{"element","R0"},{"field","value"},{"unit","ohm"},{"free",true},{"min",1.},{"max",1e9}}})}};
-    const auto before=Serialize(w.document.project);
+    const auto before=Serialize(w.Document().project);
     w.Start(Operation::Analyze); jobs->Shutdown(); w.OnUpdate(0);
-    ASSERT_TRUE(w.analysisDraft) << w.status; EXPECT_EQ(Serialize(w.document.project),before);
+    ASSERT_TRUE(w.analysisDraft) << w.status; EXPECT_EQ(Serialize(w.Document().project),before);
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.accept_analysis"})) << w.status;
-    const auto accepted=Serialize(w.document.project); EXPECT_NE(accepted,before);
-    EXPECT_EQ(w.document.project.analyses.back()["status"],"valid");
-    ASSERT_TRUE(undo->Undo()); EXPECT_EQ(Serialize(w.document.project),before);
-    ASSERT_TRUE(undo->Redo()); EXPECT_EQ(Serialize(w.document.project),accepted);
+    const auto accepted=Serialize(w.Document().project); EXPECT_NE(accepted,before);
+    EXPECT_EQ(w.Document().project.analyses.back()["status"],"valid");
+    ASSERT_TRUE(undo->Undo()); EXPECT_EQ(Serialize(w.Document().project),before);
+    ASSERT_TRUE(undo->Redo()); EXPECT_EQ(Serialize(w.Document().project),accepted);
     EXPECT_EQ(Serialize(Parse(accepted)),accepted);
     for (const auto &key : {"score","Z_floor_Ohm","covariance","stop_status"}) {
         auto broken=Json::parse(accepted); broken["analyses"].back()[key]=nullptr;
@@ -294,12 +339,12 @@ TEST(CapLabISFit, DraftRequiresAcceptanceUndoRedoStaleAndCancel) {
     }
     w.jobs=CreateRef<JobSystem>(nullptr,1); w.Start(Operation::Analyze); w.jobs->Shutdown(); w.OnUpdate(0);
     ASSERT_TRUE(w.analysisDraft); w.Changed();
-    EXPECT_FALSE(commands->Execute(CommandID{"caplab.accept_analysis"})); EXPECT_EQ(Serialize(w.document.project),accepted);
+    EXPECT_FALSE(commands->Execute(CommandID{"caplab.accept_analysis"})); EXPECT_EQ(Serialize(w.Document().project),accepted);
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.cancel"})); EXPECT_FALSE(w.analysisDraft);
     w.jobs=CreateRef<JobSystem>(nullptr,1); ASSERT_TRUE(w.jobs->PauseAllJobs()); w.Start(Operation::Analyze);
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.cancel"}));
     ASSERT_TRUE(w.jobs->ResumeAllJobs()); w.jobs->Shutdown(); w.OnUpdate(0);
-    EXPECT_EQ(Serialize(w.document.project),accepted); EXPECT_FALSE(w.analysisDraft); EXPECT_EQ(w.status,"Cancelled.");
+    EXPECT_EQ(Serialize(w.Document().project),accepted); EXPECT_FALSE(w.analysisDraft); EXPECT_EQ(w.status,"Cancelled.");
 }
 }
 namespace SST::Prototypes::CapLab {
@@ -354,5 +399,98 @@ TEST(CapLabISFit, JacobianCovarianceMatchesIndependentResistorEstimate) {
     const auto singular=FitIS(m,c,settings,context);
     EXPECT_TRUE(singular.at("covariance").is_null());
     EXPECT_EQ(singular.at("covariance_status"),"rank_deficient_or_invalid_jacobian");
+}
+}
+#include "Domain/PreparedISModel.hpp"
+#include <bit>
+#include <cstdint>
+#include <chrono>
+namespace SST::Prototypes::CapLab {
+TEST(CapLabISPrepared, LargestFixtureFitMatchesBaselineBits) {
+    std::ifstream stream(std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/prepared-is-fit.json");
+    ASSERT_TRUE(stream);
+    Json fixture; stream >> fixture;
+    JobContext context({}, {}, {}, {}, [] {return false;});
+    std::size_t evaluations=0;
+    const auto start=std::chrono::steady_clock::now();
+    const auto result=FitIS(fixture.at("measurement"),fixture.at("circuit"),fixture.at("settings"),context,
+        [&](const auto &,auto,double) {++evaluations;});
+    const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+    std::function<void(const Json &,const Json &)> bits=[&](const Json &a,const Json &b) {
+        ASSERT_EQ(a,b);
+        if (a.is_number_float() || b.is_number_float()) EXPECT_EQ(std::bit_cast<std::uint64_t>(a.get<double>()),std::bit_cast<std::uint64_t>(b.get<double>()));
+        else if (a.is_array()) for (std::size_t i=0;i<a.size();++i) bits(a[i],b[i]);
+        else if (a.is_object()) for (const auto &[key,value] : a.items()) bits(value,b.at(key));
+    };
+    for (const auto &[key,value] : fixture.at("expected").items()) bits(value,result.at(key));
+    EXPECT_GT(evaluations,100);
+    std::cout << "PreparedIS largest_fixture points=" << result.at("frequency_Hz").size()
+        << " objective_evaluations=" << evaluations << " seconds=" << seconds << " evaluations_per_second=" << evaluations/seconds << '\n';
+    auto frequency=result.at("frequency_Hz").get<std::vector<double>>();
+    frequency.resize((frequency.size()+5)/6);
+    std::vector<std::complex<double>> measured;
+    for (std::size_t i=0;i<frequency.size();++i)
+        measured.emplace_back(result["measured_ReZ_Ohm"][i].get<double>(),result["measured_ImZ_Ohm"][i].get<double>());
+    PreparedISModel chunk(ReadCircuit(fixture.at("circuit").at("schematic")),frequency,std::move(measured),result.at("temperature_K"),result.at("bias_V"));
+    const auto chunkStart=std::chrono::steady_clock::now();
+    for (int i=0;i<32;++i) ASSERT_TRUE(chunk.evaluate(context));
+    std::cout << "PreparedIS serial_chunk points=" << frequency.size() << " milliseconds="
+        << std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-chunkStart).count()/32 << '\n';
+}
+TEST(CapLabISPrepared, ReusesCompilationAndBufferWithBitwiseLegacyResiduals) {
+    JobContext context({}, {}, {}, {}, [] {return false;});
+    const std::vector<double> f{.01,1,100,1e4,1e7};
+    for (const auto topology : {"R0", "R0-p(R1,C1)", "R0-p(R1,CPE1)-W1", "R0-L1-C1", "R0-D1", "R0-S1"}) {
+        auto c=Circuit(topology), m=Measurement(f);
+        std::vector<std::complex<double>> measured(f.size(),{100.,0.});
+        int compilations=0;
+        PreparedISModel prepared(ReadCircuit(c.at("schematic")),f,measured,270.,-.15,
+            [&](const auto &definition,const auto &registry,auto &sink) {
+                ++compilations;
+                return circuitcore::Simulator::compile(definition,registry,sink);
+            });
+        const auto *buffer=prepared.residuals().data();
+        std::vector<std::size_t> slots;
+        for (std::size_t i=0;i<c["schematic"]["elements"].size();++i) slots.push_back(prepared.bind(i,"value"));
+        for (double scale : {1.,.8,1.2,1.}) {
+            for (std::size_t i=0;i<slots.size();++i) {
+                const double value=c["schematic"]["elements"][i]["value"].get<double>()*scale;
+                prepared.set(slots[i],value);
+                c["schematic"]["elements"][i]["value"]=value;
+            }
+            ASSERT_TRUE(prepared.evaluate(context)) << topology;
+            const auto reference=SimulateIS(m,c,Json::object(),context,false);
+            ASSERT_EQ(reference.at("status"),"valid") << topology;
+            for (std::size_t i=0;i<f.size();++i) {
+                EXPECT_EQ(std::bit_cast<std::uint64_t>(prepared.residuals()[i].real()),std::bit_cast<std::uint64_t>(reference["residual_ReZ_Ohm"][i].get<double>()));
+                EXPECT_EQ(std::bit_cast<std::uint64_t>(prepared.residuals()[i].imag()),std::bit_cast<std::uint64_t>(reference["residual_ImZ_Ohm"][i].get<double>()));
+            }
+            EXPECT_EQ(compilations,1); EXPECT_EQ(buffer,prepared.residuals().data());
+        }
+        EXPECT_EQ(prepared.evaluations(),4);
+    }
+}
+TEST(CapLabISPrepared, EveryFitEvaluationMatchesLegacyScoreBits) {
+    JobContext context({}, {}, {}, {}, [] {return false;});
+    for (bool noisy : {false,true}) {
+        const auto m=RandlesMeasurement(noisy), c=RandlesStart();
+        auto settings=FitSettings(); settings["max_iterations"]=50;
+        std::size_t evaluations=0;
+        const auto result=FitIS(m,c,settings,context,[&](const auto &document,auto residuals,double score) {
+            auto candidate=c; candidate["schematic"]=CircuitJson(document);
+            const auto old=SimulateIS(m,candidate,settings,context,false);
+            double expected=0;
+            for (std::size_t i=0;i<residuals.size();++i) {
+                const double re=old["residual_ReZ_Ohm"][i], im=old["residual_ImZ_Ohm"][i];
+                EXPECT_EQ(std::bit_cast<std::uint64_t>(residuals[i].real()),std::bit_cast<std::uint64_t>(re));
+                EXPECT_EQ(std::bit_cast<std::uint64_t>(residuals[i].imag()),std::bit_cast<std::uint64_t>(im));
+                const double weight=std::max(std::hypot(old["measured_ReZ_Ohm"][i].get<double>(),old["measured_ImZ_Ohm"][i].get<double>()),1.);
+                const double wr=re/weight, wi=im/weight; expected+=wr*wr+wi*wi;
+            }
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(score),std::bit_cast<std::uint64_t>(expected));
+            ++evaluations;
+        });
+        EXPECT_GT(evaluations,50); EXPECT_EQ(result.at("status"),"valid");
+    }
 }
 }

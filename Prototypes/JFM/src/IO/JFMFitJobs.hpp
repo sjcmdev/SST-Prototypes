@@ -9,7 +9,6 @@
 #include "Workspace/JFMWorkspaceStore.hpp"
 
 #include <mutex>
-#include <nlohmann/json.hpp>
 #include <optional>
 #include <vector>
 
@@ -18,7 +17,6 @@ namespace SST { class CommandRegistry; class JobSystem; }
 namespace SST::Prototypes::JFM
 {
     void ConfigureJFMFitServices(WeakRef<CommandRegistry> commands, WeakRef<JobSystem> jobs);
-	[[nodiscard]] nlohmann::json RunJFMFitRequest(const nlohmann::json &request);
 	struct JFMFitWorkItem
 	{
 		JFMCharacteristicRef ref;
@@ -84,6 +82,7 @@ namespace SST::Prototypes::JFM
 	{
 	public:
 		JFMMonteCarloJob(Ref<EventBus> eventBus, Ref<JFMWorkspaceStore> store, Ref<JFMMonteCarloWorkQueue> queue);
+		~JFMMonteCarloJob() override;
 
 		[[nodiscard]] std::string GetName() const override;
 		[[nodiscard]] std::string GetType() const override;
@@ -93,5 +92,6 @@ namespace SST::Prototypes::JFM
 		Ref<EventBus> m_EventBus;
 		Ref<JFMWorkspaceStore> m_Store;
 		Ref<JFMMonteCarloWorkQueue> m_Queue;
+		bool m_Executed = false;
 	};
 } // namespace SST::Prototypes::JFM

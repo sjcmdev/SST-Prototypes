@@ -1,5 +1,6 @@
 #include "../../../tools/PerformanceGuard.hpp"
 #include "Panel.hpp"
+#include "PlotUi.hpp"
 #include "Commands/Commands.hpp"
 #include <scaps_core/boundary_probe.hpp>
 #include <imgui_internal.h>
@@ -28,6 +29,32 @@ void Sweep5(Workflow& w) {
 }
 }
 TEST(PerformanceGuard, StaticDataBoundaries) {perfguard::BoundaryCheck(__FILE__);}
+TEST(PerformanceGuard, LiveEditFramesAndPlotUpdate) {
+    auto* gui=ImGui::CreateContext();auto* plot=ImPlot::CreateContext();
+    auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1500,1000};io.DeltaTime=1.f/60;
+    io.ConfigDebugHighlightIdConflicts=true;io.Fonts->AddFontDefault();io.Fonts->Build();
+    {
+        Workflow w(CreateRef<JobSystem>(nullptr,1));w.autoRecalculate=w.autoRecalculateBand=false;
+        auto& d=w.Current();d.SetDocument(ReadProject(SCAPSLAB_PROJECT));
+        auto result=CreateRef<IvResult>();
+        for(int i=0;i<200;++i){IvPoint p;p.voltage_V=i*.005;p.J_A_m2=i*.01+1;p.valid=true;result->points.push_back(p);d.previewV.push_back(p.voltage_V);d.previewJ.push_back(p.J_A_m2+1);}
+        d.result.adopt(result);d.changeIv=result;d.needsRecalculate=true;w.dragging=true;
+        Panel panel(&w,10);int frame=0;
+        perfguard::Frames("ScapsLab.live.frame",[&]{
+            if(++frame%6==0)for(auto& y:d.previewJ)y+=.01;
+            ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({1450,950});
+            ImGui::Begin("Live guard");panel.RenderContent();ImGui::End();ImGui::Render();
+            EXPECT_EQ(gui->DebugDrawIdConflictsCount,0);EXPECT_EQ(d.previewJ.size(),200u);
+        },5.);
+        CurveMorph morph;morph.Update(d.previewV,d.previewJ,0);
+        perfguard::Frames("ScapsLab.live.plot_update",[&]{
+            for(auto& y:d.previewJ)y+=.01;
+            morph.Update(d.previewV,d.previewJ,1./60.,false,true);
+            EXPECT_EQ(morph.y.size(),200u);EXPECT_TRUE(std::isfinite(morph.y.back()));
+        },1.);
+    }
+    ImPlot::DestroyContext(plot);ImGui::DestroyContext(gui);
+}
 TEST(PerformanceGuard, CommandJobTypedConsumerHasNoResultSerialization) {
     Workflow w(CreateRef<JobSystem>(nullptr,2));Small(w);
     scaps_core::boundary_probe::result_adapters=0;

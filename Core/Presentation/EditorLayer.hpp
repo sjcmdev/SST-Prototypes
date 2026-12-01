@@ -23,6 +23,7 @@ namespace SST
 	class KeymapResolver;
 	class LogRegistry;
 	class ProgressTracker;
+	class ViewHost;
 	struct ApplicationConfig;
 	struct CommandID;
 	class Event;
@@ -72,10 +73,16 @@ namespace SST
 		[[nodiscard]] WeakRef<IPanel> FindPanel(PanelId panelId);
 		[[nodiscard]] WeakRef<const IPanel> FindPanel(PanelId panelId) const;
 		void RenderCorePanelMenuItems();
-		void RegisterMenuRenderer(std::string id, EditorMenuRenderer renderer);
-		void UseStandardMenu(std::string appMenu) { m_StandardAppMenu = std::move(appMenu); }
+        void UseStandardMenu(std::string appMenu) { m_StandardAppMenu = std::move(appMenu); }
+#ifdef SST_GUI_TESTS
+        const std::vector<Entry>& PanelsForTesting() const { return m_Panels.Entries(); }
+#endif
+		void RegisterMenuRenderer(std::string id, EditorMenuRenderer renderer,
+                                  EditorMenuRenderer dialogs = {}, std::function<void()> reset = {});
+		void ShowAbout() { m_ShowAbout = true; }
 		void RegisterSettingsTab(SettingsTabExtension extension);
 		[[nodiscard]] Ref<WindowWorkspace> GetWindows() const { return m_Windows; }
+		[[nodiscard]] Ref<ViewHost> GetViews() const { return m_Views; }
 		WindowId RegisterWindow(Ref<EditorWindow> window, WindowId savedId = 0)
 		{
 			initializePanelsIfNeeded();
@@ -94,6 +101,7 @@ namespace SST
 		void bindEvents();
 		void handleFontShortcuts(Event &event);
 		void renderMenuBar();
+		void renderSupportDialogs();
 		void renderCommandPalettePopup();
 		void executeCommandFromPalette(const CommandID &id);
 		void onConfigApplied(const AppEvents::Config::Applied &event);
@@ -104,10 +112,13 @@ namespace SST
 		{
 			std::string id;
 			EditorMenuRenderer renderer;
+            EditorMenuRenderer dialogs;
+            std::function<void()> reset;
 		};
 
 		PanelRegistry m_Panels;
 		Ref<WindowWorkspace> m_Windows;
+		Ref<ViewHost> m_Views;
 		std::vector<MenuRendererEntry> m_MenuRenderers;
 		std::string m_StandardAppMenu;
 		std::vector<SettingsTabExtension> m_SettingsTabs;
@@ -125,6 +136,12 @@ namespace SST
 		PanelId m_LoggingPanelId = 0;
 		PanelId m_SettingsPanelId = 0;
 		bool m_PanelsInitialized = false;
+		bool m_ShowAbout = false;
+		bool m_ShowDiagnostics = false;
+		bool m_RecoveryChecked = false;
+		std::vector<Path> m_InterruptedSessions;
+		std::string m_DiagnosticPreview;
+		std::string m_SupportError;
 		bool m_CommandPaletteOpenRequested = false;
 		int m_CommandPaletteSelection = 0;
 		std::array<char, 128> m_CommandPaletteSearchBuffer = {};

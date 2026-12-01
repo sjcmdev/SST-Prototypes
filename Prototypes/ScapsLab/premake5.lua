@@ -1,5 +1,5 @@
 newoption { trigger = "scaps-core", value = "PATH", description = "Read-only scaps_core checkout (default ../scaps_core)" }
-local scaps = path.getabsolute(_OPTIONS["scaps-core"] or "../scaps_core", _SST_ROOT)
+local scaps = path.getabsolute(_OPTIONS["scaps-core"] or os.getenv("SST_SCAPS_CORE") or "../scaps_core", _SST_ROOT)
 local root = _SST_ROOT .. "/Prototypes/ScapsLab"
 -- One versioned source for shipped config and the emergency compiled fallback.
 local boundsFile = assert(io.open(root .. "/config/parameter_bounds.yaml", "rb"))
@@ -61,14 +61,15 @@ for _, name in ipairs { "ScapsLab", "ScapsLabTests", "ScapsLabHeadless" } do
     end
     if name ~= "ScapsLabHeadless" then
         sst_link_ui(); sst_link_plotlab(); sst_link_libraries()
-        files { _SST_ROOT .. "/Prototypes/PlotLab/src/PlotLabExport.cpp" }
-        defines { 'SCAPSLAB_PLOTLAB_PYTHON="' .. _SST_ROOT .. '/Prototypes/PlotLab/python"' }
+        sst_link_plotlab_host()
+        
     end
     defines { 'SCAPSLAB_HEADLESS="' .. _SST_ROOT .. '/build/bin/' .. outputdir .. '/ScapsLabHeadless/ScapsLabHeadless.exe"', "YAML_CPP_STATIC_DEFINE", 'SCAPSLAB_TUTORIAL_ARTIFACTS="' .. _SST_ROOT .. '/build/tutorial-artifacts"', 'SCAPSLAB_TUTORIALS="' .. root .. '/tutorials"', 'SCAPSLAB_EXAMPLES="' .. root .. '/examples"', 'SCAPSLAB_SOLVER_VERSION="scaps_core-ui-' .. solverStamp .. '"', 'SCAPSLAB_PROJECT="' .. scaps .. '/device_project.yaml"', 'SCAPSLAB_PYTHON="' .. root .. '/python"', 'SCAPSLAB_PYTHON_TEST="' .. root .. '/tests/test_headless.py"' }
     if name == "ScapsLab" then
         files { root .. "/src/**.cpp", root .. "/src/**.hpp" }
         removefiles { root .. "/src/Headless.cpp" }
         debugdir ("%{cfg.targetdir}")
+        postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/../SST-Libraries/PlotLab-Host/python/sst_plot_export" "%{cfg.targetdir}/python/sst_plot_export"' }
         postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/PrototypeTemplate/install" "%{cfg.targetdir}/install"', '{COPYDIR} "' .. root .. '/install" "%{cfg.targetdir}/install"', '{COPYDIR} "' .. root .. '/python" "%{cfg.targetdir}/python"', '{COPYDIR} "' .. root .. '/examples" "%{cfg.targetdir}/examples"', '{COPYDIR} "' .. root .. '/tutorials" "%{cfg.targetdir}/tutorials"' }
     elseif name == "ScapsLabTests" then
         defines { "SCAPS_BOUNDARY_PROBE" }
@@ -95,7 +96,7 @@ for _, name in ipairs { "ScapsLab", "ScapsLabTests", "ScapsLabHeadless" } do
     filter "system:windows"
         defines { "DS_PLATFORM_WINDOWS" }
         systemversion "latest"
-        buildoptions { "/utf-8", "/fp:precise" }
+        buildoptions { "/utf-8", "/fp:precise", "/bigobj" }
     filter "configurations:Debug"
         defines { "DS_DEBUG" }
         runtime "Debug"

@@ -1,7 +1,37 @@
 #include "Domain/CapLabBundleImport.hpp"
+#include "Domain/CapLabSourceOperations.hpp"
 #include "CapLabCommands.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
 #include "Domain/CapLabIS.hpp"
+#include "Domain/CapLabProjectTree.hpp"
+#include "sst/plotlab/host/GraphExportUi.hpp"
 namespace SST::Prototypes::CapLab {
+GraphExportSource CapLabGraphExportSource(CapLabWorkflow& state,pl::Id graph) {
+    const auto require=[owner=&state,handle=state.workspace.active]() -> Project& {
+        if(owner->workspace.active!=handle)throw std::invalid_argument("The active project changed; select its graph before exporting");
+        return owner->Document().project;
+    };
+    auto source=EngineGraphExportSource(require().engine,graph);
+    source.settings=[require,graph]{return EngineGraphExportSource(require().engine,graph).settings();};
+    source.snapshot=[require,graph](std::array<double,2> size){return EngineGraphExportSource(require().engine,graph).snapshot(size);};
+    source.validateDestination=[require,graph](const auto& destination){EngineGraphExportSource(require().engine,graph).validateDestination(destination);};
+    source.store=[require,owner=&state](const sst::ui::plot::ExportOptions& options){
+        auto& p=require();const auto& stored=std::get<pl::Folder>(p.engine->object(p.engine->root()).data).exportOptions;
+        if(stored && *stored==options)return;
+        if(p.engine.use_count()>1)p.engine=CloneEngine(*p.engine);
+        StoreGraphExportSettings(*p.engine,options);owner->Document().Changed();
+    };
+    source.clear=[require,owner=&state]{
+        auto& p=require();if(!std::get<pl::Folder>(p.engine->object(p.engine->root()).data).exportOptions)return;
+        if(p.engine.use_count()>1)p.engine=CloneEngine(*p.engine);
+        ClearGraphExportSettings(*p.engine);owner->Document().Changed();
+    };
+    source.clearView=[require,owner=&state]{
+        auto& p=require();if(p.engine.use_count()>1)p.engine=CloneEngine(*p.engine);
+        ClearPlotViewSettings(*p.engine);owner->view={};owner->graphViews.clear();owner->Document().Changed();
+    };
+    return source;
+}
 namespace {
 class RequestCommand final : public ICommand {
 public:
@@ -9,6 +39,8 @@ public:
     Result<void> Execute(CommandContext &context) override {
         DocumentRequested event; event.operation = operation;
         if (const auto *path = context.TryGet<Path>("path")) event.target = *path;
+        if (const auto *paths = context.TryGet<std::vector<Path>>("paths")) event.sources = *paths;
+        if (const auto *recursive = context.TryGet<bool>("recursive")) event.recursive = *recursive;
         bus->Queue(event); return {};
     }
     std::string Description() const override { return "CapLab document operation"; }
@@ -16,26 +48,160 @@ private:
     Ref<EventBus> bus;
     Operation operation;
 };
+class WorkspaceCommand final : public ICommand {
+public:
+    explicit WorkspaceCommand(CapLabWorkflow &state) : state(state) {}
+    Result<void> Execute(CommandContext &context) override {
+        const auto *request=context.TryGet<Json>("request");
+        if (!request) return StructuredError{ErrorCategory::Validation,Severity::Error,"Missing workspace request","Expected JSON request.","Supply operation.","CapLab","caplab.workspace"};
+        return state.WorkspaceRequest(*request);
+    }
+    std::string Description() const override { return "CapLab workspace"; }
+private:
+    CapLabWorkflow &state;
+};
 class CancelCommand final : public ICommand {
 public:
     explicit CancelCommand(CapLabWorkflow &state) : state(state) {}
     Result<void> Execute(CommandContext &) override {
         if (state.activeJob && !state.jobs->RequestCancel(state.activeJob))
             return StructuredError{ErrorCategory::Validation,Severity::Error,"Nothing to cancel","The job has already stopped.","Review or discard its draft.","CapLab","caplab.not_running"};
-        state.analysisDraft.reset(); return {};
+        state.analysisDraft.reset(); state.sourceDraft.reset(); state.sourceDiff=nullptr; return {};
     }
     std::string Description() const override {return "Cancel CapLab operation/discard draft";}
 private:
     CapLabWorkflow &state;
 };
-class AnalysisChange final : public ICommand {
+// Match ScapsLab's JSON patch Undo pattern: keep only changed domain leaves.
+// PlotLab operation snapshots already share immutable engine Objects/column arrays.
+std::size_t JsonBytes(const Json &j) {
+    std::size_t n=sizeof(Json);
+    if (j.is_string()) n+=j.get_ref<const std::string&>().capacity();
+    else if (j.is_array()) {n+=j.get_ref<const Json::array_t&>().capacity()*sizeof(Json); for(const auto &v:j)n+=JsonBytes(v);}
+    else if (j.is_object()) for(auto it=j.begin();it!=j.end();++it)n+=64+it.key().capacity()+JsonBytes(it.value());
+    return n;
+}
+class ProjectCommand : public ICommand {
+protected:
+    Project before,after;
+    static constexpr std::array<Json Project::*,7> fields={&Project::measurements,&Project::historical,&Project::imports,&Project::analyses,&Project::defects,&Project::circuits,&Project::comparisons};
+    std::array<Json,7> forward,backward;
+    std::size_t bytes=sizeof(ProjectCommand);
+    void Compact() {
+        for(std::size_t i=0;i<fields.size();++i) {
+            const auto field=fields[i];
+            forward[i]=Json::diff(before.*field,after.*field);
+            backward[i]=Json::diff(after.*field,before.*field);
+            before.*field=nullptr; after.*field=nullptr;
+            bytes+=JsonBytes(forward[i])+JsonBytes(backward[i]);
+        }
+        for(const auto *p:{&before,&after}) {
+            const auto &other=p==&before?after:before;
+            bytes+=p->samples.capacity()*sizeof(Sample)+p->sweeps.capacity()*sizeof(FrequencySweep);
+            for(const auto &sample:p->samples)bytes+=sample.name.capacity()+JsonBytes(sample.metadata);
+            for(const auto &[id,source]:p->sources) {
+                bytes+=sizeof(source)+64+source.rows.capacity()*sizeof(std::size_t);
+                const auto peer=other.sources.find(id);
+                if(source.provenance && (peer==other.sources.end() || source.provenance!=peer->second.provenance))bytes+=JsonBytes(*source.provenance);
+                if(source.encoded && (peer==other.sources.end() || source.encoded!=peer->second.encoded))for(const auto &[key,value]:*source.encoded)bytes+=64+key.capacity()+value.capacity();
+            }
+            for(const auto &[name,profile]:p->importProfiles)bytes+=128+name.capacity()+JsonBytes(profile.options)+(profile.encodedOptions?profile.encodedOptions->capacity():0);
+            // Charge changed Objects/arrays; unchanged immutable Objects stay shared with the document.
+            for(const auto &[id,object]:p->engine->objects()) {
+                bytes+=64; // Snapshot map entry.
+                const auto peer=other.engine->objects().find(id);
+                if(peer!=other.engine->objects().end() && peer->second==object)continue;
+                bytes+=sizeof(pl::Object)+object->name.capacity();
+                if(const auto *column=std::get_if<pl::Column>(&object->data))
+                    std::visit([&](const auto &values){bytes+=values.capacity()*sizeof(typename std::decay_t<decltype(values)>::value_type);},column->values);
+                if(const auto *sheet=std::get_if<pl::Worksheet>(&object->data))bytes+=sheet->rows.capacity()*sizeof(pl::Id);
+            }
+        }
+    }
+    void Restore(Project &current,bool redo) const {
+        Project next=redo?after:before;
+        const auto &patches=redo?forward:backward;
+        // Finish allocations before moving unchanged DOMs, so failed patching is atomic.
+        for(std::size_t i=0;i<fields.size();++i)
+            if(!patches[i].empty())next.*fields[i]=(current.*fields[i]).patch(patches[i]);
+        for(std::size_t i=0;i<fields.size();++i)
+            if(patches[i].empty())std::swap(next.*fields[i],current.*fields[i]);
+        current=std::move(next);
+    }
+public:
+    std::size_t ByteSize() const noexcept override {return bytes;}
+};
+class PlotChange final : public ICommand {
+public:
+    explicit PlotChange(CapLabWorkflow& state) : state(state), document(state.workspace.active) {}
+    Result<void> Execute(CommandContext& context) override {
+        try {
+            const auto* edit=context.TryGet<sst::ui::plot::PlotEdit>("plot.edit");
+            const auto* layerId=context.TryGet<pl::Id>("plot.layer");
+            if (!edit || !layerId || state.closeRequested) throw std::invalid_argument("Missing typed plot edit or pending close");
+            layer=*layerId; gesture=edit->gesture;
+            before=state.Document().project.engine; after=CloneEngine(*before);
+            auto operation=pl::editPlot(*after,layer,*edit); operation.apply(*after); bytes=operation.storedBytes();
+            return Restore(after);
+        } catch (const std::exception& e) { return StructuredError{ErrorCategory::Validation,Severity::Error,"Plot edit failed",e.what(),{},"CapLab","plot.edit.invalid"}; }
+    }
+    Result<void> Undo(CommandContext&) override { return Restore(before); }
+    Result<void> Redo(CommandContext&) override { return Restore(after); }
+    bool IsUndoable() const noexcept override { return true; }
+    std::string Description() const override { return "Edit axes / legend / series"; }
+    std::size_t ByteSize() const noexcept override { return sizeof(*this)+bytes+(before->objects().size()+after->objects().size())*64; }
+    bool CanMerge(const ICommand& other) const noexcept override {
+        const auto* next=dynamic_cast<const PlotChange*>(&other);
+        return gesture && next && &state==&next->state && document==next->document && layer==next->layer && gesture==next->gesture;
+    }
+    Result<void> Merge(std::unique_ptr<ICommand> other) override { auto& next=static_cast<PlotChange&>(*other);after=std::move(next.after);bytes+=next.bytes;return {}; }
+private:
+    Result<void> Restore(const Ref<pl::Project>& engine) {
+        if (document!=state.workspace.active) return StructuredError{ErrorCategory::Validation,Severity::Error,"Activate the figure's project",{}, {},"CapLab","plot.edit.document"};
+        state.Document().project.engine=engine;
+        const auto graph=engine->object(layer).parent;
+        state.graphViews[graph]=std::get<pl::Layer>(engine->object(layer).data).view;
+        state.graphViews[graph].visibility.clear();
+        if (graph==state.Document().project.graph) state.view=state.graphViews[graph];
+        state.Changed(false); return {};
+    }
+    CapLabWorkflow& state;
+    std::uint64_t document, gesture=0;
+    pl::Id layer=0;
+    std::size_t bytes=0;
+    Ref<pl::Project> before,after;
+};
+class TreeCommand final : public ProjectCommand {
+public:
+    TreeCommand(CapLabWorkflow &state, bool selection) : state(state), selection(selection) {}
+    Result<void> Execute(CommandContext &context) override {
+        try {
+            const auto *edit=context.TryGet<Json>("edit");
+            if (!edit) throw std::runtime_error("Missing tree request.");
+            if (selection) {state.Select(*edit); return {};}
+            if (state.closeRequested) throw std::runtime_error("Resolve pending close first.");
+            before=state.Document().project;
+            auto draft=state.EditSnapshot(); EditProjectTree(draft,*edit); after=std::move(draft);
+            state.Document().project=after; state.Changed(); Compact(); return {};
+        } catch (const std::exception &e) {
+            state.status=e.what(); return StructuredError{ErrorCategory::Validation,Severity::Error,"Project tree operation failed",e.what(),"Check stable IDs and metadata.","CapLab",selection ? "caplab.selection" : "caplab.tree"};
+        }
+    }
+    Result<void> Undo(CommandContext &) override {Restore(state.Document().project,false); state.Changed(); return {};}
+    Result<void> Redo(CommandContext &) override {Restore(state.Document().project,true); state.Changed(); return {};}
+    bool IsUndoable() const noexcept override {return !selection;}
+    std::string Description() const override {return selection ? "Select CapLab object" : "Edit CapLab project tree";}
+private:
+    CapLabWorkflow &state; bool selection; 
+};
+class AnalysisChange final : public ProjectCommand {
 public:
     AnalysisChange(CapLabWorkflow &state, bool area) : state(state), area(area) {}
     Result<void> Execute(CommandContext &context) override {
         try {
-            before = state.document.project;
+            before = state.Document().project;
             if (area) {
-                auto draft = Parse(Serialize(before));
+                auto draft = state.EditSnapshot();
                 const auto *id = context.TryGet<pl::Id>("sample_id"); const auto *value = context.TryGet<double>("area_m2");
                 if (!id || !value) throw std::runtime_error("Missing area settings.");
                 Optional(Json(*value)); bool found = false;
@@ -48,54 +214,92 @@ public:
                 if (!found) throw std::runtime_error("Missing sample.");
                 RefreshAnalyses(draft); after = std::move(draft);
             } else {
-                if (!state.analysisDraft || state.analysisRevision != state.document.revision) throw std::runtime_error("Stale analysis discarded.");
+                if (!state.analysisDraft || state.analysisRevision != state.Document().revision) throw std::runtime_error("Stale analysis discarded.");
                 after = *state.analysisDraft; Validate(after);
             }
-            state.document.project = after; state.Changed(); state.analysisDraft.reset(); return {};
+            state.Document().project = after; state.Changed(area); state.analysisDraft.reset(); Compact(); return {};
         } catch (const std::exception &e) {
             state.status=e.what(); return StructuredError{ErrorCategory::Validation,Severity::Error,"Analysis failed",e.what(),"Check analysis settings.","CapLab","caplab.analysis"};
         }
     }
-    Result<void> Undo(CommandContext &) override { state.document.project=before; state.Changed(); return {}; }
-    Result<void> Redo(CommandContext &) override { state.document.project=after; state.Changed(); return {}; }
+    Result<void> Undo(CommandContext &) override { Restore(state.Document().project,false); state.Changed(area); return {}; }
+    Result<void> Redo(CommandContext &) override { Restore(state.Document().project,true); state.Changed(area); return {}; }
     bool IsUndoable() const noexcept override { return true; }
     std::string Description() const override { return area ? "Change sample area" : "Accept analysis"; }
 private:
-    CapLabWorkflow &state; bool area; Project before, after;
+    CapLabWorkflow &state; bool area; 
 };
-class DefectChange final : public ICommand {
+class DefectChange final : public ProjectCommand {
 public:
     DefectChange(CapLabWorkflow &state, bool circuit=false, bool measurement=false) : state(state), circuit(circuit), measurement(measurement) {}
     Result<void> Execute(CommandContext &context) override {
         try {
             const auto *edit=context.TryGet<Json>("edit");
             if (!edit) throw std::runtime_error("Missing defect edit.");
-            before=state.document.project;
-            auto draft=Parse(Serialize(before));
+            before=state.Document().project;
+            auto draft=state.EditSnapshot();
             if (measurement) DeleteMeasurement(draft,edit->at("measurement_id").get<pl::Id>()); else if (circuit) EditCircuit(draft,*edit); else EditDefect(draft,*edit); RefreshAnalyses(draft); after=std::move(draft);
-            state.document.project=after; state.Changed(); return {};
+            state.Document().project=after; state.Changed(); Compact(); return {};
         } catch (const std::exception &e) {
             state.status=e.what(); return StructuredError{ErrorCategory::Validation,Severity::Error,measurement ? "Measurement removal failed" : circuit ? "Circuit edit failed" : "Defect edit failed",e.what(),"Check input and sample.","CapLab",measurement ? "caplab.measurement" : circuit ? "caplab.circuit" : "caplab.defect"};
         }
     }
-    Result<void> Undo(CommandContext &) override {state.document.project=before; state.Changed(); return {};}
-    Result<void> Redo(CommandContext &) override {state.document.project=after; state.Changed(); return {};}
+    Result<void> Undo(CommandContext &) override {Restore(state.Document().project,false); state.Changed(); return {};}
+    Result<void> Redo(CommandContext &) override {Restore(state.Document().project,true); state.Changed(); return {};}
     bool IsUndoable() const noexcept override {return true;}
     std::string Description() const override {return measurement ? "Delete measurement" : circuit ? "Edit circuit" : "Edit defect";}
 private:
-    CapLabWorkflow &state; bool circuit,measurement; Project before,after;
+    CapLabWorkflow &state; bool circuit,measurement; 
 };
-class ImportCommand final : public ICommand {
+class ImportCommand final : public ProjectCommand {
 public:
     explicit ImportCommand(CapLabWorkflow &state) : state(state) {}
-    Result<void> Execute(CommandContext &) override {
+    Result<void> Execute(CommandContext &context) override {
         try {
-            if (!state.preview || state.previewRevision != state.document.revision)
+            if (state.previewRevision != state.Document().revision)
                 throw std::runtime_error("Preview is stale; import the file again.");
-            if (state.preview->contains("samples")) bundle.emplace(state.document.project,*state.preview);
-            else change.emplace(state.document.project, *state.preview, state.temperature,
-                state.templates.find("caplab.cf", 1));
-            state.Changed(); state.preview.reset(); state.status = "Imported."; state.failure.reset();
+            before=state.Document().project;
+            auto draft=state.EditSnapshot();
+            const auto *requestedTarget=context.TryGet<pl::Id>("target_sample_id");
+            auto target=requestedTarget ? *requestedTarget : state.importTargetSample;
+            if (const auto *name=context.TryGet<std::string>("target_sample_name"); name && !name->empty()) {
+                if (target) throw std::runtime_error("Choose a target sample ID or a new sample name, not both.");
+                EditProjectTree(draft,{{"action","create_sample"},{"name",*name}}); target=draft.samples.back().id;
+                const auto options=state.importOptions;
+                if (options.contains("area_m2")) EditProjectTree(draft,{{"action","sample_metadata"},{"sample_id",target},{"area_m2",options.at("area_m2")}});
+            }
+            if (target) FindSample(draft,target);
+            auto append = [&](const Json &preview, std::optional<double> temperature) {
+                ConfirmMetadata(preview,state.metadataConfirmed);
+                std::set<pl::Id> original;
+                for (const auto &s:draft.samples) original.insert(s.id);
+                if (preview.contains("samples")) { BundleChange change(draft,preview); }
+                else { ImportChange change(draft,preview,temperature,CFTemplate{}); }
+                if (target) {
+                    if (preview.contains("samples") && !preview.value("historical",Json::array()).empty())
+                        throw std::runtime_error("Historical bundles retain their own samples; move measurements explicitly after import.");
+                    std::vector<pl::Id> measurements;
+                    for (const auto &m:draft.measurements) if (!original.contains(m.at("sample_id").get<pl::Id>())) measurements.push_back(m.at("id"));
+                    for (const auto &m:draft.sweeps) if (!original.contains(m.sample_id)) measurements.push_back(m.id);
+                    if (!measurements.empty()) MoveMeasurements(draft,measurements,target);
+                    std::erase_if(draft.samples,[&](const auto &s) {return !original.contains(s.id);});
+                }
+            };
+            if (state.sourcePreviews.empty()) {
+                if (!state.preview) throw std::runtime_error("No import preview.");
+                append(*state.preview,state.temperature);
+            } else {
+                if (state.selectedSources.empty()) throw std::runtime_error("Select at least one readable source.");
+                for (int index : state.selectedSources) {
+                    const auto &item=state.sourcePreviews.at(index);
+                    if (!item.value || item.error) throw std::runtime_error("Selected source has a preview error: "+item.source.path.Utf8());
+                    append(*item.value,index==state.previewSourceIndex ? state.temperature :
+                        index<static_cast<int>(state.sourceTemperatures.size()) ? state.sourceTemperatures[index] :
+                        item.value->contains("samples") ? std::nullopt : Optional(item.value->at("temperature_K")));
+                }
+            }
+            Validate(draft); after=std::move(draft);
+            state.Document().project=after; state.Changed(); state.ClearPreview(); state.status="Imported."; state.failure.reset(); Compact();
             return {};
         } catch (const std::exception &e) {
             state.status = e.what();
@@ -104,18 +308,85 @@ public:
             return *state.failure;
         }
     }
-    Result<void> Undo(CommandContext &) override { if (bundle) bundle->Undo(); else change->Undo(); state.Changed(); return {}; }
-    Result<void> Redo(CommandContext &) override { if (bundle) bundle->Redo(); else change->Redo(); state.Changed(); return {}; }
+    Result<void> Undo(CommandContext &) override { Restore(state.Document().project,false); state.Changed(); return {}; }
+    Result<void> Redo(CommandContext &) override { Restore(state.Document().project,true); state.Changed(); return {}; }
     std::string Description() const override { return "Import measurements"; }
     bool IsUndoable() const noexcept override { return true; }
 private:
     CapLabWorkflow &state;
-    std::optional<ImportChange> change;
-    std::optional<BundleChange> bundle;
+    
 };
+class SourceCommand final : public ProjectCommand {
+public:
+    SourceCommand(CapLabWorkflow &state, bool profile) : state(state), profile(profile) {}
+    Result<void> Execute(CommandContext &context) override {
+        try {
+            before=state.Document().project;
+            if (profile) {
+                const auto *request=context.TryGet<Json>("request");
+                if (!request) throw std::runtime_error("Missing profile request.");
+                auto draft=state.EditSnapshot(); const std::string name=request->at("name");
+                if (request->at("action")=="save") {
+                    const auto settings=state.importOptions;
+                    if (!settings.is_object()) throw std::runtime_error("Parser options must be a JSON object.");
+                    ImportProfile options; options.parser.decimal=state.decimal; options.options=settings;
+                    draft.importProfiles[name]=std::move(options);
+                } else if (request->at("action")=="load") {
+                    const auto &options=draft.importProfiles.at(name);
+                    state.importOptions=options.options; state.decimal=options.parser.decimal;
+                    state.ClearPreview(); return {};
+                } else if (request->at("action")=="delete") {
+                    if (!draft.importProfiles.erase(name)) throw std::runtime_error("Unknown format profile.");
+                } else throw std::runtime_error("Unknown profile action.");
+                Validate(draft);
+                after=std::move(draft);
+            } else {
+                if (!state.sourceDraft || state.sourceRevision!=state.Document().revision) throw std::runtime_error("Stale source diff; refresh preview.");
+                if (!state.sourceRelink) ConfirmMetadata(state.sourceDiff.at("import_preview"),state.sourceMetadataConfirmed);
+                after=*state.sourceDraft; Validate(after);
+            }
+            inputChange=!profile && !state.sourceRelink;
+            changed=true; state.Document().project=after; state.Changed(inputChange);
+            if (profile) ++state.profileRevision;
+            if (!profile) {state.sourceDraft.reset(); state.sourceDiff=nullptr;}
+            Compact();
+            return {};
+        } catch (const std::exception &e) {
+            state.status=e.what(); return StructuredError{ErrorCategory::Validation,Severity::Error,"Source operation failed",e.what(),"Review source settings and diff.","CapLab",profile ? "caplab.profile" : "caplab.source"};
+        }
+    }
+    Result<void> Undo(CommandContext &) override {Restore(state.Document().project,false); state.Changed(inputChange); if (profile) ++state.profileRevision; return {};}
+    Result<void> Redo(CommandContext &) override {Restore(state.Document().project,true); state.Changed(inputChange); if (profile) ++state.profileRevision; return {};}
+    bool IsUndoable() const noexcept override {return changed;}
+    std::string Description() const override {return profile ? "Save import profile" : "Accept source change";}
+private:
+    CapLabWorkflow &state; bool profile,changed=false,inputChange=false; 
+};
+}
+Result<void> ExecuteCapLabPlotEdit(CapLabWorkflow& state, pl::Id layer, const sst::ui::plot::PlotEdit& edit) {
+    if(edit.kind==sst::ui::plot::PlotEditKind::DetailsDefault) return SavePlotDetailsDefault(edit);
+    if(edit.kind==sst::ui::plot::PlotEditKind::AxisDefault && edit.axis) return SavePlotAxisDefault(edit.side,*edit.axis);
+    CommandContext context; context.Set("plot.layer",layer);context.Set("plot.edit",edit);
+    auto result=state.commands->Execute(CommandID{"caplab.plot_edit"},std::move(context));
+    return result ? Result<void>{} : Result<void>{result.Error()};
 }
 void RegisterCommands(Ref<CommandRegistry> registry, Ref<EventBus> bus, CapLabWorkflow &state) {
     registry->SetUndoStack(state.undo); state.commands = registry;
+    const auto plot=registry->Register({CommandID{"caplab.plot_edit"},"Edit axes / legend / series","CapLab","",{},CommandFlags::Undoable},[&state](CommandContext&) {return CreateUnique<PlotChange>(state);});
+    if (!plot) throw std::runtime_error(plot.Error().technicalDetails);
+    for (bool profile:{false,true}) {
+        const auto registered=registry->Register({CommandID{profile ? "caplab.profile" : "caplab.accept_source"},profile ? "Format profiles" : "Accept source diff","CapLab","",{},CommandFlags::Undoable},
+            [&state,profile](CommandContext &) {return CreateUnique<SourceCommand>(state,profile);});
+        if (!registered) throw std::runtime_error(registered.Error().technicalDetails);
+    }
+    for (bool selection:{false,true}) {
+        const auto result=registry->Register({CommandID{selection ? "caplab.select" : "caplab.tree"},selection ? "Select CapLab object" : "Edit project tree","CapLab","",{},selection ? CommandFlags::None : CommandFlags::Undoable},
+            [&state,selection](CommandContext &) {return CreateUnique<TreeCommand>(state,selection);});
+        if (!result) throw std::runtime_error(result.Error().technicalDetails);
+    }
+    const auto workspace=registry->Register({CommandID{"caplab.workspace"},"CapLab workspace","CapLab"},
+        [&state](CommandContext &) { return CreateUnique<WorkspaceCommand>(state); });
+    if (!workspace) throw std::runtime_error(workspace.Error().technicalDetails);
     auto cancel=registry->Register({CommandID{"caplab.cancel"},"Cancel / discard draft","CapLab"},
         [&state](CommandContext &) {return CreateUnique<CancelCommand>(state);});
     if (!cancel) throw std::runtime_error(cancel.Error().technicalDetails);
@@ -135,11 +406,18 @@ void RegisterCommands(Ref<CommandRegistry> registry, Ref<EventBus> bus, CapLabWo
     }
     for (const auto &[id, name, operation] : {
         std::tuple{"app.open", "Open project or import measurements", Operation::OpenOrImport},
+        std::tuple{"caplab.new", "New CapLab project", Operation::New},
+        std::tuple{"caplab.close", "Close CapLab project", Operation::Close},
+        std::tuple{"caplab.save_as", "Save CapLab project as", Operation::SaveAs},
         std::tuple{"caplab.save", "Save CapLab project", Operation::Save},
         std::tuple{"caplab.analyze", "Analyze CapLab data", Operation::Analyze},
+        std::tuple{"caplab.plot", "Compare stored CapLab data", Operation::Plot},
         std::tuple{"caplab.preview", "Import measurements", Operation::Preview},
+        std::tuple{"caplab.preview_folder", "Import measurement folders", Operation::PreviewFolder},
+        std::tuple{"caplab.reimport", "Preview re-import", Operation::Reimport},
+        std::tuple{"caplab.relink", "Relink moved source", Operation::Relink},
         std::tuple{"caplab.open", "Open CapLab project", Operation::Open},
-        std::tuple{"caplab.export", "Export CSV / XLSX / PNG", Operation::Export}}) {
+        std::tuple{"caplab.export", "Export CSV / XLSX / PNG / SVG / PDF", Operation::Export}}) {
         auto result = registry->Register({CommandID{id}, name, "CapLab"},
             [bus, operation](CommandContext &) { return CreateUnique<RequestCommand>(bus, operation); });
         if (!result) throw std::runtime_error(result.Error().technicalDetails);

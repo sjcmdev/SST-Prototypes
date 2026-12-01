@@ -1,24 +1,63 @@
+#include "sst/plotlab/host/PlotEditing.hpp"
+#include "sst/plotlab/host/GraphExportUi.hpp"
 #include "Core/dspch.hpp"
 #include "Presentation/CapLabPrototypePanel.hpp"
 #include "Core/Presentation/TreeKeyboard.hpp"
 #include "Presentation/SelectionLabel.hpp"
+#include "Domain/CapLabCompare.hpp"
 #include <imgui.h>
+#include "Core/Presentation/Panels/ImportSourceList.hpp"
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
 #include <cstdlib>
+#include <cstdio>
 namespace SST::Prototypes::CapLab {
 void CapLabPrototypePanel::RenderImport() {
-    auto &doc = state->document;
-    ImGui::Text("%s%s", doc.path.Empty() ? "Untitled" : doc.path.Utf8().c_str(), doc.dirty ? " (unsaved)" : "");
+    auto &formats=state->Document().project.importProfiles;
+    if (!savedFormat.empty() && !formats.contains(savedFormat)) savedFormat.clear();
+    if (sst::ui::widgets::BeginCombo("Saved format",savedFormat.empty() ? "Custom controls" : savedFormat.c_str())) {
+        if (ImGui::Selectable("Custom controls",savedFormat.empty())) {savedFormat.clear(); state->ClearPreview();}
+        for (const auto &[name,value]:formats) {
+            ImGui::PushID(name.c_str());
+            if (ImGui::Selectable(name.c_str(),name==savedFormat)) {
+                CommandContext context; context.Set("request",Json{{"action","load"},{"name",name}});
+                if (commands->Execute(CommandID{"caplab.profile"},std::move(context))) savedFormat=name;
+            }
+            ImGui::PopID();
+        }
+        sst::ui::widgets::EndCombo();
+    }
+    if (sst::ui::widgets::BeginCombo("Target sample",SelectionLabel(state->Document().project,state->importTargetSample,"Create new samples").c_str())) {
+        if (ImGui::Selectable("Create new samples",!state->importTargetSample)) state->importTargetSample=0;
+        for (const auto &s:state->Document().project.samples) {
+            ImGui::PushID(std::to_string(s.id).c_str());
+            if (ImGui::Selectable(s.name.c_str(),s.id==state->importTargetSample)) state->importTargetSample=s.id;
+            ImGui::PopID();
+        }
+        sst::ui::widgets::EndCombo();
+    }
+    auto &doc = state->Document();
+    static char targetSampleName[256]="";
+    if (!state->importTargetSample) sst::ui::widgets::Text("New sample name (empty = per source)",targetSampleName,sizeof(targetSampleName));
+    auto confirmImport=[&] {
+        CommandContext context;
+        if (!state->importTargetSample && targetSampleName[0]) context.Set("target_sample_name",std::string(targetSampleName));
+        (void)commands->Execute(CommandID{"caplab.import"},std::move(context));
+    };
+    ImGui::Text("%s%s", !doc.path.has_value() ? "Untitled" : doc.path->Utf8().c_str(), doc.IsDirty() ? " (unsaved)" : "");
     ImGui::SeparatorText("Import settings and metadata");
+    Json options=Json::object();
+    const bool custom=savedFormat.empty();
+    if (!custom) options=formats.at(savedFormat).options;
+    if (custom) {
     bool comma = state->decimal == ',';
     if (sst::ui::widgets::Checkbox("Decimal comma (semicolon/whitespace columns)", &comma)) state->decimal = comma ? ',' : '.';
-    static int profile = 1;
-    const char *profiles[] = {"Lab AS Cp/Rp (SI)", "Lab AS Cp/Rp (mapped)", "Converted AS C/G", "ProPho DL/CV", "Lab CV", "Lab DLCP raw", "Lab IS Z", "Lab IS C/G", "Lab IS Cp/Rp", "SCAPS .cf", "SCAPS .cv", "ProPho manifest / project"};
-    const char *keys[] = {"", "lab_as_cp_rp", "converted_as_c_g", "propho_dl", "lab_cv", "lab_dlcp_raw", "lab_is_z", "lab_is_c_g", "lab_is_cp_rp", "scaps_cf", "scaps_cv", "propho_json"};
+    static int profile = 0;
+    const char *profiles[] = {"Automatic (file extension)", "Lab AS Cp/Rp (mapped)", "Converted AS C/G", "ProPho DL/CV", "Lab CV", "Lab DLCP raw", "Lab IS Z", "Lab IS C/G", "Lab IS Cp/Rp", "SCAPS .cf", "SCAPS .cv", "ProPho manifest / project"};
+    const char *keys[] = {"auto", "lab_as_cp_rp", "converted_as_c_g", "propho_dl", "lab_cv", "lab_dlcp_raw", "lab_is_z", "lab_is_c_g", "lab_is_cp_rp", "scaps_cf", "scaps_cv", "propho_json"};
     if (state->preview && !state->importOptions.empty()) {
-        const auto importedProfile=Json::parse(state->importOptions).value("profile",std::string{});
-        for (int i=1;i<IM_ARRAYSIZE(keys);++i) if (importedProfile==keys[i]) profile=i;
+        const auto importedProfile=state->importOptions.value("profile",std::string{});
+        for (int i=0;i<IM_ARRAYSIZE(keys);++i) if (importedProfile==keys[i]) profile=i;
     }
     static int mapping[5] = {1,2,3,4,5}, unitChoice[5] = {}, sign = -1, amplitude = 0, asVariant = -1;
     static bool areaKnown = false, temperatureKnown = false, frequencyKnown = false, biasKnown = false, optionalG = false, columnTF = false, maxKnown = false, maxConstant = false;
@@ -27,13 +66,12 @@ void CapLabPrototypePanel::RenderImport() {
     static int excludeRow = 0;
     static std::vector<int> excluded;
     if (sst::ui::widgets::Combo("Import profile", &profile, profiles, IM_ARRAYSIZE(profiles))) {
-        state->preview.reset();
+        state->ClearPreview();
         for (int i=0;i<5;++i) { mapping[i]=i+1; unitChoice[i]=0; }
         excluded.clear();
     }
-    Json options = Json::object();
+    options["profile"] = keys[profile];
     if (profile) {
-        options["profile"] = keys[profile];
         sst::ui::widgets::Checkbox("Area known", &areaKnown);
         if (areaKnown) { sst::ui::widgets::Double("Area (mm2)", &area, .01f, "%.6g"); options["area_m2"] = area * 1e-6; }
         sst::ui::widgets::Checkbox("Confirm temperature", &temperatureKnown);
@@ -43,7 +81,7 @@ void CapLabPrototypePanel::RenderImport() {
         sst::ui::widgets::Checkbox("Confirm bias", &biasKnown);
         if (biasKnown) { sst::ui::widgets::Double("Bias (V)", &bias, .01f, "%.6g"); options["bias_V"] = bias; }
         if (profile == 11) {
-            sst::ui::widgets::Text("Manifest base directory (empty = manifest directory)", baseDir, sizeof(baseDir));
+            sst::ui::widgets::Text("Manifest base directory (empty = automatic)", baseDir, sizeof(baseDir));
             if (baseDir[0]) options["base_dir"] = baseDir;
             sst::ui::widgets::Combo("AS columns in manifest / project", &asVariant, "Cp / Rp\0C / G\0");
             if (asVariant >= 0) options["as_profile"] = asVariant ? "converted_as_c_g" : "lab_as_cp_rp";
@@ -95,18 +133,101 @@ void CapLabPrototypePanel::RenderImport() {
             ImGui::Text("Excluded source rows: %s",options["exclude_rows"].dump().c_str());
         }
     }
+    if (ImGui::TreeNode("Filename / folder candidates")) {
+        ImGui::TextWrapped("Rules use {stem_0}, {folder_0}, {parent_folder_0} or custom variables. Candidates never override a header automatically.");
+        sst::ui::widgets::Text("Token delimiter",variableDelimiter,sizeof(variableDelimiter));
+        sst::ui::widgets::Text("Sample name rule",sampleRule,sizeof(sampleRule));
+        sst::ui::widgets::Text("Treatment rule",treatmentRule,sizeof(treatmentRule));
+        sst::ui::widgets::Text("Temperature rule (K)",temperatureRule,sizeof(temperatureRule));
+        sst::ui::widgets::Text("Frequency rule (Hz)",frequencyRule,sizeof(frequencyRule));
+        sst::ui::widgets::Text("Bias rule (V)",biasRule,sizeof(biasRule));
+        sst::ui::widgets::Text("Custom variables (JSON)",variableRules,sizeof(variableRules));
+        sst::ui::widgets::Checkbox("Use filename / folder candidates",&useMetadataCandidates);
+        ImGui::TreePop();
+    }
+    options["variable_delimiter"]=variableDelimiter;
+    options["use_metadata_candidates"]=useMetadataCandidates;
+    const auto variables=Json::parse(variableRules,nullptr,false);
+    if (!variables.is_array()) ImGui::TextUnformatted("Custom variables must be a JSON array.");
+    else options["custom_variables"]=variables;
+    for (const auto &[field,rule]:{std::pair{"sample_name",sampleRule},{"treatment",treatmentRule},{"temperature_K",temperatureRule},{"frequency_Hz",frequencyRule},{"bias_V",biasRule}})
+        if (rule[0]) options["metadata_rules"][field]=rule;
+    } else ImGui::TextWrapped("Saved parser options: %s",options.dump().c_str());
+    const int selectedProfile=[&] {const auto key=options.value("profile",std::string{}); return key=="propho_json" ? 11 : 1;}();
+    sst::ui::widgets::Text("Format name",formatName,sizeof(formatName));
+    if (ImGui::Button("Save named format") && formatName[0]) {
+        state->importOptions=options;
+        CommandContext context; context.Set("request",Json{{"action","save"},{"name",formatName}});
+        (void)commands->Execute(CommandID{"caplab.profile"},std::move(context));
+    }
+    ImGui::SameLine(); ImGui::BeginDisabled(savedFormat.empty());
+    if (ImGui::Button("Delete named format")) {
+        CommandContext context; context.Set("request",Json{{"action","delete"},{"name",savedFormat}});
+        (void)commands->Execute(CommandID{"caplab.profile"},std::move(context)); savedFormat.clear();
+    }
+    ImGui::EndDisabled();
     if (ImGui::Button("Read import preview...")) {
-        state->importOptions = profile ? options.dump() : "";
-        (void)commands->Execute(CommandID{"caplab.preview"});
+        state->importOptions = options;
+        CommandContext c; c.Set("recursive",state->recursiveImport);
+        (void)commands->Execute(CommandID{"caplab.preview"},std::move(c));
     }
     ImGui::SameLine();
+    if (ImGui::Button("Read folders...")) {
+        state->importOptions=options;
+        CommandContext c; c.Set("recursive",state->recursiveImport);
+        (void)commands->Execute(CommandID{"caplab.preview_folder"},std::move(c));
+    }
+    sst::ui::widgets::Checkbox("Include subfolders", &state->recursiveImport);
+    if (!state->sourcePreviews.empty() && ImGui::TreeNode("Series groups (T / f / bias / type)")) {
+        for (const auto &group:state->ImportGroups()) ImGui::TextWrapped("%s / %s; T=%s K; f=%s Hz; bias=%s V; %zu source blocks",
+            group.at("kind").get<std::string>().c_str(),group.at("variant").get<std::string>().c_str(),
+            group.at("temperature_K").dump().c_str(),group.at("frequency_Hz").dump().c_str(),
+            group.at("bias_V").dump().c_str(),group.at("sources").size());
+        ImGui::TreePop();
+    }
+    ImGui::TextUnformatted("Ctrl/Shift + click selects several sources. Confirm imports the selected sources as one Undo step.");
     if (ImGui::Button("Save project")) (void)commands->Execute(CommandID{"project.save"});
+    if (sst::ui::widgets::BeginCombo("Source measurement",SelectionLabel(doc.project,state->sourceMeasurement,"Select measurement").c_str())) {
+        auto choose=[&](pl::Id id) {ImGui::PushID(std::to_string(id).c_str()); if (ImGui::Selectable(SelectionLabel(doc.project,id).c_str(),state->sourceMeasurement==id)) state->sourceMeasurement=id; ImGui::PopID();};
+        for (const auto &m:doc.project.measurements) choose(m.at("id").get<pl::Id>());
+        for (const auto &m:doc.project.sweeps) choose(m.id);
+        sst::ui::widgets::EndCombo();
+    }
+    ImGui::BeginDisabled(!state->sourceMeasurement || state->activeJob!=0);
+    if (ImGui::Button("Preview re-import")) (void)commands->Execute(CommandID{"caplab.reimport"});
+    ImGui::SameLine(); if (ImGui::Button("Relink moved source...")) (void)commands->Execute(CommandID{"caplab.relink"});
+    ImGui::EndDisabled();
+    if (state->sourceDraft) {
+        const auto &diff=state->sourceDiff;
+        if (state->sourceRelink) ImGui::TextWrapped("Provenance only: %s",diff.at("source").get<std::string>().c_str());
+        else {
+            ImGui::Text("Rows: %zu -> %zu; changed cells: %zu",diff.at("old_rows").get<std::size_t>(),diff.at("new_rows").get<std::size_t>(),diff.at("changed_cells").get<std::size_t>());
+            ImGui::TextUnformatted(diff.at("grid_changed").get<bool>() ? "Grid changed: defect points require reassignment." : "Measurement and column IDs retained.");
+            if (diff.contains("cell_changes") && ImGui::TreeNode("Changed values (first 100)")) {
+                for (const auto &cell:diff.at("cell_changes")) ImGui::Text("%s [%s], row %zu: %s -> %s",
+                    cell.at("column").get<std::string>().c_str(),cell.at("unit").get<std::string>().c_str(),
+                    cell.at("row_index").get<std::size_t>()+1,cell.at("before").dump().c_str(),cell.at("after").dump().c_str());
+                ImGui::TreePop();
+            }
+            if (ImGui::TreeNode("Metadata diff")) {
+                ImGui::TextWrapped("Before: %s",diff.at("old_metadata").dump().c_str());
+                ImGui::TextWrapped("After: %s",diff.at("new_metadata").dump().c_str()); ImGui::TreePop();
+            }
+        }
+        sst::ui::widgets::Checkbox("Confirm metadata conflicts##source-diff",&state->sourceMetadataConfirmed);
+        ImGui::BeginDisabled(state->sourceRevision!=doc.revision || state->activeJob!=0);
+        if (ImGui::Button("Accept source diff (Undo)")) (void)commands->Execute(CommandID{"caplab.accept_source"});
+        ImGui::EndDisabled(); ImGui::SameLine();
+        if (ImGui::Button("Discard source diff")) {state->sourceDraft.reset(); state->sourceDiff=nullptr;}
+    }
+    auto renderDetails = [&] {
     if (state->preview) {
         const auto &preview = *state->preview;
         if (preview.contains("samples")) {
             ImGui::SeparatorText("Import preview");
             ImGui::TextWrapped("%s",preview.at("source").get<std::string>().c_str());
             if (preview.contains("base_dir")) ImGui::TextWrapped("Base directory: %s",preview.at("base_dir").get<std::string>().c_str());
+            if (ImGui::BeginChild("manifest-measurements", ImVec2(0, 300), ImGuiChildFlags_Borders)) {
             for (const auto &sample : preview.at("samples")) {
                 ImGui::Text("%s; area=%s m2",sample.at("name").get<std::string>().c_str(),sample.at("area_m2").dump().c_str());
                 for (const auto &m : sample.at("measurements")) {
@@ -114,6 +235,9 @@ void CapLabPrototypePanel::RenderImport() {
                     ImGui::Text("%s / %s; %zu rows; T=%s K; f=%s Hz",m.at("kind").get<std::string>().c_str(),
                         m.at("variant").get<std::string>().c_str(),m.at("source_rows").size(),
                         m.at("temperature_K").dump().c_str(),m.at("frequency_Hz").dump().c_str());
+                    ImGui::Text("Bias=%s V; group type=%s",m.at("bias_V").dump().c_str(),m.at("kind").get<std::string>().c_str());
+                    if (m.contains("metadata_candidates")) ImGui::TextWrapped("Filename / folder candidates: %s",m.at("metadata_candidates").dump().c_str());
+                    if (m.contains("metadata_conflicts") && !m.at("metadata_conflicts").empty()) ImGui::TextWrapped("Conflicts requiring confirmation: %s",m.at("metadata_conflicts").dump().c_str());
                     ImGui::TextWrapped("Header T=%s; filename T suggestion=%s. Header f=%s; filename f suggestion=%s.",
                         m.at("header_temperature_K").dump().c_str(),m.at("suggested_temperature_K").dump().c_str(),
                         m.at("header_frequency_Hz").dump().c_str(),m.at("suggested_frequency_Hz").dump().c_str());
@@ -126,19 +250,23 @@ void CapLabPrototypePanel::RenderImport() {
                     ImGui::PopID();
                 }
             }
+            }
+            ImGui::EndChild();
             if (!preview.at("historical").empty()) ImGui::TextUnformatted("Saved ProPho fits, results and selections will be imported as historical.");
             ImGui::TextWrapped("To correct metadata, mapping or units, change import fields and read preview again. Filename values are suggestions only.");
-            auto previousOptions=Json::parse(state->importOptions.empty() ? "{}" : state->importOptions);
-            if (profile!=11 && !previousOptions.contains("exclude_rows")) previousOptions["exclude_rows"]=Json::array();
+            auto previousOptions=state->importOptions;
+            if (selectedProfile!=11 && !previousOptions.contains("exclude_rows")) previousOptions["exclude_rows"]=Json::array();
+            if (selectedProfile!=11 && !options.contains("exclude_rows")) options["exclude_rows"]=Json::array();
             const bool settingsChanged = previousOptions != options || preview.value("decimal",std::string(1,state->decimal)) != std::string(1,state->decimal);
             if (ImGui::Button("Refresh preview with current fields")) {
                 const Path source{preview.at("source").get<std::string>()};
-                state->importOptions = options.dump(); state->Start(Operation::Preview,source);
+                state->importOptions = options; state->Start(Operation::Preview,{},state->previewInputs.empty() ? std::vector<Path>{source} : state->previewInputs,state->previewRecursive);
             }
             ImGui::BeginDisabled(settingsChanged);
-            if (ImGui::Button("Confirm import")) (void)commands->Execute(CommandID{"caplab.import"});
+            sst::ui::widgets::Checkbox("Confirm metadata conflicts",&state->metadataConfirmed);
+            if (ImGui::Button("Confirm import")) confirmImport();
             ImGui::EndDisabled();
-            ImGui::SameLine(); if (ImGui::Button("Discard preview")) state->preview.reset();
+            ImGui::SameLine(); if (ImGui::Button("Discard preview")) state->ClearPreview();
         } else {
         ImGui::SeparatorText("Import preview: lab Cp/Rp (SI)");
         ImGui::TextWrapped("%s", preview.at("source").get<std::string>().c_str());
@@ -148,7 +276,7 @@ void CapLabPrototypePanel::RenderImport() {
         ImGui::TextUnformatted("Confirm temperature below; filename is only a suggestion.");
         bool known = state->temperature.has_value();
         if (sst::ui::widgets::Checkbox("Temperature known", &known)) state->temperature = known ? std::optional<double>{300} : std::nullopt;
-        if (state->temperature) sst::ui::widgets::Double("Temperature (K)", &*state->temperature, .01f, "%.6g");
+        if (state->temperature) sst::ui::widgets::Double("Temperature (K)##legacy-preview", &*state->temperature, .01f, "%.6g");
         if (state->temperature && !preview.at("temperature_K").is_null() && *state->temperature != preview.at("temperature_K").get<double>())
             ImGui::TextWrapped("Temperature conflict: confirmation will override header T.");
         const auto columns = preview.at("columns").get<std::vector<std::vector<double>>>();
@@ -164,423 +292,339 @@ void CapLabPrototypePanel::RenderImport() {
             }
             ImGui::EndTable();
         }
-        if (ImGui::Button("Confirm import")) (void)commands->Execute(CommandID{"caplab.import"});
-        ImGui::SameLine(); if (ImGui::Button("Discard preview")) state->preview.reset();
+        sst::ui::widgets::Checkbox("Confirm metadata conflicts",&state->metadataConfirmed);
+        if (ImGui::Button("Confirm import")) confirmImport();
+        ImGui::SameLine(); if (ImGui::Button("Discard preview")) state->ClearPreview();
     }
+    }
+    };
+    if (state->sourcePreviews.empty()) renderDetails();
+    else {
+        std::vector<ImportSourceRow> rows;
+        for (const auto &item : state->sourcePreviews)
+            rows.push_back({ImportSourceLabel(item.source),item.source.path.Utf8(),item.error ? item.error->technicalDetails : std::string{}});
+        int focused=state->previewSourceIndex;
+        RenderImportSources(rows,state->selectedSources,focused,[&](int index) {
+            state->SelectPreview(index);
+            if (state->sourcePreviews[index].error) ImGui::TextWrapped("%s",state->sourcePreviews[index].error->technicalDetails.c_str());
+            renderDetails();
+        });
     }
 }
-void CapLabPrototypePanel::RenderTree() {
-    auto &doc = state->document;
-    ImGui::TextWrapped("%s", doc.path.Empty() ? "Untitled" : doc.path.filename().Utf8().c_str());
-    if (ImGui::Button("Save project")) (void)commands->Execute(CommandID{"project.save"});
-    for (const auto &sample : doc.project.samples) {
-        ImGui::PushID(static_cast<int>(sample.id));
-        ImGui::SetNextItemOpen(true, ImGuiCond_Once);
-        if (ImGui::TreeNode(sample.name.c_str())) {
-            for (const auto &sweep : doc.project.sweeps) if (sweep.sample_id == sample.id) {
-                if(ImGui::Selectable(("Measurement "+std::to_string(sweep.id)).c_str(),selectedMeasurement==sweep.id))selectedMeasurement=sweep.id;
-                ImGui::TextWrapped("Cp (F) / Rp (Ω): %zu points; T=%s K", std::get<pl::Worksheet>(doc.project.engine->object(sweep.id).data).rows.size(), Nullable(sweep.temperature_K).dump().c_str());
+void CapLabPrototypePanel::RenderExport() {
+    const auto& project=state->Document().project;
+    bool spatial=false;
+    for(auto id:project.engine->children(project.engine->children(project.graph).at(0))) {
+        const auto kind=project.engine->series(id).kind;
+        spatial |= sst::ui::plot::Is3D(kind) || sst::ui::plot::IsGrid(kind);
+    }
+    if (!ImGui::CollapsingHeader("Export data and figures",spatial ? ImGuiTreeNodeFlags_None : ImGuiTreeNodeFlags_DefaultOpen)) return;
+    auto exportToFile=[&](bool batch, bool data=false) {
+        if(!data) {
+            auto source=CapLabGraphExportSource(*state,project.graph);
+            if(batch)source.all=[owner=state,handle=state->workspace.active,ids=selectedExportGraphs]{
+                if(owner->workspace.active!=handle)throw std::invalid_argument("The active project changed; select its graphs before exporting");
+                std::vector<GraphExportSource> result;for(auto id:ids)result.push_back(CapLabGraphExportSource(*owner,id));return result;
+            };
+            OpenGraphExport(std::move(source),false,batch);return;
+        }
+        state->exportFormat="csv";
+        state->exportGraphs.clear();
+        if (batch) state->exportGraphs.assign(selectedExportGraphs.begin(),selectedExportGraphs.end());
+        (void)commands->Execute(CommandID{"caplab.export"});
+    };
+    ImGui::BeginDisabled(state->activeJob || !state->view.viewport);
+    if (ImGui::Button("Export selected graph...")) exportToFile(false);
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(state->activeJob!=0);
+    ImGui::SameLine(); if (ImGui::Button("Export CSV / XLSX tables...")) exportToFile(false,true);
+    ImGui::EndDisabled();
+    if (ImGui::TreeNode("Batch graphs")) {
+        ImGui::TextWrapped("Exports use the saved or current ranges and visibility of each graph.");
+        const auto& engine=*state->Document().project.engine;
+        bool ready=!selectedExportGraphs.empty();
+        std::set<pl::Id> graphs;
+        for (auto id : engine.children(engine.root())) if (std::holds_alternative<pl::Graph>(engine.object(id).data)) {
+            graphs.insert(id);
+            ImGui::PushID(std::to_string(id).c_str());
+            bool selected=selectedExportGraphs.contains(id);
+            if (sst::ui::widgets::Checkbox(engine.object(id).name.c_str(),&selected)) {
+                if (selected) selectedExportGraphs.insert(id); else selectedExportGraphs.erase(id);
             }
-            auto &areaMm2 = areaDraft.try_emplace(sample.id, sample.area_m2.value_or(0)*1e6).first->second;
-            sst::ui::widgets::Double("Sample area (mm2)", &areaMm2, .01f, "%.9g");
-            if (ImGui::IsItemDeactivatedAfterEdit()) {
-                CommandContext c; c.Set("sample_id",sample.id); c.Set("area_m2",areaMm2*1e-6);
-                (void)commands->Execute(CommandID{"caplab.area"},std::move(c));
-                ImGui::TreePop(); ImGui::PopID(); return;
+            ImGui::PopID();
+        }
+        std::erase_if(selectedExportGraphs,[&](auto id) { return !graphs.contains(id); });
+        for (auto id : selectedExportGraphs) ready &= state->GraphView(id).viewport.has_value();
+        ImGui::BeginDisabled(state->activeJob || !ready || selectedExportGraphs.empty());
+        if (ImGui::Button("Export selected graphs...")) exportToFile(true);
+        ImGui::EndDisabled();
+        ImGui::TreePop();
+    }
+}
+void CapLabPrototypePanel::RenderBrowser() {
+    auto &p=state->Document().project;
+    ImGui::BeginDisabled(state->activeJob!=0 || state->analysisDraft.has_value());
+    if (sst::ui::widgets::BeginCombo("Graph",p.graph ? p.engine->object(p.graph).name.c_str() : "Select graph")) {
+        for (auto id:p.engine->children(p.engine->root())) if (std::holds_alternative<pl::Graph>(p.engine->object(id).data)) {
+            ImGui::PushID(std::to_string(id).c_str());
+            if (ImGui::Selectable(p.engine->object(id).name.c_str(),id==p.graph)) SelectObject("graph",id);
+            ImGui::PopID();
+        }
+        sst::ui::widgets::EndCombo();
+    }
+    if (const auto section=std::getenv("SST_CAPLAB_GALLERY_SECTION"))
+        ImGui::SetNextItemOpen(std::string_view(section)=="Compare",ImGuiCond_Once);
+    if (ImGui::CollapsingHeader("Compare stored data / AS maps")) {
+        const char *types[]={"C-V","Mott-Schottky","N_CV(W)","N_DLCP(W)","C-f","G/omega-f","Nyquist","Bode magnitude","Bode phase","AS C(f,T)","AS G/omega(f,T)"};
+        sst::ui::widgets::Combo("Measurement plot",&compareType,types,IM_ARRAYSIZE(types));
+        const bool asMap=compareType>=9;
+        const char *mapViews[]={"Per-temperature 3D lines","3D surface","Heatmap"};
+        const char *gridPolicies[]={"Measured grids (no interpolation)","Interpolate in log f (explicit grid)"};
+        if (asMap) {
+            sst::ui::widgets::Combo("AS view",&asMapView,mapViews,3);
+            sst::ui::widgets::Combo("Frequency grid policy",&asMapGrid,gridPolicies,2);
+            if (asMapGrid) {
+                sst::ui::widgets::LogValue("Grid minimum f (Hz)",&asMapMinHz);
+                sst::ui::widgets::LogValue("Grid maximum f (Hz)",&asMapMaxHz);
+                sst::ui::widgets::Int("Grid frequency count",&asMapPoints,1,2,1201);
             }
-            if (!ImGui::IsItemActive()) areaMm2 = sample.area_m2.value_or(0)*1e6;
-            if (!sample.area_m2) ImGui::TextDisabled("unknown - enter sample area");
-            for (const auto &m : doc.project.measurements) if (m.at("sample_id") == sample.id) {
-                const auto id=m.at("id").get<pl::Id>();if(ImGui::Selectable(("Measurement "+std::to_string(id)).c_str(),selectedMeasurement==id))selectedMeasurement=id;
-                ImGui::Text("%s / %s: %zu points; T=%s K",m.at("metadata").at("kind").get<std::string>().c_str(),
-                    m.at("metadata").at("variant").get<std::string>().c_str(),
-                    std::get<pl::Worksheet>(doc.project.engine->object(m.at("id").get<pl::Id>()).data).rows.size(),
-                    m.at("metadata").at("temperature_K").dump().c_str());
+            ImGui::TextWrapped("One sample and bias, distinct confirmed temperatures. Unequal measured grids use 3D lines. Interpolation never extrapolates or fills missing cells.");
+        }
+        sst::ui::widgets::Text("Filter sample / source / result",&compareFilter);
+        ImGui::BeginChild("Compare sources",ImVec2(0,180),ImGuiChildFlags_Borders);
+        std::set<pl::Id> measurements,graphs;
+        auto choose=[&](pl::Id id,const std::string &label,std::set<pl::Id> &selection) {
+            if (!compareFilter.empty() && label.find(compareFilter)==std::string::npos) return;
+            ImGui::PushID(std::to_string(id).c_str());
+            bool selected=selection.contains(id);
+            if (sst::ui::widgets::BeginLabelledRow(label.c_str(),("Source ID: "+std::to_string(id)).c_str())) {
+                if (ImGui::Checkbox("##selected",&selected)) {if (selected) selection.insert(id); else selection.erase(id);}
+                auto color=sst::ui::plot::ScientificColor(id);
+                if (measurements.contains(id)) {const auto m=AnalysisMeasurement(p,id,false); color=SampleTemperatureColor(m.metadata.at("sample_id"),m.metadata.value("temperature_K",Json(nullptr)));}
+                const auto key=std::to_string(id);
+                if (compareColors.contains(key)) color=compareColors.at(key).get<sst::ui::plot::Color>();
+                ImGui::SameLine();
+                if (ImGui::ColorEdit4("##colour",color.data(),ImGuiColorEditFlags_NoInputs|ImGuiColorEditFlags_NoLabel)) compareColors[key]=color;
+                sst::ui::widgets::EndLabelledRow();
             }
-            for (const auto &h : doc.project.historical) if (h.at("sample_id") == sample.id)
-                if (ImGui::TreeNode("Historical ProPho results and selections")) {
-                    ImGui::TextWrapped("%s",h.at("data").dump(2).c_str()); ImGui::TreePop();
+            ImGui::PopID();
+        };
+        for (const auto &sample:p.samples) {
+            auto measurement=[&](pl::Id id) {
+                measurements.insert(id);
+                choose(id,sample.name+" / "+SelectionLabel(p,id),compareMeasurements);
+            };
+            for (const auto &m:p.sweeps) if (m.sample_id==sample.id) measurement(m.id);
+            for (const auto &m:p.measurements) if (m.at("sample_id")==sample.id) measurement(m.at("id"));
+            for (const auto &a:p.analyses) if (AnalysisSample(a)==sample.id) for (const auto &g:a.at("graphs")) {
+                const auto id=g.get<pl::Id>(); graphs.insert(id);
+                choose(id,sample.name+" / "+p.engine->object(id).name+" / "+a.at("status").get<std::string>(),compareGraphs);
+            }
+        }
+        std::erase_if(compareMeasurements,[&](auto id) {return !measurements.contains(id);});
+        std::erase_if(compareGraphs,[&](auto id) {return !graphs.contains(id);});
+        ImGui::EndChild();
+        ImGui::TextWrapped(asMap ? "AS maps use selected measurements only; clear any analysis graph selections." : "Analysis graphs include Arrhenius defects, Walter spectra and IS. Only identical quantities and scales can share axes.");
+        const bool invalidGrid=asMap && asMapGrid && (!std::isfinite(asMapMinHz) || !std::isfinite(asMapMaxHz) || asMapMinHz<=0 || asMapMaxHz<=asMapMinHz || asMapPoints<2 || asMapPoints>1201);
+        ImGui::BeginDisabled((compareMeasurements.empty() && compareGraphs.empty()) || invalidGrid || (asMap && (!compareGraphs.empty() || compareMeasurements.size()<2)));
+        if (ImGui::Button("Build comparison")) {
+            state->analysisOptions={{"plot_type",types[compareType]},{"measurement_ids",compareMeasurements},{"graph_ids",compareGraphs}};
+            auto colors=Json::object();
+            for (const auto &[key,color]:compareColors.items()) if (compareMeasurements.contains(std::stoull(key)) || compareGraphs.contains(std::stoull(key))) colors[key]=color;
+            state->analysisOptions["source_colors"]=colors;
+            if (asMap) {
+                state->analysisOptions["view_kind"]=asMapView==0?"lines":asMapView==1?"surface":"heatmap";
+                state->analysisOptions["grid_policy"]=asMapGrid?"interpolate_log_f":"measured";
+                if (asMapGrid) {
+                    std::vector<double> grid;
+                    for (int i=0;i<asMapPoints;++i) grid.push_back(std::exp(std::lerp(std::log(asMapMinHz),std::log(asMapMaxHz),static_cast<double>(i)/(asMapPoints-1))));
+                    grid.front()=asMapMinHz; grid.back()=asMapMaxHz;
+                    state->analysisOptions["frequency_Hz"]=grid;
                 }
-            ImGui::TreePop();
+            }
+            (void)commands->Execute(CommandID{"caplab.plot"});
         }
-        ImGui::PopID();
+        ImGui::EndDisabled(); ImGui::SameLine();
+        if (ImGui::Button("Clear sources")) {compareMeasurements.clear(); compareGraphs.clear();}
     }
-    if(TreeDeletePressed() && selectedMeasurement) {
-        CommandContext c;c.Set("edit",Json{{"measurement_id",selectedMeasurement}});(void)commands->Execute(CommandID{"caplab.measurement"},std::move(c));selectedMeasurement=0;return;
-    }
-    if (ImGui::CollapsingHeader("Delete measurement (Undo)")) {
-        std::vector<pl::Id> ids;
-        for (const auto &m : doc.project.measurements) ids.push_back(m.at("id").get<pl::Id>());
-        for (const auto &m : doc.project.sweeps) ids.push_back(m.id);
-        for (auto id : ids) if (ImGui::Button(("Delete measurement "+std::to_string(id)).c_str())) {
-            CommandContext c; c.Set("edit",Json{{"measurement_id",id}});
-            (void)commands->Execute(CommandID{"caplab.measurement"},std::move(c)); return;
+    if (p.graph && ImGui::CollapsingHeader("Axes / view")) {
+        const auto &layer=std::get<pl::Layer>(p.engine->object(p.engine->children(p.graph).at(0)).data);
+        int x=layer.spec.x.scale==sst::ui::plot::AxisScale::Log10, y=layer.spec.y.scale==sst::ui::plot::AxisScale::Log10;
+        const char *scales[]={"Linear","Log10"};
+        bool changed=sst::ui::widgets::Combo("X scale",&x,scales,2);
+        changed |= sst::ui::widgets::Combo("Y scale",&y,scales,2);
+        if (changed) {
+            state->analysisOptions={{"action","view"},{"graph_id",p.graph},{"x_scale",x ? "log10" : "linear"},{"y_scale",y ? "log10" : "linear"}};
+            (void)commands->Execute(CommandID{"caplab.plot"});
         }
+        if (ImGui::Button("Fit all data")) {
+            state->analysisOptions={{"action","view"},{"graph_id",p.graph},{"refit",true}};
+            (void)commands->Execute(CommandID{"caplab.plot"});
+        }
+        const auto plots=p.engine->children(p.engine->children(p.graph).at(0));
+        if (!plots.empty() && sst::ui::plot::IsGrid(p.engine->series(plots.front()).kind)) {
+            const char *maps[]={"Viridis","Plasma","Greys"};
+            bool zero=layer.spec.z.range && (*layer.spec.z.range)[0]<=0 && (*layer.spec.z.range)[1]>=0;
+            if (sst::ui::widgets::Checkbox("Include zero (Z / colour)",&zero)) {
+                auto automatic=layer.spec; automatic.colorRange.reset();
+                auto limits=sst::ui::plot::ColorLimits(p.engine->series(plots.front()).data,automatic);
+                limits[0]=std::min(0.,limits[0]); limits[1]=std::max(0.,limits[1]);
+                state->analysisOptions={{"action","view"},{"graph_id",p.graph},{"z_range_F",zero?Json(limits):Json(nullptr)},{"color_range_F",zero?Json(limits):Json(nullptr)}};
+                (void)commands->Execute(CommandID{"caplab.plot"});
+            }
+            int cmap=layer.spec.colormap=="Plasma"?1:layer.spec.colormap=="Greys"?2:0;
+            bool colorChanged=sst::ui::widgets::Combo("Colour map",&cmap,maps,3);
+            bool automatic=!layer.spec.colorRange;
+            colorChanged |= sst::ui::widgets::Checkbox("Automatic colour range",&automatic);
+            auto range=layer.spec.colorRange.value_or(sst::ui::plot::ColorLimits(p.engine->series(plots.front()).data,layer.spec));
+            if (!automatic) {
+                colorChanged |= sst::ui::widgets::Double("Colour minimum (F)",&range[0],1e-12f,"%.6g");
+                colorChanged |= sst::ui::widgets::Double("Colour maximum (F)",&range[1],1e-12f,"%.6g");
+            }
+            if (colorChanged) {
+                state->analysisOptions={{"action","view"},{"graph_id",p.graph},{"colormap",maps[cmap]},
+                    {"color_range_F",automatic?Json(nullptr):Json(range)}};
+                (void)commands->Execute(CommandID{"caplab.plot"});
+            }
+        }
+        ImGui::TextWrapped("Drag to pan; wheel to zoom; click legend to hide a curve. Engineering units and logarithmic tick labels are retained in export.");
+        ImGui::TextWrapped("3D: drag to rotate the camera; wheel to zoom. Camera and colour range are saved with the graph.");
     }
+    ImGui::EndDisabled();
 }
 void CapLabPrototypePanel::RenderPlot() {
-    auto &doc = state->document;
-    if (doc.project.graph) {
-        for (const auto& a : doc.project.analyses) if (a.at("type")=="Circuit") {
+    RenderBrowser();
+    auto &doc = state->Document();
+    auto &project=state->analysisDraft && state->analysisRevision==doc.revision ? *state->analysisDraft : doc.project;
+    if (project.graph) {
+        if (!state->analysisDraft) RenderExport();
+        else ImGui::TextUnformatted("Preview plot; accepted results remain in the project tree.");
+        for (const auto &a:project.analyses) if (std::find(a.at("graphs").begin(),a.at("graphs").end(),Json(project.graph))!=a.at("graphs").end())
+            ImGui::Text("%s result: %s",state->analysisDraft ? "Preview" : "Accepted",a.at("status").get<std::string>().c_str());
+        for (const auto &c:project.comparisons) if (c.at("graph_id")==project.graph) {
+            ImGui::Text("Stored comparison: %s",CompareStatus(project,c).c_str());
+            for (const auto &d:c.value("diagnostics",Json::array())) ImGui::TextWrapped("%s",d.get<std::string>().c_str());
+        }
+        for (const auto& a : project.analyses) if (a.at("type")=="Circuit") {
             const auto& graphs=a.at("graphs");
-            if (std::find(graphs.begin(),graphs.end(),Json(doc.project.graph))!=graphs.end()) {
-                RenderISTabs(doc.project,a,state->view);
-                if (ImGui::Button("Export CSV / XLSX / PNG...")) (void)commands->Execute(CommandID{"caplab.export"});
+            if (std::find(graphs.begin(),graphs.end(),Json(project.graph))!=graphs.end()) {
+                RenderISTabs(project,a,state->view);
+                state->graphViews[project.graph]=state->view;
+                if (!state->analysisDraft) state->StoreGraphView(project.graph,state->view);
                 return;
             }
         }
-        const auto &p = *doc.project.engine;
+        const auto &p = *project.engine;
         auto window=GetState();
-        const auto& title=p.object(doc.project.graph).name;
+        const auto& title=p.object(project.graph).name;
         if (window.shortName!=title) {window.shortName=title; window.longName=title; ApplyState(window);}
-        const auto layer = p.children(doc.project.graph).at(0);
+        const auto layer = p.children(project.graph).at(0);
+        if (!state->view.viewport) state->view=std::get<pl::Layer>(p.object(layer).data).view;
         std::vector<sst::ui::plot::SeriesEntryView> series;
         for (auto id : p.children(layer)) {
             auto entry = p.series(id);
             entry.id = p.object(id).name + "###" + entry.id;
             series.push_back(std::move(entry));
         }
-        sst::ui::plot::RenderPlot("##cf", std::get<pl::Layer>(p.object(layer).data).spec,
-            series.data(), series.size(), state->view, {}, ImVec2(-1, std::max(200.0f, ImGui::GetContentRegionAvail().y - 40)));
+        ImGui::PushID(std::to_string(project.graph).c_str());
+        auto spec = std::get<pl::Layer>(p.object(layer).data).spec; spec.customAxes = true;
+        auto& editor = plotEditors[project.graph];
+        editor.layer=layer;
+        if(editor.details) editor.context=pl::describePlotDetails(p,layer);
+        else editor.context.graph=0;
+        const auto& page=std::get<pl::Graph>(p.object(project.graph).data);
+        editor.context.page={page.widthMm,page.heightMm,page.background};
+        editor.source=[owner=state](pl::Id sheet) {return pl::describePlotSource(*owner->Document().project.engine,sheet);};
+        editor.undo=[history=state->undo] {(void)history->Undo();};
+        editor.redo=[history=state->undo] {(void)history->Redo();};
+        ConfigurePlotLayout(p,layer,editor);
+        editor.layoutEditable=!state->analysisDraft;
+        BindGraphExport(editor,CapLabGraphExportSource(*state,project.graph));
+        const auto preview=sst::ui::plot::InteractivePreview({ImGui::GetContentRegionAvail().x,ImGui::GetContentRegionAvail().y});
+        try {
+            ImGui::PushFont(nullptr, 0);
+            try {sst::ui::plot::RenderPlot("##cf", spec,series.data(),series.size(),state->view,preview.metrics,preview.size,&editor);}
+            catch (...) {ImGui::PopFont();throw;}
+            ImGui::PopFont();
+        } catch (const std::exception& e) {state->status=e.what();ImGui::TextWrapped("%s",e.what());}
+        ImGui::PopID();
         if (state->view.picked && state->view.picked->series==0) {
-            for (const auto &a : doc.project.analyses) if (a.at("type")=="AS" && a.at("status")=="valid" &&
-                a.at("graphs").at(1)==doc.project.graph && state->view.picked->point<a.at("candidates").size())
+            for (const auto &a : project.analyses) if (a.at("type")=="AS" && a.at("status")=="valid" &&
+                a.at("graphs").at(1)==project.graph && state->view.picked->point<a.at("candidates").size())
                 {state->pendingCandidate=a.at("candidates").at(state->view.picked->point); state->pendingCandidate["analysis_id"]=a.at("id");}
             state->view.picked.reset();
         }
-        if (ImGui::Button("Export CSV / XLSX / PNG...")) (void)commands->Execute(CommandID{"caplab.export"});
+        state->graphViews[project.graph]=state->view;
+        if (!state->analysisDraft) {
+            state->StoreGraphView(project.graph,state->view);
+            for (const auto& edit : editor.pending) {
+                const auto result = ExecuteCapLabPlotEdit(*state, layer, edit);
+                if (!result) editor.error = state->status = result.Error().technicalDetails;
+            }
+        }
+        editor.pending.clear();
     }
 }
 void CapLabPrototypePanel::RenderContent() {
+    if (shownProject!=state->workspace.active) {
+        plotEditors.clear();
+        savedFormat.clear();
+        shownProject=state->workspace.active; compareColors=Json::object(); areaDraft.clear(); treeMeasurements.clear(); compareMeasurements.clear(); compareGraphs.clear(); selectedExportGraphs.clear(); detailsSample=moveTarget=0; selectionSeen=UINT64_MAX;
+        selectedCircuit=circuitMeasurement=selectedDefect=fitCircuit=isPlotAnalysis=isPlotGraph=0;
+        circuitDocument.clear(); circuitEditor.reset(); modelAutoReady=circuitAutoReady=circuitRecalc=false; isParameters=Json::array(); fitView={}; bodePhaseView={};
+    }
+    state->ReconcileSelection();
+    auto &document=state->Document();
+    if (selectionSeen!=document.selectionRevision) {
+        selectionSeen=document.selectionRevision;
+        if (selectedCircuit!=document.selectedCircuit) {modelAutoReady=false; circuitEditor.reset(); fitCircuit=0;}
+        selectedCircuit=document.selectedCircuit; selectedDefect=document.selectedDefect; circuitMeasurement=document.selectedMeasurement;
+        previousPreviewOptions.clear(); previewPending.clear();
+    }
+    ImGui::PushID(std::to_string(state->workspace.active).c_str());
+
     switch (view) {
     case View::Project: RenderTree(); break;
     case View::Plot: RenderPlot(); break;
-    case View::Analysis:
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(8,6));
-        RenderWalter(); ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-        RenderIS(); ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-        RenderAS(); ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing(); RenderAnalysis();
-        ImGui::PopStyleVar(); break;
+    case View::CV: RenderAnalysis(); break;
+    case View::AS: RenderAS(); break;
+    case View::Walter: ImGui::SetNextItemOpen(true,ImGuiCond_Once); RenderWalter(); break;
+    case View::IS: ImGui::SetNextItemOpen(true,ImGuiCond_Once); RenderIS(); break;
     case View::Import: RenderImport(); break;
     }
     ImGui::Spacing(); ImGui::SeparatorText("Status");
     if (state->failure) ImGui::TextWrapped("%s",state->failure->code.c_str());
     ImGui::TextWrapped("%s", state->status.c_str());
+    if (state->analysisDraft) {
+        const bool stale=state->analysisRevision!=document.revision;
+        ImGui::TextWrapped("Preview: %s. Accepted results retain their own status.",stale ? "stale" : "ready");
+        ImGui::BeginDisabled(stale || state->activeJob!=0);
+        if (ImGui::Button("Accept preview (Undo)")) (void)commands->Execute(CommandID{"caplab.accept_analysis"});
+        ImGui::EndDisabled(); ImGui::SameLine();
+        if (ImGui::Button("Discard preview")) (void)commands->Execute(CommandID{"caplab.cancel"});
+    }
     if (const auto job = state->jobs->GetJob(state->activeJob)) {
         ImGui::TextUnformatted(job->currentStage.c_str());
         ImGui::ProgressBar(job->totalWork > 0 ? job->completedWork / job->totalWork : 0);
         if (ImGui::Button("Cancel")) (void)commands->Execute(CommandID{"caplab.cancel"});
     }
-}
-
-}
-#include <sst/physics/materials.hpp>
-namespace SST::Prototypes::CapLab {
-void CapLabPrototypePanel::RenderAnalysis() {
-    if (!ImGui::CollapsingHeader("CV / raw DLCP analysis",ImGuiTreeNodeFlags_DefaultOpen)) return;
-    auto &p = state->document.project;
-    static pl::Id selected = 0, xdSelected = 0;
-    auto select = [&](const char *label, pl::Id &id, const char *empty = "none — select") {
-        if (sst::ui::widgets::BeginCombo(label, SelectionLabel(p,id,empty).c_str())) {
-            for (const auto &m : p.measurements) {
-                const auto mid=m.at("id").get<pl::Id>();
-                const std::string title=SelectionLabel(p,mid)+"##"+std::to_string(mid);
-                if (ImGui::Selectable(title.c_str(),id==mid)) id=mid;
-            }
-            sst::ui::widgets::EndCombo();
-        }
-    };
-    select("Measurement",selected);
-    if (!selected) return;
-    try {
-        const auto m = AnalysisMeasurement(p,selected);
-        static int type=0, degree=1, materialChoice=-1, band=0, source=0, policy=0;
-        static double lo=-.3, hi=.35, ampLo=0, ampHi=1, manual=1, bias=0, eps=0, ref=0;
-        static char description[256]="", materialSource[256]="";
-        static std::set<pl::Id> masked;
-        static pl::Id maskMeasurement=0;
-        if (maskMeasurement != selected) { masked.clear(); maskMeasurement=selected; }
-        sst::ui::widgets::Combo("Analysis", &type, "CV\0Raw DLCP\0");
-        Json options{{"measurement_id",selected},{"type",type ? "DLCPPolynomial" : "CV"}};
-        if (!type) {
-            sst::ui::widgets::Double("Fit minimum voltage (V)", &lo, .01f, "%.6g"); sst::ui::widgets::Double("Fit maximum voltage (V)", &hi, .01f, "%.6g");
-            options["range_V"]={lo,hi};
-        } else {
-            sst::ui::widgets::Combo("Polynomial degree", &degree, "1\0 2\0"); options["degree"]=degree+1;
-            sst::ui::widgets::Double("Minimum peak amplitude (V)", &ampLo, .01f, "%.6g"); sst::ui::widgets::Double("Maximum peak amplitude (V)", &ampHi, .01f, "%.6g");
-            options["range_amplitude_V"]={ampLo,ampHi};
-        }
-        const sst::physics::MaterialLibrary library;
-        std::vector<std::string> names{"ProPho-compat","project"};
-        for (const auto &v : library.list()) if (v.eps_r) names.push_back(v.name);
-        if (sst::ui::widgets::BeginCombo("Material", materialChoice < 0 ? "Select material" : names.at(materialChoice).c_str())) {
-            for (std::size_t i=0;i<names.size();++i) if (ImGui::Selectable(names[i].c_str(),materialChoice==static_cast<int>(i))) materialChoice=static_cast<int>(i);
-            sst::ui::widgets::EndCombo();
-        }
-        if (materialChoice>=0) {
-            options["material"]=names.at(materialChoice);
-            sst::ui::widgets::Combo("Reference band", &band, "Conduction\0Valence\0"); options["reference_band"]=band ? "valence" : "conduction";
-            if (materialChoice==0) ImGui::TextUnformatted("Owner preset: eps_r=10; N_ref=1.24e19 cm^-3 (constant)");
-            if (materialChoice==1) {
-                sst::ui::widgets::Double("Relative permittivity [1]###Relative permittivity", &eps, .01f, "%.6g"); sst::ui::widgets::LogValue("N_ref (cm^-3, 0 = unavailable)", &ref);
-                sst::ui::widgets::Text("Material source", materialSource, sizeof(materialSource));
-                options["project_material"]={{"eps_r",eps},{"N_ref_m3",ref>0 ? Json(ref*1e6) : Json(nullptr)},
-                    {"source",materialSource},{"reference_band",band ? "valence" : "conduction"}};
-            }
-        }
-        sst::ui::widgets::Combo("x_d source", &source, "CV at AS bias\0DLCP at V=0\0Manual\0");
-        sst::ui::widgets::Combo("Missing point policy", &policy, "Block\0Linear interpolation (no extrapolation)\0Nearest point (warning)\0");
-        options["xd_source"]=source==0 ? "CV" : source==1 ? "DLCP" : "manual";
-        options["xd_policy"]=policy==0 ? "block" : policy==1 ? "linear" : "nearest";
-        if (source==2) {
-            sst::ui::widgets::Double("Manual x_d (um)", &manual, .01f, "%.6g"); sst::ui::widgets::Text("x_d description", description, sizeof(description));
-            options["xd_manual_m"]=manual*1e-6; options["xd_description"]=description;
-        } else {
-            select("x_d measurement (0 = current)",xdSelected,"current measurement");
-            if (ImGui::Button("Use current measurement for x_d")) xdSelected=0;
-            if (xdSelected) options["xd_measurement_id"]=xdSelected;
-            if (source==0) { sst::ui::widgets::Double("AS bias (V)", &bias, .01f, "%.6g"); options["as_bias_V"]=bias; }
-        }
-        if (ImGui::TreeNode("Point mask (unchecked = excluded)")) {
-            for (const auto &row : m.at("row_ids")) {
-                const auto id=row.get<pl::Id>(); bool included=!masked.contains(id);
-                if (sst::ui::widgets::Checkbox(std::to_string(id).c_str(), &included)) { if (included) masked.erase(id); else masked.insert(id); }
-            }
-            ImGui::TreePop();
-        }
-        options["excluded_row_ids"]=masked;
-        if (ImGui::Button("Fit CV / DLCP")) {
-            state->analysisOptions=options; (void)commands->Execute(CommandID{"caplab.analyze"});
-        }
-        for (const auto &a : p.analyses) {
-            if (a.at("type")!="CV" && a.at("type")!="DLCPPolynomial") continue;
-            ImGui::PushID(static_cast<int>(a.at("id").get<pl::Id>()));
-            if (ImGui::TreeNode((a.at("model").get<std::string>()+" / "+a.at("status").get<std::string>()).c_str())) {
-                for (const auto &d : a.at("diagnostics")) ImGui::TextWrapped("%s",d.get<std::string>().c_str());
-                if (a.contains("V_b_V")) ImGui::Text("V_b=%s V; N=%s m^-3; E_F=%s eV",a.at("V_b_V").dump().c_str(),a.at("N_m3").dump().c_str(),a.at("E_F_eV").dump().c_str());
-                ImGui::TextWrapped("x_d: %s",a.at("x_d").dump().c_str());
-                if (ImGui::TreeNode("Coefficients / covariance / residuals / provenance")) {
-                    auto detail=a; detail.erase("inputs"); ImGui::TextWrapped("%s",detail.dump(2).c_str()); ImGui::TreePop();
-                }
-                for (const auto &g : a.at("graphs")) {
-                    const auto id=g.get<pl::Id>();
-                    if (ImGui::Button((p.engine->object(id).name+"##"+std::to_string(id)).c_str())) { p.graph=id; state->view={}; state->document.Changed(); }
-                }
-                ImGui::TreePop();
-            }
-            ImGui::PopID();
-        }
-    } catch (const std::exception &e) { ImGui::TextWrapped("%s",e.what()); }
-}
-}
-
-namespace SST::Prototypes::CapLab {
-void CapLabPrototypePanel::RenderAS() {
-    if (!ImGui::CollapsingHeader("AS / defects / Arrhenius",ImGuiTreeNodeFlags_DefaultOpen)) return;
-    auto &p=state->document.project;
-    static pl::Id sample=0, measurement=0;
-    static char name[128]="Defect", provenance[256]="Manual point";
-    static double manualT=300, manualF=1000, gamma=0;
-    static char gammaSource[256]="";
-    static bool useGamma=false;
-    static bool smoothing=false, compare=true, compat=false;
-    static int window=5, degree=3;
-    auto edit=[&](Json value) {
-        CommandContext context; context.Set("edit",std::move(value));
-        (void)commands->Execute(CommandID{"caplab.defect"},std::move(context));
-    };
-    if (sst::ui::widgets::BeginCombo("AS sample", SelectionLabel(p,sample).c_str())) {
-        for (const auto &s : p.samples) if (ImGui::Selectable((SelectionLabel(p,s.id)+"##"+std::to_string(s.id)).c_str(),sample==s.id)) {sample=s.id; selectedDefect=0; state->pendingCandidate=nullptr;}
-        sst::ui::widgets::EndCombo();
-    }
-    sst::ui::widgets::Text("Defect name", name, sizeof(name));
-    if (ImGui::Button("Create defect")) {edit({{"action","create"},{"sample_id",sample},{"name",name}}); return;}
-    if (sst::ui::widgets::BeginCombo("AS measurement", SelectionLabel(p,measurement).c_str())) {
-        for (const auto &m : p.measurements) if (m.at("sample_id")==sample && m.at("metadata").at("kind")=="FrequencySweep") {
-            const auto id=m.at("id").get<pl::Id>();
-            if (ImGui::Selectable((SelectionLabel(p,id)+"##"+std::to_string(id)).c_str(),measurement==id)) measurement=id;
-        }
-        for (const auto &m : p.sweeps) if (m.sample_id==sample)
-            if (ImGui::Selectable((SelectionLabel(p,m.id)+"##"+std::to_string(m.id)).c_str(),measurement==m.id)) measurement=m.id;
-        sst::ui::widgets::EndCombo();
-    }
-    sst::ui::widgets::Checkbox("Savitzky-Golay smoothing", &smoothing);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sample index; derivative uses ln f.");
-    if (smoothing) {sst::ui::widgets::Int("Smoothing window (odd)", &window); sst::ui::widgets::Int("Smoothing degree", &degree);}
-    if (ImGui::Button("Calculate AS derivative / candidates")) {
-        state->analysisOptions={{"type","AS"},{"measurement_id",measurement},
-            {"smoothing",smoothing ? Json{{"method","Savitzky-Golay"},{"window",window},{"degree",degree}} : Json{{"method","none"}}}};
-        (void)commands->Execute(CommandID{"caplab.analyze"});
-    }
-    if (sst::ui::widgets::BeginCombo("Active defect", SelectionLabel(p,selectedDefect,"no defects yet").c_str())) {
-        for (const auto &d : p.defects) if (d.at("sample_id")==sample)
-            if (ImGui::Selectable((SelectionLabel(p,d.at("id").get<pl::Id>())+"##"+std::to_string(d.at("id").get<pl::Id>())).c_str(),d.at("id")==selectedDefect)) selectedDefect=d.at("id").get<pl::Id>();
-        sst::ui::widgets::EndCombo();
-    }
-    if (selectedDefect) {
-        if (ImGui::Button("Rename defect")) {edit({{"action","rename"},{"defect_id",selectedDefect},{"name",name}}); return;}
-        ImGui::SameLine();
-        if (ImGui::Button("Delete defect")) {edit({{"action","delete"},{"defect_id",selectedDefect}}); selectedDefect=0; return;}
-        sst::ui::widgets::Double("Manual T (K)", &manualT, .01f, "%.6g"); sst::ui::widgets::LogValue("Manual f (Hz)", &manualF);
-        sst::ui::widgets::Text("Point provenance", provenance, sizeof(provenance));
-        if (ImGui::Button("Add manual point")) {
-            edit({{"action","add"},{"defect_id",selectedDefect},{"point",{{"measurement_id",nullptr},{"row_id",nullptr},
-                {"temperature_K",manualT},{"frequency_Hz",manualF},{"provenance",provenance}}}}); return;
-        }
-        if (!state->pendingCandidate.is_null()) {
-            ImGui::Text("Candidate: T=%s K, f=%s Hz",state->pendingCandidate.at("temperature_K").dump().c_str(),state->pendingCandidate.at("frequency_Hz").dump().c_str());
-            if (ImGui::Button("Assign candidate to active defect")) {
-                edit({{"action","add"},{"defect_id",selectedDefect},{"point",state->pendingCandidate}}); state->pendingCandidate=nullptr; return;
-            }
-        }
-        // Edits replace the document; return immediately to avoid invalidating iterators.
-        for (const auto &d : p.defects) if (d.at("id")==selectedDefect) for (const auto &point : d.at("points")) {
-            const auto id=point.at("id").get<pl::Id>(); ImGui::PushID(static_cast<int>(id));
-            bool enabled=point.at("enabled");
-            if (sst::ui::widgets::Checkbox("Enabled", &enabled)) {edit({{"action","enable"},{"defect_id",selectedDefect},{"point_id",id},{"enabled",enabled}}); ImGui::PopID(); return;}
-            ImGui::Text("%s K / %s Hz",point.at("temperature_K").dump().c_str(),point.at("frequency_Hz").dump().c_str());
-            ImGui::SameLine(); if (ImGui::Button("Remove")) {edit({{"action","remove"},{"defect_id",selectedDefect},{"point_id",id}}); ImGui::PopID(); return;}
-            ImGui::PopID();
-        }
-        sst::ui::widgets::Checkbox("Compare both Arrhenius models", &compare);
-        if (!compare) sst::ui::widgets::Checkbox("Use ProPho-compat ln(f)", &compat);
-        sst::ui::widgets::Checkbox("Explicit gamma for default-model sigma", &useGamma);
-        if (useGamma) {
-            sst::ui::widgets::LogValue("gamma (cm^-2 s^-1 K^-2)", &gamma);
-            sst::ui::widgets::Text("gamma source", gammaSource, sizeof(gammaSource));
-        }
-        if (ImGui::Button("Fit Arrhenius")) {
-            state->analysisOptions={{"type","Arrhenius"},{"defect_id",selectedDefect},
-                {"models",compare ? Json{"omega-T2","ProPho-compat"} : Json{compat ? "ProPho-compat" : "omega-T2"}}};
-            if (useGamma) {state->analysisOptions["gamma_cm_2_s_K_2"]=gamma; state->analysisOptions["gamma_source"]=gammaSource;}
-            (void)commands->Execute(CommandID{"caplab.analyze"});
-        }
-    }
-    ImGui::TextWrapped("Candidates require approval. Select a candidate below or Ctrl+click its marker on the D-f graph (screen distance, 10 px). Default fit uses omega=2*pi*f; sigma needs explicit gamma. ProPho-compat uses Ncv=2e18 cm^-3 and vth=1e7 cm/s.");
-    for (const auto &a : p.analyses) if (a.at("type")=="AS" || a.at("type")=="Arrhenius") {
-        ImGui::PushID(static_cast<int>(a.at("id").get<pl::Id>()));
-        if (ImGui::TreeNode((a.at("model").get<std::string>()+" / "+a.at("status").get<std::string>()).c_str())) {
-            if (a.at("type")=="AS") for (const auto &c : a.at("candidates")) {
-                ImGui::PushID(static_cast<int>(c.at("row_id").get<pl::Id>()));
-                if (a.at("status")=="valid" && ImGui::Selectable((c.at("temperature_K").dump()+" K / "+c.at("frequency_Hz").dump()+" Hz").c_str())) {state->pendingCandidate=c; state->pendingCandidate["analysis_id"]=a.at("id");}
-                ImGui::PopID();
-            }
-            if (a.contains("fits")) for (const auto &fit : a.at("fits"))
-                ImGui::TextWrapped("%s: Ea=%s eV; prefactor=%s %s; sigma=%s cm^2; dof=%d",fit.at("model").get<std::string>().c_str(),
-                    fit.at("E_a_eV").dump().c_str(),fit.at("prefactor").dump().c_str(),fit.at("prefactor_unit").get<std::string>().c_str(),fit.at("sigma_cm2").dump().c_str(),fit.at("dof").get<int>());
-            for (const auto &d : a.at("diagnostics")) ImGui::TextWrapped("%s",d.get<std::string>().c_str());
-            for (const auto &g : a.at("graphs")) {
-                auto id=g.get<pl::Id>();
-                if (ImGui::Button((p.engine->object(id).name+"##"+std::to_string(id)).c_str())) {p.graph=id; state->view={}; state->document.Changed();}
-            }
-            if (ImGui::TreeNode("AS / fit details and provenance")) {auto detail=a; detail.erase("inputs"); ImGui::TextWrapped("%s",detail.dump(2).c_str()); ImGui::TreePop();}
-            ImGui::TreePop();
-        }
-        ImGui::PopID();
-    }
-}
-}
-
-namespace SST::Prototypes::CapLab {
-void CapLabPrototypePanel::RenderWalter() {
-    if (const auto gallery = std::getenv("SST_CAPLAB_GALLERY_SECTION"))
-        ImGui::SetNextItemOpen(std::string_view(gallery) == "Walter", ImGuiCond_Once);
-    if (!ImGui::CollapsingHeader("Walter spectra / integration")) return;
-    ImGui::PushID("Walter");
-    auto &p=state->document.project;
-    static pl::Id sample=0, cv=0, arrhenius=0, dlcp=0, xdMeasurement=0;
-    static std::set<pl::Id> selected;
-    static int model=0, source=0, policy=0;
-    static double vb=0, ef=0, prefactor=0, width=1, bias=0, tlo=1, thi=500, flo=100, fhi=1e6, elo=0, ehi=1, ilo=.1, ihi=.5;
-    static char provenance[256]="", emissionSource[256]="", description[256]="";
-    if (sst::ui::widgets::BeginCombo("Sample", std::to_string(sample).c_str())) {
-        for (const auto &s : p.samples) if (ImGui::Selectable(s.name.c_str(),s.id==sample)) {sample=s.id; selected.clear(); cv=arrhenius=dlcp=xdMeasurement=0;}
-        sst::ui::widgets::EndCombo();
-    }
-    sst::ui::widgets::Combo("Model", &model, "Walter1996-linear-field\0ProPho-compat\0");
-    Json options{{"type","Walter"},{"model",model ? "ProPho-compat" : "Walter1996-linear-field"}};
-    for (const auto &m : p.measurements) if (m.at("sample_id")==sample && m.at("metadata").at("kind")=="FrequencySweep") {
-        const auto id=m.at("id").get<pl::Id>(); bool enabled=selected.contains(id);
-        const std::string label=std::to_string(id)+" / "+m.at("metadata").at("temperature_K").dump()+" K";
-        if (sst::ui::widgets::Checkbox(label.c_str(), &enabled)) {if (enabled) selected.insert(id); else selected.erase(id);}
-    }
-    for (const auto &m : p.sweeps) if (m.sample_id==sample) {
-        bool enabled=selected.contains(m.id);
-        if (sst::ui::widgets::Checkbox((std::to_string(m.id)+" / AS").c_str(), &enabled)) {if (enabled) selected.insert(m.id); else selected.erase(m.id);}
-    }
-    auto chooseFit=[&](const char *label, const char *type, pl::Id &value) {
-        if (sst::ui::widgets::BeginCombo(label, value ? std::to_string(value).c_str() : "Manual")) {
-            if (ImGui::Selectable("Manual",value==0)) value=0;
-            for (const auto &a : p.analyses) if (a.at("type")==type && a.at("status")=="valid") {
-                const auto sid=a.contains("sample_id") ? a.at("sample_id") : a.at("inputs").at(0).at("sample_id");
-                if (sid==sample && ImGui::Selectable(std::to_string(a.at("id").get<pl::Id>()).c_str(),a.at("id")==value)) value=a.at("id");
-            }
-            sst::ui::widgets::EndCombo();
-        }
-    };
-    chooseFit("CV fit", "CV",cv);
-    if (cv) options["cv_fit_id"]=cv;
-    else {sst::ui::widgets::Double("V_b (V)", &vb, .01f, "%.6g"); sst::ui::widgets::Double("E_F infinity (eV)", &ef, .01f, "%.6g"); options["V_b_V"]=vb; options["E_F_eV"]=ef;}
-    if (!model) chooseFit("Arrhenius / defect fit", "Arrhenius",arrhenius);
-    if (!model && arrhenius) options["arrhenius_fit_id"]=arrhenius;
-    else {sst::ui::widgets::LogValue(model ? "B (s^-1)" : "zeta (s^-1 K^-2)", &prefactor); options[model ? "B_s_1" : "zeta_s_1_K_2"]=prefactor;}
-    sst::ui::widgets::Text("Parameter source", provenance, sizeof(provenance)); options["parameter_source"]=provenance;
-    if (model) {sst::ui::widgets::Text("B source (required)", emissionSource, sizeof(emissionSource)); options["emission_source"]=emissionSource;}
-    sst::ui::widgets::Combo("x_d source", &source, "CV at AS bias\0DLCP at V=0\0Manual\0");
-    sst::ui::widgets::Combo("Missing point policy", &policy, "Block\0Linear interpolation\0Nearest point (warning)\0");
-    options["xd_source"]=source==0 ? "CV" : source==1 ? "DLCP" : "manual";
-    options["xd_policy"]=policy==0 ? "block" : policy==1 ? "linear" : "nearest";
-    if (source==1) {
-        chooseFit("Raw DLCP width fit", "DLCPPolynomial",dlcp);
-        if (dlcp) options["dlcp_fit_id"]=dlcp;
-    }
-    if (source==2) {
-        sst::ui::widgets::Double("x_d (um)", &width, .01f, "%.6g"); sst::ui::widgets::Text("x_d description", description, sizeof(description));
-        options["xd_manual_m"]=width*1e-6; options["xd_description"]=description;
-    } else {
-        if (sst::ui::widgets::BeginCombo("Width measurement", std::to_string(xdMeasurement).c_str())) {
-            for (const auto &m : p.measurements) if (m.at("sample_id")==sample && m.at("metadata").at("kind")!="FrequencySweep")
-                if (ImGui::Selectable(std::to_string(m.at("id").get<pl::Id>()).c_str(),m.at("id")==xdMeasurement)) xdMeasurement=m.at("id");
-            sst::ui::widgets::EndCombo();
-        }
-        if (xdMeasurement) options["xd_measurement_id"]=xdMeasurement;
-        if (source==0) {
-            sst::ui::widgets::Double("Confirmed AS bias (V)", &bias, .01f, "%.6g"); options["as_bias_V"]=bias;
-            static int mat=-1;
-            std::vector<std::string> names{"ProPho-compat"};
-            const sst::physics::MaterialLibrary library;
-            for (const auto &m : library.list()) if (m.eps_r) names.push_back(m.name);
-            if (sst::ui::widgets::BeginCombo("Width material", mat<0 ? "Select material" : names.at(mat).c_str())) {
-                for (std::size_t i=0;i<names.size();++i) if (ImGui::Selectable(names[i].c_str(),mat==int(i))) mat=int(i);
-                sst::ui::widgets::EndCombo();
-            }
-            if (mat>=0) options["material"]=names.at(mat);
-        }
-    }
-    sst::ui::widgets::Double("Minimum T (K)", &tlo, .01f, "%.6g"); sst::ui::widgets::Double("Maximum T (K)", &thi, .01f, "%.6g");
-    sst::ui::widgets::LogValue("Minimum f (Hz)", &flo); sst::ui::widgets::LogValue("Maximum f (Hz)", &fhi);
-    sst::ui::widgets::Double("Minimum E (eV)", &elo, .01f, "%.6g"); sst::ui::widgets::Double("Maximum E (eV)", &ehi, .01f, "%.6g");
-    sst::ui::widgets::Double("Integral minimum E (eV)", &ilo, .01f, "%.6g"); sst::ui::widgets::Double("Integral maximum E (eV)", &ihi, .01f, "%.6g");
-    options["temperature_range_K"]={tlo,thi}; options["frequency_range_Hz"]={flo,fhi};
-    options["energy_range_eV"]={elo,ehi}; options["integration_range_eV"]={ilo,ihi}; options["measurement_ids"]=selected;
-    if (ImGui::Button("Calculate Walter")) {state->analysisOptions=options; (void)commands->Execute(CommandID{"caplab.analyze"});}
-    for (const auto &h : p.historical) if (h.at("sample_id")==sample) {
-        if (ImGui::Button(("Integrate saved ProPho slice##"+h.at("sample_id").dump()).c_str())) {
-            state->analysisOptions={{"type","WalterSaved"},{"sample_id",h.at("sample_id")}};
-            (void)commands->Execute(CommandID{"caplab.analyze"});
-        }
-    }
-    ImGui::TextWrapped("ProPho compatibility: saved W1-W3 integrals only. Full historical spectrum reconstruction unsupported.");
-    for (const auto &a : p.analyses) if (a.at("type")=="Walter" || a.at("type")=="WalterSaved") {
-        ImGui::PushID(a.at("id").dump().c_str());
-        if (ImGui::TreeNode((a.at("model").get<std::string>()+" / "+a.at("status").get<std::string>()).c_str())) {
-            for (const auto &s : a.at("spectra")) ImGui::TextWrapped("Integral: %s cm^-3; %s",s.at("integral").at("density_cm3").dump().c_str(),s.at("integral").at("semantics").get<std::string>().c_str());
-            for (const auto &g : a.at("graphs")) if (ImGui::Button(("Show spectrum##"+g.dump()).c_str())) {p.graph=g; state->view={}; state->document.Changed();}
-            if (ImGui::TreeNode("Parameters / invalid points / provenance")) {auto detail=a; detail.erase("settings"); detail.erase("historical"); ImGui::TextWrapped("%s",detail.dump(2).c_str()); ImGui::TreePop();}
-            ImGui::TreePop();
-        }
-        ImGui::PopID();
-    }
     ImGui::PopID();
 }
+
+void CapLabPrototypePanel::PreviewAfterEdit(const Json &options, bool calculate) {
+    const std::string type=options.at("type");
+    const Json inputs{{"options",options},{"revision",state->Document().inputRevision}};
+    if (previousPreviewOptions[type]!=inputs) {previousPreviewOptions[type]=inputs; previewPending.insert(type);}
+    if (calculate) previewPending.insert(type);
+    if (state->analysisQueued) return;
+    if (!previewPending.contains(type) || state->closeRequested || ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left)) return;
+    if (state->activeJob) {
+        if (state->analysisOptions.value("preview",false) && state->analysisOptions.value("type",std::string{})==options.value("type",std::string{}))
+            (void)state->jobs->RequestCancel(state->activeJob);
+        return;
+    }
+    previewPending.erase(type); state->analysisOptions=options; state->analysisOptions["preview"]=true;
+    state->analysisQueued=bool(commands->Execute(CommandID{"caplab.analyze"}));
+}
+
 }

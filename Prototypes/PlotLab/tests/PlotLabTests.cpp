@@ -1,5 +1,8 @@
-﻿#include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
+#include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
 #include "PlotLabDocument.hpp"
+#include "Core/IO/TextFileIO.hpp"
+#include "WorksheetPython.hpp"
+#include <sst/plotlab/edges/CommandJson.hpp>
 #include "Core/JobSystem/JobContext.hpp"
 #include "PlotLabExport.hpp"
 #include "Core/Platform/PlatformFontDiscovery.hpp"
@@ -12,7 +15,7 @@
 
 using namespace SST;
 using namespace SST::Prototypes::PlotLab;
-static PythonInterpreter& TestPython() { static PythonInterpreter interpreter; return interpreter; }
+PythonInterpreter& TestPython() { static PythonInterpreter interpreter; return interpreter; }
 class PlotLabApp : public testing::Test
 {
   protected:
@@ -44,6 +47,13 @@ class PlotLabApp : public testing::Test
                (std::string("plotlab-pl3-") + std::to_string(doc.project->id()) + name);
     }
 };
+TEST_F(PlotLabApp, FreshFiniteGraphCanBeSnapshottedBeforeRendering) {
+    const auto snapshot=doc.SnapshotGraph(graph);
+    EXPECT_LE(snapshot->ranges.minX,1);EXPECT_GE(snapshot->ranges.maxX,3);
+    EXPECT_LE(snapshot->ranges.minY,2);EXPECT_GE(snapshot->ranges.maxY,6);
+    doc.SetValues(y,std::vector<double>(3,std::nan("")));
+    EXPECT_THROW(doc.SnapshotGraph(graph),std::invalid_argument);
+}
 TEST_F(PlotLabApp, CoreCommandUndoRedoKeepsObjectAndRowIds)
 {
     const auto rows = std::get<pl::Worksheet>(doc.project->object(sheet).data).rows;
@@ -164,6 +174,10 @@ TEST_F(PlotLabApp, FileRoundtripAndFailedOpenPreserveDocument)
     EXPECT_ANY_THROW(doc.Open(broken));
     EXPECT_EQ(doc.project->id(), projectId);
     EXPECT_EQ(doc.path, file);
+    doc.Rename(y,"Unsaved edit");
+    EXPECT_ANY_THROW(doc.Save(broken));
+    EXPECT_TRUE(doc.Dirty());EXPECT_EQ(doc.path,file);
+    std::string preserved,error;ASSERT_TRUE(TextFileIO::Load(Path(broken),preserved,error));EXPECT_EQ(preserved,"broken");
     std::filesystem::remove(file);
     std::filesystem::remove(broken);
 }
@@ -230,7 +244,14 @@ TEST_F(PlotLabApp, EmbeddedExporterUsesCppSnapshotForAllFormats)
         ExportGraph(*customSnapshot, output, format, 300, SST_PLOTLAB_PYTHON_ROOT);
         std::ifstream in(output, std::ios::binary);
         const std::string bytes(std::istreambuf_iterator<char>(in), {});
-        EXPECT_NE(bytes.find("DejaVuSerif"), std::string::npos);
+        if(std::string_view(format)=="svg") {
+            EXPECT_NE(bytes.find("DejaVu Serif"),std::string::npos);
+            EXPECT_NE(bytes.find("data:font/ttf;base64,"),std::string::npos);
+            EXPECT_NE(bytes.find("<text"),std::string::npos);
+        } else {
+            EXPECT_NE(bytes.find("DejaVuSerif"),std::string::npos);
+            EXPECT_NE(bytes.find("/FontFile2"),std::string::npos);
+        }
     }
     for (auto &entry : saved["objects"]) if (entry.contains("embeddedFont")) entry["embeddedFont"] = "../outside.ttf";
     { std::ofstream out(directory / "after/project.plotlab"); out << saved; }
@@ -295,7 +316,6 @@ TEST(PlotLabFonts, CoreDefaultUsesSystemSegoe)
 
 
 
-#include "Core/IO/TextFileIO.hpp"
 TEST_F(PlotLabApp, UnicodePathCsvAndProjectRoundtrip)
 {
     const auto name = std::filesystem::u8path(u8"Za\u017c\u00f3\u0142\u0107_\u65e5\u672c_\U0001f600");
@@ -357,7 +377,7 @@ TEST_F(PlotLabApp, WorksheetDesignationsAndNearestXFollowColumnOrder)
     EXPECT_EQ(doc.project->pairedX(y),x);
     auto x2=doc.AddColumn(sheet), y2=doc.AddColumn(sheet), y3=doc.AddColumn(sheet);
     for(auto [id,role]:{std::pair{x2,"X"},std::pair{y2,"Y"},std::pair{y3,"Y"}})
-        doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","column_settings"},{"column_id",id},{"role",role}}.dump()));
+        doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","column_settings"},{"column_id",id},{"role",role}})));
     EXPECT_EQ(doc.project->pairedX(y2),x2); EXPECT_EQ(doc.project->pairedX(y3),x2);
     auto reordered=doc.project->object(x2); reordered.order=0;
     doc.Execute(doc.project->change("Reorder",{reordered}));
@@ -388,7 +408,7 @@ TEST(PlotLabWorksheet, DisplayFormattingNeverChangesStorage)
     EXPECT_EQ(pl::formatValue(1.25,{M::Text,2}),"1.25");
     EXPECT_EQ(pl::formatValue(3,{M::Categorical,2}),"3");
     for(auto mode:{M::General,M::Decimal,M::Significant,M::Scientific,M::Engineering,M::Text,M::DateTime,M::Categorical}) {
-        EXPECT_EQ(pl::formatValue(std::numeric_limits<double>::quiet_NaN(),{mode,3}),"nan");
+        EXPECT_TRUE(pl::formatValue(std::numeric_limits<double>::quiet_NaN(),{mode,3}).empty());
         EXPECT_EQ(pl::formatValue(std::numeric_limits<double>::infinity(),{mode,3}),"inf");
         EXPECT_EQ(pl::formatValue(-std::numeric_limits<double>::infinity(),{mode,3}),"-inf");
         EXPECT_FALSE(pl::formatValue(1e-300,{mode,3}).empty());
@@ -397,10 +417,11 @@ TEST(PlotLabWorksheet, DisplayFormattingNeverChangesStorage)
     EXPECT_FALSE(pl::formatValue(std::numeric_limits<double>::denorm_min(),{M::Engineering,3}).empty());
     EXPECT_EQ(ParseNumericCell(pl::fullPrecision(1.2345678901234567)),1.2345678901234567);
     EXPECT_THROW(pl::formatValue(1,{M::Significant,0}),std::invalid_argument);
+    EXPECT_THROW(pl::formatValue(std::numeric_limits<double>::quiet_NaN(),{M::Significant,0}),std::invalid_argument);
 }
 TEST_F(PlotLabApp, WorksheetParametersFormatsRoundtripUndoAndMigration)
 {
-    auto edit=[&](nlohmann::json request){doc.Execute(doc.project->worksheetEdit(request.dump()));};
+    auto edit=[&](nlohmann::json request){doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(request)));};
     edit({{"action","parameter_add"},{"worksheet_id",sheet},{"name","T"}});
     const auto parameter=std::get<pl::Worksheet>(doc.project->object(sheet).data).parameters.front().id;
     edit({{"action","parameter_value"},{"column_id",y},{"parameter_id",parameter},{"value","300 K"}});
@@ -408,9 +429,9 @@ TEST_F(PlotLabApp, WorksheetParametersFormatsRoundtripUndoAndMigration)
     edit({{"action","header_visibility"},{"worksheet_id",sheet},{"header","Comments"},{"visible",false}});
     edit({{"action","column_settings"},{"column_id",y},{"role","Y"},{"long_name","Signal"},{"comments","Measured"},{"display",{{"mode","engineering"},{"digits",3}}}});
     doc.Execute(doc.project->setCells(y,0,std::vector<double>{1.2345678901234567}));
-    auto copy=nlohmann::json::parse(doc.WorksheetCommand(nlohmann::json{{"action","copy_cell"},{"column_id",y},{"row_index",0}}.dump()));
+    auto copy=nlohmann::json::parse(PythonBinding::WorksheetCommandJson(doc,nlohmann::json{{"action","copy_cell"},{"column_id",y},{"row_index",0}}.dump()));
     EXPECT_EQ(copy["result"]["text"],"1.2345678901234567");
-    auto render=nlohmann::json::parse(doc.WorksheetCommand(nlohmann::json{{"action","render_cell"},{"column_id",y},{"row_index",0}}.dump()));
+    auto render=nlohmann::json::parse(PythonBinding::WorksheetCommandJson(doc,nlohmann::json{{"action","render_cell"},{"column_id",y},{"row_index",0}}.dump()));
     EXPECT_EQ(render["result"]["text"],"1.235");
     auto file=Temp("-worksheet.plotlab"); doc.Save(file);
     auto loaded=pl::Project::load(file); std::filesystem::remove(file);
@@ -471,11 +492,11 @@ TEST_F(PlotLabApp, ColumnValuesFunctionLibraryAndRanges)
     };
     for(const auto& [expression,expected]:cases) {
         SCOPED_TRACE(expression);
-        doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression",expression}}.dump()));
+        doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression",expression}})));
         ASSERT_NO_THROW(doc.project->recompute().wait());
         for(std::size_t row=0;row<expected.size();++row) EXPECT_NEAR(Values(y)[row],expected[row],1e-12);
     }
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","10*i"},{"row_from",2},{"row_to",2}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","10*i"},{"row_from",2},{"row_to",2}})));
     doc.project->recompute().wait();
     EXPECT_EQ(Values(y),(std::vector<double>{0,20,1}));
 }
@@ -484,12 +505,12 @@ TEST_F(PlotLabApp, ColumnValuesStableReferencesParametersAndPersistence)
 {
     auto object=doc.project->object(x); std::get<pl::Column>(object.data).longName="Long Time";
     doc.Execute(doc.project->change("Long name",{object}));
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","parameter_add"},{"worksheet_id",sheet},{"name","T"}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","parameter_add"},{"worksheet_id",sheet},{"name","T"}})));
     auto parameter=std::get<pl::Worksheet>(doc.project->object(sheet).data).parameters.front().id;
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","parameter_value"},{"column_id",x},{"parameter_id",parameter},{"value","10"}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","parameter_value"},{"column_id",x},{"parameter_id",parameter},{"value","10"}})));
     auto expression="col(\"Long Time\") + [Book]"+doc.project->object(sheet).name+"!col(A) + col(A)[T]";
     auto request=nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression",expression}};
-    doc.Execute(doc.project->worksheetEdit(request.dump())); doc.project->recompute().wait();
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(request))); doc.project->recompute().wait();
     EXPECT_EQ(Values(y),(std::vector<double>{12,14,16}));
     doc.Rename(x,"Renamed"); doc.project->recompute().wait();
     EXPECT_EQ(Values(y)[2],16);
@@ -497,7 +518,7 @@ TEST_F(PlotLabApp, ColumnValuesStableReferencesParametersAndPersistence)
     EXPECT_EQ(formula.evaluatorVersion,2u); EXPECT_EQ(formula.parameterBindings.at("col(A)[T]"),parameter);
     auto roundtrip=pl::Project::fromJson(doc.project->toJson());
     EXPECT_EQ(*std::get<pl::Column>(roundtrip.object(y).data).formula,formula);
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","parameter_value"},{"column_id",x},{"parameter_id",parameter},{"value","20"}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","parameter_value"},{"column_id",x},{"parameter_id",parameter},{"value","20"}})));
     doc.project->recompute().wait(); EXPECT_EQ(Values(y)[2],26);
     ASSERT_TRUE(undo->Undo()); doc.project->recompute().wait(); EXPECT_EQ(Values(y)[2],16);
     ASSERT_TRUE(undo->Redo()); doc.project->recompute().wait(); EXPECT_EQ(Values(y)[2],26);
@@ -506,7 +527,7 @@ TEST_F(PlotLabApp, ColumnValuesStableReferencesParametersAndPersistence)
 TEST_F(PlotLabApp, ColumnValuesDomainFailureBlocksDependentsAndPreservesCache)
 {
     auto z=doc.AddColumn(sheet);
-    auto set=[&](pl::Id id,std::string expression) {doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",id},{"expression",expression}}.dump()));};
+    auto set=[&](pl::Id id,std::string expression) {doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",id},{"expression",expression}})));};
     set(y,"col(A)*2"); set(z,"col(B)*2"); doc.project->recompute().wait();
     auto previous=Values(y), dependent=Values(z);
     set(y,"sqrt(col(A)-2)");
@@ -533,7 +554,7 @@ TEST_F(PlotLabApp, ColumnValuesDomainFailureBlocksDependentsAndPreservesCache)
 TEST_F(PlotLabApp, ColumnValuesNanAwareAndLegacyMigration)
 {
     doc.Execute(doc.project->setCells(x,1,std::vector<double>{std::nan("")}));
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","mean(col(A))+sum(col(A))+std(col(A))"}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","mean(col(A))+sum(col(A))+std(col(A))"}})));
     doc.project->recompute().wait(); EXPECT_NEAR(Values(y)[0],6+std::sqrt(2.),1e-12);
     doc.Execute(doc.project->setFormula(y,"sqrt(X-2)")); doc.project->recompute().wait();
     auto old=pl::Project::fromJson(doc.project->toJson());
@@ -556,7 +577,7 @@ TEST(PlotLabColumnValues, MillionRowsWorkerBenchmark)
 {
     pl::Project p; p.setAutoRecompute(false);
     const auto owner=std::this_thread::get_id(); bool offThread=false;
-    p.setBeforeFormulaRunner([&](const std::string&,const std::string&) {
+    p.setBeforeFormulaRunner([&](const std::string&,const pl::Project::FormulaInputs&) {
         offThread=std::this_thread::get_id()!=owner; return std::map<std::string,double>{};
     });
     auto book=p.reserveId(), sheet=p.reserveId(), x=p.reserveId(), y=p.reserveId();
@@ -564,7 +585,7 @@ TEST(PlotLabColumnValues, MillionRowsWorkerBenchmark)
     for(int row=0;row<1000000;++row) worksheet.rows.push_back(p.reserveId());
     pl::Column input, output; input.values=std::vector<double>(1000000,2); output.values=std::vector<double>(1000000,0);
     p.change("Million rows",{{book,p.root(),"Book",0,pl::Workbook{}},{sheet,book,"Sheet",0,std::move(worksheet)},{x,sheet,"A",0,std::move(input)},{y,sheet,"B",0,std::move(output)}}).apply(p);
-    p.worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","sqrt(col(A))*2+i"},{"before_script","# worker-thread probe"}}.dump()).apply(p);
+    p.worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","sqrt(col(A))*2+i"},{"before_script","# worker-thread probe"}})).apply(p);
     auto begin=std::chrono::steady_clock::now(); p.recompute().wait();
     double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
     std::cout<<"P6b 1e6 rows worker recompute (including publication): "<<ms<<" ms\n";
@@ -577,7 +598,7 @@ TEST_F(PlotLabApp, ColumnValuesVectorAlgorithms)
     doc.Execute(doc.project->setCells(x,0,std::vector<double>{1,4,9,16,25}));
     auto check=[&](std::string expression,std::vector<double> expected) {
         SCOPED_TRACE(expression);
-        doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression",expression}}.dump()));
+        doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression",expression}})));
         doc.project->recompute().wait();
         for(std::size_t row=0;row<expected.size();++row) EXPECT_NEAR(Values(y)[row],expected[row],1e-12);
     };
@@ -587,9 +608,9 @@ TEST_F(PlotLabApp, ColumnValuesVectorAlgorithms)
     check("smooth(col(A),1)",{1,4,9,16,25});
     check("smooth(col(A),0)",{2.5,14./3,29./3,50./3,20.5});
     check("interp(i/2+1,col(A),2*col(A))",{3,4,5,6,7});
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","100+i"},{"row_from",2},{"row_to",3}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","100+i"},{"row_from",2},{"row_to",3}})));
     doc.project->recompute().wait(); EXPECT_EQ(Values(y),(std::vector<double>{3,102,103,6,7}));
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","200+i"},{"row_from",4},{"row_to",5}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","200+i"},{"row_from",4},{"row_to",5}})));
     doc.project->recompute().wait(); EXPECT_EQ(Values(y),(std::vector<double>{3,102,103,204,205}));
     ASSERT_TRUE(undo->Undo()); doc.project->recompute().wait(); EXPECT_EQ(Values(y),(std::vector<double>{3,102,103,6,7}));
     ASSERT_TRUE(undo->Redo()); doc.project->recompute().wait(); EXPECT_EQ(Values(y),(std::vector<double>{3,102,103,204,205}));
@@ -598,7 +619,7 @@ TEST_F(PlotLabApp, ColumnValuesVectorAlgorithms)
 TEST_F(PlotLabApp, ColumnValuesModesAndScriptDependencyDeletion)
 {
     ASSERT_TRUE(TestPython().Start()); InstallWorksheetPython();
-    auto command=[&](nlohmann::json j) {return nlohmann::json::parse(doc.WorksheetCommand(j.dump()));};
+    auto command=[&](nlohmann::json j) {return nlohmann::json::parse(PythonBinding::WorksheetCommandJson(doc,j.dump()));};
     ASSERT_TRUE(command({{"action","set_column_values"},{"column_id",y},{"expression","scale+i"},{"before_script","scale = mean(col("+std::to_string(x)+"))"},{"recalculate","Manual"}}).at("ok"));
     ASSERT_TRUE(command({{"action","recompute"}}).at("ok"));
     EXPECT_EQ(Values(y),(std::vector<double>{3,4,5}));
@@ -636,7 +657,7 @@ TEST_F(PlotLabApp, ColumnValuesCrossBookReferencesSurviveRenames)
     for(int row=0;row<3;++row) doc.ResizeRows(otherSheet);
     auto source=doc.AddColumn(otherSheet);
     doc.Execute(doc.project->setCells(source,0,std::vector<double>{10,20,30}));
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","[Other Book]Other Sheet!col(A)+wcol(1)"}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","[Other Book]Other Sheet!col(A)+wcol(1)"}})));
     doc.project->recompute().wait(); EXPECT_EQ(Values(y),(std::vector<double>{11,22,33}));
     doc.Rename(otherBook,"Book renamed"); doc.Rename(otherSheet,"Sheet renamed"); doc.Rename(source,"Column renamed");
     doc.Execute(doc.project->setCells(source,0,std::vector<double>{100}));
@@ -661,25 +682,25 @@ TEST_F(PlotLabApp, ColumnValuesMigrationKeepsLegacyBuiltinNamedColumns)
 
 TEST_F(PlotLabApp, ColumnValuesDomainOutsideRangeDoesNotOverwriteOtherRows)
 {
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","sqrt(col(A)-2)"},{"row_from",2},{"row_to",3}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","sqrt(col(A)-2)"},{"row_from",2},{"row_to",3}})));
     doc.project->recompute().wait(); EXPECT_EQ(Values(y),(std::vector<double>{2,0,1}));
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","diff(sqrt(col(A)-2),0)"},{"row_from",2},{"row_to",2}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","diff(sqrt(col(A)-2),0)"},{"row_from",2},{"row_to",2}})));
     doc.project->recompute().wait(); EXPECT_EQ(Values(y),(std::vector<double>{2,1,1}));
 }
 
 TEST_F(PlotLabApp, ColumnValuesNumericParameterOnTextColumn)
 {
     auto label=doc.AddColumn(sheet,true);
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","parameter_add"},{"worksheet_id",sheet},{"name","T"}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","parameter_add"},{"worksheet_id",sheet},{"name","T"}})));
     auto parameter=std::get<pl::Worksheet>(doc.project->object(sheet).data).parameters.front().id;
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","parameter_value"},{"column_id",label},{"parameter_id",parameter},{"value","300"}}.dump()));
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","col(C)[T]+i"}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","parameter_value"},{"column_id",label},{"parameter_id",parameter},{"value","300"}})));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","col(C)[T]+i"}})));
     doc.project->recompute().wait(); EXPECT_EQ(Values(y),(std::vector<double>{301,302,303}));
 }
 
 TEST_F(PlotLabApp, ColumnValuesPersistenceRejectsTruncatedIndicesAndIds)
 {
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","col(A)"}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","col(A)"}})));
     doc.project->recompute().wait();
     const auto saved=nlohmann::json::parse(doc.project->toJson());
     for(const auto& [key,value]:std::vector<std::pair<std::string,nlohmann::json>>{
@@ -699,14 +720,14 @@ TEST_F(PlotLabApp, ColumnValuesInterpolationAcrossDifferentSheetLengths)
     doc.Execute(doc.project->setCells(sourceX,0,std::vector<double>{1,2,3,4,5}));
     doc.Execute(doc.project->setCells(sourceY,0,std::vector<double>{2,4,6,8,10}));
     auto set=[&](std::string expression) {
-        doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression",expression},
-            {"bindings",{{"sourceX",sourceX},{"sourceY",sourceY}}}}.dump()));
+        doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression",expression},
+            {"bindings",{{"sourceX",sourceX},{"sourceY",sourceY}}}})));
         doc.project->recompute().wait();
     };
     set("interp(i+1.5,sourceX,2*sourceY)"); EXPECT_EQ(Values(y),(std::vector<double>{10,14,18}));
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","mean(source)"},{"bindings",{{"source",sourceY}}}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","mean(source)"},{"bindings",{{"source",sourceY}}}})));
     doc.project->recompute().wait(); EXPECT_EQ(Values(y),(std::vector<double>{6,6,6}));
-    doc.Execute(doc.project->worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",sourceY},{"expression","source"},{"bindings",{{"source",x}}}}.dump()));
+    doc.Execute(doc.project->worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",sourceY},{"expression","source"},{"bindings",{{"source",x}}}})));
     doc.project->recompute().wait();
     const auto& values=Values(sourceY); ASSERT_EQ(values.size(),5u); EXPECT_EQ(values[2],3); EXPECT_TRUE(std::isnan(values[3]));
 }
@@ -845,10 +866,27 @@ TEST(WindowMigration, OlderWorkspaceDoesNotOverrideMigratedPanelIni)
     EXPECT_FLOAT_EQ(gui->SizeFull.x, 777);
     EXPECT_FLOAT_EQ(gui->SizeFull.y, 555);
 }
+TEST(WindowMigration, UnclaimedGhostsDoNotTileAndActivationFocusesTheRenamedRealWindow) {
+    ImGui::CreateContext(); struct Cleanup { ~Cleanup() { ImGui::DestroyContext(); } } cleanup;
+    auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1200,800};io.Fonts->AddFontDefault();io.Fonts->Build();
+    PanelRegistry panels;auto workspace=CreateRef<WindowWorkspace>(panels);auto registry=CreateRef<CommandRegistry>();ASSERT_TRUE(workspace->Bind(registry,{}));
+    auto graph=CreateRef<HostedEditorWindow>("Graph: Graph1###Graph: 1:2");graph->claimed=true;
+    const auto id=panels.AddExisting(graph);
+    auto ghost=CreateRef<HostedEditorWindow>("###Worksheet: 1:3");panels.AddExisting(ghost);
+    auto old=CreateRef<HostedEditorWindow>("Worksheet: old###Worksheet: 1:4");panels.AddExisting(old);
+    workspace->SetAvailableArea(0,20,1200,780);
+    ASSERT_TRUE(workspace->Execute({WindowAction::TileVertical})); EXPECT_FLOAT_EQ(graph->GetState().width,1200);
+    EXPECT_FLOAT_EQ(ghost->GetState().width,640);EXPECT_FLOAT_EQ(old->GetState().width,640);
+    const auto frame=[&] {ImGui::NewFrame();graph->Render([]{ImGui::TextUnformatted("Data");});workspace->RenderOverlays();ImGui::Render();};
+    frame();frame();graph->SetLegacyName("Graph: Renamed###Graph: 1:2");
+    ASSERT_TRUE(workspace->Execute({WindowAction::Close,id}));frame();ASSERT_TRUE(workspace->Execute({WindowAction::Activate,id}));frame();
+    EXPECT_TRUE(graph->IsVisible());ASSERT_NE(GImGui->NavWindow,nullptr);EXPECT_EQ(GImGui->NavWindow->ID,ImHashStr(graph->ImGuiName().c_str()));
+    EXPECT_EQ(workspace->Find(id)->GetTitle(),"Graph: Renamed");
+}
 
 TEST_F(PlotLabApp, DataCommandsUseCoreHistoryAndPublishCreatedSheetIds) {
     using J=nlohmann::json;
-    auto command=[&](J request) {auto response=J::parse(doc.WorksheetCommand(request.dump()));EXPECT_TRUE(response.at("ok").get<bool>())<<response;return response;};
+    auto command=[&](J request) {auto response=J::parse(PythonBinding::WorksheetCommandJson(doc,request.dump()));EXPECT_TRUE(response.at("ok").get<bool>())<<response;return response;};
     command({{"action","sort"},{"worksheet_id",sheet},{"keys",J::array({{{"column_id",x},{"descending",true}}})}});
     EXPECT_EQ(Values(y),(std::vector<double>{6,4,2}));EXPECT_EQ(undo->GetUndoDepth(),1u);ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y),(std::vector<double>{2,4,6}));ASSERT_TRUE(undo->Redo());
     auto result=command({{"action","reduce"},{"worksheet_id",sheet},{"every_n",2}});
@@ -857,9 +895,9 @@ TEST_F(PlotLabApp, DataCommandsUseCoreHistoryAndPublishCreatedSheetIds) {
 }
 TEST_F(PlotLabApp, DataJobRejectsStaleProjectWithoutPublishing) {
     using J=nlohmann::json;
-    auto result=J::parse(doc.WorksheetCommand(J{{"action","sort"},{"worksheet_id",sheet},{"wait",false},{"keys",J::array({{{"column_id",x},{"descending",true}}})}}.dump()));ASSERT_TRUE(result.at("ok").get<bool>())<<result;
+    auto result=J::parse(PythonBinding::WorksheetCommandJson(doc,J{{"action","sort"},{"worksheet_id",sheet},{"wait",false},{"keys",J::array({{{"column_id",x},{"descending",true}}})}}.dump()));ASSERT_TRUE(result.at("ok").get<bool>())<<result;
     doc.Rename(sheet,"New name");
-    do {std::this_thread::sleep_for(std::chrono::milliseconds(1));result=J::parse(doc.WorksheetCommand("{\"action\":\"data_status\"}"));} while(result.at("ok").get<bool>() && result.at("result").at("state")=="running");
+    do {std::this_thread::sleep_for(std::chrono::milliseconds(1));result=J::parse(PythonBinding::WorksheetCommandJson(doc,"{\"action\":\"data_status\"}"));} while(result.at("ok").get<bool>() && result.at("result").at("state")=="running");
     EXPECT_FALSE(result.at("ok").get<bool>());EXPECT_EQ(Values(x),(std::vector<double>{1,2,3}));EXPECT_EQ(doc.project->object(sheet).name,"New name");
 }
 TEST(PlotLabDataJobs, MillionRowsSortFilterWorkerBenchmark) {
@@ -874,10 +912,10 @@ TEST(PlotLabDataJobs, MillionRowsSortFilterWorkerBenchmark) {
         {{"action","filter"},{"filters",J::array({{{"column_id",column},{"kind","range"},{"minimum_column_units",250000},{"maximum_column_units",750000}}})}}
     }) {
         request["worksheet_id"]=sheet;request["wait"]=false;
-        auto start=std::chrono::steady_clock::now();auto response=J::parse(doc.WorksheetCommand(request.dump()));ASSERT_TRUE(response.at("ok").get<bool>())<<response;
+        auto start=std::chrono::steady_clock::now();auto response=J::parse(PythonBinding::WorksheetCommandJson(doc,request.dump()));ASSERT_TRUE(response.at("ok").get<bool>())<<response;
         double submit=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         ASSERT_EQ(response.at("result").at("state"),"running");
-        do {std::this_thread::sleep_for(std::chrono::milliseconds(1));response=J::parse(doc.WorksheetCommand("{\"action\":\"data_status\"}"));} while(response.at("ok").get<bool>() && response.at("result").at("state")=="running");
+        do {std::this_thread::sleep_for(std::chrono::milliseconds(1));response=J::parse(PythonBinding::WorksheetCommandJson(doc,"{\"action\":\"data_status\"}"));} while(response.at("ok").get<bool>() && response.at("result").at("state")=="running");
         ASSERT_TRUE(response.at("ok").get<bool>())<<response;
         std::cout<<"P6c 1e6 "<<request.at("action")<<": submit="<<submit<<" ms worker="<<response.at("result").at("elapsed_ms")<<" ms total="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<<" ms\n";
     }
@@ -895,7 +933,7 @@ TEST_F(PlotLabApp, EmbeddedPythonDataOperations) {
 
 TEST_F(PlotLabApp, LinkedRowStatisticsFollowInsertedRowsAndUndo) {
     using J=nlohmann::json;
-    const auto response=J::parse(doc.WorksheetCommand(J{{"action","statistics"},{"worksheet_id",sheet},{"axis","row"}}.dump()));ASSERT_TRUE(response.at("ok").get<bool>())<<response;
+    const auto response=J::parse(PythonBinding::WorksheetCommandJson(doc,J{{"action","statistics"},{"worksheet_id",sheet},{"axis","row"}}.dump()));ASSERT_TRUE(response.at("ok").get<bool>())<<response;
     const auto output=response.at("result").at("worksheet_ids").at(0).get<pl::Id>();
     const auto before=std::get<pl::Worksheet>(doc.project->object(output).data).rows;
     doc.ResizeRows(sheet);doc.project->recompute().wait();EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(output).data).rows.size(),4u);
@@ -910,15 +948,196 @@ TEST(PlotLabDataJobs, SharedCorePoolSurvivesDocumentAndPublishedJobPayloadIsRele
         Document doc{CreateRef<CommandRegistry>(),CreateRef<UndoStack>(),bus,jobs};project=doc.project;
         doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Shared",pl::CsvImporter{}.read("X,Y\n1,2\n2,4\n")));
         auto book=doc.project->children(doc.project->root()).front(),sheet=doc.project->children(book).front(),column=doc.project->children(sheet).front();
-        auto result=J::parse(doc.WorksheetCommand(J{{"action","sort"},{"worksheet_id",sheet},{"keys",J::array({{{"column_id",column}}})}}.dump()));ASSERT_TRUE(result.at("ok").get<bool>())<<result;
+        auto result=J::parse(PythonBinding::WorksheetCommandJson(doc,J{{"action","sort"},{"worksheet_id",sheet},{"keys",J::array({{{"column_id",column}}})}}.dump()));ASSERT_TRUE(result.at("ok").get<bool>())<<result;
         id=result.at("result").at("job_id").get<SST::JobId>();ASSERT_TRUE(jobs->GetJob(id));
     }
     EXPECT_TRUE(project.expired());
-    ASSERT_TRUE(jobs->Retry(id));
+    // Core history holds weak requests; publication releases the consumer's request.
+    EXPECT_FALSE(jobs->Retry(id));
     std::optional<JobSnapshot> status;
-    do {std::this_thread::sleep_for(std::chrono::milliseconds(1));status=jobs->GetJob(id);} while(status && (status->status==JobStatus::Queued || status->status==JobStatus::Running));
-    ASSERT_TRUE(status);EXPECT_EQ(status->status,JobStatus::Failed);EXPECT_NE(status->errorMessage.find("fresh snapshot"),std::string::npos);
+    status=jobs->GetJob(id);
+    ASSERT_TRUE(status);EXPECT_EQ(status->status,JobStatus::Completed);
     auto open=CreateRef<OpenJob>(Path::FromResolved("Prototypes/PlotLab/examples/demo.csv"));auto next=jobs->Submit(open);ASSERT_NE(next,0u);
     do {std::this_thread::sleep_for(std::chrono::milliseconds(1));status=jobs->GetJob(next);} while(status && (status->status==JobStatus::Queued || status->status==JobStatus::Running));
     ASSERT_TRUE(status);EXPECT_EQ(status->status,JobStatus::Completed);
+}
+
+TEST(PlotLabTypedCommands, NumericListIsParsedAtInputEdge) {
+    EXPECT_EQ(ParseNumericList("1, 1.5, -2e-3"),(std::vector<double>{1,1.5,-2e-3}));
+    EXPECT_TRUE(ParseNumericList("").empty());
+    EXPECT_THROW(ParseNumericList("1,,2"),std::invalid_argument);
+    EXPECT_THROW(ParseNumericList("1,"),std::invalid_argument);
+    EXPECT_THROW(ParseNumericList("1,broken"),std::invalid_argument);
+}
+TEST(PlotLabTypedCommands, JsonAdapterRequiresIntegralDisplayDigits) {
+    auto request=nlohmann::json{{"action","column_settings"},{"column_id",1},{"display",{{"mode","general"}}}};
+    EXPECT_THROW(pl::edges::worksheetEdit(request),nlohmann::json::out_of_range);
+    for(auto digits:{nlohmann::json(-1),nlohmann::json(1.5),nlohmann::json(18),nlohmann::json(true)}) {
+        request["display"]["digits"]=digits;EXPECT_THROW(pl::edges::worksheetEdit(request),std::invalid_argument);
+    }
+    request["display"]["digits"]=17;EXPECT_NO_THROW(pl::edges::worksheetEdit(request));
+}
+TEST_F(PlotLabApp, TypedCommandsKeepStableDependenciesThroughCoreHistorySaveLoadAndApply) {
+    pl::SetColumnValues formula;formula.column=y;formula.formula.expression="abs(col(A))";
+    doc.WorksheetCommand(formula);doc.project->recompute().wait();
+    auto inserted=doc.AddColumn(sheet);auto added=doc.project->object(inserted),source=doc.project->object(x);added.order=1;source.order=10;
+    doc.Execute(doc.project->change("Insert before source",{added,source}));
+    auto verify=[&](double value){doc.project->recompute().wait();EXPECT_EQ(std::get<pl::Column>(doc.project->object(y).data).formula->bindings.at("col(A)"),x);EXPECT_DOUBLE_EQ(Values(y)[0],value);auto curve=doc.project->children(doc.project->children(graph).front()).front();EXPECT_DOUBLE_EQ(doc.project->series(curve).data.y[0],value);};
+    doc.WorksheetCommand(formula);verify(1);
+    doc.Execute(doc.project->setCells(x,0,std::vector<double>{-7}));verify(7);ASSERT_TRUE(undo->Undo());verify(1);ASSERT_TRUE(undo->Redo());verify(7);
+    doc.Rename(x,"Input renamed");doc.Rename(sheet,"Sheet renamed");verify(7);
+    doc.Delete(x);EXPECT_FALSE(doc.project->objects().contains(y));ASSERT_TRUE(undo->Undo());verify(7);ASSERT_TRUE(undo->Redo());EXPECT_FALSE(doc.project->objects().contains(x));ASSERT_TRUE(undo->Undo());verify(7);
+    auto file=Temp("-typed-dependencies.plotlab");doc.Save(file);doc.Open(file);doc.WorksheetCommand(formula);verify(7);ASSERT_TRUE(undo->Undo());verify(7);ASSERT_TRUE(undo->Redo());verify(7);std::filesystem::remove(file);
+}
+#include "sst/plotlab/host/PlotEditing.hpp"
+TEST_F(PlotLabApp, TypedPlotEditsUseCoreHistoryAndMergeOneLiveGesture) {
+    const auto layer=doc.project->children(graph).front();const auto series=doc.project->children(layer).front();
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Rename;edit.series={std::to_string(series)};edit.text="one";edit.gesture=77;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));edit.text="two";
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),1u);
+    ASSERT_TRUE(undo->Undo());EXPECT_NE(doc.project->object(series).name,"two");
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(doc.project->object(series).name,"two");
+    edit.kind=plot::PlotEditKind::Visibility;edit.gesture=0;edit.visible=false;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_FALSE(doc.project->series(series).visible);
+    ASSERT_TRUE(undo->Undo());EXPECT_TRUE(doc.project->series(series).visible);
+}
+TEST_F(PlotLabApp, PlotSessionPythonCallsTheTypedCoreHistory) {
+#if DS_PYTHON_CAPI_AVAILABLE
+    auto& runtime=TestPython();ASSERT_TRUE(runtime.Start());InstallWorksheetPython();
+    const auto gil=PythonInterpreter::AcquireRuntimeGil();
+    const auto layer=doc.project->children(graph).front();const auto curve=doc.project->children(layer).front();
+    const auto code=std::string("import json\nfrom _sst_plotlab import PlotSession\ns=PlotSession(")+nlohmann::json(doc.project->toJson()).dump()+")\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'rename','series_ids':["+std::to_string(curve)+"],'text':'Python legend'})['ok']\n"+
+        "assert s.undo() and s.redo()\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'axis','side':'bottom','axis':{'scale':4,'range':[1,4],'ticks':{'mode':2,'count':4}}})['ok']\n"+
+        "snapshot=s.snapshot("+std::to_string(graph)+",[1,4,1,8])\nassert snapshot['x_axis']['spec']['scale']==4\nassert snapshot['series'][0]['label']=='Python legend'\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'axis','axis':{'range':[-1,1]}})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'frame','frame':[0.15,0.2,0.6,0.6]})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'legend','legend':{'relative_position':[1.05,-0.1]}})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'layout_lock','locked':True})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'layer_frame','frame':[0,0,0.5,0.5]})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'layer','layer':{'frame_fraction':[0,0,0.5,0.5]}})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'legend','legend':{'relative_position':[0.2,0.2]}})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'page','page':{'width_mm':333}})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'layer','layer':{'background':[0.2,0.3,0.4,1]}})['ok']\n"+
+        "assert s.undo() and s.redo()\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'layout_lock','locked':False})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'select_layer','target_layer_id':"+std::to_string(layer)+"})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'reorder_layer','source_layer_id':"+std::to_string(layer)+",'target_layer_id':"+std::to_string(layer)+"})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'frame','frame':[-1,0,1,1]})['ok']\n"+
+        "assert s.snapshot("+std::to_string(graph)+",[1,4,1,8])['legend']['relative_position'][0]>1\n";
+    const int result=PyRun_SimpleString(code.c_str());PythonInterpreter::ReleaseRuntimeGil(gil);EXPECT_EQ(result,0);
+#else
+    GTEST_SKIP();
+#endif
+}
+
+
+TEST_F(PlotLabApp, LayoutSelectionDoesNotSplitGestureUndoAndLayerViewsSurviveReorder) {
+    const auto layer=doc.project->children(graph).front();
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),0u);
+    edit.kind=plot::PlotEditKind::Frame;edit.frame={.15f,.2f,.6f,.6f};
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),1u);
+    ASSERT_TRUE(undo->Undo());EXPECT_FALSE(std::get<pl::Layer>(doc.project->object(layer).data).spec.manualFrame);
+    ASSERT_TRUE(undo->Redo());
+    plot::LegendSpec legend;legend.relativePosition=std::array<float,2>{1.05f,-.1f};
+    edit.kind=plot::PlotEditKind::Legend;edit.legend=legend;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),2u);
+    ASSERT_TRUE(undo->Undo());EXPECT_FALSE(std::get<pl::Layer>(doc.project->object(layer).data).spec.legend.relativePosition);
+    doc.graphViews[layer].viewport=plot::Bounds{.2,1.5,1.2,2.5};
+    pl::Layer inset;inset.frame={.55,.55,.35,.35};
+    doc.Execute(pl::createLayer(*doc.project,graph,"Inset",inset));const auto other=doc.project->children(graph).back();
+    doc.graphViews[other].viewport=plot::Bounds{2,3,4,6};
+    edit={};edit.kind=plot::PlotEditKind::ReorderLayer;edit.sourceLayer=other;edit.targetLayer=layer;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));
+    EXPECT_EQ(doc.SnapshotGraph(graph)->ranges.minX,2);EXPECT_EQ(doc.SnapshotGraph(graph)->layers.front()->ranges.minX,.2);
+}
+
+TEST_F(PlotLabApp, WorksheetFormulaLengthResizesAndPadsInOneUndo) {
+    ASSERT_TRUE(TestPython().Start());doc.TrustPython();
+    const auto oldRows=std::get<pl::Worksheet>(doc.project->object(sheet).data).rows;
+    PythonRequest request;request.action=PythonAction::Formula;request.column=y;request.worksheet=sheet;request.source="np.arange(8)";
+    const auto result=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(result.ok)<<result.error;
+    EXPECT_NE(result.output.find("Extended to 8 rows (Undo)."),std::string::npos);
+    doc.project->recompute().wait();ASSERT_EQ(Values(y).size(),8u);EXPECT_EQ(Values(y)[7],7);
+    EXPECT_EQ(undo->GetUndoDepth(),1);ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(sheet).data).rows,oldRows);
+    request.source="np.array([42.0])";
+    const auto shorter=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(shorter.ok)<<shorter.error;doc.project->recompute().wait();
+    ASSERT_EQ(Values(y).size(),3u);EXPECT_EQ(Values(y)[0],42);EXPECT_TRUE(std::isnan(Values(y)[1]));
+    request.source="np.sin(";
+    const auto invalid=doc.WaitPython(doc.SubmitPython(request));EXPECT_FALSE(invalid.ok);EXPECT_NE(invalid.error.find("position"),std::string::npos);EXPECT_EQ(invalid.error.find("Traceback"),std::string::npos);
+}
+TEST_F(PlotLabApp, WorksheetOriginMathStableReferencesAndPositions) {
+    for(const auto& [expression,expected]:std::vector<std::pair<std::string,double>>{
+        {"sin(pi/2)+cos(0)+tan(0)",2},{"asin(1)+acos(1)+atan(0)",std::asin(1.0)},
+        {"exp(ln(2))+log(exp(1))+log10(100)+sqrt(4)+abs(-3)+pow(2,3)+2^3",26},
+        {"mean(col(X))+sum(col(X))+min(col(X))+max(col(X))+i",13},
+        {"sin(col("+std::to_string(x)+"))",std::sin(1.0)}}) {
+        pl::Formula f;f.expression=expression;doc.SetColumnValues(y,f);doc.project->recompute().wait();
+        ASSERT_EQ(doc.project->recomputeInfo(y).state,pl::RecomputeState::Clean)<<doc.project->recomputeInfo(y).diagnostic;
+        EXPECT_NEAR(Values(y)[0],expected,1e-12)<<expression;
+    }
+    pl::Formula bad;bad.expression="2 + missing_fun(col(X))";
+    try{doc.SetColumnValues(y,bad);FAIL();}catch(const std::exception& e){EXPECT_NE(std::string(e.what()).find("missing_fun"),std::string::npos);EXPECT_NE(std::string(e.what()).find("position 5"),std::string::npos);}
+}
+TEST_F(PlotLabApp, WorksheetCellDependenciesCyclesPersistenceAndUndo) {
+    doc.WorksheetCommand(pl::SetCellFormula{y,0,"=A1*2"});
+    doc.WorksheetCommand(pl::SetCellFormula{y,1,"=B1+3"});
+    EXPECT_EQ(Values(y)[1],5);
+    doc.Execute(doc.project->setCells(x,0,std::vector<double>{10}));EXPECT_EQ(Values(y)[0],20);EXPECT_EQ(Values(y)[1],23);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[1],5);
+    EXPECT_THROW(doc.WorksheetCommand(pl::SetCellFormula{y,0,"=B2+1"}),std::invalid_argument);
+    EXPECT_EQ(Values(y)[0],2);EXPECT_EQ(Values(y)[1],5);
+    auto loaded=pl::Project::fromJson(doc.project->toJson());
+    loaded.setCells(x,0,std::vector<double>{4}).apply(loaded);
+    const auto& column=std::get<pl::Column>(loaded.object(y).data);
+    EXPECT_EQ(column.cellFormulas.size(),2u);EXPECT_EQ(std::get<std::vector<double>>(column.values)[1],11);
+    doc.Execute(doc.project->setCells(y,0,std::vector<double>{7}));EXPECT_EQ(Values(y)[1],10);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[0],2);EXPECT_EQ(Values(y)[1],5);
+}
+TEST_F(PlotLabApp, WorksheetCellReadsManualColumnCache) {
+    pl::Formula formula;formula.expression="col(X)*2";formula.recalculate=pl::RecalculateMode::Manual;
+    doc.SetColumnValues(y,formula);doc.project->recompute().wait();
+    const auto z=doc.AddColumn(sheet);
+    doc.WorksheetCommand(pl::SetCellFormula{z,0,"=B1"});
+    EXPECT_EQ(Values(z)[0],2);
+    doc.Execute(doc.project->setCells(x,0,std::vector<double>{10}));
+    EXPECT_EQ(Values(y)[0],2);EXPECT_EQ(Values(z)[0],2);
+    doc.project->recompute().wait();
+    EXPECT_EQ(Values(y)[0],20);EXPECT_EQ(Values(z)[0],20);
+}
+TEST_F(PlotLabApp, WorksheetFillStepCopyRightAndUndo) {
+    doc.Execute(doc.project->setCells(y,0,std::vector<double>{2,5,0}));undo->Clear();
+    doc.Execute(doc.project->fillCells(sheet,{y},0,1,y,2));EXPECT_EQ(Values(y)[2],8);EXPECT_EQ(undo->GetUndoDepth(),1);ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[2],0);
+    doc.Execute(doc.project->fillCells(sheet,{y},0,1,y,2,true));EXPECT_EQ(Values(y)[2],2);ASSERT_TRUE(undo->Undo());
+    doc.Execute(doc.project->fillCells(sheet,{x},0,0,x,2));EXPECT_EQ(Values(x),(std::vector<double>{1,1,1}));ASSERT_TRUE(undo->Undo());
+    const auto z=doc.AddColumn(sheet);doc.Execute(doc.project->fillCells(sheet,{x,y},0,0,z,0));EXPECT_EQ(Values(z)[0],3);
+}
+TEST_F(PlotLabApp, WorksheetMixedCellAndPythonFormulasRetainDefinitionSnapshots) {
+    ASSERT_TRUE(TestPython().Start());doc.TrustPython();
+    doc.WorksheetCommand(pl::SetCellFormula{y,0,"=A1*2"});
+    doc.WorksheetCommand(pl::SetCellFormula{y,1,"=B1+3"});
+    const auto z=doc.AddColumn(sheet);
+    PythonRequest request;request.action=PythonAction::Formula;request.column=z;request.worksheet=sheet;request.source="np.arange(8)";
+    const auto result=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(result.ok)<<result.error;
+    doc.project->recompute().wait();
+    for(int value=1;value<=20;++value) {
+        doc.Execute(doc.project->setCells(x,0,std::vector<double>{static_cast<double>(value)}));
+        doc.project->recompute().wait();
+        EXPECT_EQ(Values(y)[0],2*value);EXPECT_EQ(Values(y)[1],2*value+3);
+        EXPECT_EQ(std::get<pl::Column>(doc.project->object(y).data).cellFormulas.size(),2u);
+    }
+}
+
+TEST(PlotLabShell, InstalledExamplesContainUsableWorkbookAndGraph) {
+    for(const char* name:{"workbook-formula","diode-iv-log","two-layers"}) {
+        const auto file=std::filesystem::path(SST_PLOTLAB_PYTHON_ROOT).parent_path()/"examples"/(std::string(name)+".plotlab");
+        auto project=pl::Project::load(file);std::size_t graphs=0,sheets=0,layers=0;
+        for(const auto& [id,o]:project.objects()) {
+            sheets+=std::holds_alternative<pl::Worksheet>(o->data);graphs+=std::holds_alternative<pl::Graph>(o->data);
+            if(std::holds_alternative<pl::Layer>(o->data)) {++layers;for(auto series:project.children(id))EXPECT_GT(project.series(series).data.count,0);}
+        }
+        EXPECT_GT(sheets,0);EXPECT_EQ(graphs,1);EXPECT_EQ(layers,std::string_view(name)=="two-layers"?2:1);
+    }
 }

@@ -43,7 +43,7 @@
         kind "WindowedApp"
         entrypoint "mainCRTStartup"
         systemversion "latest"
-        buildoptions { "/utf-8" }
+        buildoptions { "/utf-8", "/bigobj" }
 
     filter "system:windows"
         defines { "DS_PLATFORM_WINDOWS" }
@@ -104,7 +104,7 @@ project "CapLabTests"
 
     filter { "system:windows", "action:vs2022" }
         systemversion "latest"
-        buildoptions { "/utf-8" }
+        buildoptions { "/utf-8", "/bigobj" }
 
     filter "system:windows"
         defines { "DS_PLATFORM_WINDOWS" }
@@ -133,15 +133,20 @@ project "CapLabTests"
 -- Keep app/tests on the same embedding and CRT contract as Core.
 for _, target in ipairs { "CapLab", "CapLabTests" } do
     project(target)
+    filter "system:windows"
+        buildoptions { "/bigobj" }
+    filter {}
+    postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/Core/ScientificRuntime/Python/sst_import_metadata" "%{cfg.targetdir}/python/sst_import_metadata"' }
     sst_link_libraries()
     defines { 'SST_CAPLAB_MATERIALS_JSON="' .. _SST_ROOT .. '/../SST-Libraries/SST-Physics/data/caplab-materials.json"' }
     for _, name in ipairs { "caplab-materials.json", "caplab-propho-compat.json" } do
         postbuildcommands { '{COPYFILE} "' .. _SST_ROOT .. '/../SST-Libraries/SST-Physics/data/' .. name .. '" "%{cfg.targetdir}/' .. name .. '"' }
     end
     sst_link_plotlab()
-    includedirs { _SST_ROOT .. "/Prototypes/PlotLab/src" }
-    files { _SST_ROOT .. "/Prototypes/PlotLab/src/PlotLabExport.cpp" }
-    defines { 'SST_PROTOTYPE_PYTHON_ROOT="' .. _SST_ROOT .. '/Prototypes/CapLab/python"', 'SST_PLOTLAB_PYTHON_ROOT="' .. _SST_ROOT .. '/Prototypes/PlotLab/python"' }
+    sst_link_plotlab_host()
+    defines { 'SST_PLOT_EXPORT_PYTHON_ROOT="' .. _SST_ROOT .. '/../SST-Libraries/PlotLab-Host/python"' }
+    defines { 'SST_IMPORT_PYTHON_ROOT="' .. _SST_ROOT .. '/Core/ScientificRuntime/Python"' }
+    defines { 'SST_PROTOTYPE_PYTHON_ROOT="' .. _SST_ROOT .. '/Prototypes/CapLab/python"' }
     filter "configurations:Debug"
         runtime "Debug"
     filter "configurations:Release or Dist"
@@ -166,25 +171,37 @@ project "CapLabTests"
         _SST_ROOT .. "/Prototypes/CapLab/src/CapLabCommands.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabSchematicEditor.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabProjectPanel.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabCVPanel.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabASPanel.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabWalterPanel.cpp",
+
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabISPanel.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/IO/PrototypeWorkflow.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp"
     }
+    defines { 'SST_IMPORT_PYTHON_ROOT="' .. _SST_ROOT .. '/Core/ScientificRuntime/Python"' }
     defines { 'SST_PROTOTYPE_PYTHON_ROOT="' .. _SST_ROOT .. '/Prototypes/CapLab/python"' }
 project "CapLab"
     postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/Prototypes/CapLab/python" "%{cfg.targetdir}/python"' }
 
 project "CapLab"
-    postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/Prototypes/PlotLab/python/sst_plotlab" "%{cfg.targetdir}/python/sst_plotlab"' }
+    postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/../SST-Libraries/PlotLab-Host/python/sst_plot_export" "%{cfg.targetdir}/python/sst_plot_export"' }
 
 -- Embed only the reusable CircuitCore-UI model/widget/runner, without its host.
+local circuitRoot = os.getenv("SST_CIRCUITCORE_ROOT") or (_SST_ROOT .. "/../CircuitCore")
+local circuitUiRoot = os.getenv("SST_CIRCUIT_UI_ROOT") or (_SST_ROOT .. "/../SST-Experiments/CircuitCore-UI/src")
+if not os.isdir(circuitRoot) then circuitRoot = _SST_ROOT .. "/../../../CircuitCore" end
+if not os.isdir(circuitUiRoot) then circuitUiRoot = _SST_ROOT .. "/../../../SST-Experiments/CircuitCore-UI/src" end
 for _, target in ipairs { "CapLab", "CapLabTests" } do
     project(target)
-    includedirs { _SST_ROOT .. "/../CircuitCore/include", _SST_ROOT .. "/../CircuitCore/src",
-        _SST_ROOT .. "/../SST-Experiments/CircuitCore-UI/src" }
-    files { _SST_ROOT .. "/../CircuitCore/src/**.cpp",
-        _SST_ROOT .. "/../SST-Experiments/CircuitCore-UI/src/CircuitDocument.cpp",
-        _SST_ROOT .. "/../SST-Experiments/CircuitCore-UI/src/AnalysisRunner.cpp",
+    filter "system:windows"
+        buildoptions { "/bigobj" }
+    filter {}
+    includedirs { circuitRoot .. "/include", circuitRoot .. "/src", circuitUiRoot }
+    files { circuitRoot .. "/src/**.cpp",
+        circuitUiRoot .. "/CircuitDocument.cpp",
+        circuitUiRoot .. "/AnalysisRunner.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabIS.cpp" }
 end
 project "CapLabTests"

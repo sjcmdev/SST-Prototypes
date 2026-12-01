@@ -72,3 +72,30 @@ Build: repo `build`, external read-only ScapsLab Libraries artifacts redirected 
 `perfguard-build.lua` to `%TEMP%/codex-builds/perfguard1-sl-libraries`, after the sandbox
 refused writes to the sibling Libraries checkout. Run premake with that wrapper and
 `--scaps-core=D:/SJCM/01_SemiconductorStudio/scaps_core-wt/perfguard1`.
+## CapLab and JFM
+
+Both GTest suites include `PerformanceGuard.StaticDataBoundaries`.
+CapLab's Plot panel renders a real imported project with 100000 frequency samples.
+2026-11-22 calibration: median 15.671 ms, p95 19.783 ms; ceiling 40 ms (F05,
+expected to improve after shared renderer work). Its memory test imports that fixture,
+executes real Circuit analysis jobs, accepts the typed project with the normal Core
+command, and repeats on the same workflow. Initial growth ceiling 8 MiB, expected
+to tighten after perfret1. 2026-11-22 warm PrivateUsage 495337472 bytes, peak 495779840, growth 442368 bytes;
+the 8 MiB ceiling leaves allocator/cache margin and catches a retained full data column per operation.
+This headless operation uses a four-frequency model-only Circuit analysis and no
+UndoStack; it covers import/job retention, not full CV/Walter or Undo history budgets.
+
+JFM renders the actual MonteCarloCurvesPanel with 512 accepted fitted/noisy curves,
+1000 samples each, and a real WorkspaceStore/MonteCarloCompleted event. Calibration
+median 195.794 ms, p95 199.510 ms; ceiling 350 ms. F32 is expected to improve after
+curve caching. Draw-list vertex assertions prevent a silently empty probe.
+
+The intrusive serializer seam is limited to engine + ScapsLab as authorized by scope.
+CapLab still has F06/F12 JSON-native analysis and embedded Python transport; claiming
+zero serialization there would be false. For future typed analysis migration, add
+counter calls to analysis/file JSON adapters, dispatch caplab.analyze through Core,
+and assert the typed analysis consumer leaves those counters at zero. JFM can extend
+the same pattern to JFMFitJob -> WorkspaceStore with project/bundle/Python adapters
+counted. Existing numeric/fit tests remain in the normal suite.
+
+Build: repo `build`, MSVC Release x64. Standalone Libraries have their own `build`.

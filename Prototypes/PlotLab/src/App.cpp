@@ -1,9 +1,14 @@
-﻿#include "Core/App/Application.hpp"
+#include <sst/plotlab/host/HostServices.hpp>
+#include "Core/dspch.hpp"
+#include "Core/Presentation/ProjectRecoveryLayer.hpp"
+#include "Core/App/Application.hpp"
 #include "Core/Commands/SystemCommandEvents.hpp"
+#include "Core/App/ApplicationInternals.hpp"
+#include "Core/Diagnostics/LocalDiagnostics.hpp"
 #include "Core/IO/IOLayer.hpp"
 #include "Core/Input/KeymapResolver.hpp"
 #include "Core/Presentation/EditorLayer.hpp"
-#include "Core/dspch.hpp"
+#include "Core/Diagnostics/OperationOutcome.hpp"
 #include "PlotLabWorkspace.hpp"
 #include <imgui.h>
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
@@ -46,6 +51,13 @@ namespace SST
     } // namespace
     void SetupApplication(Application &application)
     {
+        auto& plotEditor=application.GetEditorLayer();
+        const auto plotWindows=plotEditor.GetWindows();
+        const auto& plotRuntime=application.GetRuntimeServices();
+        ConfigurePlotHost(plotEditor, {plotRuntime.configDirectory.Native(), plotRuntime.commandRegistry,
+            plotRuntime.notifier, plotRuntime.jobSystem, plotRuntime.keymapResolver, [plotWindows] { return plotWindows->IsLocked(); },
+            [plotWindows] { return plotWindows->ClearProjectViewSettings(); }}, application.GetEventBusRef());
+
         const auto &runtime = application.GetRuntimeServices();
         auto doc =
             CreateRef<Document>(runtime.commandRegistry.lock(), runtime.undoStack.lock(), runtime.eventBus.lock(), runtime.jobSystem.lock());
@@ -54,6 +66,8 @@ namespace SST
             root = SST_PLOTLAB_PYTHON_ROOT;
         if(PythonInterpreter::IsRuntimeInitialized()) InstallWorksheetPython(doc.get(),root);
         auto state = CreateRef<Session>(doc, runtime.jobSystem.lock(), root);
+        doc->windows = application.GetEditorLayer().GetWindows();
+        state->examplesRoot = root.parent_path() / "examples";
         state->selected = doc->project->root();
         auto safe = [state](auto action)
         {
@@ -103,22 +117,6 @@ namespace SST
             if (!bound)
                 throw std::runtime_error(bound.Error().technicalDetails);
         }
-        application.GetEditorLayer().RegisterMenuRenderer("plotlab",
-                                                          [state, safe](EditorServices &)
-                                                          {
-                                                              if (ImGui::BeginMenu("PlotLab"))
-                                                              {
-                                                                  if (ImGui::MenuItem("New", "Ctrl+N"))
-                                                                      safe([&] { state->File(FileAction::New); });
-                                                                  if (ImGui::MenuItem("Open", "Ctrl+O"))
-                                                                      safe([&] { state->File(FileAction::Open); });
-                                                                  if (ImGui::MenuItem("Save", "Ctrl+S"))
-                                                                      safe([&] { state->Save(); });
-                                                                  if (ImGui::MenuItem("Save as"))
-                                                                      safe([&] { state->Save(true); });
-                                                                  ImGui::EndMenu();
-                                                              }
-                                                          });
         if (smokeTest)
         {
             auto table = pl::CsvImporter{}.read("X,Y\n1,2\n2,4\n3,6\n");
@@ -148,38 +146,68 @@ namespace SST
             state->RefreshWindows();
         }
         // The preview flag opens the fixture's derived B column for CLI screenshot validation.
-        application.GetEditorLayer().RegisterPanel<WorkspacePanel>(state,columnValuesPreview?pl::Id{6}:pl::Id{0},dataFilterPreview?1:0);
+        auto& editor = application.GetEditorLayer();
+        const auto panelId = editor.RegisterPanel<WorkspacePanel>(state,columnValuesPreview?pl::Id{6}:pl::Id{0},dataFilterPreview?1:0);
+        auto panel = std::dynamic_pointer_cast<WorkspacePanel>(editor.FindPanel(panelId).lock());
+        panel->RegisterCommands(runtime.keymapResolver.lock());
+        editor.GetWindows()->SetDefaultLayout([panel = WeakRef<WorkspacePanel>(panel)] { if (auto p = panel.lock()) p->ResetLayout(); });
+        editor.RegisterMenuRenderer("plotlab", [panel](EditorServices&) { panel->RenderMenus(); }, [panel](EditorServices&) { panel->RenderToolbar(); });
+        editor.RegisterMenuRenderer("help", [panel](EditorServices&) { panel->RenderMenus(true); });
         application.InsertLayerBefore(LayerId::ImGui, CreateUnique<WorkspaceLayer>(state, smokeTest));
+        application.InsertLayerBefore(LayerId::ImGui, CreateUnique<ProjectRecoveryLayer>(runtime.configDirectory/"recovery",runtime.jobSystem.lock(),
+            [doc,revision=std::uint64_t{0}](ProjectRecoveryPlan& recovery) mutable {
+                if (!doc->Dirty()) return;
+                // Import, workflow and view edits do not advance the engine revision.
+                recovery.Save(1,++revision,Path::FromResolved(doc->path),".plotlab",[&] {return doc->RecoverySnapshot();});
+            },
+            [doc,state](const RecoveryCandidate& candidate) {
+                if(doc->Dirty()) throw std::runtime_error("Save the current project before restoring another copy.");
+                doc->Open(candidate.snapshot.Native()); doc->path.clear(); doc->recovered=true; state->RefreshWindows();
+                state->status="Recovered a project copy. Use Save As after checking it.";
+            }));
     }
 } // namespace SST
 int main(int argc, char **argv)
 {
-    for (int i = 1; i + 1 < argc; ++i) {
-        if(std::string_view(argv[i])=="--worksheet-script") {
+    std::vector<char*> arguments{argv[0]};
+    const char* worksheetScript=nullptr;
+    for(int i=1;i<argc;++i) {
+        const std::string_view arg=argv[i];
+        if(arg=="--worksheet-script") {
+            if(worksheetScript || i+1>=argc || !*argv[i+1] || argv[i+1][0]=='-') {
+                std::cerr<<"--worksheet-script requires one script path. Use --help.\n"; return 2;
+            }
+            worksheetScript=argv[++i];
+        }
+        else if(arg=="--smoke-test") SST::smokeTest=true;
+        else if(arg=="--data-filter-preview") SST::dataFilterPreview=true;
+        else if(arg=="--column-values-preview") SST::columnValuesPreview=true;
+        else arguments.push_back(argv[i]);
+    }
+    arguments.push_back(nullptr);
+    if(worksheetScript && arguments.size()!=2) { std::cerr<<"--worksheet-script cannot be combined with other options.\n"; return 2; }
+    const int sharedArgc=static_cast<int>(arguments.size()-1);
+    if(const auto early=SST::HandleEarlyApplicationArguments(sharedArgc,arguments.data())) return *early;
+    if(worksheetScript) {
+        try { SST::InitializeLocalDiagnostics(); }
+        catch(const std::exception& error) { std::cerr<<"Local crash diagnostics unavailable: "<<error.what()<<'\n'; }
+        struct DiagnosticsCleanup { ~DiagnosticsCleanup() { SST::FinishLocalDiagnostics(); } } diagnosticsCleanup;
+        SST::ApplicationDetail::InstallCrashFallbackHandlers();
 #if DS_PYTHON_CAPI_AVAILABLE
             SST::PythonInterpreter interpreter;
-            if(!interpreter.Start()) return 1;
+            if(!interpreter.Start()) return SST::CliExitCode(SST::MakeOperationError(SST::ErrorCategory::Capability));
             auto pythonRoot=std::filesystem::absolute(argv[0]).parent_path()/"python";
             if(!std::filesystem::is_directory(pythonRoot)) pythonRoot=SST_PLOTLAB_PYTHON_ROOT;
             SST::Prototypes::PlotLab::InstallWorksheetPython(nullptr,pythonRoot);
-            std::ifstream in(argv[i+1]); if(!in) return 1;
+            std::ifstream in(worksheetScript); if(!in) { std::cerr<<"Cannot read worksheet script. Check the path and permissions.\n"; return SST::CliExitCode(SST::MakeOperationError(SST::ErrorCategory::IO)); }
             const std::string code(std::istreambuf_iterator<char>(in),{});
             auto gil=SST::PythonInterpreter::AcquireRuntimeGil();
             const int result=PyRun_SimpleString(code.c_str());
             SST::PythonInterpreter::ReleaseRuntimeGil(gil);
-            return result==0?0:1;
+            return result==0?0:SST::CliExitCode(SST::MakeOperationError(SST::ErrorCategory::Internal));
 #else
-            return 1;
+            return SST::CliExitCode(SST::MakeOperationError(SST::ErrorCategory::Capability));
 #endif
-        }
     }
-    for (int i = 1; i < argc; ++i)
-        if (std::string_view(argv[i]) == "--smoke-test")
-            SST::smokeTest = true;
-        else if (std::string_view(argv[i]) == "--data-filter-preview")
-            SST::dataFilterPreview = true;
-        else if (std::string_view(argv[i]) == "--column-values-preview")
-            SST::columnValuesPreview = true;
-    auto app = SST::Application::Create(argc, argv, SST::SetupApplication);
-    return app.Run();
+    return SST::RunApplication(sharedArgc, arguments.data(), SST::SetupApplication);
 }

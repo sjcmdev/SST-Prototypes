@@ -1,0 +1,2 @@
+# Frozen manifests hash raw bytes; preserve the committed line endings on checkout.
+* -text

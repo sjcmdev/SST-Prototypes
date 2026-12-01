@@ -1,13 +1,180 @@
 #include "Core/dspch.hpp"
 #include "Presentation/Panels/WindowWorkspace.hpp"
 #include "Presentation/CommandMenu.hpp"
+#include "Presentation/Panels/HostedEditorWindow.hpp"
 #include <imgui.h>
 #include "IconsFontAwesome6.h"
 #include <imgui_internal.h>
 #include <nlohmann/json.hpp>
+#include "Core/IO/TextFileIO.hpp"
 
 namespace SST
 {
+    // Mirrors the native ImGui settings objects, without serializing a workspace switch.
+    struct ImGuiLayout {
+        struct Window { std::string name; ImGuiWindowSettings settings; };
+        struct Table { ImGuiTableSettings settings; std::vector<ImGuiTableColumnSettings> columns; };
+        struct Dock {
+            ImGuiID id, parent, selected, parentWindow;
+            ImGuiDockNodeFlags flags;
+            ImGuiAxis split;
+            ImVec2ih pos, size, sizeRef;
+        };
+        std::vector<Window> windows;
+        std::vector<Table> tables;
+        std::vector<Dock> docks;
+        ImGuiConfigFlags flags = 0;
+        bool tableHandler = false;
+    };
+    namespace {
+        Ref<ImGuiLayout> CaptureImGuiLayout() {
+            auto &g = *GImGui;
+            // ImGui normally synchronizes these native objects just before writing INI.
+            for (auto *w : g.Windows) if (!(w->Flags & ImGuiWindowFlags_NoSavedSettings)) {
+                auto *s = ImGui::FindWindowSettingsByWindow(w);
+                if (!s) { s = ImGui::CreateNewWindowSettings(w->Name); w->SettingsOffset = g.SettingsWindows.offset_from_ptr(s); }
+                s->Pos = ImVec2ih(ImVec2(w->Pos.x - w->ViewportPos.x, w->Pos.y - w->ViewportPos.y)); s->Size = ImVec2ih(w->SizeFull);
+                s->ViewportId = w->ViewportId; s->ViewportPos = ImVec2ih(w->ViewportPos);
+                s->DockId = w->DockId; s->ClassId = w->WindowClass.ClassId; s->DockOrder = w->DockOrder;
+                s->Collapsed = w->Collapsed; s->IsChild = w->RootWindow != w; s->WantDelete = false;
+            }
+            auto layout = CreateRef<ImGuiLayout>(); layout->flags = g.IO.ConfigFlags;
+            layout->tableHandler = ImGui::FindSettingsHandler("Table") != nullptr;
+            for (auto *s = g.SettingsWindows.begin(); s; s = g.SettingsWindows.next_chunk(s))
+                if (!s->WantDelete) layout->windows.push_back({s->GetName(), *s});
+            for (auto *s = g.SettingsTables.begin(); s; s = g.SettingsTables.next_chunk(s))
+                if (s->ID) layout->tables.push_back({*s, {s->GetColumnSettings(), s->GetColumnSettings() + s->ColumnsCount}});
+            auto visit = [&](auto &&self, ImGuiDockNode *node) -> void {
+                layout->docks.push_back({node->ID, node->ParentNode ? node->ParentNode->ID : 0, node->SelectedTabId,
+                    node->IsDockSpace() && node->HostWindow && node->HostWindow->ParentWindow ? node->HostWindow->ParentWindow->ID : 0,
+                    node->LocalFlags & ImGuiDockNodeFlags_SavedFlagsMask_, node->IsSplitNode() ? node->SplitAxis : ImGuiAxis_None,
+                    ImVec2ih(node->Pos), ImVec2ih(node->Size), ImVec2ih(node->SizeRef)});
+                for (auto *child : node->ChildNodes) if (child) self(self, child);
+            };
+            for (const auto &pair : g.DockContext.Nodes.Data)
+                if (auto *node = static_cast<ImGuiDockNode *>(pair.val_p); node && node->IsRootNode()) visit(visit, node);
+            return layout;
+        }
+        void RestoreImGuiLayout(const ImGuiLayout &layout) {
+            auto &g = *GImGui;
+            ImGui::DockContextClearNodes(&g, 0, true);
+            for (const auto &w : layout.windows) {
+                auto *s = ImGui::FindWindowSettingsByID(w.settings.ID);
+                if (!s) s = ImGui::CreateNewWindowSettings(w.name.c_str());
+                *s = w.settings; s->WantApply = true;
+            }
+            if (layout.tableHandler && !ImGui::FindSettingsHandler("Table")) ImGui::TableSettingsAddSettingsHandler();
+            for (const auto &t : layout.tables) {
+                auto *s = ImGui::TableSettingsFindByID(t.settings.ID);
+                if (s && s->ColumnsCountMax < t.settings.ColumnsCount) { s->ID = 0; s = nullptr; }
+                if (!s) s = ImGui::TableSettingsCreate(t.settings.ID, t.settings.ColumnsCount);
+                const auto capacity = s->ColumnsCountMax;
+                *s = t.settings; s->ColumnsCountMax = capacity; s->WantApply = true;
+                std::copy(t.columns.begin(), t.columns.end(), s->GetColumnSettings());
+            }
+            for (const auto &d : layout.docks) {
+                ImGui::DockBuilderAddNode(d.id);
+                ImGui::DockBuilderGetNode(d.id)->SetLocalFlags(d.flags);
+            }
+            for (const auto &d : layout.docks) {
+                auto *node = ImGui::DockBuilderGetNode(d.id);
+                node->ParentNode = d.parent ? ImGui::DockBuilderGetNode(d.parent) : nullptr;
+                if (node->ParentNode) node->ParentNode->ChildNodes[node->ParentNode->ChildNodes[0] ? 1 : 0] = node;
+                node->Pos = ImVec2(d.pos.x, d.pos.y); node->Size = ImVec2(d.size.x, d.size.y); node->SizeRef = ImVec2(d.sizeRef.x, d.sizeRef.y);
+                node->AuthorityForPos = node->AuthorityForSize = node->AuthorityForViewport = ImGuiDataAuthority_DockNode;
+                node->SelectedTabId = d.selected; node->SplitAxis = d.split;
+                auto *root = ImGui::DockNodeGetRootNode(node);
+                char host[32]; ImFormatString(host, sizeof(host), "##DockNode_%02X", root->ID);
+                node->HostWindow = ImGui::FindWindowByName(host);
+            }
+            if (auto *handler = ImGui::FindSettingsHandler("Window")) handler->ApplyAllFn(&g, handler);
+            if (auto *handler = ImGui::FindSettingsHandler("Table")) handler->ApplyAllFn(&g, handler);
+            for (const auto &d : layout.docks) if (!d.parent) ImGui::DockBuilderFinish(d.id);
+        }
+        struct IniContext {
+            ImGuiContext *previous = ImGui::GetCurrentContext(), *temporary;
+            IniContext(ImGuiConfigFlags flags) {
+                temporary = ImGui::CreateContext(previous ? previous->IO.Fonts : nullptr);
+                ImGui::SetCurrentContext(temporary); temporary->IO.IniFilename = nullptr; temporary->IO.ConfigFlags = flags;
+                temporary->SettingsLoaded = true;
+            }
+            ~IniContext() { ImGui::DestroyContext(temporary); ImGui::SetCurrentContext(previous); }
+        };
+        std::string EncodeImGuiLayout(const ImGuiLayout &layout) {
+            IniContext context(layout.flags);
+            RestoreImGuiLayout(layout);
+            std::string ini = ImGui::SaveIniSettingsToMemory();
+            // A temporary IO context has no live DockSpace host window.
+            for (const auto &dock : layout.docks) if (!dock.parent && dock.parentWindow) {
+                char id[32], parent[32];
+                ImFormatString(id, sizeof(id), " ID=0x%08X", dock.id);
+                ImFormatString(parent, sizeof(parent), " Window=0x%08X", dock.parentWindow);
+                if (auto pos = ini.find(id); pos != std::string::npos) ini.insert(pos + std::strlen(id), parent);
+            }
+            return ini;
+        }
+        Ref<const ImGuiLayout> DecodeImGuiLayout(const std::string &ini) {
+            IniContext context(ImGui::GetIO().ConfigFlags);
+            if (!ImGui::FindSettingsHandler("Table")) ImGui::TableSettingsAddSettingsHandler();
+            ImGui::LoadIniSettingsFromMemory(ini.c_str(), ini.size());
+            auto layout = CaptureImGuiLayout();
+            // ImGui consumes this file field when rebuilding nodes but does not retain it on a node.
+            for (auto &dock : layout->docks) if (!dock.parent) {
+                char id[32]; ImFormatString(id, sizeof(id), " ID=0x%08X Window=", dock.id);
+                if (auto pos = ini.find(id); pos != std::string::npos)
+                    std::sscanf(ini.c_str() + pos + std::strlen(id), "0x%X", &dock.parentWindow);
+            }
+            return layout;
+        }
+    }
+
+    ProjectWindowSession WindowWorkspace::CaptureProjectSession() const
+    {
+        return {CaptureLayout(), ImGui::GetCurrentContext() ? CaptureImGuiLayout() : nullptr};
+    }
+    Result<void> WindowWorkspace::SaveProjectSession(const std::filesystem::path& project, const ProjectWindowSession& session) const
+    {
+        try {
+            auto file = project; file += L".windows.json";
+            const nlohmann::json document = {{"version", 1}, {"windows", SaveLayout(session.windows)},
+                {"arrangement", session.arrangement ? EncodeImGuiLayout(*session.arrangement) : std::string{}}};
+            std::string error;
+            if (!TextFileIO::Save(Path(file), document.dump(2), error)) throw std::runtime_error(error);
+            return {};
+        } catch (const std::exception& error) {
+            return StructuredError{ErrorCategory::IO, Severity::Error, "Cannot save project window session", error.what(),
+                "Keep the project and its .windows.json sidecar together, and retry Save.", "WindowWorkspace", "window.session.save"};
+        }
+    }
+    Result<void> WindowWorkspace::LoadProjectSession(const std::filesystem::path& project)
+    {
+        try {
+            auto file = project; file += L".windows.json";
+            if (!std::filesystem::exists(file)) return {};
+            std::string text, error;
+            if (!TextFileIO::Load(Path(file), text, error)) throw std::runtime_error(error);
+            const auto document = nlohmann::json::parse(text);
+            if (document.at("version") != 1) throw std::runtime_error("Unsupported project window session");
+            auto layout = ParseLayout(document.at("windows").get<std::string>(), true);
+            if (!layout) return layout.Error();
+            const auto ini = document.at("arrangement").get<std::string>();
+            auto arrangement = !ini.empty() && ImGui::GetCurrentContext() ? DecodeImGuiLayout(ini) : nullptr;
+            for (const auto& window : Windows()) {
+                if (window->Capabilities().auxiliary || !window->Capabilities().closable) continue;
+                if (std::none_of(layout->items.begin(), layout->items.end(), [&](const auto& item) { return item.entry.id == window->GetId(); })) {
+                    auto state = window->GetState(); state.visible = false;
+                    layout->items.push_back({{window->GetId(), window}, state, window->CaptureViewState()});
+                }
+            }
+            auto result = LoadLayout(*layout);
+            if (result && arrangement) RestoreImGuiLayout(*arrangement);
+            return result;
+        } catch (const std::exception& error) {
+            return StructuredError{ErrorCategory::IO, Severity::Error, "Cannot restore project window session", error.what(),
+                "Preserve the sidecar and check the project session file.", "WindowWorkspace", "window.session.load"};
+        }
+    }
+
     namespace
     {
         bool chromeButton(ImGuiWindow *window, const char *label, const ImRect &rect, bool enabled, const char *tooltip)
@@ -130,9 +297,20 @@ namespace SST
             m_State.width = window->SizeFull.x; m_State.height = window->SizeFull.y;
             m_State.dockId = window->DockId;
         }
-        const ImRect title = window->DockIsActive ? window->DC.DockTabItemRect : window->TitleBarRect();
+        const ImRect title = window->DockNode ? window->DC.DockTabItemRect : window->TitleBarRect();
+        const bool dockTabHovered = window->DockNode && window->DockNode->HostWindow &&
+            GImGui->HoveredWindow == window->DockNode->HostWindow &&
+            ImGui::IsWindowContentHoverable(window->DockNode->HostWindow) &&
+            (GImGui->ActiveId == 0 || GImGui->ActiveId == window->TabId);
         const bool titleHovered = title.Contains(ImGui::GetMousePos()) &&
-            (ImGui::GetHoveredID() == window->TabId || ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows));
+            (dockTabHovered || ImGui::GetHoveredID() == window->TabId || ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows));
+        // Overlapping tabs otherwise require a hover frame before a fast move-and-click.
+        if (dockTabHovered && titleHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            if (auto *bar = window->DockNode->TabBar)
+                if (auto *tab = ImGui::TabBarFindTabByID(bar, window->TabId)) {
+                    ImGui::TabBarQueueFocus(bar, tab);
+                    ImGui::FocusWindow(window);
+                }
         if (locked && titleHovered && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) workspace->NotifyLockedDrag();
         // Action buttons must not also trigger the title bar's double-click gesture.
         const bool titleGestureHovered = titleHovered && (window->DockIsActive ||
@@ -372,6 +550,8 @@ namespace SST
         const auto list=[&](std::optional<PanelKind> kind) { for (auto &window : Windows())
         {
             if(kind && window->Capabilities().kind!=*kind)continue;
+            if (window->GetTitle().empty()) continue;
+            if (auto hosted = std::dynamic_pointer_cast<HostedEditorWindow>(window); hosted && !hosted->claimed) continue;
             ImGui::PushID(static_cast<int>(window->GetId()));
             auto state = window->GetState();
             const auto label = state.shortName + (window->IsDirty() ? " *" : "") +
@@ -405,6 +585,8 @@ namespace SST
             if(ImGui::MenuItem("Reset to default"))(void)Execute({WindowAction::ResetLayout});
             ImGui::EndMenu();
         }
+        for(auto [label,action]:{std::pair{"Arrange floating as Grid",WindowAction::ArrangeGrid},std::pair{"Minimize All",WindowAction::MinimizeAll},std::pair{"Restore All",WindowAction::RestoreAll}})
+            if(ImGui::MenuItem(label,nullptr,false,!m_Locked))(void)Execute({action});
         ImGui::EndMenu();
     }
 
@@ -464,8 +646,8 @@ namespace SST
         if (m_RenameId) { ImGui::OpenPopup("Rename window"); m_RenameOpenId = std::exchange(m_RenameId, 0); }
         if (ImGui::BeginPopupModal("Rename window", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
         {
-            ImGui::InputText("Short name", m_ShortName.data(), m_ShortName.size());
-            ImGui::InputText("Long name", m_LongName.data(), m_LongName.size());
+            ImGui::TextUnformatted("Short name"); ImGui::SameLine(); ImGui::InputText("##short-name", m_ShortName.data(), m_ShortName.size());
+            ImGui::TextUnformatted("Long name"); ImGui::SameLine(); ImGui::InputText("##long-name", m_LongName.data(), m_LongName.size());
             if (ImGui::Button("Apply"))
             {
                 WindowRequest r{WindowAction::Rename, m_RenameOpenId}; r.shortName = m_ShortName.data(); r.longName = m_LongName.data();
@@ -488,6 +670,54 @@ namespace SST
         }
     }
 
+    Result<void> WindowWorkspace::WorkspaceOperation(const WindowRequest &request)
+    {
+        const auto validName=[](const std::string& name){return !name.empty() && name.size()<256 && name.find('#')==std::string::npos && std::none_of(name.begin(),name.end(),[](unsigned char c){return c<32;});};
+        if (!validName(request.shortName)) return StructuredError{ErrorCategory::Validation,Severity::Error,"Invalid workspace name.",{}, {},"WindowWorkspace"};
+        if (request.action == WindowAction::RenameWorkspace || request.action == WindowAction::DeleteWorkspace)
+        {
+            auto it = m_Workspaces.find(request.shortName);
+            if (it == m_Workspaces.end()) return StructuredError{ErrorCategory::Validation,Severity::Error,"Select a saved workspace.",{}, {},"WindowWorkspace"};
+            if (request.action == WindowAction::RenameWorkspace) {
+                if (!validName(request.longName) || m_Workspaces.contains(request.longName) || m_Builtins.contains(request.longName)) return StructuredError{ErrorCategory::Validation,Severity::Error,"Workspace name is already used or invalid.",{}, {},"WindowWorkspace"};
+                m_Workspaces.emplace(request.longName, std::move(it->second));
+            }
+            m_Workspaces.erase(it);
+            if (m_ActiveWorkspace == request.shortName) m_ActiveWorkspace = request.action == WindowAction::RenameWorkspace ? request.longName : std::string{};
+            return {};
+        }
+        if (!ImGui::GetCurrentContext()) return StructuredError{ErrorCategory::Validation,Severity::Error,"Workspace operations require ImGui.",{}, {},"WindowWorkspace"};
+        if (request.action == WindowAction::SaveWorkspace) {
+            if (m_Builtins.contains(request.shortName)) return StructuredError{ErrorCategory::Validation,Severity::Error,"Use a new name for a built-in workspace.",{}, {},"WindowWorkspace"};
+            m_ActiveWorkspace = request.shortName;
+            m_Workspaces[request.shortName] = {Capture(), CaptureProjectSession()}; return {};
+        }
+        if (const auto it = m_Workspaces.find(request.shortName); it != m_Workspaces.end()) {
+            const auto result=LoadLayout(it->second.session.windows);if(!result)return result;
+            Restore(it->second.state);
+            if(it->second.session.arrangement)RestoreImGuiLayout(*it->second.session.arrangement);
+            m_ActiveWorkspace = request.shortName; return {};
+        }
+        if (const auto it = m_Builtins.find(request.shortName); it != m_Builtins.end()) {
+            if (!GImGui->WithinFrameScope) {m_LoadBuiltinRequested=request.shortName;return {};}
+            ResetWindowStates(); BuildDefaultDockZones();
+            m_ActiveWorkspace = request.shortName;
+            if(it->second.focus)(void)Apply({WindowAction::Activate,it->second.focus});
+            if (!it->second.documents.empty()) {
+                for (auto &w : Windows()) if (w->Capabilities().kind == PanelKind::Document) w->SetVisible(std::find(it->second.documents.begin(),it->second.documents.end(),w->GetId()) != it->second.documents.end());
+                return ArrangeDocuments(WindowAction::TileGrid);
+            }
+            if (m_Zones) return ArrangeDocuments(WindowAction::TileVertical);
+            return {};
+        }
+        return StructuredError{ErrorCategory::Validation,Severity::Error,"Workspace does not exist.",{}, {},"WindowWorkspace"};
+    }
+    std::string WindowWorkspace::SettingsPayload() const {
+        if(!m_FrozenSettings.empty())return m_FrozenSettings;
+        nlohmann::json named=nlohmann::json::object();
+        for(const auto& [name,saved]:m_Workspaces)named[name]={SaveLayout(saved.session.windows,false),saved.session.arrangement?EncodeImGuiLayout(*saved.session.arrangement):std::string{}};
+        return nlohmann::json{{"state", Save()}, {"workspaces", std::move(named)}}.dump();
+    }
     void WindowWorkspace::FreezeSettings() { m_FrozenSettings = SettingsPayload(); }
     void WindowWorkspace::InstallSettingsHandler()
     {
@@ -510,17 +740,18 @@ namespace SST
             try
             {
                 const auto data = nlohmann::json::parse(std::exchange(workspace.m_PendingSettings, {}));
-                const auto &state = data.at("state");
-                auto result = state.is_string() ? workspace.Load(state.get<std::string>()) : workspace.ReadSettingsState(state);
-                if (!result) { workspace.m_Error = result.Error().userMessage; return; }
-                const auto current = workspace.Capture();
-                workspace.m_Workspaces.clear();
+                decltype(workspace.m_Workspaces) named;
                 for (const auto &[name, saved] : data.at("workspaces").items()) {
-                    const auto &item = saved.at(0);
-                    result = item.is_string() ? workspace.Load(item.get<std::string>()) : workspace.ReadSettingsState(item);
-                    if (result) {auto snapshot=workspace.Capture();snapshot.dockTree.clear();workspace.m_Workspaces[name] = {std::move(snapshot), saved.at(1).get<std::string>()};}
+                    auto layout = workspace.ParseLayout(saved.at(0).get<std::string>());
+                    if (!layout) throw std::runtime_error(layout.Error().userMessage);
+                    WindowSnapshot state;state.locked=layout->locked;state.active=layout->active;
+                    state.zonePinned=layout->zonePinned;state.zoneNodes=layout->zoneNodes;state.activeWorkspace=layout->activeWorkspace;
+                    for(const auto& item:layout->items)state.items.push_back({item.entry,item.state});
+                    named[name] = {std::move(state),{std::move(*layout),DecodeImGuiLayout(saved.at(1).get<std::string>())}};
                 }
-                workspace.Restore(current);
+                const auto result = workspace.Load(data.at("state").get<std::string>());
+                if (result) workspace.m_Workspaces = std::move(named);
+                else workspace.m_Error = result.Error().userMessage;
             }
             catch (const std::exception &e) { workspace.m_Error = e.what(); }
         };
@@ -534,6 +765,21 @@ namespace SST
         // A startup layout may have arrived before app windows were registered.
         const std::string ini = GImGui->SettingsIniData.c_str();
         if (!ini.empty()) ImGui::LoadIniSettingsFromMemory(ini.c_str());
+    }
+    void WindowWorkspace::RestoreDefaultLayoutIfNeeded(std::string_view typePrefix)
+    {
+        if (m_DefaultLayoutChecked || !m_DefaultLayout || !ImGui::GetCurrentContext()) return;
+        bool found = false, hasLayout = false;
+        for (const auto& window : Windows()) {
+            if (window->Capabilities().auxiliary || !window->GetType().starts_with(typePrefix)) continue;
+            found = true;
+            const auto* saved = ImGui::FindWindowSettingsByID(ImHashStr(window->ImGuiName().c_str()));
+            hasLayout |= saved && !saved->WantDelete;
+        }
+        if (!found) return; // Hosts may register their windows after the first frame.
+        m_DefaultLayoutChecked = true;
+        // Floating, hidden and maximized windows are valid saved user layouts.
+        if (!hasLayout) (void)Execute({WindowAction::ResetLayout});
     }
     void WindowWorkspace::RemoveSettingsHandler()
     {

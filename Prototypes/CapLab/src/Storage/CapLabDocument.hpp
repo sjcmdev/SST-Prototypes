@@ -4,9 +4,12 @@
 #include <optional>
 #include <set>
 #include <nlohmann/json.hpp>
+#include "Storage/AnalysisData.hpp"
 #include "Domain/CapLabCircuit.hpp"
 #include <sst/plotlab/Extensions.hpp>
 #include "Core/Utils/Memory.hpp"
+#include "Core/App/DocumentState.hpp"
+#include "Core/Undo/UndoStack.hpp"
 #include "Core/Utils/Path.hpp"
 
 namespace SST::Prototypes::CapLab
@@ -19,14 +22,133 @@ namespace SST::Prototypes::CapLab
         pl::Id id, sample_id, frequency, capacitance, resistance;
         std::optional<double> temperature_K;
     };
+    struct ImportProfile
+    {
+        pl::ImportOptions parser;
+        Json options = Json::object();
+        std::optional<std::string> encodedOptions;
+    };
+    struct WorksheetSource
+    {
+        std::vector<std::size_t> rows;
+        bool hasRows = false;
+        std::map<std::string,std::optional<double>> temperatures;
+        std::map<std::string,std::uint64_t> integerTemperatures;
+        std::shared_ptr<const Json> provenance;
+        std::shared_ptr<const pl::Parameters> encoded;
+    };
     struct Project
     {
         Ref<pl::Project> engine = CreateRef<pl::Project>("CapLab");
         std::vector<Sample> samples;
         std::vector<FrequencySweep> sweeps;
-        Json measurements = Json::array(), historical = Json::array(), imports = Json::array(), analyses = Json::array(), defects = Json::array(), circuits = Json::array();
+        Json measurements = Json::array(), historical = Json::array(), imports = Json::array(), analyses = Json::array(), defects = Json::array(), circuits = Json::array(), comparisons = Json::array();
+        std::map<pl::Id,std::vector<AnalysisMeasurementData>> analysisInputs;
         pl::Id graph = 0;
+        std::map<std::string,ImportProfile> importProfiles;
+        std::map<pl::Id,WorksheetSource> sources;
     };
+    // These codecs are used only when reading/writing files or the Python schema.
+    inline Json MeasurementHeaderFromJson(const Json &value) {
+        Json header=Json::object();
+        for(const auto &[key,v]:value.items())if(key!="columns" && key!="row_ids")header[key]=v;
+        return header;
+    }
+    inline bool MatchesStoredMeasurement(const AnalysisMeasurementData &input, const Json &value) {
+        if(!value.is_object() || MeasurementHeaderFromJson(value)!=input.metadata || !value.contains("columns") || !value.at("columns").is_array() || value.at("columns").size()!=input.columns.size())return false;
+        if(input.rowIds && (!value.contains("row_ids") || value.at("row_ids")!=Json(*input.rowIds)))return false;
+        if(!input.rowIds && value.contains("row_ids"))return false;
+        for(std::size_t i=0;i<input.columns.size();++i) {
+            const auto &values=value.at("columns")[i];const auto &stored=*input.columns[i];
+            if(!values.is_array() || values.size()!=stored.size())return false;
+            for(std::size_t j=0;j<stored.size();++j) {
+                if(values[j].is_null()) {if(!std::isnan(stored[j]))return false;}
+                else if(!values[j].is_number() || values[j].get<double>()!=stored[j])return false;
+            }
+        }
+        return true;
+    }
+    inline AnalysisMeasurementData MeasurementFromJson(const Json &value) {
+        if (value.is_null()) return {};
+        AnalysisMeasurementData result; result.metadata=MeasurementHeaderFromJson(value);
+        for (const auto &column:value.at("columns")) {
+            auto values=std::make_shared<std::vector<double>>(); values->reserve(column.size());
+            for (const auto &v:column) values->push_back(v.is_null()?std::numeric_limits<double>::quiet_NaN():v.get<double>());
+            result.columns.push_back(std::move(values));
+        }
+        if (value.contains("row_ids")) result.rowIds=std::make_shared<const std::vector<pl::Id>>(value.at("row_ids").get<std::vector<pl::Id>>());
+        return result;
+    }
+    inline Json MeasurementJson(const AnalysisMeasurementData &value) {
+        if (value.empty()) return nullptr;
+        auto result=value.metadata; result["columns"]=Json::array();
+        for (const auto &column:value.columns) result["columns"].push_back(*column);
+        if (value.rowIds) result["row_ids"]=*value.rowIds;
+        return result;
+    }
+    inline void ReadAnalysisInputs(Project &p, Json &records) {
+        if (records.is_array()) {for(auto &r:records)ReadAnalysisInputs(p,r);return;}
+        if (!records.is_object() || !records.contains("inputs") || (!records.contains("id") && !records.contains("graph_id"))) return;
+        const auto id=records.at(records.contains("id")?"id":"graph_id").get<pl::Id>();
+        auto [stored,inserted]=p.analysisInputs.try_emplace(id);
+        auto &inputs=stored->second;
+        if(inserted)for(const auto &value:records.at("inputs"))inputs.push_back(MeasurementFromJson(value));
+        else {
+            if(records.at("inputs").size()!=inputs.size())throw std::runtime_error("Conflicting analysis input snapshots.");
+            for(std::size_t i=0;i<inputs.size();++i)if(!MatchesStoredMeasurement(inputs[i],records.at("inputs")[i]))throw std::runtime_error("Conflicting analysis input snapshots.");
+        }
+        for(auto &value:records.at("inputs")) {value.erase("columns");value.erase("row_ids");}
+        if(records.contains("settings") && records.at("settings").is_object()) {
+            auto &settings=records.at("settings");
+            for(const char *key:{"measurements","point_inputs"})if(settings.contains(key) && settings.at(key).is_array()) {
+                for(auto &m:settings.at(key))if(m.is_object() && m.contains("id")) {
+                    const auto found=std::find_if(inputs.begin(),inputs.end(),[&](const auto &input){return input.metadata.at("id")==m.at("id");});
+                    if(found!=inputs.end() && MatchesStoredMeasurement(*found,m))m=found->metadata;
+                }
+            }
+            if(settings.contains("source_analyses"))ReadAnalysisInputs(p,settings.at("source_analyses"));
+        }
+        if(records.contains("source_analyses"))ReadAnalysisInputs(p,records.at("source_analyses"));
+    }
+    inline void WriteAnalysisInputs(const Project &p, Json &records) {
+        if (records.is_array()) {for(auto &r:records)WriteAnalysisInputs(p,r);return;}
+        if (!records.is_object() || !records.contains("inputs") || (!records.contains("id") && !records.contains("graph_id"))) return;
+        const auto id=records.at(records.contains("id")?"id":"graph_id").get<pl::Id>();
+        const auto stored=p.analysisInputs.find(id);
+        if(stored!=p.analysisInputs.end()) {
+            records["inputs"]=Json::array();for(const auto &m:stored->second)records["inputs"].push_back(MeasurementJson(m));
+        }
+        if(records.contains("settings") && records.at("settings").is_object()) {
+            auto &settings=records.at("settings");
+            for(const char *key:{"measurements","point_inputs"})if(stored!=p.analysisInputs.end() && settings.contains(key) && settings.at(key).is_array()) {
+                for(auto &m:settings.at(key)) {
+                    const auto found=std::find_if(stored->second.begin(),stored->second.end(),[&](const auto &input){return input.metadata==m;});
+                    if(found!=stored->second.end())m=MeasurementJson(*found);
+                }
+            }
+            if(settings.contains("source_analyses"))WriteAnalysisInputs(p,settings.at("source_analyses"));
+        }
+        if(records.contains("source_analyses"))WriteAnalysisInputs(p,records.at("source_analyses"));
+    }
+    inline pl::Id NextEntityId(const pl::Project &p)
+    {
+        // PlotLab exposes reservations through its detached operation snapshot.
+        try { return p.operationSnapshot()->reserveId(); }
+        catch (const std::overflow_error &) { return (std::numeric_limits<pl::Id>::max)(); }
+    }
+    inline Ref<pl::Project> CloneEngine(const pl::Project &p)
+    {
+        Ref<pl::Project> result=p.operationSnapshot();
+        result->setAutoRecompute(p.autoRecompute());
+        return result;
+    }
+    inline Project CloneProject(const Project &p, pl::Id minimumNextId = 0)
+    {
+        auto result=p;
+        result.engine=CloneEngine(*p.engine);
+        for (auto next=NextEntityId(*p.engine); next<minimumNextId; ++next) result.engine->reserveId();
+        return result;
+    }
     inline Json Nullable(std::optional<double> value) { return value ? Json(*value) : Json(nullptr); }
     inline std::optional<double> Optional(const Json &value)
     {
@@ -37,12 +159,21 @@ namespace SST::Prototypes::CapLab
     }
     inline void Validate(const Project &p)
     {
+        for (const auto &[name,profile]:p.importProfiles) {
+            const auto &parser=profile.parser;
+            if (name.empty() || name.size()>128 || static_cast<unsigned>(parser.header)>2 || static_cast<unsigned>(parser.units)>2 ||
+                (parser.decimal && parser.decimal!='.' && parser.decimal!=',')) throw std::runtime_error("Invalid import profile.");
+            const auto &options=profile.options;
+            if (!options.is_object() || (options.contains("profile") && !options.at("profile").is_string()))
+                throw std::runtime_error("Invalid CapLab format profile options.");
+        }
         std::set<pl::Id> samples, sweeps;
         for (const auto &s : p.samples)
         {
             if (!samples.insert(s.id).second || !std::holds_alternative<pl::Workbook>(p.engine->object(s.id).data))
                 throw std::runtime_error("Invalid sample ID.");
             if (s.name != p.engine->object(s.id).name) throw std::runtime_error("Sample name mismatch.");
+            if (!s.metadata.is_object()) throw std::runtime_error("Sample metadata must be an object.");
             Optional(Nullable(s.area_m2));
         }
         for (const auto &s : p.sweeps)
@@ -52,7 +183,7 @@ namespace SST::Prototypes::CapLab
             const auto &sheet = std::get<pl::Worksheet>(p.engine->object(s.id).data);
             if (sheet.source.at("profile") != "lab_as_cp_rp") throw std::runtime_error("Unsupported frequency sweep variant.");
             if (sheet.rows.empty()) throw std::runtime_error("Empty sweep.");
-            const auto rows = Json::parse(sheet.source.at("source_rows")).get<std::vector<std::size_t>>();
+            const auto &rows = p.sources.at(s.id).rows;
             if (rows.size() != sheet.rows.size() || std::set<std::size_t>(rows.begin(), rows.end()).size() != rows.size() || rows.front() == 0) throw std::runtime_error("Invalid source row mapping.");
             std::set<pl::Id> columns;
             for (const auto &[id, unit] : {std::pair{s.frequency, "Hz"}, {s.capacitance, "F"}, {s.resistance, "Ohm"}})
@@ -224,7 +355,8 @@ namespace SST::Prototypes::CapLab
             if (status!="valid" && status!="conditional" && status!="invalid" && status!="stale" && status!="missing_input")
                 throw std::runtime_error("Invalid analysis status.");
             if (a.at("kernel_version")!=1 || (a.at("type")!="CV" && a.at("type")!="DLCPPolynomial" && a.at("type")!="AS" && a.at("type")!="Arrhenius" && a.at("type")!="Circuit" && a.at("type")!="Walter" && a.at("type")!="WalterSaved") ||
-                !a.at("inputs").is_array() || (a.at("inputs").empty() && a.at("type")!="Arrhenius" && a.at("type")!="WalterSaved") || !a.at("settings").is_object())
+                !a.at("inputs").is_array() || (a.at("inputs").empty() && a.at("type")!="Arrhenius" && a.at("type")!="WalterSaved" &&
+                    !(a.at("type")=="Circuit" && a.value("grid_source",std::string("measurement"))=="model")) || !a.at("settings").is_object())
                 throw std::runtime_error("Invalid analysis contract.");
             if (a.at("type")=="Walter" || a.at("type")=="WalterSaved") {
                 if (!samples.contains(a.at("sample_id").get<pl::Id>()) ||
@@ -264,7 +396,10 @@ namespace SST::Prototypes::CapLab
             }
             if (a.at("type")=="Circuit") {
                 const auto n=a.at("frequency_Hz").size();
-                if (!samples.contains(a.at("sample_id").get<pl::Id>()) || n==0 || n>1201 || a.at("row_ids").size()!=n ||
+                const auto grid=a.value("grid_source",std::string("measurement"));
+                const bool modelOnly=grid=="model";
+                if ((grid!="model" && grid!="measurement") || (modelOnly && a.at("model")=="CircuitCore-AC-fit") ||
+                    !samples.contains(a.at("sample_id").get<pl::Id>()) || n==0 || n>1201 || a.at("row_ids").size()!=(modelOnly ? 0 : n) ||
                     (a.at("model")!="CircuitCore-AC" && a.at("model")!="CircuitCore-AC-fit") || !a.at("diagnostics").is_array()) throw std::runtime_error("Invalid circuit result");
                 if (a.at("model")=="CircuitCore-AC-fit") {
                     for (const char *key : {"score","initial_score","Z_floor_Ohm"}) {
@@ -319,7 +454,8 @@ namespace SST::Prototypes::CapLab
                 if (a.at("temperature_K").is_null() || !std::isfinite(a.at("bias_V").get<double>())) throw std::runtime_error("Invalid IS T/bias");
                 (void)ReadCircuit(a.at("circuit").at("schematic"));
                 for (const auto *key : {"measured_ReZ_Ohm","measured_ImZ_Ohm","model_ReZ_Ohm","model_ImZ_Ohm","residual_ReZ_Ohm","residual_ImZ_Ohm"}) {
-                    if (!a.at(key).is_array() || a.at(key).size()!=n) throw std::runtime_error("Unequal circuit columns");
+                    const auto size=modelOnly && !std::string_view(key).starts_with("model_") ? 0 : n;
+                    if (!a.at(key).is_array() || a.at(key).size()!=size) throw std::runtime_error("Unequal circuit columns");
                     for (const auto &v : a.at(key)) if (!v.is_null() && (!v.is_number() || !std::isfinite(v.get<double>()))) throw std::runtime_error("Invalid IS value");
                 }
                 for (const auto &f : a.at("frequency_Hz")) if (f.is_null() || !f.is_number() || !std::isfinite(f.get<double>()) || f.get<double>()<=0) throw std::runtime_error("Invalid IS frequency");
@@ -361,23 +497,95 @@ namespace SST::Prototypes::CapLab
         }
         if (p.graph && !std::holds_alternative<pl::Graph>(p.engine->object(p.graph).data))
             throw std::runtime_error("Invalid graph reference.");
+        std::set<pl::Id> comparisons;
+        for (const auto &c:p.comparisons) {
+            const auto id=c.at("graph_id").get<pl::Id>();
+            if (!comparisons.insert(id).second || !std::holds_alternative<pl::Graph>(p.engine->object(id).data) ||
+                !c.at("inputs").is_array() || !c.at("analysis_ids").is_array()) throw std::runtime_error("Invalid comparison graph.");
+            for (const auto &input:c.at("inputs")) if (!input.at("id").is_number_unsigned()) throw std::runtime_error("Invalid comparison input ID.");
+            for (const auto &source:c.at("analysis_ids")) if (!source.is_number_unsigned()) throw std::runtime_error("Invalid comparison analysis ID.");
+        }
     }
-    inline std::string Serialize(const Project &p)
+    inline std::string WriteImportProfiles(const std::map<std::string,ImportProfile> &value)
+    {
+        pl::ImportProfiles profiles;
+        for (const auto &[name,profile]:value) {
+            auto parser=profile.parser; parser.extra["options"]=profile.encodedOptions ? *profile.encodedOptions : profile.options.dump();
+            profiles.emplace(name,std::move(parser));
+        }
+        return pl::importProfilesJson(profiles);
+    }
+    inline std::map<std::string,ImportProfile> ReadImportProfiles(const std::string &text)
+    {
+        std::map<std::string,ImportProfile> result;
+        for (auto &[name,parser]:pl::importProfilesFromJson(text)) {
+            const auto encoded=parser.extra.at("options");
+            auto options=Json::parse(encoded); parser.extra.erase("options");
+            result.emplace(name,ImportProfile{std::move(parser),std::move(options),encoded});
+        }
+        return result;
+    }
+    // Legacy string fields belong to the file/Python schema, never the live worksheet.
+    inline pl::Parameters SourceParameters(const Project &p, pl::Id id)
+    {
+        auto result=std::get<pl::Worksheet>(p.engine->object(id).data).source;
+        if (const auto found=p.sources.find(id); found!=p.sources.end()) {
+            const auto &source=found->second;
+            auto encoded=[&](const std::string &key) {return source.encoded && source.encoded->contains(key);};
+            if (source.hasRows && !encoded("source_rows")) result["source_rows"]=Json(source.rows).dump();
+            for (const auto &[key,value]:source.temperatures) if (!encoded(key))
+                result[key]=source.integerTemperatures.contains(key) ? Json(source.integerTemperatures.at(key)).dump() : Nullable(value).dump();
+            if (source.provenance && !encoded("provenance")) result["provenance"]=source.provenance->dump();
+            if (source.encoded) for (const auto &[key,value]:*source.encoded) result[key]=value;
+        }
+        return result;
+    }
+    inline Json ProjectJson(const Project &p, bool includeEngine = true)
     {
         Validate(p);
         Json samples = Json::array(), sweeps = Json::array();
         for (const auto &s : p.samples) samples.push_back({{"id",s.id},{"name",s.name},{"area_m2",Nullable(s.area_m2)},{"metadata",s.metadata}});
         for (const auto &s : p.sweeps) sweeps.push_back({{"id",s.id},{"sample_id",s.sample_id},{"variant","Cp_Rp"},
             {"frequency",s.frequency},{"capacitance",s.capacitance},{"resistance",s.resistance},{"temperature_K",Nullable(s.temperature_K)}});
-        return Json{{"circuits",p.circuits},{"schema_version",1},{"id",p.engine->id()},{"name",p.engine->name()},
-            {"samples",samples},{"sweeps",sweeps},{"graph",p.graph},{"engine",Json::parse(p.engine->toJson())},{"measurements",p.measurements},{"historical",p.historical},{"imports",p.imports},{"analyses",p.analyses},{"defects",p.defects}}.dump();
+        Json result{{"import_profiles",Json::parse(WriteImportProfiles(p.importProfiles))},{"circuits",p.circuits},{"schema_version",1},{"id",p.engine->id()},{"name",p.engine->name()},
+            {"samples",samples},{"sweeps",sweeps},{"graph",p.graph},{"measurements",p.measurements},{"historical",p.historical},{"imports",p.imports},{"analyses",p.analyses},{"defects",p.defects}};
+        if (includeEngine) {
+            auto engine=Json::parse(p.engine->toJson());
+            for (auto &object:engine.at("objects")) if (object.contains("source")) object["source"]=SourceParameters(p,object.at("id"));
+            result["engine"]=std::move(engine);
+        }
+        if (!p.comparisons.empty()) result["comparisons"]=p.comparisons;
+        WriteAnalysisInputs(p,result["analyses"]);
+        if (result.contains("comparisons")) WriteAnalysisInputs(p,result["comparisons"]);
+        return result;
     }
-    inline Project Parse(const std::string &text)
+    inline std::string Serialize(const Project &p) { return ProjectJson(p).dump(); }
+    inline Project ProjectFromJson(const Json &j)
     {
-        const auto j = Json::parse(text);
         if (j.at("schema_version") != 1) throw std::runtime_error("Unsupported CapLab schema; file will not be overwritten.");
         Project p;
-        p.engine = CreateRef<pl::Project>(pl::Project::fromJson(j.at("engine").dump()));
+        p.importProfiles=ReadImportProfiles(j.value("import_profiles",Json::object()).dump());
+        auto engine=j.at("engine");
+        for (auto &object:engine.at("objects")) if (object.contains("source")) {
+            auto &fields=object.at("source");
+            WorksheetSource source;
+            pl::Parameters encoded;
+            for (auto key:{"source_rows","temperature_K","temperature_header_K","temperature_filename_K","provenance"})
+                if (fields.contains(key)) encoded[key]=fields.at(key).get<std::string>();
+            if (!encoded.empty()) source.encoded=std::make_shared<const pl::Parameters>(std::move(encoded));
+            if (fields.contains("source_rows")) {
+                source.rows=Json::parse(fields.at("source_rows").get<std::string>()).get<std::vector<std::size_t>>();
+                source.hasRows=true; fields.erase("source_rows");
+            }
+            for (auto key:{"temperature_K","temperature_header_K","temperature_filename_K"}) if (fields.contains(key)) {
+                source.temperatures[key]=Optional(Json::parse(fields.at(key).get<std::string>())); fields.erase(key);
+            }
+            if (fields.contains("provenance")) {
+                source.provenance=std::make_shared<const Json>(Json::parse(fields.at("provenance").get<std::string>())); fields.erase("provenance");
+            }
+            p.sources.emplace(object.at("id").get<pl::Id>(),std::move(source));
+        }
+        p.engine = CreateRef<pl::Project>(pl::Project::fromJson(engine.dump()));
         if (j.at("id") != p.engine->id() || j.at("name") != p.engine->name()) throw std::runtime_error("Project identity mismatch.");
         p.graph = j.at("graph").get<pl::Id>();
         for (const auto &s : j.at("samples")) p.samples.push_back({s.at("id").get<pl::Id>(),s.at("name").get<std::string>(),Optional(s.at("area_m2")),s.value("metadata",Json::object())});
@@ -393,26 +601,32 @@ namespace SST::Prototypes::CapLab
         p.analyses = j.value("analyses",Json::array());
         p.defects = j.value("defects",Json::array());
         p.circuits = j.value("circuits",Json::array());
+        p.comparisons = j.value("comparisons",Json::array());
+        ReadAnalysisInputs(p,p.analyses); ReadAnalysisInputs(p,p.comparisons);
         Validate(p);
         return p;
     }
-    struct CapLabDocument
+    inline Project Parse(const std::string &text) { return ProjectFromJson(Json::parse(text)); }
+    struct CapLabDocument : DocumentState
     {
+        std::uint64_t handle = 0;
         Project project;
-        Path path;
-        bool dirty = false;
-        std::uint64_t revision = 0;
-        void Changed() { ++revision; dirty = true; }
-        void Saved(const Path &target, std::uint64_t expected)
-        {
-            path = target;
-            if (revision == expected) dirty = false;
-        }
+        pl::Id selectedSample=0, selectedMeasurement=0, selectedDefect=0, selectedAnalysis=0, selectedCircuit=0;
+        std::uint64_t selectionRevision=0;
+        std::uint64_t inputRevision=0;
+        std::string selectionKind;
+        pl::Id identityHighWater=0;
+        // Each document retains at most 50 steps / 128 MiB (Core keeps one oversized newest step).
+        static constexpr std::size_t UndoSteps=50, UndoBytes=128*1024*1024;
+        UndoStack history;
+        CapLabDocument() {history.SetLimits(UndoSteps,UndoBytes);}
+        void Changed() { ++revision; }
+        void Saved(const Path &target, std::uint64_t expected) { MarkSaved(target, expected); }
         bool Opened(Project next, const Path &source, std::uint64_t expected)
         {
             if (revision != expected) return false;
             Validate(next);
-            project = std::move(next); path = source; ++revision; dirty = false;
+            project = std::move(next); ++revision; MarkSaved(source, revision);
             return true;
         }
     };

@@ -1,24 +1,30 @@
 #include <gtest/gtest.h>
+#include "JFMRealData.hpp"
 #include <sst/physics/constants.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <future>
 #include <optional>
 #include <thread>
 #include <chrono>
 #include "Core/IO/TextFileIO.hpp"
+#include "Core/IO/ProjectRecovery.hpp"
 #ifdef _WIN32
 #include <Windows.h>
 #endif
 
 #include "Core/EventSystem/BusEventSystem/EventBus.hpp"
+#include "Core/IO/TextFileIO.hpp"
+#include <sstream>
 #include "Core/JobSystem/JobContext.hpp"
 #include "Core/Utils/Memory.hpp"
 #include "Events/JFMEvents.hpp"
 #include "IO/JFMExportRawTsvJob.hpp"
 #include "IO/JFMPlotExport.hpp"
 #include "IO/JFMFitJobs.hpp"
+#include "Analysis/JFMFitEngine.hpp"
 #include "Presentation/JFMPlotDocument.hpp"
 #include "IO/JFMImportJob.hpp"
 #include "IO/JFMImportPreviewJob.hpp"
@@ -132,6 +138,105 @@ namespace SST::Prototypes::JFM
 		(void)loadSub;
 		(void)FileSystem::Remove(path.Native());
 	}
+
+    TEST(JFMProjectJobsTests, CompletedFitAndMonteCarloHistorySurvivesSaveReopenAndRerun)
+    {
+        auto bus = CreateRef<EventBus>();
+        auto store = CreateRef<JFMWorkspaceStore>();
+        const auto project = store->GetActiveProjectHandle();
+        JFMCharacteristicRecord record;
+        record.info.name = "History source";
+        record.info.temperatureK = 300.;
+        record.info.prefit = JFMPrefitState{};
+        auto &prefit = *record.info.prefit;
+        prefit.modelId = "SD-0"; prefit.status = "completed";
+        prefit.fitRange = {0, 24, .02, .60, "test"};
+        prefit.parameters = {{"I0", {1e-10}}, {"A", {1.5}}};
+        auto data = CreateRef<JFMCharacteristicData>();
+        for (int i = 0; i < 24; ++i) {
+            const double voltage = .02 + .58 * i / 23.;
+            data->voltage.push_back(voltage);
+            data->current.push_back(EvaluateJFMCurrent("SD-0", voltage, 300., {{"I0", 1e-10}, {"A", 1.5}}));
+        }
+        record.data = data;
+        const auto id = store->AddCharacteristicRecords(project, {record}).front();
+        const JFMCharacteristicRef ref{project, id};
+        IOLayer io(bus);
+        RegisterJFMIOHandlers(io, {bus, store});
+        JFMFitMonteCarloSettings settings;
+        settings.preferGpu = false; settings.saveSamples = true;
+        settings.monteCarloSamples = 4; settings.monteCarloMaxIterations = 100;
+        settings.parameters = {{"I0", {1e-15, 1e-5, true}}, {"A", {.5, 3., true}}};
+        auto context = MakeTestJobContext();
+        auto fitQueue = CreateRef<JFMFitWorkQueue>();
+        const auto fitGeneration = store->BeginFit(ref);
+        ASSERT_TRUE(fitQueue->Enqueue({{ref, fitGeneration, *store->FindCharacteristicRecord(ref), settings}}));
+        JFMFitJob fitJob(bus, store, fitQueue);
+        fitJob.Execute(context); bus->ProcessQueue();
+        ASSERT_EQ(store->GetProjectSnapshot().fitRuns.size(), 1);
+        auto mcQueue = CreateRef<JFMMonteCarloWorkQueue>();
+        const auto root = Path::FromResolved(FileSystem::TempDirectoryPath() / "jfmui2-history");
+        const auto mcGeneration = store->BeginMonteCarlo(ref);
+        ASSERT_TRUE(mcQueue->Enqueue({{ref, mcGeneration, *store->FindCharacteristicRecord(ref), prefit, *store->GetFitState(ref), settings, root}}));
+        JFMMonteCarloJob mcJob(bus, store, mcQueue);
+        mcJob.Execute(context); bus->ProcessQueue();
+        const auto mc = store->GetMonteCarloResult(ref);
+        ASSERT_TRUE(mc);
+        std::string savedNoise, readError;
+        ASSERT_TRUE(TextFileIO::Load(store->GetMonteCarloState(ref)->outputPath / Path("noise.tsv"), savedNoise, readError)) << readError;
+        std::istringstream rows(savedNoise);
+        std::string header;
+        std::getline(rows, header);
+        if (!header.empty() && header.back() == '\r') header.pop_back();
+        EXPECT_EQ(header, "sample\tvoltage\tideal_current\tnoisy_current\tnoise\tsigma");
+        for (std::size_t sample = 0; sample < mc->samples.size(); ++sample) {
+            const auto noisyCurve = JFMMonteCarloNoisyCurve(*mc, sample);
+            for (std::size_t point = 0; point < mc->voltage.size(); ++point) {
+                std::size_t savedSample;
+                double voltage, ideal, noisy, noise, sigma;
+                ASSERT_TRUE(rows >> savedSample >> voltage >> ideal >> noisy >> noise >> sigma);
+                EXPECT_EQ(savedSample, sample);
+                EXPECT_EQ(voltage, mc->voltage[point]);
+                EXPECT_EQ(ideal, mc->idealCurrent[point]);
+                EXPECT_EQ(noisy, noisyCurve[point]);
+                EXPECT_EQ(noise, noisyCurve[point] - mc->idealCurrent[point]);
+                EXPECT_EQ(sigma, mc->currentSigma[point]);
+            }
+        }
+        std::string extra;
+        EXPECT_FALSE(rows >> extra);
+        const auto snapshot = store->GetProjectSnapshot();
+        ASSERT_EQ(snapshot.monteCarloRuns.size(), 1);
+        EXPECT_FALSE(store->ApplyFitResult(ref, fitGeneration, *store->GetFitState(ref), {}));
+        EXPECT_FALSE(store->ApplyMonteCarloResult(ref, mcGeneration, *store->GetMonteCarloState(ref), {}));
+        const auto path = root / "history.jfm.yaml";
+        SaveProjectJob save(bus, path, snapshot); save.Execute(context); bus->ProcessQueue();
+        auto reopened = CreateRef<JFMWorkspaceStore>();
+        bool loaded = false;
+        auto subscription = bus->Subscribe<ProjectLoadCompleted>([&](const auto &event) {
+            reopened->ReplaceProject(event.project, path); loaded = true;
+        });
+        LoadProjectJob load(bus, path); load.Execute(context); bus->ProcessQueue();
+        ASSERT_TRUE(loaded);
+        const auto restored = reopened->GetProjectSnapshot();
+        ASSERT_EQ(restored.fitRuns.size(), 1); ASSERT_EQ(restored.monteCarloRuns.size(), 1);
+        EXPECT_EQ(restored.fitRuns.front().id, snapshot.fitRuns.front().id);
+        EXPECT_EQ(restored.monteCarloRuns.front().id, snapshot.monteCarloRuns.front().id);
+        EXPECT_EQ(restored.fitRuns.front().status, "completed");
+        EXPECT_EQ(restored.monteCarloRuns.front().status, "completed");
+        const JFMCharacteristicRef next{reopened->GetActiveProjectHandle(), id};
+        ASSERT_TRUE(reopened->ApplyFitResult(next, reopened->BeginFit(next), *restored.characteristics.front().fit, {}));
+        ASSERT_TRUE(reopened->ApplyMonteCarloResult(next, reopened->BeginMonteCarlo(next), *restored.characteristics.front().monteCarlo, CreateRef<const JFMMonteCarloResult>()));
+        const auto rerun = reopened->GetProjectSnapshot();
+        ASSERT_EQ(rerun.fitRuns.size(), 2); ASSERT_EQ(rerun.monteCarloRuns.size(), 2);
+        EXPECT_NE(rerun.fitRuns.front().id, rerun.fitRuns.back().id);
+        EXPECT_NE(rerun.monteCarloRuns.front().id, rerun.monteCarloRuns.back().id);
+        auto imported = CreateRef<JFMWorkspaceStore>();
+        record.info = snapshot.characteristics.front(); record.info.id = InvalidCharacteristicId;
+        imported->AddCharacteristicRecords(imported->GetActiveProjectHandle(), {record});
+        EXPECT_EQ(imported->GetProjectSnapshot().fitRuns.size(), 1);
+        EXPECT_EQ(imported->GetProjectSnapshot().monteCarloRuns.size(), 1);
+    }
 
 #ifdef _WIN32
     TEST(JFMProjectJobsTests, FailedReplacementPreservesProjectAndDoesNotPublishCompletion)
@@ -339,7 +444,9 @@ namespace SST::Prototypes::JFM
 
 		const Path repoRoot = Path::FromResolved(FileSystem::CurrentPath());
 		const Path pythonRoot = ResolveJFMPythonRoot(ApplicationConfig{}, repoRoot);
-		const Path dataPath = repoRoot / Path("Prototypes") / Path("JFM") / Path("example-data") / Path("real-measurement") / Path("C002") / Path("IVT C002_Z015_6") / Path("IV_C002_Z015_6_300,0K.dat");
+		const Path dataPath = RealDataPath("C002/IVT C002_Z015_6/IV_C002_Z015_6_300,0K.dat");
+		if (!FileSystem::Exists(dataPath.Native()))
+			GTEST_SKIP() << "JFM real-measurement file missing: " << dataPath.Utf8() << "; set SST_JFM_REAL_DATA to the data root";
 		ASSERT_TRUE(FileSystem::Exists(pythonRoot.Native())) << pythonRoot.Utf8();
 		ASSERT_TRUE(FileSystem::Exists(dataPath.Native())) << dataPath.Utf8();
 
@@ -371,7 +478,9 @@ namespace SST::Prototypes::JFM
 
 		const Path repoRoot = Path::FromResolved(FileSystem::CurrentPath());
 		const Path pythonRoot = ResolveJFMPythonRoot(ApplicationConfig{}, repoRoot);
-		const Path dataPath = repoRoot / Path("Prototypes") / Path("JFM") / Path("example-data") / Path("real-measurement") / Path("C002") / Path("IVT C002_Z015_6") / Path("IV_C002_Z015_6_300,0K.dat");
+		const Path dataPath = RealDataPath("C002/IVT C002_Z015_6/IV_C002_Z015_6_300,0K.dat");
+		if (!FileSystem::Exists(dataPath.Native()))
+			GTEST_SKIP() << "JFM real-measurement file missing: " << dataPath.Utf8() << "; set SST_JFM_REAL_DATA to the data root";
 
 #if DS_PYTHON_CAPI_AVAILABLE
 		auto runtime = EnsurePythonRuntimeForBridgeTests();
@@ -456,7 +565,9 @@ namespace SST::Prototypes::JFM
 #if DS_PYTHON_CAPI_AVAILABLE
 		const Path repoRoot = Path::FromResolved(FileSystem::CurrentPath());
 		const Path pythonRoot = ResolveJFMPythonRoot(ApplicationConfig{}, repoRoot);
-		const Path dataPath = repoRoot / Path("Prototypes") / Path("JFM") / Path("example-data") / Path("real-measurement") / Path("C002") / Path("IVT C002_Z015_6") / Path("IV_C002_Z015_6_300,0K.dat");
+		const Path dataPath = RealDataPath("C002/IVT C002_Z015_6/IV_C002_Z015_6_300,0K.dat");
+		if (!FileSystem::Exists(dataPath.Native()))
+			GTEST_SKIP() << "JFM real-measurement file missing: " << dataPath.Utf8() << "; set SST_JFM_REAL_DATA to the data root";
 		auto runtime = EnsurePythonRuntimeForBridgeTests();
 		ASSERT_TRUE(runtime) << runtime.Error().technicalDetails;
 
@@ -495,8 +606,13 @@ namespace SST::Prototypes::JFM
         ASSERT_TRUE(runtime) << runtime.Error().technicalDetails;
         std::string text, error;
         ASSERT_TRUE(TextFileIO::Load(root / Path("Prototypes/JFM/JFM-projects/HZB-project.yaml.jfm.yaml"), text, error)) << error;
-        const auto loaded = JFMProjectYamlSerializer::Deserialize(text);
+        auto loaded = JFMProjectYamlSerializer::Deserialize(text);
         ASSERT_TRUE(loaded);
+        for (auto &characteristic : loaded->characteristics) {
+            characteristic.sourcePath = RealDataPath(("dat/" + characteristic.name + ".dat").c_str());
+            if (!FileSystem::Exists(characteristic.sourcePath.Native()))
+                GTEST_SKIP() << "JFM real-measurement file missing: " << characteristic.sourcePath.Utf8() << "; set SST_JFM_REAL_DATA to the data root";
+        }
         auto store = CreateRef<JFMWorkspaceStore>();
         auto handle = store->AttachProject(loaded.Value(), Path("HZB.jfm.yaml"));
         auto bus = CreateRef<EventBus>();
@@ -603,7 +719,7 @@ namespace SST::Prototypes::JFM
         doc.SetSeries({"Measurement###raw", {x,y,3}});
         doc.SetSeries({"Fit###fit", {x,y,3}});
         doc.EndFrame({});
-        for (const char *format : {"svg", "pdf", "png"}) {
+        for (const char *format : {"svg", "pdf", "png", "eps", "jpeg", "tiff", "bmp", "webp"}) {
             auto destination = FileSystem::TempDirectoryPath() / (std::string("sst-jfm-j2.") + format);
             nlohmann::json request = {{"operation","export"},{"project",nlohmann::json::parse(doc.project.toJson())},
                 {"graph_id",doc.graph},{"ranges",{-1,3,0,4}},{"width_mm",80},{"height_mm",60},
@@ -629,13 +745,18 @@ namespace SST::Prototypes::JFM
             const auto id = result.at("job_id");
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
             do {
-                result = RunJFMPlotRequest({{"operation","status"},{"job_id",id}});
-                if (result.at("status") != "queued" && result.at("status") != "running") break;
+                const auto job = JFMPlotExportStatus(id.get<JobId>());
+                ASSERT_TRUE(job);
+                if (job->status != JobStatus::Queued && job->status != JobStatus::Running) {
+                    ASSERT_EQ(job->status, JobStatus::Completed) << job->errorMessage;
+                    break;
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             } while (std::chrono::steady_clock::now() < deadline);
-            ASSERT_EQ(result.at("ok"), true) << result.dump();
-            ASSERT_EQ(result.at("status"), "completed") << result.dump();
+            ASSERT_EQ(JFMPlotExportStatus(id.get<JobId>())->status, JobStatus::Completed);
             EXPECT_GT(std::filesystem::file_size(destination), 500);
+            if(const auto* directory=std::getenv("SST_PLOT_EXPORT_ARTIFACT_DIR"))
+                std::filesystem::copy_file(destination,std::filesystem::path(directory)/(std::string("jfm.")+format),std::filesystem::copy_options::overwrite_existing);
             std::filesystem::remove(destination);
         }
 #else
@@ -693,6 +814,9 @@ TEST_F(UnicodePaths, CoreConfigAndLayoutRoundtrip) {
     YamlConfigSerializer codec;
     ASSERT_TRUE(codec.SerializeDefaultConfig(config, text, error)) << error;
     ASSERT_TRUE(TextFileIO::Save(ConfigManager::GetDefaultConfigPath(configPath), text, error)) << error;
+    // The per-user layer intentionally overrides packaged defaults, including log paths.
+    ASSERT_TRUE(codec.SerializeUserSettings(config, text, error)) << error;
+    ASSERT_TRUE(TextFileIO::Save(ConfigManager::GetUserSettingsPath(configPath), text, error)) << error;
     ConfigManager reopened(configPath);
     ASSERT_TRUE(reopened.Initialize(error)) << error;
     EXPECT_EQ(reopened.GetConfig().log.filePath, config.log.filePath);
@@ -727,9 +851,11 @@ TEST_F(UnicodePaths, CoreFontFileAndLogFile) {
     Logger::Initialize(options);
     DS_LOG_INFO("au2-unicode-log-marker");
     Logger::Flush();
+    const auto sessionLog = Logger::SessionDirectory() / "application.log";
+    EXPECT_EQ(sessionLog.parent_path().parent_path().parent_path(), root);
     Logger::Shutdown();
     std::string text, error;
-    ASSERT_TRUE(TextFileIO::Load(options.logFilePath, text, error)) << error;
+    ASSERT_TRUE(TextFileIO::Load(sessionLog, text, error)) << error;
     EXPECT_NE(text.find("au2-unicode-log-marker"), std::string::npos);
 }
 TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
@@ -763,7 +889,7 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     sample.solverConverged = false; sample.stopReason = "max_iter"; sample.fitMethod = "LM→NM";
     sample.lmStatus = 0; sample.flatDirections = true; sample.objectiveChiSquared = .125; mc.samples.push_back(sample);
     mc.voltage={0.,.1};mc.idealCurrent={-.03,.02};mc.currentSigma={.00123,.0006};mc.noisyCurrent={-.029,.021};
-    snapshot.monteCarloResults.push_back({1,mc});
+    snapshot.monteCarloResults.push_back({1,CreateRef<const JFMMonteCarloResult>(mc)});
     const auto bundle = root / "bundle.jfm";
     auto saved = JFMProjectBundleSerializer::Save(bundle, snapshot);
     ASSERT_TRUE(saved) << saved.Error().technicalDetails;
@@ -774,7 +900,8 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     ASSERT_TRUE(opened) << opened.Error().technicalDetails;
     EXPECT_EQ(opened->snapshot.project.characteristics[0].monteCarlo->outputPath, bundle / Path("mc/1"));
     ASSERT_EQ(opened->snapshot.monteCarloResults.size(),1);
-    const auto &roundtrip = opened->snapshot.monteCarloResults.front().result;
+    ASSERT_TRUE(opened->snapshot.monteCarloResults.front().result);
+    const auto &roundtrip = *opened->snapshot.monteCarloResults.front().result;
     EXPECT_EQ(roundtrip.currentSigma,mc.currentSigma); EXPECT_EQ(roundtrip.idealCurrent,mc.idealCurrent);
     EXPECT_EQ(opened->snapshot.project.characteristics[0].monteCarlo->objective.mode,"signed_sigma");
     EXPECT_DOUBLE_EQ(opened->snapshot.project.characteristics[0].monteCarlo->objective.sigmaAbsolute,1e-5);
@@ -791,9 +918,11 @@ TEST_F(UnicodePaths, EmbeddedPythonPathAndImport) {
     const auto moduleRoot = root / name;
     std::string error;
     ASSERT_TRUE(TextFileIO::Save(moduleRoot / "au2_unicode_module.py", "value = 42\n", error)) << error;
-    const auto source = FileSystem::CurrentPath() / "Prototypes/JFM/example-data/real-measurement/C002/IVT C002_Z015_6/IV_C002_Z015_6_300,0K.dat";
+    const auto source = RealDataPath("C002/IVT C002_Z015_6/IV_C002_Z015_6_300,0K.dat");
+    if (!FileSystem::Exists(source.Native()))
+        GTEST_SKIP() << "JFM real-measurement file missing: " << source.Utf8() << "; set SST_JFM_REAL_DATA to the data root";
     const auto target = root / (name.native() + std::filesystem::path("_300K.dat").native());
-    std::filesystem::copy_file(source, target.Native(), std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::copy_file(source.Native(), target.Native(), std::filesystem::copy_options::overwrite_existing);
     PythonGilAcquireScope gil;
     ASSERT_TRUE(gil.IsActive());
     {
@@ -819,6 +948,9 @@ TEST_F(UnicodePaths, EmbeddedPythonPathAndImport) {
     {
 #if DS_PYTHON_CAPI_AVAILABLE
         auto runtime=EnsurePythonRuntimeForBridgeTests(); ASSERT_TRUE(runtime);
+        if (const auto* portable = std::getenv("SST_PORTABLE_ROOT"); portable &&
+            FileSystem::Exists((Path(portable) / "python/jfm_import/__init__.py").Native()))
+            EXPECT_EQ(ResolveJFMPythonRoot(ApplicationConfig{}), Path(portable) / "python");
         std::optional<PythonGilAcquireScope> gil{std::in_place};
         const int status=PyRun_SimpleString(R"PY(
 import json, math, sst_jfm
@@ -865,7 +997,16 @@ bad=dict(q,parameters=dict(I0=1e-10,A=1.5))
 assert sst_jfm.fit(bad)["error"]["code"] == "jfm.fit.validation"
 
 )PY");
-        gil.reset(); EXPECT_EQ(status,0);
+        EXPECT_EQ(status,0);
+        if (std::getenv("SST_RUN_PYTEST"))
+            EXPECT_EQ(PyRun_SimpleString(
+                "import json, os, sys\n"
+                "sys.path.extend(json.loads(os.environ['SST_ROOT_PYTHON_PATHS']))\n"
+                "import pytest\n"
+                "pytest_result = pytest.main([os.environ['SST_RUN_PYTEST'], '-q', '-p', 'no:cacheprovider'])\n"
+                "sys.stdout.flush(); sys.stderr.flush()\n"
+                "assert pytest_result == 0\n"), 0);
+        gil.reset();
 #endif
     }
 
@@ -890,4 +1031,105 @@ assert sst_jfm.fit(bad)["error"]["code"] == "jfm.fit.validation"
 #endif
     }
 
+    TEST(JFMRecoveryProcess, KillDuringImportKeepsDirtyDocument)
+    {
+        const char* mode=std::getenv("SST_JFM_RECOVERY_TEST_MODE");
+        if(!mode) return;
+        const auto root=Path::FromResolved(std::filesystem::current_path());
+        const auto original=root/"original.jfmb";
+        const auto recoveryRoot=root/"recovery";
+        auto workspace=CreateRef<JFMWorkspaceStore>();
+        if(std::string(mode)=="write") {
+            const auto handle=workspace->CreateProject("Original on disk");
+            ASSERT_TRUE(JFMProjectBundleSerializer::Save(original,*workspace->CaptureProjectBundle(handle)));
+            ASSERT_TRUE(workspace->RenameProject(handle,"Unsaved before import"));
+            ProjectRecovery recovery(recoveryRoot);
+            const auto checkpoint=[&] {
+                ProjectRecoveryPlan plan(recovery); PrepareJFMRecovery(workspace,plan);
+                ASSERT_EQ(plan.writes.size(),1u);
+                recovery.Begin();
+                for(const auto& item:plan.writes)
+                    recovery.Save(item.key,item.revision,item.original,item.extension.c_str(),item.write);
+                recovery.End();
+            };
+            checkpoint();
+            ASSERT_FALSE(::testing::Test::HasFatalFailure());
+            const auto input=root/"import.dat";
+            std::string error;
+            ASSERT_TRUE(TextFileIO::Save(input,"0 0\n1 1\n",error)) << error;
+            auto bus=CreateRef<EventBus>();
+            JFMImportJob importer(bus,{input},Path{},JFMImportOptions{},handle);
+            workspace->SetImportRunning(handle,true);
+            std::promise<void> entered;
+            auto importing=entered.get_future();
+            std::promise<void> release;
+            auto gate=release.get_future().share();
+            std::jthread worker([&] {
+                JobContext context({},[&](const std::string& stage) {
+                    if(stage=="Python import") { entered.set_value(); gate.wait(); }
+                },{},{},[]{return false;});
+                importer.Execute(context);
+            });
+            struct Release { std::promise<void>& signal; ~Release(){signal.set_value();} } unblock{release};
+            ASSERT_EQ(importing.wait_for(std::chrono::seconds(10)),std::future_status::ready);
+            ASSERT_TRUE(workspace->IsImportRunning(handle));
+            checkpoint();
+            ASSERT_FALSE(::testing::Test::HasFatalFailure()); // Unchanged dirty revision must still be visited during import.
+            ASSERT_TRUE(workspace->RenameProject(handle,"Unsaved during import"));
+            checkpoint();
+            ASSERT_FALSE(::testing::Test::HasFatalFailure()); // A new revision must also be captured while the import job is active.
+            ASSERT_TRUE(TextFileIO::Save(root/"kill-ready","import active; checkpoints complete",error)) << error;
+            gate.wait(); // The process harness kills this writer before import completion.
+        } else {
+            const auto candidates=ProjectRecovery::Candidates(recoveryRoot);
+            ASSERT_EQ(candidates.size(),1u);
+            auto restored=JFMProjectBundleSerializer::Load(candidates.front().snapshot);
+            ASSERT_TRUE(restored);
+            EXPECT_EQ(restored->snapshot.project.name,"Unsaved during import");
+            auto disk=JFMProjectBundleSerializer::Load(original);
+            ASSERT_TRUE(disk); EXPECT_EQ(disk->snapshot.project.name,"Original on disk");
+            const auto handle=workspace->AttachProjectBundle(std::move(restored->snapshot),{},true,true);
+            EXPECT_TRUE(workspace->IsDirty(handle));
+            EXPECT_FALSE(workspace->GetProjectPath(handle).has_value());
+            ASSERT_TRUE(JFMProjectBundleSerializer::Save(root/"restored-copy.jfmb",*workspace->CaptureProjectBundle(handle)));
+            disk=JFMProjectBundleSerializer::Load(original);
+            ASSERT_TRUE(disk); EXPECT_EQ(disk->snapshot.project.name,"Original on disk");
+            ProjectRecovery::Discard(candidates.front());
+            EXPECT_TRUE(ProjectRecovery::Candidates(recoveryRoot).empty());
+        }
+    }
+
+}
+
+#include "Presentation/Panels/ImportStatusPanel.hpp"
+#include "Core/Notifications/NotificationEvents.hpp"
+namespace SST::Prototypes::JFM {
+TEST(JFMUIFix, FailedReloadNamesEveryCurveOpensStatusAndNotifies) {
+    auto bus=CreateRef<EventBus>();auto store=CreateRef<JFMWorkspaceStore>();IOLayer io(bus);
+    const auto project=store->GetActiveProjectHandle();
+    RegisterJFMIOHandlers(io,{bus,store,{},{},{},Path{"missing-python"}});
+    ImportStatusPanel panel(store,"Import Status",false,bus);
+    JFMProject source;
+    for (int i=1;i<=2;++i) {JFMCharacteristicInfo info;info.id=i;info.name="Curve "+std::to_string(i);info.sourcePath=Path{"missing-shared-source.dat"};source.characteristics.push_back(info);}
+    std::vector<std::string> warnings;
+    auto warningSubscription=bus->Subscribe<ProjectDataMaterializationCompleted>([&](const auto& event){warnings=event.warnings;});
+    int notifications=0;auto notificationSubscription=bus->Subscribe<NotificationRequestedEvent>([&](const auto& event){++notifications;EXPECT_NE(event.notification.message.find("Fix:"),std::string::npos);});
+    MaterializeProjectDataJob job(bus,source,Path{"missing-python"},project);
+    auto context=MakeTestJobContext();job.Execute(context);bus->ProcessQueue();bus->ProcessQueue();
+    ASSERT_EQ(warnings.size(),2u);EXPECT_NE(warnings[0].find("Curve 1"),std::string::npos);EXPECT_NE(warnings[1].find("Curve 2"),std::string::npos);
+    EXPECT_NE(warnings[0].find("Fix:"),std::string::npos);EXPECT_TRUE(panel.IsVisible());EXPECT_EQ(notifications,1);
+    EXPECT_EQ(store->GetLastImportWarnings().size(),2u);
+}
+TEST(JFMUIFix, OwnerProjectMaterializesAllNumericDataWithoutPython) {
+    const Path path("Prototypes/JFM/JFM-projects/HZB-project.yaml.jfm.yaml");
+    std::string text,error;ASSERT_TRUE(TextFileIO::Load(path,text,error));auto project=JFMProjectYamlSerializer::Deserialize(text);ASSERT_TRUE(project);
+    if (std::getenv("SST_JFM_REAL_DATA"))
+        for (auto& info:project->characteristics) info.sourcePath=RealDataPath(("dat/" + info.sourcePath.filename().Utf8()).c_str());
+    if (!FileSystem::Exists(project->characteristics.front().sourcePath.Native())) GTEST_SKIP() << "Set SST_JFM_REAL_DATA to the measurement root.";
+    auto bus=CreateRef<EventBus>();std::vector<JFMCharacteristicRecord> records;std::vector<std::string> warnings;
+    auto subscription=bus->Subscribe<ProjectDataMaterializationCompleted>([&](const auto& event){records=event.characteristics;warnings=event.warnings;});
+    auto context=MakeTestJobContext();MaterializeProjectDataJob job(bus,project.Value(),Path{"missing-python-root"});job.Execute(context);bus->ProcessQueue();
+    EXPECT_EQ(records.size(),project->characteristics.size());EXPECT_TRUE(warnings.empty());
+    for (const auto& curve:records) {ASSERT_TRUE(curve.data);EXPECT_GT(curve.data->voltage.size(),10u);}
+}
 }

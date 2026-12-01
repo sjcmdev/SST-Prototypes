@@ -20,7 +20,12 @@ namespace SST
     public:
         ChromeWindow() : EditorWindow("chrome", "Chrome", true, {.duplicable = true}) {}
         WindowDuplicate Duplicate() const override { return {CreateRef<ChromeWindow>(*this), {}}; }
+        Ref<HostedEditorWindow> owned;
+        int ownedRenders = 0;
+        void RenderOwned() { if (owned) owned->Render([&] { ++ownedRenders; ImGui::TextUnformatted("Hosted plot"); }); }
+        void OnContentSkipped() override { RenderOwned(); }
         void RenderContent() override {
+            RenderOwned();
             if (ImGui::BeginChild("##content", {0, 0})) ImGui::TextUnformatted("Content");
             ImGui::EndChild();
         }
@@ -40,6 +45,9 @@ namespace SST
         Ref<CommandRegistry> commands = CreateRef<CommandRegistry>();
         Ref<UndoStack> undo = CreateRef<UndoStack>();
         WindowId a = 0, b = 0;
+        bool restoreDefaultsEachFrame = false;
+        int defaultLayoutCalls = 0;
+        bool blockingModal = false;
         void SetUp() override
         {
             ImGui::CreateContext();
@@ -58,6 +66,14 @@ namespace SST
             ImGui::NewFrame();
             ImGui::DockSpaceOverViewport(ImGui::GetMainViewport()->ID);
             workspace->RenderDockZones();
+            if (blockingModal) {
+                ImGui::OpenPopup("Block dock input");
+                ImGui::SetNextWindowPos({0, 0}); ImGui::SetNextWindowSize({400, 150});
+                if (ImGui::BeginPopupModal("Block dock input", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+                    ImGui::TextUnformatted("Modal blocks tabs underneath"); ImGui::EndPopup();
+                }
+            }
+            if (restoreDefaultsEachFrame) workspace->RestoreDefaultLayoutIfNeeded();
             const auto entries = panels.Entries();
             for (const auto &entry : entries) entry.panel->Render();
             workspace->RenderOverlays(); ImGui::Render();
@@ -70,6 +86,25 @@ namespace SST
             ImGui::GetIO().AddMousePosEvent(bar.Max.x - (button + .5f) * bar.GetHeight(), bar.GetCenter().y); frame();
             ImGui::GetIO().AddMouseButtonEvent(0, true); frame(); frame(); frame();
             ImGui::GetIO().AddMouseButtonEvent(0, false); frame(); frame();
+        }
+        void defaultTabs()
+        {
+            workspace->SetDefaultLayout([this] {
+                ++defaultLayoutCalls;
+                const auto* viewport = ImGui::GetMainViewport();
+                const auto root = viewport->ID;
+                ImGui::DockBuilderRemoveNode(root);
+                ImGui::DockBuilderAddNode(root, ImGuiDockNodeFlags_DockSpace);
+                ImGui::DockBuilderSetNodePos(root, viewport->WorkPos);
+                ImGui::DockBuilderSetNodeSize(root, viewport->WorkSize);
+                for (const auto& window : workspace->Windows()) {
+                    auto state = window->GetState(); state.dockId = root;
+                    window->ApplyState(state);
+                    ImGui::DockBuilderDockWindow(window->ImGuiName().c_str(), root);
+                }
+                ImGui::DockBuilderFinish(root);
+            });
+            restoreDefaultsEachFrame = true;
         }
         void dockBoth()
         {
@@ -153,6 +188,78 @@ namespace SST
         ImGui::GetIO().AddMouseButtonEvent(0,true);frame();ImGui::GetIO().AddMouseButtonEvent(0,false);frame();
         EXPECT_FALSE(workspace->IsLocked());
     }
+    TEST_F(WindowChromeTest, ClickingEveryDockTabSelectsAndRetainsItsContent)
+    {
+        const auto c = panels.Add<ChromeWindow>(), d = panels.Add<ChromeWindow>();
+        defaultTabs();
+        for (int i = 0; i < 5; ++i) frame();
+        ASSERT_EQ(defaultLayoutCalls, 1);
+        workspace->Find(a)->SetTitle("Raw Plot"); workspace->Find(b)->SetTitle("Raw Plot 1");
+        workspace->Find(c)->SetTitle("MC Scatter"); workspace->Find(d)->SetTitle("MC Curves");
+        for (float scale : {1.0f, 1.5f}) {
+            ImGui::GetStyle().FontScaleMain = scale; frame(); frame();
+            for (auto id : {a, b, c, d}) {
+                const auto pos = gui(id)->DC.DockTabItemRect.GetCenter();
+                ImGui::GetIO().AddMousePosEvent(pos.x, pos.y); frame();
+                ImGui::GetIO().AddMouseButtonEvent(0, true); frame();
+                ImGui::GetIO().AddMouseButtonEvent(0, false); frame();
+                for (int i = 0; i < 30; ++i) {
+                    frame();
+                    EXPECT_TRUE(gui(id)->DockTabIsVisible) << id << " scale=" << scale;
+                    EXPECT_EQ(gui(id)->DockNode->SelectedTabId, gui(id)->TabId);
+                }
+            }
+        }
+        EXPECT_EQ(defaultLayoutCalls, 1);
+    }
+
+    TEST_F(WindowChromeTest, HostedPlotDockContentSurvivesInactiveOwner)
+    {
+        auto owner = std::static_pointer_cast<ChromeWindow>(workspace->Find(a));
+        owner->owned = CreateRef<HostedEditorWindow>("Raw Plot 1###jfm-test-plot");
+        const auto child = panels.AddExisting(owner->owned);
+        defaultTabs();
+        for (int i = 0; i < 5; ++i) frame();
+        for (auto id : {a, child, b, child, a}) {
+            const auto pos = gui(id)->DC.DockTabItemRect.GetCenter();
+            ImGui::GetIO().AddMousePosEvent(pos.x, pos.y); frame();
+            ImGui::GetIO().AddMouseButtonEvent(0, true); frame();
+            ImGui::GetIO().AddMouseButtonEvent(0, false); frame();
+            const auto before = owner->ownedRenders;
+            for (int i = 0; i < 30; ++i) {
+                frame(); EXPECT_TRUE(gui(id)->DockTabIsVisible);
+            }
+            if (id == child) EXPECT_EQ(owner->ownedRenders - before, 30);
+        }
+    }
+
+    TEST_F(WindowChromeTest, DockTabsAcceptPressAndReleaseQueuedInOneFrame)
+    {
+        const auto c = panels.Add<ChromeWindow>(), d = panels.Add<ChromeWindow>();
+        defaultTabs(); for (int i = 0; i < 5; ++i) frame();
+        for (int repeat = 0; repeat < 5; ++repeat) for (auto id : {a, b, c, d}) {
+            const auto pos = gui(id)->DC.DockTabItemRect.GetCenter();
+            auto &io = ImGui::GetIO();
+            io.AddMousePosEvent(pos.x, pos.y);
+            io.AddMouseButtonEvent(0, true); io.AddMouseButtonEvent(0, false);
+            for (int i = 0; i < 4; ++i) frame();
+            EXPECT_TRUE(gui(id)->DockTabIsVisible) << id;
+        }
+    }
+
+    TEST_F(WindowChromeTest, RapidTabClickDoesNotPassThroughAModal)
+    {
+        defaultTabs(); for (int i = 0; i < 5; ++i) frame();
+        const auto selected = gui(a)->DockNode->SelectedTabId;
+        const auto target = gui(a)->DockTabIsVisible ? b : a;
+        blockingModal = true; frame(); frame();
+        const auto pos = gui(target)->DC.DockTabItemRect.GetCenter();
+        auto &io = ImGui::GetIO(); io.AddMousePosEvent(pos.x, pos.y);
+        io.AddMouseButtonEvent(0, true); io.AddMouseButtonEvent(0, false);
+        for (int i = 0; i < 4; ++i) frame();
+        EXPECT_EQ(gui(a)->DockNode->SelectedTabId, selected);
+    }
+
     TEST_F(WindowChromeTest, RestoreButtonAfterMaximize)
     {
         workspace->Find(b)->SetVisible(false); frame(); frame();
@@ -280,6 +387,90 @@ namespace SST
         EXPECT_FALSE(workspace->Find(b)->GetState().pinned);
         frame(); EXPECT_EQ(gui(a)->DockId, 0u);
     }
+    TEST_F(WindowChromeTest, StartupDefaultsRunOnceAndExplicitResetDocksAllDefaults)
+    {
+        int rebuilt = 0;
+        workspace->SetDefaultLayout([&] {
+            ++rebuilt; const auto* viewport = ImGui::GetMainViewport(); ImGuiID center = viewport->ID;
+            ImGui::DockBuilderRemoveNode(center); ImGui::DockBuilderAddNode(center, ImGuiDockNodeFlags_DockSpace);
+            ImGui::DockBuilderSetNodePos(center, viewport->WorkPos); ImGui::DockBuilderSetNodeSize(center, viewport->WorkSize);
+            const auto left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, .25f, nullptr, &center);
+            for (auto id : {a,b}) {
+                auto window = workspace->Find(id); auto state = window->GetState();
+                state.mode = state.restoreMode = WindowMode::Normal; state.pinned = false; state.visible = true;
+                state.dockId = id == a ? left : center; window->ApplyState(state);
+                ImGui::DockBuilderDockWindow(window->ImGuiName().c_str(), state.dockId);
+            }
+            ImGui::DockBuilderFinish(viewport->ID);
+        });
+        frame();
+        ImGui::NewFrame(); workspace->RestoreDefaultLayoutIfNeeded(); ImGui::Render();
+        frame(); frame(); EXPECT_EQ(rebuilt,1);
+        for(auto id : {a,b}) {ASSERT_NE(gui(id)->DockNode,nullptr); EXPECT_EQ(ImGui::DockNodeGetRootNode(gui(id)->DockNode)->ID,ImGui::GetMainViewport()->ID);}
+        ImGui::NewFrame(); workspace->RestoreDefaultLayoutIfNeeded(); ImGui::Render(); EXPECT_EQ(rebuilt,1);
+        ASSERT_TRUE(workspace->Execute({WindowAction::Maximize,a})); frame(); 
+        ImGui::NewFrame(); workspace->RestoreDefaultLayoutIfNeeded(); ImGui::Render(); frame(); frame(); EXPECT_EQ(rebuilt,1);
+        EXPECT_EQ(workspace->Find(a)->GetState().mode, WindowMode::Maximized);
+        ASSERT_TRUE(workspace->Execute({WindowAction::Close,b})); 
+        ImGui::NewFrame(); ASSERT_TRUE(commands->Execute(CommandID{"app.layout.reset"})); ImGui::Render(); frame(); frame();
+        EXPECT_EQ(rebuilt,2);
+        for(auto id : {a,b}) {EXPECT_TRUE(workspace->Find(id)->IsVisible()); ASSERT_NE(gui(id)->DockNode,nullptr); EXPECT_EQ(workspace->Find(id)->GetState().mode,WindowMode::Normal);}
+    }
+    TEST_F(WindowChromeTest, DefaultChecksPreserveLoadedFloatingAndMaximizedWindows)
+    {
+        const auto name = workspace->Find(a)->ImGuiName();
+        const std::string ini = "[Window][" + name + "]\nPos=97,83\nSize=411,307\nCollapsed=0\n\n";
+        ImGui::LoadIniSettingsFromMemory(ini.c_str());
+        auto state = workspace->Find(b)->GetState(); state.mode = WindowMode::Maximized;
+        workspace->Find(b)->ApplyState(state);
+        defaultTabs();
+        for (int i = 0; i < 15; ++i) frame();
+        EXPECT_EQ(defaultLayoutCalls, 0);
+        EXPECT_EQ(gui(a)->DockId, 0u);
+        EXPECT_FLOAT_EQ(gui(a)->Pos.x, 97); EXPECT_FLOAT_EQ(gui(a)->SizeFull.x, 411);
+        EXPECT_EQ(workspace->Find(b)->GetState().mode, WindowMode::Maximized);
+        ASSERT_TRUE(workspace->Execute({WindowAction::Restore, b}));
+        for (int i = 0; i < 10; ++i) frame();
+        EXPECT_EQ(defaultLayoutCalls, 0);
+        EXPECT_EQ(workspace->Find(b)->GetState().mode, WindowMode::Normal);
+    }
+    TEST_F(WindowChromeTest, DragOutAndBackAndResetSurviveRepeatedDefaultChecks)
+    {
+        defaultTabs(); for (int i = 0; i < 5; ++i) frame();
+        const auto root = gui(a)->DockId;
+        const auto start = gui(a)->DC.DockTabItemRect.GetCenter();
+        auto& io = ImGui::GetIO();
+        io.AddMousePosEvent(start.x, start.y); frame();
+        io.AddMouseButtonEvent(0, true); frame();
+        io.AddMousePosEvent(start.x + 80, start.y + 200); frame(); frame();
+        io.AddMousePosEvent(300, 300); frame(); frame();
+        io.AddMouseButtonEvent(0, false); frame();
+        for (int i = 0; i < 10; ++i) frame();
+        ASSERT_EQ(gui(a)->DockId, 0u);
+        EXPECT_EQ(defaultLayoutCalls, 1);
+        const auto title = gui(a)->TitleBarRect().GetCenter();
+        io.AddMousePosEvent(title.x, title.y); frame();
+        io.AddMouseButtonEvent(0, true); frame();
+        ASSERT_NE(gui(b)->DockNode, nullptr);
+        const auto target = gui(b)->DockNode->Rect().GetCenter();
+        io.AddMousePosEvent(target.x, target.y); frame(); frame(); frame();
+        io.AddMouseButtonEvent(0, false); frame();
+        for (int i = 0; i < 10; ++i) frame();
+        EXPECT_EQ(gui(a)->DockId, root);
+        EXPECT_EQ(defaultLayoutCalls, 1);
+        ASSERT_TRUE(workspace->Execute({WindowAction::Maximize, a}));
+        for (int i = 0; i < 10; ++i) frame();
+        EXPECT_EQ(workspace->Find(a)->GetState().mode, WindowMode::Maximized);
+        ASSERT_TRUE(workspace->Execute({WindowAction::Restore, a}));
+        for (int i = 0; i < 10; ++i) frame();
+        EXPECT_EQ(gui(a)->DockId, root);
+        ImGui::NewFrame();
+        ASSERT_TRUE(commands->Execute(CommandID{"app.layout.reset"}));
+        ImGui::Render();
+        for (int i = 0; i < 15; ++i) frame();
+        EXPECT_EQ(defaultLayoutCalls, 2);
+        EXPECT_EQ(gui(a)->DockId, root); EXPECT_EQ(gui(b)->DockId, root);
+    }
     TEST_F(WindowChromeTest, ScientificControlUsesOneRowAndPreservesUntouchedValues)
     {
         ImGui::NewFrame(); ImGui::SetNextWindowSize({900, 300}); ImGui::Begin("Controls");
@@ -385,7 +576,10 @@ namespace SST
         frame(); const auto before = workspace->Save(); workspace->FreezeSettings(); panels.Clear();
         const std::string ini = ImGui::SaveIniSettingsToMemory();
         EXPECT_NE(ini.find("sst-window-"), std::string::npos);
-        EXPECT_NE(ini.find("\"type\":\"chrome\""), std::string::npos);
+        const auto section=ini.find("[SSTWindows][Workspace]");ASSERT_NE(section,std::string::npos);
+        const auto start=ini.find("Data=",section);ASSERT_NE(start,std::string::npos);
+        const auto saved=nlohmann::json::parse(ini.substr(start+5,ini.find('\n',start)-start-5));
+        EXPECT_EQ(saved.at("state").get<std::string>(),before);
     }
     TEST_F(WindowChromeTest, CoreCycleFocusSurvivesThePreviouslyFocusedWindowRenderingFirst)
     {
@@ -532,5 +726,21 @@ TEST_F(WindowChromeTest, MainGroupsOrderFocusAndCycleOnlyTheirTabs) {
     EXPECT_EQ(workspace->Capture().active,first);
     ASSERT_TRUE(commands->Execute(CommandID{"window.group.previous"})); frame(); frame();
     EXPECT_NE(workspace->Capture().active,first);
+}
+}
+
+namespace SST {
+TEST_F(WindowChromeTest, ArrangeAndBulkMinimizeIncludeFloatingSingletonDockNodes) {
+    frame();auto window=workspace->Find(a);const auto name=window->ImGuiName();
+    ImGui::DockBuilderAddNode(0x0A771,ImGuiDockNodeFlags_None);
+    ImGui::DockBuilderSetNodePos(0x0A771,{80,80});ImGui::DockBuilderSetNodeSize(0x0A771,{500,400});
+    ImGui::DockBuilderDockWindow(name.c_str(),0x0A771);ImGui::DockBuilderFinish(0x0A771);frame();frame();
+    auto* native=ImGui::FindWindowByName(name.c_str());ASSERT_NE(native,nullptr);ASSERT_NE(native->DockNode,nullptr);
+    ASSERT_FALSE(native->DockIsActive);ASSERT_NE(window->GetState().dockId,0u);
+    workspace->SetAvailableArea(10,40,1000,700);ASSERT_TRUE(workspace->Execute({WindowAction::ArrangeGrid}));
+    EXPECT_EQ(window->GetState().dockId,0u);EXPECT_FLOAT_EQ(window->GetState().x,10);
+    ASSERT_TRUE(undo->Undo());ASSERT_TRUE(workspace->Execute({WindowAction::MinimizeAll}));
+    EXPECT_EQ(window->GetState().mode,WindowMode::Minimized);
+    ASSERT_TRUE(workspace->Execute({WindowAction::RestoreAll}));EXPECT_EQ(window->GetState().mode,WindowMode::Normal);
 }
 }

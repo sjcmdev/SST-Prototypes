@@ -4,6 +4,9 @@
 #include <map>
 #include <optional>
 #include <nlohmann/json_fwd.hpp>
+#include <string_view>
+#include <functional>
+#include <filesystem>
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Presentation/Panels/PanelRegistry.hpp"
 #include "Presentation/Panels/EditorWindow.hpp"
@@ -11,6 +14,7 @@
 namespace SST
 {
     class KeymapResolver;
+    struct ImGuiLayout;
     struct WindowSnapshot
     {
         struct DockNode { std::uint32_t id,parent,children[2]; int flags,axis; float x,y,width,height,refX,refY; };
@@ -24,6 +28,23 @@ namespace SST
         std::string activeWorkspace;
     };
 
+    struct WindowLayout
+    {
+        struct Item { Entry entry; WindowState state; std::any view; };
+        std::vector<Item> items;
+        bool locked = false;
+        WindowId active = 0;
+        std::array<bool,3> zonePinned{true,true,true};
+        std::array<std::uint32_t,4> zoneNodes{};
+        std::string activeWorkspace;
+    };
+
+    struct ProjectWindowSession
+    {
+        WindowLayout windows;
+        Ref<const ImGuiLayout> arrangement;
+    };
+
     class WindowWorkspace : public std::enable_shared_from_this<WindowWorkspace>
     {
     public:
@@ -33,14 +54,27 @@ namespace SST
         Result<void> Apply(const WindowRequest &request, Unique<ICommand> *contentCommand = nullptr);
         [[nodiscard]] WindowSnapshot Capture() const;
         void Restore(const WindowSnapshot &snapshot);
+        [[nodiscard]] WindowLayout CaptureLayout() const;
+        Result<void> LoadLayout(const WindowLayout &layout);
+        [[nodiscard]] std::string SaveLayout(const WindowLayout &layout, bool projectViews = true) const;
+        [[nodiscard]] Result<WindowLayout> ParseLayout(const std::string &json, bool rebind = false) const;
         [[nodiscard]] std::string Save() const;
         Result<void> Load(const std::string &json);
+        [[nodiscard]] ProjectWindowSession CaptureProjectSession() const;
+        Result<void> SaveProjectSession(const std::filesystem::path&, const ProjectWindowSession&) const;
+        Result<void> LoadProjectSession(const std::filesystem::path&);
+        bool ClearProjectViewSettings();
         [[nodiscard]] std::vector<Ref<EditorWindow>> Windows() const;
         [[nodiscard]] Ref<EditorWindow> Find(WindowId id) const;
+        void RegisterFactory(std::string type, std::function<Ref<EditorWindow>()> factory)
+        { m_Factories[std::move(type)] = std::move(factory); }
         [[nodiscard]] bool IsLocked() const { return m_Locked; }
         void SetActive(WindowId id) { if (!m_FocusRequested) m_Active = id; }
         [[nodiscard]] std::vector<std::uint32_t> MainGroups() const;
         void RenderMenu();
+        void SetDefaultLayout(std::function<void()> reset) { m_DefaultLayout = std::move(reset); }
+        // One startup check; saved user layouts change only through explicit Reset layout.
+        void RestoreDefaultLayoutIfNeeded(std::string_view typePrefix = {});
         void RenderOverlays();
         void NotifyLockedDrag();
         void RenderContextMenu(EditorWindow &window);
@@ -63,11 +97,12 @@ namespace SST
         [[nodiscard]] const std::string &LastError() const { return m_Error; }
 
     private:
+        WindowLayout CaptureLayout(bool projectViews) const;
         Result<void> WorkspaceOperation(const WindowRequest &request);
         void ResetWindowStates();
         std::string SettingsPayload() const;
-        Result<void> ReadSettingsState(const nlohmann::json &document);
         PanelRegistry &m_Panels;
+        std::map<std::string, std::function<Ref<EditorWindow>()>> m_Factories;
         WeakRef<CommandRegistry> m_Commands;
         std::size_t m_CommandObserver = 0;
         bool m_Locked = false;
@@ -75,7 +110,7 @@ namespace SST
         double m_GroupNoticeUntil = 0;
         WindowId m_Active = 0;
         float m_X = 0, m_Y = 30, m_Width = 1280, m_Height = 690;
-        struct SavedWorkspace { WindowSnapshot state; std::string ini; };
+        struct SavedWorkspace { WindowSnapshot state; ProjectWindowSession session; };
         std::map<std::string, SavedWorkspace> m_Workspaces;
         struct BuiltinWorkspace { std::vector<WindowId> documents; WindowId focus=0; };
         std::map<std::string, BuiltinWorkspace> m_Builtins;
@@ -101,5 +136,7 @@ namespace SST
         std::string m_Error, m_PendingSettings;
         std::string m_FrozenSettings;
         bool m_CapturingIni = false;
+        bool m_DefaultLayoutChecked = false;
+        std::function<void()> m_DefaultLayout;
     };
 }

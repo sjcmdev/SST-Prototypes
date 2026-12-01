@@ -1,6 +1,7 @@
 #include "Core/dspch.hpp"
 
 #include "IO/JFMProjectBundleSerializer.hpp"
+#include "Analysis/JFMFitEngine.hpp"
 
 #include "Core/IO/TextFileIO.hpp"
 #include "IO/JFMProjectYamlSerializer.hpp"
@@ -444,6 +445,13 @@ namespace SST::Prototypes::JFM
 
 		Result<void> SaveMonteCarloTsv(const Path &parameterPath, const Path &noisePath, const JFMMonteCarloResult &result, double noisePercent)
 		{
+			ZoneScopedN("JFM.result.bundleSave");
+            std::string error;
+            auto flush=[](FILE *stream,std::ostringstream &buffer) {
+                const auto text=buffer.str(); buffer.str({});
+                return std::fwrite(text.data(),1,text.size(),stream)==text.size();
+            };
+            if (!TextFileIO::Save(parameterPath,[&](FILE *stream) {
 			std::ostringstream parameters;
 			parameters << std::setprecision(17) << "sample";
 			for (const std::string &name : result.parameterNames)
@@ -456,29 +464,33 @@ namespace SST::Prototypes::JFM
 				for (double value : sample.parameters)
 					parameters << '\t' << value;
 				parameters << '\t' << sample.chiSquared << '\t' << sample.reducedChiSquared << '\t' << sample.iterations << '\t' << (sample.solverConverged ? 1 : 0) << '\t' << (sample.accepted ? 1 : 0) << '\t' << (sample.solverConverged ? 1 : 0) << '\t' << sample.stopReason << '\t' << (result.confidenceAvailable ? 1 : 0) << '\t' << sample.fitMethod << '\t' << (sample.flatDirections ? 1 : 0) << '\t' << sample.lmStatus << '\t' << sample.objectiveChiSquared << '\t' << sample.linearPoints << '\t' << sample.logPoints << '\n';
+                if(parameters.tellp()>=64*1024 && !flush(stream,parameters))return false;
 			}
-			std::string error;
-			if (!SaveText(parameterPath, parameters.str(), error))
+            return flush(stream,parameters);
+            },error))
 				return BundleError("Monte Carlo parameters TSV could not be saved.", error);
 
+            if (!TextFileIO::Save(noisePath,[&](FILE *stream) {
 			std::ostringstream noise;
 			noise << std::setprecision(17) << "sample\tvoltage\tideal_current\tnoisy_current\tnoise\tsigma\n";
 			const std::size_t points = result.voltage.size();
 			const double factor = std::max(0.0, noisePercent) / 100.0;
 			for (std::size_t sample = 0; sample < result.samples.size(); ++sample)
 			{
+                const auto curve=JFMMonteCarloNoisyCurve(result,sample);
 				for (std::size_t point = 0; point < points; ++point)
 				{
-					const std::size_t offset = sample * points + point;
-					if (offset >= result.noisyCurrent.size())
+					if (point >= curve.size())
 						break;
 					const double ideal = point < result.idealCurrent.size() ? result.idealCurrent[point] : 0.0;
 					const double sigma = point < result.currentSigma.size() ? result.currentSigma[point] : std::abs(ideal * factor);
-					const double noisy = result.noisyCurrent[offset];
+					const double noisy = curve[point];
 					noise << sample << '\t' << result.voltage[point] << '\t' << ideal << '\t' << noisy << '\t' << noisy - ideal << '\t' << sigma << '\n';
+                    if(noise.tellp()>=64*1024 && !flush(stream,noise))return false;
 				}
 			}
-			if (!SaveText(noisePath, noise.str(), error))
+            return flush(stream,noise);
+            },error))
 				return BundleError("Monte Carlo noise TSV could not be saved.", error);
 			return {};
 		}
@@ -668,7 +680,7 @@ namespace SST::Prototypes::JFM
 		{
 			std::unordered_map<CharacteristicId, const JFMMonteCarloBundleRecord *> mcById;
 			for (const JFMMonteCarloBundleRecord &record : snapshot.monteCarloResults)
-				mcById[record.characteristic] = &record;
+				if (record.result) mcById[record.characteristic] = &record;
 
 			YAML::Node root;
 			root["schema_version"] = 1;
@@ -690,8 +702,8 @@ namespace SST::Prototypes::JFM
 					{
 						node["monte_carlo_files"]["parameters"] = McParameterRelativePath(info.id);
 						node["monte_carlo_files"]["noise"] = McNoiseRelativePath(info.id);
-                        node["monte_carlo_files"]["free_parameter_count"] = mcById.at(info.id)->result.freeParameterCount;
-                        node["monte_carlo_files"]["confidence_available"] = mcById.at(info.id)->result.confidenceAvailable;
+                        node["monte_carlo_files"]["free_parameter_count"] = mcById.at(info.id)->result->freeParameterCount;
+                        node["monte_carlo_files"]["confidence_available"] = mcById.at(info.id)->result->confidenceAvailable;
 					}
 				}
 				characteristics.push_back(node);
@@ -728,7 +740,7 @@ namespace SST::Prototypes::JFM
                 if (result) {
                     result->freeParameterCount = ReadOr<int>(files, "free_parameter_count", result->freeParameterCount);
                     result->confidenceAvailable = ReadOr<bool>(files, "confidence_available", info.monteCarlo ? info.monteCarlo->noisePercent > 0.0 : result->confidenceAvailable);
-                    snapshot.monteCarloResults.push_back(JFMMonteCarloBundleRecord{id, std::move(result).Value()});
+                    snapshot.monteCarloResults.push_back(JFMMonteCarloBundleRecord{id, CreateRef<const JFMMonteCarloResult>(std::move(result).Value())});
                 }
 				else
 					warnings.push_back("MC TSV skipped for characteristic " + std::to_string(id) + ": " + result.Error().technicalDetails);
@@ -737,6 +749,16 @@ namespace SST::Prototypes::JFM
 			}
 		}
 	} // namespace
+
+	namespace {
+		void SetBundleCollectionStyle(YAML::Node node)
+		{
+			if (!node.IsMap() && !node.IsSequence()) return;
+			node.SetStyle(node.size() ? YAML::EmitterStyle::Block : YAML::EmitterStyle::Flow);
+			if (node.IsMap()) for (const auto &item : node) SetBundleCollectionStyle(item.second);
+			else for (const auto &item : node) SetBundleCollectionStyle(item);
+		}
+	}
 
 	Result<JFMProjectBundleSaveResult> JFMProjectBundleSerializer::Save(const Path &root, const JFMProjectBundleSnapshot &snapshot)
 	{
@@ -755,10 +777,8 @@ namespace SST::Prototypes::JFM
 				info.monteCarlo.reset();
 			}
 
-			auto serializedProject = JFMProjectYamlSerializer::Serialize(project);
-			if (!serializedProject)
-				return serializedProject.Error();
-			YAML::Node projectNode = YAML::Load(serializedProject.Value());
+			YAML::Node projectNode = JFMProjectYamlSerializer::ToNode(project);
+			SetBundleCollectionStyle(projectNode);
 			projectNode["bundle_schema_version"] = 1;
 			projectNode["analysis"]["fitting"] = "analysis/fitting.yaml";
 			projectNode["analysis"]["arrhenius"] = "analysis/arrhenius.yaml";
@@ -804,8 +824,9 @@ namespace SST::Prototypes::JFM
 			}
 			for (const JFMMonteCarloBundleRecord &record : snapshot.monteCarloResults)
 			{
+				if (!record.result) return BundleError("Monte Carlo snapshot is missing.","Retain a valid immutable result before saving.");
 				const double noisePercent = mcStateById.contains(record.characteristic) ? mcStateById[record.characteristic].noisePercent : 0.0;
-				auto saved = SaveMonteCarloTsv(root / Path(McParameterRelativePath(record.characteristic)), root / Path(McNoiseRelativePath(record.characteristic)), record.result, noisePercent);
+				auto saved = SaveMonteCarloTsv(root / Path(McParameterRelativePath(record.characteristic)), root / Path(McNoiseRelativePath(record.characteristic)), *record.result, noisePercent);
 				if (!saved)
 					return saved.Error();
 			}
@@ -826,7 +847,7 @@ namespace SST::Prototypes::JFM
 			if (!TextFileIO::Load(root / Path("project.yaml"), text, error))
 				return BundleError("project.yaml could not be loaded.", error);
 			const YAML::Node projectNode = YAML::Load(text);
-			auto project = JFMProjectYamlSerializer::Deserialize(text);
+			auto project = JFMProjectYamlSerializer::FromNode(projectNode);
 			if (!project)
 				return project.Error();
 

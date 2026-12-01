@@ -1,7 +1,7 @@
 #include "Workflow.hpp"
 #include "Core/IO/TextFileIO.hpp"
 #include "Io.hpp"
-#include "Prototypes/PlotLab/src/PlotLabExport.hpp"
+#include "sst/plotlab/host/FileAdapters.hpp"
 #include <algorithm>
 #include <cmath>
 #include <sstream>
@@ -206,7 +206,7 @@ std::vector<std::filesystem::path> ExportResults(const std::vector<ResultRun>& r
             graph.series.push_back(std::move(series));
             auto destination=std::filesystem::path(path);
             if(plots.size()>1) destination=destination.parent_path()/(destination.stem().string()+"-"+std::to_string(files.size()+1)+"."+format);
-            Prototypes::PlotLab::ExportGraph(graph,destination,format,300,SCAPSLAB_PLOTLAB_PYTHON);
+            PlotHost::ExportGraph(graph,destination,format,300,SST_PLOT_EXPORT_PYTHON_ROOT);
             files.push_back(destination.string());
         }
     } else throw std::invalid_argument("format must be csv, json, png, svg or pdf");
