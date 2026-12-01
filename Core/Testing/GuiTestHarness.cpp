@@ -143,6 +143,11 @@ int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
                 test->GuiFunc=[selfCheck](ImGuiTestContext*) {
                     ImGui::Begin("Harness probe");ImGui::Button("No-op");
                     if(selfCheck=="ids"){ImGui::Button("Duplicate");ImGui::Button("Duplicate");}
+                    if(selfCheck.starts_with("multiline")) {
+                        static char first[32]{},second[32]{};
+                        ImGui::InputTextMultiline("##first",first,sizeof(first));
+                        ImGui::InputTextMultiline(selfCheck=="multiline-duplicate"?"##first":"##second",second,sizeof(second));
+                    }
                     if(selfCheck=="assert") IM_ASSERT(false);
                     ImGui::End();
                 };

@@ -1,5 +1,7 @@
 #include "Core/Testing/GuiTestHarness.hpp"
 #include "Core/Testing/GuiTestFileDialogs.hpp"
+#include "Core/Platform/ProcessRunner.hpp"
+#include "Core/Diagnostics/LocalDiagnostics.hpp"
 #include "Core/App/Application.hpp"
 #include "Core/Presentation/EditorLayer.hpp"
 #include "PlotLabWorkspace.hpp"
@@ -13,6 +15,7 @@
 #include <stdexcept>
 #include <fstream>
 #include <cmath>
+#include "Vendor/ImGuiNotify/win32Example/fonts/IconsFontAwesome6.h"
 
 namespace SST { void SetupApplication(Application&); }
 namespace SST::Prototypes::PlotLab {
@@ -39,6 +42,11 @@ ImGuiWindow* UiWindow(const char* prefix) {
     for(auto* window:GImGui->Windows)
         if(window->Active && !(window->Flags&ImGuiWindowFlags_ChildWindow) && std::string_view(window->Name).find(prefix)!=std::string_view::npos)return window;
     return nullptr;
+}
+void FormulaText(ImGuiTestContext* ctx,const char* text) {
+    auto* window=UiWindow("Set Values");IM_CHECK(window!=nullptr);
+    const auto input=ImHashStr("##code",0,ImHashStr("Column formula",0,window->ID));
+    ctx->ItemInput(input);ctx->KeyCharsReplace(text);
 }
 struct Fixture {
     Ref<WorkspacePanel> panel;
@@ -146,8 +154,12 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(f->session->sheets.contains(f->sheet));
         IM_CHECK_GT(f->session->document->project->objects().size(),1u);
     });
-    add("PL_16_FileExamplesLoad",false,[](ImGuiTestContext* ctx) {
-        ctx->MenuClick("//##MainMenuBar/File/Examples/Diode IV (log)");
+    add("PL_16_FileExamplesLoad",false,[f](ImGuiTestContext* ctx) {
+        ctx->MenuClick("//##MainMenuBar/File/Examples/diode-iv-log");
+        for(int frame=0;frame<600 && f->session->graphs.empty();++frame)ctx->Yield();
+        IM_CHECK_EQ(f->session->graphs.size(),1u);IM_CHECK(!f->session->sheets.empty());
+        const auto graph=*f->session->graphs.begin();
+        IM_CHECK(!f->session->document->SnapshotGraph(graph)->series.empty());
     });
     add("PL_02_ColumnDefinitionEditable",true,[f](ImGuiTestContext* ctx) {
         WorkspaceTestAccess::Select(*f->panel,f->sheet,f->columns.front());ctx->Yield();
@@ -184,10 +196,10 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         pl::Formula formula;formula.expression="col(X)*3";formula.recalculate=pl::RecalculateMode::Manual;
         doc.SetColumnValues(f->columns[1],formula);doc.project->recompute().wait();
         doc.SetValues(f->columns[0],std::vector<double>{10,20,30,40});
-        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");
-        GuiTests::ClickAndCheck(ctx,"Recalculate now",[&] {
-            return std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(f->columns[1]).data).values).front()==30;
-        },false);
+        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);
+        ctx->ItemClick("Recalculate now");
+        for(int frame=0;frame<600 && Values(*f).front()!=30;++frame)ctx->Yield();
+        IM_CHECK_EQ(Values(*f).front(),30.);
     });
     add("PL_05_MaskAndOneUndo",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;const auto before=doc.undo->GetUndoDepth();
@@ -210,16 +222,17 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             return f->session->plotEditors[layer].axisDialog.has_value();
         });
     });
-    add("PL_09_EmptyAppToolbar",false,[](ImGuiTestContext* ctx) {
-        // Remark #1 requires an app-frame toolbar even without document windows.
-        bool toolbar=false;
-        for(const auto* window:GImGui->Windows)
-            if(window->Active && std::string_view(window->Name).starts_with("PlotLab") && (window->Flags&ImGuiWindowFlags_NoTitleBar))toolbar=true;
-        IM_CHECK(toolbar);
+    add("PL_09_EmptyAppToolbar",false,[f](ImGuiTestContext* ctx) {
+        auto* toolbar=UiWindow("##plotlab-app-toolbar");IM_CHECK(toolbar!=nullptr);
+        IM_CHECK(toolbar->Flags&ImGuiWindowFlags_NoTitleBar);
+        const auto button=ImHashStr(ICON_FA_TABLE,0,ImHashStr("new_book",0,toolbar->ID));
+        ctx->ItemClick(button);ctx->Yield(3);
+        IM_CHECK_EQ(f->session->document->project->children(f->session->document->project->root()).size(),1u);
+        IM_CHECK(!f->session->sheets.empty());
     });
     add("PL_19_SetValuesCtrlEnter",true,[f](ImGuiTestContext* ctx) {
-        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");
-        ctx->ItemInputValue("###Column formula","col(X)*4");
+        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);
+        FormulaText(ctx,"col(X)*4");
         ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Enter);ctx->Yield(4);
         const auto& col=std::get<pl::Column>(f->session->document->project->object(f->columns[1]).data);
         IM_CHECK(col.formula.has_value());
@@ -281,7 +294,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto* details=UiWindow("Plot Details");IM_CHECK(details!=nullptr);
         ctx->SetRef(details);auto main=ctx->WindowInfo("##details-main");IM_CHECK(main.Window!=nullptr);
         ctx->SetRef(main.Window);auto properties=ctx->WindowInfo("##details-properties");IM_CHECK(properties.Window!=nullptr);
-        ctx->SetRef(properties.Window);ctx->ItemInputValue("###Legend text","QA override after paste");
+        ctx->SetRef(properties.Window);ctx->ItemInputValue(Item(ctx,"###Legend text"),"QA override after paste");
         ctx->Yield(3);
         IM_CHECK_EQ(doc.project->object(series).name,"QA override after paste");
         IM_CHECK(std::get<pl::Plot>(doc.project->object(series).data).legendNameOverridden);
@@ -298,8 +311,14 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK_EQ(workflow.analysis.Status().stage,AnalysisStage::Accepted);
         IM_CHECK_EQ(doc.undo->GetUndoDepth(),before+1);
         bool box=false;
-        for(const auto& [id,object]:doc.project->objects())if(std::holds_alternative<pl::Graph>(object->data))
+        for(const auto& [id,object]:doc.project->objects())if(std::holds_alternative<pl::Graph>(object->data)) {
+            ctx->LogInfo("Parameter box snapshot: %s (%llu)",object->name.c_str(),static_cast<unsigned long long>(id));
+            for(auto layer:doc.project->children(id))for(auto curve:doc.project->children(layer)) {
+                const auto series=doc.project->series(curve);
+                ctx->LogInfo("Series %llu: count=%zu x0=%.9g y0=%.9g",static_cast<unsigned long long>(curve),series.data.count,series.data.count?series.data.x[0]:0,series.data.count?series.data.y[0]:0);
+            }
             box|=!doc.SnapshotGraph(id)->annotations.empty();
+        }
         // Always perform Undo, even if the published parameter box is missing.
         ctx->MenuClick("//##MainMenuBar/Edit/Undo");ctx->Yield();
         IM_CHECK_EQ(doc.project->objects().size(),objects);
@@ -613,6 +632,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     add("PL_28_Menu_about",true,[f](ImGuiTestContext* ctx) {
         const auto before=Effects(*f);
         GuiTests::ClickAndCheck(ctx,R"(//##MainMenuBar/Help/About PlotLab)",[&]{return Effects(*f)!=before;});
+        ctx->SetRef("About Semiconductor Studio");
+        GuiTests::ClickAndCheck(ctx,"Close",[]{return UiWindow("About Semiconductor Studio")==nullptr;},false);
     });
 
     add("PL_07_SixteenFilesImportWithMetadata",false,[f](ImGuiTestContext* ctx) {
@@ -638,10 +659,41 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto action=Item(ctx,"###Operation");IM_CHECK_NE(action,0u);Choose(ctx,action,"Filter");
         ctx->ItemInputValue(Item(ctx,"###Minimum (column units)"),2.f);
         ctx->ItemInputValue(Item(ctx,"###Maximum (column units)"),3.f);
-        ctx->ItemClick(Item(ctx,"Apply operation"));ctx->Yield(3);f->session->document->DataStatus();ctx->Yield(10);
+        ctx->ItemClick(Item(ctx,"Apply operation"));
+        for(int frame=0;frame<600 && f->session->document->DataStatus().state==DataState::Running;++frame)ctx->Yield();
+        IM_CHECK_EQ(f->session->document->DataStatus().state,DataState::Completed);
         IM_CHECK(Values(*f,0)==before);
         IM_CHECK(!f->session->document->project->rowVisible(f->sheet,0));
         IM_CHECK(f->session->document->project->rowVisible(f->sheet,1));
+    });
+    add("PL_13_CrashDumpAndPreviousLogSurvive",false,[](ImGuiTestContext* ctx) {
+        const auto root=std::filesystem::absolute("pl13-diagnostics");
+        std::filesystem::create_directories(root);
+        std::ofstream(root/"application.log")<<"previous PlotLab session";
+        RotateApplicationLog(Path::FromResolved(root));
+        std::ifstream previous(root/"application.prev.log");
+        const std::string text{std::istreambuf_iterator<char>(previous),{}};
+        IM_CHECK_EQ(text,"previous PlotLab session");
+        const auto* old=std::getenv("SST_DIAGNOSTICS_ROOT");
+        struct RestoreRoot {std::string value;~RestoreRoot(){_putenv_s("SST_DIAGNOSTICS_ROOT",value.c_str());}} restore{old?old:""};
+        _putenv_s("SST_DIAGNOSTICS_ROOT",Path::FromResolved(root).Utf8().c_str());
+        Platform::ProcessRunOptions options;
+        const auto* configured=std::getenv("PLOTLAB_EXE");
+        const auto repo=std::filesystem::path(SST_PLOTLAB_PYTHON_ROOT).parent_path().parent_path().parent_path();
+        options.executable=Path::FromResolved(configured?std::filesystem::path(configured):repo/"build/bin/Release-windows-x86_64/PlotLab/PlotLab.exe");
+        options.arguments={"--crash-probe"};options.timeout=std::chrono::seconds(25);
+        const auto crash=Platform::RunProcess(options);
+        IM_CHECK(crash.HasValue());IM_CHECK(!crash.Value().timedOut);IM_CHECK_NE(crash.Value().exitCode,0);
+        std::filesystem::path dump;
+        for(const auto& item:std::filesystem::recursive_directory_iterator(root))if(item.path().filename()=="crash.dmp")dump=item.path();
+        IM_CHECK(!dump.empty());std::ifstream input(dump,std::ios::binary);char magic[4]{};input.read(magic,4);
+        IM_CHECK(std::string_view(magic,4)=="MDMP");IM_CHECK(std::filesystem::exists(dump.parent_path()/"build.txt"));
+        options.arguments={"--export-diagnostics",Path::FromResolved(root/"after-restart.txt").Utf8()};
+        const auto restart=Platform::RunProcess(options);
+        IM_CHECK(restart.HasValue());IM_CHECK_EQ(restart.Value().exitCode,0);
+        std::ifstream report(root/"after-restart.txt");const std::string diagnostic{std::istreambuf_iterator<char>(report),{}};
+        IM_CHECK(diagnostic.find("Interrupted previous sessions: 1")!=std::string::npos);
+        IM_CHECK(std::filesystem::exists(dump));IM_CHECK(std::filesystem::exists(root/"application.prev.log"));
     });
     add("PL_14_SingleClickTypingReplacesCell",true,[f](ImGuiTestContext* ctx) {
         auto* table=WorksheetTable();IM_CHECK(table!=nullptr);ctx->MouseMoveToPos(Cell(*table,1,0));ctx->MouseClick();
@@ -657,11 +709,18 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto& doc=*f->session->document;doc.SetValues(f->columns[1],std::vector<double>{2,5,0,0});ctx->Yield(3);
         auto* table=WorksheetTable();IM_CHECK(table!=nullptr);const auto a=Cell(*table,1,0),b=Cell(*table,1,1),d=Cell(*table,1,3);
         ctx->MouseMoveToPos(a);ctx->MouseClick();ctx->KeyDown(ImGuiMod_Shift);ctx->MouseMoveToPos(b);ctx->MouseClick();ctx->KeyUp(ImGuiMod_Shift);
-        const auto before=doc.undo->GetUndoDepth();const float x=table->Columns[2].MaxX-3,h=table->RowPosY2-table->RowPosY1;
+        const auto before=doc.undo->GetUndoDepth();const auto width=table->Columns[2].WidthGiven;const float x=table->Columns[2].MaxX-13,h=table->RowPosY2-table->RowPosY1;
         ctx->MouseMoveToPos({x,b.y+h*.5f-3});ctx->MouseDown();ctx->MouseMoveToPos({x,d.y+h*.5f-3});ctx->MouseUp();ctx->Yield(3);
         IM_CHECK_EQ(Values(*f)[2],8.);IM_CHECK_EQ(Values(*f)[3],11.);IM_CHECK_EQ(doc.undo->GetUndoDepth(),before+1);
+        IM_CHECK(std::abs(table->Columns[2].WidthGiven-width)<.1f);
     });
     add("PL_12_ColumnDragAddsSeriesOneUndo",true,[f](ImGuiTestContext* ctx) {
+        auto* workbook=UiWindow("Workbook:");auto* graph=UiWindow("Graph:");
+        IM_CHECK(workbook!=nullptr && graph!=nullptr);
+        ctx->UndockWindow(workbook->Name);ctx->UndockWindow(graph->Name);
+        ctx->WindowResize(workbook->ID,{570,600});ctx->WindowMove(workbook->ID,{5,75});
+        ctx->WindowResize(graph->ID,{760,600});ctx->WindowMove(graph->ID,{590,75});
+        ctx->Yield(3);
         auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph);
         const auto count=doc.project->children(layer).size(),before=doc.undo->GetUndoDepth();
         auto* table=WorksheetTable();IM_CHECK(table!=nullptr);
@@ -679,14 +738,16 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK_EQ(doc.undo->GetUndoDepth(),before+1);
     });
     add("PL_18_OriginFormulaSinEvaluates",true,[f](ImGuiTestContext* ctx) {
-        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");
-        ctx->ItemInputValue("###Column formula","sin(col(X))");ctx->ItemClick("OK");ctx->Yield(3);f->session->document->project->recompute().wait();ctx->Yield(2);
+        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);
+        FormulaText(ctx,"sin(col(X))");ctx->ItemClick("OK");ctx->Yield(3);f->session->document->project->recompute().wait();ctx->Yield(2);
         IM_CHECK(std::abs(Values(*f).front()-std::sin(1.))<1e-10);
     });
     add("PL_10_PythonFormulaLengthMismatch",true,[f](ImGuiTestContext* ctx) {
-        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");Choose(ctx,"###Language","Python");
-        const auto code=Item(ctx,"##code");IM_CHECK_NE(code,0u);ctx->ItemInputValue(code,"np.arange(6)");ctx->ItemClick("OK");ctx->Yield(60);
-        IM_CHECK_EQ(Values(*f).size(),6u);IM_CHECK_EQ(Values(*f)[5],5.);
+        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);Choose(ctx,"###Language","Python");
+        FormulaText(ctx,"np.arange(6)");ctx->ItemClick("OK");
+        for(int frame=0;frame<600 && (Values(*f).size()!=6 || Values(*f).back()!=5);++frame)ctx->Yield();
+        IM_CHECK_EQ(Values(*f).size(),6u);
+        for(int i=0;i<6;++i)IM_CHECK_EQ(Values(*f)[i],static_cast<double>(i));
     });
     add("PL_21_AnalysisParameterTableHasSevenColumns",true,[](ImGuiTestContext* ctx) {
         ctx->MenuClick(R"(//##MainMenuBar/Analysis/Fit model \/ scientific analysis...)");ctx->Yield(3);
@@ -700,7 +761,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     add("PL_22_NarrowPlotToolbarOverflow",true,[f](ImGuiTestContext* ctx) {
         FocusGraph(ctx,*f);auto* graph=UiWindow("Graph:");IM_CHECK(graph!=nullptr);ctx->UndockWindow(graph->Name);ctx->WindowResize(graph->ID,{520,380});ctx->Yield(3);
         // Overflow must be an operable item, not clipped actions outside the content rectangle.
-        const auto overflow=Item(ctx,"?");IM_CHECK_NE(overflow,0u);ctx->ItemClick(overflow);ctx->Yield(2);IM_CHECK(!GImGui->OpenPopupStack.empty());
+        const auto overflow=Item(ctx,">>##plot-overflow");IM_CHECK_NE(overflow,0u);ctx->ItemClick(overflow);ctx->Yield(2);IM_CHECK(!GImGui->OpenPopupStack.empty());
     });
     add("PL_24_FitRangeUsesPhysicalBounds",true,[f](ImGuiTestContext* ctx) {
         ctx->MenuClick(R"(//##MainMenuBar/Analysis/Fit model \/ scientific analysis...)");ctx->Yield(3);
@@ -709,9 +770,18 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(settings.xFrom.has_value());IM_CHECK(settings.xTo.has_value());
         IM_CHECK_EQ(*settings.xFrom,1.);IM_CHECK_EQ(*settings.xTo,4.);
     });
-    add("PL_26_AnalysisDestinationSelectable",true,[](ImGuiTestContext* ctx) {
+    add("PL_26_AnalysisDestinationSelectable",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto folder=doc.Create(doc.project->root(),0,"QA output");
         ctx->MenuClick(R"(//##MainMenuBar/Analysis/Fit model \/ scientific analysis...)");ctx->Yield(3);
-        IM_CHECK_NE(Item(ctx,"###Output folder"),0u);
+        ctx->ItemClick(Item(ctx,"Numeric results destination"));ctx->Yield();
+        Choose(ctx,Item(ctx,"###Destination folder"),"QA output");
+        IM_CHECK_EQ(doc.Workflow().panel.Recipe().destinationFolder,folder);
+        ctx->ItemClick(Item(ctx,"Recalculate"));
+        for(int frame=0;frame<600 && doc.Workflow().analysis.Status().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK_EQ(doc.Workflow().analysis.Status().stage,AnalysisStage::PreviewReady);
+        ctx->ItemClick(Item(ctx,"Accept"));ctx->Yield(3);
+        IM_CHECK_EQ(doc.Workflow().analysis.Status().stage,AnalysisStage::Accepted);
+        IM_CHECK(!doc.project->children(folder).empty());
     });
     add("PL_27_BatchAndGlobalEntryPoints",true,[](ImGuiTestContext* ctx) {
         ctx->MenuClick(R"(//##MainMenuBar/Analysis/Fit model \/ scientific analysis...)");ctx->Yield(3);

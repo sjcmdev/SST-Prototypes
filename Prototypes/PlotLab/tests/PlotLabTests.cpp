@@ -47,6 +47,13 @@ class PlotLabApp : public testing::Test
                (std::string("plotlab-pl3-") + std::to_string(doc.project->id()) + name);
     }
 };
+TEST_F(PlotLabApp, FreshFiniteGraphCanBeSnapshottedBeforeRendering) {
+    const auto snapshot=doc.SnapshotGraph(graph);
+    EXPECT_LE(snapshot->ranges.minX,1);EXPECT_GE(snapshot->ranges.maxX,3);
+    EXPECT_LE(snapshot->ranges.minY,2);EXPECT_GE(snapshot->ranges.maxY,6);
+    doc.SetValues(y,std::vector<double>(3,std::nan("")));
+    EXPECT_THROW(doc.SnapshotGraph(graph),std::invalid_argument);
+}
 TEST_F(PlotLabApp, CoreCommandUndoRedoKeepsObjectAndRowIds)
 {
     const auto rows = std::get<pl::Worksheet>(doc.project->object(sheet).data).rows;

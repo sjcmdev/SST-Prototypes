@@ -39,7 +39,8 @@ project "PlotLabGuiTests"
         defines { "DS_PYTHON_CAPI_AVAILABLE=0" }
     end
     defines { "DS_PLATFORM_WINDOWS", 'SST_PLOTLAB_PYTHON_ROOT="' .. _SST_ROOT .. '/Prototypes/PlotLab/python"' }
-    postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/Prototypes/PlotLab/install" "%{cfg.targetdir}/install"' }
+    postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/Prototypes/PlotLab/install" "%{cfg.targetdir}/install"',
+                        '{COPYDIR} "' .. _SST_ROOT .. '/Prototypes/PlotLab/examples" "%{cfg.targetdir}/examples"' }
     filter "files:**/PlotLab/src/App.cpp"
         defines { "main=SstPlotLabNormalMain" }
     filter {}

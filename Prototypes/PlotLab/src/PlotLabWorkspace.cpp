@@ -61,7 +61,7 @@ namespace SST::Prototypes::PlotLab
             {"copy_page", "Copy Page", "File"}, {"import", "Import...", "File"}, {"export", "Export...", "File"},
             {"export_data", "Export worksheet data...", "File"}, {"image_map", "Import calibrated image...", "File"},
             {"undo", "Undo", "Edit", "Ctrl+Z"}, {"redo", "Redo", "Edit", "Ctrl+Y"},
-            {"copy_format", "Copy Format", "Edit", "Ctrl+Shift+C"}, {"paste_format", "Paste Format", "Edit", "Ctrl+Shift+V"},
+            {"copy_format", "Copy Format", "Edit", "Ctrl+Shift+C"}, {"paste_format", "Paste Format (all)", "Edit", "Ctrl+Shift+V"},
             {"cut", "Cut", "Edit", "Ctrl+X"}, {"copy", "Copy", "Edit", "Ctrl+C"}, {"paste", "Paste", "Edit", "Ctrl+V"}, {"clear", "Delete", "Edit", "Delete"},
             {"explorer", "Project Explorer", "View"},
             {"python_console", "Python Console", "View"}, {"python_script", "Python Script", "View"}, {"python_history", "History as Python", "View"},
@@ -583,7 +583,7 @@ namespace SST::Prototypes::PlotLab
         const auto drawItems = [&](const char* category) {
             for (const auto& item : menuCommands) {
                 const auto meta = registry->GetMeta(CommandID{"plotlab.ui." + std::string(item.action)});
-                if (!meta || meta->category != category) continue;
+                if (!meta || meta->category != category || std::string_view(item.action)=="copy_page") continue;
                 const bool enabled = ActionEnabled(item.action);
                 if (ImGui::MenuItem(meta->name.c_str(), meta->description.c_str(), false, enabled)) Attempt([&] {
                     const auto result = registry->Execute(meta->id); if (!result) throw std::runtime_error(result.Error().technicalDetails);
@@ -2063,6 +2063,7 @@ namespace SST::Prototypes::PlotLab
                 ImGui::SameLine(); if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) close();
             }
             ImGui::TextWrapped("%s", state->status.c_str());
+            if(!valuesDialog && ImGui::IsMouseClicked(0) && !ImGui::GetCurrentWindow()->Rect().Contains(ImGui::GetMousePos()))close();
             ImGui::EndPopup();
         }
         ImGui::PopStyleColor(); ImGui::PopStyleVar();

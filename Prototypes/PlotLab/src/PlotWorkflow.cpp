@@ -14,7 +14,8 @@ std::shared_ptr<const pl::GraphSnapshot> PublicationSnapshot(const pl::Project& 
     const auto layer=p.children(graph).front();const auto& settings=std::get<pl::Layer>(p.object(layer).data);auto view=CapturePublicationView(current?*current:settings.view);
     if(!view.viewport) {
         std::vector<plot::SeriesEntryView> series;for(auto id:p.children(layer))series.push_back(p.series(id));
-        view.viewport=plot::ResolveBounds(settings.spec,series.data(),series.size(),view);
+        auto boundsSpec=settings.spec;boundsSpec.autoFit=plot::AutoFit::Always;
+        view.viewport=plot::ResolveBounds(boundsSpec,series.data(),series.size(),view);
         if(!view.viewport)throw std::invalid_argument("Graph has no finite visible values in the axis domains");
     }
     if(!view.camera)view.camera=pl::resolveLayerView(p,layer,allViews).camera;

@@ -80,7 +80,8 @@ bool WorkspacePanel::CodeEditor(const char* label,std::string& text,CodeState& e
         if(!result.running){editor.completions=result.completions;editor.completionJob=0;}
     }
     bool inserted=false;
-    if(!editor.completions.empty() && (active || ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows))) {
+    // Keep controls below the editor stationary while asynchronous suggestions arrive.
+    if(&editor!=&formulaCode || formulaMode) {
         ImGui::TextDisabled("Completion (Ctrl+Space); hover for signature and help");
         if(ImGui::BeginChild("##completions",{0,72},ImGuiChildFlags_Borders)) {
             for(const auto& item:editor.completions) {
