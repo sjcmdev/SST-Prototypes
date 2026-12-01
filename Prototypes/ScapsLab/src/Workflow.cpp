@@ -29,6 +29,7 @@
 #include <numbers>
 #include <thread>
 #include "Core/JobSystem/ParallelFor.hpp"
+#include <tracy/Tracy.hpp>
 #include "Library/PythonLibrary.hpp"
 #include "Library/LibraryUi.hpp"
 // shortcut: IVSession/prepare_mesh/PV have no public ExecutionContext; use the engine scope until their public APIs accept it.
@@ -530,7 +531,7 @@ void Operation::Execute(JobContext &ctx) try {
     if(action && parallelMember && !retainProfiles && (op=="run" || op=="band")) {
         const auto& p=draft->project;auto spec=measurement.value_or(BatchSpec{});spec.voltages_V=ActionSamples(*action,p);spec.frequencies_Hz.clear();spec.columns.clear();spec.photovoltaic=op=="run" && refinePv;
         BatchOptions options;options.include_curves=true;options.parallel_member=true;options.execution=execution;options.execution.budget=1;
-        auto acquired=run_batch_member(p,spec,options);if(acquired.status=="Cancelled")throw JobCancelledException();
+        auto acquired=[&]{ZoneScopedN("ScapsLab action engine");return run_batch_member(p,spec,options);}();if(acquired.status=="Cancelled")throw JobCancelledException();
         if(acquired.iv.empty())throw std::runtime_error(acquired.message.empty()?"No Action samples":acquired.message);
         auto result=CreateRef<IvResult>();result->has=1u<<31;result->photovoltaic=std::move(acquired.photovoltaic);result->curve_series_ohm_m2=p.external.series_ohm_m2;
         const bool external=p.illumination.enabled || p.external.series_ohm_m2!=0 || !std::isinf(p.external.shunt_ohm_m2);

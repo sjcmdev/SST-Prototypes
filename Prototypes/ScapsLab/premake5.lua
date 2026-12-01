@@ -60,6 +60,10 @@ for _, name in ipairs { "ScapsLab", "ScapsLabTests", "ScapsLabHeadless" } do
         postbuildcommands { '{COPYDIR} "' .. root .. '/library" "%{cfg.targetdir}/library"' }
     end
     if name ~= "ScapsLabHeadless" then
+        includedirs { _SST_ROOT .. "/Vendor/Tracy/public" }
+        filter "system:windows"
+        defines { "TRACY_ENABLE" }
+        filter {}
         sst_link_ui(); sst_link_plotlab(); sst_link_libraries()
         sst_link_plotlab_host()
         
@@ -94,6 +98,7 @@ for _, name in ipairs { "ScapsLab", "ScapsLabTests", "ScapsLabHeadless" } do
         defines { "DS_PYTHON_CAPI_AVAILABLE=0" }
     end
     filter "system:windows"
+        files { root .. "/ScapsLab.manifest" }
         defines { "DS_PLATFORM_WINDOWS" }
         systemversion "latest"
         buildoptions { "/utf-8", "/fp:precise", "/bigobj" }

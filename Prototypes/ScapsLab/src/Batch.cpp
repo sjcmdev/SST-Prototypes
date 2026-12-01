@@ -15,6 +15,7 @@
 #include <mutex>
 #include <exception>
 #include <iomanip>
+#include <tracy/Tracy.hpp>
 namespace SST::ScapsLab {
 Json BatchDefaults() {return {{"mode","nested"},{"axes",Json::array({{{"parameter_id","temperature_K"},{"start",270.},{"stop",330.},{"count",3},{"spacing","linear"}}})},{"include_curves",true}};}
 Json RecorderDefaults() {return Json::array({{{"id","J_at_0V"},{"quantity","J"},{"voltage_V",0.}}});}
@@ -155,6 +156,7 @@ bool BatchOperation(Operation& o,JobContext& ctx) {
         auto& table=*o.actionBatch;
         const bool parallel=!o.runPlan->pauseAfterAction && !o.runPlan->pauseAfterMember;
         const auto executeMember=[&](std::size_t i,std::size_t& nextAction) {
+            ZoneScopedN("ScapsLab action member");
             // Keep per-point token reference-count traffic local to the serial member solve.
             std::stop_source memberStop;
             std::stop_callback cancel(o.cancellation.get_token(),[&]{memberStop.request_stop();});
@@ -311,6 +313,7 @@ bool BatchOperation(Operation& o,JobContext& ctx) {
         if(o.feed) {std::lock_guard g(o.feed->lock);o.feed->memberTotal=points.size();o.feed->batch=table->batchDraft;}
         const auto wanted=[&](std::size_t i){return op!="retry_batch" || table->rows[i]->id==o.request.at("member_id").get<std::string>();};
         ParallelFor(ctx,points.size(),[&](std::size_t i){
+            ZoneScopedN("ScapsLab legacy member");
             if(wanted(i)) {
                 auto model=o.document;auto row=CreateRef<scaps_core::BatchRow>();
                 for(const auto& parameter:parameters) {
@@ -327,7 +330,7 @@ bool BatchOperation(Operation& o,JobContext& ctx) {
                     std::stop_source memberStop;
                     std::stop_callback cancel(o.cancellation.get_token(),[&]{memberStop.request_stop();});
                     auto memberOptions=options;memberOptions.execution.stop=memberStop.get_token();
-                    *row=scaps_core::run_batch_member(project,memberSpec,memberOptions);
+                    { ZoneScopedN("ScapsLab legacy engine");*row=scaps_core::run_batch_member(project,memberSpec,memberOptions); }
                     row->project_hash=scaps_core::batch_project_hash(project);
                 }
                 catch(const std::exception& e) {row->status="Failed";const auto* typed=dynamic_cast<const scaps_core::DefError*>(&e);row->error_type=typed?typed->code:"invalid_parameter";row->message=e.what();scaps_core::record_batch(*row,typedSpec.columns);}

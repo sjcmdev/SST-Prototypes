@@ -21,7 +21,7 @@ NB_MODULE(sst_scapslab, m) {
         .def("start",[](Workflow &s,const std::string &request) {
             try {
                 auto value=Json::parse(request);const auto op=value.at("operation").get<std::string>();
-                if(op=="plot_copy" || op=="plot_send_office" || op=="plot_export")
+                if(op=="plot_copy" || op=="plot_send_office" || op=="plot_export" || op=="export_results")
                     if(Threading::IsMainThread())PlotRaster::Start();
                 if(op=="plot_copy_settings") {
                     if(value.contains("settings")){const auto settings=PlotClipboard::ReadSettings(value.at("settings"));s.settings["plot_copy"]["last_used"]=PlotClipboard::WriteSettings(settings);s.SaveSettings();}

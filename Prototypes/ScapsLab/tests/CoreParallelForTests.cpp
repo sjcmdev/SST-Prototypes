@@ -5,6 +5,7 @@
 #include "ScientificRuntime/Python/PythonScriptJob.hpp"
 #include "ScientificRuntime/Python/PythonGilScope.hpp"
 #include "ScientificRuntime/Python/PythonInterpreter.hpp"
+#include "Workflow.hpp"
 
 namespace SST {
 namespace {
@@ -51,7 +52,7 @@ TEST(CorePool, SubprocessDoesNotAcquireEmbeddedPythonGuard) {
 }
 #if DS_PYTHON_CAPI_AVAILABLE
 TEST(CorePool, ReleasedGilAllowsAnotherPythonSection) {
-    if(!PythonInterpreter::IsRuntimeInitialized())GTEST_SKIP()<<"Embedding runtime belongs to the application fixture.";
+    ScapsLab::RegisterPython();PythonInterpreter python;ASSERT_TRUE(python.Start());
     std::promise<void> released,acquired;auto ready=released.get_future();auto entered=acquired.get_future();std::atomic<bool> overlapped=false;
     std::thread first([&]{PythonGilAcquireScope gil;auto* state=PyEval_SaveThread();released.set_value();overlapped=entered.wait_for(std::chrono::seconds(2))==std::future_status::ready;PyEval_RestoreThread(state);});
     std::thread second([&]{ready.wait();PythonGilAcquireScope gil;acquired.set_value();});
