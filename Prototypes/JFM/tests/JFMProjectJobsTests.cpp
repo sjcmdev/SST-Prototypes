@@ -1187,9 +1187,21 @@ TEST(JFMUIFix, OwnerProjectMaterializesAllNumericDataWithoutPython) {
 #include <fstream>
 namespace SST::Prototypes::JFM {
 namespace {
+struct RefreshTestDirectory {
+    std::filesystem::path root = FileSystem::TempDirectoryPath() / ("sst-jfm-refresh-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    RefreshTestDirectory() {
+        while (!std::filesystem::create_directory(root)) root += "-";
+    }
+    ~RefreshTestDirectory() {
+        std::error_code error;
+        std::filesystem::remove_all(root, error);
+        EXPECT_FALSE(error) << "Cannot clean refresh fixtures: " << error.message();
+    }
+};
 Path RefreshTestFile(const char* name) {
-    const Path root("D:/SJCM/01_SemiconductorStudio/tools/agents/runs/jfmser1/fixtures");
-    std::filesystem::create_directories(root.Native()); return root/Path(name);
+    static const RefreshTestDirectory directory;
+    return Path::FromResolved(directory.root) / Path(name);
 }
 void WriteRefreshData(const Path& path,double scale=1) {
     std::ofstream out(path.Native()); out<<"Voltage Current\n";
@@ -1211,6 +1223,20 @@ JFMProjectStateSnapshot RefreshState(const Path& path) {
     JFMProjectStateSnapshot state; state.project.characteristics.push_back(c.info);
     state.characteristicData[1]=CreateRef<const JFMCharacteristicData>(std::move(c.data)); return state;
 }
+}
+TEST(JFMRefreshTests, TemporaryDirectoriesArePrivateAndCleanedUp) {
+    std::filesystem::path firstRoot, secondRoot;
+    {
+        const RefreshTestDirectory first, second;
+        firstRoot = first.root; secondRoot = second.root;
+        EXPECT_NE(firstRoot, secondRoot);
+        EXPECT_TRUE(std::filesystem::equivalent(firstRoot.parent_path(), FileSystem::TempDirectoryPath()));
+        EXPECT_TRUE(std::filesystem::is_directory(secondRoot));
+        WriteRefreshData(Path::FromResolved(firstRoot / "cleanup.dat"));
+        EXPECT_TRUE(std::filesystem::is_regular_file(firstRoot / "cleanup.dat"));
+    }
+    EXPECT_FALSE(std::filesystem::exists(firstRoot));
+    EXPECT_FALSE(std::filesystem::exists(secondRoot));
 }
 TEST(JFMRefreshTests, SkipsUnchangedUnlessForcedAndDetectsSameSizeSameTimeEdit) {
     auto path=RefreshTestFile("refresh_300K.dat"); WriteRefreshData(path);
