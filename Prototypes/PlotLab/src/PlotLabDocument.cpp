@@ -757,7 +757,7 @@ NB_MODULE(_sst_plotlab, module)
     SST::PlotEditingPython::Bind<Document>(module);
     auto session=nanobind::class_<Document>(module, "WorksheetSession");
     PythonBinding::BindWorksheetRuntime(module,session);
-    PythonBinding::BindPlotWorkflow(session);
+    PythonBinding::BindPlotWorkflow(module,session);
     session
         .def("__init__", [](Document* self) {
             new (self) Document(CreateRef<CommandRegistry>(), CreateRef<UndoStack>(), CreateRef<EventBus>());
