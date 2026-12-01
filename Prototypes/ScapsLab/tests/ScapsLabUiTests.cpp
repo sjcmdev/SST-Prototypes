@@ -7,6 +7,7 @@
 #include <implot.h>
 #include <implot_internal.h>
 #include <thread>
+#include "Core/Platform/ProcessRunner.hpp"
 #include <bit>
 #include <cstdlib>
 #include <scaps_core/api.hpp>
@@ -47,7 +48,15 @@ TEST(ScapsLab,NativeAxesRestoreAfterDomainSetup) {
     ResetGraphExportUi();ImPlot::DestroyContext(plot);ImGui::DestroyContext();
 }
 TEST(GraphExportUi,FreshPythonRuntimeExportsWithoutDomainBindings) {
-    if(PythonInterpreter::IsRuntimeInitialized() || Py_IsInitialized())GTEST_SKIP()<<"Run this test alone to exercise first export.";
+    if(PythonInterpreter::IsRuntimeInitialized() || Py_IsInitialized()) {
+        const auto executable=Platform::CurrentExecutablePath();ASSERT_TRUE(executable);
+        Platform::ProcessRunOptions options;options.executable=executable.Value();
+        options.arguments={"--gtest_filter=GraphExportUi.FreshPythonRuntimeExportsWithoutDomainBindings"};
+        options.timeout=std::chrono::minutes(2);
+        const auto child=Platform::RunProcess(options);ASSERT_TRUE(child);
+        ASSERT_EQ(child->exitCode,0)<<child->standardOutput<<child->standardError;
+        return;
+    }
     PythonInterpreter python;ASSERT_TRUE(python.Start());
     {
         PythonGilAcquireScope gil;

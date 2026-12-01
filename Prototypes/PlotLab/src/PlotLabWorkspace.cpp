@@ -392,7 +392,7 @@ namespace SST::Prototypes::PlotLab
             state->importPanel.reset();state->importProject=state->document->project;
             if(state->document->importUi.open)state->importPanel=CreateRef<ImportPanel>(*state);
         }
-        sheetViews.clear(); activeSheets.clear(); renderedSheets.clear(); maskPreviews.clear(); graphSources.clear();
+        sheetViews.clear(); activeSheets.clear(); renderedSheets.clear(); maskPreviews.clear(); graphFonts.clear(); graphSources.clear();
         availableColumns.clear(); plottedSeries.clear();
         nestedKeys.clear(); operationColumns.clear(); joinSheet = 0;
         pythonRun=previewJob=parameterJob=0;scriptId=0;scriptWindow=false;lastPreviewSource.clear();formulaCode={};scriptCode={};consoleCode={};
@@ -1701,7 +1701,12 @@ namespace SST::Prototypes::PlotLab
             editor.uiFontSize = ImGui::GetStyle().FontSizeBase;
             editor.keyboardShortcuts = !keymapRegistered;
             BindGraphExport(editor,WorkspaceExportSource(state,id));
-            ImGui::PushFont(nullptr, editor.uiFontSize);
+            const auto& graphFont=std::get<pl::Graph>(p.object(id).data);
+            const float graphFontPx=publication.metrics.ToPixels(float(graphFont.fontSizePt));
+            ImFont* resolvedFont=nullptr;
+            try {resolvedFont=graphFonts[id].Get(graphFont.fontFamily,graphFont.fontFile,graphFont.fontWeight,graphFontPx);}
+            catch(const std::exception& e){ImGui::TextWrapped("Graph font unavailable: %s",e.what());return;}
+            ImGui::PushFont(resolvedFont,graphFontPx);
             spec.customAxes = true;
             plot::RenderPlot("##graph", spec, entries.data(), entries.size(), view, publication.metrics, publication.size, &editor);
             ImGui::PopFont();

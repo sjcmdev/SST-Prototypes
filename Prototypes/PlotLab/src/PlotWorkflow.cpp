@@ -1,6 +1,8 @@
 #include "PlotWorkflow.hpp"
 #include "PlotLabExport.hpp"
 #include <sst/plotlab/host/PlotExport.hpp>
+#include <sst/plotlab/host/PlotRaster.hpp>
+#include "Core/Threading/ThreadAffinity.hpp"
 #include "Core/JobSystem/JobContext.hpp"
 #include <chrono>
 #include <thread>
@@ -71,6 +73,7 @@ void PlotWorkflow::StoreState() {doc.workflowState.recipe=panel.Recipe();doc.wor
 pl::Id PlotWorkflow::CreateMap(const pl::MapPlotRequest& request) {auto ids=GraphIds(*doc.project);doc.Execute(pl::createMapPlot(*doc.project,doc.project->root(),request));return NewGraph(*doc.project,ids);}
 pl::Id PlotWorkflow::CreateImage(pl::ImageGrid grid) {auto ids=GraphIds(*doc.project);doc.Execute(pl::createImageMap(*doc.project,doc.project->root(),std::move(grid)));return NewGraph(*doc.project,ids);}
 JobId PlotWorkflow::Export(ExportRequest request) {
+    if(Threading::IsMainThread())PlotRaster::Start();
     if((!request.graph)==(!request.data))throw std::invalid_argument("Choose exactly one graph or data snapshot");
     if(std::filesystem::exists(request.destination))for(const auto& [id,object]:doc.project->objects())if(const auto* sheet=std::get_if<pl::Worksheet>(&object->data)) {
         for(const auto& [key,path]:sheet->source)if(key=="path" || key=="file" || key=="filename") {
@@ -89,10 +92,12 @@ void PlotWorkflow::WaitExport(JobId id) {
     for(;;) {auto job=jobs->GetJob(id);if(!job)throw std::invalid_argument("Unknown export job");
         if(job->status==JobStatus::Completed)return;
         if(job->status==JobStatus::Failed || job->status==JobStatus::Cancelled)throw std::runtime_error(job->errorMessage.empty()?"Export cancelled":job->errorMessage);
+        if(Threading::IsMainThread())PlotRaster::Pump();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
 void PlotWorkflow::StartBatch(pl::BatchPlotPlan plan,std::string format,std::filesystem::path pythonRoot) {
+    if(Threading::IsMainThread())PlotRaster::Start();
     if(status.running)throw std::invalid_argument("A template batch is already running");
     if(!plan.valid() || plan.items.empty())throw std::invalid_argument("Resolve every template mapping and output collision before Run");
     for(const auto& item:plan.items) {
@@ -122,7 +127,7 @@ const BatchPlotStatus& PlotWorkflow::PollBatch() {
     } catch(const std::exception& e) {status.errors.push_back(e.what());}
     return status;
 }
-const BatchPlotStatus& PlotWorkflow::WaitBatch() {while(PollBatch().running){if(status.job && doc.ActiveJobContext())(void)doc.ActiveJobContext()->WaitForJob(status.job);else std::this_thread::sleep_for(std::chrono::milliseconds(1));}return status;}
+const BatchPlotStatus& PlotWorkflow::WaitBatch() {while(PollBatch().running){if(Threading::IsMainThread())PlotRaster::Pump();if(status.job && doc.ActiveJobContext())(void)doc.ActiveJobContext()->WaitForJob(status.job);else std::this_thread::sleep_for(std::chrono::milliseconds(1));}return status;}
 void PlotWorkflow::CancelBatch() {status.cancelled=true;if(status.job)(void)jobs->RequestCancel(status.job);}
 class MapPreviewJob final:public IJob {
 public:

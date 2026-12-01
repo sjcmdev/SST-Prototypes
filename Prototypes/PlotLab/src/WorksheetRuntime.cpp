@@ -1,4 +1,6 @@
 #include "WorksheetPython.hpp"
+#include <sst/plotlab/host/PlotRaster.hpp>
+#include "Core/Threading/ThreadAffinity.hpp"
 #include "Core/JobSystem/JobContext.hpp"
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
 #include <algorithm>
@@ -383,6 +385,7 @@ void Document::TrustPython() {
     pythonTrusted=true;InstallPythonEvaluator();(void)project->recompute();
 }
 JobId Document::SubmitPython(PythonRequest request) {
+    if(Threading::IsMainThread())PlotRaster::Start();
     if(!pythonTrusted && request.action!=PythonAction::Completion && request.action!=PythonAction::Parameters)throw std::invalid_argument("Trust this project to enable Python");
     if(!std::isfinite(request.timeoutSeconds)||request.timeoutSeconds<=0||request.timeoutSeconds>30)throw std::invalid_argument("Python time limit must be in (0,30] seconds");
     const auto limit=request.action==PythonAction::Formula || request.action==PythonAction::Preview?16384u:1048576u;
@@ -436,7 +439,7 @@ PythonResult Document::WaitPython(JobId job) {
 #if DS_PYTHON_CAPI_AVAILABLE
     std::optional<nb::gil_scoped_release> release;if(PythonInterpreter::IsRuntimeInitialized() && PyGILState_Check())release.emplace();
 #endif
-    while(PollPython(job).running)std::this_thread::sleep_for(std::chrono::milliseconds(1));return PollPython(job);
+    while(PollPython(job).running){if(Threading::IsMainThread())PlotRaster::Pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));}return PollPython(job);
 }
 void Document::CancelPython(JobId job) {if(job && dataJobs)(void)dataJobs->RequestCancel(job);}
 void Document::PollPythonJobs() {for(const auto& [id,work]:pythonWork)if(!work->published)(void)PollPython(id);}

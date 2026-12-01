@@ -237,7 +237,14 @@ TEST_F(PlotLabApp, EmbeddedExporterUsesCppSnapshotForAllFormats)
         ExportGraph(*customSnapshot, output, format, 300, SST_PLOTLAB_PYTHON_ROOT);
         std::ifstream in(output, std::ios::binary);
         const std::string bytes(std::istreambuf_iterator<char>(in), {});
-        EXPECT_NE(bytes.find("DejaVuSerif"), std::string::npos);
+        if(std::string_view(format)=="svg") {
+            EXPECT_NE(bytes.find("DejaVu Serif"),std::string::npos);
+            EXPECT_NE(bytes.find("data:font/ttf;base64,"),std::string::npos);
+            EXPECT_NE(bytes.find("<text"),std::string::npos);
+        } else {
+            EXPECT_NE(bytes.find("DejaVuSerif"),std::string::npos);
+            EXPECT_NE(bytes.find("/FontFile2"),std::string::npos);
+        }
     }
     for (auto &entry : saved["objects"]) if (entry.contains("embeddedFont")) entry["embeddedFont"] = "../outside.ttf";
     { std::ofstream out(directory / "after/project.plotlab"); out << saved; }

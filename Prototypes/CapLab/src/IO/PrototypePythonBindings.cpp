@@ -7,6 +7,8 @@
 #include "CapLabCommands.hpp"
 #include "Core/Threading/ThreadAffinity.hpp"
 #include "sst/plotlab/host/PlotExport.hpp"
+#include "sst/plotlab/host/PlotRaster.hpp"
+#include <thread>
 #include <sst/plotlab/SnapshotJson.hpp>
 #include <sst/physics/capacitance.hpp>
 #include <sst/physics/arrhenius.hpp>
@@ -388,6 +390,7 @@ NB_MODULE(sst_caplab, module)
                     state.decimal=decimal[0];
                 }
                 if (r.value("cancel",false)) (void)jobs->PauseAllJobs();
+                if(operation=="export")PlotRaster::Start();
                 const auto result=commands->Execute(CommandID{operation=="export" ? "caplab.export" : operation=="save_as" ? "caplab.save_as" : operation=="save" ? "caplab.save" : operation=="preview" || operation=="import" ? "caplab.preview" : "caplab.open"},[&] {
                     CommandContext c; c.Set("path",path); c.Set("paths",sources); c.Set("recursive",r.value("recursive",false)); return c;
                 }());
@@ -398,6 +401,10 @@ NB_MODULE(sst_caplab, module)
                 }
                 {
                     RunningOperation running(operationId,[&] { return bool(commands->Execute(CommandID{"caplab.cancel"})); });
+                    if(operation=="export")while(true) {
+                        const auto job=jobs->GetJob(id);if(!job || (job->status!=JobStatus::Queued && job->status!=JobStatus::Running))break;
+                        PlotRaster::Pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
                     jobs->Shutdown();
                 }
                 state.OnUpdate(0);
