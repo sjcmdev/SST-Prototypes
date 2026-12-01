@@ -43,6 +43,13 @@ Path DiagnosticsDirectory() {
     return Path::FromResolved(FileSystem::TempDirectoryPath()/"SemiconductorStudio"/"diagnostics");
 #endif
 }
+void RotateApplicationLog(const Path& directory) {
+    const auto previous=[&](int i){return directory/(i==1?"application.prev.log":"application.prev."+std::to_string(i)+".log");};
+    std::filesystem::remove(previous(5).Native());
+    for(int i=4;i>=1;--i)if(std::filesystem::exists(previous(i).Native()))std::filesystem::rename(previous(i).Native(),previous(i+1).Native());
+    const auto active=directory/"application.log";
+    if(std::filesystem::exists(active.Native()))std::filesystem::rename(active.Native(),previous(1).Native());
+}
 void InitializeLocalDiagnostics() {
     if(!s_CrashDirectory.Empty()) return;
     const auto root=DiagnosticsDirectory()/"crashes";

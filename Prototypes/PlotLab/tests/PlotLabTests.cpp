@@ -1115,3 +1115,15 @@ TEST_F(PlotLabApp, WorksheetMixedCellAndPythonFormulasRetainDefinitionSnapshots)
         EXPECT_EQ(std::get<pl::Column>(doc.project->object(y).data).cellFormulas.size(),2u);
     }
 }
+
+TEST(PlotLabShell, InstalledExamplesContainUsableWorkbookAndGraph) {
+    for(const char* name:{"workbook-formula","diode-iv-log","two-layers"}) {
+        const auto file=std::filesystem::path(SST_PLOTLAB_PYTHON_ROOT).parent_path()/"examples"/(std::string(name)+".plotlab");
+        auto project=pl::Project::load(file);std::size_t graphs=0,sheets=0,layers=0;
+        for(const auto& [id,o]:project.objects()) {
+            sheets+=std::holds_alternative<pl::Worksheet>(o->data);graphs+=std::holds_alternative<pl::Graph>(o->data);
+            if(std::holds_alternative<pl::Layer>(o->data)) {++layers;for(auto series:project.children(id))EXPECT_GT(project.series(series).data.count,0);}
+        }
+        EXPECT_GT(sheets,0);EXPECT_EQ(graphs,1);EXPECT_EQ(layers,std::string_view(name)=="two-layers"?2:1);
+    }
+}

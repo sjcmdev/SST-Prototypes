@@ -18,12 +18,15 @@
 #include "Core/Diagnostics/LocalDiagnostics.hpp"
 #include <chrono>
 #include <random>
+#include <set>
 #ifdef _WIN32
 #include <windows.h>
 #endif
 namespace SST
 {
 	static Ref<spdlog::logger> s_Logger = nullptr;
+    static std::set<std::filesystem::path> s_LogHistoryRoots;
+    static std::unordered_map<std::string,std::weak_ptr<spdlog::sinks::rotating_file_sink_mt>> s_ApplicationSinks;
 	namespace {
 		const auto s_Start = std::chrono::steady_clock::now();
 		const std::string s_Session = fmt::format("{}-{:08x}",
@@ -322,7 +325,8 @@ namespace SST
 			try
 			{
 					if (logFilePath.empty() || logFilePath.Utf8()=="logs/SST.log") logFilePath = DiagnosticsDirectory()/"logs"/"SST.log";
-					const auto root = Path::FromResolved(std::filesystem::absolute((logFilePath.parent_path()/"sessions").Native()).lexically_normal());
+					const auto historyRoot=Path::FromResolved(std::filesystem::absolute(logFilePath.parent_path().Native()).lexically_normal());
+                    const auto root = historyRoot/"sessions";
 					FileSystem::CreateDirectories(root.Native());
 					retainSessions(root, std::max(std::size_t{1}, options.retainedSessions)-1);
 					s_SessionDirectory = root / ("session-" + s_Session);
@@ -336,6 +340,21 @@ namespace SST
 				else sink=CreateRef<LockedFileSink>(s_SessionDirectory, options.maxFileBytes, options.rotatedFiles);
 				for(auto it=s_SessionSinks.begin();it!=s_SessionSinks.end();) if(it->second.expired()) it=s_SessionSinks.erase(it);else ++it;
 				s_SessionSinks[s_SessionDirectory.Utf8()]=sink;
+                    if(!s_LogHistoryRoots.contains(historyRoot.Native())) {
+                        RotateApplicationLog(historyRoot);
+                        s_LogHistoryRoots.insert(historyRoot.Native());
+                    }
+                auto application=s_ApplicationSinks[historyRoot.Utf8()].lock();
+                if(!application) {
+#ifdef _WIN32
+                    application=CreateRef<spdlog::sinks::rotating_file_sink_mt>((historyRoot/"application.log").wstring(),options.maxFileBytes,options.rotatedFiles);
+#else
+                    application=CreateRef<spdlog::sinks::rotating_file_sink_mt>((historyRoot/"application.log").string(),options.maxFileBytes,options.rotatedFiles);
+#endif
+                    s_ApplicationSinks[historyRoot.Utf8()]=application;
+                }
+                application->set_max_size(options.maxFileBytes);application->set_max_files(options.rotatedFiles);
+                sinks.push_back(std::move(application));
 				sinks.push_back(std::move(sink));
 			}
 			catch (const std::exception &exception)

@@ -36,7 +36,8 @@
     }
 
     postbuildcommands {
-        '{COPYDIR} "' .. _SST_ROOT .. '/Prototypes/PlotLab/install" "%{cfg.targetdir}/install"'
+        '{COPYDIR} "' .. _SST_ROOT .. '/Prototypes/PlotLab/install" "%{cfg.targetdir}/install"',
+        '{COPYDIR} "' .. _SST_ROOT .. '/Prototypes/PlotLab/examples" "%{cfg.targetdir}/examples"'
     }
 
     filter { "system:windows", "action:vs2022" }
