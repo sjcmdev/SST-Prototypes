@@ -1002,6 +1002,11 @@ TEST_F(PlotLabApp, PlotSessionPythonCallsTheTypedCoreHistory) {
         "assert s.edit("+std::to_string(layer)+", {'action':'legend','legend':{'relative_position':[1.05,-0.1]}})['ok']\n"+
         "assert s.edit("+std::to_string(layer)+", {'action':'layout_lock','locked':True})['ok']\n"+
         "assert not s.edit("+std::to_string(layer)+", {'action':'layer_frame','frame':[0,0,0.5,0.5]})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'layer','layer':{'frame_fraction':[0,0,0.5,0.5]}})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'legend','legend':{'relative_position':[0.2,0.2]}})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'page','page':{'width_mm':333}})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'layer','layer':{'background':[0.2,0.3,0.4,1]}})['ok']\n"+
+        "assert s.undo() and s.redo()\n"+
         "assert s.edit("+std::to_string(layer)+", {'action':'layout_lock','locked':False})['ok']\n"+
         "assert s.edit("+std::to_string(layer)+", {'action':'select_layer','target_layer_id':"+std::to_string(layer)+"})['ok']\n"+
         "assert s.edit("+std::to_string(layer)+", {'action':'reorder_layer','source_layer_id':"+std::to_string(layer)+",'target_layer_id':"+std::to_string(layer)+"})['ok']\n"+
