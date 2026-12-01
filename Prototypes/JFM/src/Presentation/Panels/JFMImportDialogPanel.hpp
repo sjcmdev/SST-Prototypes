@@ -71,6 +71,9 @@ namespace SST::Prototypes::JFM
 		void Render() override;
 
 	private:
+#ifdef SST_GUI_TESTS
+        friend struct JFMPlotSessionTestAccess;
+#endif
         HostedWindows m_Windows;
 		struct VariableRuleDraft
 		{

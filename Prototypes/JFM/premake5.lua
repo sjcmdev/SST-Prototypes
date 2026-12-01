@@ -40,7 +40,9 @@ end
     filter {}
 end
 
-project "JFM"
+local jfmApps = _OPTIONS["gui-tests"] and {"JFM", "JFMGuiTests"} or {"JFM"}
+for _, appTarget in ipairs(jfmApps) do
+project(appTarget)
 
     location (_SST_ROOT .. "/build/generated/%{_ACTION}/%{prj.name}")
     kind "ConsoleApp"
@@ -158,6 +160,8 @@ project "JFM"
         optimize "Full"
 
     filter {}
+
+end
 
 project "JFMTests"
     location (_SST_ROOT .. "/build/generated/%{_ACTION}/%{prj.name}")
@@ -308,7 +312,7 @@ project "JFMTests"
 
     filter {}
 
-for _, target in ipairs { "JFM", "JFMTests" } do
+for _, target in ipairs(_OPTIONS["gui-tests"] and {"JFM", "JFMTests", "JFMGuiTests"} or {"JFM", "JFMTests"}) do
     project(target)
     defines { 'SST_IMPORT_PYTHON_ROOT="' .. _SST_ROOT .. '/Core/ScientificRuntime/Python"' }
     postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/Core/ScientificRuntime/Python/sst_import_metadata" "%{cfg.targetdir}/python/sst_import_metadata"' }
@@ -332,7 +336,7 @@ project "JFM"
         '{COPYDIR} "' .. _SST_ROOT .. '/Prototypes/JFM/install/app/assets/fonts" "%{cfg.targetdir}/install/app/assets/fonts"'
     }
 
-for _, target in ipairs { "JFM", "JFMTests" } do
+for _, target in ipairs(_OPTIONS["gui-tests"] and {"JFM", "JFMTests", "JFMGuiTests"} or {"JFM", "JFMTests"}) do
     project(target)
     filter { "system:windows" }
         includedirs { _SST_ROOT .. "/Vendor/Tracy/public" }
@@ -351,3 +355,14 @@ project "JFMTests"
 
 project "JFMTests"
     files { _SST_ROOT .. "/Prototypes/JFM/src/App/JFMCommands.cpp" }
+
+if _OPTIONS["gui-tests"] then
+    project "JFMGuiTests"
+        kind "ConsoleApp"
+        files { _SST_ROOT .. "/Prototypes/JFM/gui-tests/**.cpp",
+            _SST_ROOT .. "/Core/Testing/GuiTestHarness.cpp", _SST_ROOT .. "/Core/Testing/GuiTestFileDialogs.cpp" }
+        includedirs { _SST_ROOT .. "/Vendor/ImGuiTestEngine" }
+        defines { "SST_GUI_TEST_MAIN" }
+        defines { 'SST_JFM_GUI_FIXTURES="' .. _SST_ROOT .. '/Prototypes/JFM/tests/fixtures"' }
+        links { "ImGuiTestEngine", "GLFW", "GLAD", "opengl32" }
+end
