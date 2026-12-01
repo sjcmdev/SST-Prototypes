@@ -342,6 +342,7 @@ bool AnalysisPanel::DrawPreview() {
     if(status.preview && !status.preview->items.empty()) {
         const auto& item=status.preview->items.front();const auto& r=*item.result;
         spec.x.unit=r.xUnits;spec.y.unit=r.outputUnits;
+        if(r.settings.drawing.parameterBox && !r.parameters.empty())spec.annotations.push_back(pl::analysisParameterAnnotation(r));
     }
     plot::PreviewMetrics metrics;metrics.interactive=true;
     auto axes=[&](const auto& entries,plot::PlotViewState& view,PreviewRange& range) {
@@ -372,26 +373,33 @@ bool AnalysisPanel::DrawPreview() {
     const float previewHeight=recipe.showResiduals?available*.65f:available;
     if(!series.empty()) {plot::RenderPlot("analysis-preview",spec,series.data(),series.size(),previewView,metrics,{0,previewHeight},nullptr,[&] {
         if(status.preview && !status.preview->items.empty()) {const auto& r=*status.preview->items.front().result;const auto& d=r.settings.drawing;
-            auto band=[&](const char* name,const auto& low,const auto& high){if(low.size()!=r.curveX.size() || low.empty())return;ImPlotSpec fill;fill.FillColor={d.color[0],d.color[1],d.color[2],.18f};ImPlot::PlotShaded(name,r.curveX.data(),low.data(),high.data(),static_cast<int>(low.size()),fill);};
-            band("Confidence",r.confidenceLower,r.confidenceUpper);band("Prediction",r.predictionLower,r.predictionUpper);
-            if(d.parameterBox && !r.parameters.empty() && !r.curveX.empty()){const auto limits=ImPlot::GetPlotLimits();const double x=limits.X.Min+(limits.X.Max-limits.X.Min)*std::clamp(d.boxX,0.,1.),y=limits.Y.Min+(limits.Y.Max-limits.Y.Min)*std::clamp(d.boxY,0.,1.);std::string caption;for(std::size_t j=0;j<r.parameters.size();++j){char line[160];std::snprintf(line,sizeof(line),"%s = %.5g +/- %.3g\n",r.parameterDefinitions[j].name.c_str(),r.parameters[j],r.standardErrors[j]);caption+=line;}ImPlot::Annotation(x,y,{d.color[0],d.color[1],d.color[2],1},{0,0},true,"%s",caption.c_str());}
+            std::vector<plot::PlotBandView> bands;
+            const plot::Color fill{d.color[0],d.color[1],d.color[2],.18f};
+            if(!r.confidenceLower.empty())bands.push_back({"Confidence",r.curveX,r.confidenceLower,r.confidenceUpper,fill});
+            if(!r.predictionLower.empty())bands.push_back({"Prediction",r.curveX,r.predictionLower,r.predictionUpper,fill});
+            plot::RenderPlotBands(bands);
         }
-        for(int side=0;side<2;++side){auto& bound=side?recipe.settings.xTo:recipe.settings.xFrom;if(bound && ImPlot::DragLineX(900+side,&*bound,{1,.65f,.15f,1},2))parametersChanged=true;}
+        for(int side=0;side<2;++side) {
+            auto& bound=side?recipe.settings.xTo:recipe.settings.xFrom;
+            if(bound){plot::PlotHandle handle{900+side,&*bound,nullptr,{1,.65f,.15f,1},metrics.ToPoints(2)};if(plot::DragPlotHandle(handle,metrics))parametersChanged=true;}
+        }
         if(recipe.settings.operation!=pl::ScientificOperation::MultiPeakFit)return;
         for(std::size_t i=0;i<recipe.settings.peaks.size();++i) {
             const auto& peak=recipe.settings.peaks[i];auto& parameters=recipe.settings.parameters;
             const auto find=[&](const std::string& name){return std::find_if(parameters.begin(),parameters.end(),[&](const auto& p){return p.name==peak.id+name;});};
             const auto center=find("_center"),height=find("_height");if(center==parameters.end() || height==parameters.end())continue;
             const auto baseline=[&](double x){const auto& a=recipe.settings.anchors;if(a.empty())return 0.;if(a.size()<2 || a[1].first==a[0].first)return a[0].second;return a[0].second+(x-a[0].first)*(a[1].second-a[0].second)/(a[1].first-a[0].first);};
-            double x=center->start,y=height->start+baseline(x);bool hovered=false;
+            double x=center->start,y=height->start+baseline(x);
             const auto color=IdentityColor(peak.id);
-            if(ImPlot::DragPoint(static_cast<int>(1000+i),&x,&y,{color[0],color[1],color[2],1},6,ImPlotDragToolFlags_None,nullptr,&hovered)) {
+            plot::PlotHandle handle{static_cast<int>(1000+i),&x,&y,color,metrics.ToPoints(6)};
+            if(plot::DragPlotHandle(handle,metrics)) {
                 center->start=std::clamp(x,center->lower,center->upper);height->start=std::clamp(y-baseline(center->start),height->lower,height->upper);parametersChanged=true;
             }
-            if(hovered)ImGui::SetTooltip("%s: drag start center [%s] and height [%s]. Fixed parameters stay at the dragged value; free parameters are fitted on Recalculate.",peak.id.c_str(),center->units.c_str(),height->units.c_str());
+            if(handle.hovered)ImGui::SetTooltip("%s: drag start center [%s] and height [%s]. Fixed parameters stay at the dragged value; free parameters are fitted on Recalculate.",peak.id.c_str(),center->units.c_str(),height->units.c_str());
         }
     });}
     if(recipe.showResiduals && status.preview && !status.preview->items.empty()) {
+        spec.annotations.clear();
         std::vector<plot::SeriesEntryView> residuals;
         for(const auto& item:status.preview->items){const auto& r=*item.result;if(r.residuals.size()==r.x.size() && !r.x.empty()){plot::SeriesEntryView view;view.id="Residual##"+item.id;view.data={r.x.data(),r.residuals.data(),r.x.size()};view.style.color=IdentityColor(item.id);residuals.push_back(std::move(view));}}
         if(!residuals.empty()){spec.y.label="Residual";spec.y.unit=status.preview->items.front().result->yUnits;axes(residuals,residualView,residualRange);plot::RenderPlot("analysis-residuals",spec,residuals.data(),residuals.size(),residualView,metrics,{0,std::max(90.f,available-previewHeight)});}

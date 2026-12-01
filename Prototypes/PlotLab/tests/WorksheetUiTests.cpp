@@ -12,6 +12,12 @@
 #include "Core/Input/KeymapResolver.hpp"
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
 #include "WorksheetPython.hpp"
+#include <sst/plotlab/host/HostServices.hpp>
+#include <sst/plotlab/host/PlotRaster.hpp>
+#include "Core/Threading/ThreadAffinity.hpp"
+#include "Core/Presentation/EditorLayer.hpp"
+#include <future>
+#include <nlohmann/json.hpp>
 
 using namespace SST;
 using namespace SST::Prototypes::PlotLab;
@@ -114,6 +120,35 @@ static void EnsureWorksheetPython() {
     static PythonInterpreter interpreter;
     if(!PythonInterpreter::IsRuntimeInitialized())ASSERT_TRUE(interpreter.Start());
     InstallWorksheetPython();
+}
+TEST_F(WorksheetUi, HostShutdownAndCancellationReleaseRealPythonRasterJob) {
+    EnsureWorksheetPython();Threading::SetMainThread();
+    for(bool cancel:{false,true}) {
+        SCOPED_TRACE(cancel?"cancel":"host shutdown");
+        auto jobs=CreateRef<JobSystem>(nullptr,1);auto commands=CreateRef<CommandRegistry>();auto keys=CreateRef<KeymapResolver>();
+        EditorLayer host;ConfigurePlotHost(host,{{},commands,{},jobs,keys},{});
+        Document document(CreateRef<CommandRegistry>(),CreateRef<UndoStack>(),bus,jobs);
+        document.Open(Ref<pl::Project>(doc->project->operationSnapshot().release()),{});document.TrustPython();
+        pl::GraphSnapshot snapshot;snapshot.ranges={0,1,0,1};snapshot.fontFamily="Arial";
+        snapshot.fontFile=(std::filesystem::path(std::getenv("WINDIR"))/"Fonts/arial.ttf").string();
+        PythonRequest request;request.worksheet=sheet;
+        request.source="import json\nimport _sst_plotlab as native\n";
+        request.source+="snapshot = json.loads("+nlohmann::json(pl::snapshotJson(snapshot)).dump()+")\n";
+        request.source+="native._plot_scene(snapshot, 96, True)\n";
+        const auto id=document.SubmitPython(request);
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+        while(PlotRaster::PendingCount()==0 && std::chrono::steady_clock::now()<deadline && document.PollPython(id).running)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const auto queued=PlotRaster::PendingCount();
+        const bool waiting=document.PollPython(id).running;
+        if(cancel)document.CancelPython(id);else host.OnBeforeJobsShutdown();
+        auto joined=std::async(std::launch::async,[&]{jobs->Shutdown(true);});
+        const auto ready=joined.wait_for(std::chrono::seconds(2));
+        PlotRaster::Stop();joined.get();
+        EXPECT_TRUE(waiting)<<document.PollPython(id).error;EXPECT_EQ(queued,1);
+        EXPECT_EQ(ready,std::future_status::ready);EXPECT_FALSE(document.PollPython(id).ok);
+        host.OnDetach();PlotRaster::Start();
+    }
 }
 TEST_F(WorksheetUi, EmbeddedRuntimeLoadsNumpyFromItsOwnEnvironment) {
 #if DS_PYTHON_CAPI_AVAILABLE

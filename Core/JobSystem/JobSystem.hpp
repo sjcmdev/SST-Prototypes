@@ -37,6 +37,7 @@ namespace SST
 		[[nodiscard]] JobId Submit(const Ref<IJob> &job, JobPriority priority = JobPriority::Normal);
 		[[nodiscard]] JobId SubmitAfter(const Ref<IJob> &job, Time::Milliseconds delay, JobPriority priority = JobPriority::Normal);
 		[[nodiscard]] bool RequestCancel(JobId id);
+        [[nodiscard]] static bool IsCurrentJobCancellationRequested();
 		[[nodiscard]] bool Resume(JobId id);
 		[[nodiscard]] bool Reset(JobId id);
 		[[nodiscard]] bool Retry(JobId id, JobPriority priority = JobPriority::Normal);

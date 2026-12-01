@@ -150,7 +150,7 @@ namespace SST
 		}
 	}
 
-	void EditorLayer::RegisterMenuRenderer(std::string id, EditorMenuRenderer renderer, EditorMenuRenderer dialogs, std::function<void()> reset)
+	void EditorLayer::RegisterMenuRenderer(std::string id, EditorMenuRenderer renderer, EditorMenuRenderer dialogs, std::function<void()> reset, std::function<void()> beforeJobsShutdown)
 	{
 		if (!renderer)
 			return;
@@ -164,10 +164,11 @@ namespace SST
 			existing->renderer = std::move(renderer);
             existing->dialogs = std::move(dialogs);
             existing->reset = std::move(reset);
+            existing->beforeJobsShutdown = std::move(beforeJobsShutdown);
 			return;
 		}
 
-		m_MenuRenderers.push_back(MenuRendererEntry{std::move(id), std::move(renderer), std::move(dialogs), std::move(reset)});
+		m_MenuRenderers.push_back(MenuRendererEntry{std::move(id), std::move(renderer), std::move(dialogs), std::move(reset), std::move(beforeJobsShutdown)});
 	}
 
 	void EditorLayer::RegisterSettingsTab(SettingsTabExtension extension)
@@ -186,6 +187,11 @@ namespace SST
 		}
 
 		m_SettingsTabs.push_back(std::move(extension));
+	}
+
+	void EditorLayer::OnBeforeJobsShutdown()
+	{
+        for (auto& entry : m_MenuRenderers) if (entry.beforeJobsShutdown) entry.beforeJobsShutdown();
 	}
 
 	void EditorLayer::OnDetach()

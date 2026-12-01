@@ -77,7 +77,8 @@ namespace SST
         const std::vector<Entry>& PanelsForTesting() const { return m_Panels.Entries(); }
 #endif
 		void RegisterMenuRenderer(std::string id, EditorMenuRenderer renderer,
-                                  EditorMenuRenderer dialogs = {}, std::function<void()> reset = {});
+		                          EditorMenuRenderer dialogs = {}, std::function<void()> reset = {},
+                                  std::function<void()> beforeJobsShutdown = {});
 		void ShowAbout() { m_ShowAbout = true; }
 		void RegisterSettingsTab(SettingsTabExtension extension);
 		[[nodiscard]] Ref<WindowWorkspace> GetWindows() const { return m_Windows; }
@@ -91,6 +92,7 @@ namespace SST
         bool UnregisterWindow(WindowId id) { return m_Panels.Remove(id); }
 
 		void OnDetach() override;
+		void OnBeforeJobsShutdown() override;
 		void OnEvent(Event &event) override;
 		void OnImGuiRender() override;
 
@@ -113,6 +115,7 @@ namespace SST
 			EditorMenuRenderer renderer;
             EditorMenuRenderer dialogs;
             std::function<void()> reset;
+            std::function<void()> beforeJobsShutdown;
 		};
 
 		PanelRegistry m_Panels;
