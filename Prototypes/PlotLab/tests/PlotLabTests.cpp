@@ -1077,6 +1077,17 @@ TEST_F(PlotLabApp, WorksheetCellDependenciesCyclesPersistenceAndUndo) {
     doc.Execute(doc.project->setCells(y,0,std::vector<double>{7}));EXPECT_EQ(Values(y)[1],10);
     ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[0],2);EXPECT_EQ(Values(y)[1],5);
 }
+TEST_F(PlotLabApp, WorksheetCellReadsManualColumnCache) {
+    pl::Formula formula;formula.expression="col(X)*2";formula.recalculate=pl::RecalculateMode::Manual;
+    doc.SetColumnValues(y,formula);doc.project->recompute().wait();
+    const auto z=doc.AddColumn(sheet);
+    doc.WorksheetCommand(pl::SetCellFormula{z,0,"=B1"});
+    EXPECT_EQ(Values(z)[0],2);
+    doc.Execute(doc.project->setCells(x,0,std::vector<double>{10}));
+    EXPECT_EQ(Values(y)[0],2);EXPECT_EQ(Values(z)[0],2);
+    doc.project->recompute().wait();
+    EXPECT_EQ(Values(y)[0],20);EXPECT_EQ(Values(z)[0],20);
+}
 TEST_F(PlotLabApp, WorksheetFillStepCopyRightAndUndo) {
     doc.Execute(doc.project->setCells(y,0,std::vector<double>{2,5,0}));undo->Clear();
     doc.Execute(doc.project->fillCells(sheet,{y},0,1,y,2));EXPECT_EQ(Values(y)[2],8);EXPECT_EQ(undo->GetUndoDepth(),1);ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[2],0);
