@@ -413,6 +413,10 @@ class Column(Object, NDArrayOperatorsMixin):
         """Set a Python or legacy col(A) formula; stable reads drive recalc."""
         return run_result(self._project._native.set_formula(self.id, expression, mode, recalculate))
 
+    def set_cell_formula(self, row, expression):
+        """Set a persistent cell formula; row is zero-based, A1 references are one-based."""
+        self._project._native.set_cell_formula(self.id, row, expression)
+
 
 def _metadata(name):
     def get(self):

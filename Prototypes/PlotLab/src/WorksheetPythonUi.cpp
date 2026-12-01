@@ -52,7 +52,11 @@ bool WorkspacePanel::CodeEditor(const char* label,std::string& text,CodeState& e
                 auto tokenEnd=pos+1;ImU32 color=0;
                 if(text[pos]=='#'){tokenEnd=end;color=IM_COL32(106,160,110,255);}
                 else if(text[pos]=='\'' || text[pos]=='"') {const char quote=text[pos];while(tokenEnd<end){if(text[tokenEnd++] == quote && text[tokenEnd-2]!='\\')break;}color=IM_COL32(210,165,110,255);}
-                else if(Word(text[pos])) {while(tokenEnd<end && Word(text[tokenEnd]))++tokenEnd;if(keywords.contains(std::string_view(text).substr(pos,tokenEnd-pos)))color=IM_COL32(125,170,235,255);}
+                else if(std::isdigit(static_cast<unsigned char>(text[pos])) || (text[pos]=='.' && tokenEnd<end && std::isdigit(static_cast<unsigned char>(text[tokenEnd])))) {
+                    while(tokenEnd<end && (std::isalnum(static_cast<unsigned char>(text[tokenEnd])) || text[tokenEnd]=='.' || text[tokenEnd]=='_' || ((text[tokenEnd]=='+' || text[tokenEnd]=='-') && (text[tokenEnd-1]=='e' || text[tokenEnd-1]=='E'))))++tokenEnd;
+                    color=IM_COL32(180,205,150,255);
+                }
+                else if(Word(text[pos])) {while(tokenEnd<end && Word(text[tokenEnd]))++tokenEnd;if(keywords.contains(std::string_view(text).substr(pos,tokenEnd-pos)))color=IM_COL32(125,170,235,255);else {auto next=tokenEnd;while(next<end && text[next]==' ')++next;if(next<end && text[next]=='(')color=IM_COL32(220,205,125,255);}}
                 if(color) {const float x=rect.Min.x+ImGui::GetStyle().FramePadding.x+ImGui::CalcTextSize(text.data()+first,text.data()+pos).x-scroll.x;draw->AddText({x,y},color,text.data()+pos,text.data()+tokenEnd);}
                 pos=tokenEnd;
             }
@@ -61,7 +65,7 @@ bool WorkspacePanel::CodeEditor(const char* label,std::string& text,CodeState& e
     }
     draw->PopClipRect();
     auto& doc=*state->document;
-    if(active) {
+    if(active && (&editor!=&formulaCode || formulaMode)) {
         const auto cursor=std::min(text.size(),static_cast<std::size_t>(std::max(editor.cursor,0)));
         const auto prefix=text.substr(0,cursor);
         if(prefix!=editor.completionSource || (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space))) {
@@ -172,7 +176,7 @@ void WorkspacePanel::PythonWindows(bool hosted) {
     auto sheet=CurrentSheet();if(!sheet)sheet=doc.activeSheet;
     if(pythonRun) {
         const auto& result=doc.PollPython(pythonRun);
-        if(!result.running) {pythonOutput=result.output+(result.ok?"Finished.":result.error);if(result.line)scriptCode.jumpLine=result.line;pythonRun=0;state->RefreshWindows();}
+        if(!result.running) {pythonOutput=result.output+(result.ok?"Finished.":result.error);state->status=result.ok?(result.output.empty()?"Formula applied.":result.output):result.error;if(result.line)scriptCode.jumpLine=result.line;pythonRun=0;state->RefreshWindows();}
     }
     if(scriptWindow) {
         ImGui::SetNextWindowSize({800,650},ImGuiCond_FirstUseEver);
@@ -205,7 +209,7 @@ void WorkspacePanel::PythonWindows(bool hosted) {
                 pythonRun=doc.SubmitPython(std::move(request));
             };
             ImGui::BeginDisabled(pythonRun || !doc.PythonTrusted());
-            if(ImGui::Button("Run"))Attempt([&]{run(false);});ImGui::SameLine();if(ImGui::Button("Run selection"))Attempt([&]{run(true);});ImGui::EndDisabled();
+            if(ImGui::Button("Run") || (!(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled) && sst::ui::widgets::DialogAcceptShortcut()))Attempt([&]{run(false);});ImGui::SameLine();if(ImGui::Button("Run selection"))Attempt([&]{run(true);});ImGui::EndDisabled();
             if(!doc.PythonTrusted() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Trust this project in Project Explorer to enable Python.");
             ImGui::SameLine();if(ImGui::Button("Stop") && pythonRun)doc.CancelPython(pythonRun);
             ImGui::SameLine();if(ImGui::Button("Save in project"))Attempt([&]{doc.SaveScript(scriptName,scriptSource,scriptId);doc.scriptDrafts.erase(scriptId);});
@@ -219,7 +223,7 @@ void WorkspacePanel::PythonWindows(bool hosted) {
         render("Python Console",consoleWindow,[&] {
             CodeEditor("Python",consoleSource,consoleCode,sheet,160);
             ImGui::BeginDisabled(pythonRun || !doc.PythonTrusted());
-            if(ImGui::Button("Run"))Attempt([&]{PythonRequest request;request.action=PythonAction::Console;request.source=consoleSource;request.worksheet=sheet;pythonRun=doc.SubmitPython(std::move(request));});
+            if(ImGui::Button("Run") || (!(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled) && sst::ui::widgets::DialogAcceptShortcut()))Attempt([&]{PythonRequest request;request.action=PythonAction::Console;request.source=consoleSource;request.worksheet=sheet;pythonRun=doc.SubmitPython(std::move(request));});
             ImGui::EndDisabled();ImGui::SameLine();if(ImGui::Button("Stop") && pythonRun)doc.CancelPython(pythonRun);
             ImGui::TextWrapped("%s",pythonOutput.c_str());
         });

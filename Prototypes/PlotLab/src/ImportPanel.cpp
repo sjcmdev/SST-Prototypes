@@ -139,7 +139,7 @@ void ImportPanel::Render() {
         ImGui::SameLine();
         const bool canImport=lastPreview && !stale && !busy && lastPreview->project==doc.project->id() && lastPreview->revision==doc.project->revision() &&
             std::any_of(lastPreview->items.begin(),lastPreview->items.end(),[](const auto& item){return item.plan && item.plan->ready() && item.diagnostics.empty();});
-        ImGui::BeginDisabled(!canImport);if(ImGui::Button("Import accepted items")){doc.CommitImport(lastPreview);committing=true;stale=true;}ImGui::EndDisabled();
+        ImGui::BeginDisabled(!canImport);if(ImGui::Button("Import accepted items") || (canImport && widgets::DialogAcceptShortcut())){doc.CommitImport(lastPreview);committing=true;stale=true;}ImGui::EndDisabled();
         if(!canImport && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Preview explicit mapping and resolve trust/units/name errors first. Any source/settings/project change requires a fresh preview.");
         if(lastPreview)for(std::size_t i=0;i<lastPreview->items.size();++i){const auto& item=lastPreview->items[i];if(!item.plan)continue;const auto& p=*item.plan;ImGui::PushID(static_cast<int>(i));
             auto path=std::filesystem::u8path(p.path);auto relative=path.lexically_relative(doc.path.empty()?std::filesystem::current_path():doc.path.parent_path());

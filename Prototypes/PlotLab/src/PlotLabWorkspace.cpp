@@ -1323,12 +1323,33 @@ namespace SST::Prototypes::PlotLab
                     else if (auto color = p.maskColor(column, r)) ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, color);
                     const auto text = col.values.index() == 0 ? pl::formatValue(std::get<std::vector<double>>(col.values)[r], col.display) : std::get<std::vector<std::string>>(col.values)[r];
                     const auto label = text + "##cell";
-                    if (selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick | static_cast<ImGuiSelectableFlags>(ImGuiSelectableFlags_SelectOnClick))) SelectCell(id, column, rows[r], io.KeyShift);
+                    if (selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick | static_cast<ImGuiSelectableFlags>(ImGuiSelectableFlags_SelectOnClick)) && !(selected && ImGui::IsMouseHoveringRect({ImGui::GetItemRectMax().x-14,ImGui::GetItemRectMax().y-8},{ImGui::GetItemRectMax().x-7,ImGui::GetItemRectMax().y-1},false))) SelectCell(id, column, rows[r], io.KeyShift);
                     if (v.column == column && v.row == rows[r]) ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::GetColorU32(ImGuiCol_CheckMark), 0, 0, 2);
-                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseDragging(0) && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) SelectCell(id, column, rows[r], true);
-                    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
+                    const auto cellMin=ImGui::GetItemRectMin(),cellMax=ImGui::GetItemRectMax();
+                    if(fillDragging && ImGui::IsMouseHoveringRect(cellMin,cellMax,false)){fillColumn=column;fillRow=r;}
+                    const auto& selectedRows=p.selection().rows;
+                    if(selected && !selectedRows.empty() && rows[r]==selectedRows.back() && !v.columns.empty() && column==*std::find_if(columns.rbegin(),columns.rend(),[&](auto key){return v.columns.contains(key);})) {
+                        // Keep the handle outside the table border's resize hit area.
+                        const ImVec2 handleMin{cellMax.x-14,cellMax.y-8},handleMax{cellMax.x-7,cellMax.y-1};
+                        ImGui::GetWindowDrawList()->AddRectFilled(handleMin,handleMax,ImGui::GetColorU32(ImGuiCol_CheckMark));
+                        if(ImGui::IsMouseHoveringRect(handleMin,handleMax,false)){ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);if(ImGui::IsMouseClicked(0)){fillDragging=true;fillColumn=column;fillRow=r;}}
+                    }
+                    if (!fillDragging && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseDragging(0) && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) SelectCell(id, column, rows[r], true);
+                    if (ImGui::IsItemHovered() && col.cellFormulas.contains(rows[r]))ImGui::SetTooltip("=%s",col.cellFormulas.at(rows[r]).expression.c_str());
+                    const bool currentCell=v.column==column && v.row==rows[r];
+                    const bool replace=keyboard && currentCell && !io.KeyCtrl && !io.KeyAlt && !io.InputQueueCharacters.empty();
+                    const bool edit=keyboard && currentCell && ImGui::IsKeyPressed(ImGuiKey_F2);
+                    if ((ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) || replace || edit) {
                         if (col.formula) { EditColumn(column); valuesDialog = true; }
-                        else { cellText = col.values.index() == 0 ? pl::fullPrecision(std::get<std::vector<double>>(col.values)[r]) : text; ImGui::OpenPopup("Edit cell"); }
+                        else {
+                            cellText=replace?"":col.cellFormulas.contains(rows[r])?"="+col.cellFormulas.at(rows[r]).expression:col.values.index()==0?pl::fullPrecision(std::get<std::vector<double>>(col.values)[r]):text;
+                            if(replace) {
+                                // Popup focus arrives next frame; retain the keystroke that opened it.
+                                for(auto ch:io.InputQueueCharacters){char utf8[5];const auto n=ImTextCharToUtf8(utf8,ch);cellText.append(utf8,n);}
+                                ImGui::GetIO().InputQueueCharacters.clear();
+                            }
+                            ImGui::ClearActiveID();cellFocusFrames=2;ImGui::OpenPopup("Edit cell");
+                        }
                     }
                     if (ImGui::BeginPopupContextItem("Cell menu")) {
                         if (ImGui::MenuItem("Copy", "Ctrl+C")) CopySelection(id);
@@ -1344,9 +1365,16 @@ namespace SST::Prototypes::PlotLab
                     }
                     if (ImGui::BeginPopup("Edit cell")) {
                         ImGui::TextUnformatted("Value (column units)");
-                        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-                        if (ImGui::InputText("##value", &cellText, ImGuiInputTextFlags_EnterReturnsTrue)) Attempt([&] {
-                            doc.Execute(p.setCells(column, r, col.values.index() == 0 ? pl::Values{std::vector<double>{ParseNumericCell(cellText)}} : pl::Values{std::vector<std::string>{cellText}})); ImGui::CloseCurrentPopup();
+                        if (cellFocusFrames>0) {ImGui::SetKeyboardFocusHere();--cellFocusFrames;}
+                        const bool submitted=ImGui::InputText("##value", &cellText, ImGuiInputTextFlags_EnterReturnsTrue);
+                        const bool enter=submitted || (ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Enter));
+                        const bool tab=ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Tab);
+                        if (enter || tab) Attempt([&] {
+                            if(col.values.index()==0 && cellText.starts_with('='))doc.WorksheetCommand(pl::SetCellFormula{column,r,cellText});
+                            else doc.Execute(p.setCells(column,r,col.values.index()==0?pl::Values{std::vector<double>{ParseNumericCell(cellText)}}:pl::Values{std::vector<std::string>{cellText}}));
+                            ImGui::CloseCurrentPopup();
+                            const auto nextC=tab?std::min(c+1,count-1):c;const auto nextR=tab?r:std::min(r+1,rows.size()-1);
+                            SelectCell(id,columns[nextC],rows[nextR],false);
                         });
                         if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
                         ImGui::EndPopup();
@@ -1356,6 +1384,15 @@ namespace SST::Prototypes::PlotLab
                 ImGui::PopID();
             }
             ImGui::EndTable();
+        }
+        if(fillDragging && ImGui::IsMouseReleased(0)) {
+            fillDragging=false;
+            Attempt([&]{
+                std::vector<pl::Id> source;for(auto key:columns)if(v.columns.contains(key))source.push_back(key);
+                const auto& selection=p.selection().rows;if(selection.empty())return;
+                const auto first=std::find(rows.begin(),rows.end(),selection.front())-rows.begin(),last=std::find(rows.begin(),rows.end(),selection.back())-rows.begin();
+                doc.Execute(p.fillCells(id,source,first,last,fillColumn,fillRow,io.KeyCtrl));
+            });
         }
         ImGui::PopStyleVar(); ImGui::PopStyleColor(); ImGui::PopFont();
         if (columnMenuRequested) ImGui::OpenPopup("Column menu");
@@ -1886,11 +1923,12 @@ namespace SST::Prototypes::PlotLab
                 const char* states[] = {"Clean", "Dirty", "Running", "Failed", "Blocked"};
                 ImGui::Text("Result: %s%s", states[static_cast<int>(info.state)], info.stale ? " (previous values retained)" : "");
                 if (!info.diagnostic.empty()) ImGui::TextWrapped("%s", info.diagnostic.c_str());
+                else if(info.state==pl::RecomputeState::Dirty)ImGui::TextWrapped("Waiting for recalculation. Use Recalculate now if automatic calculation is disabled.");
                 sst::ui::widgets::Combo("Language",&formulaMode,"Origin col(A)\0Python\0");
                 if(formulaMode)PythonFormulaEditor(metadata);
-                else sst::ui::widgets::MultilineText("Column formula", &formula, {-1, 100});
+                else CodeEditor("Column formula",formula,formulaCode,current->parent,110);
                 if (sst::ui::widgets::BeginCombo("Functions", "Insert function / reference")) {
-                    for (const auto* function : {"abs()", "sqrt()", "exp()", "ln()", "log10()", "sin()", "cos()", "min()", "max()", "mean()", "sum()", "std()", "diff()", "integ()", "smooth()", "interp()", "ifelse()", "i", "nrows"})
+                    for (const auto* function : {"abs()", "sqrt()", "exp()", "ln()", "log10()", "sin()", "cos()", "tan()", "asin()", "acos()", "atan()", "pow()", "pi", "min()", "max()", "mean()", "sum()", "std()", "diff()", "integ()", "smooth()", "interp()", "ifelse()", "i", "nrows"})
                         if (ImGui::Selectable(function)) formula += function;
                     ImGui::Separator();
                     for (auto column : columns) if (std::get<pl::Column>(p.object(column).data).values.index() == 0) {
@@ -1923,7 +1961,7 @@ namespace SST::Prototypes::PlotLab
                     try {for(auto id:metadataColumns)doc.SetColumnValues(id,definition);const auto result=group.Commit();if(!result)throw std::runtime_error(result.Error().technicalDetails);}
                     catch(...) {(void)group.Cancel();throw;}
                 };
-                if (ImGui::Button("OK")) Attempt([&] { apply(); close(); });
+                if (ImGui::Button("OK") || sst::ui::widgets::DialogAcceptShortcut()) Attempt([&] { apply(); close(); });
                 ImGui::SameLine(); if (ImGui::Button("Apply")) Attempt(apply);
                 ImGui::SameLine(); if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) close();
                 ImGui::SameLine(); if (ImGui::Button("Recalculate now")) (void)p.recompute();
