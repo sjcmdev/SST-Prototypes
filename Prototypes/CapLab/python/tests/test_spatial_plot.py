@@ -43,20 +43,37 @@ def project(kind):
 
 def test_logarithmic_3d_export_projects_coordinates_without_changing_units(tmp_path):
     import numpy as np
-    from sst_plot_export.exporter import build_figure
+    from sst_plot_export.exporter import _scene, build_figure
     p, view = project(6)
     layer = next(o for o in p['engine']['objects'] if o['parent'] == p['graph'])
     layer['spec']['x']['scale'] = 1
     result = execute(p, dict(operation='export', path=str(tmp_path/'log.png'), view=view, ranges=view['ranges']))
     assert result['ok'], result
     snapshot = result['export']
-    figure = build_figure(snapshot)
-    ax = figure.axes[0]
-    assert ax.get_xlim() == pytest.approx([1.698970004336, 2.544068044350])
-    x = np.asarray(ax.lines[0].get_data_3d()[0])
-    assert x[[0, 2, 3, 5]] == pytest.approx([2, 2.477121254720, 2, 2.477121254720])
+    scene = _scene(snapshot, 300)
+    clip = next(p['values'] for p in scene['geometry'] if p['kind'] == 4)
+    left, top, right, bottom = clip[:4]
+    scale = min(right-left, bottom-top)/1.8
+    markers = []
+    clipped = False
+    for primitive in scene['geometry']:
+        if primitive['kind'] == 4: clipped = True
+        if primitive['kind'] == 5: clipped = False
+        if clipped and primitive['kind'] == 6:
+            markers.append(np.mean(primitive['points'], axis=0))
+    limits = np.log10(snapshot['camera']['axis_limits'][:2])
+    assert limits == pytest.approx([1.698970004336, 2.544068044350])
+    # Identity camera: invert only the screen projection to verify physical log10 X.
+    log_x = (np.asarray(markers)[:,0]-(left+right)/2)/scale + .5
+    log_x = limits[0] + log_x*(limits[1]-limits[0])
+    assert log_x == pytest.approx([2, 2.477121254720, 2, 2.477121254720])
+    figure = build_figure(scene, 300)
+    from matplotlib.patches import Polygon
+    replay = [np.mean(p.get_xy()[:-1], axis=0) for p in figure.axes[0].patches if isinstance(p, Polygon)][:len(markers)]
+    assert np.asarray(replay) == pytest.approx(np.asarray(markers))
     assert snapshot['x_axis']['unit'] == 'Hz' and snapshot['ranges'] == view['ranges']
     figure.clear()
+
 
 
 @pytest.mark.parametrize('kind',[4,5,6,7])

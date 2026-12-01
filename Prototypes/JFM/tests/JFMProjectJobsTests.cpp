@@ -948,7 +948,8 @@ TEST_F(UnicodePaths, EmbeddedPythonPathAndImport) {
     {
 #if DS_PYTHON_CAPI_AVAILABLE
         auto runtime=EnsurePythonRuntimeForBridgeTests(); ASSERT_TRUE(runtime);
-        if (const auto* portable = std::getenv("SST_PORTABLE_ROOT"))
+        if (const auto* portable = std::getenv("SST_PORTABLE_ROOT"); portable &&
+            FileSystem::Exists((Path(portable) / "python/jfm_import/__init__.py").Native()))
             EXPECT_EQ(ResolveJFMPythonRoot(ApplicationConfig{}), Path(portable) / "python");
         std::optional<PythonGilAcquireScope> gil{std::in_place};
         const int status=PyRun_SimpleString(R"PY(

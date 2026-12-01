@@ -9,12 +9,19 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parents[2]
-SYNTHETIC_FILE = REPO / "Prototypes/JFM/example-data/syntetic-data/single-diode/canonical/SD-0/T-300K/I0-1e-10__A-1p5/clean.dat"
 sys.path.insert(0, str(ROOT))
 
 from jfm_import.dat_parser import parse_dat
 from jfm_import.scaps_iv_parser import parse_scaps_iv
 from jfm_import.common import build_curve_name
+
+
+@pytest.fixture
+def synthetic_file(tmp_path):
+    path = tmp_path / "T-300K/I0-1e-10__A-1p5/clean.dat"
+    path.parent.mkdir(parents=True)
+    path.write_text("voltage_V\tcurrent_A\n0\t0\n0.1\t1.218e-9\n0.2\t1.728e-8\n", encoding="utf-8")
+    return path
 
 
 @pytest.fixture
@@ -193,8 +200,8 @@ def test_import_variables_include_paths_and_allow_overrides(monkeypatch, dat_fil
     assert metadata["short_name"].startswith("C002_C002_IV_C002")
 
 
-def test_synthetic_single_diode_import_gets_temperature_from_path() -> None:
-    result = parse_dat(SYNTHETIC_FILE)
+def test_synthetic_single_diode_import_gets_temperature_from_path(synthetic_file) -> None:
+    result = parse_dat(synthetic_file)
 
     metadata = result["curves"][0]["metadata"]
     assert result["temperature_K"] == 300.0
@@ -202,9 +209,9 @@ def test_synthetic_single_diode_import_gets_temperature_from_path() -> None:
     assert metadata["parent_folder_1"] == "T-300K"
 
 
-def test_custom_variable_override_tolerates_partial_numeric_fields() -> None:
+def test_custom_variable_override_tolerates_partial_numeric_fields(synthetic_file) -> None:
     result = parse_dat(
-        SYNTHETIC_FILE,
+        synthetic_file,
         {
             "short_name_pattern": "{T}_{stem}",
             "custom_variables": [
