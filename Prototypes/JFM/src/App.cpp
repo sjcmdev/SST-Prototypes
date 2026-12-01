@@ -12,6 +12,7 @@
 #include "App/JFMUserSettings.hpp"
 #include "Core/EntryPoint.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
+#include "Core/Input/KeyBinding.hpp"
 #include "Core/Utils/Assert.hpp"
 #include "Core/Utils/Memory.hpp"
 #include "Domain/JFMDomainLayer.hpp"

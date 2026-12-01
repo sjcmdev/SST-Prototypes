@@ -229,6 +229,8 @@ def test_custom_variable_override_tolerates_partial_numeric_fields(synthetic_fil
     metadata = result["curves"][0]["metadata"]
     assert metadata["T"] == "T-300K"
     assert metadata["short_name"] == "T-300K_clean"
+    assert metadata["temperature_K"] == 300.0
+    assert metadata["temperature_source"] == "path"
 
 
 def test_incomplete_name_pattern_keeps_preview_metadata_alive() -> None:

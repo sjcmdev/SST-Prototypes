@@ -207,7 +207,17 @@ namespace SST::Prototypes::JFM
             const auto converged = std::count_if(result->samples.begin(), result->samples.end(), [](const auto &s) { return s.solverConverged; });
             const bool previous = record->info.monteCarlo && record->info.monteCarlo->status == "running";
             ImGui::TextDisabled("%s", previous ? "MC running - showing previous result" : "MC result");
-            ImGui::Text("%s: %d/%d accepted, %d converged", record->info.name.c_str(), static_cast<int>(accepted), static_cast<int>(result->samples.size()), static_cast<int>(converged));
+            if (record->info.monteCarlo) {
+                const auto& state=*record->info.monteCarlo;
+                ImGui::Text("Samples: %s", state.sampleSaveStatus.c_str());
+                if (!state.sampleSaveError.empty()) ImGui::TextWrapped("%s", state.sampleSaveError.c_str());
+            }
+            ImGui::Text("%s: %d/%d accepted", record->info.name.c_str(), static_cast<int>(accepted), static_cast<int>(result->samples.size()));
+            const double convergencePercent = 100.0 * converged / result->samples.size();
+            if (convergencePercent < 50.0) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, .65f, .2f, 1.f));
+            ImGui::Text("Solver converged: %d/%d (%.1f%%)", static_cast<int>(converged), static_cast<int>(result->samples.size()), convergencePercent);
+            if (convergencePercent < 50.0) ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Solver convergence is separate from accepted finite samples. Below 50%%: review the stop reasons and fit method.");
 			std::map<std::string, int> reasons;
             int fallback = 0, flat = 0;
             for (const auto &s : result->samples) { ++reasons[s.stopReason]; fallback += s.fitMethod == "LM→NM"; flat += s.flatDirections; }
@@ -223,6 +233,9 @@ namespace SST::Prototypes::JFM
 			if (sampleCount == 0)
 				continue;
 			options.iteration = std::clamp(options.iteration, 0, static_cast<int>(sampleCount - 1));
+            const auto previewCount=std::min(sampleCount,std::size_t{256});
+            if (!options.singleIteration && previewCount<sampleCount)
+                ImGui::TextDisabled("Preview: %zu / %zu evenly spaced samples. Use Single iteration to inspect any sample.",previewCount,sampleCount);
 			if (options.singleIteration)
 			{
 				ImGui::SetNextItemWidth(-1.0f);
@@ -255,11 +268,8 @@ namespace SST::Prototypes::JFM
                     if(owner.expired())throw std::invalid_argument("MC curves window is closed");
                     (void)ClearProjectViewSettings();
                 };
-                const auto data=[store=WeakRef<JFMWorkspaceStore>(m_Store),ref,options=options](std::array<double,2> size) {
-                    const auto owner=store.lock();if(!owner)throw std::invalid_argument("Project is closed");
-                    const auto result=owner->GetMonteCarloResult(ref);const auto record=owner->FindCharacteristicRecord(ref);
-                    if(!result || !record)throw std::invalid_argument("Monte Carlo result is unavailable");
-                    return JFMMonteCarloCurvesSnapshot(*result,record->info,options,size,256);
+                const auto data=[result,info=record->info,options](std::array<double,2> size) {
+                    return JFMMonteCarloCurvesSnapshot(*result,info,options,size,256);
                 };
                 NativeGraphContext(title.c_str(),view,std::move(source),data);
 				ImPlot::EndPlot();

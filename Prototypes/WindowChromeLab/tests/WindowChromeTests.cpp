@@ -658,6 +658,7 @@ TEST_F(WindowChromeTest, MainGroupsOrderFocusAndCycleOnlyTheirTabs) {
     ASSERT_TRUE(commands->Execute(CommandID{"window.group.previous"})); frame(); frame();
     EXPECT_NE(workspace->Capture().active,first);
 }
+}
 
 namespace SST {
 TEST_F(WindowChromeTest, ArrangeAndBulkMinimizeIncludeFloatingSingletonDockNodes) {

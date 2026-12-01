@@ -8735,8 +8735,179 @@
                       "sha256":  "057be08d636609e4d51d3fc75bb4e71df0e0cc17044571f0587b2e8c6e438612",
                       "count":  2,
                       "reason":  "Python formula binding edge: extract the Python exception message without a traceback for the native editor; no C++ data transport."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  8,
+                      "code":  "if(!PythonInterpreter::IsRuntimeInitialized())throw std::runtime_error(\"Embedded Python is unavailable\");",
+                      "sha256":  "8ffe4e83f8808c7b64618169beb867a2071470841bb05c47c8e7ced1891bdb7f",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  9,
+                      "code":  "const auto gil=PythonInterpreter::AcquireRuntimeGil();",
+                      "sha256":  "31b9c345e22e4dd236a0f7edf82d6c17410a70d00b10cc6bb0870b28561b2c07",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  10,
+                      "code":  "auto* module=PyImport_AddModule(\"sst_console\");",
+                      "sha256":  "d7f1b72c12ce89e25ae1c95501d804bb9de3e8b0c621df72ef3c977478137a3f",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  11,
+                      "code":  "auto* globals=module?PyModule_GetDict(module):nullptr;",
+                      "sha256":  "02e546d97f986302d8db0d2ac1a131ff4e492bb54315e79b802e245e68f4aa64",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  30,
+                      "code":  "auto* initialized=globals?PyRun_String(helper,Py_file_input,globals,globals):nullptr;",
+                      "sha256":  "805bb6ac28764e2fdc407ae470afd8374e8769eb62555039fed9c69aba13745e",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  31,
+                      "code":  "auto* function=initialized?PyDict_GetItemString(globals,\"_console_run\"):nullptr;",
+                      "sha256":  "0cf29b9c1bef763429e22ed6a659d31504d6cfefcb9a600499c94d3e5e9f31ad",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  32,
+                      "code":  "auto* input=PyUnicode_FromStringAndSize(source.data(),Py_ssize_t(source.size()));",
+                      "sha256":  "1974413061c7f8123f2a416b91b4f489cf42dd47ae3180614509bb6d2355609d",
+                      "count":  2,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  33,
+                      "code":  "auto* result=function \u0026\u0026 input?PyObject_CallOneArg(function,input):nullptr;",
+                      "sha256":  "274f54376f9821f91e2ed50fcd69535d804da6119aeb3d4aa8f22de8b91bdcb6",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  35,
+                      "code":  "if(result){const auto* value=PyUnicode_AsUTF8(result);if(value)output=value;}",
+                      "sha256":  "33c5dd50860678e2e98c858ec258872200ef8d10fc1527e1fe36f497f217bded",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  36,
+                      "code":  "const bool failed=!result || PyErr_Occurred();",
+                      "sha256":  "f5f76adec3aa5bb46f5da3282372e69237b2c6e51f1c84b6f067fb891fdaa82a",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  37,
+                      "code":  "if(failed)PyErr_Clear();",
+                      "sha256":  "e551d57a5dcf2bbcf42bd467780df23efe6c92107b73fef4ddbab4bfdad996a3",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  38,
+                      "code":  "Py_XDECREF(result);Py_XDECREF(input);Py_XDECREF(initialized);",
+                      "sha256":  "b48ec45c66777b0f056a2e384cbcd92edc435497983271c16719ed1576ab7938",
+                      "count":  3,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  39,
+                      "code":  "PythonInterpreter::ReleaseRuntimeGil(gil);",
+                      "sha256":  "2bf9f883cebea458e974a5dc07a3b08b7fe1fe4cf790b05e986d011160521888",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/IO/JFMMonteCarloStorage.cpp",
+                      "rule":  "text-stream",
+                      "line":  119,
+                      "code":  "auto flush=[](FILE *stream,std::ostringstream \u0026buffer) {",
+                      "sha256":  "909553f7a1fd3c41daedbe61671bc6f261042769e7255f29ec9b1ff7f4dfdbc8",
+                      "count":  1,
+                      "reason":  "Explicit Monte Carlo TSV file export; unchanged writer moved from the bundle codec. No in-process text transport."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/IO/JFMMonteCarloStorage.cpp",
+                      "rule":  "text-stream",
+                      "line":  124,
+                      "code":  "std::ostringstream parameters;",
+                      "sha256":  "df92964cd82f27599459e32a28b9ee37680134e2d411d46003197ac9fcd5145f",
+                      "count":  1,
+                      "reason":  "Explicit Monte Carlo TSV file export; unchanged writer moved from the bundle codec. No in-process text transport."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/IO/JFMMonteCarloStorage.cpp",
+                      "rule":  "text-stream",
+                      "line":  144,
+                      "code":  "std::ostringstream noise;",
+                      "sha256":  "7cb3ce530414345ed0588e830996ecc2fdb6caf841c2005c4ca93d97e4c77c44",
+                      "count":  1,
+                      "reason":  "Explicit Monte Carlo TSV file export; unchanged writer moved from the bundle codec. No in-process text transport."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule":  "text-yaml",
+                      "line":  532,
+                      "code":  "YAML::Node node(YAML::NodeType::Map);",
+                      "sha256":  "b537eb7d37e86410ba847fbb54ddfad09c1a35bce90a1869988514d72ee148d7",
+                      "count":  1,
+                      "reason":  "Project file edge: persisted typed refresh recipe and source fingerprint."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule":  "text-yaml",
+                      "line":  384,
+                      "code":  "YAML::Node refreshSettingsNode(const JFMFitMonteCarloSettings\u0026 settings) {",
+                      "sha256":  "ef10bb2589508f94b1ca5d8fcb86e0421d404e6b2bfe3da402cb9c1d922e329e",
+                      "count":  1,
+                      "reason":  "Project file edge: persisted typed refresh recipe and source fingerprint."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule":  "text-yaml",
+                      "line":  407,
+                      "code":  "std::optional\u003cJFMFitMonteCarloSettings\u003e readRefreshSettings(const YAML::Node\u0026 node) {",
+                      "sha256":  "4192f40d31572e64097119edfdc61f54a44a9619abd4b5688b8d0c6bee157316",
+                      "count":  1,
+                      "reason":  "Project file edge: persisted typed refresh recipe and source fingerprint."
                   }
-              ],
+             ],
     "known-debt":  [
                        {
                            "file":  "Prototypes/CapLab/src/Domain/CapLabPlotStyle.hpp",

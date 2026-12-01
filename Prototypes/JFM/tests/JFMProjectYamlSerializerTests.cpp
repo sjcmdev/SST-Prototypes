@@ -152,6 +152,7 @@ series:
 		EXPECT_TRUE(loaded->groupings.empty());
 		ASSERT_EQ(loaded->characteristics.size(), 1);
 		EXPECT_EQ(loaded->characteristics.front().importOptions.parser, "dat");
+		EXPECT_EQ(loaded->characteristics.front().importOptions.seriesLayout, "single");
 		EXPECT_TRUE(loaded->characteristics.front().sourceRecordKey.empty());
 	}
 
@@ -179,4 +180,22 @@ series:
 		ASSERT_EQ(loaded->characteristics.size(), 1);
 		EXPECT_TRUE(loaded->characteristics.front().sourceRecordKey.empty());
 	}
+
+    TEST(JFMProjectYamlSerializerTests, LegacyImportRecipeKeepsSingleRecordAndPersistsItsMigration) {
+        const auto loaded=JFMProjectYamlSerializer::Deserialize(R"yaml(
+schema_version: 5
+project: {id: legacy-v5, name: Legacy}
+characteristics:
+  - id: 1
+    name: Curve
+    parser: dat
+    source_record_key: 0
+    import: {parser: dat}
+)yaml");
+        ASSERT_TRUE(loaded);
+        EXPECT_EQ(loaded->characteristics.front().importOptions.seriesLayout,"single");
+        const auto saved=JFMProjectYamlSerializer::Serialize(*loaded);ASSERT_TRUE(saved);
+        const auto restored=JFMProjectYamlSerializer::Deserialize(*saved);ASSERT_TRUE(restored);
+        EXPECT_EQ(restored->characteristics.front().importOptions.seriesLayout,"single");
+    }
 } // namespace SST::Prototypes::JFM

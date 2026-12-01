@@ -95,6 +95,9 @@ void ProjectRecoveryLayer::OnImGuiRender() {
         if (candidates.empty() || ImGui::Button("Later") || ImGui::IsKeyPressed(ImGuiKey_Escape)) { show=false; ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
     } else if (!error.empty()) {
+        ImGui::SetNextWindowViewport(viewport->ID);
+        ImGui::SetNextWindowPos(viewport->GetWorkCenter(),ImGuiCond_Appearing,ImVec2(.5f,.5f));
+        ImGui::SetNextWindowSize({std::min(640.f,viewport->WorkSize.x),std::min(240.f,viewport->WorkSize.y)},ImGuiCond_Appearing);
         if (ImGui::Begin("Autosave error")) { ImGui::TextWrapped("%s",error.c_str()); if(ImGui::Button("Dismiss")) error.clear(); } ImGui::End();
     }
 }

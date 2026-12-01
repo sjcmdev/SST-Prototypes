@@ -125,6 +125,8 @@ namespace SST::Prototypes::JFM
 	JFMImportOptions readImportOptions(const YAML::Node &node, const std::string &fallbackParser)
 	{
 		JFMImportOptions options;
+        // Projects saved before series layouts used one record per source file.
+        options.seriesLayout = "single";
 		if (!node || !node.IsMap())
 		{
 			options.parser = fallbackParser.empty() ? "auto" : fallbackParser;
@@ -137,7 +139,7 @@ namespace SST::Prototypes::JFM
 		options.delimiter = readOr<std::string>(node, "delimiter", {});
 		options.decimalSeparator = readOr<std::string>(node, "decimal_separator", "auto");
 		options.temperatureExtraction = readOr<std::string>(node, "temperature_extraction", "auto");
-        options.seriesLayout = readOr<std::string>(node, "series_layout", "auto");
+        options.seriesLayout = readOr<std::string>(node, "series_layout", options.seriesLayout);
         options.splitForwardReverse = readOr<bool>(node, "split_forward_reverse", true);
         if (const auto temperatures = node["series_temperatures_K"]; temperatures && temperatures.IsMap())
             for (const auto& entry : temperatures) options.seriesTemperaturesK[entry.first.as<std::string>()] = entry.second.as<double>();

@@ -116,6 +116,9 @@ namespace SST::Prototypes::JFM
         const auto invalidSize = ExportJFMPlot(snapshot, "figure.png", "png", 300, JFMPlotSize{0, 60});
         ASSERT_FALSE(invalidSize);
         EXPECT_EQ(invalidSize.Error().code, "jfm.plot.validation");
+        const auto missingJob=JFMPlotExportStatus(0);
+        ASSERT_FALSE(missingJob);
+        EXPECT_EQ(missingJob.Error().code,"jfm.plot.validation");
         doc.view.viewport = plot::Bounds{0,0,1,4};
         EXPECT_THROW(doc.Snapshot(), std::exception);
     }
@@ -502,9 +505,6 @@ TEST(JFMDockTests, WorkAreaPolicyAndSharedPanelHomes) {
 }
 }
 
-namespace SST::Prototypes::JFM {
-
-}
 namespace SST::Prototypes::JFM {
 TEST(JFMPlotDocumentTests, SharedDetailsTypeStyleAndPageSurviveDomainRefresh) {
     JFMPlotDocument doc;const double x[]={0,1,2},y[]={1,2,3};

@@ -236,6 +236,26 @@ TEST(CoreRecovery, PromptWaitsForAnotherModalWithoutLosingRecovery) {
     jobs->Shutdown();ImGui::DestroyContext(gui);
 }
 
+TEST(CoreRecovery, LongCheckpointErrorHasUsableBoundsBelowMainMenu) {
+    auto* gui=ImGui::CreateContext();
+    auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1280,720};io.DeltaTime=1.f/60;
+    io.Fonts->AddFontDefault();io.Fonts->Build();
+    auto bus=CreateRef<EventBus>();auto jobs=CreateRef<JobSystem>(bus,1);
+    {
+        ProjectRecoveryLayer layer(scratch("error-window"),jobs,
+            [](ProjectRecoveryPlan&){throw std::runtime_error(std::string(320,'x'));},[](const RecoveryCandidate&){});
+        layer.OnUpdate(0);
+        for(int frame=0;frame<2;++frame) {ImGui::NewFrame();layer.OnImGuiRender();ImGui::Render();}
+        const auto* window=ImGui::FindWindowByName("Autosave error");
+        ASSERT_NE(window,nullptr);
+        EXPECT_EQ(window->Viewport,ImGui::GetMainViewport());
+        EXPECT_GE(window->Size.x,600.f);
+        EXPECT_GT(window->Pos.y,ImGui::GetFrameHeight());
+        EXPECT_LE(window->Pos.y+window->Size.y,io.DisplaySize.y);
+    }
+    jobs->Shutdown();ImGui::DestroyContext(gui);
+}
+
 TEST(CoreFiles, AtomicWriteSupportsLongWindowsPathsAndPreservesPreviousDataOnFailure) {
     auto directory=scratch("long-path").Native();
     while(directory.native().size()<280) directory/=std::wstring(40,L'x');

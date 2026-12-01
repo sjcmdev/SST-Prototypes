@@ -24,3 +24,9 @@ def test_builtin_override():
 def test_invalid_override(value):
     with pytest.raises(ValueError, match='Invalid custom temperature'):
         make_curve(value+'.dat','dat',np.array([[0.,0.],[1.,1.]]),[],[],[],ParseOptions(custom_variables=[{'name':'T','source':'stem'}]))
+
+
+@pytest.mark.parametrize('name,value', [('T', 'nan'), ('T', '-5'), ('T', '0'), ('temperature_K', 'label')])
+def test_invalid_physical_override_does_not_fall_back_to_detected_temperature(name, value):
+    with pytest.raises(ValueError, match='Invalid custom temperature'):
+        make_curve(value+'_T300K.dat','dat',np.array([[0.,0.],[1.,1.]]),[],[],[],ParseOptions(custom_variables=[{'name':name,'source':'stem','token_index':0}]))

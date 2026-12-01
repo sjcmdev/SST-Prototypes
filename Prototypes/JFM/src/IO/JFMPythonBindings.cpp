@@ -205,7 +205,7 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
         auto submitted = commands->Execute(command, std::move(context));
         if (!submitted || !*id) throw std::runtime_error("Fit submission failed");
         while (true) {
-            const auto status = jobs->GetJob(id);
+            const auto status = jobs->GetJob(*id);
             if (!status) throw std::runtime_error("Fit job disappeared");
             if (status->status == JobStatus::Completed) break;
             if (status->status == JobStatus::Failed || status->status == JobStatus::Cancelled)
@@ -262,7 +262,7 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
 
 #include <nanobind/nanobind.h>
 #include "Core/Presentation/PythonConsolePanel.hpp"
-#include <sst/plotlab/host/PlotTransferJobs.hpp>
+#include <sst/plotlab/host/PlotTransferPython.hpp>
 #include "sst/plotlab/host/PlotEditingPython.hpp"
 #include "Presentation/JFMPlotDocument.hpp"
 #include <nanobind/stl/optional.h>
@@ -289,32 +289,7 @@ NB_MODULE(sst_jfm, module)
         const auto status=jobs->GetJob(id);if(!status || status->status!=SST::JobStatus::Completed)throw std::runtime_error(status?status->errorMessage:"Console job disappeared");
         return job->output;
     });
-    module.def("copy_graph",[](nb::dict snapshot,bool page) {
-        auto job=SST::CreateRef<SST::PlotCopyJob>();job->page=page;
-        job->snapshot=SST::PlotClipboard::Decode(nlohmann::json::parse(nb::cast<std::string>(nb::module_::import_("json").attr("dumps")(snapshot))));
-        auto jobs=FitJobs();auto commands=FitCommands();
-        if(!commands->HasCommand(SST::CommandID{"plot.transfer.submit"}))SST::RegisterPlotTransferJobs(*commands,*jobs);
-        auto id=SST::CreateRef<SST::JobId>(0);SST::CommandContext context;
-        context.Set("plot.transfer.job",std::static_pointer_cast<SST::IJob>(job));context.Set("plot.transfer.id",id);
-        auto result=commands->Execute(SST::CommandID{"plot.transfer.submit"},std::move(context));if(!result)throw std::runtime_error(result.Error().userMessage);
-        {nb::gil_scoped_release release;for(;;){auto state=jobs->TryGetStatus(*id);if(!state || *state==SST::JobStatus::Completed || *state==SST::JobStatus::Failed || *state==SST::JobStatus::Cancelled)break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}}
-        auto status=jobs->GetJob(*id);if(!status || status->status!=SST::JobStatus::Completed)throw std::runtime_error(status?status->errorMessage:"Copy job disappeared");
-        SST::PlotClipboard::Copy(job->image,page,job->settings.format);
-        nb::dict out;out["job_id"]=*id;out["width_px"]=job->image.width;out["height_px"]=job->image.height;return out;
-    },nb::arg("snapshot"),nb::arg("page")=true);
-    module.def("send_graphs",[](nb::list plots,const std::string& destination,bool emf) {
-        auto job=SST::CreateRef<SST::PlotOfficeJob>();job->path=std::filesystem::u8path(destination);job->emf=emf;
-        auto json=nb::module_::import_("json");
-        for(auto plot:plots){auto entry=nb::cast<nb::dict>(plot);job->plots.push_back({nb::cast<std::string>(entry["name"]),SST::PlotClipboard::Decode(nlohmann::json::parse(nb::cast<std::string>(json.attr("dumps")(entry["snapshot"]))))});}
-        auto jobs=FitJobs();auto commands=FitCommands();
-        if(!commands->HasCommand(SST::CommandID{"plot.transfer.submit"}))SST::RegisterPlotTransferJobs(*commands,*jobs);
-        auto id=SST::CreateRef<SST::JobId>(0);SST::CommandContext context;
-        context.Set("plot.transfer.job",std::static_pointer_cast<SST::IJob>(job));context.Set("plot.transfer.id",id);
-        auto result=commands->Execute(SST::CommandID{"plot.transfer.submit"},std::move(context));if(!result)throw std::runtime_error(result.Error().userMessage);
-        {nb::gil_scoped_release release;for(;;){auto state=jobs->TryGetStatus(*id);if(!state || *state==SST::JobStatus::Completed || *state==SST::JobStatus::Failed || *state==SST::JobStatus::Cancelled)break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}}
-        auto status=jobs->GetJob(*id);if(!status || status->status!=SST::JobStatus::Completed)throw std::runtime_error(status?status->errorMessage:"Office job disappeared");
-        nb::dict out;out["job_id"]=*id;out["path"]=destination;return out;
-    },nb::arg("plots"),nb::arg("destination"),nb::arg("emf")=true);
+    SST::PlotTransferPython::Bind(module,FitJobs,FitCommands);
 
     nb::class_<JFMImportOptions>(module,"JFMImportOptions")
         .def(nb::init<>())

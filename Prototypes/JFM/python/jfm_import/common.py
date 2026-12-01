@@ -238,10 +238,13 @@ def make_curve(
             raw = str(custom_value).strip().removesuffix("K").strip().replace(",", ".")
             try:
                 resolved = float(raw)
-                if not math.isfinite(resolved) or resolved <= 0:
-                    raise ValueError("Temperature must be positive and finite")
             except ValueError as exc:
+                # Legacy T labels may be text when the physical temperature is already known.
+                if name == "T" and temperature is not None and math.isfinite(temperature) and temperature > 0:
+                    continue
                 raise ValueError(f"Invalid custom temperature {metadata[name]!r}") from exc
+            if not math.isfinite(resolved) or resolved <= 0:
+                raise ValueError(f"Invalid custom temperature {metadata[name]!r}")
             metadata["T"] = metadata["temperature_K"] = resolved
             metadata["temperature_source"] = "custom"
             metadata["variable_source.T"] = metadata["variable_source.temperature_K"] = "custom"
