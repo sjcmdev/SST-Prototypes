@@ -1,6 +1,7 @@
 #include "Core/dspch.hpp"
 
 #include "IO/JFMProjectYamlSerializer.hpp"
+#include <sst/plotlab/host/PlotColours.hpp>
 
 #include <yaml-cpp/yaml.h>
 
@@ -449,6 +450,7 @@ namespace SST::Prototypes::JFM
 		emitOptionalDouble(node, "temperature_K", characteristic.temperatureK);
 		node["temperature_source"] = characteristic.temperatureSource;
 		node["metadata"] = stringMapNode(characteristic.metadata);
+		if (characteristic.plotColor) node["metadata"]["plot_color"] = WritePlotColour(*characteristic.plotColor);
 		YAML::Node columnsNode(YAML::NodeType::Sequence);
 		for (const JFMColumn &column : characteristic.columns)
 		{
@@ -505,6 +507,11 @@ namespace SST::Prototypes::JFM
 		characteristic.temperatureK = readOptionalDouble(characteristicNode, "temperature_K");
 		characteristic.temperatureSource = readOr<std::string>(characteristicNode, "temperature_source", "missing");
 		characteristic.metadata = readStringMap(characteristicNode["metadata"]);
+		if (const auto it = characteristic.metadata.find("plot_color"); it != characteristic.metadata.end())
+		{
+			characteristic.plotColor = ReadPlotColour(it->second);
+			characteristic.metadata.erase(it);
+		}
 
 		for (const YAML::Node &columnNode : characteristicNode["columns"])
 		{

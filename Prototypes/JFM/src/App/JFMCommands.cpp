@@ -1094,12 +1094,13 @@ namespace SST::Prototypes::JFM
 				std::vector<CharacteristicId> ids = workspace->GetSelectedCharacteristicIds();
 				if (auto *value = commandContext.TryGet<std::vector<CharacteristicId>>("characteristic_ids"))
 					ids = *value;
-				const std::string color = contextString(commandContext, "plot_color");
+				const auto color = commandContext.GetCopy<std::optional<sst::ui::plot::Color>>("plot_color");
 				return JFMProjectEditRequest{
 					project,
 					"Set plot color",
 					[ids, color](JFMWorkspaceStore &store, ProjectHandle handle) {
-						(void)store.SetCharacteristicPlotColor(handle, ids, color);
+						if (!color) return Result<void>{color.Error()};
+						(void)store.SetCharacteristicPlotColor(handle, ids, *color);
 						return Result<void>{};
 					}};
 			});

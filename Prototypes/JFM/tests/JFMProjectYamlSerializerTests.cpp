@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <yaml-cpp/yaml.h>
 
 #include "IO/JFMProjectYamlSerializer.hpp"
 
@@ -6,6 +7,31 @@
 
 namespace SST::Prototypes::JFM
 {
+    TEST(JFMProjectYamlSerializerTests, LegacyColourLoadsTypedAndSavesCompatibleMetadata) {
+        JFMProject project;JFMCharacteristicInfo info;info.id=7;info.name="colour";
+        project.characteristics.push_back(info);
+        auto node=JFMProjectYamlSerializer::ToNode(project);
+        node["characteristics"][0]["metadata"]["plot_color"]="0.25,0.5,0.75,1";
+        auto loaded=JFMProjectYamlSerializer::FromNode(node);ASSERT_TRUE(loaded);
+        const auto& curve=loaded->characteristics.front();
+        const std::optional<sst::ui::plot::Color> color=sst::ui::plot::Color{.25f,.5f,.75f,1};
+        EXPECT_EQ(curve.plotColor,color);EXPECT_FALSE(curve.metadata.contains("plot_color"));
+        auto saved=JFMProjectYamlSerializer::ToNode(*loaded);
+        EXPECT_EQ(saved["characteristics"][0]["metadata"]["plot_color"].as<std::string>(),"0.25,0.5,0.75,1");
+        auto round=JFMProjectYamlSerializer::FromNode(saved);ASSERT_TRUE(round);
+        EXPECT_EQ(round->characteristics.front().plotColor,color);
+        loaded->characteristics.front().plotColor.reset();
+        EXPECT_FALSE(JFMProjectYamlSerializer::ToNode(*loaded)["characteristics"][0]["metadata"]["plot_color"]);
+        for (const char* text : {"bad", "2,0,0,1", "nan,0,0,1"}) {
+            node["characteristics"][0]["metadata"]["plot_color"]=text;
+            auto invalid=JFMProjectYamlSerializer::FromNode(node);ASSERT_TRUE(invalid);
+            EXPECT_FALSE(invalid->characteristics.front().plotColor);
+        }
+        node["characteristics"][0]["metadata"]["plot_color"]="0.25,0.5,0.75";
+        auto rgb=JFMProjectYamlSerializer::FromNode(node);ASSERT_TRUE(rgb);
+        EXPECT_EQ(rgb->characteristics.front().plotColor,color);
+    }
+
 	TEST(JFMProjectYamlSerializerTests, RoundTripsMetadataWithoutInlineRawArrays)
 	{
 		JFMProject project;
@@ -42,7 +68,7 @@ namespace SST::Prototypes::JFM
 		characteristic.fit->modelId = characteristic.prefit->modelId;
 		characteristic.fit->status = "completed";
         characteristic.fit->objective={"isc_shift","A",.03,1e-6,.01,4.,12,30};
-        characteristic.fit->fitMethod = "LM→NM"; characteristic.fit->stopReason = "converged";
+        characteristic.fit->fitMethod = "LMÃ¢â€ â€™NM"; characteristic.fit->stopReason = "converged";
         characteristic.fit->accepted = true; characteristic.fit->lmStatus = 3;
 		characteristic.fit->fitRange = characteristic.prefit->fitRange;
 		characteristic.fit->parameters["A"] = JFMParameterEstimate{1.58, 0.01, "simplex_cpu", {}};
@@ -120,7 +146,7 @@ namespace SST::Prototypes::JFM
         const auto &objective=loaded->characteristics.front().fit->objective;
         EXPECT_EQ(objective.mode,"isc_shift"); EXPECT_DOUBLE_EQ(objective.shift,.03);
         EXPECT_DOUBLE_EQ(objective.sigmaAbsolute,1e-6); EXPECT_EQ(objective.linearPoints,12);
-        EXPECT_EQ(loaded->characteristics.front().fit->fitMethod,"LM→NM");
+        EXPECT_EQ(loaded->characteristics.front().fit->fitMethod,"LMÃ¢â€ â€™NM");
         EXPECT_EQ(loaded->characteristics.front().fit->stopReason,"converged");
         EXPECT_TRUE(loaded->characteristics.front().fit->accepted); EXPECT_EQ(loaded->characteristics.front().fit->lmStatus,3);
 		ASSERT_TRUE(loaded->characteristics.front().monteCarlo.has_value());

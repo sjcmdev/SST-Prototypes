@@ -1,5 +1,4 @@
 #include "Core/dspch.hpp"
-#include "sst/plotlab/host/PlotColours.hpp"
 
 #include "Presentation/Panels/ControlPanel.hpp"
 #include "Presentation/JFMFitMonteCarloWidgets.hpp"
@@ -23,16 +22,11 @@ namespace SST::Prototypes::JFM
 {
 	namespace ControlPanelDetail
 	{
-		std::array<float, 4> colorFromMetadata(const JFMCharacteristicInfo &info)
+		std::array<float, 4> characteristicColor(const JFMCharacteristicInfo &info)
 		{
-			if (const auto it = info.metadata.find("plot_color"); it != info.metadata.end())
-			{
-                if(auto c=ReadPlotColour(it->second))return *c;
-			}
-			return {0.95f, 0.45f, 0.08f, 1.0f};
+			return info.plotColor.value_or(sst::ui::plot::Color{0.95f, 0.45f, 0.08f, 1.0f});
 		}
 
-		using SST::WritePlotColour;
 
 		std::optional<double> metadataDouble(const JFMCharacteristicInfo &info, const std::string &key)
 		{
@@ -471,16 +465,22 @@ namespace SST::Prototypes::JFM
 
 	void ControlPanel::RenderColorControls(ProjectHandle project, const std::vector<CharacteristicId> &ids, const JFMCharacteristicInfo &activeInfo)
 	{
-		if (ids.size() == 1)
-			m_ColorDraft = colorFromMetadata(activeInfo);
-		ImGui::ColorEdit4("Color", m_ColorDraft.data(), ImGuiColorEditFlags_NoInputs);
-		ImGui::SameLine();
+		if (project != m_ColorDraftProject || ids != m_ColorDraftIds || activeInfo.plotColor != m_ColorDraftSource)
+        {
+            m_ColorDraftProject = project;
+            m_ColorDraftIds = ids;
+            m_ColorDraftSource = activeInfo.plotColor;
+            m_ColorDraft = characteristicColor(activeInfo);
+        }
+		if (sst::ui::widgets::BeginLabelledRow("Color"))
+			ImGui::ColorEdit4("##color", m_ColorDraft.data(), ImGuiColorEditFlags_NoInputs);
+		sst::ui::widgets::EndLabelledRow();
 		if (ImGui::Button("Apply color"))
 		{
 			CommandContext context;
 			context.Set("project", project);
 			context.Set("characteristic_ids", ids);
-			context.Set("plot_color", WritePlotColour(m_ColorDraft));
+			context.Set("plot_color", std::optional<sst::ui::plot::Color>{m_ColorDraft});
 			Execute(JFMSetPlotColorCommandId, std::move(context));
 		}
 		ImGui::SameLine();
@@ -489,7 +489,7 @@ namespace SST::Prototypes::JFM
 			CommandContext context;
 			context.Set("project", project);
 			context.Set("characteristic_ids", ids);
-			context.Set("plot_color", std::string{});
+			context.Set("plot_color", std::optional<sst::ui::plot::Color>{});
 			Execute(JFMSetPlotColorCommandId, std::move(context));
 		}
 	}

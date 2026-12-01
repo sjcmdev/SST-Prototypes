@@ -1,5 +1,4 @@
 #include "Core/dspch.hpp"
-#include "sst/plotlab/host/PlotColours.hpp"
 
 #include "Presentation/Panels/RawPlotPanel.hpp"
 #include "Presentation/JFMPlotWidgets.hpp"
@@ -34,10 +33,10 @@ namespace SST::Prototypes::JFM
 
 		ImVec4 colorFor(const JFMCharacteristicInfo &info)
 		{
-			if (const auto it = info.metadata.find("plot_color"); it != info.metadata.end())
-			{
-                if(auto c=ReadPlotColour(it->second))return {(*c)[0],(*c)[1],(*c)[2],(*c)[3]};
-			}
+			if (info.plotColor) {
+                const auto& c = *info.plotColor;
+                return {c[0], c[1], c[2], c[3]};
+            }
 			const float hue = static_cast<float>(std::fmod(static_cast<double>((info.id * 37) % 997) / 997.0, 1.0));
 			return ImColor::HSV(hue, 0.78f, 0.96f).Value;
 		}
@@ -146,7 +145,6 @@ namespace SST::Prototypes::JFM
 			return {};
 		}
 
-		using SST::WritePlotColour;
 
 		template <typename Curve>
 		void copyFitRange(const Curve &curve, const JFMFitRange &range, std::vector<double> &x, std::vector<double> &y)
@@ -896,9 +894,9 @@ namespace SST::Prototypes::JFM
 									id,
 									toArray(colorFor(characteristic != records.end() ? characteristic->second.info : fallbackInfo)))
 									.first->second;
-								if (characteristic != records.end() && characteristic->second.info.metadata.find("plot_color") != characteristic->second.info.metadata.end())
-									color = toArray(colorFor(characteristic->second.info));
 								const std::string colorEditKey = std::to_string(area.id) + ":" + group.key + ":" + std::to_string(id);
+                                if (!m_ColorEditBefore.contains(colorEditKey) && characteristic != records.end() && characteristic->second.info.plotColor)
+                                    color = *characteristic->second.info.plotColor;
 								const std::array<float, 4> colorBeforeItem = color;
 								(void)ImGui::ColorEdit4("##color", color.data(), ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel);
 								if (ImGui::IsItemActivated())
@@ -909,7 +907,7 @@ namespace SST::Prototypes::JFM
 									CommandContext context;
 									context.Set("project", area.project);
 									context.Set("characteristic_ids", std::vector<CharacteristicId>{id});
-									context.Set("plot_color", WritePlotColour(editedColor));
+									context.Set("plot_color", std::optional<sst::ui::plot::Color>{editedColor});
 									Execute(JFMSetPlotColorCommandId, std::move(context));
 									if (const auto before = m_ColorEditBefore.find(colorEditKey); before != m_ColorEditBefore.end())
 									{
@@ -917,6 +915,8 @@ namespace SST::Prototypes::JFM
 										m_ColorEditBefore.erase(before);
 									}
 								}
+								if (ImGui::IsItemDeactivated())
+									m_ColorEditBefore.erase(colorEditKey);
 								ImGui::SameLine();
 								bool shown = !containsId(group.hiddenCharacteristicIds, id);
 								if (ImGui::Checkbox("##visible", &shown))
@@ -1103,7 +1103,7 @@ namespace SST::Prototypes::JFM
 							continue;
 						const auto color = group.colors.find(id);
 						const std::array<float, 4> fallbackColor = toArray(colorFor(characteristic->second.info));
-						const bool hasMetadataColor = characteristic->second.info.metadata.find("plot_color") != characteristic->second.info.metadata.end();
+						const bool hasMetadataColor = characteristic->second.info.plotColor.has_value();
 						const ImPlotSpec spec(ImPlotProp_LineColor, toVec4(hasMetadataColor || color == group.colors.end() ? fallbackColor : color->second));
 						ImPlotSpec rawSpec = spec;
 						if (area.hoveredCharacteristicId == id)

@@ -1081,8 +1081,9 @@ namespace SST::Prototypes::JFM
 		return true;
 	}
 
-	bool JFMWorkspaceStore::SetCharacteristicPlotColor(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string color)
+	bool JFMWorkspaceStore::SetCharacteristicPlotColor(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::optional<sst::ui::plot::Color> color)
 	{
+		if (color) sst::ui::plot::ValidatePalette({*color});
 		std::scoped_lock lock(m_Mutex);
 		auto document = findDocumentLocked(handle);
 		if (!document)
@@ -1093,14 +1094,9 @@ namespace SST::Prototypes::JFM
 			auto info = findInfoLocked(document->get(), id);
 			if (!info)
 				continue;
-			if (color.empty())
-			{
-				changed = info->get().metadata.erase("plot_color") > 0 || changed;
+			if (info->get().plotColor == color)
 				continue;
-			}
-			if (info->get().metadata["plot_color"] == color)
-				continue;
-			info->get().metadata["plot_color"] = color;
+			info->get().plotColor = color;
 			changed = true;
 		}
 		if (changed)
@@ -1135,7 +1131,7 @@ namespace SST::Prototypes::JFM
     }
 	bool JFMWorkspaceStore::SetCharacteristicMetadata(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string key, std::string value)
 	{
-		if (key.empty())
+		if (key.empty() || key == "plot_color")
 			return false;
 		std::scoped_lock lock(m_Mutex);
 		auto document = findDocumentLocked(handle);

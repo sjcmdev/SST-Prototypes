@@ -126,7 +126,7 @@ namespace SST::Prototypes::JFM
 		bool SetSeriesShortName(ProjectHandle handle, const std::string &seriesId, std::string shortName);
 		bool SetCharacteristicShortName(const CharacteristicId &id, std::string shortName);
 		bool SetCharacteristicShortName(ProjectHandle handle, const CharacteristicId &id, std::string shortName);
-		bool SetCharacteristicPlotColor(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string color);
+		bool SetCharacteristicPlotColor(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::optional<sst::ui::plot::Color> color);
 		bool SetCharacteristicMetadata(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string key, std::string value);
 		bool SetTemperature(ProjectHandle handle, const std::vector<CharacteristicId> &ids, double temperatureK);
         void RememberAnalysisSettings(JFMCharacteristicRef ref, JFMFitMonteCarloSettings settings, bool monteCarlo, bool tunedStart = false);

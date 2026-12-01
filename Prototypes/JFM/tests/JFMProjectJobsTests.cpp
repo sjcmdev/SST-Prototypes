@@ -885,6 +885,7 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     project.name = root.filename().Utf8();
     JFMCharacteristicInfo info;
     info.id = 1; info.name = "curve";
+    info.plotColor=sst::ui::plot::Color{.25f,.5f,.75f,1};
     info.sourcePath = root / name / "source.dat";
     info.monteCarlo = JFMMonteCarloState{};
     info.monteCarlo->objective={"signed_sigma","A",0.,1e-5,.01,3.,2,0};
@@ -906,7 +907,7 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     JFMProjectBundleSnapshot snapshot; snapshot.project = project;
     JFMMonteCarloResult mc; mc.parameterNames = {"I0","A"}; mc.freeParameterCount = 2; mc.confidenceAvailable = false;
     JFMMonteCarloSample sample; sample.parameters = {1e-10,1.5}; sample.accepted = sample.converged = true;
-    sample.solverConverged = false; sample.stopReason = "max_iter"; sample.fitMethod = "LM→NM";
+    sample.solverConverged = false; sample.stopReason = "max_iter"; sample.fitMethod = "LMÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢NM";
     sample.lmStatus = 0; sample.flatDirections = true; sample.objectiveChiSquared = .125; mc.samples.push_back(sample);
     mc.voltage={0.,.1};mc.idealCurrent={-.03,.02};mc.currentSigma={.00123,.0006};mc.noisyCurrent={-.029,.021};
     snapshot.monteCarloResults.push_back({1,CreateRef<const JFMMonteCarloResult>(mc)});
@@ -920,6 +921,8 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     auto opened = JFMProjectBundleSerializer::Load(bundle);
     ASSERT_TRUE(opened) << opened.Error().technicalDetails;
     EXPECT_EQ(opened->snapshot.project.characteristics[0].monteCarlo->outputPath, bundle / Path("mc/1"));
+    EXPECT_EQ(opened->snapshot.project.characteristics[0].plotColor,info.plotColor);
+    EXPECT_FALSE(opened->snapshot.project.characteristics[0].metadata.contains("plot_color"));
     ASSERT_EQ(opened->snapshot.monteCarloResults.size(),1);
     ASSERT_TRUE(opened->snapshot.monteCarloResults.front().result);
     const auto &roundtrip = *opened->snapshot.monteCarloResults.front().result;
@@ -929,7 +932,7 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     EXPECT_FALSE(roundtrip.confidenceAvailable); ASSERT_EQ(roundtrip.samples.size(),1);
     EXPECT_TRUE(roundtrip.samples.front().accepted); EXPECT_FALSE(roundtrip.samples.front().solverConverged);
     EXPECT_EQ(roundtrip.samples.front().stopReason,"max_iter");
-    EXPECT_EQ(roundtrip.samples.front().fitMethod,"LM→NM"); EXPECT_EQ(roundtrip.samples.front().lmStatus,0);
+    EXPECT_EQ(roundtrip.samples.front().fitMethod,"LMÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢NM"); EXPECT_EQ(roundtrip.samples.front().lmStatus,0);
     EXPECT_TRUE(roundtrip.samples.front().flatDirections); EXPECT_DOUBLE_EQ(roundtrip.samples.front().objectiveChiSquared,.125);
     EXPECT_EQ(roundtrip.noisyCurrent,mc.noisyCurrent);
     std::string fitting;
@@ -946,6 +949,23 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     auto reopened=JFMProjectBundleSerializer::Load(bundle); ASSERT_TRUE(reopened);
     EXPECT_EQ(reopened->snapshot.monteCarloResults[0].result->noisyCurrent,mc.noisyCurrent);
 }
+TEST(JFMProjectJobsTests, NanobindColourKeepsLegacyMetadataAtBindingEdge) {
+#if DS_PYTHON_CAPI_AVAILABLE
+    auto runtime=EnsurePythonRuntimeForBridgeTests();ASSERT_TRUE(runtime);
+    PythonGilAcquireScope gil;ASSERT_TRUE(gil.IsActive());
+    namespace nb=nanobind;
+    auto info=nb::module_::import_("sst_jfm").attr("JFMCharacteristicInfo")();
+    nb::dict metadata;metadata["plot_color"]="0.25,0.5,0.75,1";metadata["sample"]="A";
+    info.attr("metadata")=metadata;
+    const auto& typed=nb::cast<JFMCharacteristicInfo&>(info);
+    EXPECT_EQ(typed.plotColor,(std::optional<sst::ui::plot::Color>{{.25f,.5f,.75f,1}}));
+    EXPECT_FALSE(typed.metadata.contains("plot_color"));EXPECT_EQ(typed.metadata.at("sample"),"A");
+    EXPECT_EQ(nb::cast<std::string>(info.attr("metadata")["plot_color"]),"0.25,0.5,0.75,1");
+    info.attr("plot_color")=nb::none();EXPECT_FALSE(typed.plotColor);
+    EXPECT_FALSE(nb::cast<nb::dict>(info.attr("metadata")).contains("plot_color"));
+#endif
+}
+
 TEST_F(UnicodePaths, EmbeddedPythonPathAndImport) {
 #if DS_PYTHON_CAPI_AVAILABLE
     auto runtime = EnsurePythonRuntimeForBridgeTests();
@@ -995,7 +1015,7 @@ q["current_A"]=[1e-10*math.exp(v/(1.5*1.380649e-23/1.602176634e-19*300.)) for v 
 for method in ("lm", "nm"):
     r=sst_jfm.fit(q,method=method)
     assert r["ok"], r
-    assert r["fit_method"] in (("LM", "LM→NM") if method == "lm" else ("NM",)), r
+    assert r["fit_method"] in (("LM", "LM\u2192NM") if method == "lm" else ("NM",)), r
     assert "I0_A" in r["parameters"] and "ideality_factor" in r["parameters"], r
     json.dumps(r,allow_nan=False)
 

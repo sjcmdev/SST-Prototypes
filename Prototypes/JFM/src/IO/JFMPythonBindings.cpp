@@ -2,6 +2,7 @@
 #include "Core/ScientificRuntime/Python/OperationErrorJson.hpp"
 
 #include "IO/JFMPythonBindings.hpp"
+#include <sst/plotlab/host/PlotColours.hpp>
 #include "IO/JFMNativeDat.hpp"
 #include "IO/JFMImportJob.hpp"
 
@@ -544,7 +545,26 @@ NB_MODULE(sst_jfm, module)
 		.def_rw("columns", &JFMCharacteristicInfo::columns)
 		.def_rw("sweep", &JFMCharacteristicInfo::sweep)
 		.def_rw("qc", &JFMCharacteristicInfo::qc)
-		.def_rw("metadata", &JFMCharacteristicInfo::metadata);
+		.def_prop_rw("plot_color",
+            [](const JFMCharacteristicInfo &info) { return info.plotColor; },
+            [](JFMCharacteristicInfo &info, std::optional<sst::ui::plot::Color> color) {
+                if (color) sst::ui::plot::ValidatePalette({*color});
+                info.plotColor = color;
+            })
+        .def_prop_rw("metadata",
+            [](const JFMCharacteristicInfo &info) {
+                auto metadata = info.metadata;
+                if (info.plotColor) metadata["plot_color"] = SST::WritePlotColour(*info.plotColor);
+                return metadata;
+            },
+            [](JFMCharacteristicInfo &info, std::unordered_map<std::string, std::string> metadata) {
+                info.plotColor.reset();
+                if (const auto it = metadata.find("plot_color"); it != metadata.end()) {
+                    info.plotColor = SST::ReadPlotColour(it->second);
+                    metadata.erase(it);
+                }
+                info.metadata = std::move(metadata);
+            });
 
 	nb::class_<JFMCharacteristicData>(module, "JFMCharacteristicData")
 		.def(nb::init<>())

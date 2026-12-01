@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include "Presentation/Panels/ControlPanel.hpp"
+#include "Presentation/Panels/JFMSettingsPanel.hpp"
 #include "Presentation/JFMPlotDocument.hpp"
 #include "sst/plotlab/host/PlotEditing.hpp"
 #include "Core/EventSystem/BusEventSystem/EventBus.hpp"
@@ -679,4 +681,38 @@ TEST(PlotFormatDefaults, QuantityDefaultIsOneCoreUndoStepAndRedoRestoresIt) {
     ASSERT_TRUE(doc->editUndo->Undo());EXPECT_EQ(plot::DefaultPlotDefaults().roleStyles,before);
     ASSERT_TRUE(doc->editUndo->Redo());EXPECT_EQ(plot::DefaultPlotDefaults().roleStyles.at(edit.text).lineWidthPt,7);
     ASSERT_TRUE(doc->editUndo->Undo());
+}
+
+namespace SST::Prototypes::JFM {
+TEST(JFMUIFix, PlotSettingsUseLeftLabelRowsAtNarrowAndWideWidths) {
+    auto* gui=ImGui::CreateContext();auto* plotContext=ImPlot::CreateContext();
+    auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1400,2400};io.DeltaTime=1.f/60;
+    io.ConfigDebugHighlightIdConflicts=true;io.Fonts->AddFontDefault();io.Fonts->Build();
+    {
+        auto store=CreateRef<JFMWorkspaceStore>();auto bus=CreateRef<EventBus>();
+        auto settings=CreateRef<JFMUserSettingsStore>(Path::FromResolved(std::filesystem::temp_directory_path()/"sst-s0j2-ui"));
+        JFMCharacteristic curve;curve.info.name="colour";curve.data.voltage={0,1};curve.data.current={0,1};
+        store->AddImportedCharacteristics({curve});
+        ControlPanel controls(store,settings,bus,{},{});JFMSettingsPanel defaults(settings);
+        for (float width:{300.f,700.f}) for(int frame=0;frame<3;++frame) {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({width,2000});
+            ImGui::Begin("Settings rows");defaults.RenderContent();
+            for(const char* label:{"Semi-log by default##row","Default scroll out##row","Prefit curve color",
+                    "Default preset##row","Preset name##row","Start color","End color"}) {
+                const auto* table=ImGui::TableFindByID(ImGui::GetID(label));
+                ASSERT_NE(table,nullptr);EXPECT_EQ(table->ColumnsCount,2);
+                EXPECT_LE(table->Columns[0].WorkMaxX,table->Columns[1].WorkMinX);
+            }
+            ImGui::End();
+            ImGui::SetNextWindowPos({width+10,0});ImGui::SetNextWindowSize({width,2200});
+            ImGui::Begin("Control rows");controls.RenderContent();
+            const auto* colour=ImGui::TableFindByID(ImGui::GetID("Color"));
+            ASSERT_NE(colour,nullptr);EXPECT_EQ(colour->ColumnsCount,2);
+            EXPECT_LE(colour->Columns[0].WorkMaxX,colour->Columns[1].WorkMinX);
+            ImGui::End();ImGui::Render();EXPECT_EQ(gui->DebugDrawIdConflictsCount,0);
+        }
+    }
+    ImPlot::DestroyContext(plotContext);ImGui::DestroyContext(gui);
+}
 }

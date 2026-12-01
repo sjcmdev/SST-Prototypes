@@ -2,6 +2,7 @@
 #include "IO/JFMMonteCarloStorage.hpp"
 
 #include "IO/JFMProjectBundleSerializer.hpp"
+#include <sst/plotlab/host/PlotColours.hpp>
 #include "Analysis/JFMFitEngine.hpp"
 
 #include "Core/IO/TextFileIO.hpp"
@@ -665,6 +666,7 @@ namespace SST::Prototypes::JFM
 				node["id"] = info.id;
 				node["name"] = info.name;
 				node["metadata"] = StringMapNode(info.metadata);
+                if (info.plotColor) node["metadata"]["plot_color"] = WritePlotColour(*info.plotColor);
 				if (info.prefit)
 					node["prefit"] = PrefitNode(*info.prefit);
 				if (info.fit)
@@ -699,6 +701,10 @@ namespace SST::Prototypes::JFM
 					continue;
 				JFMCharacteristicInfo &info = *found->second;
 				info.metadata = ReadStringMap(node["metadata"]);
+                if (const auto it=info.metadata.find("plot_color"); it!=info.metadata.end()) {
+                    info.plotColor=ReadPlotColour(it->second);
+                    info.metadata.erase(it);
+                }
 				info.prefit = ReadPrefit(node["prefit"]);
 				info.fit = ReadFit(node["fit"]);
 				info.monteCarlo = ReadMonteCarloState(node["monte_carlo"]);

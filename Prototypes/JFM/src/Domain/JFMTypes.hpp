@@ -4,6 +4,8 @@
 #include "Domain/JFMFitSettings.hpp"
 #include "Core/Utils/Path.hpp"
 
+#include <sst/ui/Plot/Model.hpp>
+
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -315,6 +317,7 @@ namespace SST::Prototypes::JFM
 		JFMSweepInfo sweep;
 		JFMQualityControl qc;
 		std::unordered_map<std::string, std::string> metadata;
+		std::optional<sst::ui::plot::Color> plotColor;
 		JFMImportOptions importOptions;
 		std::optional<JFMPrefitState> prefit;
 		std::optional<JFMFitState> fit;
