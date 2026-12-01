@@ -1,3 +1,4 @@
+newoption { trigger = "gui-tests", description = "Build isolated instrumented GUI test targets (MSVC only)" }
 local function readActivePrototypeName()
     local file = io.open(".sst-prototype", "r")
     if file == nil then
@@ -30,6 +31,12 @@ if _ACTION == "gmake2" then
     outputdir = "%{cfg.buildcfg}-%{cfg.system}-%{cfg.architecture}-gmake2"
 else
     outputdir = "%{cfg.buildcfg}-%{cfg.system}-%{cfg.architecture}"
+end
+
+if _OPTIONS["gui-tests"] then
+    if _ACTION ~= "vs2022" then error("GUI tests require MSVC / vs2022") end
+    outputdir = outputdir .. "-gui-tests"
+    _SST_LIBRARIES_BUILD_ROOT = path.getabsolute("../SST-Libraries/build/gui-tests")
 end
 
 _SST_ROOT = path.getabsolute(".")
@@ -449,3 +456,5 @@ workspace "SSTPrototypes"
     filter {}
 
 
+
+if _OPTIONS["gui-tests"] then include "Core/Testing/gui-tests.premake5.lua" end

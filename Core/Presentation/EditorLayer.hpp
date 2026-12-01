@@ -73,6 +73,9 @@ namespace SST
 		[[nodiscard]] WeakRef<IPanel> FindPanel(PanelId panelId);
 		[[nodiscard]] WeakRef<const IPanel> FindPanel(PanelId panelId) const;
 		void RenderCorePanelMenuItems();
+#ifdef SST_GUI_TESTS
+        const std::vector<Entry>& PanelsForTesting() const { return m_Panels.Entries(); }
+#endif
 		void RegisterMenuRenderer(std::string id, EditorMenuRenderer renderer,
                                   EditorMenuRenderer dialogs = {}, std::function<void()> reset = {});
 		void ShowAbout() { m_ShowAbout = true; }
