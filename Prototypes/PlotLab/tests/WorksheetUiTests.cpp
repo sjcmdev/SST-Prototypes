@@ -16,6 +16,8 @@ using namespace SST;
 using namespace SST::Prototypes::PlotLab;
 namespace SST::Prototypes::PlotLab {
 struct WorkspaceTestAccess {
+    static void OriginFormula(WorkspacePanel& panel,const std::string& value){panel.formulaMode=0;panel.formula=value;}
+    static const auto& CellText(const WorkspacePanel& panel){return panel.cellText;}
     static void ColumnAction(WorkspacePanel& panel,pl::Id sheet,sst::ui::worksheet::ColumnMenuResult action){panel.ColumnAction(sheet,action);}
     static const auto& MetadataColumns(const WorkspacePanel& panel){return panel.metadataColumns;}
     static void CloseDialogs(WorkspacePanel& panel){panel.metadata=panel.remove=panel.copySource=panel.operationsSheet=0;panel.removeColumns.clear();}
@@ -927,4 +929,55 @@ TEST_F(WorksheetUi, FreshNumericColumnPlotsWithAutomaticXWithoutChangingItsDesig
     WorkspaceTestAccess::ColumnAction(panel,sheet,{sst::ui::worksheet::ColumnAction::Plot,plot::SeriesKind::Line});EXPECT_EQ(undo->GetUndoDepth(),depth+1);
     const auto graph=session->selected,curve=doc->project->children(doc->project->children(graph).front()).front();EXPECT_EQ(std::get<pl::Plot>(doc->project->object(curve).data).x,columns[0]);
     EXPECT_EQ(std::get<pl::Column>(doc->project->object(column).data).role,pl::Role::None);ASSERT_TRUE(undo->Undo());EXPECT_FALSE(doc->project->objects().contains(graph));
+}
+
+TEST_F(WorksheetUi, WorksheetCtrlEnterAcceptsOriginEditor) {
+    WorkspaceTestAccess::SelectColumn(panel,sheet,columns[1]);Key(ImGuiKey_Q,true,false,true);
+    WorkspaceTestAccess::OriginFormula(panel,"sin(col(A))");Frame(true);Frame(true);
+    Key(ImGuiKey_Enter,true,false,true);
+    EXPECT_FALSE(WorkspaceTestAccess::ValuesDialog(panel) && WorkspaceTestAccess::DialogColumn(panel));
+    doc->project->recompute().wait();
+    const auto& c=std::get<pl::Column>(doc->project->object(columns[1]).data);
+    ASSERT_TRUE(c.formula);EXPECT_NEAR(std::get<std::vector<double>>(c.values)[0],std::sin(1.0),1e-12);
+}
+TEST_F(WorksheetUi, WorksheetSingleClickTypingEnterTabF2AndEscape) {
+    WorkspaceTestAccess::SelectCell(panel,sheet,columns[1],rows[0]);Frame();
+    ImGui::SetWindowFocus("Worksheet test");
+    ImGui::GetIO().AddInputCharactersUTF8("17");Frame();Frame();
+    EXPECT_EQ(WorkspaceTestAccess::CellText(panel),"17")<<"active="<<GImGui->ActiveId<<" popup="<<GImGui->OpenPopupStack.Size<<" focus="<<(GImGui->NavWindow?GImGui->NavWindow->Name:"");
+    Key(ImGuiKey_Enter);Frame();
+    auto values=[&]()->const auto&{return std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values);};
+    EXPECT_EQ(values()[0],17);EXPECT_EQ(WorkspaceTestAccess::View(panel,sheet).row,rows[1]);
+    Key(ImGuiKey_F2);ImGui::GetIO().AddInputCharactersUTF8("9");Frame();Key(ImGuiKey_Escape);Frame();EXPECT_EQ(values()[1],2);
+    ImGui::GetIO().AddInputCharactersUTF8("23");Frame();Frame();Key(ImGuiKey_Tab);Frame();EXPECT_EQ(values()[1],23);EXPECT_EQ(WorkspaceTestAccess::View(panel,sheet).column,columns[2]);
+}
+TEST_F(WorksheetUi, WorksheetMultiColumnRoleFormatClearUndo) {
+    using A=sst::ui::worksheet::ColumnAction;
+    WorkspaceTestAccess::SelectColumn(panel,sheet,columns[0]);WorkspaceTestAccess::SelectColumn(panel,sheet,columns[2],true);
+    ASSERT_EQ(WorkspaceTestAccess::View(panel,sheet).columns.size(),3u);
+    auto depth=undo->GetUndoDepth();WorkspaceTestAccess::ColumnAction(panel,sheet,{A::Y});EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+    for(auto id:columns)EXPECT_EQ(std::get<pl::Column>(doc->project->object(id).data).role,pl::Role::Y);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<pl::Column>(doc->project->object(columns[0]).data).role,pl::Role::X);
+    WorkspaceTestAccess::SelectColumn(panel,sheet,columns[0]);WorkspaceTestAccess::SelectColumn(panel,sheet,columns[2],false,true);
+    depth=undo->GetUndoDepth();WorkspaceTestAccess::ColumnAction(panel,sheet,{A::Clear});EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+    EXPECT_TRUE(std::isnan(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[0]).data).values)[0]));
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[0],1);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[0]).data).values)[0],1);
+}
+TEST_F(WorksheetUi, WorksheetFillHandleDragKeepsSelectionAndOneUndo) {
+    doc->Execute(doc->project->setCells(columns[1],0,std::vector<double>{1,2,0,0,0}));
+    WorkspaceTestAccess::SelectCell(panel,sheet,columns[1],rows[0]);
+    WorkspaceTestAccess::SelectCell(panel,sheet,columns[1],rows[1],true);Frame();Frame();
+    auto* table=Table();ASSERT_NE(table,nullptr);
+    const float h=table->RowPosY2-table->RowPosY1;
+    const float top=table->RowPosY1-h*static_cast<float>(rows.size()-1);
+    auto& io=ImGui::GetIO();
+    const auto width=table->Columns[2].WidthGiven;
+    io.AddMousePosEvent(table->Columns[2].MaxX-13,top+2*h-3);Frame();
+    const auto depth=undo->GetUndoDepth();io.AddMouseButtonEvent(0,true);Frame();
+    io.AddMousePosEvent((table->Columns[2].MinX+table->Columns[2].MaxX)/2,top+4.5f*h);Frame();
+    io.AddMouseButtonEvent(0,false);Frame();Frame();
+    EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+    EXPECT_NEAR(table->Columns[2].WidthGiven,width,.1f);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values),(std::vector<double>{1,2,3,4,5}));
 }

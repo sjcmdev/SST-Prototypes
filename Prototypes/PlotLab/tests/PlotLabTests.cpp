@@ -1034,3 +1034,68 @@ TEST_F(PlotLabApp, LayoutSelectionDoesNotSplitGestureUndoAndLayerViewsSurviveReo
     ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));
     EXPECT_EQ(doc.SnapshotGraph(graph)->ranges.minX,2);EXPECT_EQ(doc.SnapshotGraph(graph)->layers.front()->ranges.minX,.2);
 }
+
+TEST_F(PlotLabApp, WorksheetFormulaLengthResizesAndPadsInOneUndo) {
+    ASSERT_TRUE(TestPython().Start());doc.TrustPython();
+    const auto oldRows=std::get<pl::Worksheet>(doc.project->object(sheet).data).rows;
+    PythonRequest request;request.action=PythonAction::Formula;request.column=y;request.worksheet=sheet;request.source="np.arange(8)";
+    const auto result=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(result.ok)<<result.error;
+    EXPECT_NE(result.output.find("Extended to 8 rows (Undo)."),std::string::npos);
+    doc.project->recompute().wait();ASSERT_EQ(Values(y).size(),8u);EXPECT_EQ(Values(y)[7],7);
+    EXPECT_EQ(undo->GetUndoDepth(),1);ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(sheet).data).rows,oldRows);
+    request.source="np.array([42.0])";
+    const auto shorter=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(shorter.ok)<<shorter.error;doc.project->recompute().wait();
+    ASSERT_EQ(Values(y).size(),3u);EXPECT_EQ(Values(y)[0],42);EXPECT_TRUE(std::isnan(Values(y)[1]));
+    request.source="np.sin(";
+    const auto invalid=doc.WaitPython(doc.SubmitPython(request));EXPECT_FALSE(invalid.ok);EXPECT_NE(invalid.error.find("position"),std::string::npos);EXPECT_EQ(invalid.error.find("Traceback"),std::string::npos);
+}
+TEST_F(PlotLabApp, WorksheetOriginMathStableReferencesAndPositions) {
+    for(const auto& [expression,expected]:std::vector<std::pair<std::string,double>>{
+        {"sin(pi/2)+cos(0)+tan(0)",2},{"asin(1)+acos(1)+atan(0)",std::asin(1.0)},
+        {"exp(ln(2))+log(exp(1))+log10(100)+sqrt(4)+abs(-3)+pow(2,3)+2^3",26},
+        {"mean(col(X))+sum(col(X))+min(col(X))+max(col(X))+i",13},
+        {"sin(col("+std::to_string(x)+"))",std::sin(1.0)}}) {
+        pl::Formula f;f.expression=expression;doc.SetColumnValues(y,f);doc.project->recompute().wait();
+        ASSERT_EQ(doc.project->recomputeInfo(y).state,pl::RecomputeState::Clean)<<doc.project->recomputeInfo(y).diagnostic;
+        EXPECT_NEAR(Values(y)[0],expected,1e-12)<<expression;
+    }
+    pl::Formula bad;bad.expression="2 + missing_fun(col(X))";
+    try{doc.SetColumnValues(y,bad);FAIL();}catch(const std::exception& e){EXPECT_NE(std::string(e.what()).find("missing_fun"),std::string::npos);EXPECT_NE(std::string(e.what()).find("position 5"),std::string::npos);}
+}
+TEST_F(PlotLabApp, WorksheetCellDependenciesCyclesPersistenceAndUndo) {
+    doc.WorksheetCommand(pl::SetCellFormula{y,0,"=A1*2"});
+    doc.WorksheetCommand(pl::SetCellFormula{y,1,"=B1+3"});
+    EXPECT_EQ(Values(y)[1],5);
+    doc.Execute(doc.project->setCells(x,0,std::vector<double>{10}));EXPECT_EQ(Values(y)[0],20);EXPECT_EQ(Values(y)[1],23);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[1],5);
+    EXPECT_THROW(doc.WorksheetCommand(pl::SetCellFormula{y,0,"=B2+1"}),std::invalid_argument);
+    EXPECT_EQ(Values(y)[0],2);EXPECT_EQ(Values(y)[1],5);
+    auto loaded=pl::Project::fromJson(doc.project->toJson());
+    loaded.setCells(x,0,std::vector<double>{4}).apply(loaded);
+    const auto& column=std::get<pl::Column>(loaded.object(y).data);
+    EXPECT_EQ(column.cellFormulas.size(),2u);EXPECT_EQ(std::get<std::vector<double>>(column.values)[1],11);
+    doc.Execute(doc.project->setCells(y,0,std::vector<double>{7}));EXPECT_EQ(Values(y)[1],10);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[0],2);EXPECT_EQ(Values(y)[1],5);
+}
+TEST_F(PlotLabApp, WorksheetFillStepCopyRightAndUndo) {
+    doc.Execute(doc.project->setCells(y,0,std::vector<double>{2,5,0}));undo->Clear();
+    doc.Execute(doc.project->fillCells(sheet,{y},0,1,y,2));EXPECT_EQ(Values(y)[2],8);EXPECT_EQ(undo->GetUndoDepth(),1);ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[2],0);
+    doc.Execute(doc.project->fillCells(sheet,{y},0,1,y,2,true));EXPECT_EQ(Values(y)[2],2);ASSERT_TRUE(undo->Undo());
+    doc.Execute(doc.project->fillCells(sheet,{x},0,0,x,2));EXPECT_EQ(Values(x),(std::vector<double>{1,1,1}));ASSERT_TRUE(undo->Undo());
+    const auto z=doc.AddColumn(sheet);doc.Execute(doc.project->fillCells(sheet,{x,y},0,0,z,0));EXPECT_EQ(Values(z)[0],3);
+}
+TEST_F(PlotLabApp, WorksheetMixedCellAndPythonFormulasRetainDefinitionSnapshots) {
+    ASSERT_TRUE(TestPython().Start());doc.TrustPython();
+    doc.WorksheetCommand(pl::SetCellFormula{y,0,"=A1*2"});
+    doc.WorksheetCommand(pl::SetCellFormula{y,1,"=B1+3"});
+    const auto z=doc.AddColumn(sheet);
+    PythonRequest request;request.action=PythonAction::Formula;request.column=z;request.worksheet=sheet;request.source="np.arange(8)";
+    const auto result=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(result.ok)<<result.error;
+    doc.project->recompute().wait();
+    for(int value=1;value<=20;++value) {
+        doc.Execute(doc.project->setCells(x,0,std::vector<double>{static_cast<double>(value)}));
+        doc.project->recompute().wait();
+        EXPECT_EQ(Values(y)[0],2*value);EXPECT_EQ(Values(y)[1],2*value+3);
+        EXPECT_EQ(std::get<pl::Column>(doc.project->object(y).data).cellFormulas.size(),2u);
+    }
+}

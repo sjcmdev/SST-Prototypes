@@ -398,6 +398,7 @@ namespace SST::Prototypes::PlotLab
                         for (const auto &[name, input] : c->formula->bindings) dependent |= remove.contains(input);
                         for (auto input:c->formula->scriptInputs) dependent |= remove.contains(input);
                     }
+                    for(const auto& [row,formula]:c->cellFormulas)for(const auto& [token,input]:formula.bindings)dependent |= remove.contains(input);
                 }
                 if (dependent)
                     changed |= remove.insert(key).second;
@@ -428,6 +429,7 @@ namespace SST::Prototypes::PlotLab
         {
             auto o = project->object(column);
             auto &c = std::get<pl::Column>(o.data);
+            if(eraseRow)c.cellFormulas.erase(std::get<pl::Worksheet>(project->object(id).data).rows[*eraseRow]);
             std::visit(
                 [&](auto &values)
                 {

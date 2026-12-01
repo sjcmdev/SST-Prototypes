@@ -189,8 +189,8 @@ def formula(backend, source, worksheet, rows, bindings, cancelled=lambda: False,
                 values = np.asarray(result, dtype=float)
                 if values.ndim == 0:
                     values = np.full(rows, values.item())
-                if values.ndim != 1 or len(values) != rows:
-                    raise ValueError(f"Expected {rows} results, got shape {values.shape}")
+                if values.ndim != 1:
+                    raise ValueError(f"Expected a scalar or one-dimensional array, got shape {values.shape}")
         bad = np.flatnonzero(np.isinf(values))
         if len(bad):
             raise PythonError(f"Nonfinite result at row {int(bad[0]) + 1}", row=int(bad[0]) + 1)
@@ -223,7 +223,8 @@ def formula(backend, source, worksheet, rows, bindings, cancelled=lambda: False,
             if tb.tb_frame.f_code.co_filename == "<PlotLab formula>":
                 line = tb.tb_lineno
             tb = tb.tb_next
-        raise PythonError(f"{e}" + (f" at line {line}" if line else " at row 1"), line=line or 0, row=0 if line else 1) from e
+        position = getattr(e, "offset", None)
+        raise PythonError(f"{e}" + (f" at line {line}, position {position or 1}" if line else " at position 1"), line=line or 0, row=0 if line else 1) from e
     finally:
         current_project.reset(token)
 

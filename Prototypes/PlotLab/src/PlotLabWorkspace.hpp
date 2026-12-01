@@ -120,6 +120,10 @@ namespace SST::Prototypes::PlotLab
         void BeginGraphDialog(pl::Id graph = 0, pl::Id sheet = 0);
         void AddAvailablePlots();
         std::string name, units, longName, formula, comments, parameterName, cellText;
+        bool fillDragging=false;
+        int cellFocusFrames=0;
+        pl::Id fillColumn=0;
+        std::size_t fillRow=0;
         int displayMode = 0, displayDigits = 6;
         int rowFrom = 1, rowTo = 0, recalculate = 1;
         int formulaMode = 0;

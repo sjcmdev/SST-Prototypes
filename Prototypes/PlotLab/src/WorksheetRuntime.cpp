@@ -321,10 +321,16 @@ public:
                 formula=request.formula;formula.expression=request.source;formula.language=pl::FormulaLanguage::Python;
                 const auto& previous=std::get<pl::Column>(snapshot->object(target).data).formula;
                 if(previous && previous->language==pl::FormulaLanguage::Python)formula.parameterBindings=previous->parameterBindings;
-                auto [values,reads,references]=Evaluate(snapshot->objects(),request.worksheet,formula,context.GetStopToken(),request.timeoutSeconds,20,snapshot.get());
+                auto [values,reads,references]=Evaluate(snapshot->objects(),request.worksheet,formula,context.GetStopToken(),request.timeoutSeconds,request.action==PythonAction::Preview?20:0,snapshot.get());
                 formula.bindings=std::move(reads);formula.parameterBindings=std::move(references);formula.bindingDiagnostic.clear();
                 result.preview.assign(values.begin(),values.begin()+std::min(values.size(),std::size_t{20}));
                 if(request.action==PythonAction::Formula) {
+                    const auto rows=std::get<pl::Worksheet>(snapshot->object(request.worksheet).data).rows.size();
+                    if(values.size()>rows) {
+                        evaluator.recordedOperations=&operations;
+                        evaluator.GrowRows(request.worksheet,values.size());
+                        result.output="Extended to "+std::to_string(values.size())+" rows (Undo).";
+                    } else if(values.size()<rows) result.output=std::to_string(values.size())+" values; remaining rows: NaN.";
                     auto operation=snapshot->worksheetEdit(pl::SetColumnValues{target,formula,false});
                     // Publication needs an unapplied copy on the model-owner thread.
                     operations.push_back(operation);operation.apply(*snapshot);
@@ -333,7 +339,7 @@ public:
             }
             context.ThrowIfCancellationRequested();result.ok=true;
         } catch(const nb::python_error& error) {
-            result.error=error.what();
+            result.error=nb::cast<std::string>(nb::str(error.value()));
             // Keep the native editor line jump independent of traceback formatting.
             try {
                 auto value=error.value();if(nb::hasattr(value,"lineno") && !value.attr("lineno").is_none())result.line=nb::cast<int>(value.attr("lineno"));
@@ -587,6 +593,8 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
         .def_prop_ro("undo_depth",[](Document& d){return d.undo->GetUndoDepth();})
         .def("run_python",[](Document& d,const std::string& source,pl::Id sheet,double timeout,const std::map<std::string,double>& parameters){PythonRequest r;r.source=source;r.worksheet=sheet;r.timeoutSeconds=timeout;r.parameters=parameters;return d.WaitPython(d.SubmitPython(std::move(r)));},nb::arg("source"),nb::arg("worksheet_id"),nb::arg("timeout_s")=5,nb::arg("parameters")=std::map<std::string,double>{})
         .def("console",[](Document& d,const std::string& source,pl::Id sheet){PythonRequest r;r.action=PythonAction::Console;r.source=source;r.worksheet=sheet;return d.WaitPython(d.SubmitPython(std::move(r)));})
+        .def("set_cell_formula",[](Document& d,pl::Id id,std::size_t row,const std::string& source){d.WorksheetCommand(pl::SetCellFormula{id,row,source});})
+        .def("fill_cells",[](Document& d,pl::Id sheet,const std::vector<pl::Id>& columns,std::size_t first,std::size_t last,pl::Id target,std::size_t row,bool copy){d.Execute(d.project->fillCells(sheet,columns,first,last,target,row,copy));})
         .def("set_formula",[](Document& d,pl::Id id,const std::string& source,const std::string& mode,const std::string& recalculate){
             pl::Formula f;f.expression=source;const std::vector<std::string> modes={"None","Auto","Manual"};auto it=std::find(modes.begin(),modes.end(),recalculate);if(it==modes.end())throw std::invalid_argument("Invalid recalculate mode");f.recalculate=static_cast<pl::RecalculateMode>(it-modes.begin());
             if(mode=="origin"){d.SetColumnValues(id,std::move(f));return PythonResult{false,true};}
