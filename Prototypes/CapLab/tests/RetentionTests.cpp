@@ -70,3 +70,11 @@ TEST(CapLabRetention, FailedStreamingSavePreservesDestination) {
     ASSERT_TRUE(TextFileIO::Load(path,text,error));EXPECT_EQ(text,"original");
     std::filesystem::remove(path.Native());
 }
+
+TEST(PrototypePython, RuntimeRestartsWithoutAnOwnedGil) {
+    RegisterPrototypePythonModule();PythonInterpreter interpreter;
+    ASSERT_TRUE(interpreter.Start());EXPECT_FALSE(PyGILState_Check());
+    interpreter.Stop();
+    ASSERT_TRUE(interpreter.Start());EXPECT_FALSE(PyGILState_Check());
+    EXPECT_TRUE(PythonInterpreter::IsRuntimeInitialized());
+}

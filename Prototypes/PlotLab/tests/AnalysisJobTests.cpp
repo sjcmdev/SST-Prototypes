@@ -1,5 +1,7 @@
 #include "AnalysisJobs.hpp"
 #include "AnalysisPanel.hpp"
+#include <sst/plotlab/PlotEditing.hpp>
+#include <sst/plotlab/host/PlotEditingPython.hpp>
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
@@ -40,9 +42,9 @@ TEST_F(PlotGapAnalysisJobs, CoreCommandSharedPoolTypedParityAndOneAcceptUndo) {
     std::cout<<"ANALYSIS copied_source_numeric_bytes="<<actual.copiedInputBytes<<" snapshot_numeric_bytes="<<result->snapshotNumericCopiedBytes<<" mask_bytes="<<result->maskCopiedBytes<<'\n';
     EXPECT_NE(std::find(commandsSeen.begin(),commandsSeen.end(),"plotlab.analysis.run"),commandsSeen.end());
     for(int i=0;i<100;++i)EXPECT_EQ(analysis.Poll().preview.get(),result.get());
-    analysis.Accept();EXPECT_EQ(undo->GetUndoDepth(),1);ASSERT_EQ(analysis.Status().outputWorksheets.size(),2);
+    analysis.Accept();EXPECT_EQ(undo->GetUndoDepth(),1);ASSERT_EQ(analysis.Status().outputWorksheets.size(),3);
     const auto output=analysis.Status().outputWorksheets.front();const auto rows=std::get<pl::Worksheet>(doc.project->object(output).data).rows;
-    const auto values=doc.project->children(output);EXPECT_EQ(analysis.Status().publishedCopiedBytes,160);EXPECT_TRUE(actual.normalizedResiduals.empty());
+    const auto values=doc.project->children(output);EXPECT_EQ(analysis.Status().publishedCopiedBytes,4968);EXPECT_TRUE(actual.normalizedResiduals.empty());
     ASSERT_TRUE(undo->Undo());EXPECT_THROW(doc.project->object(output),std::exception);ASSERT_TRUE(undo->Redo());
     EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(output).data).rows,rows);EXPECT_EQ(doc.project->children(output),values);
     std::cout<<"ANALYSIS publication_copy_bytes="<<analysis.Status().publishedCopiedBytes<<'\n';
@@ -63,7 +65,7 @@ TEST_F(PlotGapAnalysisJobs, PreviewCannotBeAcceptedAndBatchKeepsMixedStatusIds) 
     analysis.SubmitBatch({{"good",recipe},{"bad",bad}});ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);
     const auto result=analysis.Status().preview;ASSERT_EQ(result->items.size(),2);EXPECT_EQ(result->items[0].id,"good");EXPECT_TRUE(result->items[0].result->ok());
     EXPECT_EQ(result->items[1].id,"bad");EXPECT_EQ(result->items[1].recipeId,"bad-recipe");EXPECT_EQ(result->items[1].result->error,pl::AnalysisError::InsufficientPoints);
-    analysis.Accept();EXPECT_EQ(analysis.Status().outputWorksheets.size(),2);EXPECT_EQ(undo->GetUndoDepth(),1);
+    analysis.Accept();EXPECT_EQ(analysis.Status().outputWorksheets.size(),3);EXPECT_EQ(undo->GetUndoDepth(),1);
 }
 TEST_F(PlotGapAnalysisJobs, EmptyModelDiagnosticKeepsLastResultAndReportsFailure) {
     analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);const auto previous=analysis.Status().preview;
@@ -117,7 +119,7 @@ TEST_F(PlotGapAnalysisJobs, AcceptedWorksheetSaveReopenKeepsIdsAndProvenance) {
         EXPECT_EQ(saved.source.at("analysis.recipe_id"),recipe.id);EXPECT_EQ(saved.source.at("analysis.model_id"),"linear");
     }
     EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(recipe.worksheet).data).rows,sourceRows);
-    const auto& summary=std::get<pl::Worksheet>(doc.project->object(sheets[1]).data);EXPECT_EQ(summary.rows.size(),1);
+    const auto& summary=std::get<pl::Worksheet>(doc.project->object(sheets.back()).data);EXPECT_EQ(summary.rows.size(),1);
     std::filesystem::remove(file);
 }
 TEST_F(PlotGapAnalysisJobs, HeadlessPanelKeepsPreviewAndHasNoIdConflicts) {
@@ -165,4 +167,49 @@ TEST_F(PlotGapAnalysisJobs, GlobalEditorPreservesDatasetIdentitiesWithinOneWorks
     recipe.settings.parameters=pl::defaultAnalysisParameters(recipe.settings,"s","V");recipe.globalInputs={{"330K",recipe.worksheet,recipe.xColumn,recipe.yColumn,0,{}},{"350K",recipe.worksheet,recipe.xColumn,recipe.yColumn,0,{}}};recipe.autoPreview=false;
     AnalysisPanel panel{analysis};panel.SetRecipe(recipe);panel.OpenGlobal();
     for(int frame=0;frame<4;++frame){ImGui::NewFrame();panel.Draw();ImGui::Render();EXPECT_EQ(panel.Recipe(),recipe);EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);}
+}
+
+TEST_F(PlotGapAnalysisJobs, RecalculateUpdatesExistingReport) {
+    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);analysis.Accept();
+    const auto report=analysis.Status().outputWorksheets.back();pl::Id intercept=0;
+    for(auto id:doc.project->children(report))if(doc.project->object(id).name=="intercept")intercept=id;
+    ASSERT_NE(intercept,0);doc.SetValues(recipe.yColumn,std::vector<double>{4,7,10,13});
+    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);
+    EXPECT_NEAR(std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(intercept).data).values)[0],4,1e-10);
+    EXPECT_EQ(analysis.Poll().stage,AnalysisStage::PreviewReady);
+}
+
+TEST_F(PlotGapAnalysisJobs, LaptopAllOperationEditorsHaveUniqueIds) {
+    ImGui::CreateContext();ImPlot::CreateContext();struct Cleanup{~Cleanup(){ImPlot::DestroyContext();ImGui::DestroyContext();}} cleanup;
+    auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1366,768};io.DeltaTime=1.f/60;io.BackendFlags|=ImGuiBackendFlags_RendererHasTextures;io.ConfigDebugHighlightIdConflicts=true;
+    AnalysisPanel panel{analysis};recipe.autoPreview=false;
+    for(int op=0;op<static_cast<int>(std::size(pl::scientificOperationIds));++op){recipe.settings={};recipe.settings.operation=static_cast<pl::ScientificOperation>(op);panel.SetRecipe(recipe);
+        for(int frame=0;frame<3;++frame){ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({1280,720});panel.Draw();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0)<<op;}
+    }
+}
+
+TEST_F(PlotGapAnalysisJobs, AcceptGraphBandsAnnotationOneUndoAndSaveLoad) {
+    recipe.settings.drawing.confidence=recipe.settings.drawing.prediction=true;
+    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady)<<analysis.Status().message;
+    const auto original=doc.project->objects().size();analysis.Accept();ASSERT_EQ(undo->GetUndoDepth(),1);
+    pl::Id graph=0,layer=0;int bands=0;
+    for(const auto& [id,object]:doc.project->objects()) {
+        if(std::holds_alternative<pl::Graph>(object->data))graph=id;
+        if(std::holds_alternative<pl::Layer>(object->data))layer=id;
+        if(const auto* series=std::get_if<pl::Plot>(&object->data);series && series->kind==pl::plot::SeriesKind::ErrorBand)++bands;
+    }
+    ASSERT_NE(graph,0);ASSERT_NE(layer,0);EXPECT_EQ(bands,2);
+    const auto notes=std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations;ASSERT_EQ(notes.size(),1);
+    EXPECT_NE(notes[0].text.find("intercept = "),std::string::npos);EXPECT_NE(notes[0].text.find("[V]"),std::string::npos);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->objects().size(),original);EXPECT_THROW(doc.project->object(graph),std::out_of_range);
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations,notes);
+    const auto edit=SST::PlotEditingPython::Decode({{"action","annotation"},{"annotation_index",0},{"x_axis_value",1},{"y_axis_value",5},{"text","Owner-edited fit parameters"}},*doc.project,layer);
+    doc.Execute(pl::editPlot(*doc.project,layer,edit));ASSERT_TRUE(undo->Undo());
+    EXPECT_EQ(std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations,notes);ASSERT_TRUE(undo->Redo());
+    const auto file=std::filesystem::temp_directory_path()/("fx1b-fit-"+std::to_string(doc.project->id())+".plotlab");
+    doc.Save(file);doc.Open(file);std::filesystem::remove(file);
+    EXPECT_EQ(std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations,(std::vector<pl::plot::Annotation>{edit.annotation}));
+    EXPECT_TRUE(std::holds_alternative<pl::Graph>(doc.project->object(graph).data));
+    int savedBands=0;for(auto id:doc.project->children(layer))if(std::get<pl::Plot>(doc.project->object(id).data).kind==pl::plot::SeriesKind::ErrorBand)++savedBands;
+    EXPECT_EQ(savedBands,2);
 }

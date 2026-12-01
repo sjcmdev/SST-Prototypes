@@ -1,5 +1,5 @@
 #include "Core/dspch.hpp"
-#include "Core/Presentation/PlotColours.hpp"
+#include "sst/plotlab/host/PlotColours.hpp"
 
 #include "Presentation/Panels/ControlPanel.hpp"
 #include "Presentation/JFMFitMonteCarloWidgets.hpp"

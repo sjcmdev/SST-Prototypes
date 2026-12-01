@@ -71,7 +71,7 @@ namespace SST
 				"python.embed.initialize_failed");
 		}
 
-		m_MainThreadState = PyEval_SaveThread();
+		m_MainThreadState = PyGILState_Check() ? PyEval_SaveThread() : PyGILState_GetThisThreadState();
 		g_PythonRuntimeThreadState = m_MainThreadState;
 		if (m_MainThreadState == nullptr)
 		{

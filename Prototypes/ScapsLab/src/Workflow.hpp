@@ -9,6 +9,9 @@
 #include <deque>
 #include <set>
 #include <scaps_core/device_project.hpp>
+#include <sst/plotlab/PlotEditing.hpp>
+#include "sst/plotlab/host/NativeGraph.hpp"
+#include "Core/Presentation/Panels/WindowWorkspace.hpp"
 namespace SST::ScapsLab {
 using Json = nlohmann::json;
 Json ReadProject(const std::string &path);
@@ -19,13 +22,20 @@ const Json &PointAtBias(const Json &sweep,const Json &band,int selected);
 void ChangeSheetDistribution(Json &defect,const std::string &shape,const std::string &convention);
 class Operation final : public IJob {
 public:
+    std::optional<ProjectWindowSession> windowSession;
+    std::map<std::string,std::map<std::string,NativeGraphState>> plotViews;
+    std::map<std::string,sst::ui::plot::ExportOptions> exportSettings;
     Json document, request, output, acResults, workspace;
+    Ref<sst::plotlab::Project> plotSettings;
     Operation(Json d, Json r) : document(std::move(d)), request(std::move(r)) {}
     std::string GetName() const override { return "ScapsLab " + request.at("operation").get<std::string>(); }
     std::string GetType() const override { return "scapslab.operation"; }
     void Execute(JobContext &context) override;
 };
 struct DeviceState {
+    std::uint64_t plotGeneration=0;
+    std::map<std::string,NativeGraphState> plotViews;
+    std::optional<sst::ui::plot::ExportOptions> exportSettings;
     std::string id, name, description, status = "no results";
     Json colour = Json::array({0.25, 0.65, 0.95, 1.0});
     Json document, bandResult = Json::object(), result = Json::object(), acResults = Json::object();
@@ -33,6 +43,7 @@ struct DeviceState {
     bool dirty = false, metadataDirty = false, needsBand = false, needsRecalculate = false;
     double biasVoltage_V = 0;
     int selectedLayer = 0, selectedInterface = -1, selectedBias = 0;
+    std::uint64_t plotDataRevision = 0;
     std::chrono::steady_clock::time_point changedAt;
 };
 struct Project {
@@ -49,6 +60,7 @@ Json UnpackResults(const Json &value);
 std::string WorkspaceText(const Json &workspace);
 class Workflow final : public Layer {
 public:
+    WeakRef<WindowWorkspace> windows;
     explicit Workflow(Ref<JobSystem> jobs, Ref<CommandRegistry> registry = {});
     ~Workflow() override;
     Workflow(const Workflow &) = delete;
@@ -70,6 +82,11 @@ public:
     bool autoRecalculateBand = false, autoRecalculate = false, interacting = false, focusLayers = false;
     bool dirty = false, projectDirty = false, preferProjectUndo = false;
     UndoStack projectUndo;
+    Ref<sst::plotlab::Project> plotSettings = CreateRef<sst::plotlab::Project>("ScapsLab axes");
+    Ref<CommandRegistry> plotCommands = CreateRef<CommandRegistry>();
+    Result<void> EditPlot(sst::plotlab::Id layer, const sst::ui::plot::PlotEdit& edit);
+    Result<void> ApplyHistory(bool redo);
+    sst::plotlab::Id PlotLayer(const std::string& key);
     std::deque<Json> edits;
     std::deque<std::string> runQueue;
     Json batchResponse;

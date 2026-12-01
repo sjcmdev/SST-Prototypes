@@ -17,6 +17,8 @@
 #include "Events/JFMEvents.hpp"
 #include "Presentation/Panels/IPanel.hpp"
 #include "Workspace/JFMWorkspaceStore.hpp"
+#include "Presentation/JFMPlotDocument.hpp"
+#include "sst/plotlab/host/NativeGraph.hpp"
 
 namespace SST
 {
@@ -102,6 +104,7 @@ namespace SST::Prototypes::JFM
 		void renderCustomVariables();
 		void renderVariablePreviewTable() const;
 		void renderPreviewPlot(const char *plotId, float plotHeight) const;
+        void bindPublicationExport(const char*, NativeSnapshotSource) const;
 		void renderPreviewWindow();
 		void renderAnalysisTab(bool fitMode);
 		void renderAnalysisTree(const JFMProject &project);
@@ -129,6 +132,8 @@ namespace SST::Prototypes::JFM
 		Ref<EventBus> m_EventBus;
 		Ref<JFMWorkspaceStore> m_Store;
 		Ref<JFMImportDialogState> m_State;
+        Ref<JFMPlotDocument> m_ExportDocument = CreateRef<JFMPlotDocument>();
+        mutable std::map<std::string, NativeGraphState> m_ExportViews;
 		Ref<JFMUserSettingsStore> m_Settings;
 		WeakRef<CommandRegistry> m_CommandRegistry;
 		WeakRef<UndoStack> m_UndoStack;

@@ -8,6 +8,7 @@ namespace SST {
 enum class CrashProbeMode { Native, Terminate, Signal, Wait };
 [[nodiscard]] Path DiagnosticsDirectory();
 void InitializeLocalDiagnostics();
+void RotateApplicationLog(const Path& directory);
 void FinishLocalDiagnostics();
 void CaptureLocalCrash(void* exceptionPointers = nullptr) noexcept;
 [[nodiscard]] std::vector<Path> PreviousInterruptedSessions();

@@ -173,3 +173,13 @@ TEST(ProfessionalBuildInfo, ContainsVersionAndContentHashesWithoutPaths) {
     EXPECT_NE(b.dependencySha256.find("spdlog="),std::string_view::npos); EXPECT_NE(b.dependencySha256.find("uv.lock="),std::string_view::npos);
     EXPECT_EQ(BuildDescription().find("D:/"),std::string::npos);
 }
+
+TEST(ProfessionalDiagnostics, PreviousApplicationLogsKeepFiveSessions) {
+    const auto root=DiagnosticsDirectory()/"history-test";std::filesystem::create_directories(root.Native());
+    for(int i=0;i<8;++i) {
+        std::string error;ASSERT_TRUE(TextFileIO::Save(root/"application.log",std::to_string(i),error))<<error;
+        RotateApplicationLog(root);
+    }
+    EXPECT_EQ(load(root/"application.prev.log"),"7");EXPECT_EQ(load(root/"application.prev.5.log"),"3");
+    EXPECT_FALSE(std::filesystem::exists((root/"application.prev.6.log").Native()));
+}

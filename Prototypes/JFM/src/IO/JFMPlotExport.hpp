@@ -1,5 +1,5 @@
 #pragma once
-#include "Core/PlotExport/PlotExportJobs.hpp"
+#include "sst/plotlab/host/PlotExportJobs.hpp"
 namespace SST::Prototypes::JFM {
 using JFMPlotSize = SST::PlotSize;
 Path JFMPlotExportDirectory();

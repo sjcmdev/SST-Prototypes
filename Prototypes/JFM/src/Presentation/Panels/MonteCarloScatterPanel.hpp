@@ -1,7 +1,7 @@
 #pragma once
 #include "Presentation/Panels/MonteCarloCurvesPanel.hpp"
 #include "Presentation/Panels/HostedWindows.hpp"
-#include "Presentation/JFMPlotDocument.hpp"
+#include "Presentation/JFMPlotSessionJson.hpp"
 
 #include "App/JFMUserSettings.hpp"
 #include "Core/EventSystem/BusEventSystem/EventBus.hpp"
@@ -34,12 +34,20 @@ namespace SST::Prototypes::JFM
 	private:
         MonteCarloCurvesPanel m_Curves;
         void RenderScatterContent();
+        friend struct JFMPlotSessionTestAccess;
+        std::any CaptureViewState() const override;
+        bool ProjectViewOnly() const override { return true; }
+        bool ClearProjectViewSettings() override;
+        bool RestoreViewState(const std::any&) override;
+        std::string EncodeViewState(const std::any&) const override;
+        std::any DecodeViewState(const std::string&) const override;
         HostedWindows m_Windows;
 		struct PlotState
 		{
 			Ref<JFMPlotDocument> document = CreateRef<JFMPlotDocument>();
 			std::uint64_t id = 0;
 			JFMCharacteristicRef ref;
+            std::string title;
 			JFMMonteCarloScatterPlotOptions options;
 			bool axesInitialized = false;
 			bool open = true;
@@ -48,6 +56,7 @@ namespace SST::Prototypes::JFM
 			int initialPlacement = 0;
 			bool needsDock = false;
 			int dockSlot = -1;
+            NLOHMANN_DEFINE_TYPE_INTRUSIVE(PlotState, document, id, title, options, axesInitialized, open)
 		};
 
 		struct PlotGroup
@@ -55,7 +64,15 @@ namespace SST::Prototypes::JFM
 			std::uint64_t id = 0;
 			std::string title;
 			std::vector<PlotState> plots;
+            NLOHMANN_DEFINE_TYPE_INTRUSIVE(PlotGroup, id, title, plots)
 		};
+        struct ViewState {
+            std::vector<PlotGroup> groups;
+            std::vector<CharacteristicId> characteristics;
+            std::size_t activeGroup = 0;
+            std::uint64_t activePlot = 0;
+            NLOHMANN_DEFINE_TYPE_INTRUSIVE(ViewState, groups, characteristics, activeGroup, activePlot)
+        };
 
 		void AddGroup(std::string title = {});
 		void AddPlot(JFMCharacteristicRef ref);

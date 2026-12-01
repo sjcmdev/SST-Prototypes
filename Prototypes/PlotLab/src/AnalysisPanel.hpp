@@ -1,6 +1,7 @@
 #pragma once
 #include "AnalysisJobs.hpp"
 #include <sst/ui/Plot/Model.hpp>
+#include <set>
 
 namespace SST::Prototypes::PlotLab {
 namespace PythonBinding {pl::UserAnalysisModel LoadUserAnalysisModel(Document&,const std::filesystem::path&,pl::AnalysisRecipe&);}
@@ -29,6 +30,7 @@ private:
     bool batchOpen=false,batchCurves=false,batchChecked=false,globalMode=false;
     std::uint64_t checkedProjectRevision=0,checkedSettingsRevision=0;
     std::map<pl::Id,std::array<pl::Id,3>> batchInputs;
+    std::set<pl::Id> batchColumns;
     std::weak_ptr<const AnalysisJobResult> drawnPreview;
     struct PreviewRange {
         std::optional<sst::ui::plot::Bounds> target, applied;

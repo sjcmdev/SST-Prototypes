@@ -1,8 +1,11 @@
 #pragma once
-#include "Core/Presentation/PlotTransferJobs.hpp"
+#include "Core/Commands/CommandRegistry.hpp"
+#include "Core/JobSystem/JobSystem.hpp"
+#include "Core/JobSystem/JobContext.hpp"
 #include "Core/ScientificRuntime/Python/PythonConsole.hpp"
 #include "Core/Presentation/Panels/EditorWindow.hpp"
 #include <imgui.h>
+#include <array>
 namespace SST {
 class ConsoleJob final:public IJob {
 public:
@@ -12,6 +15,30 @@ public:
     bool UsesPythonRuntime() const override{return true;}
     void Execute(JobContext& context) override{context.ThrowIfCancellationRequested();output=EvaluatePythonConsole(source);}
 };
+
+inline Result<JobId> SubmitPythonConsole(CommandRegistry& commands, Ref<JobSystem> jobs, Ref<ConsoleJob> job) {
+    class Run final : public ICommand {
+        Ref<JobSystem> jobs; Ref<ConsoleJob> job; Ref<JobId> id;
+    public:
+        Run(Ref<JobSystem> jobs,Ref<ConsoleJob> job,Ref<JobId> id):jobs(std::move(jobs)),job(std::move(job)),id(std::move(id)){}
+        Result<void> Execute(CommandContext&) override {*id=jobs->Submit(job);return {};}
+        std::string Description() const override {return "Run Python console";}
+    };
+    const CommandID command{"python.console.run"};
+    if (!commands.HasCommand(command)) {
+        auto registered=commands.Register({command,"Run Python console","Python",{},{},CommandFlags::HiddenFromPalette},[](CommandContext& c) {
+            auto jobs=c.TryGet<Ref<JobSystem>>("jobs");auto job=c.TryGet<Ref<ConsoleJob>>("job");auto id=c.TryGet<Ref<JobId>>("id");
+            if (!jobs || !*jobs || !job || !*job || !id || !*id) throw std::invalid_argument("Missing typed console request");
+            return CreateUnique<Run>(*jobs,*job,*id);
+        });
+        if (!registered) return registered.Error();
+    }
+    auto id=CreateRef<JobId>(0); CommandContext context;
+    context.Set("jobs",std::move(jobs));context.Set("job",std::move(job));context.Set("id",id);
+    auto result=commands.Execute(command,std::move(context));
+    if (!result) return result.Error();
+    return *id;
+}
 
 class PythonConsolePanel final: public EditorWindow {
     Ref<JobSystem> jobs; Ref<CommandRegistry> commands;
@@ -37,7 +64,7 @@ protected:
                 data->DeleteChars(0,data->BufTextLen);if(self.historyAt<int(self.history.size()))data->InsertChars(0,self.history[self.historyAt].c_str());return 0;
             },this);
             ImGui::EndDisabled();
-            if(enter && input[0]){consoleJob=CreateRef<ConsoleJob>();consoleJob->source=input.data();output+=std::string(">>> ")+input.data()+"\n";history.emplace_back(input.data());historyAt=int(history.size());auto id=CreateRef<JobId>(0);CommandContext context;context.Set("plot.transfer.job",std::static_pointer_cast<IJob>(consoleJob));context.Set("plot.transfer.id",id);auto result=commands->Execute(CommandID{"plot.transfer.submit"},std::move(context));consoleId=*id;if(!result)output+=result.Error().userMessage;input[0]=0;focus=true;}
+            if(enter && input[0]){consoleJob=CreateRef<ConsoleJob>();consoleJob->source=input.data();output+=std::string(">>> ")+input.data()+"\n";history.emplace_back(input.data());historyAt=int(history.size());auto result=SubmitPythonConsole(*commands,jobs,consoleJob);if(result)consoleId=*result;else output+=result.Error().userMessage;input[0]=0;focus=true;}
     }
 };
 }

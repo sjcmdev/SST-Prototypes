@@ -1,9 +1,37 @@
 #include "Domain/CapLabBundleImport.hpp"
 #include "Domain/CapLabSourceOperations.hpp"
 #include "CapLabCommands.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
 #include "Domain/CapLabIS.hpp"
 #include "Domain/CapLabProjectTree.hpp"
+#include "sst/plotlab/host/GraphExportUi.hpp"
 namespace SST::Prototypes::CapLab {
+GraphExportSource CapLabGraphExportSource(CapLabWorkflow& state,pl::Id graph) {
+    const auto require=[owner=&state,handle=state.workspace.active]() -> Project& {
+        if(owner->workspace.active!=handle)throw std::invalid_argument("The active project changed; select its graph before exporting");
+        return owner->Document().project;
+    };
+    auto source=EngineGraphExportSource(require().engine,graph);
+    source.settings=[require,graph]{return EngineGraphExportSource(require().engine,graph).settings();};
+    source.snapshot=[require,graph](std::array<double,2> size){return EngineGraphExportSource(require().engine,graph).snapshot(size);};
+    source.validateDestination=[require,graph](const auto& destination){EngineGraphExportSource(require().engine,graph).validateDestination(destination);};
+    source.store=[require,owner=&state](const sst::ui::plot::ExportOptions& options){
+        auto& p=require();const auto& stored=std::get<pl::Folder>(p.engine->object(p.engine->root()).data).exportOptions;
+        if(stored && *stored==options)return;
+        if(p.engine.use_count()>1)p.engine=CloneEngine(*p.engine);
+        StoreGraphExportSettings(*p.engine,options);owner->Document().Changed();
+    };
+    source.clear=[require,owner=&state]{
+        auto& p=require();if(!std::get<pl::Folder>(p.engine->object(p.engine->root()).data).exportOptions)return;
+        if(p.engine.use_count()>1)p.engine=CloneEngine(*p.engine);
+        ClearGraphExportSettings(*p.engine);owner->Document().Changed();
+    };
+    source.clearView=[require,owner=&state]{
+        auto& p=require();if(p.engine.use_count()>1)p.engine=CloneEngine(*p.engine);
+        ClearPlotViewSettings(*p.engine);owner->view={};owner->graphViews.clear();owner->Document().Changed();
+    };
+    return source;
+}
 namespace {
 class RequestCommand final : public ICommand {
 public:
@@ -336,6 +364,8 @@ private:
 };
 }
 Result<void> ExecuteCapLabPlotEdit(CapLabWorkflow& state, pl::Id layer, const sst::ui::plot::PlotEdit& edit) {
+    if(edit.kind==sst::ui::plot::PlotEditKind::DetailsDefault) return SavePlotDetailsDefault(edit);
+    if(edit.kind==sst::ui::plot::PlotEditKind::AxisDefault && edit.axis) return SavePlotAxisDefault(edit.side,*edit.axis);
     CommandContext context; context.Set("plot.layer",layer);context.Set("plot.edit",edit);
     auto result=state.commands->Execute(CommandID{"caplab.plot_edit"},std::move(context));
     return result ? Result<void>{} : Result<void>{result.Error()};

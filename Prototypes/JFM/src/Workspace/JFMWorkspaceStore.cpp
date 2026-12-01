@@ -1892,6 +1892,12 @@ namespace SST::Prototypes::JFM
 		document->get().MarkSaved(std::move(path), revision == 0 ? document->get().revision : revision);
 	}
 
+	void JFMWorkspaceStore::MarkProjectUnsaved(ProjectHandle handle)
+	{
+		std::scoped_lock lock(m_Mutex);
+		if (auto document = findDocumentLocked(handle)) document->get().savedRevision = 0;
+	}
+
 	void JFMWorkspaceStore::SetStatusMessage(std::string message)
 	{
 		SetStatusMessage(GetActiveProjectHandle(), std::move(message));

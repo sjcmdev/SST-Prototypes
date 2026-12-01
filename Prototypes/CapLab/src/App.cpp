@@ -1,3 +1,4 @@
+#include <sst/plotlab/host/HostServices.hpp>
 #include "Core/dspch.hpp"
 #include "Core/Presentation/ProjectRecoveryLayer.hpp"
 #include "App/Application.hpp"
@@ -96,6 +97,13 @@ private:
 };
 }
 void SetupApplication(Application &application) {
+        auto& plotEditor=application.GetEditorLayer();
+        const auto plotWindows=plotEditor.GetWindows();
+        const auto& plotRuntime=application.GetRuntimeServices();
+        ConfigurePlotHost(plotEditor, {plotRuntime.configDirectory.Native(), plotRuntime.commandRegistry,
+            plotRuntime.notifier, plotRuntime.jobSystem, plotRuntime.keymapResolver, [plotWindows] { return plotWindows->IsLocked(); },
+            [plotWindows] { return plotWindows->ClearProjectViewSettings(); }}, application.GetEventBusRef());
+
     using namespace Prototypes::CapLab;
     RegisterPrototypePythonModule();
     const auto &services = application.GetRuntimeServices();
@@ -109,6 +117,7 @@ void SetupApplication(Application &application) {
         {KeyCode::O, KeyModifiers::Ctrl}, CommandID{"caplab.open"}});
     if (!bound) throw std::runtime_error("Cannot register CapLab shortcut.");
     auto &editor = application.GetEditorLayer();
+    state->windows = editor.GetWindows();
     ImGui::GetIO().ConfigDebugHighlightIdConflicts=true;
     editor.GetWindows()->SetDefaultLayout([owner=WeakRef<WindowWorkspace>(editor.GetWindows())] {
                 const auto windows=owner.lock(); if (!windows) return;

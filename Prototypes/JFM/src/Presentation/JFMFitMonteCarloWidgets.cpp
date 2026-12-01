@@ -305,7 +305,7 @@ namespace SST::Prototypes::JFM
 		}
 
         JFMPlotExportControls(document);
-        const bool plotFont = BeginJFMPlotFrame(document,{ImGui::GetContentRegionAvail().x,std::min(height,std::max(1.f,ImGui::GetContentRegionAvail().y))});
+        const bool plotFont = BeginPlotDocumentFrame(document,{ImGui::GetContentRegionAvail().x,std::min(height,std::max(1.f,ImGui::GetContentRegionAvail().y))});
         const auto xLabel = JFMParameterLabel(result.parameterNames[options.xParameter], characteristic);
         const auto yLabel = JFMParameterLabel(result.parameterNames[options.yParameter], characteristic);
         const auto bounds = PopulateJFMMonteCarloPlot(document, *statistics, options, xLabel, yLabel);
@@ -317,7 +317,7 @@ namespace SST::Prototypes::JFM
             ImPlot::SetupLegend(ImPlotLocation_NorthEast, ImPlotLegendFlags_Outside);
             if (options.autoFit)
                 ImPlot::SetupAxesLimits(bounds.minX, bounds.maxX, bounds.minY, bounds.maxY, ImGuiCond_Always);
-            SetupJFMPlotAxes(document);
+            SetupPlotDocumentAxes(document);
 			const ImPlotRect limits = ImPlot::GetPlotLimits();
 			options.xMinimum = limits.X.Min;
 			options.xMaximum = limits.X.Max;
@@ -328,7 +328,7 @@ namespace SST::Prototypes::JFM
 			figureSpec.x.label = xLabel;
 			figureSpec.y.label = yLabel;
             figureSpec.legend.outside = true;
-			EndJFMPlot(document, figureSpec, "##Covariance");
+			EndPlotDocument(document, figureSpec, "##Covariance");
 		}
 		if (plotFont) ImGui::PopFont();
 		ImGui::PopID();

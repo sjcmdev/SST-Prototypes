@@ -33,14 +33,13 @@ TEST(PerformanceGuard, MonteCarlo512FrameBudget_F32) {
             EXPECT_EQ(gui->DebugDrawIdConflictsCount,0);
             EXPECT_GT(ImGui::GetDrawData()->TotalVtxCount,1000);
         },350.);
-        Ref<PlotDocument> transfer;
-        for(const auto& [name,weak]:PlotDocument::Open)if(name.starts_with("JFM guard /"))transfer=weak.lock();
-        ASSERT_TRUE(transfer);
-        EXPECT_TRUE(transfer->project.children(transfer->layer).empty());
-        const auto snapshot=transfer->TransferSnapshot();
+        const auto source=ActiveGraphExportSource();
+        ASSERT_TRUE(source.snapshot);
+        const auto snapshot=CaptureGraphExport(source,sst::ui::plot::ExportOptions{});
         EXPECT_EQ(snapshot->series.size(),513u);
         EXPECT_EQ(snapshot->series.front().x.size(),1000u);
     }
+    ResetGraphExportUi();
     ImPlot::DestroyContext(plot);ImGui::DestroyContext(gui);
 }
 }

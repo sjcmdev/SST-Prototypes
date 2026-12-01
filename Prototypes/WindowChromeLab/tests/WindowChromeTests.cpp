@@ -658,4 +658,19 @@ TEST_F(WindowChromeTest, MainGroupsOrderFocusAndCycleOnlyTheirTabs) {
     ASSERT_TRUE(commands->Execute(CommandID{"window.group.previous"})); frame(); frame();
     EXPECT_NE(workspace->Capture().active,first);
 }
+
+namespace SST {
+TEST_F(WindowChromeTest, ArrangeAndBulkMinimizeIncludeFloatingSingletonDockNodes) {
+    frame();auto window=workspace->Find(a);const auto name=window->ImGuiName();
+    ImGui::DockBuilderAddNode(0x0A771,ImGuiDockNodeFlags_None);
+    ImGui::DockBuilderSetNodePos(0x0A771,{80,80});ImGui::DockBuilderSetNodeSize(0x0A771,{500,400});
+    ImGui::DockBuilderDockWindow(name.c_str(),0x0A771);ImGui::DockBuilderFinish(0x0A771);frame();frame();
+    auto* native=ImGui::FindWindowByName(name.c_str());ASSERT_NE(native,nullptr);ASSERT_NE(native->DockNode,nullptr);
+    ASSERT_FALSE(native->DockIsActive);ASSERT_NE(window->GetState().dockId,0u);
+    workspace->SetAvailableArea(10,40,1000,700);ASSERT_TRUE(workspace->Execute({WindowAction::ArrangeGrid}));
+    EXPECT_EQ(window->GetState().dockId,0u);EXPECT_FLOAT_EQ(window->GetState().x,10);
+    ASSERT_TRUE(undo->Undo());ASSERT_TRUE(workspace->Execute({WindowAction::MinimizeAll}));
+    EXPECT_EQ(window->GetState().mode,WindowMode::Minimized);
+    ASSERT_TRUE(workspace->Execute({WindowAction::RestoreAll}));EXPECT_EQ(window->GetState().mode,WindowMode::Normal);
+}
 }

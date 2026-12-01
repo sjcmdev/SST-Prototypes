@@ -17,7 +17,7 @@
 #include "Events/JFMEvents.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
-#include "Core/ScientificRuntime/PlotExport/PlotExport.hpp"
+#include "sst/plotlab/host/PlotExport.hpp"
 #include "ScientificRuntime/Python/PythonApi.hpp"
 #include "ScientificRuntime/Python/PythonBridgeBuildConfig.hpp"
 
@@ -205,7 +205,7 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
         auto submitted = commands->Execute(command, std::move(context));
         if (!submitted || !*id) throw std::runtime_error("Fit submission failed");
         while (true) {
-            const auto status = jobs->GetJob(*id);
+            const auto status = jobs->GetJob(id);
             if (!status) throw std::runtime_error("Fit job disappeared");
             if (status->status == JobStatus::Completed) break;
             if (status->status == JobStatus::Failed || status->status == JobStatus::Cancelled)
@@ -261,8 +261,9 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
 #include "ScientificRuntime/Python/PythonInterpreter.hpp"
 
 #include <nanobind/nanobind.h>
-#include "Core/PlotExport/PlotEditingPython.hpp"
 #include "Core/Presentation/PythonConsolePanel.hpp"
+#include <sst/plotlab/host/PlotTransferJobs.hpp>
+#include "sst/plotlab/host/PlotEditingPython.hpp"
 #include "Presentation/JFMPlotDocument.hpp"
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
@@ -280,14 +281,12 @@ NB_MODULE(sst_jfm, module)
 	module.attr("schema_version") = JFMProjectSchemaVersion;
     module.def("console",[](const std::string& source) {
         auto jobs=FitJobs();auto commands=FitCommands();
-        if(!commands->HasCommand(SST::CommandID{"plot.transfer.submit"}))SST::RegisterPlotTransferJobs(*commands,*jobs);
         auto job=SST::CreateRef<SST::ConsoleJob>();job->source=source;
-        auto id=SST::CreateRef<SST::JobId>(0);SST::CommandContext context;
-        context.Set("plot.transfer.job",std::static_pointer_cast<SST::IJob>(job));context.Set("plot.transfer.id",id);
-        const auto result=commands->Execute(SST::CommandID{"plot.transfer.submit"},std::move(context));
+        const auto result=SST::SubmitPythonConsole(*commands,jobs,job);
         if(!result)throw std::runtime_error(result.Error().userMessage);
-        {nb::gil_scoped_release release;for(;;){auto state=jobs->TryGetStatus(*id);if(!state || *state==SST::JobStatus::Completed || *state==SST::JobStatus::Failed || *state==SST::JobStatus::Cancelled)break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}}
-        const auto status=jobs->GetJob(*id);if(!status || status->status!=SST::JobStatus::Completed)throw std::runtime_error(status?status->errorMessage:"Console job disappeared");
+        const auto id=*result;
+        {nb::gil_scoped_release release;for(;;){auto state=jobs->TryGetStatus(id);if(!state || *state==SST::JobStatus::Completed || *state==SST::JobStatus::Failed || *state==SST::JobStatus::Cancelled)break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}}
+        const auto status=jobs->GetJob(id);if(!status || status->status!=SST::JobStatus::Completed)throw std::runtime_error(status?status->errorMessage:"Console job disappeared");
         return job->output;
     });
     module.def("copy_graph",[](nb::dict snapshot,bool page) {
@@ -629,8 +628,7 @@ namespace SST::Prototypes::JFM
 
 namespace SST::Prototypes::JFM {
 SST::PlotExportRequest MakeJFMPlotExportRequest(std::shared_ptr<const sst::plotlab::GraphSnapshot> snapshot,
-    const std::filesystem::path &path, const std::string &format, double dpi, JFMPlotSize size)
-{
+    const std::filesystem::path& path,const std::string& format,double dpi,JFMPlotSize size) {
     return SST::MakePlotExportRequest(std::move(snapshot),path,format,dpi,size);
 }
 }

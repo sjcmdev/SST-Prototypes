@@ -158,9 +158,9 @@ def test_png_snapshot_parity_every_module_and_missing_dependency(tmp_path, monke
     is_project = run(is_project,"simulate",settings=settings)["project"]
     original = renderer.export_graph
     seen=[]
-    def capture(snapshot, *args):
+    def capture(snapshot, *args, **kwargs):
         seen.append(copy.deepcopy(snapshot))
-        return original(snapshot, *args)
+        return original(snapshot, *args, **kwargs)
     monkeypatch.setattr(renderer,"export_graph",capture)
     for project in (p, is_project):
         for a in project["analyses"]:
@@ -169,18 +169,24 @@ def test_png_snapshot_parity_every_module_and_missing_dependency(tmp_path, monke
                 r=run(project,"export",graph_id=graph,path=str(path),ranges=[1,10,-1,1])
                 if a["type"] == "Circuit" and graph == a["graphs"][0]:
                     assert seen[-1].get("equal_aspect") is True
-                    figure = renderer.build_figure(seen[-1])
-                    figure.canvas.draw()
-                    box = figure.axes[0].get_window_extent()
-                    assert box.width / 9 == pytest.approx(box.height / 2, rel=1e-6)
-                    figure.clear()
-                assert r["export"] == seen[-1]
+                    scene = renderer._scene(seen[-1], 300)
+                    box = next(p["values"] for p in scene["geometry"] if p["kind"] == 4)
+                    assert (box[2]-box[0]) / 9 == pytest.approx((box[3]-box[1]) / 2, rel=1e-6)
+                expected = copy.deepcopy(r["export"])
+                # The renderer binding materializes an optional font file after snapshot capture.
+                assert renderer.resolve_font(expected["font_family"], seen[-1]["font_file"], expected["font_weight"])[1] == expected["font_family"]
+                expected["font_file"] = seen[-1]["font_file"]
+                assert expected == seen[-1]
                 assert r["export"]["ranges"] == [1,10,-1,1]
                 assert path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
                 # The emitted figure consumes the exact series/ranges/styles captured by the worker.
-                fig=renderer.build_figure(r["export"])
-                assert list(fig.axes[0].get_xlim()) == [1,10]
-                assert list(fig.axes[0].get_ylim()) == [-1,1]
+                scene=renderer._scene(r["export"], 300)
+                fig=renderer.build_figure(scene, 300)
+                strokes=[p for p in scene["geometry"] if p["kind"] == 0]
+                assert len(fig.axes[0].lines) == len(strokes)
+                for line, stroke in zip(fig.axes[0].lines, strokes):
+                    assert list(line.get_xdata()) == stroke["values"][:4:2]
+                    assert list(line.get_ydata()) == stroke["values"][1:4:2]
                 fig.clear()
     # Visibility uses stable plot IDs, not series positions.
     project=p
@@ -189,7 +195,7 @@ def test_png_snapshot_parity_every_module_and_missing_dependency(tmp_path, monke
     r=run(project,"export",graph_id=graph,path=str(tmp_path/"hidden.png"),ranges=[1,10,-1,1],
           visibility=[dict(plot_id=first["series"][0]["plot_id"],visible=False)])
     assert len(r["export"]["series"]) == len(first["series"])-1
-    def unavailable(*args):
+    def unavailable(*args, **kwargs):
         raise ImportError("PNG export requires matplotlib in the embedded Python runtime")
     monkeypatch.setattr(renderer,"export_graph",unavailable)
     r=execute(p,dict(operation="export",path=str(tmp_path/"missing.png"),ranges=[1,10,-1,1]))

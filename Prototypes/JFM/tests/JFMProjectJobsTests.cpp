@@ -739,7 +739,7 @@ namespace SST::Prototypes::JFM
         doc.SetSeries({"Measurement###raw", {x,y,3}});
         doc.SetSeries({"Fit###fit", {x,y,3}});
         doc.EndFrame({});
-        for (const char *format : {"svg", "pdf", "png"}) {
+        for (const char *format : {"svg", "pdf", "png", "eps", "jpeg", "tiff", "bmp", "webp"}) {
             auto destination = FileSystem::TempDirectoryPath() / (std::string("sst-jfm-j2.") + format);
             nlohmann::json request = {{"operation","export"},{"project",nlohmann::json::parse(doc.project.toJson())},
                 {"graph_id",doc.graph},{"ranges",{-1,3,0,4}},{"width_mm",80},{"height_mm",60},
@@ -775,6 +775,8 @@ namespace SST::Prototypes::JFM
             } while (std::chrono::steady_clock::now() < deadline);
             ASSERT_EQ(JFMPlotExportStatus(id.get<JobId>())->status, JobStatus::Completed);
             EXPECT_GT(std::filesystem::file_size(destination), 500);
+            if(const auto* directory=std::getenv("SST_PLOT_EXPORT_ARTIFACT_DIR"))
+                std::filesystem::copy_file(destination,std::filesystem::path(directory)/(std::string("jfm.")+format),std::filesystem::copy_options::overwrite_existing);
             std::filesystem::remove(destination);
         }
 #else
@@ -981,7 +983,8 @@ TEST_F(UnicodePaths, EmbeddedPythonPathAndImport) {
     {
 #if DS_PYTHON_CAPI_AVAILABLE
         auto runtime=EnsurePythonRuntimeForBridgeTests(); ASSERT_TRUE(runtime);
-        if (const auto* portable = std::getenv("SST_PORTABLE_ROOT"))
+        if (const auto* portable = std::getenv("SST_PORTABLE_ROOT"); portable &&
+            FileSystem::Exists((Path(portable) / "python/jfm_import/__init__.py").Native()))
             EXPECT_EQ(ResolveJFMPythonRoot(ApplicationConfig{}), Path(portable) / "python");
         std::optional<PythonGilAcquireScope> gil{std::in_place};
         const int status=PyRun_SimpleString(R"PY(
@@ -1399,7 +1402,8 @@ TEST(JFMRefreshTests, PythonDetectAndImportSeriesUseSharedJob) {
 
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 #include "Core/Input/KeyBinding.hpp"
-#include "Core/Presentation/PlotTransferUi.hpp"
+#include <sst/plotlab/host/HostServices.hpp>
+#include "Core/Presentation/EditorLayer.hpp"
 namespace SST::Prototypes::JFM {
 TEST(JFMDockTests, JFMBindingsCoexistWithCoreSequencesAndKeepF5) {
     PanelRegistry panels;
@@ -1410,8 +1414,8 @@ TEST(JFMDockTests, JFMBindingsCoexistWithCoreSequencesAndKeepF5) {
     auto settings=CreateRef<JFMUserSettingsStore>(RefreshTestFile("dock-settings"));
     auto dialog=CreateRef<JFMImportDialogState>();
     RegisterJFMCommands({bus,commands,keys,store,settings,dialog});
-    auto jobs=CreateRef<JobSystem>(bus,1);nlohmann::json config;
-    PlotTransferUi transfers(*jobs,*commands,config,{});transfers.Register(*keys);
+    auto jobs=CreateRef<JobSystem>(bus,1);EditorLayer editor;
+    ConfigurePlotHost(editor,{RefreshTestFile("plot-host").Native(),commands,{},jobs,keys,[]{return false;},[]{return false;}},bus);
     ASSERT_TRUE(keys->RegisterBinding({"python.console.show",*ParseKeyChord("Ctrl+`"),CommandID{"python.console.show"}}));
     EXPECT_TRUE(keys->GetConflicts().empty());
     ContextManager contexts;

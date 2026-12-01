@@ -77,6 +77,13 @@ DeviceState &Workflow::Device(const std::string &id) {
     throw std::invalid_argument("Unknown device_id: "+id);
 }
 DeviceState &Workflow::Current() {return Device(project.active_device);}
+sst::plotlab::Id Workflow::PlotLayer(const std::string& key) {
+    namespace pl=sst::plotlab;
+    for(const auto& [id,object]:plotSettings->objects()) if(std::holds_alternative<pl::Layer>(object->data) && object->name==key) return id;
+    const auto graph=plotSettings->reserveId(),layer=plotSettings->reserveId();
+    plotSettings->change("Create plot axes",{{graph,plotSettings->root(),key,0,pl::Graph{}},{layer,graph,key,0,pl::Layer{}}}).apply(*plotSettings);
+    return layer;
+}
 Json Workflow::Workspace() const {
     Json devices=Json::array();
     for(const auto &d:project.devices) devices.push_back({{"id",d->id},{"name",d->name},{"colour",d->colour},{"description",d->description},

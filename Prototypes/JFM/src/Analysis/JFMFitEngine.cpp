@@ -357,6 +357,7 @@ namespace SST::Prototypes::JFM
 			const ParameterArray &parameters,
 			double noisePercent, const FitData &data)
 		{
+			ZoneScopedN("JFM.MC.finalChiSquared");
 			const double noise = std::clamp(noisePercent, 0.0, 100.0) / 100.0;
 			double chiSquared = 0.0;
 			const std::size_t count = std::min(voltage.size(), trueCurrent.size());

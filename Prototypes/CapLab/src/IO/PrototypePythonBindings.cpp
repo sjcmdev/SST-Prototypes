@@ -6,7 +6,9 @@
 #include "Domain/CapLabAnalysis.hpp"
 #include "CapLabCommands.hpp"
 #include "Core/Threading/ThreadAffinity.hpp"
-#include "Core/ScientificRuntime/PlotExport/PlotExport.hpp"
+#include "sst/plotlab/host/PlotExport.hpp"
+#include "sst/plotlab/host/PlotRaster.hpp"
+#include <thread>
 #include <sst/plotlab/SnapshotJson.hpp>
 #include <sst/physics/capacitance.hpp>
 #include <sst/physics/arrhenius.hpp>
@@ -21,7 +23,7 @@
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
 #if DS_PYTHON_CAPI_AVAILABLE
 #include <nanobind/nanobind.h>
-#include "Core/PlotExport/PlotEditingPython.hpp"
+#include "sst/plotlab/host/PlotEditingPython.hpp"
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/function.h>
@@ -388,6 +390,7 @@ NB_MODULE(sst_caplab, module)
                     state.decimal=decimal[0];
                 }
                 if (r.value("cancel",false)) (void)jobs->PauseAllJobs();
+                if(operation=="export")PlotRaster::Start();
                 const auto result=commands->Execute(CommandID{operation=="export" ? "caplab.export" : operation=="save_as" ? "caplab.save_as" : operation=="save" ? "caplab.save" : operation=="preview" || operation=="import" ? "caplab.preview" : "caplab.open"},[&] {
                     CommandContext c; c.Set("path",path); c.Set("paths",sources); c.Set("recursive",r.value("recursive",false)); return c;
                 }());
@@ -398,6 +401,10 @@ NB_MODULE(sst_caplab, module)
                 }
                 {
                     RunningOperation running(operationId,[&] { return bool(commands->Execute(CommandID{"caplab.cancel"})); });
+                    if(operation=="export")while(true) {
+                        const auto job=jobs->GetJob(id);if(!job || (job->status!=JobStatus::Queued && job->status!=JobStatus::Running))break;
+                        PlotRaster::Pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
                     jobs->Shutdown();
                 }
                 state.OnUpdate(0);
@@ -510,11 +517,8 @@ namespace SST::Prototypes::CapLab
         std::vector<PlotExportRequest> exports;
         for (const auto &graph:result.graphs) {
             PlotExportRequest request{{},graph.path.Native(),graph.path.extension().Utf8().substr(1),dpi};
-#if DS_PYTHON_CAPI_AVAILABLE
-            request.pythonSnapshot=[snapshot=graph.snapshot]() -> nanobind::object {
-                return nanobind::module_::import_("json").attr("loads")(nanobind::str(pl::SnapshotJson(*snapshot).c_str()));
-            };
-#endif
+            request.snapshot=graph.snapshot;request.options.format=request.format;request.options.dpi=dpi;
+            request.options.widthMm=graph.snapshot->widthMm;request.options.heightMm=graph.snapshot->heightMm;
             exports.push_back(std::move(request));
         }
         ExportPlotsJson(context,exports);
@@ -546,6 +550,7 @@ namespace SST::Prototypes::CapLab
         try {
             nb::module_::import_("sst_caplab");
             auto paths=nb::module_::import_("sys").attr("path");
+            if(!nb::cast<bool>(paths.attr("__contains__")(SST_IMPORT_PYTHON_ROOT)))paths.attr("append")(SST_IMPORT_PYTHON_ROOT);
             const auto executable=Platform::CurrentExecutablePath();
             if (!executable) throw std::runtime_error("Cannot locate embedded Python package.");
             const auto local=executable.Value().parent_path().Join("python");
@@ -587,6 +592,7 @@ namespace SST::Prototypes::CapLab
         try {
             nb::module_::import_("sst_caplab");
             auto paths = nb::module_::import_("sys").attr("path");
+            if(!nb::cast<bool>(paths.attr("__contains__")(SST_IMPORT_PYTHON_ROOT)))paths.attr("append")(SST_IMPORT_PYTHON_ROOT);
             const auto executable = Platform::CurrentExecutablePath();
             if (!executable) throw std::runtime_error("Cannot locate Python runtime.");
             const auto local = executable.Value().parent_path().Join("python");
@@ -667,6 +673,7 @@ namespace SST::Prototypes::CapLab
         {
             nb::module_::import_("sst_caplab");
             auto paths = nb::module_::import_("sys").attr("path");
+            if(!nb::cast<bool>(paths.attr("__contains__")(SST_IMPORT_PYTHON_ROOT)))paths.attr("append")(SST_IMPORT_PYTHON_ROOT);
             const auto executable = Platform::CurrentExecutablePath();
             if (!executable) throw std::runtime_error(executable.Error().technicalDetails);
             const auto root = executable.Value().parent_path().Join("python");

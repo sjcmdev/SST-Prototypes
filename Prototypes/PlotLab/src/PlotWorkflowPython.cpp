@@ -34,9 +34,11 @@ nb::list ParameterDicts(const std::vector<pl::AnalysisParameter>& values) {
     nb::list out;for(const auto& p:values){nb::dict a;a["name"]=p.name;a["units"]=p.units;a["start_parameter_units"]=p.start;a["lower_parameter_units"]=p.lower;a["upper_parameter_units"]=p.upper;a["fixed"]=p.fixed;a["shared"]=p.shared;out.append(a);}return out;
 }
 pl::AnalysisRecipe Recipe(const nb::dict& d) {
-    Keys(d,{"id","name","version","worksheet_id","x_column_id","y_column_id","sigma_column_id","exclude_filtered","settings","view","user_model","global_inputs"});
+    Keys(d,{"id","name","version","worksheet_id","x_column_id","y_column_id","sigma_column_id","settings_fraction","destination_folder_id","publish_curves","exclude_filtered","settings","view","user_model","global_inputs"});
     pl::AnalysisRecipe r;r.id=Field<std::string>(d,"id","");r.name=Field<std::string>(d,"name",r.id);r.version=Field<unsigned>(d,"version",1);
     r.worksheet=nb::cast<pl::Id>(d["worksheet_id"]);r.xColumn=nb::cast<pl::Id>(d["x_column_id"]);r.yColumn=nb::cast<pl::Id>(d["y_column_id"]);r.sigmaColumn=Field<pl::Id>(d,"sigma_column_id",0);
+    r.settingsFraction=Field<double>(d,"settings_fraction",.58);if(!std::isfinite(r.settingsFraction) || r.settingsFraction<.1 || r.settingsFraction>.9)throw std::invalid_argument("Invalid analysis splitter");
+    r.destinationFolder=Field<pl::Id>(d,"destination_folder_id",0);r.publishCurves=Field<bool>(d,"publish_curves",true);
     r.excludeFiltered=Field<bool>(d,"exclude_filtered",false);
     if(d.contains("global_inputs"))for(auto item:nb::cast<nb::list>(d["global_inputs"])) {
         auto a=nb::cast<nb::dict>(item);Keys(a,{"id","worksheet_id","x_column_id","y_column_id","sigma_column_id","parameters"});
@@ -45,9 +47,15 @@ pl::AnalysisRecipe Recipe(const nb::dict& d) {
     }
     if(d.contains("view")){auto v=nb::cast<nb::dict>(d["view"]);Keys(v,{"show_residuals","auto_preview"});r.showResiduals=Field<bool>(v,"show_residuals",true);r.autoPreview=Field<bool>(v,"auto_preview",true);}
     if(!d.contains("settings"))return r;auto v=nb::cast<nb::dict>(d["settings"]);auto& s=r.settings;
-    Keys(v,{"operation","model_version","user_model_id","weights","parameters","x_from_x_units","x_to_x_units","target_x_units","anchors","max_iterations","tolerance","include_curves","output_from_x_units","output_to_x_units","acknowledge_extrapolation","peaks"});
+    Keys(v,{"drawing","order","x0_x_units","taylor_model","auto_initial_guess","spectrum","window","degree","operation","model_version","user_model_id","weights","parameters","x_from_x_units","x_to_x_units","target_x_units","anchors","max_iterations","tolerance","include_curves","output_from_x_units","output_to_x_units","acknowledge_extrapolation","peaks"});
     auto op=Field<std::string>(v,"operation","linear");auto it=std::find_if(std::begin(pl::scientificOperationIds),std::end(pl::scientificOperationIds),[&](const char* id){return op==id;});
     if(it==std::end(pl::scientificOperationIds))throw std::invalid_argument("Unknown scientific operation: "+op);s.operation=static_cast<pl::ScientificOperation>(it-std::begin(pl::scientificOperationIds));
+    if(v.contains("drawing")){auto d=nb::cast<nb::dict>(v["drawing"]);Keys(d,{"color_rgba","line_style","width_pt","points","extend_left_x_units","extend_right_x_units","level_percent","confidence","prediction","parameter_box","box_x_fraction","box_y_fraction"});auto& a=s.drawing;
+        a.color=Field<pl::plot::Color>(d,"color_rgba",a.color);a.style=static_cast<pl::plot::LineStyle>(Field<int>(d,"line_style",0));a.width=Field<float>(d,"width_pt",2);a.points=Field<int>(d,"points",300);a.extendLeft=Field<double>(d,"extend_left_x_units",0);a.extendRight=Field<double>(d,"extend_right_x_units",0);a.level=Field<double>(d,"level_percent",95);a.confidence=Field<bool>(d,"confidence",false);a.prediction=Field<bool>(d,"prediction",false);a.parameterBox=Field<bool>(d,"parameter_box",true);a.boxX=Field<double>(d,"box_x_fraction",.05);a.boxY=Field<double>(d,"box_y_fraction",.95);
+    }
+    s.order=Field<int>(v,"order",4);s.x0=Field<double>(v,"x0_x_units",0);s.taylorModel=static_cast<pl::ScientificOperation>(Field<int>(v,"taylor_model",1));
+    s.autoInitialGuess=Field<bool>(v,"auto_initial_guess",true);s.spectrum=Field<int>(v,"spectrum",0);s.window=Field<int>(v,"window",1);
+    s.degree=Field<int>(v,"degree",2);if(s.degree<0 || s.degree>64)throw std::invalid_argument("Invalid polynomial degree");
     s.modelVersion=Field<unsigned>(v,"model_version",1);s.userModelId=Field<std::string>(v,"user_model_id","");
     const auto weights=Field<std::string>(v,"weights","unweighted");
     if(weights=="absolute_sigma")s.weights=pl::WeightSemantics::AbsoluteSigma;else if(weights=="relative_sigma")s.weights=pl::WeightSemantics::RelativeSigma;else if(weights!="unweighted")throw std::invalid_argument("Unknown weight semantics");
@@ -70,27 +78,41 @@ pl::AnalysisRecipe Recipe(const nb::dict& d) {
     for(double x:s.targetX)if(!std::isfinite(x))throw std::invalid_argument("Expected finite target X values");return r;
 }
 nb::dict RecipeDict(const pl::AnalysisRecipe& r) {
-    nb::dict d,s,view;d["id"]=r.id;d["name"]=r.name;d["version"]=r.version;d["worksheet_id"]=r.worksheet;d["x_column_id"]=r.xColumn;d["y_column_id"]=r.yColumn;d["sigma_column_id"]=r.sigmaColumn;d["exclude_filtered"]=r.excludeFiltered;
-    const auto& settings=r.settings;s["operation"]=pl::scientificOperationIds[static_cast<unsigned>(settings.operation)];s["model_version"]=settings.modelVersion;s["user_model_id"]=settings.userModelId;
+    nb::dict d,s,view;d["id"]=r.id;d["name"]=r.name;d["version"]=r.version;d["worksheet_id"]=r.worksheet;d["x_column_id"]=r.xColumn;d["y_column_id"]=r.yColumn;d["sigma_column_id"]=r.sigmaColumn;d["exclude_filtered"]=r.excludeFiltered;d["settings_fraction"]=r.settingsFraction;d["destination_folder_id"]=r.destinationFolder;d["publish_curves"]=r.publishCurves;
+    const auto& settings=r.settings;s["operation"]=pl::scientificOperationIds[static_cast<unsigned>(settings.operation)];s["model_version"]=settings.modelVersion;s["degree"]=settings.degree;s["order"]=settings.order;s["x0_x_units"]=settings.x0;s["taylor_model"]=static_cast<int>(settings.taylorModel);s["auto_initial_guess"]=settings.autoInitialGuess;s["spectrum"]=settings.spectrum;s["window"]=settings.window;s["user_model_id"]=settings.userModelId;
     s["weights"]=settings.weights==pl::WeightSemantics::Unweighted?"unweighted":settings.weights==pl::WeightSemantics::AbsoluteSigma?"absolute_sigma":"relative_sigma";
     auto parameters=ParameterDicts(settings.parameters);nb::list anchors;
     for(const auto& [x,y]:settings.anchors){nb::dict a;a["x_x_units"]=x;a["y_y_units"]=y;anchors.append(a);}s["parameters"]=parameters;s["anchors"]=anchors;
     s["x_from_x_units"]=settings.xFrom?nb::cast(*settings.xFrom):nb::none();s["x_to_x_units"]=settings.xTo?nb::cast(*settings.xTo):nb::none();s["target_x_units"]=nb::cast(settings.targetX);s["max_iterations"]=settings.maxIterations;s["tolerance"]=settings.tolerance;s["include_curves"]=settings.includeCurves;
     s["output_from_x_units"]=settings.outputFrom?nb::cast(*settings.outputFrom):nb::none();s["output_to_x_units"]=settings.outputTo?nb::cast(*settings.outputTo):nb::none();s["acknowledge_extrapolation"]=settings.acknowledgeExtrapolation;
+    nb::dict drawing;const auto& a=settings.drawing;drawing["color_rgba"]=nb::cast(a.color);drawing["line_style"]=static_cast<int>(a.style);drawing["width_pt"]=a.width;drawing["points"]=a.points;drawing["extend_left_x_units"]=a.extendLeft;drawing["extend_right_x_units"]=a.extendRight;drawing["level_percent"]=a.level;drawing["confidence"]=a.confidence;drawing["prediction"]=a.prediction;drawing["parameter_box"]=a.parameterBox;drawing["box_x_fraction"]=a.boxX;drawing["box_y_fraction"]=a.boxY;s["drawing"]=drawing;
     nb::list peaks,inputs;for(const auto& peak:settings.peaks){nb::dict a;a["id"]=peak.id;a["shape"]=pl::peakShapeIds[static_cast<unsigned>(peak.shape)];peaks.append(a);}s["peaks"]=peaks;
     for(const auto& input:r.globalInputs){nb::dict a;a["id"]=input.id;a["worksheet_id"]=input.worksheet;a["x_column_id"]=input.xColumn;a["y_column_id"]=input.yColumn;a["sigma_column_id"]=input.sigmaColumn;a["parameters"]=ParameterDicts(input.parameters);inputs.append(a);}d["global_inputs"]=inputs;
     view["show_residuals"]=r.showResiduals;view["auto_preview"]=r.autoPreview;d["settings"]=s;d["view"]=view;return d;
 }
 const char* Error(pl::AnalysisError e) {static const char* names[]={"none","invalid_input","units","insufficient_points","rank_deficient","nonconvergence","cancelled","model","trust","stale"};return names[static_cast<int>(e)];}
-nb::dict AnalysisStatusDict(const AnalysisStatus& s,bool includeArrays=true) {
+struct PythonAnalysisStatus {
+    JobId job_id=0;
+    float progress_fraction=0;
+    std::string stage, error, message;
+    bool exact=true, previous_preview=false;
+    nb::list items;
+    std::vector<pl::Id> worksheet_ids;
+};
+nb::object AnalysisStatusObject(const AnalysisStatus& s,bool includeArrays=true) {
     static const char* stages[]={"idle","running","preview_ready","accepted","failed","cancelled","stale"};
-    nb::dict d;d["job_id"]=s.job;d["stage"]=stages[static_cast<int>(s.stage)];d["exact"]=s.exact;d["error"]=Error(s.error);d["message"]=s.message;d["previous_preview"]=s.preview && s.stage!=AnalysisStage::PreviewReady && s.stage!=AnalysisStage::Accepted;nb::list items;
+    PythonAnalysisStatus status;
+    status.job_id=s.job;status.progress_fraction=s.progress;status.stage=stages[static_cast<int>(s.stage)];
+    status.exact=s.exact;status.error=Error(s.error);status.message=s.message;
+    status.previous_preview=s.preview && s.stage!=AnalysisStage::PreviewReady && s.stage!=AnalysisStage::Accepted;
+    auto& items=status.items;
     if(s.preview)for(const auto& item:s.preview->items) {const auto& r=*item.result;nb::dict v;
         v["id"]=item.id;v["recipe_id"]=item.recipeId;v["ok"]=r.ok();v["error"]=Error(r.error);v["message"]=r.message;v["model_id"]=r.modelId;v["model_version"]=r.modelVersion;
-        v["global_fit"]=r.globalFit;
+        v["global_fit"]=r.globalFit;v["r_squared"]=Number(r.rSquared);v["taylor_coefficients"]=Numbers(r.taylorCoefficients);
         v["project_id"]=r.project;v["worksheet_id"]=r.worksheet;v["x_column_id"]=r.xColumn;v["y_column_id"]=r.yColumn;v["revision"]=r.revision;v["x_units"]=r.xUnits;v["y_units"]=r.yUnits;v["output_units"]=r.outputUnits;
         v["point_count"]=r.x.size();v["peak_count"]=r.peakX.size();v["arrays_included"]=includeArrays;
         if(includeArrays) {
+            v["curve_x_x_units"]=Numbers(r.curveX);v["curve_y_y_units"]=Numbers(r.curveY);v["confidence_lower_y_units"]=Numbers(r.confidenceLower);v["confidence_upper_y_units"]=Numbers(r.confidenceUpper);v["prediction_lower_y_units"]=Numbers(r.predictionLower);v["prediction_upper_y_units"]=Numbers(r.predictionUpper);
             v["x_x_units"]=Numbers(r.x);v["fitted_y_units"]=Numbers(r.values);v["observed_y_units"]=Numbers(r.observed);v["residual_y_units"]=Numbers(r.residuals);v["normalized_residual"]=Numbers(r.normalizedResiduals);v["baseline_y_units"]=Numbers(r.baseline);
             v["observed_x_units"]=Numbers(r.observedX.empty()?r.x:r.observedX);
             v["covariance_parameter_units_squared"]=Numbers(r.covariance);v["row_ids"]=nb::cast(r.rowIds);
@@ -102,7 +124,7 @@ nb::dict AnalysisStatusDict(const AnalysisStatus& s,bool includeArrays=true) {
         for(const auto& p:r.parameterDefinitions){nb::dict a;a["name"]=p.name;a["units"]=p.units;a["shared"]=p.shared;definitions.append(a);}v["parameters"]=definitions;
         v["used_points"]=r.usedPoints;v["excluded_points"]=r.excludedPoints;v["objective"]=Number(r.objective);v["degrees_of_freedom"]=r.degreesOfFreedom;items.append(v);
     }
-    d["items"]=items;d["worksheet_ids"]=nb::cast(s.outputWorksheets);return d;
+    status.worksheet_ids=s.outputWorksheets;return nb::cast(std::move(status));
 }
 void CheckJob(PlotWorkflow& w,JobId job) {if(!job || w.analysis.Status().job!=job)throw std::invalid_argument("Unknown or replaced analysis job ID");}
 pl::UserAnalysisModel UserModel(const nb::dict& d,nb::object callback,Document& doc) {
@@ -150,7 +172,17 @@ pl::UserAnalysisModel LoadUserAnalysisModel(Document& doc,const std::filesystem:
         recipe.settings.operation=pl::ScientificOperation::UserFit;recipe.settings.userModelId=model.id;recipe.settings.modelVersion=model.version;recipe.settings.parameters=std::move(parameters);return model;
     }catch(const nb::python_error& e){throw std::runtime_error(e.what());}
 }
-void BindPlotWorkflow(nb::class_<Document>& cls) {
+void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
+    nb::class_<PythonAnalysisStatus>(module,"AnalysisStatus")
+        .def_ro("job_id",&PythonAnalysisStatus::job_id)
+        .def_ro("progress_fraction",&PythonAnalysisStatus::progress_fraction)
+        .def_ro("stage",&PythonAnalysisStatus::stage)
+        .def_ro("exact",&PythonAnalysisStatus::exact)
+        .def_ro("error",&PythonAnalysisStatus::error)
+        .def_ro("message",&PythonAnalysisStatus::message)
+        .def_ro("previous_preview",&PythonAnalysisStatus::previous_preview)
+        .def_ro("items",&PythonAnalysisStatus::items)
+        .def_ro("worksheet_ids",&PythonAnalysisStatus::worksheet_ids);
     cls.def("analysis_load_model",[](Document& d,const std::string& path){return Respond([&]()->nb::object{auto& w=d.Workflow();auto recipe=w.panel.Recipe();auto model=LoadUserAnalysisModel(d,std::filesystem::u8path(path),recipe);w.panel.SetRecipe(recipe);w.panel.userModel=std::move(model);d.workflowDirty=true;return RecipeDict(recipe);});});
     cls.def_prop_ro("analysis_recipes",[](Document& d){nb::list out;for(const auto& [id,recipe]:d.workflowState.acceptedRecipes){nb::dict item;item["workbook_id"]=id;item["recipe"]=RecipeDict(*recipe);out.append(item);}return out;});
     cls.def("analysis_submit",[](Document& d,nb::dict request,nb::object callback,bool preview) {return Respond([&]()->nb::object {
@@ -159,10 +191,10 @@ void BindPlotWorkflow(nb::class_<Document>& cls) {
         else {auto recipe=Recipe(request);w.panel.SetRecipe(recipe);d.workflowDirty=true;w.panel.userModel=model;id=w.analysis.Submit(std::move(recipe),std::move(model),preview);}
         nb::dict result;result["job_id"]=id;return result;
     });},nb::arg("request"),nb::arg("model_callable")=nb::none(),nb::arg("preview")=false)
-    .def("analysis_status",[](Document& d,JobId id,bool arrays){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);return AnalysisStatusDict(w.analysis.Poll(),arrays);});},nb::arg("job_id"),nb::arg("include_arrays")=false)
-    .def("analysis_wait",[](Document& d,JobId id){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);{nb::gil_scoped_release release;w.analysis.Wait();}const auto& s=w.analysis.Status();return AnalysisStatusDict(s,s.stage==AnalysisStage::PreviewReady || s.stage==AnalysisStage::Accepted);});})
-    .def("analysis_cancel",[](Document& d,JobId id){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);w.analysis.Cancel();return AnalysisStatusDict(w.analysis.Status(),false);});})
-    .def("analysis_accept",[](Document& d,JobId id,pl::Id folder){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);w.analysis.Accept(folder);return AnalysisStatusDict(w.analysis.Status(),false);});},nb::arg("job_id"),nb::arg("folder_id")=0)
+    .def("analysis_status",[](Document& d,JobId id,bool arrays){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);return AnalysisStatusObject(w.analysis.Poll(),arrays);});},nb::arg("job_id"),nb::arg("include_arrays")=false)
+    .def("analysis_wait",[](Document& d,JobId id){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);{nb::gil_scoped_release release;w.analysis.Wait();}const auto& s=w.analysis.Status();return AnalysisStatusObject(s,s.stage==AnalysisStage::PreviewReady || s.stage==AnalysisStage::Accepted);});})
+    .def("analysis_cancel",[](Document& d,JobId id){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);w.analysis.Cancel();return AnalysisStatusObject(w.analysis.Status(),false);});})
+    .def("analysis_accept",[](Document& d,JobId id,pl::Id folder){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);w.analysis.Accept(folder);return AnalysisStatusObject(w.analysis.Status(),false);});},nb::arg("job_id"),nb::arg("folder_id")=0)
     .def("create_map",[](Document& d,nb::dict request){return Respond([&]()->nb::object {nb::dict r;r["graph_id"]=d.Workflow().CreateMap(MapRequest(request));return r;});})
     .def("create_layer",[](Document& d,pl::Id graph,nb::dict request){return Respond([&]()->nb::object {
         Keys(request,{"name","frame_page_fraction","copy_layer_id"});auto& p=*d.project;const auto before=p.children(graph);

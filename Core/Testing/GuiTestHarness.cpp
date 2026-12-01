@@ -1,0 +1,184 @@
+#include "GuiTestHarness.hpp"
+#include "Core/App/Application.hpp"
+#include "Core/App/Window.hpp"
+#include <imgui.h>
+#include <imgui_internal.h>
+#include <imgui_te_engine.h>
+#include <imgui_te_context.h>
+#include <imgui_te_exporters.h>
+#include <glad/gl.h>
+#include <GLFW/glfw3.h>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <stdexcept>
+
+namespace {
+ImGuiTestEngine* engine = nullptr;
+GLFWwindow* window = nullptr;
+std::string xml;
+std::filesystem::path evidence;
+bool stopped = false;
+void FrameHook(ImGuiContext* context, ImGuiContextHook*) {
+    context->IO.DeltaTime = 1.0f / 60.0f;
+    context->IO.DisplaySize = {1366, 768};
+    context->IO.DisplayFramebufferScale = {1, 1};
+    context->IO.ConfigDebugHighlightIdConflicts = true;
+    context->IO.ConfigDebugHighlightIdConflictsShowItemPicker = false;
+}
+void CheckHook(ImGuiContext* context, ImGuiContextHook*) {
+    for (const auto& conflict : context->DebugDrawIdConflictsHighlightSet.Data)
+        if (conflict.val_i == context->FrameCount)
+            ImGuiTestEngine_Error(__FILE__, __func__, __LINE__, 0, "ImGui ID conflict: %08X", conflict.key);
+    if (context->DebugDrawIdConflictsCount > 1)
+        ImGuiTestEngine_Error(__FILE__, __func__, __LINE__, 0, "ImGui ID conflict: %08X (%d items)", context->DebugDrawIdConflictsId, context->DebugDrawIdConflictsCount);
+}
+bool Capture(ImGuiID, int x, int y, int w, int h, unsigned int* pixels, void*) {
+    int width, height; glfwGetFramebufferSize(window, &width, &height);
+    if (x < 0 || y < 0 || x+w > width || y+h > height) return false;
+    glReadBuffer(GL_FRONT);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(x, height-y-h, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    for (int row=0; row<h/2; ++row)
+        for (int col=0; col<w; ++col) std::swap(pixels[row*w+col], pixels[(h-row-1)*w+col]);
+    return true;
+}
+}
+void SstGuiTestAssert(const char* expr, const char* file, int line) {
+    ImGuiTestEngine_AssertLog(expr, file, "SST GUI test", line);
+    std::fprintf(stderr, "ASSERT %s:%d: %s\n", file, line, expr);
+    SST::GuiTests::FatalError(expr);
+    std::abort();
+}
+namespace SST::GuiTests {
+void FatalError(const char* message) {
+    if (!engine || stopped) return;
+    ImGuiTestEngine_Error(__FILE__, __func__, __LINE__, 0, "Application assertion/exception: %s", message);
+    ImVector<ImGuiTest*> tests;ImGuiTestEngine_GetTestList(engine,&tests);
+    for(auto* test:tests)if(test->Output.Status==ImGuiTestStatus_Running)test->Output.Status=ImGuiTestStatus_Error;
+    // Capture the last completed frame before the application destroys its GL context.
+    if(glfwGetCurrentContext()==window) {
+        int w,h;glfwGetFramebufferSize(window,&w,&h);ImGuiCaptureImageBuf frame;frame.CreateEmpty(w,h);
+        if(Capture(0,0,0,w,h,frame.Data,nullptr))frame.SaveFile((evidence/"fatal.png").string().c_str());
+    }
+    ImGuiTestEngine_Export(engine);
+    std::fflush(stdout);std::fflush(stderr);
+    // A fatal test process cannot safely resume the engine coroutine or application teardown.
+    std::_Exit(1);
+}
+void PostSwap() {
+    if (!engine || stopped) return;
+    ImGuiTestEngine_PostSwap(engine);
+    if (ImGuiTestEngine_IsTestQueueEmpty(engine)) {
+        ImGuiTestEngine_Export(engine);
+        ImGuiTestEngine_Stop(engine);
+        stopped = true;
+        glfwSetWindowShouldClose(window, GLFW_TRUE);
+    }
+}
+void ClickAndCheck(ImGuiTestContext* ctx, const char* path, const std::function<bool()>& reacted, bool menu) {
+    if (menu) ctx->MenuClick(path); else ctx->ItemClick(path);
+    ctx->Yield(3);
+    if (!ctx->IsError() && !reacted()) {
+        ctx->LogError("No-op action: %s (postcondition unchanged)", path);
+        IM_CHECK(false);
+    }
+}
+int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
+        const std::function<void(ImGuiTestEngine*, Application&)>& registerTests) {
+    std::string filter,selfCheck;
+    std::filesystem::path output;
+    for (int i=1;i<argc;++i) {
+        const std::string arg=argv[i];
+        if(arg=="--gui-tests") { if(i+1<argc && argv[i+1][0]!='-') filter=argv[++i]; }
+        else if(arg=="--self-check" && i+1<argc) selfCheck=argv[++i];
+        else if(arg=="--output" && i+1<argc) output=std::filesystem::absolute(argv[++i]);
+        else { std::fprintf(stderr,"Unknown argument: %s\n",argv[i]); return 2; }
+    }
+    if(output.empty()) { std::fprintf(stderr,"Usage: app --gui-tests [filter] --output <evidence-directory>\n"); return 2; }
+    std::filesystem::create_directories(output);
+    evidence=output;
+    const auto portable=(output/"portable").string();
+    _putenv_s("SST_PORTABLE_ROOT",portable.c_str());
+    xml=(output/"gui-tests.xml").string();
+    std::filesystem::current_path(std::filesystem::absolute(argv[0]).parent_path());
+    int result=1;
+    try {
+        char* appArgs[]={argv[0],nullptr};
+        result=RunApplication(1,appArgs,[&](Application& app) {
+            window=glfwGetCurrentContext();
+            glfwHideWindow(window); glfwSetWindowSize(window,1366,768); glfwSwapInterval(0);
+            auto& io=ImGui::GetIO(); io.IniFilename=nullptr;
+            // Hidden in-process windows use one deterministic viewport; OS detach is a separate smoke check.
+            io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
+            io.Fonts->Clear(); io.Fonts->AddFontDefault();
+            ImGui::GetStyle()=ImGuiStyle{};
+            io.FontGlobalScale=1;
+            ImGuiContextHook pre{};pre.Type=ImGuiContextHookType_NewFramePre;pre.Callback=FrameHook;
+            ImGui::AddContextHook(ImGui::GetCurrentContext(),&pre);
+            ImGuiContextHook post{};post.Type=ImGuiContextHookType_EndFramePost;post.Callback=CheckHook;
+            ImGui::AddContextHook(ImGui::GetCurrentContext(),&post);
+            engine=ImGuiTestEngine_CreateContext();
+            auto& testIO=ImGuiTestEngine_GetIO(engine);
+            testIO.ConfigRunSpeed=ImGuiTestRunSpeed_Fast;
+            testIO.ConfigFixedDeltaTime=1.0f/60.0f;
+            testIO.ConfigLogToFunc=[](ImGuiTestEngine*,ImGuiTestContext*,ImGuiTestVerboseLevel,const char* message,void*) {
+                std::fprintf(stdout,"%s",message);std::fflush(stdout);
+            };
+            testIO.ConfigWatchdogWarning=5;
+            testIO.ConfigWatchdogKillTest=10;
+            testIO.ConfigWatchdogKillApp=30;
+            testIO.ConfigVerboseLevel=ImGuiTestVerboseLevel_Info;
+            testIO.ConfigVerboseLevelOnError=ImGuiTestVerboseLevel_Debug;
+            testIO.ConfigCaptureOnError=true;
+            testIO.ScreenCaptureFunc=Capture;
+            testIO.ExportResultsFilename=xml.c_str();
+            testIO.ExportResultsFormat=ImGuiTestEngineExportFormat_JUnitXml;
+            ImGuiTestEngine_Start(engine,ImGui::GetCurrentContext());
+            ImGuiTestEngine_InstallDefaultCrashHandler();
+            setup(app);
+            if(selfCheck.empty())registerTests(engine,app);
+            else {
+                auto* test=IM_REGISTER_TEST(engine,"Harness",selfCheck.c_str());
+                test->GuiFunc=[selfCheck](ImGuiTestContext*) {
+                    ImGui::Begin("Harness probe");ImGui::Button("No-op");
+                    if(selfCheck=="ids"){ImGui::Button("Duplicate");ImGui::Button("Duplicate");}
+                    if(selfCheck.starts_with("multiline")) {
+                        static char first[32]{},second[32]{};
+                        ImGui::InputTextMultiline("##first",first,sizeof(first));
+                        ImGui::InputTextMultiline(selfCheck=="multiline-duplicate"?"##first":"##second",second,sizeof(second));
+                    }
+                    if(selfCheck=="assert") IM_ASSERT(false);
+                    ImGui::End();
+                };
+                test->TestFunc=[selfCheck](ImGuiTestContext* ctx) {
+                    if(selfCheck=="noop")ClickAndCheck(ctx,"//Harness probe/No-op",[]{return false;},false);
+                    else if(selfCheck=="exception")throw std::runtime_error("Intentional harness exception probe");
+                    else ctx->Yield(3);
+                };
+            }
+            ImVector<ImGuiTest*> tests;ImGuiTestEngine_GetTestList(engine,&tests);
+            for(auto* test:tests) {
+                const auto body=test->TestFunc;
+                if(body)test->TestFunc=[body](ImGuiTestContext* ctx) {
+                    try {body(ctx);}
+                    catch(const std::exception& e){ctx->LogError("Unhandled test/app exception: %s",e.what());IM_CHECK(false);}
+                    catch(...){ctx->LogError("Unhandled nonstandard test/app exception");IM_CHECK(false);}
+                };
+            }
+            std::filesystem::current_path(output);
+            if(auto* exact=ImGuiTestEngine_FindTestByName(engine,"PlotLab",filter.c_str()))
+                ImGuiTestEngine_QueueTest(engine,exact,ImGuiTestRunFlags_RunFromCommandLine);
+            else ImGuiTestEngine_QueueTests(engine,ImGuiTestGroup_Tests,filter.empty()?nullptr:filter.c_str(),ImGuiTestRunFlags_RunFromCommandLine);
+        });
+    } catch(const std::exception& e) { std::fprintf(stderr,"GUI harness exception: %s\n",e.what()); }
+    if(engine) {
+        ImGuiTestEngineResultSummary summary{}; ImGuiTestEngine_GetResultSummary(engine,&summary);
+        ImGuiTestEngine_PrintResultSummary(engine);
+        if(!stopped) ImGuiTestEngine_Export(engine);
+        result = result==0 && summary.CountTested>0 && summary.CountTested==summary.CountSuccess ? 0 : 1;
+        ImGuiTestEngine_DestroyContext(engine); engine=nullptr;
+    }
+    return result;
+}
+}

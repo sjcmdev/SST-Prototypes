@@ -27,6 +27,9 @@
 #include <GLFW/glfw3.h>
 #include <glad/gl.h>
 #include <imgui.h>
+#ifdef SST_GUI_TESTS
+#include "Core/Testing/GuiTestHarness.hpp"
+#endif
 
 namespace SST
 {
@@ -58,7 +61,10 @@ namespace SST
 		}
 		catch (const std::exception &exception)
 		{
-			DS_LOG_CRITICAL("Unhandled exception in main loop: {}", exception.what());
+#ifdef SST_GUI_TESTS
+            GuiTests::FatalError(exception.what());
+#endif
+            DS_LOG_CRITICAL("Unhandled exception in main loop: {}", exception.what());
 			Logger::Flush();
 			ApplicationDetail::AppendCrashMarker("[CRASH] unhandled C++ exception in main loop");
 			shutdownInternal();
@@ -66,7 +72,10 @@ namespace SST
 		}
 		catch (...)
 		{
-			DS_LOG_CRITICAL("Unhandled non-standard exception in main loop");
+#ifdef SST_GUI_TESTS
+            GuiTests::FatalError("Unhandled non-standard exception in main loop");
+#endif
+            DS_LOG_CRITICAL("Unhandled non-standard exception in main loop");
 			Logger::Flush();
 			ApplicationDetail::AppendCrashMarker("[CRASH] unhandled unknown exception in main loop");
 			shutdownInternal();
@@ -380,7 +389,11 @@ namespace SST
 	void Application::runMainLoopFrame(const ImVec4 &clearColor, ImGuiIO &io)
 	{
 		const double now = glfwGetTime();
-		const float deltaTime = static_cast<float>(now - m_Runtime.lastFrameTime);
+		#ifdef SST_GUI_TESTS
+        const float deltaTime = 1.0f / 60.0f;
+#else
+        const float deltaTime = static_cast<float>(now - m_Runtime.lastFrameTime);
+#endif
 		m_Runtime.lastFrameTime = now;
 
 
@@ -482,6 +495,9 @@ namespace SST
 		}
 
 		m_Graphics.window->SwapBuffers();
+#ifdef SST_GUI_TESTS
+        GuiTests::PostSwap();
+#endif
 		FrameMark;
 	}
 

@@ -1,7 +1,7 @@
 #pragma once
-#include "Core/PlotExport/PlotDocument.hpp"
+#include <sst/plotlab/host/PlotDocument.hpp>
 namespace SST::Prototypes::JFM {
-    using JFMPlotDocument = SST::PlotDocument;
+    using JFMPlotDocument=SST::PlotDocument;
     struct JFMMonteCarloScatterStatistics;
     struct JFMMonteCarloScatterPlotOptions;
     sst::ui::plot::Bounds PopulateJFMMonteCarloPlot(JFMPlotDocument &,

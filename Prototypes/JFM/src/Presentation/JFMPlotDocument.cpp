@@ -1,17 +1,9 @@
-﻿#include "Presentation/JFMPlotDocument.hpp"
-#include "Core/PlotExport/PlotEditing.hpp"
+#include "Presentation/JFMPlotDocument.hpp"
 #include "Presentation/JFMFitMonteCarloWidgets.hpp"
 #include "Analysis/JFMMonteCarloStatistics.hpp"
-#include <algorithm>
-#include <cmath>
-#include <cstring>
-#include <tuple>
-#include <implot.h>
-#include <implot_internal.h>
-#include <cstdio>
-
+#include <sst/ui/Plot/Axis.hpp>
 namespace SST::Prototypes::JFM {
-    namespace plot = sst::ui::plot;
+namespace plot=sst::ui::plot;
     plot::Bounds PopulateJFMMonteCarloPlot(JFMPlotDocument &doc, const JFMMonteCarloScatterStatistics &statistics,
         const JFMMonteCarloScatterPlotOptions &options, const std::string &xLabel, const std::string &yLabel)
     {
