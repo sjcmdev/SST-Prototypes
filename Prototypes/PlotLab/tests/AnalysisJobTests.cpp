@@ -1,5 +1,7 @@
 #include "AnalysisJobs.hpp"
 #include "AnalysisPanel.hpp"
+#include <sst/plotlab/PlotEditing.hpp>
+#include <sst/plotlab/host/PlotEditingPython.hpp>
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
@@ -184,4 +186,30 @@ TEST_F(PlotGapAnalysisJobs, LaptopAllOperationEditorsHaveUniqueIds) {
     for(int op=0;op<static_cast<int>(std::size(pl::scientificOperationIds));++op){recipe.settings={};recipe.settings.operation=static_cast<pl::ScientificOperation>(op);panel.SetRecipe(recipe);
         for(int frame=0;frame<3;++frame){ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({1280,720});panel.Draw();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0)<<op;}
     }
+}
+
+TEST_F(PlotGapAnalysisJobs, AcceptGraphBandsAnnotationOneUndoAndSaveLoad) {
+    recipe.settings.drawing.confidence=recipe.settings.drawing.prediction=true;
+    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady)<<analysis.Status().message;
+    const auto original=doc.project->objects().size();analysis.Accept();ASSERT_EQ(undo->GetUndoDepth(),1);
+    pl::Id graph=0,layer=0;int bands=0;
+    for(const auto& [id,object]:doc.project->objects()) {
+        if(std::holds_alternative<pl::Graph>(object->data))graph=id;
+        if(std::holds_alternative<pl::Layer>(object->data))layer=id;
+        if(const auto* series=std::get_if<pl::Plot>(&object->data);series && series->kind==pl::plot::SeriesKind::ErrorBand)++bands;
+    }
+    ASSERT_NE(graph,0);ASSERT_NE(layer,0);EXPECT_EQ(bands,2);
+    const auto notes=std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations;ASSERT_EQ(notes.size(),1);
+    EXPECT_NE(notes[0].text.find("intercept = "),std::string::npos);EXPECT_NE(notes[0].text.find("[V]"),std::string::npos);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->objects().size(),original);EXPECT_THROW(doc.project->object(graph),std::out_of_range);
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations,notes);
+    const auto edit=SST::PlotEditingPython::Decode({{"action","annotation"},{"annotation_index",0},{"x_axis_value",1},{"y_axis_value",5},{"text","Owner-edited fit parameters"}},*doc.project,layer);
+    doc.Execute(pl::editPlot(*doc.project,layer,edit));ASSERT_TRUE(undo->Undo());
+    EXPECT_EQ(std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations,notes);ASSERT_TRUE(undo->Redo());
+    const auto file=std::filesystem::temp_directory_path()/("fx1b-fit-"+std::to_string(doc.project->id())+".plotlab");
+    doc.Save(file);doc.Open(file);std::filesystem::remove(file);
+    EXPECT_EQ(std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations,(std::vector<pl::plot::Annotation>{edit.annotation}));
+    EXPECT_TRUE(std::holds_alternative<pl::Graph>(doc.project->object(graph).data));
+    int savedBands=0;for(auto id:doc.project->children(layer))if(std::get<pl::Plot>(doc.project->object(id).data).kind==pl::plot::SeriesKind::ErrorBand)++savedBands;
+    EXPECT_EQ(savedBands,2);
 }
