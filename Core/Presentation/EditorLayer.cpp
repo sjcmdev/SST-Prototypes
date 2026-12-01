@@ -388,10 +388,14 @@ namespace SST
             try { m_InterruptedSessions=PreviousInterruptedSessions(); }
             catch(const std::exception& error) { m_SupportError=error.what(); }
         }
-        if(!m_InterruptedSessions.empty() && !m_ShowDiagnostics && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) ImGui::OpenPopup("Previous session interrupted");
-        onMainViewport();
-        if(ImGui::BeginPopupModal("Previous session interrupted", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::TextWrapped("A previous session ended unexpectedly. Local crash diagnostics are available if capture succeeded.");
+        if(!m_InterruptedSessions.empty() && !m_ShowDiagnostics) {
+            ImGui::SetNextWindowSize({540,0},ImGuiCond_Appearing);
+            const bool visible=ImGui::Begin("Previous session interrupted",nullptr,ImGuiWindowFlags_AlwaysAutoResize);
+            if(visible) {
+            for(const auto& path:m_InterruptedSessions) {
+                const bool saved=std::filesystem::exists((path/"crash.dmp").Native());
+                ImGui::TextWrapped("%s\n%s",saved?"Previous session crashed - dump saved:":"Previous session interrupted - diagnostics:",path.Utf8().c_str());
+            }
             ImGui::TextWrapped("Check your project and saved results before continuing. This notice does not restore documents.");
             ImGui::Text("Interrupted sessions: %zu",m_InterruptedSessions.size());
             if(ImGui::Button("Review diagnostics")) {
@@ -403,10 +407,11 @@ namespace SST
             if(ImGui::Button("Dismiss notice")) {
                 bool ok=true;
                 for(const auto& path:m_InterruptedSessions) if(!AcknowledgeInterruptedSession(path,m_SupportError)) ok=false;
-                if(ok) { m_InterruptedSessions.clear(); ImGui::CloseCurrentPopup(); }
+                if(ok) m_InterruptedSessions.clear();
             }
             if(!m_SupportError.empty()) ImGui::TextWrapped("%s",m_SupportError.c_str());
-            ImGui::EndPopup();
+            }
+            ImGui::End();
         }
         if(m_ShowAbout && !ImGui::IsPopupOpen("About Semiconductor Studio")) ImGui::OpenPopup("About Semiconductor Studio");
         onMainViewport();

@@ -28,7 +28,7 @@ namespace SST::Prototypes::PlotLab
         }
         Ref<Document> document;
         Ref<JobSystem> jobs;
-        std::filesystem::path pythonRoot;
+        std::filesystem::path pythonRoot, examplesRoot;
         std::set<pl::Id> sheets, graphs;
         pl::Id activate = 0;
         std::vector<std::pair<CommandID, Path>> uiRequests;
@@ -90,6 +90,8 @@ namespace SST::Prototypes::PlotLab
         void ResetLayout() { SetVisible(true); layoutReady = false; resetLayoutRequested = true; }
         void RegisterCommands(Ref<KeymapResolver> keymap = {});
         void RenderMenus(bool helpOnly = false);
+        void RenderToolbar();
+        void RenderExamples();
         void PythonWindows(bool hosted=false);
         void PythonFormulaEditor(pl::Id);
         void PythonTrustBanner();

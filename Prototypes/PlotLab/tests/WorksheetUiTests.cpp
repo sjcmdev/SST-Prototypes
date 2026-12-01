@@ -1,3 +1,4 @@
+#include <sst/plotlab/host/PlotEditing.hpp>
 #include "PlotLabWorkspace.hpp"
 #include <gtest/gtest.h>
 #include <imgui_internal.h>
@@ -690,15 +691,16 @@ TEST_F(WorksheetUi, LayerAndErrorPopupsSurviveRenderingInsetChildren) {
         ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
     }
 }
-TEST_F(WorksheetUi, LayerPopupOpensFromItsToolbarButtonAndStaysOpen) {
+TEST_F(WorksheetUi, LayerPopupOpensFromToolbarOverflowAndStaysOpen) {
     const auto graph=doc->PlotColumns(sheet,{columns[1]},plot::SeriesKind::Waterfall);const auto layer=doc->project->children(graph).front();doc->Execute(pl::duplicateLayer(*doc->project,layer,"Inset",{.55,.55,.4,.4}));
     ImVec2 target{};
     for(int frame=0;frame<6;++frame){
         if(frame>=2){ImGui::GetIO().AddMousePosEvent(target.x,target.y);if(frame==2)ImGui::GetIO().AddMouseButtonEvent(0,true);if(frame==3)ImGui::GetIO().AddMouseButtonEvent(0,false);}
         ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({1300,800});ImGui::Begin("Graph click test");
-        auto pos=ImGui::GetCursorScreenPos();for(const char* text:{"Rescale","Layer Contents...","Plot Details (F2)","Axes","Legend","Templates / batch"})pos.x+=ImGui::CalcTextSize(text).x+2*ImGui::GetStyle().FramePadding.x+ImGui::GetStyle().ItemSpacing.x;
-        target={pos.x+ImGui::CalcTextSize("Layers / inset").x*.5f+ImGui::GetStyle().FramePadding.x,pos.y+ImGui::GetFrameHeight()*.5f};
-        panel.GraphContents(graph);if(frame>=3)EXPECT_TRUE(ImGui::IsPopupOpen("Layers / inset"));ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
+        if(frame==0)ImGui::OpenPopup("Plot actions");
+        panel.GraphContents(graph);
+        if(frame==1){ASSERT_FALSE(GImGui->OpenPopupStack.empty());const auto* menu=GImGui->OpenPopupStack.back().Window;ASSERT_NE(menu,nullptr);target={menu->Pos.x+40,menu->Pos.y+ImGui::GetStyle().WindowPadding.y+ImGui::GetTextLineHeight()*.5f};}
+        if(frame>=3)EXPECT_TRUE(ImGui::IsPopupOpen("Layers / inset"));ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
     }
 }
 
@@ -927,4 +929,23 @@ TEST_F(WorksheetUi, FreshNumericColumnPlotsWithAutomaticXWithoutChangingItsDesig
     WorkspaceTestAccess::ColumnAction(panel,sheet,{sst::ui::worksheet::ColumnAction::Plot,plot::SeriesKind::Line});EXPECT_EQ(undo->GetUndoDepth(),depth+1);
     const auto graph=session->selected,curve=doc->project->children(doc->project->children(graph).front()).front();EXPECT_EQ(std::get<pl::Plot>(doc->project->object(curve).data).x,columns[0]);
     EXPECT_EQ(std::get<pl::Column>(doc->project->object(column).data).role,pl::Role::None);ASSERT_TRUE(undo->Undo());EXPECT_FALSE(doc->project->objects().contains(graph));
+}
+
+TEST_F(WorksheetUi, ApplicationToolbarExistsWithoutAnyDocuments) {
+    auto empty=CreateRef<Document>(CreateRef<CommandRegistry>(),CreateRef<UndoStack>(),bus);
+    auto state=CreateRef<Session>(empty,nullptr,std::filesystem::path{});state->selected=empty->project->root();
+    WorkspacePanel shell(state);
+    for(int i=0;i<3;++i) {
+        ImGui::NewFrame();shell.RenderToolbar();ImGui::Render();
+        const auto* toolbar=ImGui::FindWindowByName("##plotlab-app-toolbar");ASSERT_NE(toolbar,nullptr);EXPECT_TRUE(toolbar->Active);
+        EXPECT_GT(toolbar->Size.x,100);EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    }
+}
+TEST_F(WorksheetUi, SharedPlotToolbarFitsNarrowAndWideWindows) {
+    for(float width:{180.f,1000.f})for(int frame=0;frame<3;++frame) {
+        ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({width,100});ImGui::Begin("Toolbar width test");
+        const auto right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
+        EXPECT_TRUE(RenderPlotToolbar().empty());EXPECT_LE(ImGui::GetItemRectMax().x,right+1);
+        ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    }
 }

@@ -1,0 +1,296 @@
+{
+  "format": "sst.plotlab",
+  "version": 5,
+  "id": 712,
+  "root": 2,
+  "nextId": 200,
+  "revision": 0,
+  "nextObjectRevision": 1,
+  "objects": [
+    {
+      "id": 2,
+      "parent": 0,
+      "type": 0,
+      "name": "two-layers",
+      "revision": 0,
+      "order": 2
+    },
+    {
+      "id": 3,
+      "parent": 2,
+      "type": 1,
+      "name": "Measurements",
+      "revision": 0,
+      "order": 3
+    },
+    {
+      "id": 4,
+      "parent": 3,
+      "type": 2,
+      "name": "Data",
+      "revision": 0,
+      "order": 4,
+      "rows": [
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41
+      ],
+      "source": {},
+      "hiddenHeaders": [],
+      "parameters": []
+    },
+    {
+      "id": 5,
+      "parent": 4,
+      "type": 3,
+      "name": "Voltage",
+      "revision": 0,
+      "order": 5,
+      "role": 1,
+      "units": "V",
+      "longName": "Voltage",
+      "comments": "Example measurement",
+      "errorOf": 0,
+      "columnType": 0,
+      "values": [
+        0.0,
+        0.06363636363636363,
+        0.12727272727272726,
+        0.1909090909090909,
+        0.2545454545454545,
+        0.3181818181818182,
+        0.3818181818181818,
+        0.44545454545454544,
+        0.509090909090909,
+        0.5727272727272728,
+        0.6363636363636364,
+        0.7
+      ],
+      "display": {
+        "digits": 4,
+        "mode": 0
+      },
+      "parameters": []
+    },
+    {
+      "id": 6,
+      "parent": 4,
+      "type": 3,
+      "name": "Current",
+      "revision": 0,
+      "order": 6,
+      "role": 2,
+      "units": "A",
+      "longName": "Current6",
+      "comments": "Example measurement",
+      "errorOf": 0,
+      "columnType": 0,
+      "values": [
+        1e-10,
+        3.4000026933250343e-10,
+        1.1560018314617485e-09,
+        3.930409340458618e-09,
+        1.336340234342917e-08,
+        4.5435603959645276e-08,
+        1.5448117583564344e-07,
+        5.252364139092061e-07,
+        1.7858052219236823e-06,
+        6.0717425642944385e-06,
+        2.064394107177733e-05,
+        7.018945524488618e-05
+      ],
+      "display": {
+        "digits": 4,
+        "mode": 0
+      },
+      "parameters": []
+    },
+    {
+      "id": 100,
+      "parent": 2,
+      "type": 4,
+      "name": "two-layers",
+      "order": 100,
+      "revision": 0,
+      "widthMm": 160,
+      "heightMm": 160
+    },
+    {
+      "id": 101,
+      "parent": 100,
+      "type": 5,
+      "name": "Linear",
+      "order": 101,
+      "revision": 0,
+      "spec": {
+        "x": {
+          "label": "Voltage",
+          "unit": "V"
+        },
+        "y": {
+          "label": "Current",
+          "unit": "A",
+          "scale": 0
+        },
+        "legend": [
+          true,
+          true,
+          true
+        ],
+        "legendLayout": {
+          "position": 4,
+          "columns": 1,
+          "fontSizePt": 10,
+          "frame": true
+        },
+        "autoFit": 1,
+        "padding": 0.05,
+        "bounds": null
+      },
+      "frame": [
+        0,
+        0.52,
+        1,
+        0.48
+      ],
+      "active": true
+    },
+    {
+      "id": 102,
+      "parent": 101,
+      "type": 6,
+      "name": "Diode current",
+      "order": 102,
+      "revision": 0,
+      "columns": [
+        4,
+        5,
+        6,
+        0,
+        0,
+        0
+      ],
+      "kind": 2,
+      "style": {
+        "color": [
+          0.1,
+          0.4,
+          0.75,
+          1
+        ],
+        "markerFill": [
+          0,
+          0,
+          0,
+          -1
+        ],
+        "markerOutline": [
+          0,
+          0,
+          0,
+          -1
+        ],
+        "marker": 1,
+        "lineWidthPt": 1.5,
+        "markerSizePt": 4,
+        "errorCapPt": 4,
+        "legend": true
+      },
+      "visible": true
+    },
+    {
+      "id": 103,
+      "parent": 100,
+      "type": 5,
+      "name": "Log current",
+      "order": 103,
+      "revision": 0,
+      "spec": {
+        "x": {
+          "label": "Voltage",
+          "unit": "V"
+        },
+        "y": {
+          "label": "Current",
+          "unit": "A",
+          "scale": 1
+        },
+        "legend": [
+          true,
+          true,
+          true
+        ],
+        "legendLayout": {
+          "position": 4,
+          "columns": 1,
+          "fontSizePt": 10,
+          "frame": true
+        },
+        "autoFit": 1,
+        "padding": 0.05,
+        "bounds": null
+      },
+      "frame": [
+        0,
+        0,
+        1,
+        0.48
+      ],
+      "active": false
+    },
+    {
+      "id": 104,
+      "parent": 103,
+      "type": 6,
+      "name": "Diode current",
+      "order": 104,
+      "revision": 0,
+      "columns": [
+        4,
+        5,
+        6,
+        0,
+        0,
+        0
+      ],
+      "kind": 2,
+      "style": {
+        "color": [
+          0.8,
+          0.3,
+          0.1,
+          1
+        ],
+        "markerFill": [
+          0,
+          0,
+          0,
+          -1
+        ],
+        "markerOutline": [
+          0,
+          0,
+          0,
+          -1
+        ],
+        "marker": 1,
+        "lineWidthPt": 1.5,
+        "markerSizePt": 4,
+        "errorCapPt": 4,
+        "legend": true
+      },
+      "visible": true
+    }
+  ],
+  "autoRecompute": true,
+  "recompute": []
+}
