@@ -875,7 +875,7 @@ TEST(WindowMigration, UnclaimedGhostsDoNotTileAndActivationFocusesTheRenamedReal
     auto ghost=CreateRef<HostedEditorWindow>("###Worksheet: 1:3");panels.AddExisting(ghost);
     auto old=CreateRef<HostedEditorWindow>("Worksheet: old###Worksheet: 1:4");panels.AddExisting(old);
     workspace->SetAvailableArea(0,20,1200,780);
-    ASSERT_TRUE(workspace->Execute({WindowAction::TileVertical})); EXPECT_FLOAT_EQ(graph->GetState().width,1200);
+    ASSERT_TRUE(workspace->Execute({WindowAction::TileVertical})); EXPECT_FLOAT_EQ(graph->GetState().width,640);
     EXPECT_FLOAT_EQ(ghost->GetState().width,640);EXPECT_FLOAT_EQ(old->GetState().width,640);
     const auto frame=[&] {ImGui::NewFrame();graph->Render([]{ImGui::TextUnformatted("Data");});workspace->RenderOverlays();ImGui::Render();};
     frame();frame();graph->SetLegacyName("Graph: Renamed###Graph: 1:2");

@@ -12,6 +12,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <stdexcept>
+#include "Vendor/ImGuiNotify/win32Example/fonts/IconsFontAwesome6.h"
+#include "Vendor/ImGuiNotify/win32Example/fonts/fa-solid-900.h"
 
 namespace {
 ImGuiTestEngine* engine = nullptr;
@@ -112,6 +114,9 @@ int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
             // Hidden in-process windows use one deterministic viewport; OS detach is a separate smoke check.
             io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
             io.Fonts->Clear(); io.Fonts->AddFontDefault();
+            ImFontConfig icons;icons.MergeMode=true;icons.PixelSnapH=true;
+            static constexpr ImWchar iconRanges[]={ICON_MIN_FA,ICON_MAX_16_FA,0};
+            io.Fonts->AddFontFromMemoryCompressedTTF(fa_solid_900_compressed_data,static_cast<int>(fa_solid_900_compressed_size),13.f*2/3,&icons,iconRanges);
             ImGui::GetStyle()=ImGuiStyle{};
             io.FontGlobalScale=1;
             ImGuiContextHook pre{};pre.Type=ImGuiContextHookType_NewFramePre;pre.Callback=FrameHook;

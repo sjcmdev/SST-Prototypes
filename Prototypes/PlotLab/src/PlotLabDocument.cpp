@@ -336,7 +336,7 @@ namespace SST::Prototypes::PlotLab
         undo->MarkClean();
         if(pythonTrusted && HasPython()) {
 #if DS_PYTHON_CAPI_AVAILABLE
-            PythonBinding::RememberTrustedFile(path);
+            if(PythonInterpreter::IsRuntimeInitialized())PythonBinding::RememberTrustedFile(path);
 #endif
         }
     }
@@ -457,6 +457,7 @@ namespace SST::Prototypes::PlotLab
             column.values = std::vector<std::string>(count);
         else
             column.values = std::vector<double>(count, std::numeric_limits<double>::quiet_NaN());
+        column.role=text?pl::Role::Label:pl::Role::Y;
         const auto id = project->reserveId();
         Execute(project->change("Add column", {{id, sheet, "C" + std::to_string(id), 0, std::move(column), id}}));
         RecordPython("project.by_id("+std::to_string(sheet)+").add_column('C"+std::to_string(id)+"')");
@@ -469,7 +470,7 @@ namespace SST::Prototypes::PlotLab
         l.spec.x.label = x ? project->object(x).name : "Row";
         l.spec.y.label = project->object(y).name;
         l.spec.autoFit = plot::AutoFit::Once;
-        l.spec.legend.outside = true; l.spec.legend.position = plot::LegendPosition::OutsideRight;
+        l.spec.legend.outside = false; l.spec.legend.position = plot::LegendPosition::TopRight;
         pl::Plot p{sheet, x, y, 0, error};
         p.kind = plot::SeriesKind::LineScatter;
         p.style.color = plot::Color{0.12f, 0.45f, 0.78f, 1};

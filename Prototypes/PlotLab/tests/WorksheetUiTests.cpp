@@ -1,4 +1,4 @@
-#include <sst/plotlab/host/PlotEditing.hpp>
+﻿#include <sst/plotlab/host/PlotEditing.hpp>
 #include "PlotLabWorkspace.hpp"
 #include <gtest/gtest.h>
 #include <imgui_internal.h>
@@ -515,11 +515,11 @@ TEST_F(WorksheetUi, SelectionPaintsAccentCellsAndActiveOutlineAtUiScale) {
             for (const auto& v : window->DrawList->VtxBuffer) if (v.col == color && table->OuterRect.Contains(v.pos)) ++found;
         return found;
     };
-    EXPECT_GT(count(ImGui::GetColorU32(ImGuiCol_CheckMark, .35f)), 16u);
+    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.16f,.60f,.94f,.13f})), 16u);
     WorkspaceTestAccess::SelectCell(panel, sheet, columns[1], rows[1]);
     WorkspaceTestAccess::SelectCell(panel, sheet, columns[2], rows[3], true); Frame();
-    EXPECT_GT(count(ImGui::GetColorU32(ImGuiCol_CheckMark, .35f)), 16u);
-    EXPECT_GT(count(ImGui::GetColorU32(ImGuiCol_CheckMark)), 0u);
+    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.16f,.60f,.94f,.13f})), 16u);
+    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.16f,.60f,.94f,1})), 0u);
     EXPECT_EQ(WorkspaceTestAccess::View(panel, sheet).columns.size(), 2u);
     EXPECT_EQ(doc->project->selection().rows.size(), 3u);
     auto* table = Table();
@@ -567,7 +567,7 @@ TEST_F(WorksheetUi, GraphNamesAndLayerContentsUseRealDesignatedXAndMaskedStylePe
     auto restored = pl::Project::fromJson(doc->project->toJson()); EXPECT_EQ(restored.series(series).style.maskedColor, edit.style.maskedColor);
     ASSERT_TRUE(undo->Undo()); EXPECT_EQ(doc->project->series(series).style.maskedColor, (plot::Color{1,0,0,1}));
     const auto& spec = std::get<pl::Layer>(doc->project->object(layer).data).spec;
-    EXPECT_TRUE(spec.legend.outside); EXPECT_EQ(spec.legend.position, plot::LegendPosition::OutsideRight);
+    EXPECT_FALSE(spec.legend.outside); EXPECT_EQ(spec.legend.position, plot::LegendPosition::TopRight);
     WorkspaceTestAccess::NewBook(panel, doc->project->root());
     EXPECT_EQ(doc->project->object(session->selected).name, "Sheet1");
     EXPECT_EQ(doc->project->object(doc->project->object(session->selected).parent).name, "Book1");
@@ -728,16 +728,13 @@ TEST_F(WorksheetUi, LayerAndErrorPopupsSurviveRenderingInsetChildren) {
         ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
     }
 }
-TEST_F(WorksheetUi, LayerPopupOpensFromToolbarOverflowAndStaysOpen) {
+TEST_F(WorksheetUi, LayerPopupOpensFromCommandAndStaysOpen) {
     const auto graph=doc->PlotColumns(sheet,{columns[1]},plot::SeriesKind::Waterfall);const auto layer=doc->project->children(graph).front();doc->Execute(pl::duplicateLayer(*doc->project,layer,"Inset",{.55,.55,.4,.4}));
-    ImVec2 target{};
+    session->selected=graph;WorkspaceTestAccess::Action(panel,"layers");
     for(int frame=0;frame<6;++frame){
-        if(frame>=2){ImGui::GetIO().AddMousePosEvent(target.x,target.y);if(frame==2)ImGui::GetIO().AddMouseButtonEvent(0,true);if(frame==3)ImGui::GetIO().AddMouseButtonEvent(0,false);}
         ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({1300,800});ImGui::Begin("Graph click test");
-        if(frame==0)ImGui::OpenPopup("Plot actions");
         panel.GraphContents(graph);
-        if(frame==1){ASSERT_FALSE(GImGui->OpenPopupStack.empty());const auto* menu=GImGui->OpenPopupStack.back().Window;ASSERT_NE(menu,nullptr);target={menu->Pos.x+40,menu->Pos.y+ImGui::GetStyle().WindowPadding.y+ImGui::GetTextLineHeight()*.5f};}
-        if(frame>=3)EXPECT_TRUE(ImGui::IsPopupOpen("Layers / inset"));ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
+        EXPECT_TRUE(ImGui::IsPopupOpen("Layers / inset"));ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
     }
 }
 
@@ -962,10 +959,11 @@ TEST_F(WorksheetUi, DeletingAnAsymmetricErrorColumnIncludesItsPlotAndUndoesOnce)
 
 TEST_F(WorksheetUi, FreshNumericColumnPlotsWithAutomaticXWithoutChangingItsDesignation) {
     const auto column=doc->AddColumn(sheet);doc->Execute(doc->project->setCells(column,0,std::vector<double>{2,4,6,8,10}));
+    const auto designation=std::get<pl::Column>(doc->project->object(column).data).role;EXPECT_EQ(designation,pl::Role::Y);
     WorkspaceTestAccess::SelectColumn(panel,sheet,column);const auto depth=undo->GetUndoDepth();
     WorkspaceTestAccess::ColumnAction(panel,sheet,{sst::ui::worksheet::ColumnAction::Plot,plot::SeriesKind::Line});EXPECT_EQ(undo->GetUndoDepth(),depth+1);
     const auto graph=session->selected,curve=doc->project->children(doc->project->children(graph).front()).front();EXPECT_EQ(std::get<pl::Plot>(doc->project->object(curve).data).x,columns[0]);
-    EXPECT_EQ(std::get<pl::Column>(doc->project->object(column).data).role,pl::Role::None);ASSERT_TRUE(undo->Undo());EXPECT_FALSE(doc->project->objects().contains(graph));
+    EXPECT_EQ(std::get<pl::Column>(doc->project->object(column).data).role,designation);ASSERT_TRUE(undo->Undo());EXPECT_FALSE(doc->project->objects().contains(graph));
 }
 
 TEST_F(WorksheetUi, WorksheetCtrlEnterAcceptsOriginEditor) {
@@ -1036,4 +1034,22 @@ TEST_F(WorksheetUi, SharedPlotToolbarFitsNarrowAndWideWindows) {
         EXPECT_TRUE(RenderPlotToolbar().empty());EXPECT_LE(ImGui::GetItemRectMax().x,right+1);
         ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
     }
+}
+
+TEST_F(WorksheetUi, PL40FilledCurveKeepsPointPickMappedToOriginalPlot) {
+    doc->SetValues(columns[2],std::vector<double>{10,20,30,40,50});
+    const auto graph=doc->PlotColumns(sheet,{columns[1],columns[2]},plot::SeriesKind::LineScatter);
+    const auto layer=Layer(graph);const auto plots=doc->project->children(layer);ASSERT_EQ(plots.size(),2u);
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Style;edit.series={std::to_string(plots[0])};
+    edit.style=doc->project->series(plots[0]).style;edit.style.fillUnderCurve=true;
+    doc->Execute(pl::editPlot(*doc->project,layer,edit));
+    GraphFrame(graph);GraphFrame(graph);
+    const auto* chart=Chart(graph);ASSERT_NE(chart,nullptr);
+    const ImVec2 point{chart->Axes[ImAxis_X1].PlotToPixels(3),chart->Axes[ImAxis_Y1].PlotToPixels(30)};
+    auto& io=ImGui::GetIO();io.AddMousePosEvent(point.x,point.y);GraphFrame(graph);
+    io.AddKeyEvent(ImGuiMod_Ctrl,true);GraphFrame(graph);
+    io.AddMouseButtonEvent(0,true);GraphFrame(graph);
+    EXPECT_EQ(doc->project->selection().plot,plots[1]);
+    ASSERT_EQ(doc->project->selection().rows.size(),1u);EXPECT_EQ(doc->project->selection().rows.front(),rows[2]);
+    io.AddMouseButtonEvent(0,false);io.AddKeyEvent(ImGuiMod_Ctrl,false);GraphFrame(graph);
 }

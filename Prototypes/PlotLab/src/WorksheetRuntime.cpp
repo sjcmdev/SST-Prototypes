@@ -226,36 +226,6 @@ pl::ImportHooks PythonImportHooks(const pl::ImportRecipe& recipe) {
     throw std::invalid_argument("Rebuild with embedded Python");
 #endif
 }
-void SaveImportPresets(const std::filesystem::path& path,const std::map<std::string,pl::ImportRecipe>& recipes,const ImportUiState* ui,const ImportRecipes* history) {
-#if DS_PYTHON_CAPI_AVAILABLE
-    if(!PythonInterpreter::IsRuntimeInitialized())throw std::invalid_argument("Embedded Python is unavailable");
-    nb::gil_scoped_acquire gil;Runtime();nb::dict presets;
-    for(const auto& [name,recipe]:recipes)presets[nb::str(name.c_str())]=ImportRecipeDict(recipe);
-    nb::dict state;if(ui){state["recipe"]=ImportRecipeDict(ui->recipe);nb::list paths;for(const auto& source:ui->paths)paths.append(PathString(source));state["paths"]=paths;state["open"]=ui->open;}
-    nb::dict accepted;if(history)for(const auto& [fingerprint,recipe]:*history)accepted[nb::str(fingerprint.c_str())]=ImportRecipeDict(*recipe);
-    nb::module_::import_("sst_plotlab.importing").attr("save_presets")(PathString(path),presets,state,accepted);
-#else
-    (void)path;(void)recipes;(void)ui;(void)history;throw std::invalid_argument("Rebuild with embedded Python");
-#endif
-}
-std::map<std::string,pl::ImportRecipe> LoadImportPresets(const std::filesystem::path& path,ImportUiState* ui,ImportRecipes* history) {
-#if DS_PYTHON_CAPI_AVAILABLE
-    if(!PythonInterpreter::IsRuntimeInitialized())throw std::invalid_argument("Embedded Python is unavailable");
-    nb::gil_scoped_acquire gil;Runtime();std::map<std::string,pl::ImportRecipe> recipes;
-    auto bundle=nb::cast<nb::dict>(nb::module_::import_("sst_plotlab.importing").attr("load_bundle")(PathString(path)));
-    auto data=nb::cast<nb::dict>(bundle["presets"]);
-    for(auto [key,value]:data){auto recipe=ImportRecipeFrom(nb::cast<nb::dict>(value));if(recipe.name!=nb::cast<std::string>(key))throw std::invalid_argument("Preset key/name mismatch");recipes.emplace(recipe.name,std::move(recipe));}
-    if(history && bundle.contains("recipes"))for(auto [key,value]:nb::cast<nb::dict>(bundle["recipes"])) {
-        auto recipe=ImportRecipeFrom(nb::cast<nb::dict>(value));auto fingerprint=nb::cast<std::string>(key);
-        if(fingerprint!=pl::importRecipeFingerprint(recipe))throw std::invalid_argument("Historical recipe fingerprint mismatch");
-        history->emplace(std::move(fingerprint),std::make_shared<const pl::ImportRecipe>(std::move(recipe)));
-    }
-    if(ui && bundle.contains("ui")){auto state=nb::cast<nb::dict>(bundle["ui"]);ImportKeys(state,{"recipe","paths","open"});if(state.contains("recipe")){ui->recipe=ImportRecipeFrom(nb::cast<nb::dict>(state["recipe"]));for(const auto& source:ImportField<std::vector<std::string>>(state,"paths",{}))ui->paths.push_back(std::filesystem::u8path(source));ui->open=ImportField<bool>(state,"open",false);}}
-    return recipes;
-#else
-    (void)path;(void)ui;(void)history;throw std::invalid_argument("Rebuild with embedded Python");
-#endif
-}
 std::shared_ptr<const ImportResult> Document::WaitImport() {
 #if DS_PYTHON_CAPI_AVAILABLE
     std::optional<nb::gil_scoped_release> release;if(PythonInterpreter::IsRuntimeInitialized() && PyGILState_Check())release.emplace();

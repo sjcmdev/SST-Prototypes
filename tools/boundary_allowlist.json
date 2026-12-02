@@ -8735,6 +8735,42 @@
                       "sha256":  "057be08d636609e4d51d3fc75bb4e71df0e0cc17044571f0587b2e8c6e438612",
                       "count":  2,
                       "reason":  "Python formula binding edge: extract the Python exception message without a traceback for the native editor; no C++ data transport."
+                  },
+                  {
+                      "file":  "Prototypes/PlotLab/src/App.cpp",
+                      "rule":  "python",
+                      "line":  69,
+                      "code":  "if(!PythonInterpreter::IsRuntimeInitialized())state-\u003estatus=\"Python is unavailable: formulas and scripts need Python. Saving and autosave remain available.\";",
+                      "sha256":  "556e7ff64f982910b0fa4166e9afaaeb6a8572111c9f130d9ad48ea1c80dc794",
+                      "count":  1,
+                      "reason":  "Runtime availability query for one non-blocking missing-Python status notice. No interpreter startup, serialization or data transport."
+                  },
+                  {
+                      "file":  "Prototypes/PlotLab/src/PlotLabDocument.cpp",
+                      "rule":  "python",
+                      "line":  339,
+                      "code":  "if(PythonInterpreter::IsRuntimeInitialized())PythonBinding::RememberTrustedFile(path);",
+                      "sha256":  "6d50c748b613b9c3280485d8bf1376d08a52a4cdd38c8bb558f3392329b155b3",
+                      "count":  1,
+                      "reason":  "Existing Python trust-registry binding edge, now guarded by runtime availability so native file saving also works without Python."
+                  },
+                  {
+                      "file":  "Prototypes/PlotLab/src/ProjectFiles.cpp",
+                      "rule":  "text-json",
+                      "line":  177,
+                      "code":  "std::string error;if(!TextFileIO::Save(Path(path),bundle.dump(2),error))throw std::runtime_error(error);",
+                      "sha256":  "f1b9e1d570a34864034eb471e1c2fa1c1eb0bd8c7b0f9ff7e859c4fb218ac4fb",
+                      "count":  1,
+                      "reason":  "Import-settings disk file adapter: typed presets are encoded immediately before TextFileIO::Save or decoded immediately after TextFileIO::Read. No C++ module transport."
+                  },
+                  {
+                      "file":  "Prototypes/PlotLab/src/ProjectFiles.cpp",
+                      "rule":  "text-json",
+                      "line":  183,
+                      "code":  "const auto bundle=Json::parse(text,[\u0026](int,Json::parse_event_t event,Json\u0026 value){",
+                      "sha256":  "6368a3f24dc4b1118acd062d65fcd4f2023f0cc08a7dab12d47a3d07443ee88e",
+                      "count":  1,
+                      "reason":  "Import-settings disk file adapter: typed presets are encoded immediately before TextFileIO::Save or decoded immediately after TextFileIO::Read. No C++ module transport."
                   }
               ],
     "known-debt":  [

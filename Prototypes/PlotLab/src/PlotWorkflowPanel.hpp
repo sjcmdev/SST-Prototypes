@@ -7,7 +7,7 @@ public:
     explicit PlotWorkflowPanel(Session&);
     void OpenMap(pl::Id worksheet, plot::SeriesKind kind = plot::SeriesKind::Heatmap, std::span<const pl::Id> selected = {});
     void EditMap(pl::Id graph);
-    void OpenAnalysis(pl::Id worksheet);
+    void OpenAnalysis(pl::Id worksheet,pl::Id graph=0);
     void OpenTemplates() {templatesOpen=true;}
     void OpenData(pl::Id worksheet) {if(dataSheet!=worksheet)dataColumns.clear();dataSheet=worksheet;dataOpen=true;}
     void OpenImage() {imageOpen=true;}

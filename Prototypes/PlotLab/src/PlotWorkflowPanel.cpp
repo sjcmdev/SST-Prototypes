@@ -21,10 +21,16 @@ void PlotWorkflowPanel::EditMap(pl::Id graph) {
     if(source.kind!=plot::SeriesKind::Heatmap && !plot::Is3D(source.kind))throw std::invalid_argument("Select a heatmap graph");
     map={};map.worksheet=source.worksheet;map.x=source.x;map.y=source.y;map.z=source.z;map.gridColumns=source.gridColumns;map.mask=source.mask;map.spec=std::get<pl::Layer>(p.object(layer).data).spec;map.kind=source.kind;map.name=p.object(graph).name;mapLayer=layer;mapOpen=true;session.document->Workflow().PreviewMap(map);
 }
-void PlotWorkflowPanel::OpenAnalysis(pl::Id sheet) {
+void PlotWorkflowPanel::OpenAnalysis(pl::Id sheet,pl::Id graph) {
     auto& panel=session.document->Workflow().panel;auto recipe=panel.Recipe();
     if(sheet && recipe.worksheet!=sheet) {recipe={};recipe.worksheet=sheet;recipe.id="analysis-"+std::to_string(sheet);recipe.name="Scientific analysis";
         const auto columns=session.document->project->children(sheet);if(columns.size()>=2){recipe.xColumn=columns[0];recipe.yColumn=columns[1];}}
+    const auto& p=*session.document->project;
+    if(graph) {
+        const auto layer=pl::activeLayer(p,graph);auto plots=p.children(layer);auto& selected=session.plotEditors[layer].selected;
+        if(!selected.empty()) {const auto id=std::stoull(selected.front());if(std::find(plots.begin(),plots.end(),id)!=plots.end())plots={id};}
+        if(!plots.empty()) {const auto& source=std::get<pl::Plot>(p.object(plots.front()).data);recipe.worksheet=source.worksheet;recipe.xColumn=source.x;recipe.yColumn=source.y;recipe.sigmaColumn=source.yError;}
+    }
     panel.SetRecipe(std::move(recipe));panel.open=true;
 }
 void PlotWorkflowPanel::Render() {

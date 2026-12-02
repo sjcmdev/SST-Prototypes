@@ -177,8 +177,8 @@ namespace SST
             std::tuple{"window.next", "Next window", WindowAction::Next},
             std::tuple{"window.previous", "Previous window", WindowAction::Previous},
             std::tuple{"window.cascade", "Cascade floating windows", WindowAction::Cascade},
-            std::tuple{"window.tile_horizontal", "Tile floating windows horizontally", WindowAction::TileHorizontal},
-            std::tuple{"window.tile_vertical", "Tile floating windows vertically", WindowAction::TileVertical},
+            std::tuple{"window.tile_horizontal", "Tile main-window panels horizontally", WindowAction::TileHorizontal},
+            std::tuple{"window.tile_vertical", "Tile main-window panels vertically", WindowAction::TileVertical},
             std::tuple{"window.grid", "Arrange floating windows as grid", WindowAction::ArrangeGrid},
             std::tuple{"window.minimize_all", "Minimize all floating windows", WindowAction::MinimizeAll},
             std::tuple{"window.restore_all", "Restore all floating windows", WindowAction::RestoreAll},
@@ -274,6 +274,23 @@ namespace SST
         if (action == WindowAction::Cascade || action == WindowAction::TileHorizontal || action == WindowAction::TileVertical || action == WindowAction::ArrangeGrid)
         {
             if (m_Locked) return invalid("Layout is locked.");
+            if((action==WindowAction::TileHorizontal || action==WindowAction::TileVertical) && ImGui::GetCurrentContext()) {
+                const auto main=ImGui::GetMainViewport();
+                std::erase_if(windows,[&](const auto& w){
+                    const auto* native=ImGui::FindWindowByName(w->ImGuiName().c_str());const auto hosted=std::dynamic_pointer_cast<HostedEditorWindow>(w);
+                    return !native || !native->DockNode || ImGui::DockNodeGetRootNode(native->DockNode)->ID!=main->ID || native->Viewport!=main || !w->IsVisible() || (hosted && !hosted->claimed) || w->GetState().pinned || w->GetState().mode==WindowMode::Minimized;
+                });
+                if(windows.empty())return {};
+                const auto root=main->ID;ImGui::DockBuilderRemoveNodeDockedWindows(root,false);ImGui::DockBuilderRemoveNodeChildNodes(root);
+                auto remaining=root;
+                for(std::size_t i=0;i<windows.size();++i) {
+                    auto target=remaining;
+                    if(i+1<windows.size())ImGui::DockBuilderSplitNode(remaining,action==WindowAction::TileHorizontal?ImGuiDir_Up:ImGuiDir_Left,1.f/float(windows.size()-i),&target,&remaining);
+                    ImGui::DockBuilderDockWindow(windows[i]->ImGuiName().c_str(),target);
+                    auto next=windows[i]->GetState();next.dockId=target;next.mode=WindowMode::Normal;windows[i]->ApplyState(next);
+                }
+                ImGui::DockBuilderFinish(root);return {};
+            }
             std::erase_if(windows, [](const auto &w) { const auto hosted = std::dynamic_pointer_cast<HostedEditorWindow>(w); return w->GetTitle().empty() || (hosted && !hosted->claimed) || !w->IsVisible() || docked(*w) || w->GetState().pinned || w->GetState().mode == WindowMode::Minimized; });
             for (std::size_t i = 0; i < windows.size(); ++i)
             {

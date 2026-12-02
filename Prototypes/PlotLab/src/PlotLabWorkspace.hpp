@@ -158,7 +158,7 @@ namespace SST::Prototypes::PlotLab
         bool graphDialog = false;
         struct MaskPreview { std::weak_ptr<pl::Project> owner; std::uint64_t revision=0; std::vector<double> x,y; };
         std::map<pl::Id,MaskPreview> maskPreviews;
-        std::map<pl::Id,PlotFont> graphFonts;
+        std::map<pl::Id,PlotFont> graphFonts,legendFonts;
         std::map<pl::Id, std::vector<std::pair<pl::Id, std::uint64_t>>> graphSources;
         struct SheetView {
             std::set<pl::Id> columns;
@@ -175,6 +175,7 @@ namespace SST::Prototypes::PlotLab
         void SelectCell(pl::Id, pl::Id, pl::Id, bool extend);
         void ColumnMenu(pl::Id);
         void ColumnAction(pl::Id, sst::ui::worksheet::ColumnMenuResult);
+        void ChangeDecimals(pl::Id,int);
         void ApplyColumnSettings(const std::vector<pl::Id>&, pl::ColumnSettings);
         std::vector<pl::Id> metadataColumns, removeColumns, copyColumns;
         bool formatOnly = false;

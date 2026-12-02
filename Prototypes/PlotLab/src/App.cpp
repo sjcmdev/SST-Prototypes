@@ -66,6 +66,7 @@ namespace SST
             root = SST_PLOTLAB_PYTHON_ROOT;
         if(PythonInterpreter::IsRuntimeInitialized()) InstallWorksheetPython(doc.get(),root);
         auto state = CreateRef<Session>(doc, runtime.jobSystem.lock(), root);
+        if(!PythonInterpreter::IsRuntimeInitialized())state->status="Python is unavailable: formulas and scripts need Python. Saving and autosave remain available.";
         doc->windows = application.GetEditorLayer().GetWindows();
         state->examplesRoot = runtime.paths.installRoot.Native().parent_path() / "examples";
         state->selected = doc->project->root();

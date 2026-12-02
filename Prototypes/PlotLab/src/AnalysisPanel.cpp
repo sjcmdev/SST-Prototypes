@@ -146,14 +146,14 @@ void AnalysisPanel::Draw() {
         }
     }
     if(op==pl::ScientificOperation::Interpolate || op==pl::ScientificOperation::Extrapolate) {
-        bool gridChanged=false;
+        bool gridChanged=recipe.settings.targetX.empty();
         if(op==pl::ScientificOperation::Extrapolate) {
             ImGui::TextWrapped("Warning: outside the measured domain, linear endpoint slopes predict unmeasured values. Choose an explicit output range.");
             if(!recipe.settings.outputFrom)recipe.settings.outputFrom=0;if(!recipe.settings.outputTo)recipe.settings.outputTo=1;
             gridChanged|=ParameterControl("Output from X",*recipe.settings.outputFrom,units(recipe.xColumn));gridChanged|=ParameterControl("Output to X",*recipe.settings.outputTo,units(recipe.xColumn));
             changed|=w::Checkbox("Acknowledge extrapolation warning",&recipe.settings.acknowledgeExtrapolation,"Explicit opt-in; interpolation alone never extends data outside its domain.");
         }
-        int count=static_cast<int>(recipe.settings.targetX.size());
+        int count=recipe.settings.targetX.empty()?101:static_cast<int>(recipe.settings.targetX.size());
         gridChanged|=w::Int("Target points",&count,1,2,100000,"Evenly spaced target grid spanning the selected output range.");
         if(gridChanged) {
             const auto it=project.objects().find(recipe.xColumn);
