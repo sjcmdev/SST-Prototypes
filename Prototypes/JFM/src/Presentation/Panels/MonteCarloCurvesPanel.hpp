@@ -5,6 +5,10 @@
 #include "Events/JFMEvents.hpp"
 #include "Presentation/Panels/EditorWindow.hpp"
 #include "Workspace/JFMWorkspaceStore.hpp"
+#include "Presentation/JFMPlotDocument.hpp"
+#include "sst/plotlab/host/NativeGraph.hpp"
+#include "sst/plotlab/host/NativeGraphJson.hpp"
+#include "Presentation/JFMPlotSessionJson.hpp"
 
 #include <cstdint>
 #include <string>
@@ -12,6 +16,14 @@
 
 namespace SST::Prototypes::JFM
 {
+    struct JFMMonteCarloCurveOptions {
+        bool showIdeal = true, showNoisy = true, showFitted = true, showRejected = false;
+        bool semiLog = false, singleIteration = false;
+        int iteration = 0;
+        NLOHMANN_DEFINE_TYPE_INTRUSIVE(JFMMonteCarloCurveOptions, showIdeal, showNoisy, showFitted, showRejected, semiLog, singleIteration, iteration)
+    };
+    std::shared_ptr<sst::plotlab::GraphSnapshot> JFMMonteCarloCurvesSnapshot(const JFMMonteCarloResult&,
+        const JFMCharacteristicInfo&, const JFMMonteCarloCurveOptions&, std::array<double,2>);
 	class MonteCarloCurvesPanel final : public EditorWindow, public EventReceiver
 	{
 	public:
@@ -22,17 +34,29 @@ namespace SST::Prototypes::JFM
         int WindowFlags() const override;
 
 	private:
+        bool ProjectViewOnly() const override { return true; }
+        bool ClearProjectViewSettings() override;
+        std::any CaptureViewState() const override;
+        bool RestoreViewState(const std::any&) override;
+        std::string EncodeViewState(const std::any&) const override;
+        std::any DecodeViewState(const std::string&) const override;
+        struct ViewState {
+            JFMMonteCarloCurveOptions options;
+            std::vector<CharacteristicId> characteristics;
+            std::map<CharacteristicId,NativeGraphState> views;
+            Ref<JFMPlotDocument> exportDocument;
+            NLOHMANN_DEFINE_TYPE_INTRUSIVE(ViewState, options, characteristics, views, exportDocument)
+        };
+        Ref<int> m_Lifetime = CreateRef<int>(0);
+        std::map<ProjectHandle,std::uint64_t> m_PlotGeneration;
+        Ref<JFMPlotDocument> ExportDocument(ProjectHandle) const;
 		void AddPlot(JFMCharacteristicRef ref);
 
 		Ref<JFMWorkspaceStore> m_Store;
 		Ref<EventBus> m_EventBus;
 		std::vector<JFMCharacteristicRef> m_Plots;
-		bool m_ShowIdeal = true;
-		bool m_ShowNoisy = true;
-		bool m_ShowFitted = true;
-        bool m_ShowRejected = false;
-		bool m_SemiLog = false;
-		bool m_SingleIteration = false;
-		int m_Iteration = 0;
+        mutable std::map<ProjectHandle,JFMMonteCarloCurveOptions> m_Options;
+        std::map<std::pair<ProjectHandle,CharacteristicId>, NativeGraphState> m_Views;
+        mutable std::map<ProjectHandle, Ref<JFMPlotDocument>> m_ExportDocuments;
 	};
 } // namespace SST::Prototypes::JFM

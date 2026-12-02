@@ -150,7 +150,7 @@ namespace SST
 		}
 	}
 
-	void EditorLayer::RegisterMenuRenderer(std::string id, EditorMenuRenderer renderer)
+	void EditorLayer::RegisterMenuRenderer(std::string id, EditorMenuRenderer renderer, EditorMenuRenderer dialogs, std::function<void()> reset, std::function<void()> beforeJobsShutdown)
 	{
 		if (!renderer)
 			return;
@@ -162,10 +162,13 @@ namespace SST
 		if (existing != m_MenuRenderers.end())
 		{
 			existing->renderer = std::move(renderer);
+            existing->dialogs = std::move(dialogs);
+            existing->reset = std::move(reset);
+            existing->beforeJobsShutdown = std::move(beforeJobsShutdown);
 			return;
 		}
 
-		m_MenuRenderers.push_back(MenuRendererEntry{std::move(id), std::move(renderer)});
+		m_MenuRenderers.push_back(MenuRendererEntry{std::move(id), std::move(renderer), std::move(dialogs), std::move(reset), std::move(beforeJobsShutdown)});
 	}
 
 	void EditorLayer::RegisterSettingsTab(SettingsTabExtension extension)
@@ -186,8 +189,14 @@ namespace SST
 		m_SettingsTabs.push_back(std::move(extension));
 	}
 
+	void EditorLayer::OnBeforeJobsShutdown()
+	{
+        for (auto& entry : m_MenuRenderers) if (entry.beforeJobsShutdown) entry.beforeJobsShutdown();
+	}
+
 	void EditorLayer::OnDetach()
 	{
+        for(auto& entry : m_MenuRenderers) if(entry.reset) entry.reset();
 		// ImGuiLayer saves after EditorLayer detaches; retain its settings payload until then.
 		m_Windows->FreezeSettings();
 		m_Panels.Clear();
@@ -365,6 +374,7 @@ namespace SST
         for (auto& entry : m_MenuRenderers) if (entry.id == "help" && entry.renderer) entry.renderer(services);
         const float menuBottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
         ImGui::EndMainMenuBar();
+        for(auto& entry : m_MenuRenderers) if(entry.dialogs) entry.dialogs(services);
         // ImGui applies menu work-area reservations on the following frame.
         auto *viewport = ImGui::GetMainViewport();
         const float reserved = std::max(0.0f, menuBottom - viewport->WorkPos.y);
@@ -384,10 +394,14 @@ namespace SST
             try { m_InterruptedSessions=PreviousInterruptedSessions(); }
             catch(const std::exception& error) { m_SupportError=error.what(); }
         }
-        if(!m_InterruptedSessions.empty() && !m_ShowDiagnostics && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) ImGui::OpenPopup("Previous session interrupted");
-        onMainViewport();
-        if(ImGui::BeginPopupModal("Previous session interrupted", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::TextWrapped("A previous session ended unexpectedly. Local crash diagnostics are available if capture succeeded.");
+        if(!m_InterruptedSessions.empty() && !m_ShowDiagnostics) {
+            ImGui::SetNextWindowSize({540,0},ImGuiCond_Appearing);
+            const bool visible=ImGui::Begin("Previous session interrupted",nullptr,ImGuiWindowFlags_AlwaysAutoResize);
+            if(visible) {
+            for(const auto& path:m_InterruptedSessions) {
+                const bool saved=std::filesystem::exists((path/"crash.dmp").Native());
+                ImGui::TextWrapped("%s\n%s",saved?"Previous session crashed - dump saved:":"Previous session interrupted - diagnostics:",path.Utf8().c_str());
+            }
             ImGui::TextWrapped("Check your project and saved results before continuing. This notice does not restore documents.");
             ImGui::Text("Interrupted sessions: %zu",m_InterruptedSessions.size());
             if(ImGui::Button("Review diagnostics")) {
@@ -399,10 +413,11 @@ namespace SST
             if(ImGui::Button("Dismiss notice")) {
                 bool ok=true;
                 for(const auto& path:m_InterruptedSessions) if(!AcknowledgeInterruptedSession(path,m_SupportError)) ok=false;
-                if(ok) { m_InterruptedSessions.clear(); ImGui::CloseCurrentPopup(); }
+                if(ok) m_InterruptedSessions.clear();
             }
             if(!m_SupportError.empty()) ImGui::TextWrapped("%s",m_SupportError.c_str());
-            ImGui::EndPopup();
+            }
+            ImGui::End();
         }
         if(m_ShowAbout && !ImGui::IsPopupOpen("About Semiconductor Studio")) ImGui::OpenPopup("About Semiconductor Studio");
         onMainViewport();

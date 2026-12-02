@@ -5,6 +5,7 @@
 #include "IconsFontAwesome6.h"
 #include <imgui_internal.h>
 #include <nlohmann/json.hpp>
+#include "Core/IO/TextFileIO.hpp"
 
 namespace SST
 {
@@ -123,6 +124,53 @@ namespace SST
                     std::sscanf(ini.c_str() + pos + std::strlen(id), "0x%X", &dock.parentWindow);
             }
             return layout;
+        }
+    }
+
+    ProjectWindowSession WindowWorkspace::CaptureProjectSession() const
+    {
+        return {CaptureLayout(), ImGui::GetCurrentContext() ? CaptureImGuiLayout() : nullptr};
+    }
+    Result<void> WindowWorkspace::SaveProjectSession(const std::filesystem::path& project, const ProjectWindowSession& session) const
+    {
+        try {
+            auto file = project; file += L".windows.json";
+            const nlohmann::json document = {{"version", 1}, {"windows", SaveLayout(session.windows)},
+                {"arrangement", session.arrangement ? EncodeImGuiLayout(*session.arrangement) : std::string{}}};
+            std::string error;
+            if (!TextFileIO::Save(Path(file), document.dump(2), error)) throw std::runtime_error(error);
+            return {};
+        } catch (const std::exception& error) {
+            return StructuredError{ErrorCategory::IO, Severity::Error, "Cannot save project window session", error.what(),
+                "Keep the project and its .windows.json sidecar together, and retry Save.", "WindowWorkspace", "window.session.save"};
+        }
+    }
+    Result<void> WindowWorkspace::LoadProjectSession(const std::filesystem::path& project)
+    {
+        try {
+            auto file = project; file += L".windows.json";
+            if (!std::filesystem::exists(file)) return {};
+            std::string text, error;
+            if (!TextFileIO::Load(Path(file), text, error)) throw std::runtime_error(error);
+            const auto document = nlohmann::json::parse(text);
+            if (document.at("version") != 1) throw std::runtime_error("Unsupported project window session");
+            auto layout = ParseLayout(document.at("windows").get<std::string>(), true);
+            if (!layout) return layout.Error();
+            const auto ini = document.at("arrangement").get<std::string>();
+            auto arrangement = !ini.empty() && ImGui::GetCurrentContext() ? DecodeImGuiLayout(ini) : nullptr;
+            for (const auto& window : Windows()) {
+                if (window->Capabilities().auxiliary || !window->Capabilities().closable) continue;
+                if (std::none_of(layout->items.begin(), layout->items.end(), [&](const auto& item) { return item.entry.id == window->GetId(); })) {
+                    auto state = window->GetState(); state.visible = false;
+                    layout->items.push_back({{window->GetId(), window}, state, window->CaptureViewState()});
+                }
+            }
+            auto result = LoadLayout(*layout);
+            if (result && arrangement) RestoreImGuiLayout(*arrangement);
+            return result;
+        } catch (const std::exception& error) {
+            return StructuredError{ErrorCategory::IO, Severity::Error, "Cannot restore project window session", error.what(),
+                "Preserve the sidecar and check the project session file.", "WindowWorkspace", "window.session.load"};
         }
     }
 
@@ -362,8 +410,13 @@ namespace SST
         ImGui::Separator();
         for (auto [label, action] : {std::pair{"Cascade", WindowAction::Cascade},
             std::pair{"Tile horizontally", WindowAction::TileHorizontal}, std::pair{"Tile vertically", WindowAction::TileVertical},
-            std::pair{"Show minimized", WindowAction::ShowMinimized}})
-            if (ImGui::MenuItem(label)) (void)Execute({action});
+            std::pair{"Arrange as Grid", WindowAction::ArrangeGrid}, std::pair{"Minimize All", WindowAction::MinimizeAll},
+            std::pair{"Restore All", WindowAction::RestoreAll}})
+        {
+            const bool arrangement=action==WindowAction::Cascade || action==WindowAction::TileHorizontal || action==WindowAction::TileVertical || action==WindowAction::ArrangeGrid;
+            if (ImGui::MenuItem(label,nullptr,false,!arrangement || !m_Locked)) (void)Execute({action});
+            if(arrangement && m_Locked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Unlock Window > Lock layout to arrange floating windows.");
+        }
         if (ImGui::MenuItem("Reset layout")) (void)Execute({WindowAction::ResetLayout});
         if (ImGui::MenuItem("Lock layout", nullptr, m_Locked)) (void)Execute({WindowAction::LockLayout});
         ImGui::Separator();
@@ -392,6 +445,13 @@ namespace SST
                 if (window->GetId() == m_Active && m_FocusRequested)
                 { ImGui::FocusWindow(gui); m_FocusRequested = false; }
             }
+        }
+        if(m_Locked) {
+            ImGui::SetNextWindowPos({viewport->WorkPos.x+viewport->WorkSize.x-250,viewport->WorkPos.y+4});
+            ImGui::Begin("Layout lock###sst-layout-lock",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoDocking|ImGuiWindowFlags_NoSavedSettings);
+            if(ImGui::SmallButton(ICON_FA_LOCK "##unlock"))(void)Execute({WindowAction::LockLayout});
+            ImGui::SameLine();if(ImGui::SmallButton("Layout locked - Unlock"))(void)Execute({WindowAction::LockLayout});
+            ImGui::End();
         }
         // shortcut: one-row minimized strip; add scrolling when apps routinely minimize many views.
         if (std::any_of(windows.begin(), windows.end(), [](const auto &w) { return w->IsVisible() && w->GetState().mode == WindowMode::Minimized; }))
@@ -456,7 +516,7 @@ namespace SST
     {
         if (!m_FrozenSettings.empty()) return m_FrozenSettings;
         nlohmann::json named = nlohmann::json::object();
-        for (const auto &[name, saved] : m_Workspaces) named[name] = {SaveLayout(saved.first), EncodeImGuiLayout(*saved.second)};
+        for (const auto &[name, saved] : m_Workspaces) named[name] = {SaveLayout(saved.first, false), EncodeImGuiLayout(*saved.second)};
         return nlohmann::json{{"state", Save()}, {"workspaces", std::move(named)}}.dump();
     }
     void WindowWorkspace::FreezeSettings() { m_FrozenSettings = SettingsPayload(); }

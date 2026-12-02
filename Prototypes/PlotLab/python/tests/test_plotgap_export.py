@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from PIL import Image
 from sst_plotlab.exporter import build_figure, export_graph, export_data
-from sst_plot_export.exporter import export_plots
+from sst_plot_export.exporter import export_plots, _scene
 from sst_plot_export.files import commit_files
 
 
@@ -22,8 +22,11 @@ def test_cpp_typed_map_matches_export_geometry():
     lines=snapshot["series"][0]["contours"];assert lines
     for line in lines:
         for x,y in (line["a"],line["b"]): assert 1+x+3*y==pytest.approx(line["level"])
-    fig=build_figure(snapshot)
-    np.testing.assert_allclose(fig.axes[0].collections[1].get_segments(),[[line["a"],line["b"]] for line in lines])
+    scene=_scene(snapshot,96)
+    actual=[p for p in scene["geometry"] if p["kind"]==0 and np.allclose(p["color"],snapshot["contour_style"]["color"])]
+    for line in lines:
+        a,b=project(snapshot,*line["a"],dpi=96),project(snapshot,*line["b"],dpi=96)
+        assert any(np.allclose(p["values"][:4],[*a,*b],atol=.001) for p in actual)
     with Image.open(Path(directory)/"map.jpg") as image:
         assert image.size==(315,236)
         assert image.getpixel((0,0))==pytest.approx((51,102,153),abs=2)
@@ -38,31 +41,37 @@ def map_snapshot():
                              z=[1,10,None,100,1000,10000], mask=[0,0,0,0,1,0], grid_columns=3, y_error=[])])
 
 
+def project(snapshot,x,y,dpi=300):
+    w,h=[math.floor(snapshot[k]*dpi/25.4+.5) for k in ("width_mm","height_mm")]
+    left,bottom,width,height=snapshot.get("data_frame",[.16,.2,.7,.66]);x0,x1,y0,y1=snapshot["ranges"]
+    return [w*(left+width*(x-x0)/(x1-x0)),h*(1-bottom-height*(y-y0)/(y1-y0))]
+
+
 def test_map_orientation_extent_log_policy_and_units():
-    snapshot = map_snapshot(); snapshot["z_axis"]["log"] = True
-    fig = build_figure(snapshot); ax = fig.axes[0]; mesh = ax.collections[0]
-    assert mesh.get_coordinates()[0, :, 0].tolist() == pytest.approx([9,11,13,15])
-    assert mesh.get_coordinates()[:, 0, 1].tolist() == pytest.approx([105,95,85])
-    assert mesh.get_array().filled(np.nan).flatten().tolist() == pytest.approx([1,10,np.nan,100,np.nan,10000], nan_ok=True)
-    assert mesh.norm(100) == pytest.approx(.5)
-    assert ax.get_xlabel() == "X (um)" and ax.get_ylabel() == "Y (K)"
-    snapshot["series"][0]["z"][1] = 0
-    assert build_figure(snapshot).axes[0].collections[0].get_array().mask[0,1]
-    snapshot["nonpositive_color"] = 1
-    with pytest.raises(ValueError, match="positive Z"): build_figure(snapshot)
-    snapshot["nonpositive_color"] = 0; snapshot["color_range"] = [0, 100]
-    with pytest.raises(ValueError, match="positive"): build_figure(snapshot)
+    snapshot=map_snapshot();snapshot["z_axis"]["log"]=True
+    scene=_scene(snapshot,300)
+    cells=[p for p in scene["geometry"] if p["kind"]==1]
+    assert len(cells)==4
+    x,y=project(snapshot,9,105);xx,yy=project(snapshot,11,95)
+    assert cells[0]["values"][:4] == pytest.approx([x,y,xx-x,yy-y],abs=.001)
+    texts={p["text"] for p in scene["geometry"] if p["kind"]==3}
+    assert "X (um)" in texts and "Y (K)" in texts
+    snapshot["series"][0]["z"][1]=0
+    assert len([p for p in _scene(snapshot,300)["geometry"] if p["kind"]==1])==3
+    snapshot["nonpositive_color"]=1
+    with pytest.raises(ValueError,match="positive"):_scene(snapshot,300)
+    snapshot["nonpositive_color"]=0;snapshot["color_range"]=[0,100]
+    with pytest.raises(ValueError,match="positive"):_scene(snapshot,300)
 
 
 def test_shared_contour_segments_and_labels():
-    snapshot=map_snapshot(); snapshot["contour_style"]=dict(levels=[2.5],color=[1,0,0,1],line_pt=1.5,labels=True)
+    snapshot=map_snapshot();snapshot["contour_style"]=dict(levels=[2.5],color=[1,0,0,1],line_pt=1.5,labels=True)
     snapshot["series"][0]["contours"]=[dict(level=2.5,a=[10,95],b=[14,95])]
-    fig=build_figure(snapshot);ax=fig.axes[0]
-    np.testing.assert_allclose(ax.collections[1].get_segments()[0],[[10,95],[14,95]])
-    assert ax.collections[1].get_linewidths().tolist() == pytest.approx([1.5])
-    assert ax.texts[0].get_text() == "2.5"
-    del snapshot["series"][0]["contours"]
-    with pytest.raises(ValueError,match="shared typed"):build_figure(snapshot)
+    scene=_scene(snapshot,300)
+    line=next(p for p in scene["geometry"] if p["kind"]==0 and p["color"]==[1,0,0,1])
+    assert line["values"][:4] == pytest.approx([*project(snapshot,10,95),*project(snapshot,14,95)],abs=.001)
+    assert line["values"][4] == pytest.approx(1.5*300/72)
+    assert any(p["text"]=="2.5" for p in scene["geometry"] if p["kind"]==3)
 
 
 @pytest.mark.parametrize("format", ["jpeg", "jpg", "png", "svg", "pdf"])

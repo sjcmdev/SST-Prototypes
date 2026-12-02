@@ -1,7 +1,7 @@
 #pragma once
 #include "Presentation/Panels/HostedWindows.hpp"
 #include <sst/ui/Plot/RangeSelector.hpp>
-#include "Presentation/JFMPlotDocument.hpp"
+#include "Presentation/JFMPlotSessionJson.hpp"
 
 #include "App/JFMUserSettings.hpp"
 #include "Core/Commands/CommandContext.hpp"
@@ -48,6 +48,13 @@ namespace SST::Prototypes::JFM
 		void RenderContent() override;
 
 	private:
+        friend struct JFMPlotSessionTestAccess;
+        std::any CaptureViewState() const override;
+        bool ProjectViewOnly() const override { return true; }
+        bool ClearProjectViewSettings() override;
+        bool RestoreViewState(const std::any&) override;
+        std::string EncodeViewState(const std::any&) const override;
+        std::any DecodeViewState(const std::string&) const override;
         void OnContentSkipped() override;
         void RenderPlots();
         HostedWindows m_Windows;
@@ -64,6 +71,7 @@ namespace SST::Prototypes::JFM
 			bool visible = true;
 			std::array<float, 4> gradientStart = {0.15f, 0.75f, 1.00f, 1.00f};
 			std::array<float, 4> gradientEnd = {1.00f, 0.12f, 0.55f, 1.00f};
+            NLOHMANN_DEFINE_TYPE_INTRUSIVE(PlotCurveGroup, key, title, characteristicIds, hiddenCharacteristicIds, colors, groupingId, bucketKey, visible, gradientStart, gradientEnd)
 		};
 
 		struct PlotArea
@@ -89,6 +97,7 @@ namespace SST::Prototypes::JFM
 			bool rangeUndoGroupOpen = false;
 			sst::ui::plot::RangeSelectorState rangeInteraction;
 			std::array<char, 128> renameBuffer = {};
+            NLOHMANN_DEFINE_TYPE_INTRUSIVE(PlotArea, document, id, title, groups, scale, showLegend, autoFit, showOnlyActive, fitPadding, curvesWindowVisible)
 		};
 
 		class PlotStateCommand;

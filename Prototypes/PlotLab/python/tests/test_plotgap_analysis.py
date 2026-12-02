@@ -119,3 +119,14 @@ def test_invalid_recipe_file_edge(tmp_path, field, value):
     value_recipe[field] = value
     with pytest.raises(ValueError):
         save_recipe(tmp_path / "recipe.json", value_recipe)
+
+
+def test_typed_native_status_keeps_public_json_fields():
+    from types import SimpleNamespace
+    from sst_plotlab.analysis import _result
+    fields = dict(job_id=99, progress_fraction=1.0, stage="preview_ready", exact=True,
+                  error="none", message="", previous_preview=False,
+                  items=[dict(id="analysis-17", arrays_included=False)], worksheet_ids=[])
+    result = _result(dict(ok=True, result=SimpleNamespace(**fields)))
+    assert result == fields
+    assert json.loads(json.dumps(result)) == fields

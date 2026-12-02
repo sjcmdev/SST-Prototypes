@@ -39,6 +39,7 @@ struct AnalysisStatus {
     std::string message;
     JobId job=0;
     bool exact=true;
+    float progress=0;
     // These remain visible during recompute/cancel/failure. No per-frame data copies.
     std::shared_ptr<const AnalysisJobResult> preview, accepted;
     std::size_t publishedCopiedBytes=0;
@@ -66,5 +67,7 @@ private:
     std::weak_ptr<pl::Project> base;
     AnalysisStatus status;
     bool coarsePreview=false;
+    std::uint64_t resultRevision=0;
+    void UpdateReports();
 };
 }

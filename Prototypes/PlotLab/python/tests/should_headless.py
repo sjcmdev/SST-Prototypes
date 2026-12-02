@@ -82,7 +82,7 @@ s._session.save(str(root/"A06.plotlab"))
 # Different grids must be copied once at the Python edge, and retained arrays must stay valid.
 retained = {}
 def user_line(x, offset, slope):
-    retained.setdefault(len(x), []).append(x)
+    retained.setdefault(tuple(x), []).append(x)
     return offset+slope*x
 u, ur = data("User grid A", np.linspace(0, 2, 21), 2+3*np.linspace(0, 2, 21))
 v, vr = data("User grid B", np.linspace(0, 3, 31), 5+3*np.linspace(0, 3, 31))
@@ -92,11 +92,20 @@ model = NamedModel("global.line", 1, "ns", "counts", ("offset", "slope"), user_l
 user_result = s.analysis.global_fit(ur, [dict(id="other-grid", worksheet_id=v.id,
     x_column_id=vr["x_column_id"], y_column_id=vr["y_column_id"])], model=model)
 assert user_result["stage"] == "preview_ready", user_result
-assert set(retained) == {21, 31}
-for arrays in retained.values():
+from _sst_plotlab import AnalysisStatus
+native_status = s._session.analysis_status(user_result["job_id"])["result"]
+assert isinstance(native_status, AnalysisStatus)
+assert native_status.stage == user_result["stage"]
+assert native_status.job_id == user_result["job_id"]
+assert native_status.items[0]["arrays_included"] is False
+assert native_status.worksheet_ids == user_result["worksheet_ids"]
+assert {len(grid) for grid in retained} == {21, 31, 300}, set(map(len, retained))
+assert tuple(np.linspace(0, 2, 21)) in retained
+assert tuple(np.linspace(0, 3, 31)) in retained
+for grid, arrays in retained.items():
     assert len({x.__array_interface__["data"][0] for x in arrays}) == 1
     for array in arrays:
-        assert np.isfinite(array).all()
+        np.testing.assert_array_equal(array, grid)
 np.testing.assert_allclose(user_result["items"][1]["parameter_values_parameter_units"], [5, 3], atol=2e-5)
 
 sheet, extrapolate = data("Endpoint extrapolation", [0, 1, 2], [1, 3, 5], "s", "V")

@@ -13,12 +13,17 @@
 #include <imgui_internal.h>
 #include <implot.h>
 #include "TestProject.hpp"
+#include "sst/plotlab/host/PlotRaster.hpp"
+#include "Core/Threading/ThreadAffinity.hpp"
+#include <thread>
 
 namespace SST::Prototypes::CapLab
 {
     TEST(PrototypePython, EmbeddedRoundtrip)
     {
 #if DS_PYTHON_CAPI_AVAILABLE
+        Threading::SetMainThread();PlotRaster::Start();
+        struct StopRaster {~StopRaster(){PlotRaster::Stop();}} stopRaster;
         RegisterPrototypePythonModule();
         PythonInterpreter interpreter;
         ASSERT_TRUE(interpreter.Start());
@@ -176,6 +181,13 @@ namespace SST::Prototypes::CapLab
             CommandContext request; request.Set("path",Path::FromResolved(destination));
             ASSERT_TRUE(commands->Execute(CommandID{"caplab.export"},std::move(request)));
             bus->ProcessQueue(); ASSERT_NE(workflow.activeJob,0) << workflow.status;
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::minutes(1);
+            while(true) {
+                const auto job=workflow.jobs->GetJob(workflow.activeJob);
+                if(!job || (job->status!=JobStatus::Queued && job->status!=JobStatus::Running))break;
+                if(std::chrono::steady_clock::now()>deadline){PlotRaster::Stop();break;}
+                PlotRaster::Pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
             workflow.jobs->Shutdown(); workflow.OnUpdate(0);
             ASSERT_TRUE(workflow.graphExport.batch) << workflow.status;
             ASSERT_EQ(workflow.graphExport.graphs.size(),1);

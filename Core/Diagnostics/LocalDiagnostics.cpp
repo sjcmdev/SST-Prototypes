@@ -34,12 +34,21 @@ Path DiagnosticsDirectory() {
     if(const auto* root = _wgetenv(L"SST_DIAGNOSTICS_ROOT"); root && *root) return Path::FromResolved(std::filesystem::absolute(std::filesystem::path(root)));
     wchar_t executable[32768]{};
     GetModuleFileNameW(nullptr, executable, 32768);
+    if(const auto* portable = _wgetenv(L"SST_PORTABLE_ROOT"); portable && *portable)
+        return Path::FromResolved(std::filesystem::absolute(std::filesystem::path(portable)) / std::filesystem::path(executable).stem() / L"diagnostics");
     const auto* local = _wgetenv(L"LOCALAPPDATA");
     return Path::FromResolved((local ? std::filesystem::path(local) : FileSystem::TempDirectoryPath()) / L"SemiconductorStudio" / std::filesystem::path(executable).stem() / L"diagnostics");
 #else
     if(const auto* root = std::getenv("SST_DIAGNOSTICS_ROOT"); root && *root) return Path::FromResolved(std::filesystem::absolute(std::filesystem::u8path(root)));
     return Path::FromResolved(FileSystem::TempDirectoryPath()/"SemiconductorStudio"/"diagnostics");
 #endif
+}
+void RotateApplicationLog(const Path& directory) {
+    const auto previous=[&](int i){return directory/(i==1?"application.prev.log":"application.prev."+std::to_string(i)+".log");};
+    std::filesystem::remove(previous(5).Native());
+    for(int i=4;i>=1;--i)if(std::filesystem::exists(previous(i).Native()))std::filesystem::rename(previous(i).Native(),previous(i+1).Native());
+    const auto active=directory/"application.log";
+    if(std::filesystem::exists(active.Native()))std::filesystem::rename(active.Native(),previous(1).Native());
 }
 void InitializeLocalDiagnostics() {
     if(!s_CrashDirectory.Empty()) return;

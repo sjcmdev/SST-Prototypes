@@ -6,6 +6,7 @@
 
 #include <array>
 #include <string_view>
+#include <nlohmann/json.hpp>
 
 namespace SST::Prototypes::JFM
 {
@@ -61,6 +62,10 @@ namespace SST::Prototypes::JFM
 			{0.00f, 1.00f, 0.90980392f, 1.00f},
             {0.65f, 0.45f, 0.85f, 1.0f}, {0.65f, 0.65f, 0.65f, 1.0f}}};
 	};
+
+    // Project window-session file codec; runtime snapshots keep this typed.
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(JFMMonteCarloScatterPlotOptions, xParameter, yParameter, autoFit, zoomOut,
+        hasAxisLimits, xMinimum, xMaximum, yMinimum, yMaximum, marker, showSigmaClasses, showSigmaEllipses, sigmaColors)
 
 	[[nodiscard]] bool RenderJFMCovariancePlot(
 		const JFMMonteCarloResult &result,

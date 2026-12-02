@@ -20,6 +20,7 @@ namespace SST
     };
 
     enum class WindowMode { Normal, Minimized, Maximized };
+    enum class PanelKind { Tool, Document };
     struct WindowCapabilities
     {
         bool closable = true, renamable = true, duplicable = false;
@@ -27,6 +28,7 @@ namespace SST
         bool projectItem = false;
         bool auxiliary = false;
         std::string openCommand, closeCommand;
+        PanelKind kind = PanelKind::Tool;
     };
     struct WindowState
     {
@@ -43,7 +45,7 @@ namespace SST
         Close, Minimize, Maximize, Restore, Pin, Rename, Duplicate, Float, Dock,
         CloseOthers, CloseType, Reveal, Activate, Next, Previous,
         Cascade, TileHorizontal, TileVertical, ShowMinimized, LockLayout,
-        SaveWorkspace, LoadWorkspace, ResetLayout
+        SaveWorkspace, LoadWorkspace, ResetLayout, ArrangeGrid, MinimizeAll, RestoreAll
     };
     struct WindowRequest
     {
@@ -80,6 +82,8 @@ namespace SST
         virtual void RevealInProject() {}
         // Captured values are owned C++ view objects; text conversion belongs to layout IO.
         [[nodiscard]] virtual std::any CaptureViewState() const { return {}; }
+        [[nodiscard]] virtual bool ProjectViewOnly() const { return false; }
+        virtual bool ClearProjectViewSettings() { return false; }
         virtual bool RestoreViewState(const std::any &state) { return !state.has_value(); }
         [[nodiscard]] virtual std::string EncodeViewState(const std::any &) const { return {}; }
         [[nodiscard]] virtual std::any DecodeViewState(const std::string &state) const {

@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
+#include <fstream>
 #include "Presentation/LabWindows.hpp"
 #include "Presentation/Panels/WindowWorkspace.hpp"
+#include "Presentation/Panels/HostedEditorWindow.hpp"
 #include "Core/Undo/UndoStack.hpp"
 #include "Core/Input/ContextManager.hpp"
 #include "Core/Input/KeymapResolver.hpp"
@@ -64,6 +66,39 @@ namespace SST
         const auto saved = nlohmann::json::parse(workspace->Save());
         for (const auto &item : saved["windows"]) EXPECT_NE(item["id"].get<WindowId>(), id);
         ASSERT_TRUE(act(WindowAction::Close, id)); EXPECT_FALSE(get(id)->IsVisible());
+    }
+    TEST_F(WindowStateTest, ProjectSessionPreservesActiveWindowGeometryAndClosedWindows)
+    {
+        const auto file=std::filesystem::temp_directory_path()/"orp5b-window-session.project";
+        auto state=get(a)->GetState();state.x=142;state.y=91;state.width=731;state.height=419;
+        get(a)->ApplyState(state);ASSERT_TRUE(act(WindowAction::Close,b));workspace->SetActive(a);
+        const auto captured=workspace->CaptureProjectSession();
+        ASSERT_TRUE(workspace->SaveProjectSession(file,captured));
+        ASSERT_TRUE(act(WindowAction::Activate,b));state.x=1;get(a)->ApplyState(state);
+        ASSERT_TRUE(workspace->LoadProjectSession(file));
+        EXPECT_FLOAT_EQ(get(a)->GetState().x,142);EXPECT_FALSE(get(b)->IsVisible());
+        EXPECT_EQ(workspace->CaptureLayout().active,a);
+        const auto before=workspace->Save();
+        auto sidecar=file;sidecar+=L".windows.json";
+        {std::ofstream out(sidecar);out<<"{broken";}
+        EXPECT_FALSE(workspace->LoadProjectSession(file));EXPECT_EQ(workspace->Save(),before);
+        std::filesystem::remove(sidecar);
+    }
+    TEST_F(WindowStateTest, ProjectSessionRebindsStableWindowTypesWhenRuntimeIdsAreOccupied)
+    {
+        const auto file=std::filesystem::temp_directory_path()/"orp5b-rebind-session.project";
+        PanelRegistry original;auto source=CreateRef<WindowWorkspace>(original);
+        const auto id=original.Add<HostedEditorWindow>("Saved###document-plot-123");
+        auto state=source->Find(id)->GetState();state.x=217;source->Find(id)->ApplyState(state);source->SetActive(id);
+        ASSERT_TRUE(source->SaveProjectSession(file,source->CaptureProjectSession()));
+        PanelRegistry reopened;auto target=CreateRef<WindowWorkspace>(reopened);
+        const auto other=reopened.Add<HostedEditorWindow>("Other###different-document");
+        ASSERT_TRUE(target->LoadProjectSession(file));
+        Ref<EditorWindow> restored;
+        for(const auto& window:target->Windows())if(window->GetType()=="hosted.###document-plot-123")restored=window;
+        ASSERT_TRUE(restored);EXPECT_NE(restored->GetId(),other);EXPECT_FLOAT_EQ(restored->GetState().x,217);
+        EXPECT_EQ(target->CaptureLayout().active,restored->GetId());EXPECT_FALSE(target->Find(other)->IsVisible());
+        auto sidecar=file;sidecar+=L".windows.json";std::filesystem::remove(sidecar);
     }
     TEST_F(WindowStateTest, ResetLayoutCommandWorksWithoutImGui)
     {
@@ -284,4 +319,28 @@ namespace SST
         ASSERT_TRUE(act(WindowAction::Duplicate, a)); ASSERT_TRUE(workspace->Load(workspace->Save()));
     }
 
+}
+
+
+namespace SST {
+TEST_F(WindowStateTest, AllArrangementsLeaveDockedWindowsAndUndoRestoresFloatingGeometry) {
+    auto docked=get(tools)->GetState();docked.dockId=42;get(tools)->ApplyState(docked);
+    workspace->SetAvailableArea(10,30,1000,800);
+    for(const auto action:{WindowAction::Cascade,WindowAction::TileHorizontal,WindowAction::TileVertical,WindowAction::ArrangeGrid}) {
+        const auto before=get(a)->GetState();ASSERT_TRUE(act(action));
+        EXPECT_EQ(get(tools)->GetState(),docked);
+        for(const auto id:{a,b}) {const auto s=get(id)->GetState();EXPECT_GE(s.x,10);EXPECT_GE(s.y,30);EXPECT_LE(s.x+s.width,1010);EXPECT_LE(s.y+s.height,830);}
+        ASSERT_TRUE(undo->Undo());EXPECT_EQ(get(a)->GetState(),before);ASSERT_TRUE(undo->Redo());
+    }
+    const auto snapshot=workspace->Save();ASSERT_TRUE(workspace->Load(snapshot));EXPECT_EQ(workspace->Save(),snapshot);
+}
+TEST_F(WindowStateTest, BulkMinimizeRestorePreservesMaximizedStateAndDockedWindows) {
+    auto docked=get(tools)->GetState();docked.dockId=42;get(tools)->ApplyState(docked);
+    ASSERT_TRUE(act(WindowAction::Maximize,a));ASSERT_TRUE(act(WindowAction::MinimizeAll));
+    EXPECT_EQ(get(a)->GetState().mode,WindowMode::Minimized);EXPECT_EQ(get(b)->GetState().mode,WindowMode::Minimized);EXPECT_EQ(get(tools)->GetState(),docked);
+    ASSERT_TRUE(act(WindowAction::RestoreAll));EXPECT_EQ(get(a)->GetState().mode,WindowMode::Maximized);EXPECT_EQ(get(b)->GetState().mode,WindowMode::Normal);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(get(a)->GetState().mode,WindowMode::Minimized);
+    ASSERT_TRUE(act(WindowAction::LockLayout));EXPECT_FALSE(act(WindowAction::ArrangeGrid));
+    EXPECT_TRUE(commands->HasCommand(CommandID{"window.grid"}));EXPECT_TRUE(commands->HasCommand(CommandID{"window.restore_all"}));
+}
 }

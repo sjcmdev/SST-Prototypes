@@ -11,6 +11,7 @@
 #include "Core/Commands/CommandRegistry.hpp"
 #include "IO/LabASImporter.hpp"
 #include <sst/plotlab/GraphSnapshot.hpp>
+#include "Core/Presentation/Panels/WindowWorkspace.hpp"
 namespace SST::Prototypes::CapLab
 {
     enum class Operation { Preview, PreviewFolder, Open, OpenOrImport, Save, SaveAs, New, Close, Export, Analyze, Plot, Reimport, Relink };
@@ -38,6 +39,7 @@ namespace SST::Prototypes::CapLab
         char decimal = '.';
         Json importOptions = Json::object();
         bool saveCommitted = false;
+        std::optional<ProjectWindowSession> windowSession;
         GraphExportResult graphExport;
         std::shared_ptr<const pl::GraphSnapshot> snapshot;
         std::vector<std::shared_ptr<const pl::GraphSnapshot>> snapshots;
@@ -46,6 +48,7 @@ namespace SST::Prototypes::CapLab
     class CapLabWorkflow final : public Layer
     {
     public:
+        WeakRef<WindowWorkspace> windows;
         Json pendingCandidate;
         explicit CapLabWorkflow(Ref<JobSystem> jobs, Ref<EventBus> bus = {}, Ref<UndoStack> undo = {})
             : Layer("CapLabWorkflow"), jobs(std::move(jobs)), bus(std::move(bus)), undo(std::move(undo))

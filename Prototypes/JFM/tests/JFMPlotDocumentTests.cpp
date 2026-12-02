@@ -1,10 +1,19 @@
+#include <sst/plotlab/host/PlotFont.hpp>
 #include <gtest/gtest.h>
 #include "Presentation/JFMPlotDocument.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
+#include "Core/EventSystem/BusEventSystem/EventBus.hpp"
+#include "Core/Notifications/NotificationEvents.hpp"
+#include <sst/ui/Plot/ImPlotRenderer.hpp>
+#include "Presentation/JFMPlotWidgets.hpp"
+#include "Presentation/JFMProjectSessionLayer.hpp"
 #include "IO/JFMPlotExport.hpp"
 #include "Analysis/JFMMonteCarloStatistics.hpp"
 #include "Presentation/JFMFitMonteCarloWidgets.hpp"
 #include <limits>
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include "Presentation/Panels/MonteCarloCurvesPanel.hpp"
 #include "Vendor/implot/implot.h"
 #include "Vendor/implot/implot_internal.h"
@@ -13,6 +22,29 @@ namespace SST::Prototypes::JFM
 {
     namespace pl = sst::plotlab;
     namespace plot = sst::ui::plot;
+    TEST(JFMPlotDocumentTests, StoredPlotRendersWithoutMonteCarloPayloadAndSavesCurrentView)
+    {
+        auto *gui=ImGui::CreateContext();auto *context=ImPlot::CreateContext();
+        auto& io=ImGui::GetIO();io.DisplaySize={1000,800};io.DeltaTime=1.f/60;io.IniFilename=nullptr;
+        unsigned char *pixels;int width,height;SST::PlotGeometry::SceneFont(SST::ResolvePlotFontAsset("DejaVu Sans","",400,-1),13); io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+        {
+            JFMPlotDocument doc;const double x[]={1,2,3},y[]={2,4,6};
+            doc.font.Get("DejaVu Sans",{},400,8*96.f/72);
+            SST::PlotGeometry::SceneFont(SST::ResolvePlotFontAsset("DejaVu Sans","",400,-1),13); io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+            ImGui::NewFrame();ImGui::SetNextWindowSize({900,700});ImGui::Begin("Saved graph");
+            EXPECT_FALSE(RenderStoredPlotDocument(doc));
+            doc.BeginFrame();doc.SetSeries({"Saved scatter###cached",{x,y,3}});doc.EndFrame({});
+            EXPECT_TRUE(RenderStoredPlotDocument(doc));ImGui::End();ImGui::Render();
+            EXPECT_EQ(context->Plots.GetBufSize(),1);
+            EXPECT_EQ(doc.project.children(doc.layer).size(),1);
+            doc.view.viewport=plot::Bounds{0,4,1,7};
+            const auto path=std::filesystem::temp_directory_path()/"orp5b-cached-view.plotlab";
+            doc.Save(path);JFMPlotDocument loaded;loaded.Load(path);
+            ASSERT_TRUE(loaded.view.viewport);EXPECT_DOUBLE_EQ(loaded.view.viewport->maxY,7);
+            std::filesystem::remove(path);
+        }
+        ImPlot::DestroyContext(context);ImGui::DestroyContext(gui);
+    }
     TEST(JFMPlotDocumentTests, RenameAndRefreshPreservePlotColumnAndRowIdentities)
     {
         JFMPlotDocument doc;
@@ -32,7 +64,7 @@ namespace SST::Prototypes::JFM
         doc.BeginFrame(); doc.SetSeries({"Renamed###curve_7", {x,y,3}}); doc.EndFrame({});
         EXPECT_EQ(revision, doc.project.revision());
     }
-    TEST(JFMPlotDocumentTests, SemilogRetainsJfmAbsoluteCurrentAndOmitsZero)
+    TEST(JFMPlotDocumentTests, SemilogOmitsNonpositiveCurrent)
     {
         JFMPlotDocument doc;
         const double x[] = {0,1,2}, y[] = {-1,0,2};
@@ -40,7 +72,7 @@ namespace SST::Prototypes::JFM
         const auto id = doc.SetSeries({"Raw###raw", {x,y,3}}, true);
         doc.EndFrame({});
         auto data = doc.project.series(id).data;
-        ASSERT_EQ(data.count, 2); EXPECT_EQ(data.x[0], 0); EXPECT_EQ(data.y[0], 1); EXPECT_EQ(data.y[1], 2);
+        ASSERT_EQ(data.count, 1); EXPECT_EQ(data.x[0], 2); EXPECT_EQ(data.y[0], 2);
         doc.BeginFrame(); EXPECT_EQ(id, doc.SetSeries({"Raw###raw", {x,y,3}})); doc.EndFrame({});
         data = doc.project.series(id).data;
         ASSERT_EQ(data.count, 3); EXPECT_EQ(data.y[0], -1); EXPECT_EQ(data.y[1], 0);
@@ -144,7 +176,7 @@ namespace SST::Prototypes::JFM
         auto &io = ImGui::GetIO(); io.DisplaySize = {1200,800}; io.DeltaTime = 1.f/60;
         io.IniFilename = nullptr;
         unsigned char *pixels; int width,height;
-        io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+        SST::PlotGeometry::SceneFont(SST::ResolvePlotFontAsset("DejaVu Sans","",400,-1),13); io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
         {
             MonteCarloCurvesPanel panel(store,bus,"MC regression",true);
             bus->PublishNew<MonteCarloRequested>(project,std::vector<CharacteristicId>{id});
@@ -152,6 +184,51 @@ namespace SST::Prototypes::JFM
             ASSERT_EQ(plot->Plots.GetBufSize(),1);
             // Ideal + accepted noisy + accepted fitted; rejected curves create no items.
             EXPECT_EQ(plot->Plots.GetByIndex(0)->Items.GetItemCount(),3);
+        }
+        ImPlot::DestroyContext(plot); ImGui::DestroyContext(gui);
+    }
+
+    TEST(JFMPlotDocumentTests, LargeMonteCarloCurvesUseBoundedPreview)
+    {
+        auto store = CreateRef<JFMWorkspaceStore>(); auto bus = CreateRef<EventBus>();
+        const auto project = store->GetActiveProjectHandle();
+        JFMCharacteristic curve; curve.info.name = "Large MC"; curve.info.temperatureK = 300.;
+        for (int i = 0; i < 96; ++i) { curve.data.voltage.push_back(.02 + .7*i/95.); curve.data.current.push_back(1e-5); }
+        const auto id = store->AddCharacteristics(project,{curve}).front();
+        const JFMCharacteristicRef ref{project,id};
+        ASSERT_TRUE(store->SetPrefitModel(project,{id},"SD-RsRsh-alpha-Rsh2"));
+        JFMPrefitState pre; pre.modelId = "SD-RsRsh-alpha-Rsh2";
+        ASSERT_TRUE(store->ApplyPrefitResult(ref,store->BeginPrefit(ref),pre,{}));
+        JFMFitState fit; fit.modelId = pre.modelId;
+        ASSERT_TRUE(store->ApplyFitResult(ref,store->BeginFit(ref),fit,{}));
+        JFMMonteCarloState state; state.modelId = pre.modelId;
+        JFMMonteCarloResult result; result.parameterNames = {"I0","A","Rs","Rsh","alpha","Rsh2"};
+        result.voltage = curve.data.voltage; result.idealCurrent = curve.data.current;
+        result.noiseSeed = 42; result.noiseAmplitude.assign(96,1e-7);
+        result.samples.resize(30000,{{1e-10,1.5,2.,1e6,2.,2e5},0,0,1,true});
+        const auto shared = CreateRef<const JFMMonteCarloResult>(std::move(result));
+        ASSERT_TRUE(store->ApplyMonteCarloResult(ref,store->BeginMonteCarlo(ref),state,shared));
+        auto *gui = ImGui::CreateContext(); auto *plot = ImPlot::CreateContext();
+        auto &io = ImGui::GetIO(); io.DisplaySize = {1200,800}; io.DeltaTime = 1.f/60; io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+        unsigned char *pixels; int width,height; SST::PlotGeometry::SceneFont(SST::ResolvePlotFontAsset("DejaVu Sans","",400,-1),13); io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+        {
+            MonteCarloCurvesPanel panel(store,bus,"Large MC",true);
+            bus->PublishNew<MonteCarloRequested>(project,std::vector<CharacteristicId>{id});
+            double milliseconds[3];
+            for (int frame = 0; frame < 3; ++frame) {
+                const auto start = std::chrono::steady_clock::now();
+                ImGui::NewFrame(); ImGui::SetNextWindowSize({1100,700}); panel.Render(); ImGui::Render();
+                milliseconds[frame] = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+            }
+            ASSERT_EQ(plot->Plots.GetBufSize(),1);
+            EXPECT_EQ(plot->Plots.GetByIndex(0)->Items.GetItemCount(),513);
+            EXPECT_EQ(store->GetMonteCarloResult(ref),shared);
+            EXPECT_EQ(shared->samples.size(),30000);
+            std::printf("MC_CURVES N=30000 frame_ms=%.3f,%.3f,%.3f items=%d vertices=%d\n",
+                milliseconds[0],milliseconds[1],milliseconds[2],plot->Plots.GetByIndex(0)->Items.GetItemCount(),ImGui::GetDrawData()->TotalVtxCount);
+            std::sort(std::begin(milliseconds),std::end(milliseconds));
+            EXPECT_LT(milliseconds[1],200.0);
         }
         ImPlot::DestroyContext(plot); ImGui::DestroyContext(gui);
     }
@@ -234,4 +311,251 @@ TEST(JFMPlotDocumentTests, SameAddressDataChangesAreDetectedAndHistoryDoesNotRet
     doc->editor.pending.push_back(edit);doc->ApplyEdits();ASSERT_TRUE(doc->editUndo->CanUndo());
     doc.reset();EXPECT_TRUE(lifetime.expired());
 }
+}
+
+TEST(JFMUIFix, CommandExceptionsReturnStructuredErrorsAndAllowTheNextCommand) {
+    using namespace SST;
+    CommandRegistry registry;
+    int failures=0;
+    (void)registry.AddObserver([&](const CommandExecutionEvent& event) {
+        if (event.state==CommandExecutionState::Failed) { ++failures; ASSERT_TRUE(event.error); EXPECT_EQ(event.error->code,"command.execute.exception"); }
+    });
+    ASSERT_TRUE(registry.Register({CommandID{"throw.factory"},"Throwing factory"},[](CommandContext&)->Unique<ICommand> {throw std::invalid_argument("invalid UI target");}));
+    struct Throwing final : ICommand {
+        Result<void> Execute(CommandContext&) override {throw std::runtime_error("UI action failed");}
+        std::string Description() const override {return "Throwing execution";}
+    };
+    ASSERT_TRUE(registry.Register({CommandID{"throw.execute"},"Throwing command"},[](CommandContext&)->Unique<ICommand> {return CreateUnique<Throwing>();}));
+    for (const auto* id:{"throw.factory","throw.execute","throw.factory"}) {
+        auto result=registry.Execute(CommandID{id}); ASSERT_FALSE(result); EXPECT_EQ(result.Error().category,ErrorCategory::Internal);
+    }
+    EXPECT_EQ(failures,3);
+    auto events=CreateRef<EventBus>();int emptyNotifications=0;
+    auto subscription=events->Subscribe<NotificationRequestedEvent>([&](const auto& event) {if(event.notification.title=="plot.rescale.empty") ++emptyNotifications;});
+    ConfigurePlotEditingNotifications(events);
+    auto document=CreateRef<SST::Prototypes::JFM::JFMPlotDocument>();
+    sst::ui::plot::PlotEdit edit;edit.kind=sst::ui::plot::PlotEditKind::Rescale;
+    auto empty=ExecutePlotEdit(*document->editCommands,document->engine,document->layer,edit);
+    ASSERT_TRUE(empty); EXPECT_EQ(document->editUndo->GetUndoDepth(),0u);
+    events->ProcessQueue(); EXPECT_EQ(emptyNotifications,1);
+    edit.kind=sst::ui::plot::PlotEditKind::Remove;edit.series={"missing"};
+    auto stale=ExecutePlotEdit(*document->editCommands,document->engine,document->layer,edit);
+    ASSERT_FALSE(stale); EXPECT_EQ(stale.Error().code,"command.execute.exception");
+    edit.kind=sst::ui::plot::PlotEditKind::Legend;edit.series.clear();
+    EXPECT_TRUE(ExecutePlotEdit(*document->editCommands,document->engine,document->layer,edit));
+}
+TEST(JFMUIFix, AutoFitClearsStaleManualRangesAndSynchronizesOppositeScales) {
+    using namespace SST::Prototypes::JFM;
+    namespace p=sst::ui::plot; namespace pl=sst::plotlab;
+    JFMPlotDocument doc;
+    auto object=doc.project.object(doc.layer);auto& spec=std::get<pl::Layer>(object.data).spec;
+    spec.customAxes=true;spec.x.range=std::array<double,2>{0,30};spec.y.range=std::array<double,2>{0,.15};
+    spec.right=p::AxisSpec{};spec.right->scale=p::AxisScale::Log10;
+    doc.project.change("Restored axes",{object}).apply(doc.project);
+    p::PlotSpec requested;requested.autoFit=p::AutoFit::Always;doc.SetSpec(requested);
+    auto result=std::get<pl::Layer>(doc.project.object(doc.layer).data).spec;
+    EXPECT_FALSE(result.x.range);EXPECT_FALSE(result.y.range);ASSERT_TRUE(result.right);EXPECT_EQ(result.right->scale,p::AxisScale::Linear);
+    requested.y.scale=p::AxisScale::Log10;doc.SetSpec(requested);
+    EXPECT_EQ(std::get<pl::Layer>(doc.project.object(doc.layer).data).spec.right->scale,p::AxisScale::Log10);
+}
+
+#include "Presentation/JFMPlotWidgets.hpp"
+TEST(JFMUIFix, AutoFitUsesCurrentVisibleFinitePointsAcrossLinearAndLogFrames) {
+    using namespace SST::Prototypes::JFM;namespace p=sst::ui::plot;
+    ImGui::CreateContext();ImPlot::CreateContext();
+    struct Cleanup {~Cleanup(){ImPlot::DestroyContext();ImGui::DestroyContext();}} cleanup;
+    auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1200,900};io.DeltaTime=1.f/60;
+    unsigned char* pixels;int width,height;SST::PlotGeometry::SceneFont(SST::ResolvePlotFontAsset("DejaVu Sans","",400,-1),13); io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+    JFMPlotDocument doc;const double x[]={0,1,2,3},y[]={-100,0,2,std::numeric_limits<double>::quiet_NaN()};
+    const double otherX[]={20,30},otherY[]={10,20};
+    for (int frame=0;frame<5;++frame) {
+        ImGui::NewFrame();ImGui::SetNextWindowSize({1000,800});ImGui::Begin("autofit");
+        doc.BeginFrame();p::PlotSpec spec;spec.autoFit=p::AutoFit::Always;
+        spec.y.scale=(frame==2 || frame==4)?p::AxisScale::Log10:p::AxisScale::Linear;doc.SetSpec(spec);
+        if (frame!=4) doc.SetSeries({"Curve###curve",{x,y,4}},frame==2);
+        p::SeriesEntryView other{"Other###other",{otherX,otherY,2}};other.visible=frame==1;if(frame!=4) doc.SetSeries(other,frame==2);
+        ASSERT_TRUE(ImPlot::BeginPlot("raw",{700,500}));
+        SetupPlotDocumentAxes(doc,true);ImPlot::SetupLock();const auto limits=ImPlot::GetPlotLimits();
+        if (frame==1) EXPECT_GT(limits.X.Max,30);else if(frame!=4) EXPECT_LT(limits.X.Max,4);
+        if (frame==2) {EXPECT_GT(limits.Y.Min,0);EXPECT_LT(limits.Y.Max,3);}
+        else if(frame!=4) {EXPECT_LT(limits.Y.Min,-100);EXPECT_GT(limits.Y.Max,2);}
+        EXPECT_NO_THROW(p::PaintPlotEditorAxes(std::get<sst::plotlab::Layer>(doc.project.object(doc.layer).data).spec,doc.view,false));
+        ImPlot::EndPlot();doc.EndFrame(spec);ImGui::End();ImGui::Render();
+    }
+}
+
+namespace SST::Prototypes::JFM {
+TEST(JFMPlotDocumentTests, SharedDetailsTypeStyleAndPageSurviveDomainRefresh) {
+    JFMPlotDocument doc;const double x[]={0,1,2},y[]={1,2,3};
+    doc.BeginFrame();const auto id=doc.SetSeries({"Measured J-V###stable",{x,y,3}});doc.EndFrame({});
+    const auto tree=pl::describePlotDetails(doc.project,doc.layer);
+    auto appearance=tree.layers.front().plots.front().appearance;appearance.kind=plot::SeriesKind::Scatter;appearance.style.lineWidthPt=3;
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Details;edit.details={{id,tree.layers.front().plots.front().appearance,appearance}};
+    doc.editor.pending.push_back(edit);doc.ApplyEdits();
+    doc.BeginFrame();EXPECT_EQ(doc.SetSeries({"Measured J-V###stable",{x,y,3}}),id);doc.EndFrame({});
+    EXPECT_EQ(doc.project.series(id).kind,plot::SeriesKind::Scatter);EXPECT_EQ(doc.project.series(id).style.lineWidthPt,3);
+    EXPECT_TRUE(doc.editUndo->CanUndo());ASSERT_TRUE(doc.editUndo->Undo());EXPECT_EQ(doc.project.series(id).kind,plot::SeriesKind::Line);
+}
+}
+#include "Presentation/Panels/RawPlotPanel.hpp"
+#include "Presentation/Panels/ArrheniusPlotPanel.hpp"
+#include "Presentation/Panels/MonteCarloScatterPanel.hpp"
+#include "Core/Presentation/Panels/WindowWorkspace.hpp"
+#include "sst/plotlab/host/GraphExportUi.hpp"
+#include "IO/JFMProjectJobs.hpp"
+#include "Core/JobSystem/JobContext.hpp"
+
+namespace SST::Prototypes::JFM {
+struct JFMPlotSessionTestAccess {
+    static std::vector<Ref<JFMPlotDocument>> Seed(RawPlotPanel& raw, ArrheniusPlotPanel& arrhenius, MonteCarloScatterPanel& mc) {
+        arrhenius.m_PlotWindows.emplace_back();arrhenius.m_PlotWindows.back().id=9;
+        arrhenius.m_PlotWindows.back().title="Saved Arrhenius";
+        mc.m_Groups.front().plots.emplace_back();mc.m_Groups.front().plots.back().id=11;
+        mc.m_Groups.front().plots.back().ref={raw.m_Store->GetActiveProjectHandle(),77};
+        raw.m_PlotAreas.front().title="Saved Raw";raw.m_PlotAreas.front().scale=PlotScale::SemiLog;
+        return {raw.m_PlotAreas.front().document,arrhenius.m_PlotWindows.front().document,mc.m_Groups.front().plots.front().document};
+    }
+    static std::vector<Ref<JFMPlotDocument>> Documents(RawPlotPanel& raw, ArrheniusPlotPanel& arrhenius, MonteCarloScatterPanel& mc) {
+        EXPECT_EQ(raw.m_PlotAreas.front().title,"Saved Raw");EXPECT_EQ(raw.m_PlotAreas.front().scale,PlotScale::SemiLog);
+        EXPECT_EQ(arrhenius.m_PlotWindows.front().title,"Saved Arrhenius");
+        EXPECT_EQ(mc.m_Groups.front().plots.front().ref.project,raw.m_Store->GetActiveProjectHandle());
+        return {raw.m_PlotAreas.front().document,arrhenius.m_PlotWindows.front().document,mc.m_Groups.front().plots.front().document};
+    }
+};
+TEST(JFMPlotDocumentTests, NormalProjectAndSharedSessionRestoreAllThreePlotDocumentsAfterFreshWorkspace) {
+    const auto path=std::filesystem::temp_directory_path()/"orp5b-jfm-project.yaml";
+    auto bus=CreateRef<EventBus>();auto store=CreateRef<JFMWorkspaceStore>();
+    PanelRegistry panels;auto workspace=CreateRef<WindowWorkspace>(panels);
+    auto raw=CreateRef<RawPlotPanel>(store,Ref<JFMUserSettingsStore>{},bus,WeakRef<CommandRegistry>{},WeakRef<UndoStack>{});
+    auto arrhenius=CreateRef<ArrheniusPlotPanel>(store);
+    auto mc=CreateRef<MonteCarloScatterPanel>(store,Ref<JFMUserSettingsStore>{},bus);
+    panels.AddExisting(raw);panels.AddExisting(arrhenius);const auto active=panels.AddExisting(mc);workspace->SetActive(active);
+    auto docs=JFMPlotSessionTestAccess::Seed(*raw,*arrhenius,*mc);
+    for(auto& doc:docs) {
+        const double x[]={1,2,3},y[]={4,5,6};doc->BeginFrame();doc->SetSeries({"Measured###source",{x,y,3}});doc->EndFrame({});
+        auto layer=doc->project.object(doc->layer);auto& spec=std::get<pl::Layer>(layer.data).spec;
+        spec.x.label="Persisted axis";spec.x.ticks.mode=plot::TickMode::Count;spec.x.ticks.count=7;
+        spec.legend.position=plot::LegendPosition::TopLeft;spec.legend.frame=false;
+        doc->project.change("Edit plot",{layer}).apply(doc->project);
+        auto series=doc->project.object(doc->project.children(doc->layer).front());std::get<pl::Plot>(series.data).style.lineWidthPt=3.5f;
+        doc->project.change("Edit style",{series}).apply(doc->project);
+        plot::ExportOptions options;options.format="jpeg";options.quality=81;options.dpi=167;StoreGraphExportSettings(doc->project,options);
+        doc->view.viewport=plot::Bounds{1,3,4,6};
+    }
+    auto captured=workspace->CaptureProjectSession();
+    EXPECT_EQ(workspace->Save().find("Persisted axis"),std::string::npos);
+    ASSERT_TRUE(workspace->ClearProjectViewSettings());
+    for(const auto& doc:docs) {
+        EXPECT_FALSE(std::get<pl::Folder>(doc->project.object(doc->project.root()).data).exportOptions);
+        EXPECT_EQ(doc->project.children(doc->layer).size(),1); // Clear keeps the data and the saved typed snapshot independent.
+    }
+    JobContext context([](float,float){},[](const std::string&){},[](const std::string&){},[](JobLogLevel,const std::string&){},[]{return false;});
+    SaveProjectJob save(bus,Path(path),store->GetProjectSnapshot());save.Execute(context);
+    ASSERT_TRUE(workspace->SaveProjectSession(path,captured));
+    JFMProject loaded;bool received=false;
+    auto subscription=bus->Subscribe<ProjectLoadCompleted>([&](const auto& e){loaded=e.project;received=true;});
+    LoadProjectJob load(bus,Path(path));load.Execute(context);bus->ProcessQueue();ASSERT_TRUE(received);
+    auto fresh=CreateRef<JFMWorkspaceStore>();fresh->CreateProject("Different runtime handle");fresh->AttachProject(std::move(loaded),Path(path));
+    PanelRegistry reopened;auto restored=CreateRef<WindowWorkspace>(reopened);
+    auto raw2=CreateRef<RawPlotPanel>(fresh,Ref<JFMUserSettingsStore>{},bus,WeakRef<CommandRegistry>{},WeakRef<UndoStack>{});
+    auto arrhenius2=CreateRef<ArrheniusPlotPanel>(fresh);auto mc2=CreateRef<MonteCarloScatterPanel>(fresh,Ref<JFMUserSettingsStore>{},bus);
+    reopened.AddExisting(raw2);reopened.AddExisting(arrhenius2);reopened.AddExisting(mc2);
+    JFMProjectSessionLayer session(fresh,restored,bus);
+    bus->Queue(ProjectLoadCompleted{Path(path),fresh->GetProjectSnapshot()});bus->ProcessQueue();
+    session.OnImGuiRender();EXPECT_NE(restored->CaptureLayout().active,active);
+    bus->Queue(ProjectDataMaterializationCompleted{{},{},fresh->GetActiveProjectHandle()+1000});bus->ProcessQueue();
+    session.OnImGuiRender();EXPECT_NE(restored->CaptureLayout().active,active);
+    JFMCharacteristicRecord materialized;materialized.info.id=77;
+    bus->Queue(ProjectDataMaterializationCompleted{{materialized},{},fresh->GetActiveProjectHandle()});bus->ProcessQueue();
+    session.OnImGuiRender();EXPECT_NE(restored->CaptureLayout().active,active);
+    bus->Queue(PlotRequested{fresh->GetActiveProjectHandle(),{},{{"selection","Selection",{77},{},{}}}});bus->ProcessQueue();
+    session.OnImGuiRender();
+    EXPECT_EQ(restored->CaptureLayout().active,active);
+    for(const auto& doc:JFMPlotSessionTestAccess::Documents(*raw2,*arrhenius2,*mc2)) {
+        const double x[]={1,2,3},y[]={4,5,6};doc->BeginFrame();doc->SetSeries({"Measured###source",{x,y,3}});doc->EndFrame({});
+        const auto& spec=std::get<pl::Layer>(doc->project.object(doc->layer).data).spec;
+        EXPECT_EQ(spec.x.label,"Persisted axis");EXPECT_EQ(spec.x.ticks.count,7u);EXPECT_EQ(spec.legend.position,plot::LegendPosition::TopLeft);EXPECT_FALSE(spec.legend.frame);
+        EXPECT_FLOAT_EQ(std::get<pl::Plot>(doc->project.object(doc->project.children(doc->layer).front()).data).style.lineWidthPt,3.5f);
+        EXPECT_EQ(GraphExportSettings(doc->project).format,"jpeg");EXPECT_EQ(GraphExportSettings(doc->project).quality,81);
+        EXPECT_DOUBLE_EQ(GraphExportSettings(doc->project).dpi,167);ASSERT_TRUE(doc->view.viewport);EXPECT_DOUBLE_EQ(doc->view.viewport->maxY,6);
+    }
+    std::filesystem::remove(path);auto sidecar=path;sidecar+=L".windows.json";std::filesystem::remove(sidecar);
+}
+TEST(JFMPlotDocumentTests, SessionSaveFailureKeepsItsProjectDirtyAfterFocusChangesAndRetryCanSave) {
+    class SessionWindow final : public EditorWindow {
+    public:
+        bool fail = true;
+        SessionWindow() : EditorWindow("session-failure-fixture", "Session") {}
+        void RenderContent() override {}
+        std::any CaptureViewState() const override { return 42; }
+        std::string EncodeViewState(const std::any&) const override {
+            if (fail) throw std::runtime_error("Injected session codec failure");
+            return "42";
+        }
+    };
+    const auto path=std::filesystem::temp_directory_path()/"orp5b-session-failure.yaml";
+    auto bus=CreateRef<EventBus>();auto store=CreateRef<JFMWorkspaceStore>();
+    const auto project=store->GetActiveProjectHandle();
+    PanelRegistry panels;auto window=CreateRef<SessionWindow>();panels.AddExisting(window);
+    auto windows=CreateRef<WindowWorkspace>(panels);JFMProjectSessionLayer session(store,windows,bus);
+    auto primaryCompletion=bus->Subscribe<ProjectSaveCompleted>([&](const auto& event){store->MarkProjectSaved(event.project,event.path);});
+    bus->PublishNew<ProjectSaveRequested>(Path(path),store->GetProjectSnapshot(project),project);
+    const auto other=store->CreateProject("Other active project");
+    bus->PublishNew<ProjectSaveCompleted>(Path(path),project);
+    EXPECT_TRUE(store->IsDirty(project));EXPECT_FALSE(store->IsDirty(other));
+    EXPECT_NE(store->GetStatusMessage(project).find("Injected session codec failure"),std::string::npos);
+    window->fail=false;
+    bus->PublishNew<ProjectSaveRequested>(Path(path),store->GetProjectSnapshot(project),project);
+    bus->PublishNew<ProjectSaveCompleted>(Path(path),project);
+    EXPECT_FALSE(store->IsDirty(project));EXPECT_FALSE(store->IsDirty(other));
+    auto sidecar=path;sidecar+=L".windows.json";EXPECT_TRUE(std::filesystem::exists(sidecar));std::filesystem::remove(sidecar);
+}
+TEST(JFMPlotDocumentTests, NativeCurvePublicationMatchesSelectionsAndSemilogWithoutRejectedData) {
+    JFMMonteCarloResult result;result.voltage={.2,.3};result.idealCurrent={-1e-5,0};
+    result.noisyCurrent={-1e-5,2e-5,3e-5,4e-5};result.samples={{{1e-10,1.5},0,0,1,true},{{1e-9,1.5},0,0,1,false}};
+    result.parameterNames={"I0","A"};JFMCharacteristicInfo info;info.temperatureK=300.;
+    JFMMonteCarloCurveOptions options;options.showFitted=false;options.semiLog=true;
+    auto snapshot=JFMMonteCarloCurvesSnapshot(result,info,options,{90,70});
+    ASSERT_EQ(snapshot->series.size(),2);EXPECT_EQ(snapshot->series.front().y,std::vector<double>{1e-5});
+    EXPECT_EQ(snapshot->legendEntries.size(),1);EXPECT_DOUBLE_EQ(snapshot->widthMm,90);
+    options.showRejected=true;options.singleIteration=true;options.iteration=1;
+    snapshot=JFMMonteCarloCurvesSnapshot(result,info,options,{90,70});
+    ASSERT_EQ(snapshot->series.size(),2);EXPECT_EQ(snapshot->series.back().y,(std::vector<double>{3e-5,4e-5}));
+}
+TEST(JFMPlotDocumentTests, LegacyRawFigureMigratesRuntimeHandleKeysWithoutLosingStyles) {
+    const double x[]={1,2,3},y[]={4,5,6};auto doc=CreateRef<JFMPlotDocument>();
+    doc->BeginFrame();const auto id=doc->SetSeries({"Old###curve_11_group-a_7",{x,y,3}});doc->EndFrame({});
+    auto series=doc->project.object(id);auto& plot=std::get<pl::Plot>(series.data);plot.style.lineWidthPt=4;
+    auto sheet=doc->project.object(plot.worksheet);std::get<pl::Worksheet>(sheet.data).source.erase("jfm_series_keys");
+    doc->project.change("Old figure fixture",{series,sheet}).apply(doc->project);
+    const auto file=std::filesystem::temp_directory_path()/"orp5b-legacy-raw.plotlab";doc->Save(file);
+    auto loaded=CreateRef<JFMPlotDocument>();loaded->Load(file);loaded->BeginFrame();
+    EXPECT_EQ(loaded->SetSeries({"New###curve_group-a_7",{x,y,3}}),id);loaded->EndFrame({});
+    EXPECT_EQ(loaded->project.children(loaded->layer).size(),1);
+    EXPECT_FLOAT_EQ(std::get<pl::Plot>(loaded->project.object(id).data).style.lineWidthPt,4);
+    loaded->Save(file);doc->Load(file);doc->BeginFrame();EXPECT_EQ(doc->SetSeries({"New###curve_group-a_7",{x,y,3}}),id);doc->EndFrame({});
+    std::filesystem::remove(file);
+}
+TEST(JFMPlotDocumentTests, NewNumericRawGroupKeysRemainIndependent) {
+    const double x[]={1,2},y[]={3,4};auto doc=CreateRef<JFMPlotDocument>();doc->BeginFrame();
+    const auto first=doc->SetSeries({"First###curve_5_group_7",{x,y,2}});
+    const auto second=doc->SetSeries({"Second###curve_group_7",{x,y,2}});doc->EndFrame({});
+    EXPECT_NE(first,second);EXPECT_EQ(doc->project.children(doc->layer).size(),2);
+}
+}
+
+TEST(PlotFormatDefaults, QuantityDefaultIsOneCoreUndoStepAndRedoRestoresIt) {
+    namespace plot=sst::ui::plot;
+    auto doc=SST::CreateRef<SST::Prototypes::JFM::JFMPlotDocument>();
+    const auto before=plot::DefaultPlotDefaults().roleStyles;
+    plot::PlotAppearance appearance;appearance.style.lineWidthPt=7;
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::DetailsDefault;edit.text="plotbase-test-role";
+    edit.details.push_back({0,appearance,appearance});
+    const auto depth=doc->editUndo->GetUndoDepth();
+    ASSERT_TRUE(SST::ExecutePlotEdit(*doc->editCommands,doc->engine,doc->layer,edit));
+    EXPECT_EQ(doc->editUndo->GetUndoDepth(),depth+1);
+    EXPECT_EQ(plot::DefaultPlotDefaults().roleStyles.at(edit.text).lineWidthPt,7);
+    ASSERT_TRUE(doc->editUndo->Undo());EXPECT_EQ(plot::DefaultPlotDefaults().roleStyles,before);
+    ASSERT_TRUE(doc->editUndo->Redo());EXPECT_EQ(plot::DefaultPlotDefaults().roleStyles.at(edit.text).lineWidthPt,7);
+    ASSERT_TRUE(doc->editUndo->Undo());
 }

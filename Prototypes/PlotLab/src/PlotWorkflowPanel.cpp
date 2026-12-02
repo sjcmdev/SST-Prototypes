@@ -10,9 +10,9 @@
 namespace SST::Prototypes::PlotLab {
 namespace w=sst::ui::widgets;
 PlotWorkflowPanel::PlotWorkflowPanel(Session& s):session(s),analysisRevision(s.document->Workflow().panel.StateRevision()) {calibration.xUnit=calibration.yUnit="px";calibration.zUnit="counts";calibration.spec.colorScale=true;}
-void PlotWorkflowPanel::OpenMap(pl::Id sheet) {
-    mapLayer=0;map={};map.worksheet=sheet;map.spec.colorScale=true;map.spec.colormap="Viridis";
-    const auto columns=session.document->project->children(sheet);if(columns.size()>=3) {map.x=columns[0];map.y=columns[1];map.z=columns[2];}
+void PlotWorkflowPanel::OpenMap(pl::Id sheet,plot::SeriesKind kind,std::span<const pl::Id> selected) {
+    mapLayer=0;map={};map.worksheet=sheet;map.kind=kind;map.spec.colorScale=true;map.spec.colormap="Viridis";
+    auto columns=session.document->project->children(sheet);if(!selected.empty())columns.assign(selected.begin(),selected.end());if(columns.size()>=3) {map.x=columns[0];map.y=columns[1];map.z=columns[2];}
     map.gridColumns=2;mapOpen=true;session.document->Workflow().PreviewMap(map);
 }
 void PlotWorkflowPanel::EditMap(pl::Id graph) {

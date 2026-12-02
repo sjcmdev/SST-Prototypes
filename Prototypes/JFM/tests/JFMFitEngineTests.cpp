@@ -292,6 +292,7 @@ namespace SST::Prototypes::JFM
 	{
 		JFMCharacteristicRecord record = MakeRecord("SD-0");
 		JFMFitMonteCarloSettings settings;
+		settings.preferGpu = false;
 		settings.fitMaxIterations = 100;
 		settings.fitReducedChiSquaredTolerance = 1.0e-12;
 		settings.monteCarloNoisePercent = 1.0;

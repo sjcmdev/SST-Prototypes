@@ -155,6 +155,10 @@ namespace SST
 		return id;
 	}
 
+    bool JobSystem::IsCurrentJobCancellationRequested()
+    {
+        return g_CurrentJobSystem && g_CurrentJobSystem->isCancellationRequested(g_CurrentJobId);
+    }
 	bool JobSystem::RequestCancel(JobId id)
 	{
 		ZoneScoped;

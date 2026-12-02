@@ -1,6 +1,5 @@
 #include "IO/JFMPlotExport.hpp"
-#include "Core/ScientificRuntime/PlotExport/PlotExport.hpp"
-#include "IO/JFMPythonBindings.hpp"
+#include "sst/plotlab/host/PlotExport.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
 #include "Core/JobSystem/JobContext.hpp"
@@ -12,6 +11,12 @@
 
 namespace SST::Prototypes::JFM
 {
+    SST::PlotExportRequest MakeJFMPlotExportRequest(std::shared_ptr<const sst::plotlab::GraphSnapshot> snapshot,
+        const std::filesystem::path& path,const std::string& format,double dpi,JFMPlotSize size) {
+        PlotExportRequest request{std::move(snapshot),path,format,dpi};
+        request.options.format=format;request.options.dpi=dpi;request.options.widthMm=size.widthMm;request.options.heightMm=size.heightMm;
+        return request;
+    }
     namespace pl = sst::plotlab;
     namespace {
         WeakRef<CommandRegistry> appCommands;
@@ -71,10 +76,11 @@ namespace SST::Prototypes::JFM
         try {
             if (!snapshot) throw std::invalid_argument("Missing graph snapshot");
             const auto publication = size.value_or(JFMPlotSize{snapshot->widthMm, snapshot->heightMm});
-            if ((format != "svg" && format != "pdf" && format != "png") || path.empty()
+            bool supported=false;for(auto name:sst::ui::plot::exportFormats)supported|=format==name;
+            if (!supported || path.empty()
                 || !std::isfinite(dpi) || dpi <= 0 || !std::isfinite(publication.widthMm) || publication.widthMm <= 0
                 || !std::isfinite(publication.heightMm) || publication.heightMm <= 0)
-                throw std::invalid_argument("Expected SVG/PDF/PNG, a destination, positive width_mm, height_mm and dpi");
+                throw std::invalid_argument("Expected a supported image format, a destination, positive width_mm, height_mm and dpi");
             auto jobs = Jobs(); auto commands = Commands();
             auto id = CreateRef<JobId>(0);
             auto job = CreateRef<ExportJob>(); job->snapshot = std::move(snapshot); job->path = path; job->format = format; job->dpi = dpi; job->size = publication;

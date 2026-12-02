@@ -1,10 +1,6 @@
 #pragma once
 #include "Presentation/JFMPlotDocument.hpp"
-namespace SST::Prototypes::JFM
-{
-    bool BeginJFMPlotFrame(JFMPlotDocument &, ImVec2 available = {});
-    void SetupJFMPlotAxes(JFMPlotDocument &);
-    void AddJFMPlotSeries(JFMPlotDocument &, const sst::ui::plot::SeriesEntryView &, bool absoluteCurrent = false);
-    void EndJFMPlot(JFMPlotDocument &, sst::ui::plot::PlotSpec, const char* plotId);
-    void JFMPlotExportControls(JFMPlotDocument &);
+#include <sst/plotlab/host/PlotWidgets.hpp>
+namespace SST::Prototypes::JFM {
+void JFMPlotExportControls(JFMPlotDocument&);
 }

@@ -15,6 +15,7 @@ TEST(PlotShouldPersistence, NewSettingsRoundtripAndVersionOneMigration) {
     WorkflowState state;auto& r=state.recipe;r.id="shared-peaks";r.worksheet=12;r.xColumn=13;r.yColumn=14;
     auto& s=r.settings;s.operation=pl::ScientificOperation::MultiPeakFit;s.peaks={{"a",pl::PeakShape::Voigt},{"b",pl::PeakShape::SplitGaussian}};s.anchors={{0,1},{10,2}};
     s.parameters=pl::defaultAnalysisParameters(s,"ns","counts");s.parameters[2].shared=true;
+    s.degree=7;s.order=6;s.x0=.4;s.drawing.confidence=true;s.drawing.points=512;s.drawing.level=90;s.drawing.extendLeft=2;s.drawing.color={.3f,.6f,.2f,1};r.settingsFraction=.63;r.publishCurves=false;
     s.outputFrom=-2;s.outputTo=15;s.acknowledgeExtrapolation=true;s.targetX={-2,15};r.globalInputs={{"330K",22,23,24,0,s.parameters}};
     state.acceptedRecipes.emplace(80,std::make_shared<const pl::AnalysisRecipe>(r));SaveWorkflowState(file,state);
     auto loaded=LoadWorkflowState(file);EXPECT_EQ(loaded.recipe,r);ASSERT_EQ(loaded.acceptedRecipes.size(),1);EXPECT_EQ(*loaded.acceptedRecipes.at(80),r);
@@ -82,7 +83,7 @@ TEST(PlotWorkflow, WorksheetErrorChoiceReachesPublicationWithoutChangingAssociat
     const auto snapshot=PublicationSnapshot(*doc.project,graph);ASSERT_EQ(snapshot->series.size(),1);EXPECT_EQ(snapshot->series[0].yError,(std::vector<double>{.1,.2,.3}));EXPECT_LT(snapshot->ranges.minY,.9);EXPECT_GT(snapshot->ranges.maxY,3.3);
     EXPECT_EQ(std::get<pl::Column>(doc.project->object(error).data).errorOf,columns[1]);
     doc.graphViews[graph].viewport=plot::Bounds{.2,1.5,1.2,2.5};const auto zoomed=doc.SnapshotGraph(graph);EXPECT_EQ(zoomed->ranges.minX,.2);EXPECT_EQ(zoomed->ranges.maxY,2.5);
-    doc.graphViews[graph].axisState.emplace();doc.graphViews[graph].axisState->x.ticks.positions.resize(5000);const auto captured=CapturePublicationView(doc.graphViews[graph]);EXPECT_FALSE(captured.axisState);EXPECT_FALSE(captured.contourGeometry);EXPECT_EQ(captured.viewport->minX,.2);
+    doc.graphViews[graph].renderedPlotRect=std::array<double,4>{.1,.2,.8,.9};doc.graphViews[graph].renderedDpi=144;doc.graphViews[graph].renderedLayerRectPx=std::array<double,4>{10,20,300,200};doc.graphViews[graph].axisState.emplace();doc.graphViews[graph].axisState->x.ticks.positions.resize(5000);const auto captured=CapturePublicationView(doc.graphViews[graph]);EXPECT_FALSE(captured.axisState);EXPECT_FALSE(captured.contourGeometry);EXPECT_EQ(captured.viewport->minX,.2);EXPECT_EQ(captured.renderedPlotRect,doc.graphViews[graph].renderedPlotRect);EXPECT_EQ(captured.renderedLayerRectPx,doc.graphViews[graph].renderedLayerRectPx);EXPECT_FLOAT_EQ(captured.renderedDpi,144);
     const auto file=std::filesystem::temp_directory_path()/"plotint1-current-view.plotlab";doc.Save(file);Document reopened(CreateRef<CommandRegistry>(),CreateRef<UndoStack>(),bus);reopened.Open(file);EXPECT_EQ(reopened.SnapshotGraph(graph)->ranges.minX,.2);std::filesystem::remove(file);
 }
 

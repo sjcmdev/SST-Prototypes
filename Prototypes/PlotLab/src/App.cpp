@@ -1,3 +1,4 @@
+#include <sst/plotlab/host/HostServices.hpp>
 #include "Core/dspch.hpp"
 #include "Core/Presentation/ProjectRecoveryLayer.hpp"
 #include "Core/App/Application.hpp"
@@ -50,6 +51,13 @@ namespace SST
     } // namespace
     void SetupApplication(Application &application)
     {
+        auto& plotEditor=application.GetEditorLayer();
+        const auto plotWindows=plotEditor.GetWindows();
+        const auto& plotRuntime=application.GetRuntimeServices();
+        ConfigurePlotHost(plotEditor, {plotRuntime.configDirectory.Native(), plotRuntime.commandRegistry,
+            plotRuntime.notifier, plotRuntime.jobSystem, plotRuntime.keymapResolver, [plotWindows] { return plotWindows->IsLocked(); },
+            [plotWindows] { return plotWindows->ClearProjectViewSettings(); }}, application.GetEventBusRef());
+
         const auto &runtime = application.GetRuntimeServices();
         auto doc =
             CreateRef<Document>(runtime.commandRegistry.lock(), runtime.undoStack.lock(), runtime.eventBus.lock(), runtime.jobSystem.lock());
@@ -58,6 +66,8 @@ namespace SST
             root = SST_PLOTLAB_PYTHON_ROOT;
         if(PythonInterpreter::IsRuntimeInitialized()) InstallWorksheetPython(doc.get(),root);
         auto state = CreateRef<Session>(doc, runtime.jobSystem.lock(), root);
+        doc->windows = application.GetEditorLayer().GetWindows();
+        state->examplesRoot = runtime.paths.installRoot.Native().parent_path() / "examples";
         state->selected = doc->project->root();
         auto safe = [state](auto action)
         {
@@ -141,7 +151,7 @@ namespace SST
         auto panel = std::dynamic_pointer_cast<WorkspacePanel>(editor.FindPanel(panelId).lock());
         panel->RegisterCommands(runtime.keymapResolver.lock());
         editor.GetWindows()->SetDefaultLayout([panel = WeakRef<WorkspacePanel>(panel)] { if (auto p = panel.lock()) p->ResetLayout(); });
-        editor.RegisterMenuRenderer("plotlab", [panel](EditorServices&) { panel->RenderMenus(); });
+        editor.RegisterMenuRenderer("plotlab", [panel](EditorServices&) { panel->RenderMenus(); }, [panel](EditorServices&) { panel->RenderToolbar(); });
         editor.RegisterMenuRenderer("help", [panel](EditorServices&) { panel->RenderMenus(true); });
         application.InsertLayerBefore(LayerId::ImGui, CreateUnique<WorkspaceLayer>(state, smokeTest));
         application.InsertLayerBefore(LayerId::ImGui, CreateUnique<ProjectRecoveryLayer>(runtime.configDirectory/"recovery",runtime.jobSystem.lock(),

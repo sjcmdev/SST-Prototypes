@@ -70,13 +70,13 @@ namespace SST::Prototypes::JFM
 			m_PlotDraftInitialized = true;
 		}
 		bool changed = false;
-		changed |= ImGui::Checkbox("Semi-log by default", &m_DefaultPlotSemiLog);
-		changed |= ImGui::Checkbox("Auto fit by default", &m_DefaultPlotAutoFit);
-		changed |= ImGui::Checkbox("Show legend by default", &m_DefaultPlotShowLegend);
-		ImGui::SliderFloat("Default scroll out", &m_DefaultPlotFitPadding, 0.0f, 0.5f, "%.2f");
+		changed |= sst::ui::widgets::Checkbox("Semi-log by default", &m_DefaultPlotSemiLog);
+		changed |= sst::ui::widgets::Checkbox("Auto fit by default", &m_DefaultPlotAutoFit);
+		changed |= sst::ui::widgets::Checkbox("Show legend by default", &m_DefaultPlotShowLegend);
+		sst::ui::widgets::SliderFloat("Default scroll out", &m_DefaultPlotFitPadding, 0.0f, 0.5f, "%.2f");
 		const bool fitPaddingCommitted = ImGui::IsItemDeactivatedAfterEdit();
 		bool autoPlot = settings.autoPlotAfterImport;
-		if (ImGui::Checkbox("Plot after import by default", &autoPlot))
+		if (sst::ui::widgets::Checkbox("Plot after import by default", &autoPlot))
 			m_Settings->SetAutoPlotAfterImport(autoPlot);
 		if (changed)
 			m_Settings->SetPlotDefaults(m_DefaultPlotSemiLog, m_DefaultPlotAutoFit, m_DefaultPlotShowLegend, m_DefaultPlotFitPadding);
@@ -85,12 +85,15 @@ namespace SST::Prototypes::JFM
 
 		ImGui::SeparatorText("Prefit curves");
 		bool prefitChanged = false;
-		prefitChanged |= ImGui::Checkbox("Show prefit curves", &m_ShowPrefitCurves);
-		prefitChanged |= ImGui::Checkbox("Show only in fit range", &m_PrefitCurvesFitRangeOnly);
-		prefitChanged |= ImGui::ColorEdit4("Prefit curve color", m_PrefitCurveColor.data(), ImGuiColorEditFlags_NoInputs);
-		ImGui::SliderFloat("Prefit curve thickness", &m_PrefitCurveLineWeight, 0.5f, 8.0f, "%.1f");
+		prefitChanged |= sst::ui::widgets::Checkbox("Show prefit curves", &m_ShowPrefitCurves);
+		prefitChanged |= sst::ui::widgets::Checkbox("Show only in fit range", &m_PrefitCurvesFitRangeOnly);
+		if (sst::ui::widgets::BeginLabelledRow("Prefit curve color")) {
+            prefitChanged |= ImGui::ColorEdit4("##prefit-colour", m_PrefitCurveColor.data(), ImGuiColorEditFlags_NoInputs);
+            sst::ui::widgets::EndLabelledRow();
+        }
+		sst::ui::widgets::SliderFloat("Prefit curve thickness", &m_PrefitCurveLineWeight, 0.5f, 8.0f, "%.1f");
 		const bool prefitWeightCommitted = ImGui::IsItemDeactivatedAfterEdit();
-		ImGui::SliderFloat("Hovered curve thickness", &m_HoveredCurveLineWeight, 0.5f, 10.0f, "%.1f");
+		sst::ui::widgets::SliderFloat("Hovered curve thickness", &m_HoveredCurveLineWeight, 0.5f, 10.0f, "%.1f");
 		const bool hoverWeightCommitted = ImGui::IsItemDeactivatedAfterEdit();
 		if (prefitChanged || prefitWeightCommitted || hoverWeightCommitted)
 			m_Settings->SetPrefitCurveDefaults(m_ShowPrefitCurves, m_PrefitCurveColor, m_PrefitCurveLineWeight, m_PrefitCurvesFitRangeOnly, m_HoveredCurveLineWeight);

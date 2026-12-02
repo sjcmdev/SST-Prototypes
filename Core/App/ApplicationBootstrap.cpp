@@ -600,6 +600,9 @@ namespace SST
 		if (!m_Runtime.lifecycle.TryBeginShutdown())
 			return;
 
+		for (auto layer = m_LayerStack.rbegin(); layer != m_LayerStack.rend(); ++layer)
+			(*layer)->OnBeforeJobsShutdown();
+
 		// Jobs can hold layer state and Python guards until their execution ends.
 		if (auto coreLayer = m_LayerStack.FindLayerAs<CoreLayer>(LayerId::Core).lock())
 			if (auto jobs = coreLayer->GetJobSystemHandle().lock())

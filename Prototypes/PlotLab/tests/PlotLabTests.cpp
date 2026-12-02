@@ -47,6 +47,13 @@ class PlotLabApp : public testing::Test
                (std::string("plotlab-pl3-") + std::to_string(doc.project->id()) + name);
     }
 };
+TEST_F(PlotLabApp, FreshFiniteGraphCanBeSnapshottedBeforeRendering) {
+    const auto snapshot=doc.SnapshotGraph(graph);
+    EXPECT_LE(snapshot->ranges.minX,1);EXPECT_GE(snapshot->ranges.maxX,3);
+    EXPECT_LE(snapshot->ranges.minY,2);EXPECT_GE(snapshot->ranges.maxY,6);
+    doc.SetValues(y,std::vector<double>(3,std::nan("")));
+    EXPECT_THROW(doc.SnapshotGraph(graph),std::invalid_argument);
+}
 TEST_F(PlotLabApp, CoreCommandUndoRedoKeepsObjectAndRowIds)
 {
     const auto rows = std::get<pl::Worksheet>(doc.project->object(sheet).data).rows;
@@ -237,7 +244,14 @@ TEST_F(PlotLabApp, EmbeddedExporterUsesCppSnapshotForAllFormats)
         ExportGraph(*customSnapshot, output, format, 300, SST_PLOTLAB_PYTHON_ROOT);
         std::ifstream in(output, std::ios::binary);
         const std::string bytes(std::istreambuf_iterator<char>(in), {});
-        EXPECT_NE(bytes.find("DejaVuSerif"), std::string::npos);
+        if(std::string_view(format)=="svg") {
+            EXPECT_NE(bytes.find("DejaVu Serif"),std::string::npos);
+            EXPECT_NE(bytes.find("data:font/ttf;base64,"),std::string::npos);
+            EXPECT_NE(bytes.find("<text"),std::string::npos);
+        } else {
+            EXPECT_NE(bytes.find("DejaVuSerif"),std::string::npos);
+            EXPECT_NE(bytes.find("/FontFile2"),std::string::npos);
+        }
     }
     for (auto &entry : saved["objects"]) if (entry.contains("embeddedFont")) entry["embeddedFont"] = "../outside.ttf";
     { std::ofstream out(directory / "after/project.plotlab"); out << saved; }
@@ -938,10 +952,11 @@ TEST(PlotLabDataJobs, SharedCorePoolSurvivesDocumentAndPublishedJobPayloadIsRele
         id=result.at("result").at("job_id").get<SST::JobId>();ASSERT_TRUE(jobs->GetJob(id));
     }
     EXPECT_TRUE(project.expired());
-    ASSERT_TRUE(jobs->Retry(id));
+    // Core history holds weak requests; publication releases the consumer's request.
+    EXPECT_FALSE(jobs->Retry(id));
     std::optional<JobSnapshot> status;
-    do {std::this_thread::sleep_for(std::chrono::milliseconds(1));status=jobs->GetJob(id);} while(status && (status->status==JobStatus::Queued || status->status==JobStatus::Running));
-    ASSERT_TRUE(status);EXPECT_EQ(status->status,JobStatus::Failed);EXPECT_NE(status->errorMessage.find("fresh snapshot"),std::string::npos);
+    status=jobs->GetJob(id);
+    ASSERT_TRUE(status);EXPECT_EQ(status->status,JobStatus::Completed);
     auto open=CreateRef<OpenJob>(Path::FromResolved("Prototypes/PlotLab/examples/demo.csv"));auto next=jobs->Submit(open);ASSERT_NE(next,0u);
     do {std::this_thread::sleep_for(std::chrono::milliseconds(1));status=jobs->GetJob(next);} while(status && (status->status==JobStatus::Queued || status->status==JobStatus::Running));
     ASSERT_TRUE(status);EXPECT_EQ(status->status,JobStatus::Completed);
@@ -974,7 +989,7 @@ TEST_F(PlotLabApp, TypedCommandsKeepStableDependenciesThroughCoreHistorySaveLoad
     doc.Delete(x);EXPECT_FALSE(doc.project->objects().contains(y));ASSERT_TRUE(undo->Undo());verify(7);ASSERT_TRUE(undo->Redo());EXPECT_FALSE(doc.project->objects().contains(x));ASSERT_TRUE(undo->Undo());verify(7);
     auto file=Temp("-typed-dependencies.plotlab");doc.Save(file);doc.Open(file);doc.WorksheetCommand(formula);verify(7);ASSERT_TRUE(undo->Undo());verify(7);ASSERT_TRUE(undo->Redo());verify(7);std::filesystem::remove(file);
 }
-#include "Core/PlotExport/PlotEditing.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
 TEST_F(PlotLabApp, TypedPlotEditsUseCoreHistoryAndMergeOneLiveGesture) {
     const auto layer=doc.project->children(graph).front();const auto series=doc.project->children(layer).front();
     plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Rename;edit.series={std::to_string(series)};edit.text="one";edit.gesture=77;
@@ -996,10 +1011,133 @@ TEST_F(PlotLabApp, PlotSessionPythonCallsTheTypedCoreHistory) {
         "assert s.undo() and s.redo()\n"+
         "assert s.edit("+std::to_string(layer)+", {'action':'axis','side':'bottom','axis':{'scale':4,'range':[1,4],'ticks':{'mode':2,'count':4}}})['ok']\n"+
         "snapshot=s.snapshot("+std::to_string(graph)+",[1,4,1,8])\nassert snapshot['x_axis']['spec']['scale']==4\nassert snapshot['series'][0]['label']=='Python legend'\n"+
-        "assert not s.edit("+std::to_string(layer)+", {'action':'axis','axis':{'range':[-1,1]}})['ok']\n";
+        "assert not s.edit("+std::to_string(layer)+", {'action':'axis','axis':{'range':[-1,1]}})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'frame','frame':[0.15,0.2,0.6,0.6]})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'legend','legend':{'relative_position':[1.05,-0.1]}})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'layout_lock','locked':True})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'layer_frame','frame':[0,0,0.5,0.5]})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'layer','layer':{'frame_fraction':[0,0,0.5,0.5]}})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'legend','legend':{'relative_position':[0.2,0.2]}})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'page','page':{'width_mm':333}})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'layer','layer':{'background':[0.2,0.3,0.4,1]}})['ok']\n"+
+        "assert s.undo() and s.redo()\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'layout_lock','locked':False})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'select_layer','target_layer_id':"+std::to_string(layer)+"})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'reorder_layer','source_layer_id':"+std::to_string(layer)+",'target_layer_id':"+std::to_string(layer)+"})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'frame','frame':[-1,0,1,1]})['ok']\n"+
+        "assert s.snapshot("+std::to_string(graph)+",[1,4,1,8])['legend']['relative_position'][0]>1\n";
     const int result=PyRun_SimpleString(code.c_str());PythonInterpreter::ReleaseRuntimeGil(gil);EXPECT_EQ(result,0);
 #else
     GTEST_SKIP();
 #endif
 }
 
+
+TEST_F(PlotLabApp, LayoutSelectionDoesNotSplitGestureUndoAndLayerViewsSurviveReorder) {
+    const auto layer=doc.project->children(graph).front();
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),0u);
+    edit.kind=plot::PlotEditKind::Frame;edit.frame={.15f,.2f,.6f,.6f};
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),1u);
+    ASSERT_TRUE(undo->Undo());EXPECT_FALSE(std::get<pl::Layer>(doc.project->object(layer).data).spec.manualFrame);
+    ASSERT_TRUE(undo->Redo());
+    plot::LegendSpec legend;legend.relativePosition=std::array<float,2>{1.05f,-.1f};
+    edit.kind=plot::PlotEditKind::Legend;edit.legend=legend;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),2u);
+    ASSERT_TRUE(undo->Undo());EXPECT_FALSE(std::get<pl::Layer>(doc.project->object(layer).data).spec.legend.relativePosition);
+    doc.graphViews[layer].viewport=plot::Bounds{.2,1.5,1.2,2.5};
+    pl::Layer inset;inset.frame={.55,.55,.35,.35};
+    doc.Execute(pl::createLayer(*doc.project,graph,"Inset",inset));const auto other=doc.project->children(graph).back();
+    doc.graphViews[other].viewport=plot::Bounds{2,3,4,6};
+    edit={};edit.kind=plot::PlotEditKind::ReorderLayer;edit.sourceLayer=other;edit.targetLayer=layer;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));
+    EXPECT_EQ(doc.SnapshotGraph(graph)->ranges.minX,2);EXPECT_EQ(doc.SnapshotGraph(graph)->layers.front()->ranges.minX,.2);
+}
+
+TEST_F(PlotLabApp, WorksheetFormulaLengthResizesAndPadsInOneUndo) {
+    ASSERT_TRUE(TestPython().Start());doc.TrustPython();
+    const auto oldRows=std::get<pl::Worksheet>(doc.project->object(sheet).data).rows;
+    PythonRequest request;request.action=PythonAction::Formula;request.column=y;request.worksheet=sheet;request.source="np.arange(8)";
+    const auto result=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(result.ok)<<result.error;
+    EXPECT_NE(result.output.find("Extended to 8 rows (Undo)."),std::string::npos);
+    doc.project->recompute().wait();ASSERT_EQ(Values(y).size(),8u);EXPECT_EQ(Values(y)[7],7);
+    EXPECT_EQ(undo->GetUndoDepth(),1);ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(sheet).data).rows,oldRows);
+    request.source="np.array([42.0])";
+    const auto shorter=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(shorter.ok)<<shorter.error;doc.project->recompute().wait();
+    ASSERT_EQ(Values(y).size(),3u);EXPECT_EQ(Values(y)[0],42);EXPECT_TRUE(std::isnan(Values(y)[1]));
+    request.source="np.sin(";
+    const auto invalid=doc.WaitPython(doc.SubmitPython(request));EXPECT_FALSE(invalid.ok);EXPECT_NE(invalid.error.find("position"),std::string::npos);EXPECT_EQ(invalid.error.find("Traceback"),std::string::npos);
+}
+TEST_F(PlotLabApp, WorksheetOriginMathStableReferencesAndPositions) {
+    for(const auto& [expression,expected]:std::vector<std::pair<std::string,double>>{
+        {"sin(pi/2)+cos(0)+tan(0)",2},{"asin(1)+acos(1)+atan(0)",std::asin(1.0)},
+        {"exp(ln(2))+log(exp(1))+log10(100)+sqrt(4)+abs(-3)+pow(2,3)+2^3",26},
+        {"mean(col(X))+sum(col(X))+min(col(X))+max(col(X))+i",13},
+        {"sin(col("+std::to_string(x)+"))",std::sin(1.0)}}) {
+        pl::Formula f;f.expression=expression;doc.SetColumnValues(y,f);doc.project->recompute().wait();
+        ASSERT_EQ(doc.project->recomputeInfo(y).state,pl::RecomputeState::Clean)<<doc.project->recomputeInfo(y).diagnostic;
+        EXPECT_NEAR(Values(y)[0],expected,1e-12)<<expression;
+    }
+    pl::Formula bad;bad.expression="2 + missing_fun(col(X))";
+    try{doc.SetColumnValues(y,bad);FAIL();}catch(const std::exception& e){EXPECT_NE(std::string(e.what()).find("missing_fun"),std::string::npos);EXPECT_NE(std::string(e.what()).find("position 5"),std::string::npos);}
+}
+TEST_F(PlotLabApp, WorksheetCellDependenciesCyclesPersistenceAndUndo) {
+    doc.WorksheetCommand(pl::SetCellFormula{y,0,"=A1*2"});
+    doc.WorksheetCommand(pl::SetCellFormula{y,1,"=B1+3"});
+    EXPECT_EQ(Values(y)[1],5);
+    doc.Execute(doc.project->setCells(x,0,std::vector<double>{10}));EXPECT_EQ(Values(y)[0],20);EXPECT_EQ(Values(y)[1],23);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[1],5);
+    EXPECT_THROW(doc.WorksheetCommand(pl::SetCellFormula{y,0,"=B2+1"}),std::invalid_argument);
+    EXPECT_EQ(Values(y)[0],2);EXPECT_EQ(Values(y)[1],5);
+    auto loaded=pl::Project::fromJson(doc.project->toJson());
+    loaded.setCells(x,0,std::vector<double>{4}).apply(loaded);
+    const auto& column=std::get<pl::Column>(loaded.object(y).data);
+    EXPECT_EQ(column.cellFormulas.size(),2u);EXPECT_EQ(std::get<std::vector<double>>(column.values)[1],11);
+    doc.Execute(doc.project->setCells(y,0,std::vector<double>{7}));EXPECT_EQ(Values(y)[1],10);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[0],2);EXPECT_EQ(Values(y)[1],5);
+}
+TEST_F(PlotLabApp, WorksheetCellReadsManualColumnCache) {
+    pl::Formula formula;formula.expression="col(X)*2";formula.recalculate=pl::RecalculateMode::Manual;
+    doc.SetColumnValues(y,formula);doc.project->recompute().wait();
+    const auto z=doc.AddColumn(sheet);
+    doc.WorksheetCommand(pl::SetCellFormula{z,0,"=B1"});
+    EXPECT_EQ(Values(z)[0],2);
+    doc.Execute(doc.project->setCells(x,0,std::vector<double>{10}));
+    EXPECT_EQ(Values(y)[0],2);EXPECT_EQ(Values(z)[0],2);
+    doc.project->recompute().wait();
+    EXPECT_EQ(Values(y)[0],20);EXPECT_EQ(Values(z)[0],20);
+}
+TEST_F(PlotLabApp, WorksheetFillStepCopyRightAndUndo) {
+    doc.Execute(doc.project->setCells(y,0,std::vector<double>{2,5,0}));undo->Clear();
+    doc.Execute(doc.project->fillCells(sheet,{y},0,1,y,2));EXPECT_EQ(Values(y)[2],8);EXPECT_EQ(undo->GetUndoDepth(),1);ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[2],0);
+    doc.Execute(doc.project->fillCells(sheet,{y},0,1,y,2,true));EXPECT_EQ(Values(y)[2],2);ASSERT_TRUE(undo->Undo());
+    doc.Execute(doc.project->fillCells(sheet,{x},0,0,x,2));EXPECT_EQ(Values(x),(std::vector<double>{1,1,1}));ASSERT_TRUE(undo->Undo());
+    const auto z=doc.AddColumn(sheet);doc.Execute(doc.project->fillCells(sheet,{x,y},0,0,z,0));EXPECT_EQ(Values(z)[0],3);
+}
+TEST_F(PlotLabApp, WorksheetMixedCellAndPythonFormulasRetainDefinitionSnapshots) {
+    ASSERT_TRUE(TestPython().Start());doc.TrustPython();
+    doc.WorksheetCommand(pl::SetCellFormula{y,0,"=A1*2"});
+    doc.WorksheetCommand(pl::SetCellFormula{y,1,"=B1+3"});
+    const auto z=doc.AddColumn(sheet);
+    PythonRequest request;request.action=PythonAction::Formula;request.column=z;request.worksheet=sheet;request.source="np.arange(8)";
+    const auto result=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(result.ok)<<result.error;
+    doc.project->recompute().wait();
+    for(int value=1;value<=20;++value) {
+        doc.Execute(doc.project->setCells(x,0,std::vector<double>{static_cast<double>(value)}));
+        doc.project->recompute().wait();
+        EXPECT_EQ(Values(y)[0],2*value);EXPECT_EQ(Values(y)[1],2*value+3);
+        EXPECT_EQ(std::get<pl::Column>(doc.project->object(y).data).cellFormulas.size(),2u);
+    }
+}
+
+TEST(PlotLabShell, InstalledExamplesContainUsableWorkbookAndGraph) {
+    for(const char* name:{"workbook-formula","diode-iv-log","two-layers"}) {
+        const auto file=std::filesystem::path(SST_PLOTLAB_PYTHON_ROOT).parent_path()/"examples"/(std::string(name)+".plotlab");
+        auto project=pl::Project::load(file);std::size_t graphs=0,sheets=0,layers=0;
+        for(const auto& [id,o]:project.objects()) {
+            sheets+=std::holds_alternative<pl::Worksheet>(o->data);graphs+=std::holds_alternative<pl::Graph>(o->data);
+            if(std::holds_alternative<pl::Layer>(o->data)) {++layers;for(auto series:project.children(id))EXPECT_GT(project.series(series).data.count,0);}
+        }
+        EXPECT_GT(sheets,0);EXPECT_EQ(graphs,1);EXPECT_EQ(layers,std::string_view(name)=="two-layers"?2:1);
+    }
+}

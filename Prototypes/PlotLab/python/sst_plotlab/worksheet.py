@@ -413,6 +413,10 @@ class Column(Object, NDArrayOperatorsMixin):
         """Set a Python or legacy col(A) formula; stable reads drive recalc."""
         return run_result(self._project._native.set_formula(self.id, expression, mode, recalculate))
 
+    def set_cell_formula(self, row, expression):
+        """Set a persistent cell formula; row is zero-based, A1 references are one-based."""
+        self._project._native.set_cell_formula(self.id, row, expression)
+
 
 def _metadata(name):
     def get(self):
@@ -506,7 +510,7 @@ def plot(x, y, *, kind="line+symbol"):
         raise ValueError("plot requires columns from the same project")
     kinds = {"line": 0, "scatter": 1, "line+symbol": 2, "column": 8, "bar": 9,
              "stacked-column": 10, "percent-column": 11, "stacked-bar": 12, "percent-bar": 13,
-             "histogram": 14, "box": 15, "area": 16, "waterfall": 17, "error-band": 18}
+             "histogram": 14, "box": 15, "area": 16, "waterfall": 17, "error-band": 18, "horizontal-step": 19, "vertical-step": 20, "spline": 21}
     result = x._project._native.plot_columns(y._info["parent"], [y.id], kinds[kind], 0, x.id, 0)
     if not result["ok"]:
         raise ValueError(result["error"]["message"])

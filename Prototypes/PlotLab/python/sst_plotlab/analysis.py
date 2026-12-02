@@ -40,7 +40,13 @@ def _result(response):
     if not response.get("ok", False):
         error = response.get("error", {})
         raise AnalysisError(error.get("type", "analysis"), error.get("message", "Analysis failed"))
-    return response["result"]
+    result = response["result"]
+    if isinstance(result, dict):
+        return result
+    # Keep the JSON-compatible public edge over the typed native status.
+    return {name: getattr(result, name) for name in (
+        "job_id", "progress_fraction", "stage", "exact", "error", "message",
+        "previous_preview", "items", "worksheet_ids")}
 
 
 @dataclass(frozen=True)

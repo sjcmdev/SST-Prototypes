@@ -1,3 +1,4 @@
+newoption { trigger = "gui-tests", description = "Build isolated instrumented GUI test targets (MSVC only)" }
 local function readActivePrototypeName()
     local file = io.open(".sst-prototype", "r")
     if file == nil then
@@ -30,6 +31,12 @@ if _ACTION == "gmake2" then
     outputdir = "%{cfg.buildcfg}-%{cfg.system}-%{cfg.architecture}-gmake2"
 else
     outputdir = "%{cfg.buildcfg}-%{cfg.system}-%{cfg.architecture}"
+end
+
+if _OPTIONS["gui-tests"] then
+    if _ACTION ~= "vs2022" then error("GUI tests require MSVC / vs2022") end
+    outputdir = outputdir .. "-gui-tests"
+    _SST_LIBRARIES_BUILD_ROOT = path.getabsolute("../SST-Libraries/build/gui-tests")
 end
 
 _SST_ROOT = path.getabsolute(".")
@@ -232,8 +239,6 @@ project "Core"
         "Core/Capabilities/**.cpp",
         "Core/Commands/**.hpp",
         "Core/Commands/**.cpp",
-        "Core/PlotExport/PlotEditing.hpp",
-        "Core/PlotExport/PlotEditing.cpp",
         "Core/Configuration/**.hpp",
         "Core/Diagnostics/**.hpp",
         "Core/Diagnostics/**.cpp",
@@ -267,8 +272,6 @@ project "Core"
         "Core/Presentation/Panels/**.cpp",
         "Core/ProgressTrackingSystem/**.hpp",
         "Core/ProgressTrackingSystem/**.cpp",
-        "Core/ScientificRuntime/PlotExport/**.hpp",
-        "Core/ScientificRuntime/PlotExport/**.cpp",
         "Core/ScientificRuntime/ScientificRuntimeLayer.hpp",
         "Core/ScientificRuntime/ScientificRuntimeLayer.cpp",
         "Core/ScientificRuntime/Python/PythonApi.hpp",
@@ -314,7 +317,7 @@ project "Core"
         "Vendor/yaml-cpp/include"
     }
 
-    defines { 'SST_PLOT_EXPORT_PYTHON_ROOT="' .. _SST_ROOT .. '/Core/ScientificRuntime/Python"' }
+    defines { 'SST_PLOT_EXPORT_PYTHON_ROOT="' .. _SST_ROOT .. '/../SST-Libraries/PlotLab-Host/python"' }
     includedirs { _SST_ROOT .. "/build/generated/build-info" }
     prebuildcommands { '"' .. _SST_PYTHON_CONFIG_EXE .. '" "' .. _SST_ROOT .. '/scripts/generate_build_info.py" --output "' .. _SST_ROOT .. '/build/generated/build-info/BuildInfo.generated.hpp"' }
     if _SST_PYTHON_EMBED_AVAILABLE == true then
@@ -391,6 +394,7 @@ project "Core"
 
 
 include (_SST_ROOT .. "/../SST-Libraries/sst_libraries.lua")
+include (_SST_ROOT .. "/../SST-Libraries/PlotLab-Host/premake5.lua")
 project "Core"
     removefiles { "Core/IO/Hdf5/tests/**" }
     sst_link_hdf5()
@@ -440,6 +444,7 @@ workspace "SSTPrototypes"
         files { _SST_ROOT .. "/build/generated/build-info/BuildInfo.generated.rc" }
         postbuildcommands { '"' .. _SST_PYTHON_CONFIG_EXE .. '" "' .. _SST_ROOT .. '/scripts/write_artifact_manifest.py" --artifact "%{cfg.buildtarget.abspath}" --pdb "%{cfg.targetdir}/%{prj.name}.pdb" --identity "' .. _SST_ROOT .. '/build/generated/build-info/BuildInfo.generated.json"' }
     filter "kind:ConsoleApp or WindowedApp"
+        sst_link_plotlab_host()
         sst_link_hdf5()
         if _SST_PYTHON_EMBED_AVAILABLE then
             libdirs { _SST_PYTHON_LIB_DIR }
@@ -451,3 +456,5 @@ workspace "SSTPrototypes"
     filter {}
 
 
+
+if _OPTIONS["gui-tests"] then include "Core/Testing/gui-tests.premake5.lua" end

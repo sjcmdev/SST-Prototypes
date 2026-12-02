@@ -1,4 +1,5 @@
-#include "Core/PlotExport/PlotEditing.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
+#include "sst/plotlab/host/GraphExportUi.hpp"
 #include "Core/dspch.hpp"
 #include "Presentation/CapLabPrototypePanel.hpp"
 #include "Presentation/SelectionLabel.hpp"
@@ -317,11 +318,16 @@ void CapLabPrototypePanel::RenderExport() {
         spatial |= sst::ui::plot::Is3D(kind) || sst::ui::plot::IsGrid(kind);
     }
     if (!ImGui::CollapsingHeader("Export data and figures",spatial ? ImGuiTreeNodeFlags_None : ImGuiTreeNodeFlags_DefaultOpen)) return;
-    const char* formats[]={"PNG","SVG","PDF"};
-    sst::ui::widgets::Combo("Figure format",&exportFormat,formats,IM_ARRAYSIZE(formats));
-    if (exportFormat==0) sst::ui::widgets::Double("Resolution (dpi)",&state->exportDpi,1,"%.0f");
     auto exportToFile=[&](bool batch, bool data=false) {
-        state->exportFormat=data ? "csv" : exportFormat==0 ? "png" : exportFormat==1 ? "svg" : "pdf";
+        if(!data) {
+            auto source=CapLabGraphExportSource(*state,project.graph);
+            if(batch)source.all=[owner=state,handle=state->workspace.active,ids=selectedExportGraphs]{
+                if(owner->workspace.active!=handle)throw std::invalid_argument("The active project changed; select its graphs before exporting");
+                std::vector<GraphExportSource> result;for(auto id:ids)result.push_back(CapLabGraphExportSource(*owner,id));return result;
+            };
+            OpenGraphExport(std::move(source),false,batch);return;
+        }
+        state->exportFormat="csv";
         state->exportGraphs.clear();
         if (batch) state->exportGraphs.assign(selectedExportGraphs.begin(),selectedExportGraphs.end());
         (void)commands->Execute(CommandID{"caplab.export"});
@@ -522,6 +528,17 @@ void CapLabPrototypePanel::RenderPlot() {
         ImGui::PushID(std::to_string(project.graph).c_str());
         auto spec = std::get<pl::Layer>(p.object(layer).data).spec; spec.customAxes = true;
         auto& editor = plotEditors[project.graph];
+        editor.layer=layer;
+        if(editor.details) editor.context=pl::describePlotDetails(p,layer);
+        else editor.context.graph=0;
+        const auto& page=std::get<pl::Graph>(p.object(project.graph).data);
+        editor.context.page={page.widthMm,page.heightMm,page.background};
+        editor.source=[owner=state](pl::Id sheet) {return pl::describePlotSource(*owner->Document().project.engine,sheet);};
+        editor.undo=[history=state->undo] {(void)history->Undo();};
+        editor.redo=[history=state->undo] {(void)history->Redo();};
+        ConfigurePlotLayout(p,layer,editor);
+        editor.layoutEditable=!state->analysisDraft;
+        BindGraphExport(editor,CapLabGraphExportSource(*state,project.graph));
         const auto preview=sst::ui::plot::InteractivePreview({ImGui::GetContentRegionAvail().x,ImGui::GetContentRegionAvail().y});
         try {
             ImGui::PushFont(nullptr, 0);
@@ -549,6 +566,7 @@ void CapLabPrototypePanel::RenderPlot() {
 }
 void CapLabPrototypePanel::RenderContent() {
     if (shownProject!=state->workspace.active) {
+        plotEditors.clear();
         savedFormat.clear();
         shownProject=state->workspace.active; compareColors=Json::object(); areaDraft.clear(); treeMeasurements.clear(); compareMeasurements.clear(); compareGraphs.clear(); selectedExportGraphs.clear(); detailsSample=moveTarget=0; selectionSeen=UINT64_MAX;
         selectedCircuit=circuitMeasurement=selectedDefect=fitCircuit=isPlotAnalysis=isPlotGraph=0;
