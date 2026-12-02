@@ -232,6 +232,11 @@
 #endif
 
 // OpenGL Data
+struct ImGui_ImplOpenGL3_Buffers
+{
+    GLuint Vbo, Elements;
+    GLsizeiptr VertexBytes, IndexBytes;
+};
 struct ImGui_ImplOpenGL3_Data
 {
     GLuint          GlVersion;               // Extracted at runtime using GL_MAJOR_VERSION, GL_MINOR_VERSION queries (e.g. 320 for GL 3.2)
@@ -255,6 +260,8 @@ struct ImGui_ImplOpenGL3_Data
     bool            HasClipOrigin;
     bool            UseBufferSubData;
     ImVector<char>  TempBuffer;
+    ImVector<ImGui_ImplOpenGL3_Buffers> NestedBuffers;
+    int RenderDepth;
 
     ImGui_ImplOpenGL3_Data() { memset((void*)this, 0, sizeof(*this)); }
 };
@@ -265,6 +272,34 @@ static ImGui_ImplOpenGL3_Data* ImGui_ImplOpenGL3_GetBackendData()
 {
     return ImGui::GetCurrentContext() ? (ImGui_ImplOpenGL3_Data*)ImGui::GetIO().BackendRendererUserData : nullptr;
 }
+
+// Nested document callbacks must not overwrite the enclosing UI's vertex/index buffers.
+struct ImGui_ImplOpenGL3_DrawScope
+{
+    ImGui_ImplOpenGL3_Data* Data;
+    int Depth;
+    ImGui_ImplOpenGL3_Buffers Parent;
+    ImGui_ImplOpenGL3_DrawScope(ImGui_ImplOpenGL3_Data* data) : Data(data), Depth(data->RenderDepth++),
+        Parent{data->VboHandle, data->ElementsHandle, data->VertexBufferSize, data->IndexBufferSize}
+    {
+        if (!Depth) return;
+        while (Data->NestedBuffers.Size < Depth) Data->NestedBuffers.push_back({});
+        auto& buffers = Data->NestedBuffers[Depth - 1];
+        if (!buffers.Vbo) { glGenBuffers(1, &buffers.Vbo); glGenBuffers(1, &buffers.Elements); }
+        Data->VboHandle = buffers.Vbo; Data->ElementsHandle = buffers.Elements;
+        Data->VertexBufferSize = buffers.VertexBytes; Data->IndexBufferSize = buffers.IndexBytes;
+    }
+    ~ImGui_ImplOpenGL3_DrawScope()
+    {
+        if (Depth)
+        {
+            Data->NestedBuffers[Depth - 1] = {Data->VboHandle, Data->ElementsHandle, Data->VertexBufferSize, Data->IndexBufferSize};
+            Data->VboHandle = Parent.Vbo; Data->ElementsHandle = Parent.Elements;
+            Data->VertexBufferSize = Parent.VertexBytes; Data->IndexBufferSize = Parent.IndexBytes;
+        }
+        --Data->RenderDepth;
+    }
+};
 
 // Forward Declarations
 static void ImGui_ImplOpenGL3_InitMultiViewportSupport();
@@ -554,6 +589,7 @@ void    ImGui_ImplOpenGL3_RenderDrawData(ImDrawData* draw_data)
     ImGui_ImplOpenGL3_InitLoader();
 
     ImGui_ImplOpenGL3_Data* bd = ImGui_ImplOpenGL3_GetBackendData();
+    ImGui_ImplOpenGL3_DrawScope buffers(bd);
 
     // Catch up with texture updates. Most of the times, the list will have 1 element with an OK status, aka nothing to do.
     // (This almost always points to ImGui::GetPlatformIO().Textures[] but is part of ImDrawData to allow overriding or disabling texture updates).
@@ -1055,6 +1091,8 @@ void    ImGui_ImplOpenGL3_DestroyDeviceObjects()
 {
     ImGui_ImplOpenGL3_InitLoader();
     ImGui_ImplOpenGL3_Data* bd = ImGui_ImplOpenGL3_GetBackendData();
+    for (auto& buffers : bd->NestedBuffers) { glDeleteBuffers(1, &buffers.Vbo); glDeleteBuffers(1, &buffers.Elements); }
+    bd->NestedBuffers.clear();
     if (bd->VboHandle)      { glDeleteBuffers(1, &bd->VboHandle); bd->VboHandle = 0; }
     if (bd->ElementsHandle) { glDeleteBuffers(1, &bd->ElementsHandle); bd->ElementsHandle = 0; }
     if (bd->ShaderHandle)   { glDeleteProgram(bd->ShaderHandle); bd->ShaderHandle = 0; }

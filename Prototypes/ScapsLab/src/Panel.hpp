@@ -20,12 +20,15 @@ private:
         sst::ui::plot::PlotEditorState editor;
         sst::ui::plot::PlotViewState view;
         sst::ui::plot::PlotSpec spec;
+        sst::ui::plot::PreviewMetrics metrics;
         std::optional<sst::ui::plot::Bounds> dataBounds, rightBounds;
+        std::optional<std::array<double,2>> referenceBounds;
         sst::plotlab::Id layer=0;
         std::weak_ptr<sst::plotlab::Project> source;
         std::uint64_t dataRevision=0;
         bool dataChanged=false;
         std::vector<sst::ui::plot::SeriesEntryView> entries;
+        std::vector<std::array<std::vector<double>,2>> referenceLines;
         std::map<sst::plotlab::Id,bool> secondarySeries;
     };
     std::map<std::string,AxesState> axes;
@@ -33,6 +36,7 @@ private:
     void BeginAxes(const char* key,const char* x,const char* y,sst::ui::plot::AxisScale xs=sst::ui::plot::AxisScale::Linear,sst::ui::plot::AxisScale ys=sst::ui::plot::AxisScale::Linear);
     void EndAxes(const char* key);
     void PlotLine(const char* label,const double* x,const double* y,int count,const ImPlotSpec& style={});
+    void PlotVerticalLines(const char* label,const double* positions,int count);
     void AC();
     bool Defects(Json &draft,bool interface);
     bool Structure(Json &draft);

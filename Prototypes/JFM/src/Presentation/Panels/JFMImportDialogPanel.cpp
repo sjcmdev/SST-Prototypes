@@ -1023,6 +1023,8 @@ namespace SST::Prototypes::JFM
 			}
 		}
 
+        const char* sceneId=showFit ? "fit-preview" : "prefit-preview";
+        BeginNativeGraphScene(m_ExportViews[sceneId]);
 		if (m_AnalysisShowCurves || m_AnalysisShowPrefitCurves || showFit)
 		{
 			const JFMUserSettings settings = m_Settings != nullptr ? m_Settings->GetSnapshot() : JFMUserSettings{};
@@ -1192,7 +1194,7 @@ namespace SST::Prototypes::JFM
                 }
                 return snapshot;
             });
-		ImPlot::EndPlot();
+		EndNativeGraphScene(m_ExportViews[sceneId]);
 		if (rangeCursor)
 			ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
 
@@ -1735,6 +1737,8 @@ namespace SST::Prototypes::JFM
 		ImPlot::SetupAxes("Voltage", "Current");
 		if (m_PreviewScale == 1)
 			ImPlot::SetupAxisScale(ImAxis_Y1, ImPlotScale_Log10);
+        const char* sceneId=plotId;
+        BeginNativeGraphScene(m_ExportViews[sceneId]);
 		for (std::size_t index = 0; index < previewPaths.size(); ++index)
 		{
 			const JFMImportPreviewItem *item = previewItem(previewPaths[index]);
@@ -1773,7 +1777,7 @@ namespace SST::Prototypes::JFM
             }
             return snapshot;
         });
-		ImPlot::EndPlot();
+		EndNativeGraphScene(m_ExportViews[sceneId]);
 	}
 
     void JFMImportDialogPanel::bindPublicationExport(const char* id,NativeSnapshotSource data) const {

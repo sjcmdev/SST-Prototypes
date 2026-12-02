@@ -17,6 +17,10 @@
 #include "Core/Threading/ThreadAffinity.hpp"
 #include "Core/Presentation/EditorLayer.hpp"
 #include <future>
+#include "../../../Vendor/GLAD/generated/include/glad/gl.h"
+#define GLFW_INCLUDE_NONE
+#include "../../../Vendor/GLFW/include/GLFW/glfw3.h"
+#include <backends/imgui_impl_opengl3.h>
 #include <nlohmann/json.hpp>
 
 using namespace SST;
@@ -84,7 +88,8 @@ protected:
         columns = doc->project->children(sheet); rows = std::get<pl::Worksheet>(doc->project->object(sheet).data).rows;
         Frame(); Frame();
     }
-    void TearDown() override { ImPlot::DestroyContext(); ImGui::DestroyContext(); }
+    GLFWwindow* pixelWindow=nullptr;
+    void TearDown() override { ImPlot::DestroyContext(); ImGui::DestroyContext();if(pixelWindow){glfwDestroyWindow(pixelWindow);glfwTerminate();} }
     void Frame(bool dialogs = false) {
         ImGui::NewFrame();
         ImGui::SetNextWindowPos({0, 0}); ImGui::SetNextWindowSize({1300, 800});
@@ -551,8 +556,8 @@ TEST_F(WorksheetUi, NormalRescalesDataAndFormulaEditsWithMarginAndFixedAxisStays
     EXPECT_DOUBLE_EQ(session->views[Layer(graph)].viewport->minY, -10); EXPECT_DOUBLE_EQ(session->views[Layer(graph)].viewport->maxY, 500);
     EXPECT_GT(session->views[Layer(graph)].viewport->maxX, 50);
     auto* window = ImGui::FindWindowByName("Graph test"); auto* plot = Chart(graph);
-    ASSERT_NE(plot, nullptr); EXPECT_GT(plot->FrameRect.GetWidth(), 1150);
-    EXPECT_GT(plot->PlotRect.GetWidth() / plot->FrameRect.GetWidth(), .65f);
+    ASSERT_NE(plot, nullptr);EXPECT_NEAR(plot->FrameRect.GetWidth()/plot->FrameRect.GetHeight(),80.f/60,.01f);
+    EXPECT_GT(plot->PlotRect.GetWidth(),0);
 }
 TEST_F(WorksheetUi, GraphNamesAndLayerContentsUseRealDesignatedXAndMaskedStylePersists) {
     const auto graph = doc->PlotColumns(sheet, {columns[1]}, plot::SeriesKind::LineScatter);
@@ -700,7 +705,7 @@ TEST_F(WorksheetUi, SaveAndReopenRestoreTheTypedGraphViewport) {
     std::filesystem::remove(file);
 }
 
-TEST_F(WorksheetUi, PhysicalExportSizeAndFontsDoNotScaleTheInteractiveGraph) {
+TEST_F(WorksheetUi, PhysicalPageAndFontsCalibrateTheInteractiveGraph) {
     const auto graph = doc->PlotColumns(sheet,{columns[1]},plot::SeriesKind::LineScatter);
     auto object=doc->project->object(graph); auto& settings=std::get<pl::Graph>(object.data);
     settings.widthMm=300; settings.heightMm=20; settings.fontSizePt=72;
@@ -710,10 +715,11 @@ TEST_F(WorksheetUi, PhysicalExportSizeAndFontsDoNotScaleTheInteractiveGraph) {
         auto* owner=ImGui::FindWindowByName("Graph test");
         const auto* plot=Chart(graph); ASSERT_NE(plot,nullptr);
         EXPECT_GE(plot->FrameRect.GetWidth(),owner->InnerRect.GetWidth()*.9f);
-        EXPECT_GE(plot->FrameRect.GetHeight(),(owner->WorkRect.Max.y-plot->FrameRect.Min.y)*.9f);
+        EXPECT_NEAR(plot->FrameRect.GetHeight(),plot->FrameRect.GetWidth()/15.f,1.f);
         ASSERT_TRUE(session->views[Layer(graph)].legendLayout);
-        const auto preview=plot::PreviewMetrics{(96.f/72)*scale,true};
-        EXPECT_NEAR(preview.ToPixels(session->views[Layer(graph)].legendLayout->fontSizePt),owner->FontRefSize,owner->FontRefSize*.15f);
+        const auto& view=session->views[Layer(graph)];
+        EXPECT_FLOAT_EQ(view.legendLayout->fontSizePt,72);
+        EXPECT_NEAR(view.renderedDpi/72,plot->FrameRect.GetWidth()/(300*72/25.4),.001);
     }
     const auto& saved=std::get<pl::Graph>(doc->project->object(graph).data);
     EXPECT_DOUBLE_EQ(saved.widthMm,300); EXPECT_DOUBLE_EQ(saved.heightMm,20); EXPECT_DOUBLE_EQ(saved.fontSizePt,72);
@@ -754,6 +760,8 @@ TEST_F(WorksheetUi, HeatmapInsetRoutesEditorsAndZoomToItsOwnLayer) {
     ASSERT_NE(graph,0u);const auto parent=p.children(graph).front();
     GraphFrame(graph);GraphFrame(graph);
     doc->Execute(pl::duplicateLayer(p,parent,"Inset",{.35,.48,.4,.4},&session->views));const auto inset=p.children(graph).back();
+    auto parentAxes=p.object(parent),insetAxes=p.object(inset);std::get<pl::Layer>(parentAxes.data).spec.legend.visible=false;std::get<pl::Layer>(insetAxes.data).spec.legend.visible=false;
+    doc->Execute(p.change("Zoom fixture without series legend",{parentAxes,insetAxes}));
     GraphFrame(graph);GraphFrame(graph);
     session->plotEditors[inset].axisDialog=plot::AxisSide::Bottom;
     GraphFrame(graph);GraphFrame(graph);
@@ -764,7 +772,7 @@ TEST_F(WorksheetUi, HeatmapInsetRoutesEditorsAndZoomToItsOwnLayer) {
     auto* a=GImPlot->Plots.GetByIndex(GImPlot->Plots.GetAliveCount()-2);auto* b=GImPlot->Plots.GetByIndex(GImPlot->Plots.GetAliveCount()-1);
     auto* child=a->FrameRect.GetWidth()<b->FrameRect.GetWidth()?a:b;
     const auto parentRange=*session->views[Layer(graph)].viewport;const auto initial=*session->views[inset].viewport;
-    auto& io=ImGui::GetIO();const auto centre=child->PlotRect.GetCenter();
+    auto& io=ImGui::GetIO();const auto centre=ImVec2(child->PlotRect.Min.x+child->PlotRect.GetWidth()*.1f,child->PlotRect.Max.y-child->PlotRect.GetHeight()*.1f);
     io.AddMousePosEvent(centre.x,centre.y);GraphFrame(graph);io.AddMouseWheelEvent(0,1);GraphFrame(graph);GraphFrame(graph);
     const auto zoomed=*session->views[inset].viewport;
     EXPECT_LT(zoomed.maxX-zoomed.minX,initial.maxX-initial.minX);
@@ -798,19 +806,19 @@ TEST_F(WorksheetUi, DefaultInsetStaysInsideParentDataFrame) {
     EXPECT_GE(f[0],.16);EXPECT_LE(f[0]+f[2],.71);EXPECT_GE(f[1],.2);EXPECT_LE(f[1]+f[3],.86);
 }
 
-TEST_F(WorksheetUi, PublicationLegendReservesPageSpaceWithoutChangingPreview) {
+TEST_F(WorksheetUi, PublicationLegendReservesTheSamePhysicalPageSpaceInPreviewAndExport) {
     const auto graph=doc->PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line);
     auto& p=*doc->project;const auto layer=p.children(graph).front();
     auto object=p.object(layer);std::get<pl::Layer>(object.data).spec.legend.outside=true;p.change("Outside legend",{object}).apply(p);
     auto curve=p.object(p.children(layer).front());curve.name="Signal";p.change("Legend label",{curve}).apply(p);
     GraphFrame(graph);GraphFrame(graph);
-    const auto before=session->views[Layer(graph)].legendLayout;ASSERT_TRUE(before);EXPECT_GT(before->boxPt[0],80*72/25.4);
+    const auto before=session->views[Layer(graph)].legendLayout;ASSERT_TRUE(before);EXPECT_LT(before->boxPt[0]+before->boxPt[2],80*72/25.4);
     const auto snapshot=pl::snapshotGraph(p,graph,session->views[Layer(graph)],std::array<double,2>{80,60});
     const auto f=*snapshot->frame;const double width=80*72/25.4;
     const auto& measured=*snapshot->legendLayout;
     const double font=snapshot->spec.legend.fontSizePt>0?snapshot->spec.legend.fontSizePt:snapshot->fontSizePt;
     EXPECT_DOUBLE_EQ(measured.fontSizePt,font);
-    EXPECT_NEAR(measured.boxPt[0],(f[0]+f[2])*width+6,1e-4);
+    EXPECT_EQ(measured.boxPt,before->boxPt);
     EXPECT_GE(measured.boxPt[0],0);EXPECT_LE(measured.boxPt[0]+measured.boxPt[2],width-5.9);
     EXPECT_GE(measured.boxPt[1],0);EXPECT_LE(measured.boxPt[1]+measured.boxPt[3],60*72/25.4);
     EXPECT_THROW(pl::snapshotGraph(p,graph,session->views[Layer(graph)],std::array<double,2>{10,10}),std::invalid_argument);
@@ -819,7 +827,7 @@ TEST_F(WorksheetUi, PublicationLegendReservesPageSpaceWithoutChangingPreview) {
         std::ofstream out(std::filesystem::path(output)/"cpp-outside-legend.json");out<<pl::snapshotJson(*snapshot);ASSERT_TRUE(out.good());
     }
     for(auto position:{plot::LegendPosition::OutsideRight,plot::LegendPosition::OutsideTop,plot::LegendPosition::OutsideBottom}) {
-        auto changed=p.object(layer);std::get<pl::Layer>(changed.data).spec.legend.position=position;p.change("Legend position",{changed}).apply(p);
+        auto changed=p.object(layer);std::get<pl::Layer>(changed.data).spec.legend.position=position;p.change("Legend position",{changed}).apply(p);GraphFrame(graph);GraphFrame(graph);
         const auto publication=pl::snapshotGraph(p,graph,session->views[Layer(graph)],std::array<double,2>{80,60});
         const auto& box=publication->legendLayout->boxPt;
         EXPECT_GE(box[0],0);EXPECT_LE(box[0]+box[2],width);
@@ -1036,4 +1044,42 @@ TEST_F(WorksheetUi, SharedPlotToolbarFitsNarrowAndWideWindows) {
         EXPECT_TRUE(RenderPlotToolbar().empty());EXPECT_LE(ImGui::GetItemRectMax().x,right+1);
         ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
     }
+}
+
+TEST_F(WorksheetUi, RealWorkspaceLayersEqualExportOfTheSameDocumentAtZeroPixelTolerance) {
+    SST::Threading::SetMainThread();ASSERT_TRUE(glfwInit());glfwDefaultWindowHints();glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,3);glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,3);glfwWindowHint(GLFW_OPENGL_PROFILE,GLFW_OPENGL_CORE_PROFILE);glfwWindowHint(GLFW_SAMPLES,0);
+    auto* window=glfwCreateWindow(1400,900,"Workspace pixel gate",nullptr,nullptr);ASSERT_NE(window,nullptr);pixelWindow=window;glfwMakeContextCurrent(window);
+    ASSERT_TRUE(gladLoadGL(reinterpret_cast<GLADloadfunc>(glfwGetProcAddress)));
+    ASSERT_TRUE(ImGui_ImplOpenGL3_Init("#version 330"));
+    struct Cleanup {~Cleanup(){ImGui_ImplOpenGL3_Shutdown();}} cleanup;
+    const auto graph=doc->PlotColumns(sheet,{columns[1],columns[2]},plot::SeriesKind::LineScatter);auto& p=*doc->project;
+    auto page=p.object(graph);auto& settings=std::get<pl::Graph>(page.data);settings.fontFamily="Arial";settings.fontFile=(std::filesystem::path(std::getenv("WINDIR"))/"Fonts/arial.ttf").string();settings.background={1,1,1,1};
+    auto first=p.object(Layer(graph));auto& left=std::get<pl::Layer>(first.data);left.frame={0,0,.5,1};left.spec.legend.columns=2;left.spec.legend.position=plot::LegendPosition::OutsideTop;
+    left.spec.annotations={{.3,.8,"workspace annotation",true}};
+    auto second=first;second.id=p.reserveId();second.name="right";std::get<pl::Layer>(second.data).frame={.5,0,.5,1};
+    auto curve=p.object(p.children(first.id).front());curve.id=p.reserveId();curve.parent=second.id;std::get<pl::Plot>(curve.data).style.color={1,0,0,1};
+    doc->Execute(p.change("Pixel workspace",{page,first,second,curve}));
+    const auto render=[&] {
+        ImGui_ImplOpenGL3_NewFrame();GraphFrame(graph);glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,1400,900);glClearColor(1,1,1,1);glClear(GL_COLOR_BUFFER_BIT);
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());std::vector<unsigned char> pixels(1400*900*4);glReadPixels(0,0,1400,900,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+        for(int y=0;y<450;++y)for(int x=0;x<1400*4;++x)std::swap(pixels[std::size_t(y)*1400*4+x],pixels[std::size_t(899-y)*1400*4+x]);return pixels;
+    };
+    render();render();const auto pixels=render();const auto& a=*session->plotEditors[first.id].surface;const auto& b=*session->plotEditors[second.id].surface;
+    const auto paper=*session->plotEditors[first.id].legendCanvas;const int width=int(paper[2]-paper[0]),height=int(paper[3]-paper[1]);
+    const auto snapshot=doc->SnapshotGraph(graph);plot::ExportOptions options;options.dpi=session->views[first.id].renderedDpi;options.asShown=true;
+    const auto expected=PlotRaster::RenderOnUiThread(*snapshot,options);ASSERT_EQ(expected.width,width);ASSERT_EQ(expected.height,height);
+    std::size_t mismatches=0;for(int y=0;y<height;++y)for(int x=0;x<width;++x)for(int c=0;c<4;++c)
+        mismatches+=pixels[(std::size_t(int(a.frameMin.y)+y)*1400+int(a.frameMin.x)+x)*4+c]!=expected.rgba[(std::size_t(y)*width+x)*4+c];
+    if(const auto* directory=std::getenv("SST_REAL_DOCUMENT_EVIDENCE_ROOT")) {
+        const auto root=std::filesystem::path(directory);std::filesystem::create_directories(root);
+        std::ofstream actual(root/"workspace-screen.ppm",std::ios::binary),reference(root/"workspace-export.ppm",std::ios::binary);
+        actual<<"P6\n"<<width<<" "<<height<<"\n255\n";reference<<"P6\n"<<width<<" "<<height<<"\n255\n";
+        for(int y=0;y<height;++y)for(int x=0;x<width;++x) {
+            actual.write(reinterpret_cast<const char*>(pixels.data()+(std::size_t(int(a.frameMin.y)+y)*1400+int(a.frameMin.x)+x)*4),3);
+            reference.write(reinterpret_cast<const char*>(expected.rgba.data()+(std::size_t(y)*width+x)*4),3);
+        }
+        std::ofstream(root/"workspace-snapshot.json")<<pl::snapshotJson(*snapshot);
+    }
+    EXPECT_EQ(mismatches,0u);EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
 }

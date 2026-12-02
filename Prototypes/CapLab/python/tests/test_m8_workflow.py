@@ -182,11 +182,14 @@ def test_png_snapshot_parity_every_module_and_missing_dependency(tmp_path, monke
                 # The emitted figure consumes the exact series/ranges/styles captured by the worker.
                 scene=renderer._scene(r["export"], 300)
                 fig=renderer.build_figure(scene, 300)
-                strokes=[p for p in scene["geometry"] if p["kind"] == 0]
+                strokes=[p for p in scene["geometry"] if p["kind"] in (0, 7)]
                 assert len(fig.axes[0].lines) == len(strokes)
                 for line, stroke in zip(fig.axes[0].lines, strokes):
-                    assert list(line.get_xdata()) == stroke["values"][:4:2]
-                    assert list(line.get_ydata()) == stroke["values"][1:4:2]
+                    points = stroke["points"] if stroke["kind"] == 7 else [stroke["values"][:2], stroke["values"][2:4]]
+                    assert list(line.get_xdata()) == [point[0] for point in points]
+                    assert list(line.get_ydata()) == [point[1] for point in points]
+                    width = stroke["values"][0 if stroke["kind"] == 7 else 4]
+                    assert line.get_linewidth() == pytest.approx(width*72/300)
                 fig.clear()
     # Visibility uses stable plot IDs, not series positions.
     project=p

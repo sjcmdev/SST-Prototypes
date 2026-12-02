@@ -45,6 +45,7 @@ def test_logarithmic_3d_export_projects_coordinates_without_changing_units(tmp_p
     import numpy as np
     from sst_plot_export.exporter import _scene, build_figure
     p, view = project(6)
+    view['camera'].update(view_scale=.61, box_scale=[1.25, 1, 1])
     layer = next(o for o in p['engine']['objects'] if o['parent'] == p['graph'])
     layer['spec']['x']['scale'] = 1
     result = execute(p, dict(operation='export', path=str(tmp_path/'log.png'), view=view, ranges=view['ranges']))
@@ -53,14 +54,15 @@ def test_logarithmic_3d_export_projects_coordinates_without_changing_units(tmp_p
     scene = _scene(snapshot, 300)
     clip = next(p['values'] for p in scene['geometry'] if p['kind'] == 4)
     left, top, right, bottom = clip[:4]
-    scale = min(right-left, bottom-top)/1.8
+    scale = min(right-left, bottom-top)*snapshot["camera"]["view_scale"]*snapshot["camera"]["box_scale"][0]
     markers = []
     clipped = False
     for primitive in scene['geometry']:
         if primitive['kind'] == 4: clipped = True
         if primitive['kind'] == 5: clipped = False
-        if clipped and primitive['kind'] == 6:
-            markers.append(np.mean(primitive['points'], axis=0))
+        if clipped and primitive['kind'] == 2:
+            markers.append(primitive['values'][:2])
+    assert len(markers) == 4
     limits = np.log10(snapshot['camera']['axis_limits'][:2])
     assert limits == pytest.approx([1.698970004336, 2.544068044350])
     # Identity camera: invert only the screen projection to verify physical log10 X.
@@ -68,8 +70,9 @@ def test_logarithmic_3d_export_projects_coordinates_without_changing_units(tmp_p
     log_x = limits[0] + log_x*(limits[1]-limits[0])
     assert log_x == pytest.approx([2, 2.477121254720, 2, 2.477121254720])
     figure = build_figure(scene, 300)
-    from matplotlib.patches import Polygon
-    replay = [np.mean(p.get_xy()[:-1], axis=0) for p in figure.axes[0].patches if isinstance(p, Polygon)][:len(markers)]
+    from matplotlib.patches import Circle
+    replay = [p.center for p in figure.axes[0].patches if isinstance(p, Circle)][:len(markers)]
+    assert len(replay) == len(markers)
     assert np.asarray(replay) == pytest.approx(np.asarray(markers))
     assert snapshot['x_axis']['unit'] == 'Hz' and snapshot['ranges'] == view['ranges']
     figure.clear()

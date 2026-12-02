@@ -1572,7 +1572,8 @@ namespace SST::Prototypes::PlotLab
             const auto activeView=active;
             auto& indicator=state->plotEditors[activeView];ConfigurePlotLayout(p,active,indicator,true);
             ImGui::PushID(static_cast<int>(id));plot::RenderLayerIndicator(indicator);ImGui::PopID();
-            const auto origin=ImGui::GetCursorScreenPos();const auto size=ImGui::GetContentRegionAvail();
+            const auto origin=ImGui::GetCursorScreenPos();
+            auto paper=plot::PublicationPreview(fontSettings.widthMm,fontSettings.heightMm,ImGui::GetContentRegionAvail());paper.metrics.interactive=true;const auto size=paper.size;
             pl::Id legendTarget=0;bool captureInput=false;
             const auto mouse=ImGui::GetMousePos();
             const bool graphHovered=ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows|ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
@@ -1593,18 +1594,26 @@ namespace SST::Prototypes::PlotLab
                 if(editor.frameGesture.active)std::copy(editor.frameGesture.preview.begin(),editor.frameGesture.preview.end(),f.begin());
                 ImGui::SetCursorScreenPos({origin.x+static_cast<float>(f[0])*size.x,origin.y+static_cast<float>(1-f[1]-f[3])*size.y});
                 ImGui::PushID(static_cast<int>(layer));
-                if(ImGui::BeginChild("##layer",{static_cast<float>(f[2])*size.x,static_cast<float>(f[3])*size.y},ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse)) {
-                    GraphLayer(id,layer);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(0,0));
+                if(ImGui::BeginChild("##layer",{static_cast<float>(f[2])*size.x,static_cast<float>(f[3])*size.y},ImGuiChildFlags_None,ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse)) {
+                    auto metrics=paper.metrics;metrics.physicalSizePt=std::array<float,2>{float(fontSettings.widthMm*72/25.4*f[2]),float(fontSettings.heightMm*72/25.4*f[3])};
+                    GraphLayer(id,layer,metrics);
+                    if(editor.surface){const auto& surface=*editor.surface;state->views[layer].renderedLayerRectPx=std::array<double,4>{surface.frameMin.x-origin.x,surface.frameMin.y-origin.y,surface.frameMax.x-surface.frameMin.x,surface.frameMax.y-surface.frameMin.y};}
                     if(ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))hoveredLayers.insert(layer);
                     if(!editor.blockPlotInput && ImGui::IsWindowHovered() && ImGui::IsMouseClicked(0) && pl::activeLayer(p,id)!=layer)Attempt([&]{plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;const auto result=ExecutePlotEdit(*doc.commands,doc.project,layer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
                     
-                }ImGui::EndChild();ImGui::PopID();
+                }ImGui::EndChild();ImGui::PopStyleVar();ImGui::PopID();
             }
             ImGui::SetCursorScreenPos(origin);
             if(ImGui::BeginChild("##graph-object-overlay",size,ImGuiChildFlags_None,ImGuiWindowFlags_NoInputs|ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoSavedSettings)) {
                 for(auto layer:layers) {
                     ImGui::PushID(static_cast<int>(layer));auto& editor=state->plotEditors[layer];
-                    plot::RenderCapturedPlotEditor("##graph",std::get<pl::Layer>(p.object(layer).data).spec,state->views[layer],editor,plot::InteractivePreview(size).metrics);
+                    auto metrics=paper.metrics;const auto& frame=std::get<pl::Layer>(p.object(layer).data).frame;metrics.physicalSizePt=std::array<float,2>{float(fontSettings.widthMm*72/25.4*frame[2]),float(fontSettings.heightMm*72/25.4*frame[3])};metrics.paperRectPx=editor.legendCanvas;
+                    const auto& font=std::get<pl::Graph>(p.object(id).data);metrics.font=graphFonts[id].Asset();metrics.fontSizePt=float(font.fontSizePt);
+                    if(metrics.font) {
+                        ImGui::PushFont(graphFonts[id].Get(font.fontFamily,font.fontFile,font.fontWeight,metrics.ToPixels(float(font.fontSizePt)),font.fontFaceIndex),metrics.ToPixels(float(font.fontSizePt)));
+                        plot::RenderCapturedPlotEditor("##graph",std::get<pl::Layer>(p.object(layer).data).spec,state->views[layer],editor,metrics);ImGui::PopFont();
+                    }
                     ImGui::PopID();
                 }
             }
@@ -1665,7 +1674,7 @@ namespace SST::Prototypes::PlotLab
                 if (!result) { editor.error = result.Error().technicalDetails; throw std::runtime_error(editor.error); }
             });
     }
-    void WorkspacePanel::GraphLayer(pl::Id id,pl::Id layer) {
+    void WorkspacePanel::GraphLayer(pl::Id id,pl::Id layer,const plot::PreviewMetrics& metrics) {
         auto& doc=*state->document;auto& p=*doc.project;const auto viewId=layer;
         auto& editor=state->plotEditors[layer];
         ConfigurePlotLayout(p,layer,editor,true);editor.deferOverlay=true;
@@ -1796,14 +1805,15 @@ namespace SST::Prototypes::PlotLab
             }
             if (!view.fitted)
                 spec.autoFit = plot::AutoFit::Once;
-            const auto publication = plot::InteractivePreview(ImGui::GetContentRegionAvail());
+            auto publication = plot::PlotPreview{ImGui::GetContentRegionAvail(),metrics};
+            publication.metrics.paperRectPx=editor.legendCanvas;
             editor.uiFontSize = ImGui::GetStyle().FontSizeBase;
             editor.keyboardShortcuts = !keymapRegistered;
             BindGraphExport(editor,WorkspaceExportSource(state,id));
             const auto& graphFont=std::get<pl::Graph>(p.object(id).data);
             const float graphFontPx=publication.metrics.ToPixels(float(graphFont.fontSizePt));
             ImFont* resolvedFont=nullptr;
-            try {resolvedFont=graphFonts[id].Get(graphFont.fontFamily,graphFont.fontFile,graphFont.fontWeight,graphFontPx);}
+            try {resolvedFont=graphFonts[id].Get(graphFont.fontFamily,graphFont.fontFile,graphFont.fontWeight,graphFontPx,graphFont.fontFaceIndex);publication.metrics.font=graphFonts[id].Asset();publication.metrics.fontSizePt=float(graphFont.fontSizePt);}
             catch(const std::exception& e){ImGui::TextWrapped("Graph font unavailable: %s",e.what());return;}
             ImGui::PushFont(resolvedFont,graphFontPx);
             spec.customAxes = true;

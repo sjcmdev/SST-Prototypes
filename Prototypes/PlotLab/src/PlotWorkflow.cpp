@@ -10,7 +10,7 @@
 namespace SST::Prototypes::PlotLab {
 plot::PlotViewState CapturePublicationView(const plot::PlotViewState& v) {
     // Only publication state crosses to a worker; contour/axis caches can contain large source-derived arrays.
-    return {.viewport=v.viewport,.legendLayout=v.legendLayout,.frame=v.frame,.visibility=v.visibility,.excluded=v.excluded,.fitted=v.fitted,.xTicks=v.xTicks,.yTicks=v.yTicks,.zTicks=v.zTicks,.camera=v.camera};
+    return plot::CapturePlotView(v);
 }
 std::shared_ptr<const pl::GraphSnapshot> PublicationSnapshot(const pl::Project& p,pl::Id graph,const plot::PlotViewState* current,std::optional<std::array<double,2>> sizeMm,const std::map<pl::Id,plot::PlotViewState>* allViews) {
     const auto layer=p.children(graph).front();const auto& settings=std::get<pl::Layer>(p.object(layer).data);auto view=CapturePublicationView(current?*current:settings.view);
