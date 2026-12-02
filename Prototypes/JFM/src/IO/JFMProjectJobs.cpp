@@ -526,6 +526,7 @@ void JFMRefreshJob::Execute(JobContext& context) {
                     settings.objectiveSwitchK=info.fit->objective.switchK;
                     settings.monteCarloNoisePercent=info.fit->objective.sigmaRelative*100;
                     settings.preferGpu=info.fit->backend!="cpu";
+                    settings.experimentalCudaMixed=info.fit->backend.find("cuda_mixed")!=std::string::npos;
                 }
                 auto computed=RunJFMSimplexFit(record,settings,info.lastFitUsedTunedStart);
                 if (!computed) throw std::runtime_error(computed.Error().technicalDetails);
@@ -542,6 +543,7 @@ void JFMRefreshJob::Execute(JobContext& context) {
                     settings.sigmaAbsolute=info.monteCarlo->objective.sigmaAbsolute;
                     settings.objectiveSwitchK=info.monteCarlo->objective.switchK;
                     settings.preferGpu=info.monteCarlo->backend!="cpu";
+                    settings.experimentalCudaMixed=info.monteCarlo->backend.find("cuda_mixed")!=std::string::npos;
                 }
                 auto computed=RunJFMMonteCarlo(record,*record.info.prefit,*record.info.fit,settings,&context);
                 if (!computed) throw std::runtime_error(computed.Error().technicalDetails);

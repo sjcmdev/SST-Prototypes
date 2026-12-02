@@ -58,6 +58,8 @@ namespace SST::Prototypes::JFM
 		characteristic.monteCarlo->backend = "cuda";
 		characteristic.monteCarlo->outputPath = Path::FromResolved("results/mc");
 
+        characteristic.lastFitSettings=JFMFitMonteCarloSettings{};
+        characteristic.lastFitSettings->experimentalCudaMixed=true;
 		project.characteristics.push_back(characteristic);
 		JFMGroup group{"group-1", "Folder", {}};
 		group.metadata["short_name"] = "G1";
@@ -83,6 +85,8 @@ namespace SST::Prototypes::JFM
 		auto loaded = JFMProjectYamlSerializer::Deserialize(*text);
 		ASSERT_TRUE(loaded) << loaded.Error().technicalDetails;
 		EXPECT_EQ(loaded->name, "JFM test");
+        ASSERT_TRUE(loaded->characteristics.front().lastFitSettings);
+        EXPECT_TRUE(loaded->characteristics.front().lastFitSettings->experimentalCudaMixed);
         EXPECT_EQ(loaded->characteristics.front().importOptions.seriesLayout,"wide");
         EXPECT_FALSE(loaded->characteristics.front().importOptions.splitForwardReverse);
         EXPECT_EQ(loaded->characteristics.front().importOptions.seriesTemperaturesK.at("file|curve-0"),345);

@@ -39,6 +39,28 @@ JFM_HD inline void start(const GpuParamLayout& l,uint64_t seed,int sample,double
   p[j]=fmin(fmax(s+(2*unit(mix(seed+uint64_t(sample)*0xD1B54A32D192ED03ULL+j))-1)*pct*.01*scale,l.min_bounds[j]),l.max_bounds[j]);
  }
 }
+JFM_HD inline double wlog(double L,bool shared);
+// FP32 seeds only; original FP64 equations and stopping rule finish the solve.
+JFM_HD inline double mixedWlog(double L,bool shared=true) {
+ if(!isfinite(L)||L < -40||L > 1e30)return wlog(L,shared);
+ float x=float(L),w=x>3?x-logf(x):x>1?1.f:x<0?log1pf(expf(x)):.5f*x+.5f;
+ for(int k=0;k<6;++k) {
+  float next=w-(w+logf(w)-x)/(1+1/w);
+  if(!(next>0)||!isfinite(next))return wlog(L,shared);
+  if(next==w)break;w=next;
+ }
+ double value=w;
+ for(int k=0;k<60;++k) {
+  double next;
+  if(L<=1) {
+   double ew=mexp(value,shared),f=value*ew-mexp(L,shared);
+   next=value-f/(ew*(value+1)-(value+2)*f/(2*value+2));
+  } else next=value-(value+mlog(value,shared)-L)/(1+1/value);
+  if(!(next>0)||!isfinite(next))return wlog(L,shared);
+  if(fabs(next-value)<=4e-16*fabs(next))return next;value=next;
+ }
+ return wlog(L,shared);
+}
 JFM_HD inline double wlog(double L,bool shared=false) {
  if(L < -40) { double x=mexp(L,shared); return x-x*x; }
  if(L<=1) {
@@ -74,6 +96,7 @@ JFM_HD inline double sum4(const double* x,int count) {
 struct ScalarMath {
  using Value=double;
  bool shared;
+ bool mixed=false;
  JFM_HD bool any(bool value) const {return value;}
  JFM_HD double choose(bool condition,double a,double b) const {return condition?a:b;}
  JFM_HD double abs(double x) const {return fabs(x);}
@@ -81,7 +104,11 @@ struct ScalarMath {
  JFM_HD double expm1(double x) const {return mexpm1(x,shared);}
  JFM_HD double log(double x) const {return mlog(x,shared);}
  JFM_HD double pow(double x,double y) const {return mpow(x,y,shared);}
- JFM_HD double wlog(double x) const {return lm::wlog(x,shared);}
+ JFM_HD double wlog(double x) const {
+#ifdef __CUDA_ARCH__
+  if(mixed)return mixedWlog(x,shared);
+#endif
+  return lm::wlog(x,shared);}
  JFM_HD double fma(double a,double b,double x) const {return ::fma(a,b,x);}
  JFM_HD double sum(const double* terms) const {return sum4(terms,4);}
 };
@@ -122,8 +149,8 @@ template<class Math> JFM_HD inline typename Math::Value currentKernel(Math m,Gpu
  }
  return val;
 }
-JFM_HD inline double current(GpuModelType model,double v,const double* p,double T,double* jac=nullptr,bool shared=false) {
- return currentKernel(ScalarMath{shared},model,v,p,T,jac);
+JFM_HD inline double current(GpuModelType model,double v,const double* p,double T,double* jac=nullptr,bool shared=false,bool mixed=false) {
+ return currentKernel(ScalarMath{shared,mixed},model,v,p,T,jac);
 }
 JFM_HD inline void full(const GpuParamLayout& l,const double* p,double* out) {
  for(int j=0;j<l.n_total;++j)out[j]=l.fixed_values[j];
@@ -169,8 +196,9 @@ JFM_HD inline double iscShift(const double* v,const double* y,int count) {
 }
 struct ScalarCurrentEvaluator {
  bool shared;
+ bool mixed=false;
  JFM_HD double operator()(int,double v,GpuModelType model,const double* p,double T,double* jac) {
-  return current(model,v,p,T,jac,shared);
+  return current(model,v,p,T,jac,shared,mixed);
  }
 };
 template<class Evaluator> JFM_HD inline double objectiveKernel(GpuModelType model,const GpuParamLayout& l,const double* p,const double* v,const double* y,int count,double* h,double* g,bool precise,bool shared,Evaluator evaluate) {
@@ -205,7 +233,7 @@ template<class Evaluator> JFM_HD inline double objectiveKernel(GpuModelType mode
  return chi;
 }
 JFM_HD inline double objectiveScalar(GpuModelType model,const GpuParamLayout& l,const double* p,const double* v,const double* y,int count,double* h=nullptr,double* g=nullptr,bool precise=false,bool shared=false) {
- return objectiveKernel(model,l,p,v,y,count,h,g,precise,shared,ScalarCurrentEvaluator{shared});
+ return objectiveKernel(model,l,p,v,y,count,h,g,precise,shared,ScalarCurrentEvaluator{shared,l.mixed_precision});
 }
 JFM_HD inline double objective(GpuModelType model,const GpuParamLayout& l,const double* p,const double* v,const double* y,int count,double* h=nullptr,double* g=nullptr,bool precise=false,bool shared=false) {
 #if defined(_MSC_VER) && defined(_M_X64) && !defined(__CUDACC__)

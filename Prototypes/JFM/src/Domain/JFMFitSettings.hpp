@@ -48,6 +48,7 @@ namespace SST::Prototypes::JFM {
 		double monteCarloStartPerturbationPercent = 5.0;
 		std::uint32_t monteCarloSeed = 42;
 		bool preferGpu = true;
+        bool experimentalCudaMixed = false;
         bool useCpuWithGpu = true;
 		bool saveSamples = true;
 		int savedSampleLimit = 0;

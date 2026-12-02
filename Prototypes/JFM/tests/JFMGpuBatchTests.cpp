@@ -271,4 +271,18 @@ TEST(JFMGpuBatch, SplitPreservesEverySampleAndBackendIdentity) {
         }
     }
 }
+TEST(JFMGpuBatch, MixedPrecisionIsOptInAndChunkInvariant) {
+    EXPECT_FALSE(JFMFitMonteCarloSettings{}.experimentalCudaMixed);
+    if (!gpuQueryDevice().available) GTEST_SKIP() << gpuQueryDevice().message;
+    auto r=GpuRecord(); auto fit=FitFor(r);
+    JFMFitMonteCarloSettings s; s.experimentalCudaMixed=true; s.useCpuWithGpu=false;
+    s.monteCarloSamples=17; s.monteCarloMaxIterations=100; s.saveSamples=false;
+    s.autoCalibrateGpuSimplexIterations=false;
+    ChunkOverride chunk("17");
+    const auto whole=RunJFMMonteCarlo(r,*r.info.prefit,fit,s);
+    ASSERT_TRUE(whole); EXPECT_EQ(whole->state.backend,"cuda_mixed");
+    ChunkOverride::Set("7");
+    const auto remainder=RunJFMMonteCarlo(r,*r.info.prefit,fit,s);
+    ASSERT_TRUE(remainder); ExpectSame(*whole,*remainder);
+}
 } // namespace SST::Prototypes::JFM

@@ -244,6 +244,7 @@ namespace SST::Prototypes::JFM
         {
             GpuParamLayout layout;
             layout.n_total = ParameterCount; layout.T = temperature;
+            layout.mixed_precision = settings.experimentalCudaMixed;
             for (std::size_t k = 0; k < ParameterCount; ++k) {
                 const bool free = HasParameter(model, k) && freeMask[k];
                 const double value = free ? start[k] : fixed[k];
@@ -283,7 +284,7 @@ namespace SST::Prototypes::JFM
                 request.start_perturbation_pct = perturb;
                 auto gpu = gpuRunMonteCarlo(request);
                 if (gpu.success && gpu.results.size() == 1) {
-                    const auto &r = gpu.results.front(); out.backend = "cuda";
+                    const auto &r = gpu.results.front(); out.backend = settings.experimentalCudaMixed ? "cuda_mixed" : "cuda";
                     std::copy_n(r.best_free_params, layout.n_free, out.outcome.result.p);
                     out.outcome.result.chi = r.objective_chi2; out.outcome.result.status = r.stop_status;
                     out.outcome.result.iterations = r.iterations; out.outcome.lm_status = r.lm_status;
@@ -730,7 +731,7 @@ namespace SST::Prototypes::JFM
                 (void)ParallelFor(workersContext,1+(settings.monteCarloSamples+7)/8,work);
                 context->ThrowIfCancellationRequested();
                 if (!failure.empty()) output.state.warnings.push_back(failure+"; failed CUDA range retried on CPU.");
-                output.state.backend=gpuDone>0 ? "cpu+cuda" : "cpu";
+                output.state.backend=gpuDone>0 ? (settings.experimentalCudaMixed ? "cpu+cuda_mixed" : "cpu+cuda") : "cpu";
                 output.state.totalMilliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-workStarted).count();
                 context->LogInfo("MC split CPU="+std::to_string(cpuDone.load())+" CUDA="+std::to_string(gpuDone.load()));
                 finishSamples(); return output;
@@ -750,7 +751,7 @@ namespace SST::Prototypes::JFM
 				{ output.state.warnings.push_back(gpu.message + "; CPU fallback used."); gpuFailed=true; break; }
 			else
 			{
-				output.state.backend = "cuda";
+				output.state.backend = settings.experimentalCudaMixed ? "cuda_mixed" : "cuda";
 				output.state.totalMilliseconds += gpu.total_ms;
                 writeGpu(offset,gpu);
             }

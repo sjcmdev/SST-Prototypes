@@ -992,6 +992,9 @@ import json, math, sst_jfm
 q = dict(voltage_V=[.1+i*.02 for i in range(30)], temperature_K=300.,
          model_id="SD-0", parameters=dict(I0_A=1e-10,ideality_factor=1.5))
 q["current_A"]=[1e-10*math.exp(v/(1.5*1.380649e-23/1.602176634e-19*300.)) for v in q["voltage_V"]]
+mixed=sst_jfm.fit(dict(q,backend="cuda_mixed",use_cpu_with_gpu=False,samples=2))
+assert mixed["ok"] and mixed["backend"] in ("cuda_mixed","cpu"), mixed
+json.dumps(mixed,allow_nan=False)
 for method in ("lm", "nm"):
     r=sst_jfm.fit(q,method=method)
     assert r["ok"], r

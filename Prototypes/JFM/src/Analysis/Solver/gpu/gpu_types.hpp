@@ -26,6 +26,7 @@ struct GpuParamLayout
     double min_bounds[MAX_PARAMS] = {};
     double max_bounds[MAX_PARAMS] = {};
     double T = 300.0;
+    bool mixed_precision = false;
     int dof = 1;
     JfmObjective objective = JfmObjective::LogLegacy;
     double sigma_rel = .01;

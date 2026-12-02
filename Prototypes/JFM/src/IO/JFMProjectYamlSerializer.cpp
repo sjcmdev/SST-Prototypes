@@ -403,6 +403,7 @@ namespace SST::Prototypes::JFM
         node["objectiveMode"]=settings.objectiveMode;
         node["objectiveSwitchK"]=settings.objectiveSwitchK;
         node["preferGpu"]=settings.preferGpu;
+        node["experimentalCudaMixed"]=settings.experimentalCudaMixed;
         node["savedSampleLimit"]=settings.savedSampleLimit;
         node["saveSamples"]=settings.saveSamples;
         node["sigmaAbsolute"]=settings.sigmaAbsolute;
@@ -427,6 +428,7 @@ namespace SST::Prototypes::JFM
         settings.objectiveMode=readOr<std::string>(node,"objectiveMode",settings.objectiveMode);
         settings.objectiveSwitchK=readOr<double>(node,"objectiveSwitchK",settings.objectiveSwitchK);
         settings.preferGpu=readOr<bool>(node,"preferGpu",settings.preferGpu);
+        settings.experimentalCudaMixed=readOr<bool>(node,"experimentalCudaMixed",false);
         settings.savedSampleLimit=readOr<int>(node,"savedSampleLimit",settings.savedSampleLimit);
         settings.saveSamples=readOr<bool>(node,"saveSamples",settings.saveSamples);
         settings.sigmaAbsolute=readOr<double>(node,"sigmaAbsolute",settings.sigmaAbsolute);

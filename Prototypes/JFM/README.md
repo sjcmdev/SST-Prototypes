@@ -65,8 +65,11 @@ uses Core Commands, JobSystem and the same JFM fit jobs as the GUI. The request
 contains `model_id`, `temperature_K`, `voltage_V`, `current_A`, `parameters`
 (`I0_A`, `ideality_factor`, `Rs_ohm`, `Rsh_ohm`, `alpha`,
 `Rsh2_V_pow_alpha_per_A`, `Iph_A`), optional `fit_range_V`, `bounds` (`name: [min,max]`),
-`fixed_parameters` (the same parameter field names), `max_iterations`, and `backend="cpu"|"cuda"`. Parameters use
-A for I0/I_ph, ohm for Rs/Rsh, V^alpha/A for Rsh2, dimensionless A/alpha.
+`fixed_parameters` (the same parameter field names), `max_iterations`, and `backend="cpu"|"cuda"|"cuda_mixed"`.
+Experimental `cuda_mixed` uses an FP32 Lambert W seed with FP64 refinement;
+parameters, bounds, residuals, Jacobian and optimizer retain FP64. CPU fallback
+uses the unchanged FP64 CPU implementation.
+Parameters use A for I0/I_ph, ohm for Rs/Rsh, V^alpha/A for Rsh2, dimensionless A/alpha.
 For Monte Carlo, add positive `samples`, `noise_percent`,
 `start_perturbation_percent` and `seed`; the supplied parameters define the ideal
 curve and the start. GPU unavailability falls back to CPU and reports the actual
