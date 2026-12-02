@@ -3,7 +3,8 @@
     "Core",
     "Prototypes/CapLab/src",
     "Prototypes/JFM/src",
-    "Prototypes/PlotLab/src"
+    "Prototypes/PlotLab/src",
+    "Prototypes/SunsVocLab/src"
   ],
   "edges": [
     {
@@ -5144,6 +5145,429 @@
       "sha256": "2a98aced9c1d2c93f660f43e75cba5f73e4a8911c1c73a9f58d7beb5ba596e76",
       "reason": "Python export/font edge: translate interpreter errors into a short user-facing message; no C++ data transport.",
       "count": 1
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/ProjectFiles.cpp",
+      "rule": "text-json",
+      "line": 235,
+      "code": "if (!TextFileIO::Save(path, root.dump(2), error))",
+      "sha256": "94484c45fef4b4ad0e5eb6dcaf1a045c958b49a78cd00b45362069ac6f0e3a6f",
+      "count": 1,
+      "reason": "SunsVocLab disk project codec; typed objects stay in process."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/ProjectFiles.cpp",
+      "rule": "text-json",
+      "line": 243,
+      "code": "auto root = Json::parse(text);",
+      "sha256": "e21b4736a42cdcfadf7b9bf48da254485ad46513bb54580e4e61f8578b62a3af",
+      "count": 1,
+      "reason": "SunsVocLab disk project codec; typed objects stay in process."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/ProjectFiles.cpp",
+      "rule": "json-api",
+      "line": 33,
+      "code": "void to_json(nlohmann::json &j, const AxisSpec &a)",
+      "sha256": "aa48f1a331982e8bb50910e4ef0e964efe0bac94a737c44ec2d3d40ac477caf9",
+      "count": 1,
+      "reason": "SunsVocLab disk project codec; typed objects stay in process."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/ProjectFiles.cpp",
+      "rule": "json-api",
+      "line": 42,
+      "code": "void from_json(const nlohmann::json &j, AxisSpec &a)",
+      "sha256": "aa4b4b3154df268ed38c25650c2ea8af24210751a8c789150a23837b3dee1cd1",
+      "count": 1,
+      "reason": "SunsVocLab disk project codec; typed objects stay in process."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 20,
+      "code": "Inputs inputs(nb::dict j, Inputs in = {})",
+      "sha256": "bec003b9fffba8c2fac2ad0e167922b04e2a8f973b0aa709d5ac8e26b25b1fe8",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 24,
+      "code": "in.name = nb::cast<decltype(in.name)>(j[#name]);",
+      "sha256": "d4cd99f017131e1322ded377ecc8027e327b5e995344c7f2360c00493b6b548c",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 40,
+      "code": "nb::dict inputDict(const Inputs &in)",
+      "sha256": "b5f9ee8273b7c489df9ece7b4fd6b0853019bef4d236ea1d43c33588ed4f7ebf",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 42,
+      "code": "nb::dict j;",
+      "sha256": "b960d04b456acf8d11e9b3d6a7b0c1d35c0987bad8c6a7ee77a7d45a1c268ac6",
+      "count": 5,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 54,
+      "code": "nb::object scalar(double x)",
+      "sha256": "30056fa94f38d9c91a9dc37db926c48112622e893b06e49938828373298bf724",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 56,
+      "code": "return std::isfinite(x) ? nb::cast(x) : nb::none();",
+      "sha256": "40a7c1c8785e4a0c451c791277e6e9c8bc1ef1754da42928c85af16cdbe5f1c2",
+      "count": 2,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 58,
+      "code": "nb::list array(const std::vector<double> &v)",
+      "sha256": "a1e23e2e0053e7e173f43aceeeaf2b01a69799025dd53e16791876f8e1bfa791",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 60,
+      "code": "nb::list l;",
+      "sha256": "f3303f74af3a2aea742657d9d947a353c0e4c2a750f3ab93d665f37c76fe7455",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 65,
+      "code": "nb::dict dataDict(const Data &d)",
+      "sha256": "63125204251fd929e9d13fe257d7c55eb0f91ef503d8dbb0851fb66c2b6e5026",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 77,
+      "code": "Data data(nb::dict j)",
+      "sha256": "378065de23a90eea4d6a57d26bcb21f3381eb360e15edb5c5e4311c37d36c454",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 80,
+      "code": "d.suns = nb::cast<std::vector<double>>(j[\"suns\"]);",
+      "sha256": "10d64a9883206f34d985e85aa6d93cfeb8a7cf8a611bbca976627457904ec0ba",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 81,
+      "code": "d.voltage_V = nb::cast<std::vector<double>>(j[\"voltage_V\"]);",
+      "sha256": "528a3bb0fcad7f5f8e2b5dc07274f34186ddc6aa821d5fc4c646e34f969fe6d2",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 83,
+      "code": "for (auto v : nb::cast<nb::list>(j[\"jeq_A_cm2\"]))",
+      "sha256": "6bdceb6e19d26946c38aeddda2a2858ff4b123a00d9be2346988e38a94f55914",
+      "count": 2,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 84,
+      "code": "d.jeq_A_cm2.push_back(v.is_none() ? NA : nb::cast<double>(v));",
+      "sha256": "781732279f6b1518aaf57f49ef21af92c6a8823652f93b5bcb630a530d313968",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 87,
+      "code": "nb::dict fit(const Fit &f, bool diode)",
+      "sha256": "4e5ff9a9e8cbbb0a67d32233bf6ee59e77067e105b2c90cb04dbb43bae8cc0af",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 89,
+      "code": "nb::dict d;",
+      "sha256": "381a68fc3985432d872fb79076ae8158388826b1de147e08e6d457e9ced713ad",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 100,
+      "code": "nb::dict result(const Result &r, const Data &d)",
+      "sha256": "306e00ea989d2c288ff2504b966f2ae875acfd5474bda68e46ccf835ab36f1fa",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 107,
+      "code": "nb::dict range;",
+      "sha256": "3386a921d0b322353f5dd31d0e6019ce8fcdf1b996cd9fc8d98e23ebc274bbd6",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 132,
+      "code": "nb::dict a;",
+      "sha256": "77275923a311fbfc3691aabfa808cafbb99d3b255a863763bc7e5a187ace9797",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 142,
+      "code": "nb::dict failure(const std::exception &e)",
+      "sha256": "ef112cc7c56225045cdd203b2a11ae493f189698cda2a6b8609cf3453861ca86",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 144,
+      "code": "nb::dict j, err;",
+      "sha256": "67e73ddfce5a8ea12e9f02aab319e8f34dcac085ddf750af7dd23e7dd1eadc0d",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 180,
+      "code": "nb::dict state() const",
+      "sha256": "44fa169d2f0d4414342f9f8d5b2518a8de7fb213d11cdc6067990379e449d7c2",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 188,
+      "code": "nb::list samples, measurements;",
+      "sha256": "54b9062022232a6ec9fef5461f3e9bb8db88e5d8c5b9bc9ba028232fbe38d3e0",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 190,
+      "code": "nb::dict item;",
+      "sha256": "3dff7b94abc3191e6b7863cb0a163e4f6ab15389b672a89eeca557aab2aa6bc6",
+      "count": 2,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 210,
+      "code": "nb::dict execute(nb::dict request)",
+      "sha256": "b18c8c0623e53331f37748f8470863b42022eb8661008c7382f65acdc9c3c1ca",
+      "count": 2,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 213,
+      "code": "std::string action = nb::cast<std::string>(request[\"operation\"]);",
+      "sha256": "10e2dbcbbe1a5ed9bf13c5d1c94aa1aa63e71e7999d5bb9eccdc50ff752a1c4f",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 236,
+      "code": "for (auto &p : nb::cast<std::vector<std::string>>(request[\"paths\"]))",
+      "sha256": "c53059a44c702b7705fca306cfd3e66a78c2a6f4a8e7edcf752e53d57f3726fb",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 239,
+      "code": "r.paths.push_back(inputPath(nb::cast<std::string>(request[\"path\"])));",
+      "sha256": "1068fb93ce92567f3a427ac419f9717848302462997132ae9f99b8d55d46d7ae",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 243,
+      "code": "r.sample = nb::cast<std::string>(request[\"sample\"]);",
+      "sha256": "e08ace99789e37f1d65738dd319c46f5c782890af7e3cb449d2579c131c19ee9",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 245,
+      "code": "r.measurement = nb::cast<std::string>(request[\"measurement\"]);",
+      "sha256": "253106b0213f39edae93896d7b217e29f3d03a44596f4648c122ca4880d85ea2",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 247,
+      "code": "r.csv = nb::cast<bool>(request[\"csv\"]);",
+      "sha256": "3e0959fd9cb0326f01532aecbadd3d13054f24182596c11fe3941a94a068e826",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 261,
+      "code": "nb::exception<AnalysisError>(module, \"AnalysisError\", PyExc_ValueError);",
+      "sha256": "0c53c6ce5293f760ba81b93c1b875eac5a0b515720ede9ea1add6587d822cac6",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 262,
+      "code": "nb::class_<Session>(module, \"Session\")",
+      "sha256": "fc73d3bb6ac8984ab81f06a6601b0386a7cfcfa70cbd5bf18bf9565e647e6ff2",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 263,
+      "code": ".def(nb::init<>())",
+      "sha256": "68f06a6518666757336a330488b3c320b82cf2c691328752a882274d351cb41c",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 268,
+      "code": "nb::list items;",
+      "sha256": "3f106a1077023b2471d29c681b357bd26b4951598cb7f945b42c133f8b64e7b0",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 288,
+      "code": "[](Session &s, const std::string &id, nb::dict in, bool wholeSample) {",
+      "sha256": "6cd615ee990dad9759507599477b8adcdf4e79eee19cce42f6961e6a75cd93ed",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 300,
+      "code": "nb::arg(\"measurement\"), nb::arg(\"inputs\"), nb::arg(\"whole_sample\") = false)",
+      "sha256": "c56cfc39d922cb6f22380aa78e1a58df0a8277546430c10953264ba1e2f5b2d7",
+      "count": 3,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 321,
+      "code": "[](nb::dict d, nb::dict options) {",
+      "sha256": "e6e63690849ac728f1485434280bb032414b6629285f924bf089d6338e994913",
+      "count": 2,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 327,
+      "code": "nb::gil_scoped_release release;",
+      "sha256": "96a0a3ab12552ad59a721d91469ff03b82ccdffe88f2b7e26afff9bb076764a9",
+      "count": 2,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 335,
+      "code": "nb::arg(\"data\"), nb::arg(\"inputs\") = nb::dict());",
+      "sha256": "39f994aa1a05ec9cc2d724c80fcb65bc3efabbe100b475ce214894e504a483b9",
+      "count": 3,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 359,
+      "code": "module.def(\"recombination_voltage\", [](double suns, double a, double b, nb::dict options) {",
+      "sha256": "0c02cc172449a72b49c54c1ba51c3a1162f7536d19f4d25c7505fac5eacf8b4d",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 362,
+      "code": "module.def(\"diode_voltage\", [](double suns, double n, double j0, nb::dict options) {",
+      "sha256": "d3ee1dfb9eecff48bf74b65fdd419c9c844be5fb1c0efd42404f2a69c4327db3",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 374,
+      "code": "if (Py_IsInitialized() || PyImport_AppendInittab(\"sst_sunsvoclab\", PyInit_sst_sunsvoclab) != 0)",
+      "sha256": "ef2c0b3fe9e5a8282eb5f395bf1ffa04f63dc03c61b2dfa3062edba2fdf68fa0",
+      "count": 2,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
     }
   ],
   "known-debt": [

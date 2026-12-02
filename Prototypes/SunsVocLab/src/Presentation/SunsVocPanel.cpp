@@ -1,0 +1,504 @@
+#include "Presentation/SunsVocPanel.hpp"
+#include "Core/Platform/NativeFileDialog.hpp"
+#include <algorithm>
+#include <cmath>
+#include <imgui_internal.h>
+#include <sst/ui/Theme/ScientificPlotPreset.hpp>
+#include <sst/ui/Widgets/LabelledControls.hpp>
+
+namespace SST::Prototypes::SunsVocLab {
+	namespace plt = sst::ui::plot;
+	namespace ui = sst::ui::widgets;
+	namespace {
+		const char *title(SunsVocPanel::View v)
+		{
+			switch (v) {
+				case SunsVocPanel::View::Project:
+					return "Project";
+				case SunsVocPanel::View::Analysis:
+					return "Analysis / results";
+				case SunsVocPanel::View::Curves:
+					return "Curves";
+				case SunsVocPanel::View::Import:
+					return "Import preview";
+				default:
+					return "Batch / summary";
+			}
+		}
+		const char *type(SunsVocPanel::View v)
+		{
+			switch (v) {
+				case SunsVocPanel::View::Project:
+					return "sunsvoc.project";
+				case SunsVocPanel::View::Analysis:
+					return "sunsvoc.analysis";
+				case SunsVocPanel::View::Curves:
+					return "sunsvoc.curves";
+				case SunsVocPanel::View::Import:
+					return "sunsvoc.import";
+				default:
+					return "sunsvoc.batch";
+			}
+		}
+		void value(const char *label, double v, const char *unit = "")
+		{
+			ImGui::TextUnformatted(label);
+			ImGui::SameLine(190);
+			if (std::isfinite(v))
+				ImGui::Text("%.6g %s", v, unit);
+			else
+				ImGui::TextDisabled("Not available");
+		}
+		plt::SeriesEntryView series(const std::string &id, const std::vector<double> &x, const std::vector<double> &y,
+		                            int color = 0)
+		{
+			plt::SeriesEntryView s{id.substr(0, id.find("##")) + "###" + id,
+			                       {x.data(), y.data(), std::min(x.size(), y.size())}};
+			s.style.color = plt::ScientificColor(color);
+			return s;
+		}
+	} // namespace
+	SunsVocPanel::SunsVocPanel(Workflow *s, View v) : EditorWindow(type(v), title(v)), state(s), view(v) {}
+	void SunsVocPanel::RenderContent()
+	{
+		try {
+			switch (view) {
+				case View::Project:
+					ProjectTree();
+					break;
+				case View::Analysis:
+					Analysis();
+					break;
+				case View::Curves:
+					Curves();
+					break;
+				case View::Import:
+					Import();
+					break;
+				case View::Batch:
+					Batch();
+					break;
+			}
+		} catch (const std::exception &e) {
+			state->status = e.what();
+		}
+		ImGui::TextWrapped("%s", state->status.c_str());
+	}
+	void SunsVocPanel::ProjectTree()
+	{
+		ImGui::Text("%s%s", state->path.Empty() ? "Untitled" : state->path.filename().Utf8().c_str(),
+		            state->dirty ? " *" : "");
+		if (ImGui::IsItemHovered() && !state->path.Empty())
+			ImGui::SetTooltip("%s", state->path.Utf8().c_str());
+		// Select replaces the project; keep this render's samples and measurements alive.
+		const auto project = state->project;
+		for (auto &s : project->samples) {
+			ImGui::PushID(s.id.c_str());
+			bool open =
+			    ImGui::TreeNodeEx(s.name.c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
+			if (ImGui::IsItemClicked())
+				state->selectedSample = s.id;
+			if (open) {
+				for (auto &m : project->measurements)
+					if (m.sample == s.id) {
+						ImGui::PushID(m.id.c_str());
+						if (ImGui::Selectable(m.name.c_str(), state->project->selected == m.id)) {
+							state->Select(m.id);
+							state->selectedSample = s.id;
+						}
+						if (ImGui::IsItemHovered())
+							ImGui::SetTooltip("%s\n%zu points; %zu rejected", m.data->source.c_str(),
+							                  m.data->suns.size(), m.data->rejectedRows);
+						ImGui::PopID();
+					}
+				ImGui::TreePop();
+			}
+			ImGui::PopID();
+		}
+		if (state->project->measurements.empty())
+			ImGui::TextWrapped(
+			    "File > Import files or folder. Inspect the proposed curves in Import preview, then Add selected.");
+		if (auto job = state->jobs->GetJob(state->active)) {
+			ImGui::TextWrapped("%s", job->currentStage.c_str());
+			ImGui::ProgressBar(job->totalWork > 0 ? job->completedWork / job->totalWork : 0);
+			if (ImGui::Button("Cancel operation"))
+				(void)state->jobs->RequestCancel(state->active);
+		}
+	}
+	void SunsVocPanel::Analysis()
+	{
+		auto it = std::find_if(state->project->measurements.begin(), state->project->measurements.end(),
+		                       [&](auto &m) { return m.id == state->project->selected; });
+		if (it == state->project->measurements.end()) {
+			ImGui::TextDisabled("Select a measurement in Project");
+			return;
+		}
+		const Measurement m = *it;
+		Inputs in = m.inputs;
+		bool changed = false;
+		ImGui::TextUnformatted(m.name.c_str());
+		ui::Checkbox("Apply inputs to sample", &wholeSample,
+		             "Edit sample metadata and all its measurements in one undo step");
+		ui::Checkbox("Live analysis", &state->live,
+		             "Recalculate after edits; previous curves remain visible while the job runs");
+		auto log = [&](const char *label, double &v, int lo, int hi, const char *tip) {
+			changed |= ui::LogValue(label, &v, lo, hi, tip);
+		};
+		auto drag = [&](const char *label, double &v, float speed, const char *format, const char *tip) {
+			changed |= ui::Double(label, &v, speed, format, tip);
+		};
+		drag("Temperature", in.temperature_K, .1f, "%.2f K", "Absolute temperature in K; Ctrl+click for exact typing");
+		log("Jsc at 1 sun (A/cm^2)", in.jsc_A_cm2, -8, 0, "A/cm^2; zero uses the median Jeq/(1-Effective_Suns)");
+		log("Absorber W (cm)", in.thickness_cm, -8, 0,
+		    "cm; required for recombination rates. Enter measured thickness; zero means missing");
+		log("G at 1 sun (cm^-3 s^-1)", in.generation_cm3_s, 10, 25,
+		    "cm^-3 s^-1; independent generation calibration. Zero means missing");
+		log("Active area (cm^2)", in.area_cm2, -6, 3,
+		    "cm^2; metadata for the sample; current density already normalized");
+		changed |= ui::Checkbox("Automatic fit range", &in.automatic,
+		                        "Two bisections in ascending Suns: upper tail, then lower endpoint");
+		log("Maximum chi2 (V^2)", in.chi2_max_V2, -16, 0,
+		    "Residual SSE/(N-2) in V^2, maximum acceptable error (owner chi2_min)");
+		changed |= ui::SliderInt("Drop rightmost points", &in.trim_right, 0, 20,
+		                         "Number of highest-Suns points excluded before upper bisection");
+		changed |= ui::SliderInt("Minimum fit points", &in.min_points, 4, 40,
+		                         "Minimum anchor size for automatic range selection");
+		if (!in.automatic) {
+			log("Lower range (Suns)", in.lower_suns, -8, 5, "Lower Suns bound; can also drag the orange marker");
+			log("Upper range (Suns)", in.upper_suns, -8, 5, "Upper Suns bound; can also drag the orange marker");
+		}
+		if (ImGui::Button("Auto")) {
+			in.automatic = true;
+			changed = true;
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Recalculate"))
+			state->Run({Operation::Analyze});
+		if (ImGui::CollapsingHeader("Advanced material inputs")) {
+			drag("Bandgap Eg", in.bandgap_eV, .005f, "%.4f eV", "Absorber bandgap in eV; zero means missing");
+			drag("Barrier phi_b0", in.barrier_eV, .005f, "%.4f eV",
+			     "Hole barrier energy q*phi_b0 in eV; zero means missing");
+			drag("Independent Ea", in.activation_eV, .005f, "%.4f eV",
+			     "Activation energy from an independent temperature series, needed to split Ri0 / Rb0");
+			log("Independent Ri0 (cm^-2 s^-1)", in.ri0_cm2_s, -10, 25,
+			    "cm^-2 s^-1; alternative to independent Ea; zero means missing");
+			log("Nv (cm^-3)", in.nv_cm3, 8, 25, "Valence effective density of states in cm^-3");
+			log("Nc (cm^-3)", in.nc_cm3, 8, 25, "Conduction effective density of states in cm^-3");
+			log("Na (cm^-3)", in.na_cm3, 8, 25, "Acceptor density in cm^-3");
+		}
+		if (changed) {
+			if (!ImGui::IsAnyItemActive())
+				++gesture;
+			state->ChangeInputs(m.id, in, (GetId() << 32) | gesture, wholeSample);
+		}
+		if (!ImGui::IsAnyItemActive())
+			++gesture;
+		auto found = state->results.find(m.id);
+		if (found == state->results.end()) {
+			ImGui::TextDisabled("Waiting for analysis");
+			return;
+		}
+		const auto &published = found->second;
+		ImGui::SeparatorText(published.revision != state->revision ? "STALE - previous result" : "Results");
+		ImGui::TextWrapped("%s", published.error.c_str());
+		if (!published.result)
+			return;
+		const auto &r = *published.result;
+		value("Lower bound", m.data->suns[r.range.begin], "Suns");
+		value("Upper bound", m.data->suns[r.range.end - 1], "Suns");
+		value("chi2 = SSE/(N-2)", r.range.chi2_V2, "V^2");
+		value("Ri0 + Rb0", r.recombination.first, "cm^-2 s^-1");
+		value("Standard uncertainty", r.recombination.first_sigma, "cm^-2 s^-1");
+		value("Rd0", r.recombination.second, "cm^-2 s^-1");
+		value("Standard uncertainty", r.recombination.second_sigma, "cm^-2 s^-1");
+		if (!r.recombinationReason.empty())
+			ImGui::TextWrapped("%s", r.recombinationReason.c_str());
+		else
+			ImGui::TextWrapped("%s", r.recombination.status.c_str());
+		value("Diode n", r.diode.first);
+		value("Diode J0", r.diode.second, "A/cm^2");
+		value("Jsc used", r.jsc_A_cm2, "A/cm^2");
+		value("Jsc from file Jeq", r.file_jsc_A_cm2, "A/cm^2");
+		value("Jeq RMS difference", r.jeq_rms_A_cm2, "A/cm^2");
+		value("Voc at 1 sun", r.voc_1sun_V, "V");
+		value("Pseudo FF", r.pff);
+		value("Pseudo efficiency", r.efficiency * 100, "% (100 mW/cm^2)");
+		value("Pseudo Pmax", r.pmax_W_cm2, "W/cm^2");
+		if (!r.pseudoReason.empty())
+			ImGui::TextWrapped("%s", r.pseudoReason.c_str());
+		if (ImGui::CollapsingHeader("Advanced results")) {
+			value("Ri0", r.advanced.ri0_cm2_s, "cm^-2 s^-1");
+			value("Rb0", r.advanced.rb0_cm2_s, "cm^-2 s^-1");
+			value("S_h", r.advanced.sh_cm_s, "cm/s");
+			value("tau_e", r.advanced.tau_e_s, "s");
+			value("Ea", r.advanced.activation_eV, "eV");
+			ImGui::TextWrapped("%s", r.advanced.reason.c_str());
+		}
+	}
+	void SunsVocPanel::Plot(const std::string &id, std::vector<plt::SeriesEntryView> curves, const char *x,
+	                        const char *y, bool logX, const Measurement *m)
+	{
+		auto [it, inserted] = state->plots.try_emplace(id);
+		auto &saved = it->second;
+		if (inserted) {
+			saved.spec.x.label = x;
+			saved.spec.y.label = y;
+			saved.spec.x.scale = logX ? plt::AxisScale::Log10 : plt::AxisScale::Linear;
+			saved.spec.autoFit = plt::AutoFit::Once;
+			saved.spec.customAxes = true;
+			saved.spec.legend.outside = true;
+			saved.spec.legend.position = plt::LegendPosition::OutsideRight;
+		}
+		for (auto &s : curves) {
+			auto key = plt::SeriesKey(s.id);
+			auto style = saved.styles.find(key);
+			if (style != saved.styles.end())
+				s.style = style->second;
+			if (saved.names.contains(key))
+				s.id = saved.names.at(key) + "###" + key;
+			if (saved.view.visibility.contains(key))
+				s.visible = saved.view.visibility.at(key);
+		}
+		auto &editor = editors[id];
+		auto preview = plt::InteractivePreview(
+		    {ImGui::GetContentRegionAvail().x, std::max(180.f, ImGui::GetContentRegionAvail().y - 28)});
+		if (ImPlot::BeginPlot(id.c_str(), preview.size)) {
+			if (auto bounds = plt::ResolveBounds(saved.spec, curves.data(), curves.size(), saved.view))
+				ImPlot::SetupAxesLimits(bounds->minX, bounds->maxX, bounds->minY, bounds->maxY,
+				                        saved.view.fitted ? ImGuiCond_Once : ImGuiCond_Always);
+			plt::SetupPlotEditorAxes(saved.spec, saved.view, preview.metrics, &editor);
+			plt::PaintPlotEditorAxes(saved.spec, saved.view, true, preview.metrics);
+			for (auto &s : curves)
+				if (s.visible)
+					plt::RenderSeries(s, preview.metrics, &saved.spec);
+			if (m) {
+				auto result = state->results.find(m->id);
+				if (result != state->results.end() && result->second.result) {
+					auto &range = result->second.result->range;
+					double lower = m->inputs.automatic ? m->data->suns[range.begin] : m->inputs.lower_suns,
+					       upper = m->inputs.automatic ? m->data->suns[range.end - 1] : m->inputs.upper_suns;
+					plt::RangeStyle style;
+					style.minimum = m->data->suns.front();
+					style.maximum = m->data->suns.back();
+					auto action = plt::DragRangeX("fit-range", lower, upper, rangeState, style, preview.metrics);
+					if (action.started)
+						++gesture;
+					if (action.changed && lower < upper) {
+						auto in = m->inputs;
+						in.automatic = false;
+						in.lower_suns = lower;
+						in.upper_suns = upper;
+						state->ChangeInputs(m->id, in, (GetId() << 32) | gesture);
+					}
+					if (action.ended)
+						++gesture;
+				}
+			}
+			plt::PaintPlotEditorAxes(saved.spec, saved.view, false, preview.metrics);
+			auto limits = ImPlot::GetPlotLimits();
+			saved.view.viewport = {limits.X.Min, limits.X.Max, limits.Y.Min, limits.Y.Max};
+			saved.view.fitted = true;
+			ImPlot::EndPlot();
+		}
+		plt::RenderPlotEditor(id.c_str(), saved.spec, curves.data(), curves.size(), saved.view, editor,
+		                      preview.metrics);
+		if (!editor.pending.empty()) {
+			auto before = saved;
+			std::uint64_t plotGesture = editor.pending.front().gesture;
+			for (auto &e : editor.pending) {
+				if (e.kind == plt::PlotEditKind::Axis && e.axis)
+					if (e.side == plt::AxisSide::Bottom)
+						saved.spec.x = *e.axis;
+					else
+						saved.spec.y = *e.axis;
+				else if (e.kind == plt::PlotEditKind::Legend)
+					saved.spec.legend = e.legend;
+				else if (e.kind == plt::PlotEditKind::Style || e.kind == plt::PlotEditKind::GroupStyle)
+					for (auto &key : e.series)
+						saved.styles[key] = e.style;
+				else if (e.kind == plt::PlotEditKind::Visibility)
+					for (auto &key : e.series)
+						saved.view.visibility[key] = e.visible;
+				else if (e.kind == plt::PlotEditKind::Rename)
+					for (auto &key : e.series)
+						saved.names[key] = e.text;
+				else if (e.kind == plt::PlotEditKind::Rescale)
+					saved.view.fitted = false;
+				state->dirty = true;
+			}
+			state->ChangePlot({id, std::move(before), saved, plotGesture});
+		}
+		editor.pending.clear();
+	}
+	void SunsVocPanel::Curves()
+	{
+		auto it = std::find_if(state->project->measurements.begin(), state->project->measurements.end(),
+		                       [&](auto &m) { return m.id == state->project->selected; });
+		if (it == state->project->measurements.end()) {
+			ImGui::TextDisabled("Select a measurement");
+			return;
+		}
+		const Measurement m = *it;
+		auto result = state->results.find(m.id);
+		auto r = result == state->results.end() ? nullptr : result->second.result;
+		const auto &d = *m.data;
+		if (r && ImGui::Button("Export curve data TSV")) {
+			auto p = SaveFileDialog({"TSV", "tsv"}, "sunsvoc-curves.tsv");
+			if (p) {
+				::SST::Prototypes::SunsVocLab::Request request{Operation::ExportCurve, {*p}};
+				request.measurement = m.id;
+				state->Run(std::move(request));
+			}
+		}
+		if (result != state->results.end() && result->second.revision != state->revision)
+			ImGui::TextDisabled("STALE - previous fit retained while recomputing");
+		if (ImGui::BeginTabBar("curves")) {
+			if (ImGui::BeginTabItem("Voc / Suns")) {
+				auto data = series("Data##" + m.id, d.suns, d.voltage_V);
+				data.kind = plt::SeriesKind::Scatter;
+				std::vector<plt::SeriesEntryView> curves{data};
+				if (r) {
+					curves.push_back(series("Recombination##" + m.id, d.suns, r->fitted_V, 1));
+					curves.push_back(series("Standard diode##" + m.id, d.suns, r->diode_V, 2));
+				}
+				Plot(m.id + "/voc", std::move(curves), "Illumination (Suns)", "Voc (V)", true, &m);
+				ImGui::EndTabItem();
+			}
+			if (ImGui::BeginTabItem("Residuals")) {
+				if (r)
+					Plot(m.id + "/residual", {series("Residual##" + m.id, d.suns, r->residual_V)},
+					     "Illumination (Suns)", "Data - fit (V)", true);
+				ImGui::EndTabItem();
+			}
+			if (ImGui::BeginTabItem("Pseudo J-V")) {
+				if (r)
+					Plot(m.id + "/pseudo",
+					     {series("Pseudo J##" + m.id, d.voltage_V, r->pseudo_A_cm2),
+					      series("File Jeq##" + m.id, d.voltage_V, d.jeq_A_cm2, 1)},
+					     "Voc (V)", "Current density (A/cm^2)");
+				ImGui::EndTabItem();
+			}
+			if (ImGui::BeginTabItem("Local ideality")) {
+				if (r)
+					Plot(m.id + "/ideality", {series("m(V)##" + m.id, d.voltage_V, r->ideality)}, "Voc (V)",
+					     "Local ideality factor m");
+				ImGui::EndTabItem();
+			}
+			if (ImGui::BeginTabItem("Overlay")) {
+				std::vector<plt::SeriesEntryView> all;
+				for (auto &measurement : state->project->measurements) {
+					auto si = std::find_if(state->project->samples.begin(), state->project->samples.end(),
+					                       [&](auto &s) { return s.id == measurement.sample; });
+					int c = int(si - state->project->samples.begin());
+					all.push_back(series(measurement.name + "##" + measurement.id, measurement.data->suns,
+					                     measurement.data->voltage_V, c));
+				}
+				Plot("project/overlay", std::move(all), "Illumination (Suns)", "Voc (V)", true);
+				ImGui::EndTabItem();
+			}
+			ImGui::EndTabBar();
+		}
+	}
+	void SunsVocPanel::Import()
+	{
+		if (previewCount != state->preview.size()) {
+			previewCount = state->preview.size();
+			enabled.assign(previewCount, true);
+			previewIndex = 0;
+		}
+		if (state->preview.empty()) {
+			ImGui::TextWrapped("File > Import files or Import folder. No measurements are added until Add selected.");
+			return;
+		}
+		ImGui::BeginChild("files", {0, 160}, ImGuiChildFlags_Borders);
+		for (size_t i = 0; i < state->preview.size(); ++i) {
+			ImGui::PushID(int(i));
+			bool on = enabled[i];
+			if (ui::Checkbox("Add", &on, "Include this file in the project"))
+				enabled[i] = on;
+			ImGui::SameLine();
+			auto label = ImportSourceLabel(state->preview[i].source);
+			if (ImGui::Selectable(label.c_str(), previewIndex == i))
+				previewIndex = i;
+			ImGui::PopID();
+		}
+		ImGui::EndChild();
+		if (ImGui::Button("Add selected")) {
+			state->AcceptPreview(enabled);
+			enabled.clear();
+			previewCount = 0;
+			return;
+		}
+		auto &item = state->preview[previewIndex];
+		if (item.error) {
+			ImGui::TextWrapped("%s", item.error->technicalDetails.c_str());
+			return;
+		}
+		if (!item.value)
+			return;
+		const auto &d = *item.value;
+		ImGui::Text("%zu points; columns: %s / %s", d.suns.size(), d.sunsColumn.c_str(), d.voltageColumn.c_str());
+		Plot("preview", {series("Preview", d.suns, d.voltage_V)}, "Illumination (Suns)", "Voc (V)", true);
+	}
+	void SunsVocPanel::Batch()
+	{
+		if (ImGui::Button("Analyze project"))
+			state->Run({Operation::Analyze});
+		ImGui::SameLine();
+		if (ImGui::Button("Analyze selected sample"))
+			state->Run({Operation::Analyze, {}, state->selectedSample});
+		ImGui::SameLine();
+		if (ImGui::Button("Export summary")) {
+			auto p = SaveFileDialog({"TSV / CSV", "tsv,csv"}, "sunsvoc-summary.tsv");
+			if (p)
+				state->Run({Operation::Export, {*p}, {}, p->Native().extension() == ".csv"});
+		}
+		if (ImGui::BeginTable("summary", 13,
+		                      ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollX |
+		                          ImGuiTableFlags_ScrollY,
+		                      {0, ImGui::GetContentRegionAvail().y - 32})) {
+			for (const char *c : {"Measurement", "Sample", "n", "J0 (A/cm2)", "Ri0+Rb0 (cm-2s-1)", "Rd0 (cm-2s-1)",
+			                      "pFF", "pEta (%)", "Pmax (W/cm2)", "Lower Suns", "Upper Suns", "chi2 (V2)", "Status"})
+				ImGui::TableSetupColumn(c, ImGuiTableColumnFlags_WidthFixed, 130);
+			ImGui::TableSetupScrollFreeze(2, 1);
+			ImGui::TableHeadersRow();
+			for (auto &row : state->Summary()) {
+				ImGui::PushID(row.id.c_str());
+				ImGui::TableNextRow();
+				ImGui::TableNextColumn();
+				if (row.id == state->project->selected)
+					ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, ImGui::GetColorU32(ImGuiCol_Header));
+				if (ImGui::Selectable(row.name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns))
+					state->Select(row.id);
+				ImGui::TableNextColumn();
+				ImGui::TextUnformatted(row.sample.c_str());
+				std::array<double, 10> vals;
+				vals.fill(NA);
+				if (row.result) {
+					auto &r = *row.result;
+					vals = {r.diode.first,
+					        r.diode.second,
+					        r.recombination.first,
+					        r.recombination.second,
+					        r.pff,
+					        r.efficiency * 100,
+					        r.pmax_W_cm2,
+					        row.data->suns[r.range.begin],
+					        row.data->suns[r.range.end - 1],
+					        r.range.chi2_V2};
+				}
+				for (double v : vals) {
+					ImGui::TableNextColumn();
+					if (std::isfinite(v))
+						ImGui::Text("%.5g", v);
+					else
+						ImGui::TextDisabled("--");
+				}
+				ImGui::TableNextColumn();
+				ImGui::TextUnformatted(row.status.c_str());
+				ImGui::PopID();
+			}
+			ImGui::EndTable();
+		}
+	}
+} // namespace SST::Prototypes::SunsVocLab
