@@ -103,3 +103,17 @@ TEST(JFMNativeDat, SeriesLayoutsTemperaturesAndStableKeys) {
     EXPECT_TRUE(missing->characteristics[0].info.qc.hasMissingTemperature);
     EXPECT_FALSE(missing->warnings.empty());
 }
+
+TEST(JFMNativeDat, TsvUsesTheNativeReaderAndPreservesScapsTemperature) {
+    using namespace SST; using namespace SST::Prototypes::JFM;
+    const Path path=Path::FromResolved(FileSystem::TempDirectoryPath()/"cigs-light-T340K.tsv");
+    struct Cleanup {Path path;~Cleanup(){FileSystem::Remove(path.Native());}} cleanup{path};
+    std::string error;
+    ASSERT_TRUE(TextFileIO::Save(path,"voltage_V\tcurrent_A\n-0.1\t-0.03\n0\t-0.029\n0.1\t-0.028\n",error));
+    EXPECT_TRUE(IsJFMDataFile(path)); EXPECT_TRUE(CanImportNativeDat({path},{}));
+    auto imported=ImportNativeDat({path},{},{});ASSERT_TRUE(imported)<<imported.Error().technicalDetails;
+    ASSERT_EQ(imported->characteristics.size(),1);
+    EXPECT_EQ(imported->characteristics[0].info.temperatureK,340.);
+    EXPECT_TRUE(imported->characteristics[0].data.currentDensity.empty());
+    EXPECT_EQ(imported->characteristics[0].data.current,(std::vector<double>{-.03,-.029,-.028}));
+}

@@ -6,6 +6,7 @@
 #include <imgui.h>
 
 #include "App/JFMCommands.hpp"
+#include "Events/JFMEvents.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Core/EventSystem/BusEventSystem/EventBus.hpp"
 #include "Core/Logging/Logger.hpp"
@@ -123,8 +124,6 @@ namespace SST::Prototypes::JFM
 				ImGui::EndMenu();
 			}
 			ImGui::Separator();
-			commandMenuItem(services,"Send Graphs to PowerPoint...",nullptr,"plot.send_powerpoint");
-            commandMenuItem(services,"Send Graphs to Word...",nullptr,"plot.send_word");
             commandMenuItem(services, "Quit", "Ctrl+Shift+W", "app.quit");
 			ImGui::EndMenu();
 		}
@@ -176,7 +175,8 @@ namespace SST::Prototypes::JFM
 			panelMenuItem(editorLayer, panelIds.projectTree, "Project Tree");
 			panelMenuItem(editorLayer, panelIds.overview, "JFM Overview");
 			panelMenuItem(editorLayer, panelIds.importStatus, "Import Status");
-			panelMenuItem(editorLayer, panelIds.rawPlot, "Raw Plot");
+			if (ImGui::MenuItem("New Plot"))
+                services.eventBus->Queue(PlotRequested{workspace->GetActiveProjectHandle(), {}, {}});
 			panelMenuItem(editorLayer, panelIds.details, "Characteristic Details");
 			panelMenuItem(editorLayer, panelIds.control, "Control Panel");
 			panelMenuItem(editorLayer, panelIds.monteCarloSettings, "MC Settings");

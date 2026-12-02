@@ -134,6 +134,11 @@ struct Fixture {
         Ref<EditorWindow> panel;
         for(auto& entry:app.GetEditorLayer().PanelsForTesting())
             if(auto w=std::dynamic_pointer_cast<EditorWindow>(entry.panel);w && w->GetTitle()==title)panel=w;
+        if(std::string_view(title)=="Raw Plot") {
+            if(!Window("Raw Plot ")) {app.GetEventBusRef()->Queue(PlotRequested{project,{},{}});ctx->Yield(6);}
+            auto* plot=Window("Raw Plot ");
+            for(auto& window:app.GetEditorLayer().GetWindows()->Windows())if(window->ImGuiName()==plot->Name)panel=window;
+        }
         if(!panel)throw std::runtime_error(std::string("Missing panel: ")+title);
         if(!panel->IsVisible())ctx->MenuClick((std::string("//##MainMenuBar/View/")+title).c_str());
         auto state=panel->GetState();state.visible=true;state.dockId=0;state.x=40;state.y=50;state.width=1250;state.height=680;
@@ -144,6 +149,9 @@ struct Fixture {
     void Stage(ImGuiTestContext* ctx,std::vector<Path> paths) {
         GuiTests::SetFileDialogAnswers(std::move(paths));
         ctx->MenuClick("//##MainMenuBar/File/Import/Files...");ctx->Yield(6);
+        auto* dialog=Window("Import Data");IM_CHECK(dialog!=nullptr);if(!dialog)return;
+        ctx->WindowFocus(dialog->ID);ctx->SetRef(dialog->ID);
+        Choose(ctx,"###Series layout","single");
         Click(ctx,"Data range & prefit");
         Wait(ctx,[&]{project=JFMPlotSessionTestAccess::Staging(*import);return project!=InvalidProjectHandle && !store->GetProjectSnapshot(project).characteristics.empty() && !store->IsImportRunning(project);});
         ids.clear();for(const auto& info:store->GetProjectSnapshot(project).characteristics)ids.push_back(info.id);
@@ -193,6 +201,9 @@ std::vector<JFMCharacteristic> Scaps(bool light) {
     return curves;
 }
 void Register(ImGuiTestEngine* engine,Application& app) {
+    // The batch waits have real 240 s deadlines; the harness clock advances at 60 Hz offscreen.
+    ImGuiTestEngine_GetIO(engine).ConfigWatchdogKillTest=3600;
+    ImGuiTestEngine_GetIO(engine).ConfigWatchdogKillApp=3900;
     auto f=std::make_shared<Fixture>(Fixture{app});
     for(auto& entry:app.GetEditorLayer().PanelsForTesting())
         { if(auto raw=std::dynamic_pointer_cast<RawPlotPanel>(entry.panel))f->raw=raw;
@@ -234,16 +245,18 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
     add("JFM_02_CloseRawKeepsDockAndPlot",[f](ImGuiTestContext* ctx) {
         f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");
-        Chrome(ctx,f->raw->ImGuiName().c_str(),0);ctx->Yield(5);IM_CHECK(!f->raw->IsVisible());
+        auto* plot=Window("Raw Plot ");IM_CHECK(plot!=nullptr);if(!plot)return;
+        const std::string name=plot->Name;
+        Chrome(ctx,name.c_str(),0);ctx->Yield(5);IM_CHECK(!f->raw->IsVisible());
         bool tree=false;for(auto& panel:f->app.GetEditorLayer().GetWindows()->Windows())if(panel->GetTitle()=="Project Tree")tree=panel->IsVisible();IM_CHECK(tree);IM_CHECK(Window("Raw Plot ")!=nullptr);
         const auto dock=ImGui::DockBuilderGetNode(WindowWorkspace::MainDockId);IM_CHECK(dock!=nullptr);
-        f->Show(ctx,"Raw Plot");IM_CHECK(f->raw->IsVisible());
-        auto* plot=Window("Raw Plot ");IM_CHECK(plot!=nullptr);
-        const auto dockId=plot?plot->DockId:0;
+        f->Show(ctx,"Raw Plot");plot=Window("Raw Plot ");IM_CHECK(plot!=nullptr);const auto dockId=plot?plot->DockId:0;
         for(int i=0;i<20;++i) {ctx->Yield();auto* next=Window("Raw Plot ");IM_CHECK(next!=nullptr);if(next)IM_CHECK_EQ(next->DockId,dockId);}
     });
     add("JFM_02_SharedPlotActionsRemainAvailable",[f](ImGuiTestContext* ctx) {
-        f->Show(ctx,"Raw Plot");Click(ctx,"Plot Series");
+        f->Show(ctx,"Raw Plot");
+        for(const auto* action:{"+ Empty Plot","Plot Selection","Plot Series","Plot Group"})IM_CHECK_NE(Item(ctx,action),0u);
+        Click(ctx,"Plot Series");
         const auto docs=JFMPlotSessionTestAccess::Documents(*f->raw);IM_CHECK(!docs.empty());
         bool series=false;for(auto& doc:docs)series|=!doc->Snapshot()->series.empty();IM_CHECK(series);
         // Owner asked to retire the app-specific control panel after migrating its actions.
@@ -370,7 +383,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
     add("JFM_12_DragRetainsScrollbarAndResizeCursor",[f](ImGuiTestContext* ctx) {
         f->Stage(ctx,{Path::FromResolved(HzbDirectory()/"ivd_HZB25_T181_L0.dat")});if(ctx->IsError())return;
-        const auto id=Item(ctx,"Scroll out");IM_CHECK_NE(id,0u);const auto info=ctx->ItemInfo(id);
+        const auto id=Item(ctx,"###Scroll out");IM_CHECK_NE(id,0u);const auto info=ctx->ItemInfo(id);
         auto* child=info.Window;IM_CHECK(child!=nullptr);if(!child)return;
         ctx->MouseMove(id);ctx->Yield();IM_CHECK_EQ(ImGui::GetMouseCursor(),ImGuiMouseCursor_ResizeEW);
         const bool scrollbar=child->ScrollbarY;const auto before=child->ScrollMax.y;
@@ -383,7 +396,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         if(!plot)return;const std::string name=plot->Name;
         for(auto& panel:f->app.GetEditorLayer().GetWindows()->Windows())if(panel->ImGuiName()==name)(void)f->app.GetEditorLayer().GetWindows()->Apply({WindowAction::Float,panel->GetId()});
         ctx->Yield(4);Chrome(ctx,name.c_str(),0);ctx->Yield(4);
-        IM_CHECK(Window(name.c_str())==nullptr);IM_CHECK(f->raw->IsVisible());bool tree=false;for(auto& panel:f->app.GetEditorLayer().GetWindows()->Windows())if(panel->GetTitle()=="Project Tree")tree=panel->IsVisible();IM_CHECK(tree);
+        IM_CHECK(Window(name.c_str())==nullptr);IM_CHECK(!f->raw->IsVisible());bool tree=false;for(auto& panel:f->app.GetEditorLayer().GetWindows()->Windows())if(panel->GetTitle()=="Project Tree")tree=panel->IsVisible();IM_CHECK(tree);
     });
     add("JFM_14_ImportLabelsUseLeftColumn",[f](ImGuiTestContext* ctx) {
         GuiTests::SetFileDialogAnswers({Path::FromResolved(HzbDirectory()/"ivd_HZB25_T181_L0.dat")});ctx->MenuClick("//##MainMenuBar/File/Import/Files...");ctx->Yield(8);if(ctx->IsError())return;
@@ -406,13 +419,15 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
     add("JFM_16_MaximizeRestorePinAndLayoutFile",[f](ImGuiTestContext* ctx) {
         f->Show(ctx,"Raw Plot");auto windows=f->app.GetEditorLayer().GetWindows();
-        const auto before=f->raw->GetState();
-        Chrome(ctx,f->raw->ImGuiName().c_str(),2);ctx->Yield(3);IM_CHECK_EQ(int(f->raw->GetState().mode),int(WindowMode::Maximized));
-        Chrome(ctx,f->raw->ImGuiName().c_str(),2);ctx->Yield(3);IM_CHECK_EQ(int(f->raw->GetState().mode),int(before.mode));
-        Chrome(ctx,f->raw->ImGuiName().c_str(),1);ctx->Yield(2);IM_CHECK_NE(f->raw->GetState().pinned,before.pinned);
-        const auto saved=f->raw->GetState();const auto path=std::filesystem::current_path()/"workspace.ini";
+        Ref<EditorWindow> shared;
+        for(auto& w:windows->Windows())if(w->ImGuiName()==Window("Raw Plot ")->Name)shared=w;
+        IM_CHECK(shared!=nullptr);if(!shared)return;const auto before=shared->GetState();
+        Chrome(ctx,shared->ImGuiName().c_str(),2);ctx->Yield(3);IM_CHECK_EQ(int(shared->GetState().mode),int(WindowMode::Maximized));
+        Chrome(ctx,shared->ImGuiName().c_str(),2);ctx->Yield(3);IM_CHECK_EQ(int(shared->GetState().mode),int(before.mode));
+        Chrome(ctx,shared->ImGuiName().c_str(),1);ctx->Yield(2);IM_CHECK_NE(shared->GetState().pinned,before.pinned);
+        const auto saved=shared->GetState();const auto path=std::filesystem::current_path()/"workspace.ini";
         IM_CHECK(windows->SaveProjectSession(path,windows->CaptureProjectSession()).HasValue());
-        (void)windows->Apply({WindowAction::Pin,f->raw->GetId()});IM_CHECK(windows->LoadProjectSession(path).HasValue());ctx->Yield(3);IM_CHECK_EQ(f->raw->GetState().pinned,saved.pinned);
+        (void)windows->Apply({WindowAction::Pin,shared->GetId()});IM_CHECK(windows->LoadProjectSession(path).HasValue());ctx->Yield(3);IM_CHECK_EQ(shared->GetState().pinned,saved.pinned);
     });
     add("JFM_17_PrefitStatusWithoutModal",[f](ImGuiTestContext* ctx) {
         f->Show(ctx,"Control Panel");Click(ctx,"Prefit");bool sawRunning=false,modalSeen=false;

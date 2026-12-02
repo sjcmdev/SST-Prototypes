@@ -445,6 +445,8 @@ namespace SST::Prototypes::JFM
 		output.state.converged = solved.result.converged;
 		output.state.backend = solved.backend;
         output.state.accepted = true;
+        if (settings.fitMethod == "nm")
+            output.state.warnings.push_back("NM uses LM terminal refinement to verify numerical stationarity.");
         output.state.flatDirections = solved.outcome.flat;
         output.state.fitMethod = settings.fitMethod == "nm" ? "NM" : solved.outcome.fallback ? "LM→NM" : "LM";
         output.state.stopReason = solved.result.stop_reason;

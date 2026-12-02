@@ -131,3 +131,40 @@ def evaluate_current(
     return spec.current(
         voltage, float(temperature_k), parameters, spec.characteristic_type == "dark"
     )
+
+
+def _current_jacobian(voltage: np.ndarray, temperature_k: float,
+                      parameters: Mapping[str, float], names: tuple[str, ...]) -> np.ndarray:
+    """Physical derivatives of the same diode and parallel shunts as the current models."""
+    thermal = float(parameters["A"]) * thermal_voltage(temperature_k)
+    rs = float(parameters.get("Rs", 0.))
+    if rs > 0.:
+        diode, junction = _series_diode_current(voltage, temperature_k, parameters)
+    else:
+        diode, junction = _diode_current(voltage, temperature_k, parameters), voltage
+    denominator = thermal + rs * diode
+    shunt_slope = np.full_like(voltage, 1. / parameters["Rsh"] if "Rsh" in parameters else 0.)
+    nonlinear = None
+    if "Rsh2" in parameters:
+        alpha = float(parameters["alpha"])
+        nonlinear = np.power(junction, alpha)
+        shunt_slope += alpha * np.power(junction, alpha - 1.) / parameters["Rsh2"]
+    columns = []
+    for name in names:
+        if name == "I0":
+            dd = diode * thermal / (parameters["I0"] * denominator)
+        elif name == "A":
+            dd = -diode * junction / (parameters["A"] * denominator)
+        elif name == "Rs":
+            dd = -diode * diode / denominator
+        else:
+            dd = np.zeros_like(voltage)
+        derivative = dd * (1. - rs * shunt_slope)
+        if name == "Rs": derivative -= diode * shunt_slope
+        elif name == "Rsh": derivative -= junction / parameters["Rsh"]**2
+        elif name == "Rsh2": derivative -= nonlinear / parameters["Rsh2"]**2
+        elif name == "alpha":
+            derivative += nonlinear * np.log(np.maximum(junction, 1.e-300)) / parameters["Rsh2"]
+        elif name == "I_ph": derivative -= 1.
+        columns.append(derivative)
+    return np.column_stack(columns)

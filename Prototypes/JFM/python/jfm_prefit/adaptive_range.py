@@ -56,6 +56,7 @@ def fit_and_diagnose(
     fit_range: RangeWindow,
     initial_parameters: dict[str, float],
     options: AutoPrefitOptions,
+    *, scaled: bool = False,
 ) -> CandidateSummary:
     """Pure-Python prefit + nonlinear refinement restricted to `fit_range`.
 
@@ -113,7 +114,7 @@ def fit_and_diagnose(
     if missing:
         return _invalid_candidate(model_id, fit_range, f"missing_parameters:{missing}")
 
-    refine_parameters(context, sample, spec, lo, hi)
+    refine_parameters(context, sample, spec, lo, hi, analytic_jacobian=True, scaled=scaled)
     refine_ok = "nonlinear_refinement_failed" not in context.warnings
 
     parameters = {name: context.estimates[name] for name in spec.parameter_names}
@@ -173,6 +174,7 @@ def _search_bound(
     side: str,
     parameters: dict[str, float],
     options: AutoPrefitOptions,
+    fit=fit_and_diagnose,
 ) -> tuple[int, int, CandidateSummary]:
     """Bisect+jitter the `side` ('lo' or 'hi') boundary until the fit at that
     boundary stops showing a problem on that side (§8.3), then jitter around
@@ -185,7 +187,7 @@ def _search_bound(
     else:
         good, bad = hi - min_points, lo
     if good == bad:
-        return lo, hi, fit_and_diagnose(
+        return lo, hi, fit(
             sample, model_id, RangeWindow(lo, hi, "search"), parameters, options
         )
 
@@ -193,7 +195,7 @@ def _search_bound(
         window = RangeWindow(lo, boundary, "search") if side == "hi" else RangeWindow(
             boundary, hi, "search"
         )
-        return fit_and_diagnose(sample, model_id, window, parameters, options)
+        return fit(sample, model_id, window, parameters, options)
 
     best_good = _evaluate(good)
     while good != bad:
@@ -240,6 +242,7 @@ def locally_expand_range(
     fit_range: RangeWindow,
     best: CandidateSummary,
     options: AutoPrefitOptions,
+    fit=fit_and_diagnose,
 ) -> CandidateSummary:
     """Try extending the found range by up to `local_expansion_points` on
     each side (§8.4), keeping the extension only while the fit stays valid."""
@@ -250,7 +253,7 @@ def locally_expand_range(
     for _ in range(expansion):
         if hi >= n_points:
             break
-        candidate = fit_and_diagnose(
+        candidate = fit(
             sample,
             model_id,
             RangeWindow(lo, hi + 1, "local_expansion"),
@@ -265,7 +268,7 @@ def locally_expand_range(
     for _ in range(expansion):
         if lo <= 0:
             break
-        candidate = fit_and_diagnose(
+        candidate = fit(
             sample,
             model_id,
             RangeWindow(lo - 1, hi, "local_expansion"),
@@ -285,6 +288,7 @@ def optimize_range_for_model(
     model_id: str,
     initial_parameters: dict[str, float],
     options: AutoPrefitOptions,
+    *, scaled: bool = False,
 ) -> tuple[CandidateSummary, ResidualProblem]:
     """Returns (best-effort candidate at the range this model can actually
     support, structural_problem). `structural_problem` is the residual
@@ -294,11 +298,21 @@ def optimize_range_for_model(
     everywhere collapses under bisection to a tiny, unrepresentative
     leftover window (see docs/model-detection.md §9) whose local diagnosis
     no longer reflects which term is missing."""
+    cache = {}
+
+    def fit(sample, model_id, window, parameters, options):
+        key = (window.lo, window.hi, tuple(sorted(parameters.items())))
+        if key not in cache:
+            cache[key] = fit_and_diagnose(sample, model_id, window, parameters, options, scaled=scaled)
+        return replace(cache[key], fit_range=window)
+
     initial = detect_fit_range(sample, options.range_options).fit_range
+    if sample.characteristic_type == "light" and options.range_options.manual_lower_voltage is None:
+        initial = RangeWindow(0, sample.voltage.size, "automatic")
     lo0, hi0 = initial.lo, initial.hi
     lo, hi = lo0, hi0
 
-    result = fit_and_diagnose(
+    result = fit(
         sample, model_id, RangeWindow(lo, hi, initial.reason), initial_parameters, options
     )
     structural_problem = result.residual_problem
@@ -311,12 +325,12 @@ def optimize_range_for_model(
         previous_range = (lo, hi)
         problem = result.residual_problem
         if problem == ResidualProblem.LOW_EDGE:
-            lo, hi, result = _search_bound(sample, model_id, lo, hi, "lo", parameters, options)
+            lo, hi, result = _search_bound(sample, model_id, lo, hi, "lo", parameters, options, fit)
         elif problem == ResidualProblem.HIGH_EDGE:
-            lo, hi, result = _search_bound(sample, model_id, lo, hi, "hi", parameters, options)
+            lo, hi, result = _search_bound(sample, model_id, lo, hi, "hi", parameters, options, fit)
         elif problem == ResidualProblem.BOTH_EDGES:
             side = "lo" if result.regions.low_error >= result.regions.high_error else "hi"
-            lo, hi, result = _search_bound(sample, model_id, lo, hi, side, parameters, options)
+            lo, hi, result = _search_bound(sample, model_id, lo, hi, side, parameters, options, fit)
         else:
             break
         parameters = _parameter_values(result) or parameters
@@ -332,12 +346,12 @@ def optimize_range_for_model(
     # never validates at all.
     for side in (() if result.is_valid and (lo, hi) == (lo0, hi0) else ("hi", "lo")):
         alt_lo, alt_hi, alt_result = _search_bound(
-            sample, model_id, lo0, hi0, side, initial_parameters, options
+            sample, model_id, lo0, hi0, side, initial_parameters, options, fit
         )
         if alt_result.is_valid and (not result.is_valid or (alt_hi - alt_lo) > (hi - lo)):
             lo, hi, result = alt_lo, alt_hi, alt_result
 
     best = locally_expand_range(
-        sample, model_id, RangeWindow(lo, hi, result.fit_range.reason), result, options
+        sample, model_id, RangeWindow(lo, hi, result.fit_range.reason), result, options, fit
     )
     return best, structural_problem

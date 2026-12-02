@@ -145,6 +145,7 @@ namespace SST::Prototypes::JFM
 		bool m_PreviewOpen = false;
 		bool m_PlotAfterImport = true;
 		bool m_ImportSubmitted = false;
+        bool m_StagingFailed = false;
 		bool m_SelectImportTab = false;
 		bool m_SelectAnalysisTab = false;
 		bool m_SelectFitTab = false;
