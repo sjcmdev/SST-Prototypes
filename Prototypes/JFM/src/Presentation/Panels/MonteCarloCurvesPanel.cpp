@@ -73,10 +73,11 @@ namespace SST::Prototypes::JFM
 				const std::size_t first = options.singleIteration ? std::min(static_cast<std::size_t>(std::max(0,options.iteration)),sampleCount-1) : 0;
                 const std::size_t drawCount=options.singleIteration?1:maxSamples?std::min(sampleCount,maxSamples):sampleCount;
                 if(cache){cache->fitted.resize(drawCount);cache->noisy.resize(drawCount);}
+                bool noisyLegend=false, fittedLegend=false;
                 for (std::size_t preview=0;preview<drawCount;++preview)
                 {
                     const auto sampleIndex=options.singleIteration?first:drawCount>1?preview*(sampleCount-1)/(drawCount-1):0;
-                    const bool rejected = !result.samples[sampleIndex].converged;
+                    const bool rejected = !result.samples[sampleIndex].accepted;
                     if (rejected && !options.showRejected) continue;
 					if (options.showNoisy)
 					{
@@ -84,8 +85,9 @@ namespace SST::Prototypes::JFM
 						spec.LineColor = ImVec4(1.0, 0.0f, 0.0f, rejected ? 0.06f : options.singleIteration ? 0.9f : 0.18f);
 						if (previous) spec.LineColor.w *= 0.45f;
 						spec.LineWeight = 2.0f;
-						spec.Flags = ImPlotItemFlags_NoLegend;
-						const std::string label = "##mc_noisy_" + std::to_string(sampleIndex);
+						spec.Flags = noisyLegend ? ImPlotItemFlags_NoLegend : ImPlotItemFlags_None;
+                        const std::string label = noisyLegend ? "##mc_noisy_" + std::to_string(sampleIndex) : "Noisy";
+                        noisyLegend = true;
                         if(sampleIndex<result.noisyCurrent.size()/pointCount)
                             emit(label.c_str(),result.voltage,result.noisyCurrent.data()+sampleIndex*pointCount,pointCount,spec,options.semiLog);
                         else {
@@ -104,8 +106,9 @@ namespace SST::Prototypes::JFM
 						spec.LineColor = ImVec4(0.10f, 0.56f, 1.0f, rejected ? 0.08f : options.singleIteration ? 1.0f : 0.28f);
 						if (previous) spec.LineColor.w *= 0.45f;
 						spec.LineWeight = 2.5;
-						spec.Flags = ImPlotItemFlags_NoLegend;
-						const std::string label = "##mc_fit_" + std::to_string(sampleIndex);
+						spec.Flags = fittedLegend ? ImPlotItemFlags_NoLegend : ImPlotItemFlags_None;
+                        const std::string label = fittedLegend ? "##mc_fit_" + std::to_string(sampleIndex) : "Fitted";
+                        fittedLegend = true;
 						emit(label.c_str(), result.voltage, fitted.data(), std::min(pointCount, fitted.size()), spec, options.semiLog);
 					}
 				}

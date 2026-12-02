@@ -43,7 +43,7 @@ namespace SST::Prototypes::JFM
 
 	constexpr NativeFileDialogFilter JFMProjectFilter{"JFM Project", "jfm.yaml,yaml"};
 	constexpr NativeFileDialogFilter JFMProjectBundleFilter{"JFM Project Bundle", "jfm"};
-	constexpr NativeFileDialogFilter JFMDataFilter{"JFM Data", "dat,iv,txt,csv"};
+	constexpr NativeFileDialogFilter JFMDataFilter{"JFM Data", "dat,iv,txt,csv,tsv"};
 	constexpr NativeFileDialogFilter TsvFilter{"TSV", "tsv"};
 	StructuredError makeCommandError(std::string message, std::string details);
 

@@ -333,8 +333,10 @@ namespace SST::Prototypes::JFM
 
 	void RawPlotPanel::PlotRequest(PlotRequested request)
 	{
-		if (request.groups.empty())
-			return;
+		if (request.groups.empty()) {
+            m_PlotAreas.emplace_back(CreatePlotArea(request.project));
+            return;
+        }
 		PlotArea area = CreatePlotArea(request.project);
 		if (!request.title.empty())
 			area.title = std::move(request.title);
@@ -691,27 +693,11 @@ namespace SST::Prototypes::JFM
 		return wantsResizeCursor;
 	}
 
-	void RawPlotPanel::RenderContent()
-	{
-		if (m_Store == nullptr)
-		{
-			ImGui::TextDisabled("Workspace unavailable");
-			return;
-		}
-		if (ImGui::Button("+ Empty Plot"))
-			m_PlotAreas.emplace_back(CreatePlotArea());
-		ImGui::SameLine();
-		if (ImGui::Button("Plot Selection"))
-			PlotIds(m_Store->GetSelectedCharacteristicIds(), {}, m_Store->GetActiveProjectHandle());
-		ImGui::SameLine();
-		if (ImGui::Button("Plot Series"))
-			PlotSeries(m_Store->GetSelectedSeriesId());
-		ImGui::SameLine();
-		if (ImGui::Button("Plot Group"))
-			PlotSelectedGroup();
-		ImGui::TextDisabled("Plot windows: %d", static_cast<int>(m_PlotAreas.size()));
+    void RawPlotPanel::Render() {
+        SetVisible(false); // The document windows own the actions; no separate controls window.
         RenderPlots();
     }
+    void RawPlotPanel::RenderContent() { RenderPlots(); }
 
     void RawPlotPanel::OnContentSkipped()
     {
@@ -725,7 +711,8 @@ namespace SST::Prototypes::JFM
         if (m_Store == nullptr) { m_Windows.EndFrame(); return; }
 
 
-		for (std::size_t areaIndex = 0; areaIndex < m_PlotAreas.size();)
+		PlotCreationAction creation = PlotCreationAction::None;
+        for (std::size_t areaIndex = 0; areaIndex < m_PlotAreas.size();)
 		{
 			PlotArea &area = m_PlotAreas[areaIndex];
 			RefreshDynamicGroups(area);
@@ -964,6 +951,8 @@ namespace SST::Prototypes::JFM
 			const bool rendered = m_Windows.Render(windowTitle, plotVisible, 0, [&] {
 
 			ImGui::PushID(static_cast<int>(area.id));
+            const auto requested = RenderPlotCreationActions();
+            if (requested != PlotCreationAction::None) creation = requested;
 			if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
 				(void)HandleUndoShortcuts();
 			if (ImGui::Button("Rename figure..."))
@@ -1242,5 +1231,12 @@ namespace SST::Prototypes::JFM
 				++areaIndex;
 		}
         m_Windows.EndFrame();
+        switch (creation) {
+        case PlotCreationAction::Empty: m_PlotAreas.emplace_back(CreatePlotArea()); break;
+        case PlotCreationAction::Selection: PlotIds(m_Store->GetSelectedCharacteristicIds(), {}, m_Store->GetActiveProjectHandle()); break;
+        case PlotCreationAction::Series: PlotSeries(m_Store->GetSelectedSeriesId()); break;
+        case PlotCreationAction::Group: PlotSelectedGroup(); break;
+        default: break;
+        }
 	}
 } // namespace SST::Prototypes::JFM

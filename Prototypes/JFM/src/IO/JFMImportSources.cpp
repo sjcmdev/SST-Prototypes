@@ -59,7 +59,7 @@ namespace SST::Prototypes::JFM
 		std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char character) {
 			return static_cast<char>(std::tolower(character));
 		});
-		return extension == ".dat" || extension == ".iv" || extension == ".txt" || extension == ".csv";
+		return extension == ".dat" || extension == ".iv" || extension == ".txt" || extension == ".csv" || extension == ".tsv";
 	}
 
 	std::vector<JFMImportGroup> BuildImportGroups(

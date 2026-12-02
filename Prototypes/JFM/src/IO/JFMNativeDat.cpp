@@ -32,7 +32,7 @@ bool CanImportNativeDat(const std::vector<Path>& paths, const JFMImportOptions& 
     return std::all_of(paths.begin(), paths.end(), [](const auto& path) {
         auto extension = path.extension().Utf8();
         std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return std::tolower(c); });
-        return extension == ".dat";
+        return extension == ".dat" || extension == ".tsv";
     });
 }
 Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, const JFMImportOptions& options,
@@ -193,7 +193,7 @@ Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, con
                     }
                     for(auto r:sweeps[s]) {
                         part.data.voltage.push_back(values(vc)[r]);part.data.current.push_back(values(ic)[r]);
-                        part.data.currentDensity.push_back(values(densityRole.value_or(ic))[r]);
+                        if (densityRole) part.data.currentDensity.push_back(values(*densityRole)[r]);
                     }
                     pi.sweep.pointCount=part.data.voltage.size();pi.sweep.vStart=part.data.voltage.front();pi.sweep.vStop=part.data.voltage.back();
                     const bool up=std::is_sorted(part.data.voltage.begin(),part.data.voltage.end());

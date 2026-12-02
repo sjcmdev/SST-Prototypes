@@ -21,6 +21,7 @@ from .types import (
     PrefitContext,
     PrefitOptions,
     PrefitResult,
+    RangeWindow,
     Sample,
 )
 
@@ -51,6 +52,8 @@ def run_auto_prefit(
 
     branch_sample = replace(sample, characteristic_type=branch)
     eligible_range = detect_fit_range(branch_sample, options.range_options).fit_range
+    if branch == "light" and options.range_options.manual_lower_voltage is None:
+        eligible_range = RangeWindow(0, sample.voltage.size, "automatic")
     current_model: str | None = "SD-0-I_ph" if branch == "light" else "SD-0"
     initial_parameters: dict[str, float] = {}
     if branch == "light":
@@ -63,8 +66,17 @@ def run_auto_prefit(
         candidate, structural_problem = optimize_range_for_model(
             branch_sample, current_model, initial_parameters, options
         )
+        usable = candidate.is_valid and (best is None or should_promote_to_child(best, candidate, options.selection))
+        if MODEL_REGISTRY[current_model].is_nonlinear_shunt and not usable:
+            # A flat shunt can trap the unscaled search. Retry with physical
+            # bounds and Jacobian scaling before rejecting the extended model.
+            alternative, alternative_problem = optimize_range_for_model(
+                branch_sample, current_model, initial_parameters, options, scaled=True
+            )
+            if alternative.is_valid and (best is None or should_promote_to_child(best, alternative, options.selection)):
+                candidate, structural_problem = alternative, alternative_problem
         tested.append(candidate)
-        if candidate.is_valid:
+        if candidate.is_valid and (best is None or should_promote_to_child(best, candidate, options.selection)):
             best = choose_better_candidate(best, candidate, options.adaptive_range)
 
         next_model = select_child_model(current_model, structural_problem)
@@ -81,25 +93,10 @@ def run_auto_prefit(
         }
         if branch == "light":
             child_parameters.setdefault("I_ph", photo.initial_i_ph)
-        child_candidate, _ = optimize_range_for_model(
-            branch_sample, next_model, child_parameters, options
-        )
-        tested.append(child_candidate)
-
-        if not candidate.is_valid:
-            # Nothing valid yet to protect -- keep climbing the hierarchy
-            # unconditionally. should_promote_to_child()'s "must earn the
-            # extra parameter" rule only makes sense once there's a working
-            # simpler baseline to compare against.
-            current_model = next_model
-            if child_candidate.is_valid:
-                best = choose_better_candidate(best, child_candidate, options.adaptive_range)
-        elif should_promote_to_child(candidate, child_candidate, options.selection):
-            current_model = next_model
-            if child_candidate.is_valid:
-                best = choose_better_candidate(best, child_candidate, options.adaptive_range)
-        else:
-            break
+        # Continue through an invalid intermediate model: a nonlinear shunt can
+        # fit a wider range even when the linear shunt cannot. Fit each model once.
+        initial_parameters = child_parameters
+        current_model = next_model
 
     if best is not None:
         reason = (

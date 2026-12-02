@@ -7,6 +7,7 @@ from scipy.optimize import least_squares
 
 from .blocks import _line_quality
 from .constants import thermal_voltage
+from .current_models import _current_jacobian
 from .model_registry import ModelSpec
 from .types import ParameterEstimate, PrefitContext, Sample
 
@@ -19,6 +20,9 @@ def refine_parameters(
     spec: ModelSpec,
     lo: int,
     hi: int,
+    *,
+    analytic_jacobian: bool = False,
+    scaled: bool = False,
 ) -> None:
     """Refine the diode on [lo:hi], seeding failed coarse estimates from the
     low-voltage shunt first. Shared by manual prefit and automatic range search.
@@ -101,13 +105,28 @@ def refine_parameters(
         )
         return (predicted - current) / sigma
 
+    def jacobian(values: np.ndarray) -> np.ndarray:
+        physical = unpack(values)
+        result = _current_jacobian(voltage, sample.temperature_k, physical, fit_names)
+        chain = [physical[name] if name in positive else rs_scale if name == "Rs" else 1.
+                 for name in fit_names]
+        return result * np.asarray(chain)[None, :] / sigma[:, None]
+
+    jac = jacobian if analytic_jacobian else "2-point"
     try:
-        if not bounded_rs:
-            result = least_squares(residual, x0, max_nfev=4000)
+        if scaled:
+            lower = [-690. if name in positive else 0. if name in ("Rs", "I_ph") else .1 if name == "alpha" else -np.inf for name in fit_names]
+            upper = [690. if name in positive else 10. if name == "alpha" else np.inf for name in fit_names]
+            if "A" in fit_names:
+                index = fit_names.index("A")
+                lower[index], upper[index] = math.log(.5), math.log(5.)
+            result = least_squares(residual, np.clip(x0, lower, upper), jac=jac, x_scale="jac", bounds=(lower, upper), max_nfev=4000)
+        elif not bounded_rs:
+            result = least_squares(residual, x0, jac=jac, max_nfev=4000)
         else:
             lower = [-690. if name in positive else 0. if name == "Rs" else -np.inf for name in fit_names]
             upper = [690. if name in positive else np.inf for name in fit_names]
-            result = least_squares(residual, x0, bounds=(lower, upper), max_nfev=4000)
+            result = least_squares(residual, x0, jac=jac, bounds=(lower, upper), max_nfev=4000)
     except (ValueError, RuntimeError, OverflowError, FloatingPointError):
         context.warnings.append("nonlinear_refinement_failed")
         return

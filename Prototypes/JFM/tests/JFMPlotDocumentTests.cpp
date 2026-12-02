@@ -216,7 +216,7 @@ namespace SST::Prototypes::JFM
                 result.voltage = curve.data.voltage; result.idealCurrent = curve.data.current; result.noiseSeed = 42;
                 for (int i = 0; i < 4; ++i) {
                     JFMMonteCarloSample sample; sample.parameters = {1e-10,1.5};
-                    sample.converged = true; sample.solverConverged = i < converged; result.samples.push_back(sample);
+                    sample.accepted = sample.converged = true; sample.solverConverged = i < converged; result.samples.push_back(sample);
                 }
                 JFMMonteCarloState state; state.modelId = "SD-0"; state.status = "completed";
                 const auto generation = store->BeginMonteCarlo(ref);
@@ -640,10 +640,14 @@ TEST(JFMPlotDocumentTests, NativeCurvePublicationMatchesSelectionsAndSemilogWith
     JFMMonteCarloCurveOptions options;options.showFitted=false;options.semiLog=true;
     auto snapshot=JFMMonteCarloCurvesSnapshot(result,info,options,{90,70});
     ASSERT_EQ(snapshot->series.size(),2);EXPECT_EQ(snapshot->series.front().y,std::vector<double>{1e-5});
-    EXPECT_EQ(snapshot->legendEntries.size(),1);EXPECT_DOUBLE_EQ(snapshot->widthMm,90);
+    ASSERT_EQ(snapshot->legendEntries.size(),2);
+    EXPECT_EQ(snapshot->legendEntries[0].label,"Ideal");EXPECT_EQ(snapshot->legendEntries[1].label,"Noisy");
+    const auto acceptedAlpha=snapshot->series.back().style.color[3];
+    EXPECT_DOUBLE_EQ(snapshot->widthMm,90);
     options.showRejected=true;options.singleIteration=true;options.iteration=1;
     snapshot=JFMMonteCarloCurvesSnapshot(result,info,options,{90,70});
     ASSERT_EQ(snapshot->series.size(),2);EXPECT_EQ(snapshot->series.back().y,(std::vector<double>{3e-5,4e-5}));
+    EXPECT_LT(snapshot->series.back().style.color[3],acceptedAlpha);
 }
 TEST(JFMPlotDocumentTests, LegacyRawFigureMigratesRuntimeHandleKeysWithoutLosingStyles) {
     const double x[]={1,2,3},y[]={4,5,6};auto doc=CreateRef<JFMPlotDocument>();

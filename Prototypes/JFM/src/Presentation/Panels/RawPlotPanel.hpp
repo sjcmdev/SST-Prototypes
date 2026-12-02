@@ -42,10 +42,11 @@ namespace SST::Prototypes::JFM
 			WeakRef<CommandRegistry> commandRegistry,
 			WeakRef<UndoStack> undoStack,
 			std::string title = "Raw Plot",
-			bool visibleByDefault = true);
+			bool visibleByDefault = false);
 
 		[[nodiscard]] WindowDuplicate Duplicate() const override;
-		void RenderContent() override;
+		void Render() override;
+        void RenderContent() override;
 
 	private:
         friend struct JFMPlotSessionTestAccess;

@@ -1,0 +1,467 @@
+#include "Core/Testing/GuiTestHarness.hpp"
+#include "Core/Testing/GuiTestFileDialogs.hpp"
+#include "Core/App/Application.hpp"
+#include "Core/Presentation/EditorLayer.hpp"
+#include "Core/Presentation/Panels/WindowWorkspace.hpp"
+#include "Workspace/JFMWorkspaceStore.hpp"
+#include "Presentation/Panels/RawPlotPanel.hpp"
+#include "Presentation/Panels/ControlPanel.hpp"
+#include "Presentation/Panels/JFMImportDialogPanel.hpp"
+#include "Presentation/Panels/MonteCarloSettingsPanel.hpp"
+#include "Presentation/Panels/MonteCarloScatterPanel.hpp"
+#include "Presentation/JFMFitMonteCarloWidgets.hpp"
+#include "IO/JFMNativeDat.hpp"
+#include "IO/JFMProjectYamlSerializer.hpp"
+#include "Analysis/JFMFitEngine.hpp"
+#include <imgui_internal.h>
+#include <imgui_te_context.h>
+#include <implot.h>
+#include <implot_internal.h>
+#include <GLFW/glfw3.h>
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <thread>
+
+namespace SST { void SetupApplication(Application&); }
+namespace SST::Prototypes::JFM {
+// Reuse the existing test seam; application code and its normal setup stay unchanged.
+struct JFMPlotSessionTestAccess {
+    static void CloseImport(JFMImportDialogPanel& p) { p.m_Open=false;p.m_PreviewOpen=false; }
+    static ProjectHandle Staging(JFMImportDialogPanel& p) { return p.m_StagingProject; }
+    static auto Store(RawPlotPanel& p) { return p.m_Store; }
+    static auto Settings(RawPlotPanel& p) { return p.m_Settings; }
+    static void Clear(RawPlotPanel& p) { p.m_PlotAreas.clear(); }
+    static auto Documents(RawPlotPanel& p) {
+        std::vector<Ref<JFMPlotDocument>> out;
+        for (auto& area:p.m_PlotAreas) out.push_back(area.document);
+        return out;
+    }
+    static auto Documents(MonteCarloScatterPanel& p) {
+        std::vector<Ref<JFMPlotDocument>> out;
+        for(auto& group:p.m_Groups)for(auto& plot:group.plots)out.push_back(plot.document);
+        return out;
+    }
+    static std::size_t ScatterCount(MonteCarloScatterPanel& p) {
+        std::size_t n=0; for(auto& g:p.m_Groups)n+=g.plots.size(); return n;
+    }
+};
+}
+using namespace SST;
+using namespace SST::Prototypes::JFM;
+namespace {
+std::filesystem::path HzbDirectory() {
+    const char* directory=std::getenv("SST_JFM_GUI_HZB");
+    if(!directory)throw std::runtime_error("Set SST_JFM_GUI_HZB to the 16 original HZB .dat files");
+    return std::filesystem::u8path(directory);
+}
+std::vector<JFMCharacteristic> Hzb() {
+    std::vector<Path> paths;
+    for(auto& entry:std::filesystem::directory_iterator(HzbDirectory()))
+        if(entry.path().extension()==".dat")paths.push_back(Path::FromResolved(entry.path()));
+    std::sort(paths.begin(),paths.end(),[](const Path& a,const Path& b){return a.Native()<b.Native();});
+    JFMImportOptions options;options.seriesLayout="single";
+    auto imported=ImportNativeDat(paths,options,{});
+    if(!imported)throw std::runtime_error(imported.Error().userMessage);
+    return std::move(imported.Value().characteristics);
+}
+ImGuiWindow* Window(const char* prefix) {
+    for(auto* w:GImGui->Windows)
+        if(w->Active && !(w->Flags&ImGuiWindowFlags_ChildWindow) && std::string_view(w->Name).find(prefix)!=std::string_view::npos)return w;
+    return nullptr;
+}
+ImGuiID Item(ImGuiTestContext* ctx,const char* label) {
+    std::vector<ImGuiID> windows;
+    const auto current=ctx->GetRef().ID;
+    if(auto* w=ImGui::FindWindowByID(current);w && w->Active)windows.push_back(current);
+    for(auto* w:GImGui->Windows)if(w->Active && w->ID!=current)windows.push_back(w->ID);
+    for(auto id:windows) {
+        ImGuiTestItemList items;ctx->GatherItems(&items,id);
+        for(auto& item:items)
+            if(std::string_view(item.DebugLabel)==label || (item.ParentID && item.ID==ImHashStr(label,0,item.ParentID)))return item.ID;
+    }
+    return 0;
+}
+void Click(ImGuiTestContext* ctx,const char* label) {
+    const auto id=Item(ctx,label);IM_CHECK_NE(id,0u);ctx->ItemClick(id);ctx->Yield(3);
+}
+void Chrome(ImGuiTestContext* ctx,const char* name,int slot) {
+    auto* w=ImGui::FindWindowByName(name);IM_CHECK(w!=nullptr);if(!w)return;ctx->WindowFocus(w->ID);ctx->Yield(2);
+    IM_CHECK(w->DockNode==nullptr);const auto bar=w->TitleBarRect();
+    ctx->MouseMoveToPos({bar.Max.x-(slot+.5f)*bar.GetHeight(),bar.GetCenter().y});ctx->MouseClick();ctx->Yield(4);
+}
+void Choose(ImGuiTestContext* ctx,const char* combo,const char* value) {
+    Click(ctx,combo);if(!ctx->IsError())Click(ctx,value);
+}
+void Wait(ImGuiTestContext* ctx,const std::function<bool()>& done,int seconds=90) {
+    const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(seconds);
+    while(!ctx->IsError() && !done() && std::chrono::steady_clock::now()<end) {
+        ctx->Yield();std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    IM_CHECK(done());
+}
+struct Fixture {
+    Application& app;
+    GLFWwindow* native=glfwGetCurrentContext();
+    Ref<RawPlotPanel> raw;
+    Ref<JFMImportDialogPanel> import;
+    WindowLayout initialLayout;
+    Ref<JFMWorkspaceStore> store;
+    Ref<JFMUserSettingsStore> settings;
+    ProjectHandle project=InvalidProjectHandle;
+    CharacteristicId id=InvalidCharacteristicId;
+    std::vector<CharacteristicId> ids;
+    JFMCharacteristicRef RefId() const { return {project,id}; }
+    void Reset(std::vector<JFMCharacteristic> curves) {
+        JFMPlotSessionTestAccess::Clear(*raw);
+        store->ResetProject("JFM owner remarks QA");project=store->GetActiveProjectHandle();
+        const auto series=store->AddSeries("QA input");
+        ids=store->AddCharacteristics(std::move(curves),series.id);
+        id=ids.front();store->SelectCharacteristic(id);
+        auto config=settings->GetSnapshot().fitMonteCarlo;
+        config.preferGpu=false;config.useCpuWithGpu=false;config.saveSamples=false;
+        config.monteCarloSamples=128;config.fitMethod="lm";
+        settings->SetFitMonteCarloSettings(config);
+        settings->SetAutoRangeAnalysis(false,false);
+        GuiTests::SetFileDialogAnswers({});
+    }
+    void Select(double temperature) {
+        for(auto& info:store->GetProjectSnapshot().characteristics)
+            if(info.temperatureK && std::abs(*info.temperatureK-temperature)<.1) { id=info.id;store->SelectCharacteristic(id);return; }
+        throw std::runtime_error("Missing requested fixture temperature");
+    }
+    void Show(ImGuiTestContext* ctx,const char* title) {
+        Ref<EditorWindow> panel;
+        for(auto& entry:app.GetEditorLayer().PanelsForTesting())
+            if(auto w=std::dynamic_pointer_cast<EditorWindow>(entry.panel);w && w->GetTitle()==title)panel=w;
+        if(std::string_view(title)=="Raw Plot") {
+            if(!Window("Raw Plot ")) {app.GetEventBusRef()->Queue(PlotRequested{project,{},{}});ctx->Yield(6);}
+            auto* plot=Window("Raw Plot ");
+            for(auto& window:app.GetEditorLayer().GetWindows()->Windows())if(window->ImGuiName()==plot->Name)panel=window;
+        }
+        if(!panel)throw std::runtime_error(std::string("Missing panel: ")+title);
+        if(!panel->IsVisible())ctx->MenuClick((std::string("//##MainMenuBar/View/")+title).c_str());
+        auto state=panel->GetState();state.visible=true;state.dockId=0;state.x=40;state.y=50;state.width=1250;state.height=680;
+        panel->ApplyState(state);
+        (void)app.GetEditorLayer().GetWindows()->Apply({WindowAction::Float,panel->GetId()});
+        ctx->Yield(6);auto* window=ImGui::FindWindowByName(panel->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)return;ctx->WindowFocus(window->ID);ctx->SetRef(window->ID);ctx->Yield(2);
+    }
+    void Stage(ImGuiTestContext* ctx,std::vector<Path> paths) {
+        GuiTests::SetFileDialogAnswers(std::move(paths));
+        ctx->MenuClick("//##MainMenuBar/File/Import/Files...");ctx->Yield(6);
+        auto* dialog=Window("Import Data");IM_CHECK(dialog!=nullptr);if(!dialog)return;
+        ctx->WindowFocus(dialog->ID);ctx->SetRef(dialog->ID);
+        Choose(ctx,"###Series layout","single");
+        Click(ctx,"Data range & prefit");
+        Wait(ctx,[&]{project=JFMPlotSessionTestAccess::Staging(*import);return project!=InvalidProjectHandle && !store->GetProjectSnapshot(project).characteristics.empty() && !store->IsImportRunning(project);});
+        ids.clear();for(const auto& info:store->GetProjectSnapshot(project).characteristics)ids.push_back(info.id);
+        if(ids.empty())return;id=ids.front();store->SetSelectedCharacteristics(project,ids,id);ctx->Yield(3);
+    }
+    void Prefit(ImGuiTestContext* ctx) {
+        Show(ctx,"Control Panel");const auto previous=store->GetPrefitCurve(RefId());Click(ctx,"Prefit");
+        Wait(ctx,[&]{auto s=store->GetPrefitState(RefId());return s && s->status!="running" && s->status!="not_started" && (s->status=="failed" || store->GetPrefitCurve(RefId())!=previous);});
+        const auto state=store->GetPrefitState(RefId());IM_CHECK(state.has_value());
+        if(state) {ctx->LogInfo("prefit: %s model=%s",state->status.c_str(),state->modelId.c_str());IM_CHECK_EQ(state->status,"completed");}
+    }
+    void Fit(ImGuiTestContext* ctx) {
+        const auto previous=store->GetFitCurve(RefId());Click(ctx,"Fit");
+        Wait(ctx,[&]{auto s=store->GetFitState(RefId());return s && s->status!="running" && s->status!="not_started" && (s->status=="failed" || store->GetFitCurve(RefId())!=previous);});
+        const auto fit=store->GetFitState(RefId());IM_CHECK(fit.has_value());
+        if(fit) {
+            ctx->LogInfo("fit: %s method=%s stop=%s chi2=%.12g accepted=%d converged=%d flat=%d",fit->status.c_str(),fit->fitMethod.c_str(),fit->stopReason.c_str(),fit->reducedChiSquared,fit->accepted,fit->converged,fit->flatDirections);
+            IM_CHECK_EQ(fit->status,"completed");IM_CHECK(std::isfinite(fit->reducedChiSquared));IM_CHECK(!fit->stopReason.empty());
+        }
+    }
+    void MC(ImGuiTestContext* ctx,bool gpu=false,bool fixtureOnly=false) {
+        auto config=settings->GetSnapshot().fitMonteCarlo;config.preferGpu=gpu;settings->SetFitMonteCarloSettings(config);
+        if(fixtureOnly)app.GetEventBusRef()->Queue(MonteCarloRequested{project,{id}});
+        else {Show(ctx,"MC Settings");Click(ctx,"Restore");Click(ctx,"Perform MC selected");if(ctx->IsError())return;}
+        Wait(ctx,[&]{auto s=store->GetMonteCarloState(RefId());return s && s->status!="running" && s->status!="not_started";});
+        const auto state=store->GetMonteCarloState(RefId());IM_CHECK(state.has_value());
+        if(state) {
+            ctx->LogInfo("MC: %s backend=%s accepted=%d/%d converged=%d time_ms=%.3f",state->status.c_str(),state->backend.c_str(),state->acceptedCount,state->sampleCount,state->convergedCount,state->totalMilliseconds);
+            IM_CHECK_EQ(state->status,"completed");IM_CHECK_EQ(state->sampleCount,128);
+        }
+        const auto result=store->GetMonteCarloResult(RefId());IM_CHECK(result!=nullptr);
+        if(result)IM_CHECK_EQ(result->samples.size(),128u);
+    }
+};
+std::vector<JFMCharacteristic> Scaps(bool light) {
+    std::vector<JFMCharacteristic> curves;
+    for(auto& entry:std::filesystem::directory_iterator(std::filesystem::path(SST_JFM_GUI_FIXTURES)/"scaps-gold1")) {
+        if(entry.path().extension()!=".tsv" || (entry.path().filename().string().find("-light-")!=std::string::npos)!=light)continue;
+        JFMCharacteristic curve;curve.info.name=entry.path().stem().string();curve.info.sourcePath=Path::FromResolved(entry.path());
+        curve.info.temperatureK=std::stod(curve.info.name.substr(curve.info.name.find("-T")+2));
+        curve.info.columns={{"voltage","V","voltage"},{"current","A","current"}};
+        std::ifstream input(entry.path());std::string header;std::getline(input,header);
+        double v,i;while(input>>v>>i) {curve.data.voltage.push_back(v);curve.data.current.push_back(i);}
+        if(curve.data.voltage.empty())throw std::runtime_error("Empty SCAPS fixture");
+        curves.push_back(std::move(curve));
+    }
+    return curves;
+}
+void Register(ImGuiTestEngine* engine,Application& app) {
+    // The batch waits have real 240 s deadlines; the harness clock advances at 60 Hz offscreen.
+    ImGuiTestEngine_GetIO(engine).ConfigWatchdogKillTest=3600;
+    ImGuiTestEngine_GetIO(engine).ConfigWatchdogKillApp=3900;
+    auto f=std::make_shared<Fixture>(Fixture{app});
+    for(auto& entry:app.GetEditorLayer().PanelsForTesting())
+        { if(auto raw=std::dynamic_pointer_cast<RawPlotPanel>(entry.panel))f->raw=raw;
+          if(auto p=std::dynamic_pointer_cast<JFMImportDialogPanel>(entry.panel))f->import=p; }
+    if(!f->raw)throw std::runtime_error("Normal setup has no RawPlotPanel");
+    f->initialLayout=app.GetEditorLayer().GetWindows()->CaptureLayout();
+    f->store=JFMPlotSessionTestAccess::Store(*f->raw);f->settings=JFMPlotSessionTestAccess::Settings(*f->raw);
+    auto add=[&](const char* name,ImFuncPtr(ImGuiTestTestFunc) body,bool reset=true) {
+        auto* test=IM_REGISTER_TEST(engine,"JFM",name);
+        test->TestFunc=[f,body,reset](ImGuiTestContext* ctx) {
+            Wait(ctx,[&]{const auto selected=f->store->GetSelectedCharacteristicRecord();return selected && selected->data && !selected->data->voltage.empty() && !f->store->IsImportRunning();});
+            if(reset) {
+                f->Reset(Hzb());ctx->Yield(6);
+                const auto restored=f->app.GetEditorLayer().GetWindows()->LoadLayout(f->initialLayout);
+                IM_CHECK(restored.HasValue());ctx->Yield(3);
+            } else ctx->Yield(6);
+            IM_CHECK_EQ(glfwGetWindowAttrib(f->native,GLFW_VISIBLE),GLFW_FALSE);
+            body(ctx);
+        };
+        test->TeardownFunc=[f](ImGuiTestContext* ctx) {ctx->PopupCloseAll();JFMPlotSessionTestAccess::CloseImport(*f->import);ctx->Yield(2);};
+    };
+    add("JFM_11_StartupProjectArgument",[f](ImGuiTestContext* ctx) {
+        // --open is forwarded by the shared harness to the real Application constructor.
+        const auto p=f->store->GetProjectSnapshot();IM_CHECK_EQ(p.name,"JFM startup fixture");IM_CHECK_EQ(p.characteristics.size(),16u);
+        const auto record=f->store->GetSelectedCharacteristicRecord();IM_CHECK(record.has_value());
+        if(record) {IM_CHECK(record->data!=nullptr);IM_CHECK_GT(record->data->voltage.size(),100u);}
+    },false);
+    add("JFM_01_HzbSelectionAndVisibleXAxis",[f](ImGuiTestContext* ctx) {
+        f->Select(181);f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");
+        IM_CHECK_EQ(f->store->GetSelectedCharacteristic()->info.temperatureK.value_or(0),181.);
+        bool axis=false;
+        for(const auto& doc:JFMPlotSessionTestAccess::Documents(*f->raw)) {
+            const auto snapshot=doc->Snapshot();if(snapshot->series.empty())continue;
+            axis=true;IM_CHECK(!snapshot->xTicks.empty());IM_CHECK(snapshot->spec.x.label.find("V")!=std::string::npos);
+            for(const auto& tick:snapshot->xTicks)IM_CHECK(!tick.label.empty());
+        }
+        auto* raw=Window("Raw Plot ");IM_CHECK(raw!=nullptr);if(raw)IM_CHECK_LE(raw->InnerRect.Max.y,768.f);
+        IM_CHECK(axis);
+    });
+    add("JFM_02_CloseRawKeepsDockAndPlot",[f](ImGuiTestContext* ctx) {
+        f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");
+        auto* plot=Window("Raw Plot ");IM_CHECK(plot!=nullptr);if(!plot)return;
+        const std::string name=plot->Name;
+        Chrome(ctx,name.c_str(),0);ctx->Yield(5);IM_CHECK(!f->raw->IsVisible());
+        bool tree=false;for(auto& panel:f->app.GetEditorLayer().GetWindows()->Windows())if(panel->GetTitle()=="Project Tree")tree=panel->IsVisible();IM_CHECK(tree);IM_CHECK(Window("Raw Plot ")!=nullptr);
+        const auto dock=ImGui::DockBuilderGetNode(WindowWorkspace::MainDockId);IM_CHECK(dock!=nullptr);
+        f->Show(ctx,"Raw Plot");plot=Window("Raw Plot ");IM_CHECK(plot!=nullptr);const auto dockId=plot?plot->DockId:0;
+        for(int i=0;i<20;++i) {ctx->Yield();auto* next=Window("Raw Plot ");IM_CHECK(next!=nullptr);if(next)IM_CHECK_EQ(next->DockId,dockId);}
+    });
+    add("JFM_02_SharedPlotActionsRemainAvailable",[f](ImGuiTestContext* ctx) {
+        f->Show(ctx,"Raw Plot");
+        for(const auto* action:{"+ Empty Plot","Plot Selection","Plot Series","Plot Group"})IM_CHECK_NE(Item(ctx,action),0u);
+        Click(ctx,"Plot Series");
+        const auto docs=JFMPlotSessionTestAccess::Documents(*f->raw);IM_CHECK(!docs.empty());
+        bool series=false;for(auto& doc:docs)series|=!doc->Snapshot()->series.empty();IM_CHECK(series);
+        // Owner asked to retire the app-specific control panel after migrating its actions.
+        IM_CHECK(!f->raw->IsVisible());
+    });
+    add("JFM_03_LMAndNMOnT181",[f](ImGuiTestContext* ctx) {
+        f->Select(181);f->Show(ctx,"Control Panel");IM_CHECK_EQ(f->settings->GetSnapshot().fitMonteCarlo.fitMethod,"lm");
+        f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;
+        const auto lm=f->store->GetFitState(f->RefId());Choose(ctx,"###Fit method","NM");IM_CHECK_EQ(f->settings->GetSnapshot().fitMonteCarlo.fitMethod,"nm");f->Fit(ctx);
+        const auto nm=f->store->GetFitState(f->RefId());IM_CHECK(lm && nm);
+        if(lm && nm) {IM_CHECK(nm->fitMethod.find("NM")!=std::string::npos);IM_CHECK(std::abs(lm->reducedChiSquared-nm->reducedChiSquared)<=std::max(1e-12,std::abs(lm->reducedChiSquared)*1e-6));}
+    });
+    add("JFM_03_PrefitCurveIsRendered",[f](ImGuiTestContext* ctx) {
+        f->Select(181);f->Prefit(ctx);if(ctx->IsError())return;
+        const auto scope=ImHashStr("Prefit",0,ImHashStr("##jfm_overlay_settings",0,ctx->GetRef().ID));
+        ctx->ItemCheck(ImHashStr("##show",0,scope));ctx->ItemUncheck(ImHashStr("##range",0,scope));ctx->Yield(3);
+        IM_CHECK(f->settings->GetSnapshot().showPrefitCurves);IM_CHECK(!f->settings->GetSnapshot().prefitCurvesFitRangeOnly);
+        f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");bool prefit=false;
+        for(const auto& doc:JFMPlotSessionTestAccess::Documents(*f->raw))
+            for(const auto& series:doc->Snapshot()->series) {
+                const auto curve=f->store->GetPrefitCurve(f->RefId());
+                std::vector<double> x,y;
+                if(curve)for(std::size_t n=0;n<curve->voltage.size();++n)
+                    if(std::isfinite(curve->voltage[n]) && std::isfinite(curve->current[n]) && curve->current[n]>0) {x.push_back(curve->voltage[n]);y.push_back(curve->current[n]);}
+                prefit|=curve && ((series.x==curve->voltage && series.y==curve->current) || (!x.empty() && series.x==x && series.y==y));
+            }
+        IM_CHECK(prefit);
+    });
+    add("JFM_03_ExtendedLMAndNMOnT181",[f](ImGuiTestContext* ctx) {
+        f->Select(181);f->Show(ctx,"Control Panel");Choose(ctx,"###Model","SD-RsRsh-alpha-Rsh2");
+        ctx->ItemInputValue(Item(ctx,"###Lower index"),9);ctx->ItemInputValue(Item(ctx,"###Upper index"),92);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;
+        const auto lm=f->store->GetFitState(f->RefId());Choose(ctx,"###Fit method","NM");IM_CHECK_EQ(f->settings->GetSnapshot().fitMonteCarlo.fitMethod,"nm");f->Fit(ctx);
+        const auto nm=f->store->GetFitState(f->RefId());IM_CHECK(lm && nm);
+        if(lm && nm) {IM_CHECK(lm->accepted);IM_CHECK(nm->accepted);IM_CHECK(std::abs(lm->reducedChiSquared-nm->reducedChiSquared)<=std::max(1e-12,std::abs(lm->reducedChiSquared)*1e-6));}
+    });
+    add("JFM_04_CurveLegendAndRejectedSwitch",[f](ImGuiTestContext* ctx) {
+        f->Select(247);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx,false,true);if(ctx->IsError())return;
+        f->Show(ctx,"Monte Carlo");Click(ctx,"Curves");Click(ctx,"Add selected");
+        // The label owns the ID scope; the checkbox itself keeps a hidden label.
+        ctx->ItemCheck("**/Show rejected (dimmed)/##value");ctx->Yield(3);
+        bool ideal=false,noisy=false,fitted=false;
+        for(int i=0;i<ImPlot::GetCurrentContext()->Plots.GetBufSize();++i) {
+            auto* p=ImPlot::GetCurrentContext()->Plots.GetByIndex(i);
+            for(int j=0;j<p->Items.GetLegendCount();++j) {
+                const std::string_view label=p->Items.GetLegendLabel(j);
+                ideal|=label=="Ideal";noisy|=label=="Noisy";fitted|=label=="Fitted";
+            }
+        }
+        IM_CHECK(ideal);IM_CHECK(noisy);IM_CHECK(fitted);
+        const auto result=f->store->GetMonteCarloResult(f->RefId());
+        const auto n=std::count_if(result->samples.begin(),result->samples.end(),[](auto& s){return !s.accepted;});
+        ctx->LogInfo("rejected_samples=%d; dimming needs a rejected-sample fixture when zero",int(n));
+    });
+    add("JFM_04_T247Cpu128Counters",[f](ImGuiTestContext* ctx) {
+        f->Select(247);f->Show(ctx,"Control Panel");Choose(ctx,"###Model","SD-RsRsh-alpha-Rsh2");ctx->ItemInputValue(Item(ctx,"###Lower index"),9);ctx->ItemInputValue(Item(ctx,"###Upper index"),92);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx);
+    });
+    add("JFM_04_SaveAsReopensFitAndMcHistory",[f](ImGuiTestContext* ctx) {
+        f->Select(247);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx,false,true);if(ctx->IsError())return;
+        const auto path=Path::FromResolved(std::filesystem::current_path()/"roundtrip.jfm.yaml");
+        GuiTests::SetFileDialogAnswers({path});ctx->MenuClick("//##MainMenuBar/File/Save Project As...");
+        Wait(ctx,[&]{return std::filesystem::exists(path.Native()) && !f->store->IsDirty(f->project);});
+        auto reopened=path.Native();reopened.replace_filename("reopened.jfm.yaml");
+        std::filesystem::copy_file(path.Native(),reopened,std::filesystem::copy_options::overwrite_existing);
+        GuiTests::SetFileDialogAnswers({Path::FromResolved(reopened)});ctx->MenuClick("//##MainMenuBar/File/Open Project...");
+        Wait(ctx,[&]{return f->store->GetActiveProjectHandle()!=f->project && f->store->GetProjectPath()==std::optional<Path>{Path::FromResolved(reopened)};});
+        f->project=f->store->GetActiveProjectHandle();
+        Wait(ctx,[&]{return f->store->GetMonteCarloResult(f->RefId())!=nullptr;});
+        const auto p=f->store->GetProjectSnapshot();IM_CHECK(!p.fitRuns.empty());IM_CHECK(!p.monteCarloRuns.empty());
+        IM_CHECK(f->store->GetFitState(f->RefId()).has_value());IM_CHECK(f->store->GetMonteCarloResult(f->RefId())!=nullptr);
+    });
+    add("JFM_05_ScatterAxesAndExport",[f](ImGuiTestContext* ctx) {
+        f->Select(247);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx,false,true);if(ctx->IsError())return;
+        f->Show(ctx,"Monte Carlo");Click(ctx,"Scatter");Click(ctx,"Plot all MC");
+        std::size_t count=0;for(auto& e:f->app.GetEditorLayer().PanelsForTesting())if(auto p=std::dynamic_pointer_cast<MonteCarloScatterPanel>(e.panel))count=JFMPlotSessionTestAccess::ScatterCount(*p);
+        IM_CHECK_GE(count,2u);bool axis=false;
+        for(auto& e:f->app.GetEditorLayer().PanelsForTesting())if(auto panel=std::dynamic_pointer_cast<MonteCarloScatterPanel>(e.panel))
+            for(const auto& doc:JFMPlotSessionTestAccess::Documents(*panel)) {
+                const auto snapshot=doc->Snapshot();if(snapshot->series.empty())continue;
+                axis=true;IM_CHECK(!snapshot->xTicks.empty());IM_CHECK(!snapshot->yTicks.empty());
+                IM_CHECK_GT(snapshot->ranges.maxY-snapshot->ranges.minY,0.);IM_CHECK(snapshot->spec.legend.outside);
+            }
+        IM_CHECK(axis);const auto out=std::filesystem::current_path()/"scatter-export";std::filesystem::create_directories(out);
+        GuiTests::SetFileDialogAnswers({Path::FromResolved(out)});Click(ctx,"Save all MC data");
+        bool tsv=false;for(auto& e:std::filesystem::recursive_directory_iterator(out))if(e.path().extension()==".tsv")tsv|=e.file_size()>100;IM_CHECK(tsv);
+        GuiTests::SetFileDialogAnswers({Path::FromResolved(out)});Click(ctx,"Save all MC plots");
+        Wait(ctx,[&]{for(auto& e:std::filesystem::recursive_directory_iterator(out))if(e.path().extension()==".png" && e.file_size()>100)return true;return false;});
+    });
+    add("JFM_06_AutoPrefitHzbAllTemperatures",[f](ImGuiTestContext* ctx) {
+        std::vector<Path> paths;for(auto& e:std::filesystem::directory_iterator(HzbDirectory()))if(e.path().extension()==".dat")paths.push_back(Path::FromResolved(e.path()));
+        f->Stage(ctx,std::move(paths));if(ctx->IsError())return;Click(ctx,"Auto-detect model");
+        Wait(ctx,[&]{for(auto id:f->ids) {auto s=f->store->GetPrefitState({f->project,id});if(!s || s->status=="running" || s->status=="not_started")return false;}return true;},240);
+        int completed=0,extended=0;for(auto id:f->ids)if(auto p=f->store->GetPrefitState({f->project,id})) {completed+=p->status=="completed";extended+=p->modelId.find("alpha")!=std::string::npos;ctx->LogInfo("id=%llu %s %s %.6g..%.6g",id,p->status.c_str(),p->modelId.c_str(),p->fitRange.lowerVoltage,p->fitRange.upperVoltage);}
+        IM_CHECK_EQ(f->ids.size(),16u);IM_CHECK_GE(completed,14);IM_CHECK_GE(extended,13);IM_CHECK_LE(extended,14);
+    });
+    add("JFM_07_ScapsAutoPrefit",[f](ImGuiTestContext* ctx) {
+        auto curves=Scaps(false);auto light=Scaps(true);curves.insert(curves.end(),std::make_move_iterator(light.begin()),std::make_move_iterator(light.end()));f->Reset(std::move(curves));
+        std::vector<Path> paths;for(auto& e:std::filesystem::directory_iterator(std::filesystem::path(SST_JFM_GUI_FIXTURES)/"scaps-gold1"))if(e.path().extension()==".tsv")paths.push_back(Path::FromResolved(e.path()));
+        f->Stage(ctx,std::move(paths));if(ctx->IsError())return;Click(ctx,"Auto-detect model");
+        Wait(ctx,[&]{for(auto id:f->ids) {auto s=f->store->GetPrefitState({f->project,id});if(!s || s->status=="running" || s->status=="not_started")return false;}return true;},240);
+        IM_CHECK_EQ(f->ids.size(),32u);for(auto id:f->ids) {auto s=f->store->GetPrefitState({f->project,id});IM_CHECK(s && s->status=="completed");if(s)IM_CHECK_LT(s->fitRange.lowerVoltage,s->fitRange.upperVoltage);}
+    });
+    add("JFM_08_LightIscShiftAndMcAcceptance",[f](ImGuiTestContext* ctx) {
+        f->Reset(Scaps(true));f->Select(300);f->Show(ctx,"Control Panel");Choose(ctx,"###Model","SD-RsRsh-I_ph");Choose(ctx,"###Objective","isc_shift");f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;
+        const auto fit=f->store->GetFitState(f->RefId());IM_CHECK(fit && fit->objective.shift>0);
+        const auto curve=f->store->GetFitCurve(f->RefId());IM_CHECK(curve!=nullptr);bool fourthQuadrant=false;
+        if(curve)for(std::size_t n=0;n<curve->voltage.size();++n)fourthQuadrant|=curve->voltage[n]>0 && curve->current[n]<0;
+        IM_CHECK(fourthQuadrant);f->MC(ctx);
+        const auto state=f->store->GetMonteCarloState(f->RefId());if(state)IM_CHECK_GE(state->acceptedCount,127);
+    });
+    add("JFM_09_Gpu128ReportsActualBackend",[f](ImGuiTestContext* ctx) {
+        f->Select(247);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx,true);
+        const auto state=f->store->GetMonteCarloState(f->RefId());if(state)IM_CHECK(state->backend.find("gpu")!=std::string::npos || state->backend.find("cuda")!=std::string::npos);
+    });
+    add("JFM_10_PrefitKeepsFramesResponsive",[f](ImGuiTestContext* ctx) {
+        f->Select(181);f->Show(ctx,"Control Panel");const auto start=std::chrono::steady_clock::now();Click(ctx,"Prefit");
+        double worst=0;int frames=0;
+        while(std::chrono::steady_clock::now()-start<std::chrono::seconds(90)) {
+            const auto before=std::chrono::steady_clock::now();ctx->Yield();worst=std::max(worst,std::chrono::duration<double>(std::chrono::steady_clock::now()-before).count());++frames;
+            const auto p=f->store->GetPrefitState(f->RefId());if(p && p->status!="running" && p->status!="not_started")break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        ctx->LogInfo("elapsed_s=%.3f frames=%d worst_yield_s=%.3f; no historical baseline",std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count(),frames,worst);
+        IM_CHECK_LT(worst,1.);IM_CHECK_GT(frames,1);const auto p=f->store->GetPrefitState(f->RefId());IM_CHECK(p && p->status=="completed");
+    });
+    add("JFM_12_DragRetainsScrollbarAndResizeCursor",[f](ImGuiTestContext* ctx) {
+        f->Stage(ctx,{Path::FromResolved(HzbDirectory()/"ivd_HZB25_T181_L0.dat")});if(ctx->IsError())return;
+        const auto id=Item(ctx,"###Scroll out");IM_CHECK_NE(id,0u);const auto info=ctx->ItemInfo(id);
+        auto* child=info.Window;IM_CHECK(child!=nullptr);if(!child)return;
+        ctx->MouseMove(id);ctx->Yield();IM_CHECK_EQ(ImGui::GetMouseCursor(),ImGuiMouseCursor_ResizeEW);
+        const bool scrollbar=child->ScrollbarY;const auto before=child->ScrollMax.y;
+        ctx->MouseDown();ctx->MouseMoveToPos({info.RectFull.GetCenter().x+30,info.RectFull.GetCenter().y});ctx->Yield(4);
+        IM_CHECK_EQ(child->ScrollbarY,scrollbar);IM_CHECK_EQ(child->ScrollMax.y,before);ctx->MouseUp();
+
+    });
+    add("JFM_13_CloseChildPlot",[f](ImGuiTestContext* ctx) {
+        f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");auto* plot=Window("Raw Plot ");IM_CHECK(plot!=nullptr);
+        if(!plot)return;const std::string name=plot->Name;
+        for(auto& panel:f->app.GetEditorLayer().GetWindows()->Windows())if(panel->ImGuiName()==name)(void)f->app.GetEditorLayer().GetWindows()->Apply({WindowAction::Float,panel->GetId()});
+        ctx->Yield(4);Chrome(ctx,name.c_str(),0);ctx->Yield(4);
+        IM_CHECK(Window(name.c_str())==nullptr);IM_CHECK(!f->raw->IsVisible());bool tree=false;for(auto& panel:f->app.GetEditorLayer().GetWindows()->Windows())if(panel->GetTitle()=="Project Tree")tree=panel->IsVisible();IM_CHECK(tree);
+    });
+    add("JFM_14_ImportLabelsUseLeftColumn",[f](ImGuiTestContext* ctx) {
+        GuiTests::SetFileDialogAnswers({Path::FromResolved(HzbDirectory()/"ivd_HZB25_T181_L0.dat")});ctx->MenuClick("//##MainMenuBar/File/Import/Files...");ctx->Yield(8);if(ctx->IsError())return;
+        for(const char* label:{"Parser","Name pattern","Placement"}) {
+            const auto id=Item(ctx,(std::string("###")+label).c_str());IM_CHECK_NE(id,0u);
+            bool row=false;for(int i=0;i<GImGui->Tables.GetMapSize();++i)if(auto* table=GImGui->Tables.TryGetMapData(i);table && table->ColumnsCount==2 && table->ID==ImHashStr((std::string(label)+"##row").c_str(),0,ctx->ItemInfo(id).ParentID)) {row=true;IM_CHECK_LT(table->Columns[0].MaxX,table->Columns[1].MaxX);}
+            IM_CHECK(row);
+        }
+        Click(ctx,"Cancel");
+    });
+    add("JFM_15_BoundsHaveRoomAndPhysicalUnits",[f](ImGuiTestContext* ctx) {
+        f->Show(ctx,"Control Panel");bool tableFound=false;
+        for(int i=0;i<GImGui->Tables.GetMapSize();++i)if(auto* t=GImGui->Tables.TryGetMapData(i);t && t->ColumnsCount==4 && t->LastFrameActive>=GImGui->FrameCount-2 && t->ID==ImHashStr("##jfm_control_solver_params",0,ctx->GetRef().ID)) {
+            tableFound=true;IM_CHECK_GE(t->Columns[2].WidthGiven,220.f);IM_CHECK_GE(t->Columns[3].WidthGiven,220.f);
+        }
+        IM_CHECK(tableFound);const auto info=f->store->GetSelectedCharacteristic()->info;
+        IM_CHECK(JFMParameterLabel("Rs",&info).find("input")==std::string::npos);IM_CHECK(JFMParameterLabel("Rsh",&info).find("input")==std::string::npos);
+        const auto before=f->settings->GetSnapshot().fitMonteCarlo.fitMaxIterations;
+        ctx->ItemInputValue(Item(ctx,"###Fit iterations"),500);ctx->Yield(3);IM_CHECK_EQ(f->settings->GetSnapshot().fitMonteCarlo.fitMaxIterations,500);IM_CHECK_NE(before,500);
+    });
+    add("JFM_16_MaximizeRestorePinAndLayoutFile",[f](ImGuiTestContext* ctx) {
+        f->Show(ctx,"Raw Plot");auto windows=f->app.GetEditorLayer().GetWindows();
+        Ref<EditorWindow> shared;
+        for(auto& w:windows->Windows())if(w->ImGuiName()==Window("Raw Plot ")->Name)shared=w;
+        IM_CHECK(shared!=nullptr);if(!shared)return;const auto before=shared->GetState();
+        Chrome(ctx,shared->ImGuiName().c_str(),2);ctx->Yield(3);IM_CHECK_EQ(int(shared->GetState().mode),int(WindowMode::Maximized));
+        Chrome(ctx,shared->ImGuiName().c_str(),2);ctx->Yield(3);IM_CHECK_EQ(int(shared->GetState().mode),int(before.mode));
+        Chrome(ctx,shared->ImGuiName().c_str(),1);ctx->Yield(2);IM_CHECK_NE(shared->GetState().pinned,before.pinned);
+        const auto saved=shared->GetState();const auto path=std::filesystem::current_path()/"workspace.ini";
+        IM_CHECK(windows->SaveProjectSession(path,windows->CaptureProjectSession()).HasValue());
+        (void)windows->Apply({WindowAction::Pin,shared->GetId()});IM_CHECK(windows->LoadProjectSession(path).HasValue());ctx->Yield(3);IM_CHECK_EQ(shared->GetState().pinned,saved.pinned);
+    });
+    add("JFM_17_PrefitStatusWithoutModal",[f](ImGuiTestContext* ctx) {
+        f->Show(ctx,"Control Panel");Click(ctx,"Prefit");bool sawRunning=false,modalSeen=false;
+        Wait(ctx,[&]{const auto p=f->store->GetPrefitState(f->RefId());sawRunning|=p && p->status=="running";modalSeen|=ImGui::GetTopMostPopupModal()!=nullptr;return p && p->status!="running" && p->status!="not_started";});
+        IM_CHECK(sawRunning);IM_CHECK(!modalSeen);IM_CHECK(f->store->GetPrefitState(f->RefId())->status=="completed");
+    });
+    add("JFM_18_ImportOnlyOnRequest",[f](ImGuiTestContext* ctx) {
+        IM_CHECK(Window("Import Data")==nullptr);
+        GuiTests::SetFileDialogAnswers({Path::FromResolved(HzbDirectory()/"ivd_HZB25_T181_L0.dat")});ctx->MenuClick("//##MainMenuBar/File/Import/Files...");ctx->Yield(8);if(ctx->IsError())return;
+        IM_CHECK(Window("Import Data")!=nullptr);Click(ctx,"Cancel");ctx->Yield(3);IM_CHECK(Window("Import Data")==nullptr);
+    });
+    add("JFM_19_ToolbarActionChangesPlotModel",[f](ImGuiTestContext* ctx) {
+        f->Show(ctx,"Raw Plot");Click(ctx,"+ Empty Plot");const auto before=JFMPlotSessionTestAccess::Documents(*f->raw).size();Click(ctx,"Plot Selection");
+        const auto after=JFMPlotSessionTestAccess::Documents(*f->raw);IM_CHECK_GT(after.size(),before);
+        bool series=false;for(auto& doc:after)series|=!doc->Snapshot()->series.empty();IM_CHECK(series);
+    });
+    add("JFM_20_RangeChangeAutomaticallyRefits",[f](ImGuiTestContext* ctx) {
+        f->Select(181);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;
+        const auto before=f->store->GetFitCurve(f->RefId());Click(ctx,"###Auto fit after range change");
+        ctx->ItemInputValue(Item(ctx,"###Lower index"),20);ctx->Yield(3);
+        Wait(ctx,[&]{auto curve=f->store->GetFitCurve(f->RefId());return curve && curve!=before;});
+        IM_CHECK(f->store->GetFitState(f->RefId())->status=="completed");
+    });
+}
+}
+int main(int argc,char** argv) {
+    try {
+        std::filesystem::path output;for(int i=1;i+1<argc;++i)if(std::string_view(argv[i])=="--output")output=std::filesystem::absolute(argv[i+1]);
+        if(output.empty())return 2;std::filesystem::create_directories(output);
+        JFMProject p;p.id="qa-startup";p.name="JFM startup fixture";JFMSeries series;series.id="startup-hzb";series.name="HZB";
+        for(auto& c:Hzb()) {c.info.id=p.characteristics.size()+1;series.characteristicIds.push_back(c.info.id);p.characteristics.push_back(std::move(c.info));}p.series.push_back(std::move(series));
+        const auto serialized=JFMProjectYamlSerializer::Serialize(p);if(!serialized)throw std::runtime_error(serialized.Error().userMessage);
+        const auto path=output/"startup.jfm.yaml";{std::ofstream file(path);file<<serialized.Value();if(!file)throw std::runtime_error("Cannot write startup fixture");}
+        std::string pathArg=path.string();char openArg[]="--open";std::vector<char*> args(argv,argv+argc);args.push_back(openArg);args.push_back(pathArg.data());
+        return GuiTests::Run(int(args.size()),args.data(),SetupApplication,Register);
+    } catch(const std::exception& e) {std::fprintf(stderr,"JFM GUI fixture: %s\n",e.what());return 2;}
+}

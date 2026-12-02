@@ -257,15 +257,16 @@ namespace SST::Prototypes::JFM
 			{
 				loadRequest(std::move(*request));
 				m_Open = true;
-				m_PreviewOpen = true;
+				m_PreviewOpen = false;
                 m_Windows.Activate("Import Data");
-                m_Windows.Activate("Import Preview");
 			}
 		}
 
 		if (!m_Open) { m_Windows.EndFrame(); return; }
 
-		ImGui::SetNextWindowSize(ImVec2(1180.0f, 760.0f), ImGuiCond_FirstUseEver);
+		const auto* viewport = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 10, viewport->WorkPos.y + 10), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(ImVec2(std::min(1180.0f, viewport->WorkSize.x - 20), std::min(760.0f, viewport->WorkSize.y - 20)), ImGuiCond_Appearing);
         const bool rendered = m_Windows.Render("Import Data", m_Open, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings, [&] {
 
 		const ImGuiIO &io = ImGui::GetIO();
@@ -426,8 +427,11 @@ namespace SST::Prototypes::JFM
 			const ImGuiTabItemFlags analysisFlags = m_SelectAnalysisTab ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
 			if (ImGui::BeginTabItem("Data range & prefit", nullptr, analysisFlags))
 			{
-				m_SelectAnalysisTab = false;
-				renderAnalysisTab(false);
+                // ImGui applies SetSelected on the next frame when reopening a tab bar.
+                if (!m_SelectImportTab) {
+                    m_SelectAnalysisTab = false;
+                    renderAnalysisTab(false);
+                }
 				ImGui::EndTabItem();
 			}
 			else
@@ -437,8 +441,10 @@ namespace SST::Prototypes::JFM
 			const ImGuiTabItemFlags fitFlags = m_SelectFitTab ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
 			if (ImGui::BeginTabItem("Fit & Monte Carlo", nullptr, fitFlags))
 			{
-				m_SelectFitTab = false;
-				renderAnalysisTab(true);
+                if (!m_SelectImportTab) {
+                    m_SelectFitTab = false;
+                    renderAnalysisTab(true);
+                }
 				ImGui::EndTabItem();
 			}
 			else
@@ -465,7 +471,8 @@ namespace SST::Prototypes::JFM
 		if (m_StagingProject == InvalidProjectHandle)
 		{
 			submitStagingImport(fitMode);
-			ImGui::TextDisabled(m_ImportSubmitted ? "Preparing data..." : "Cannot prepare data.");
+			if (m_StagingFailed) ImGui::TextWrapped("Cannot prepare data: %s", m_PreviewError.c_str());
+            else ImGui::TextDisabled(m_ImportSubmitted ? "Preparing data..." : "Cannot prepare data.");
 			return;
 		}
 
@@ -567,7 +574,7 @@ namespace SST::Prototypes::JFM
 			m_AnalysisTreeOpenRequest = 0;
 		ImGui::SameLine();
 
-		if (ImGui::BeginChild("##jfm_analysis_workspace", ImVec2(0.0f, 0.0f)))
+		if (ImGui::BeginChild("##jfm_analysis_workspace", ImVec2(0.0f, 0.0f), 0, ImGuiWindowFlags_AlwaysVerticalScrollbar))
 		{
 			const bool canAdd = !m_DataAddedToProject && !m_ImportSubmitted && !m_StagedSeries.empty();
 			ImGui::BeginDisabled(!canAdd);
@@ -667,7 +674,8 @@ namespace SST::Prototypes::JFM
 			ImGui::Checkbox("Auto fit", &m_AnalysisAutoFit);
 			ImGui::SameLine();
 			ImGui::SetNextItemWidth(120.0f);
-			ImGui::SliderFloat("Scroll out", &m_AnalysisFitPadding, 0.0f, 0.5f, "%.2f");
+			sst::ui::widgets::SliderFloat("Scroll out", &m_AnalysisFitPadding, 0.0f, 0.5f, "%.2f");
+            if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
 			ImGui::SameLine();
 			ImGui::Checkbox("Legend", &m_AnalysisShowLegend);
 			ImGui::SameLine();
@@ -1358,6 +1366,7 @@ namespace SST::Prototypes::JFM
 
 	void JFMImportDialogPanel::resetStaging()
 	{
+        m_StagingFailed = false;
 		finishRangeUndoGroup();
 		m_StagingProject = InvalidProjectHandle;
 		m_StagedImportBatches.clear();
@@ -1374,7 +1383,7 @@ namespace SST::Prototypes::JFM
 	void JFMImportDialogPanel::submitStagingImport(bool selectFitTabAfterImport)
 	{
 		const bool validDestination = m_Request.placement != JFMImportPlacement::ExistingSeries || !m_Request.targetSeriesId.empty();
-		if (m_ImportSubmitted || !validDestination)
+		if (m_ImportSubmitted || m_StagingFailed || !validDestination)
 			return;
 		resetStaging();
 		m_PrepareTargetFitTab = selectFitTabAfterImport;
@@ -1415,7 +1424,8 @@ namespace SST::Prototypes::JFM
 		if (event.operation != m_ImportOperation || event.project != m_Request.project)
 			return;
 		m_ImportSubmitted = false;
-		m_PreviewError = event.error;
+		m_StagingFailed = true;
+        m_PreviewError = event.error;
 	}
 
 	void JFMImportDialogPanel::buildStagingProject()
@@ -1508,8 +1518,10 @@ namespace SST::Prototypes::JFM
 		m_PreviewFolderIndex = 0;
 		m_PlotAfterImport = true;
 		m_ImportSubmitted = false;
+        m_StagingFailed = false;
 		m_SelectImportTab = true;
 		m_SelectAnalysisTab = false;
+        m_SelectFitTab = false;
 		m_ShowOnlyActive = false;
 		m_DataAddedToProject = false;
 		m_AnalysisAutoFit = true;
@@ -1561,7 +1573,7 @@ namespace SST::Prototypes::JFM
 		if (!m_PreviewGeneration.IsCurrent(event.generation))
 			return;
 		m_PreviewLoading = false;
-		m_PreviewError = event.error;
+        m_PreviewError = event.error;
 	}
 
 	void JFMImportDialogPanel::refreshPreviewFiles()
@@ -1678,7 +1690,10 @@ namespace SST::Prototypes::JFM
 		const JFMImportPreviewItem *item = previewItem(path);
 		const JFMCharacteristicInfo *info = item != nullptr && !item->characteristics.empty() ? &item->characteristics.front().info : nullptr;
 		if (!ImGui::BeginChild("##jfm_variable_preview_scroll", ImVec2(0.0f, 430.0f), false, ImGuiWindowFlags_HorizontalScrollbar))
-			return;
+        {
+            ImGui::EndChild();
+            return;
+        }
 		if (!ImGui::BeginTable("##jfm_variable_preview", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY))
 		{
 			ImGui::EndChild();
