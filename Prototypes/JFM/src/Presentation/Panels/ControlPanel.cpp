@@ -470,7 +470,10 @@ namespace SST::Prototypes::JFM
 	{
 		if (ids.size() == 1)
 			m_ColorDraft = colorFromMetadata(activeInfo);
-		ImGui::ColorEdit4("Color", m_ColorDraft.data(), ImGuiColorEditFlags_NoInputs);
+		if (sst::ui::widgets::BeginLabelledRow("Color")) {
+            ImGui::ColorEdit4("##plot-colour", m_ColorDraft.data(), ImGuiColorEditFlags_NoInputs);
+            sst::ui::widgets::EndLabelledRow();
+        }
 		ImGui::SameLine();
 		if (ImGui::Button("Apply color"))
 		{

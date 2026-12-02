@@ -18,6 +18,16 @@
 namespace SST::ScapsLab {
 namespace plot=sst::ui::plot;
 namespace pl=sst::plotlab;
+namespace {
+std::array<std::vector<double>,2> VerticalLinePoints(const double* positions,int count,double low,double high) {
+    std::array<std::vector<double>,2> data;
+    for(int i=0;i<count;++i)if(std::isfinite(positions[i])) {
+        data[0].insert(data[0].end(),{positions[i],positions[i],NAN});
+        data[1].insert(data[1].end(),{low,high,NAN});
+    }
+    return data;
+}
+}
 static const char *names[]={"Project","Layers","Contacts","Solver","Run","Results","C-V","Mott-Schottky","C-f","G-omega-f","I-V","Defects","Interfaces","Rs-Rsh","Structure","Devices"};
 Panel::Panel(Workflow *w,int v,bool gallery):EditorWindow(std::string("scapslab.")+names[v],names[v],true),w(w),view(v),gallery(gallery) {
     auto s=GetState(); s.x=gallery?25.f:10.f+float(v%3)*415.f; s.y=gallery?50.f:45.f+float(v/3)*335.f;
@@ -30,8 +40,9 @@ Panel::Panel(Workflow *w,int v,bool gallery):EditorWindow(std::string("scapslab.
 }
 void Panel::BeginAxes(const char* key,const char* x,const char* y,plot::AxisScale xs,plot::AxisScale ys) {
     auto& state=axes[key];const auto layerId=w->PlotLayer(w->project.active_device+"/"+key);
-    if(state.layer!=layerId || state.source.lock()!=w->plotSettings) {state=AxesState{};state.source=w->plotSettings;state.layer=layerId;}
-    state.editor.layer=state.layer;state.entries.clear();state.secondarySeries.clear();
+    const bool firstUse=state.layer!=layerId || state.source.lock()!=w->plotSettings;
+    if(firstUse) {state=AxesState{};state.source=w->plotSettings;state.layer=layerId;}
+    state.editor.layer=state.layer;state.entries.clear();state.referenceLines.clear();state.referenceBounds.reset();state.secondarySeries.clear();
     if(state.editor.details) state.editor.context=pl::describePlotDetails(*w->plotSettings,state.layer);
     else state.editor.context.graph=0;
     const auto& page=std::get<pl::Graph>(w->plotSettings->object(w->plotSettings->object(state.layer).parent).data);
@@ -42,7 +53,7 @@ void Panel::BeginAxes(const char* key,const char* x,const char* y,plot::AxisScal
     auto migrated=w->plotSettings->object(state.layer);
     auto& settings=std::get<pl::Layer>(migrated.data);
     const auto legacy=w->Current().plotViews.find(std::to_string(view)+"."+key);
-    if(!settings.spec.customAxes && legacy!=w->Current().plotViews.end() && legacy->second.saved) {
+    if(firstUse && !settings.spec.customAxes && legacy!=w->Current().plotViews.end() && legacy->second.saved) {
         const auto& saved=legacy->second;
         settings.spec.customAxes=true;settings.spec.x.label=x;settings.spec.y.label=y;
         const auto restore=[](auto& axis,int flags,int scale,double lo,double hi) {
@@ -75,21 +86,23 @@ void Panel::BeginAxes(const char* key,const char* x,const char* y,plot::AxisScal
         const auto range=[](const plot::AxisSpec& a) {return a.range.value_or(a.scale==plot::AxisScale::Linear?std::array<double,2>{0,1}:a.scale==plot::AxisScale::Probability || a.scale==plot::AxisScale::Logit?std::array<double,2>{.01,.99}:std::array<double,2>{1,10});};
         const auto a=range(state.spec.x),b=range(state.spec.y);state.view.viewport=plot::Bounds{a[0],a[1],b[0],b[1]};
     }
-    const auto metrics=plot::InteractivePreview(ImGui::GetContentRegionAvail()).metrics;
+    auto& metrics=state.metrics;metrics=plot::InteractivePreview(ImGui::GetContentRegionAvail()).metrics;
+    metrics.pixelsPerPoint=96.f/72;metrics.fontSizePt=float(page.fontSizePt);
+    metrics.font=std::make_shared<const plot::FontAsset>(plot::FontAsset{page.fontFamily,page.fontFile,page.fontWeight,page.fontFaceIndex});
     if(state.view.viewport) {
         const auto& b=*state.view.viewport;
         if(!layer.spec.customAxes || state.spec.x.rescale==plot::RescaleMode::Auto || state.spec.x.rescale==plot::RescaleMode::Normal) ImPlot::SetupAxisLimits(ImAxis_X1,b.minX,b.maxX,ImPlotCond_Always);
         if(!layer.spec.customAxes || state.spec.y.rescale==plot::RescaleMode::Auto || state.spec.y.rescale==plot::RescaleMode::Normal) ImPlot::SetupAxisLimits(ImAxis_Y1,b.minY,b.maxY,ImPlotCond_Always);
     }
-    plot::SetupPlotEditorAxes(state.spec,state.view,metrics,&state.editor);
+    BeginNativeGraphScene(w->Current().plotViews[std::to_string(view)+"."+key],&state.spec,&state.view,&state.editor,metrics);
     current->Flags|=ImPlotFlags_NoLegend;
     ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding,ImVec2(static_cast<float>(state.spec.x.rescaleMargin.value_or(state.spec.padding)*2),static_cast<float>(state.spec.y.rescaleMargin.value_or(state.spec.padding)*2)));
-    plot::PaintPlotEditorAxes(state.spec,state.view,true,metrics);
+
 }
 void Panel::PlotLine(const char* label,const double* x,const double* y,int count,const ImPlotSpec& style) {
-    if(!activeAxes) {ImPlot::PlotLine(label,x,y,count,style);return;}
+    if(!activeAxes) {plot::RenderSeries({label,{x,y,static_cast<std::size_t>(std::max(0,count))},plot::SeriesKind::Line,plot::FromImPlotStyle(style)});return;}
     plot::SeriesEntryView entry{label,{x,y,static_cast<std::size_t>(std::max(0,count))}};
-    const auto metrics=plot::InteractivePreview(ImGui::GetContentRegionAvail()).metrics;
+    const auto& metrics=activeAxes->metrics;
     const bool secondary=ImPlot::GetCurrentPlot()->CurrentY==ImAxis_Y2 && activeAxes->spec.right;
     std::optional<plot::PlotSpec> secondaryAxes;
     if(secondary) {secondaryAxes=activeAxes->spec;secondaryAxes->y=*activeAxes->spec.right;secondaryAxes->y.rugVisible=false;}
@@ -116,17 +129,37 @@ void Panel::PlotLine(const char* label,const double* x,const double* y,int count
     activeAxes->entries.push_back(entry);activeAxes->secondarySeries[series]=secondary;
     plot::RenderSeries(entry,metrics,secondary?&*secondaryAxes:&activeAxes->spec);
     const auto* item=ImPlot::GetItem(entry.id.c_str());
-    if(!item || !item->Show) return;
+    if(!entry.visible || !item || !item->Show) return;
     const auto valid=[](const auto& axis,double v) {try {return std::isfinite(plot::AxisForward(axis,v)) && !plot::InAxisBreak(axis,v);}catch(const std::invalid_argument&) {return false;}};
     for(int i=0;i<count;++i) if(valid(activeAxes->spec.x,x[i]) && valid(secondary?*activeAxes->spec.right:activeAxes->spec.y,y[i])) {
         auto& b=secondary?activeAxes->rightBounds:activeAxes->dataBounds;
         if(!b) b=plot::Bounds{x[i],x[i],y[i],y[i]};else {b->minX=std::min(b->minX,x[i]);b->maxX=std::max(b->maxX,x[i]);b->minY=std::min(b->minY,y[i]);b->maxY=std::max(b->maxY,y[i]);}
     }
 }
+void Panel::PlotVerticalLines(const char* label,const double* positions,int count) {
+    auto& state=*activeAxes;const auto limits=ImPlot::GetPlotLimits();const auto bounds=state.dataBounds;
+    auto& yAxis=ImPlot::GetCurrentPlot()->Axes[ImPlot::GetCurrentPlot()->CurrentY];const auto fit=yAxis.FitExtents;
+    auto& data=state.referenceLines.emplace_back(VerticalLinePoints(positions,count,limits.Y.Min,limits.Y.Max));
+    PlotLine(label,data[0].data(),data[1].data(),int(data[0].size()));
+    // References fit X, but their viewport-spanning endpoints must not expand Y.
+    yAxis.FitExtents=fit;
+    if(state.dataBounds) {
+        const auto& b=*state.dataBounds;
+        if(!state.referenceBounds)state.referenceBounds=std::array<double,2>{b.minX,b.maxX};
+        else {(*state.referenceBounds)[0]=std::min((*state.referenceBounds)[0],b.minX);(*state.referenceBounds)[1]=std::max((*state.referenceBounds)[1],b.maxX);}
+    }
+    state.dataBounds=bounds;
+}
 void Panel::EndAxes(const char* key) {
     auto& state=*activeAxes;
-    const auto metrics=plot::InteractivePreview(ImGui::GetContentRegionAvail()).metrics;
+    const auto& metrics=state.metrics;
     ImPlot::SetAxes(ImAxis_X1,ImAxis_Y1);plot::PaintPlotEditorAxes(state.spec,state.view,false,metrics);
+    const bool hasYData=state.dataBounds.has_value();
+    if(state.referenceBounds) {
+        const auto& x=*state.referenceBounds;const auto y=ImPlot::GetPlotLimits().Y;
+        if(!state.dataBounds)state.dataBounds=plot::Bounds{x[0],x[1],y.Min,y.Max};
+        else {state.dataBounds->minX=std::min(state.dataBounds->minX,x[0]);state.dataBounds->maxX=std::max(state.dataBounds->maxX,x[1]);}
+    }
     EndGraph();ImPlot::PopStyleVar();
     if(state.editor.details) {
         state.editor.context=pl::describePlotDetails(*w->plotSettings,state.layer);
@@ -147,6 +180,7 @@ void Panel::EndAxes(const char* key) {
         return out;
     };
     plot::RenderPlotEditor(key,state.spec,state.entries.data(),state.entries.size(),state.view,state.editor,metrics);
+    CaptureNativeGraphLegend(w->Current().plotViews[std::to_string(view)+"."+key],state.spec,state.view);
     auto pending=std::move(state.editor.pending);state.editor.pending.clear();
     auto object=w->plotSettings->object(state.layer);auto& saved=std::get<pl::Layer>(object.data);saved.view=state.view;
     const auto fitBounds=[&](plot::PlotSpec spec,const std::optional<plot::Bounds>& raw)->std::optional<plot::Bounds> {
@@ -157,7 +191,7 @@ void Panel::EndAxes(const char* key) {
     if(const auto fit=fitBounds(state.spec,state.dataBounds)) {
         auto& b=*saved.view.viewport;
         if(!saved.spec.customAxes || state.spec.x.rescale==plot::RescaleMode::Auto || (state.dataChanged && state.spec.x.rescale==plot::RescaleMode::Normal)) {b.minX=fit->minX;b.maxX=fit->maxX;}
-        if(!saved.spec.customAxes || state.spec.y.rescale==plot::RescaleMode::Auto || (state.dataChanged && state.spec.y.rescale==plot::RescaleMode::Normal)) {b.minY=fit->minY;b.maxY=fit->maxY;}
+        if(hasYData && (!saved.spec.customAxes || state.spec.y.rescale==plot::RescaleMode::Auto || (state.dataChanged && state.spec.y.rescale==plot::RescaleMode::Normal))) {b.minY=fit->minY;b.maxY=fit->maxY;}
     }
     if(state.spec.right && state.rightBounds) {
         auto spec=state.spec;spec.y=*state.spec.right;
@@ -171,10 +205,12 @@ void Panel::EndAxes(const char* key) {
             const auto& b=*state.dataBounds;const double x[]={b.minX,b.maxX},y[]={b.minY,b.maxY};
             const plot::SeriesEntryView data{"fit",{x,y,2}};auto fit=state.spec;fit.bounds.reset();fit.autoFit=plot::AutoFit::Always;
             edit.bounds=plot::ResolveBounds(fit,&data,1,{});
+            if(!hasYData && edit.bounds){edit.bounds->minY=state.view.viewport->minY;edit.bounds->maxY=state.view.viewport->maxY;}
         }
         if(edit.kind==plot::PlotEditKind::Axis && edit.axis && edit.axisBefore && (edit.axis->rescaleMargin!=edit.axisBefore->rescaleMargin || !(edit.axis->ticks==edit.axisBefore->ticks)) && edit.axis->rescale!=plot::RescaleMode::Fixed) {
             auto fit=state.spec;if(edit.side==plot::AxisSide::Bottom) fit.x=*edit.axis;else fit.y=*edit.axis;
-            if(const auto bounds=fitBounds(fit,edit.side==plot::AxisSide::Right?state.rightBounds:state.dataBounds))
+            const auto& raw=edit.side==plot::AxisSide::Right?state.rightBounds:state.dataBounds;
+            if(const auto bounds=hasYData || edit.side==plot::AxisSide::Bottom || edit.side==plot::AxisSide::Top?fitBounds(fit,raw):std::nullopt)
                 edit.axis->range=edit.side==plot::AxisSide::Bottom?std::array<double,2>{bounds->minX,bounds->maxX}:std::array<double,2>{bounds->minY,bounds->maxY};
         }
         const auto result=w->EditPlot(state.layer,edit);
@@ -484,12 +520,12 @@ void Panel::Preview(bool sheet) {
         const auto id=c.at("id").get<std::string>();auto x=c.at("energy_eV").get<std::vector<double>>(),y=c.at(sheet?"density_m2_eV":"density_m3_eV").get<std::vector<double>>();
         for(auto &v:y) v*=sheet?1e-4:1e-6;
         ImPlot::SetAxes(ImAxis_X1,ImAxis_Y1);
-        if(c.at("single").get<bool>()) {const double e=c.at("level_energy_eV");ImPlot::PlotInfLines((id+" (discrete Nt)").c_str(),&e,1);if(c.contains("second_level_energy_eV")) {const double e2=c.at("second_level_energy_eV");ImPlot::PlotInfLines((id+" second transition").c_str(),&e2,1);}}
+        if(c.at("single").get<bool>()) {const double e=c.at("level_energy_eV");PlotVerticalLines((id+" (discrete Nt)").c_str(),&e,1);if(c.contains("second_level_energy_eV")) {const double e2=c.at("second_level_energy_eV");PlotVerticalLines((id+" second transition").c_str(),&e2,1);}}
         else PlotLine(id.c_str(),x.data(),y.data(),int(x.size()));
-        if(!edgesDrawn) {const auto edges=c.at("band_edges_eV").get<std::vector<double>>();ImPlot::PlotInfLines(sheet?"EvL / EcL / EvR / EcR":"Ev / Ec",edges.data(),int(edges.size()));edgesDrawn=true;}
+        if(!edgesDrawn) {const auto edges=c.at("band_edges_eV").get<std::vector<double>>();PlotVerticalLines(sheet?"EvL / EcL / EvR / EcR":"Ev / Ec",edges.data(),int(edges.size()));edgesDrawn=true;}
         if(point.at("status")=="Converged") {
             x=c.at("occupation_energy_eV").get<std::vector<double>>();y.clear();for(const auto &v:c.at("occupation")) y.push_back(v.is_number()?v.get<double>():NAN);
-            ImPlot::SetAxes(ImAxis_X1,ImAxis_Y2);ImPlot::PlotScatter((id+(c.at("amphoteric").get<bool>() && c.at("correlated").get<bool>()?" P-":" f")).c_str(),x.data(),y.data(),int(x.size()));
+            ImPlot::SetAxes(ImAxis_X1,ImAxis_Y2);plot::RenderSeries({id+(c.at("amphoteric").get<bool>() && c.at("correlated").get<bool>()?" P-":" f"),{x.data(),y.data(),x.size()},plot::SeriesKind::Scatter});
         }
     }EndAxes("Nt(E) and occupancy");ImPlot::PopStyleVar();
 }
@@ -567,7 +603,7 @@ void Panel::Results() {
             if(absoluteLog) ImPlot::SetupAxisScale(ImAxis_Y1,ImPlotScale_Log10);
             BeginAxes("I-V","Voltage [V]",absoluteLog?"|J| [A/m^2]":"Signed J [A/m^2]",plot::AxisScale::Linear,absoluteLog?plot::AxisScale::Log10:plot::AxisScale::Linear);
             PlotLine("I-V",v.data(),j.data(),int(v.size()));
-            ImPlot::PlotScatter("Selected bias",&v[bias],&j[bias],1,{ImPlotProp_Marker,ImPlotMarker_Circle,ImPlotProp_MarkerSize,6.f});
+            plot::RenderSeries({"Selected bias",{&v[bias],&j[bias],1},plot::SeriesKind::Scatter,plot::FromImPlotStyle({ImPlotProp_Marker,ImPlotMarker_Circle,ImPlotProp_MarkerSize,6.f})});
             double selectedVoltage=v[bias];
             if(ImPlot::DragLineX(1,&selectedVoltage,ImVec4(1,.7f,.3f,1))) {
                 bias=int(std::min_element(v.begin(),v.end(),[&](double a,double b){return std::abs(a-selectedVoltage)<std::abs(b-selectedVoltage);})-v.begin());
@@ -589,27 +625,37 @@ void Panel::Results() {
         ImPlot::SetupAxisLimits(ImAxis_X1,-metal,end+metal,ImGuiCond_Always);
         BeginAxes("Bands / contacts","Position [um]","Energy [eV]");
         for(const auto *key:{"Ec_eV","Ev_eV","EFn_eV","EFp_eV"}) {const auto y=p.at(key).get<std::vector<double>>();if(y.size()==x.size())PlotLine(key,x.data(),y.data(),int(x.size()));}
-        const auto limits=ImPlot::GetPlotLimits();auto *draw=ImPlot::GetPlotDrawList();
-        ImPlot::PushPlotClipRect();
+        const auto limits=ImPlot::GetPlotLimits();
+        auto& scene=w->Current().plotViews[std::to_string(view)+"."+drawingGraph];
+        using Overlay=plot::SceneOverlay;
         for(int side=0;side<2;++side) {
             const double lo=side?end:-metal,hi=side?end+metal:0;
-            const auto a=ImPlot::PlotToPixels(lo,limits.Y.Max),b=ImPlot::PlotToPixels(hi,limits.Y.Min);
-            draw->AddRectFilled(a,b,IM_COL32(255,176,66,38));
+            PaintNativeGraphOverlay(scene,{Overlay::Kind::Rectangle,Overlay::Coordinates::Axes,0,3,
+                {{lo,limits.Y.Max},{hi,limits.Y.Min}},{1,176/255.f,66/255.f,38/255.f}});
             const double phi=result.at("contact_phi_eV")[side];
             const double chi=layers[side?layers.size()-1:0].at("material").at("chi_eV");
             const auto ec=p.at("Ec_eV").get<std::vector<double>>();
             if(!ec.empty()) {
                 const double ef=(side?ec.back():ec.front())+chi-phi;const double xx[]={lo,hi},yy[]={ef,ef};
                 PlotLine(side?"EFm right":"EFm left",xx,yy,2);
-                ImPlot::Annotation((lo+hi)/2,ef,ImVec4(1,.8f,.4f,1),ImVec2(side?-90.f:5.f,-28.f),true,"EFm / phi %.3f eV",phi);
+                char label[80];std::snprintf(label,sizeof(label),"EFm / phi %.3f eV",phi);
+                const auto point=ImPlot::PlotToPixels((lo+hi)/2,ef);const auto frame=ImPlot::GetCurrentPlot()->FrameRect;
+                const auto extent=ImGui::CalcTextSize(label);
+                const float left=std::clamp(point.x+(side?-90.f:5.f),frame.Min.x,std::max(frame.Min.x,frame.Max.x-extent.x-4));
+                const float top=std::clamp(point.y-28.f,frame.Min.y,std::max(frame.Min.y,frame.Max.y-extent.y-4));
+                const auto fraction=[&](float x,float y){return std::array<double,2>{(double(x)-frame.Min.x)/frame.GetWidth(),(double(y)-frame.Min.y)/frame.GetHeight()};};
+                PaintNativeGraphOverlay(scene,{Overlay::Kind::Rectangle,Overlay::Coordinates::Frame,0,3,
+                    {fraction(left,top),fraction(left+extent.x+4,top+extent.y+4)},{1,.8f,.4f,1}});
+                PaintNativeGraphOverlay(scene,{Overlay::Kind::Text,Overlay::Coordinates::Frame,0,3,{fraction(left+2,top+2)},{0,0,0,1},1,label});
             }
         }
         double boundary=0;
         for(std::size_t i=0;i+1<layers.size();++i) {
             boundary+=layers[i].at("thickness_m").get<double>()*1e6;
-            draw->AddLine(ImPlot::PlotToPixels(boundary,limits.Y.Min),ImPlot::PlotToPixels(boundary,limits.Y.Max),IM_COL32(210,210,220,130));
+            PaintNativeGraphOverlay(scene,{Overlay::Kind::Line,Overlay::Coordinates::Axes,0,3,
+                {{boundary,limits.Y.Min},{boundary,limits.Y.Max}},{210/255.f,210/255.f,220/255.f,130/255.f},.75});
         }
-        ImPlot::PopPlotClipRect();EndAxes("Bands / contacts");
+        EndAxes("Bands / contacts");
     }
     if(BeginGraph("Carriers",ImVec2(-1,h))) {
         ImPlot::SetupAxes("Position [um]","Density [cm^-3]");ImPlot::SetupAxisScale(ImAxis_Y1,ImPlotScale_Log10);
@@ -738,7 +784,7 @@ void Panel::Compare() {
             PlotLine(label.c_str(),x.data(),y.data(),int(x.size()),{ImPlotProp_LineColor,ImVec4(c[0],c[1],c[2],c[3])});
             if(d->id==w->project.active_device && !x.empty()) {
                 int bias=std::clamp(d->selectedBias,0,int(x.size())-1);double voltage=x[bias];
-                ImPlot::PlotScatter("Selected bias",&x[bias],&y[bias],1,{ImPlotProp_Marker,ImPlotMarker_Circle,ImPlotProp_MarkerSize,6.f});
+                plot::RenderSeries({"Selected bias",{&x[bias],&y[bias],1},plot::SeriesKind::Scatter,plot::FromImPlotStyle({ImPlotProp_Marker,ImPlotMarker_Circle,ImPlotProp_MarkerSize,6.f})});
                 if(ImPlot::DragLineX(1,&voltage,ImVec4(c[0],c[1],c[2],c[3]))) {bias=int(std::min_element(x.begin(),x.end(),[&](double a,double b){return std::abs(a-voltage)<std::abs(b-voltage);})-x.begin());}
                 d->selectedBias=bias;d->biasVoltage_V=x[bias];
             }
@@ -765,30 +811,15 @@ void Panel::EndGraph() {
     source.clear=[owner,deviceId]{owner->Device(deviceId).exportSettings.reset();owner->projectDirty=true;};
     source.clearView=[owner,deviceId]{auto& device=owner->Device(deviceId);device.plotViews.clear();device.exportSettings.reset();++device.plotGeneration;owner->projectDirty=true;};
     const auto limits=ImPlot::GetPlotLimits();const plot::Bounds bounds{limits.X.Min,limits.X.Max,limits.Y.Min,limits.Y.Max};
-    const auto* native=ImPlot::GetCurrentPlot();
-    const bool auxiliary=native->Axes[ImAxis_Y2].Enabled;
-    const auto second=auxiliary?ImPlot::GetPlotLimits(ImAxis_X1,ImAxis_Y2):limits;
-    const bool logY=native->Axes[ImAxis_Y1].Scale==ImPlotScale_Log10;
-    const bool logSecond=auxiliary && native->Axes[ImAxis_Y2].Scale==ImPlotScale_Log10;
-    const bool supportedSecond=!auxiliary || native->Axes[ImAxis_Y2].Scale==ImPlotScale_Linear || logSecond;
-    const std::string secondaryLabel=auxiliary && native->Axes[ImAxis_Y2].HasLabel()?native->GetAxisLabel(native->Axes[ImAxis_Y2]):"";
-    NativeSnapshotSource data=[owner,deviceId,name=std::string(drawingGraph),panel=view,log=absoluteLog,bounds,second,logY,logSecond,secondaryLabel,supportedSecond](std::array<double,2> size){
-        if(!supportedSecond)throw std::invalid_argument("Native publication export supports Linear and Log10 auxiliary axes");
+    NativeSnapshotSource data=[owner,deviceId,name=std::string(drawingGraph),panel=view,log=absoluteLog,bounds](std::array<double,2> size){
         const auto& device=owner->Device(deviceId);
         auto out=std::make_shared<pl::GraphSnapshot>();out->widthMm=size[0];out->heightMm=size[1];out->ranges=bounds;out->spec.customAxes=true;
         out->spec.legend.outside=true;out->spec.legend.position=plot::LegendPosition::OutsideRight;
-        out->spec.y.scale=logY?plot::AxisScale::Log10:plot::AxisScale::Linear;
         const auto add=[&](std::string label,std::vector<double> x,std::vector<double> y,bool secondary=false,plot::SeriesKind kind=plot::SeriesKind::Line){
             if(x.size()!=y.size())throw std::invalid_argument("Graph source arrays have different lengths");
-            if(secondary) {
-                auto axis=out->spec.y;axis.scale=logSecond?plot::AxisScale::Log10:plot::AxisScale::Linear;
-                axis.label=secondaryLabel;axis.range=std::array<double,2>{second.Y.Min,second.Y.Max};axis.grid=false;out->spec.right=axis;
-                const double lo=plot::AxisForward(axis,second.Y.Min),hi=plot::AxisForward(axis,second.Y.Max);
-                const double a=plot::AxisForward(out->spec.y,bounds.minY),b=plot::AxisForward(out->spec.y,bounds.maxY);
-                for(auto& value:y)if(std::isfinite(value))value=plot::AxisInverse(out->spec.y,a+(plot::AxisForward(axis,value)-lo)/(hi-lo)*(b-a));
-            }
             pl::SnapshotSeries series;series.plot=out->series.size()+1;series.label=std::move(label);series.x=std::move(x);series.y=std::move(y);series.kind=kind;
             series.style.color=plot::ScientificColor(out->series.size());series.style.lineWidthPt=1;out->series.push_back(std::move(series));
+            out->seriesAxes.push_back({0,secondary?4:3});
         };
         const auto number=[](const Json& value){return value.is_number()?value.get<double>():NAN;};
         if(name=="I-V" || name=="I-V compare") {
@@ -801,18 +832,37 @@ void Panel::EndGraph() {
             auto x=point.at("x_m").get<std::vector<double>>();for(auto& v:x)v*=1e6;
             const std::vector<std::string> fields=name=="Carriers"?std::vector<std::string>{"n_m3","p_m3"}:std::vector<std::string>{"Ec_eV","Ev_eV","EFn_eV","EFp_eV"};
             for(const auto& field:fields){auto y=point.at(field).get<std::vector<double>>();if(name=="Carriers")for(auto& v:y)v*=1e-6;add(field=="n_m3"?"n":field=="p_m3"?"p":field,x,std::move(y));}
+            if(name=="Bands / contacts" && !out->series.front().y.empty()) {
+                const auto& layers=device.document.at("layers");const auto& result=device.bandResult.empty()?device.result:device.bandResult;
+                double end=0;for(const auto& layer:layers)end+=layer.at("thickness_m").get<double>()*1e6;
+                const auto& ec=out->series.front().y;
+                const double ef[]={ec.front()+layers.front().at("material").at("chi_eV").get<double>()-result.at("contact_phi_eV")[0].get<double>(),
+                                   ec.back()+layers.back().at("material").at("chi_eV").get<double>()-result.at("contact_phi_eV")[1].get<double>()};
+                for(int side=0;side<2;++side)add(side?"EFm right":"EFm left",{side?end:-end*.08,side?end*1.08:0},{ef[side],ef[side]});
+            }
         } else if(name=="Contact work functions") {
             const auto& computed=device.bandResult.empty()?device.result:device.bandResult;double length=0;
             for(const auto& layer:device.document.at("layers"))length+=layer.at("thickness_m").get<double>()*1e6;
             add("Contacts",{0,length},computed.at("contact_phi_eV").get<std::vector<double>>());
         } else if(name=="Nt(E) and occupancy") {
             const bool sheet=panel==12;const auto& point=PointAtBias(device.result,device.bandResult,device.selectedBias);
+            const auto vertical=[&](std::string label,const std::vector<double>& positions) {
+                auto data=VerticalLinePoints(positions.data(),int(positions.size()),bounds.minY,bounds.maxY);
+                add(std::move(label),std::move(data[0]),std::move(data[1]));
+            };
+            bool edgesDrawn=false;
             for(const auto& curve:point.at("defect_previews")) {
                 if(curve.at("sheet").get<bool>()!=sheet)continue;
                 if(sheet?curve.at("left_layer_index")!=device.selectedInterface:curve.at("layer_id")!=device.document.at("layers")[device.selectedLayer].at("scapslab_id"))continue;
                 const auto id=curve.at("id").get<std::string>();
-                auto y=curve.at(sheet?"density_m2_eV":"density_m3_eV").get<std::vector<double>>();for(auto& v:y)v*=sheet?1e-4:1e-6;
-                add(id,curve.at("energy_eV").get<std::vector<double>>(),std::move(y));
+                if(curve.at("single").get<bool>()) {
+                    vertical(id+" (discrete Nt)",{curve.at("level_energy_eV").get<double>()});
+                    if(curve.contains("second_level_energy_eV"))vertical(id+" second transition",{curve.at("second_level_energy_eV").get<double>()});
+                } else {
+                    auto y=curve.at(sheet?"density_m2_eV":"density_m3_eV").get<std::vector<double>>();for(auto& v:y)v*=sheet?1e-4:1e-6;
+                    add(id,curve.at("energy_eV").get<std::vector<double>>(),std::move(y));
+                }
+                if(!edgesDrawn){vertical(sheet?"EvL / EcL / EvR / EcR":"Ev / Ec",curve.at("band_edges_eV").get<std::vector<double>>());edgesDrawn=true;}
                 if(point.at("status")=="Converged") {std::vector<double> occupation;for(const auto& v:curve.at("occupation"))occupation.push_back(number(v));add(id+(curve.at("amphoteric").get<bool>() && curve.at("correlated").get<bool>()?" P-":" f"),curve.at("occupation_energy_eV").get<std::vector<double>>(),std::move(occupation),true,plot::SeriesKind::Scatter);}
             }
         } else {
@@ -827,7 +877,7 @@ void Panel::EndGraph() {
         return out;
     };
     NativeGraphContext(drawingGraph,w->Current().plotViews[key],std::move(source),std::move(data),[owner]{owner->projectDirty=true;});
-    ImPlot::EndPlot();ImGui::PopID();ImGui::PopID();
+    EndNativeGraphScene(w->Current().plotViews[key]);ImGui::PopID();ImGui::PopID();
 }
 
 }

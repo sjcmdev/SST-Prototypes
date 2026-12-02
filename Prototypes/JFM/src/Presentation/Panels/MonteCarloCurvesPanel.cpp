@@ -238,6 +238,7 @@ namespace SST::Prototypes::JFM
 				if (options.semiLog)
 					ImPlot::SetupAxisScale(ImAxis_Y1, ImPlotScale_Log10);
                 ApplyNativeGraphState(view);
+                BeginNativeGraphScene(view);
 
                 VisitCurves(*result,record->info,options,previous,PlotCurrent,256);
                 const auto document=ExportDocument(ref.project);
@@ -253,7 +254,7 @@ namespace SST::Prototypes::JFM
                     return JFMMonteCarloCurvesSnapshot(*result,record->info,options,size);
                 };
                 NativeGraphContext(title.c_str(),view,std::move(source),data);
-				ImPlot::EndPlot();
+				EndNativeGraphScene(view);
 			}
 		}
 		if (m_Plots.empty())

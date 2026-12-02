@@ -20,6 +20,7 @@ namespace SST
     };
 
     enum class WindowMode { Normal, Minimized, Maximized };
+    enum class PanelKind { Tool, Document };
     struct WindowCapabilities
     {
         bool closable = true, renamable = true, duplicable = false;
@@ -27,6 +28,7 @@ namespace SST
         bool projectItem = false;
         bool auxiliary = false;
         std::string openCommand, closeCommand;
+        PanelKind kind = PanelKind::Tool;
     };
     struct WindowState
     {

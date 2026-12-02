@@ -45,7 +45,7 @@ TEST(PlotTypes, LogMapSharesContourGeometryAndCachesBetweenFrames) {
         if(frame==1) EXPECT_EQ(first.get(),view.contourGeometry.get());
         if(frame==2) EXPECT_NE(first.get(),view.contourGeometry.get());
         for(const auto& vertex:ImGui::GetWindowDrawList()->VtxBuffer) {EXPECT_TRUE(std::isfinite(vertex.pos.x));EXPECT_TRUE(std::isfinite(vertex.pos.y));}
-        EXPECT_TRUE(view.frame);EXPECT_TRUE(view.viewport);EXPECT_FALSE(view.dataChanged);
+        EXPECT_TRUE(view.renderedFrame);EXPECT_FALSE(view.frame);EXPECT_TRUE(view.viewport);EXPECT_FALSE(view.dataChanged);
         ImGui::End();ImGui::Render();
     }
     ImPlot::DestroyContext();ImGui::DestroyContext();

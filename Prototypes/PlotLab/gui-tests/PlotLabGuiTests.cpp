@@ -1262,7 +1262,10 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     add("PL_40",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;const auto c=doc.AddColumn(f->sheet);doc.SetValues(c,std::vector<double>{3,6,9,12});doc.PlotColumns(f->sheet,{c},plot::SeriesKind::Line,f->graph);
         FocusGraph(ctx,*f);ctx->Yield(4);const auto layer=pl::activeLayer(*doc.project,f->graph);auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.legendRect.has_value());
-        const auto r=*editor.legendRect;ctx->MouseMoveToPos({r[0]+35,r[1]+6+13+6+6});ctx->MouseClick();ctx->Yield(3);
+        const auto& view=f->session->views[layer];IM_CHECK(view.legendLayout.has_value());
+        const auto& layout=*view.legendLayout;const float scale=view.renderedDpi/72.f;
+        const auto r=*editor.legendRect;const auto padding=std::get<pl::Layer>(doc.project->object(layer).data).spec.legend.paddingPt*scale;
+        ctx->MouseMoveToPos({r[0]+padding+layout.cellWidthPt*scale*.5f,r[1]+padding+layout.rowHeightPt*scale*1.5f});ctx->MouseClick();ctx->Yield(3);
         IM_CHECK(!editor.selected.empty());const auto selected=std::stoull(editor.selected.front());IM_CHECK_EQ(std::get<pl::Plot>(doc.project->object(selected).data).y,c);
         ctx->MenuClick(R"(//##MainMenuBar/Analysis/Fit model \/ scientific analysis...)");ctx->Yield(4);IM_CHECK_EQ(doc.Workflow().panel.Recipe().yColumn,c);
     });
@@ -1301,7 +1304,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
     add("PL_43",true,[f](ImGuiTestContext* ctx) {
         FocusGraph(ctx,*f);ctx->Yield(4);const auto layer=pl::activeLayer(*f->session->document->project,f->graph);auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.surface.has_value());
-        const auto frame=f->session->views[layer].frame;IM_CHECK(frame.has_value());IM_CHECK_GT((*frame)[2],.75f);IM_CHECK_GT((*frame)[3],.75f);
+        const auto& view=f->session->views[layer];IM_CHECK(!view.frame.has_value());
+        const auto frame=view.renderedFrame;IM_CHECK(frame.has_value());IM_CHECK_GT((*frame)[2],.75f);IM_CHECK_GT((*frame)[3],.75f);
         IM_CHECK(!std::get<pl::Layer>(f->session->document->project->object(layer).data).spec.legend.outside);
         const auto toolbar=ctx->ItemInfo(Item(ctx,">>##plot-overflow")),lock=ctx->ItemInfo(Item(ctx,"##lock"));IM_CHECK_LT(std::abs(toolbar.RectFull.Min.y-lock.RectFull.Min.y),2.f);
         const auto legend=editor.legendRect;IM_CHECK(legend.has_value());IM_CHECK_GE((*legend)[0],editor.surface->dataMin.x);IM_CHECK_LE((*legend)[2],editor.surface->dataMax.x+1);

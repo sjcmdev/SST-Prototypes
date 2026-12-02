@@ -1,3 +1,4 @@
+#include <sst/plotlab/host/PlotFont.hpp>
 #include "../../../tools/PerformanceGuard.hpp"
 #include "Presentation/Panels/MonteCarloCurvesPanel.hpp"
 #include "Analysis/JFMFitEngine.hpp"
@@ -9,7 +10,7 @@ TEST(PerformanceGuard, StaticDataBoundaries) {perfguard::BoundaryCheck(__FILE__)
 TEST(PerformanceGuard, MonteCarlo512FrameBudget_F32) {
     auto* gui=ImGui::CreateContext();auto* plot=ImPlot::CreateContext();
     auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1500,1000};io.DeltaTime=1.f/60;io.ConfigDebugHighlightIdConflicts=true;io.BackendFlags|=ImGuiBackendFlags_RendererHasVtxOffset;
-    io.Fonts->AddFontDefault();io.Fonts->Build();
+    io.Fonts->AddFontDefault();SST::PlotGeometry::SceneFont(SST::ResolvePlotFontAsset("DejaVu Sans","",400,-1),13); io.Fonts->Build();
     {
         auto store=CreateRef<JFMWorkspaceStore>();auto bus=CreateRef<EventBus>();
         const auto project=store->GetActiveProjectHandle();

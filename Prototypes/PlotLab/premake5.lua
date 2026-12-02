@@ -1,4 +1,4 @@
-﻿project "PlotLab"
+project "PlotLab"
     location (_SST_ROOT .. "/build/generated/%{_ACTION}/%{prj.name}")
     kind "ConsoleApp"
     language "C++"
@@ -157,6 +157,7 @@ for _, target in ipairs { "PlotLab", "PlotLabTests" } do
     end
 end
 project "PlotLabTests"
+    includedirs { _SST_ROOT .. "/Vendor/GLAD/generated/include", _SST_ROOT .. "/Vendor/GLFW/include" }
     files { _SST_ROOT .. "/Prototypes/PlotLab/src/ProjectFiles.cpp" }
     files { _SST_ROOT .. "/Prototypes/PlotLab/src/AnalysisJobs.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/AnalysisPanel.cpp",
         _SST_ROOT .. "/Prototypes/PlotLab/src/PlotTypesPanel.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/PlotWorkflow.cpp",

@@ -1,3 +1,4 @@
+#include <sst/plotlab/host/PlotFont.hpp>
 #include <gtest/gtest.h>
 #include "Presentation/JFMPlotDocument.hpp"
 #include "sst/plotlab/host/PlotEditing.hpp"
@@ -25,11 +26,11 @@ namespace SST::Prototypes::JFM
     {
         auto *gui=ImGui::CreateContext();auto *context=ImPlot::CreateContext();
         auto& io=ImGui::GetIO();io.DisplaySize={1000,800};io.DeltaTime=1.f/60;io.IniFilename=nullptr;
-        unsigned char *pixels;int width,height;io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+        unsigned char *pixels;int width,height;SST::PlotGeometry::SceneFont(SST::ResolvePlotFontAsset("DejaVu Sans","",400,-1),13); io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
         {
             JFMPlotDocument doc;const double x[]={1,2,3},y[]={2,4,6};
             doc.font.Get("DejaVu Sans",{},400,8*96.f/72);
-            io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+            SST::PlotGeometry::SceneFont(SST::ResolvePlotFontAsset("DejaVu Sans","",400,-1),13); io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
             ImGui::NewFrame();ImGui::SetNextWindowSize({900,700});ImGui::Begin("Saved graph");
             EXPECT_FALSE(RenderStoredPlotDocument(doc));
             doc.BeginFrame();doc.SetSeries({"Saved scatter###cached",{x,y,3}});doc.EndFrame({});
@@ -175,7 +176,7 @@ namespace SST::Prototypes::JFM
         auto &io = ImGui::GetIO(); io.DisplaySize = {1200,800}; io.DeltaTime = 1.f/60;
         io.IniFilename = nullptr;
         unsigned char *pixels; int width,height;
-        io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+        SST::PlotGeometry::SceneFont(SST::ResolvePlotFontAsset("DejaVu Sans","",400,-1),13); io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
         {
             MonteCarloCurvesPanel panel(store,bus,"MC regression",true);
             bus->PublishNew<MonteCarloRequested>(project,std::vector<CharacteristicId>{id});
@@ -210,7 +211,7 @@ namespace SST::Prototypes::JFM
         auto *gui = ImGui::CreateContext(); auto *plot = ImPlot::CreateContext();
         auto &io = ImGui::GetIO(); io.DisplaySize = {1200,800}; io.DeltaTime = 1.f/60; io.IniFilename = nullptr;
         io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
-        unsigned char *pixels; int width,height; io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+        unsigned char *pixels; int width,height; SST::PlotGeometry::SceneFont(SST::ResolvePlotFontAsset("DejaVu Sans","",400,-1),13); io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
         {
             MonteCarloCurvesPanel panel(store,bus,"Large MC",true);
             bus->PublishNew<MonteCarloRequested>(project,std::vector<CharacteristicId>{id});
@@ -364,7 +365,7 @@ TEST(JFMUIFix, AutoFitUsesCurrentVisibleFinitePointsAcrossLinearAndLogFrames) {
     ImGui::CreateContext();ImPlot::CreateContext();
     struct Cleanup {~Cleanup(){ImPlot::DestroyContext();ImGui::DestroyContext();}} cleanup;
     auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1200,900};io.DeltaTime=1.f/60;
-    unsigned char* pixels;int width,height;io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+    unsigned char* pixels;int width,height;SST::PlotGeometry::SceneFont(SST::ResolvePlotFontAsset("DejaVu Sans","",400,-1),13); io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
     JFMPlotDocument doc;const double x[]={0,1,2,3},y[]={-100,0,2,std::numeric_limits<double>::quiet_NaN()};
     const double otherX[]={20,30},otherY[]={10,20};
     for (int frame=0;frame<5;++frame) {
