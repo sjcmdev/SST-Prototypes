@@ -1541,7 +1541,25 @@ namespace SST::Prototypes::PlotLab
             auto &fontSettings = std::get<pl::Graph>(graphObject.data);
             bool fontChanged = false;
             ImGui::SetNextWindowSize({520, 240}, ImGuiCond_Appearing);
-            if (ImGui::BeginPopup("Graph font")) {
+            if (ImGui::BeginPopup("Graph font"))
+            {
+            auto defaults=plot::DefaultPlotDefaults();
+            const char* separators[]={"dot","comma","system"};
+            if(sst::ui::widgets::BeginCombo("Decimal separator",separators[static_cast<int>(defaults.decimalSeparator)])) {
+                for(int i=0;i<3;++i)if(ImGui::Selectable(separators[i],static_cast<int>(defaults.decimalSeparator)==i)) {
+                    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::DetailsDefault;edit.decimalSeparator=static_cast<plot::DecimalSeparator>(i);
+                    const auto saved=ExecutePlotEdit(*doc.commands,doc.project,active,edit);if(!saved)state->status="Cannot save decimal separator";
+                    state->views.clear();
+                }
+                sst::ui::widgets::EndCombo();
+            }
+            if(sst::ui::widgets::BeginCombo("New graph preset","Choose preset")) {
+                for(const char* preset:{"PlotLab","Origin"})if(ImGui::Selectable(preset)) {
+                    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::DetailsDefault;edit.defaultsPreset=preset;
+                    const auto saved=ExecutePlotEdit(*doc.commands,doc.project,active,edit);if(!saved)state->status="Cannot save graph preset";
+                }
+                sst::ui::widgets::EndCombo();
+            }
             if (sst::ui::widgets::BeginCombo("Font family", fontSettings.fontFamily.c_str()))
             {
                 for (const char *family : {"DejaVu Sans", "DejaVu Serif", "DejaVu Sans Mono"})
@@ -1689,7 +1707,7 @@ namespace SST::Prototypes::PlotLab
             for (std::size_t i = 0; i < plots.size(); ++i)
             {
                 auto e = p.series(plots[i]);
-                e.id = p.object(plots[i]).name + "###" + std::to_string(plots[i]);
+                e.id = pl::legendLabel(p,plots[i]) + "###" + std::to_string(plots[i]);
                 if (e.style.color[3] < 0)
                     e.style.color = plot::ScientificColor(i);
                 if (e.style.lineWidthPt < 0)
