@@ -27,6 +27,7 @@ namespace SST::Prototypes::PlotLab
             : document(std::move(document)), jobs(std::move(jobs)), pythonRoot(std::move(pythonRoot)),views(this->document->graphViews)
         {
         }
+        std::function<std::optional<plot::Color>(ImVec2)> sampleColor;
         Ref<Document> document;
         Ref<JobSystem> jobs;
         std::filesystem::path pythonRoot, examplesRoot;
@@ -159,7 +160,7 @@ namespace SST::Prototypes::PlotLab
         bool graphDialog = false;
         struct MaskPreview { std::weak_ptr<pl::Project> owner; std::uint64_t revision=0; std::vector<double> x,y; };
         std::map<pl::Id,MaskPreview> maskPreviews;
-        std::map<pl::Id,PlotFont> graphFonts;
+        std::map<pl::Id,PlotFont> graphFonts,legendFonts;
         std::map<pl::Id, std::vector<std::pair<pl::Id, std::uint64_t>>> graphSources;
         struct SheetView {
             std::set<pl::Id> columns;
@@ -172,10 +173,15 @@ namespace SST::Prototypes::PlotLab
         void NewWorksheet(pl::Id book);
         pl::Id contextColumn = 0, operationsSheet = 0;
         bool valuesDialog = false;
+        pl::Id insertSheet = 0;
+        bool insertRows = false, insertAfter = true;
+        int insertCount = 1;
+        void BeginInsert(pl::Id, bool);
         void SelectColumn(pl::Id, pl::Id, bool extend, bool toggle);
         void SelectCell(pl::Id, pl::Id, pl::Id, bool extend);
         void ColumnMenu(pl::Id);
         void ColumnAction(pl::Id, sst::ui::worksheet::ColumnMenuResult);
+        void ChangeDecimals(pl::Id,int);
         void ApplyColumnSettings(const std::vector<pl::Id>&, pl::ColumnSettings);
         std::vector<pl::Id> metadataColumns, removeColumns, copyColumns;
         bool formatOnly = false;

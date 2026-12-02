@@ -1,4 +1,5 @@
 #include "AnalysisPanel.hpp"
+#include <sst/ui/Plot/UiStyle.hpp>
 #include "Core/Platform/NativeFileDialog.hpp"
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
@@ -72,10 +73,11 @@ void AnalysisPanel::Run(bool preview) {
     } catch(const std::exception& error) {message=error.what();}
 }
 void AnalysisPanel::Draw() {
+    plot::CompactStyle compact("Curve and residual columns");
     DrawBatch();
     if(!open)return;
     ImGui::PushID(this);
-    ImGui::SetNextWindowSize({1180,680},ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize({1000,540},ImGuiCond_FirstUseEver);
     const auto display=ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowSizeConstraints({std::min(900.f,display.x),std::min(500.f,display.y)},display);
     if(!ImGui::Begin("Scientific analysis",&open)) {ImGui::End();ImGui::PopID();return;}
@@ -146,14 +148,14 @@ void AnalysisPanel::Draw() {
         }
     }
     if(op==pl::ScientificOperation::Interpolate || op==pl::ScientificOperation::Extrapolate) {
-        bool gridChanged=false;
+        bool gridChanged=recipe.settings.targetX.empty();
         if(op==pl::ScientificOperation::Extrapolate) {
             ImGui::TextWrapped("Warning: outside the measured domain, linear endpoint slopes predict unmeasured values. Choose an explicit output range.");
             if(!recipe.settings.outputFrom)recipe.settings.outputFrom=0;if(!recipe.settings.outputTo)recipe.settings.outputTo=1;
             gridChanged|=ParameterControl("Output from X",*recipe.settings.outputFrom,units(recipe.xColumn));gridChanged|=ParameterControl("Output to X",*recipe.settings.outputTo,units(recipe.xColumn));
             changed|=w::Checkbox("Acknowledge extrapolation warning",&recipe.settings.acknowledgeExtrapolation,"Explicit opt-in; interpolation alone never extends data outside its domain.");
         }
-        int count=static_cast<int>(recipe.settings.targetX.size());
+        int count=recipe.settings.targetX.empty()?101:static_cast<int>(recipe.settings.targetX.size());
         gridChanged|=w::Int("Target points",&count,1,2,100000,"Evenly spaced target grid spanning the selected output range.");
         if(gridChanged) {
             const auto it=project.objects().find(recipe.xColumn);

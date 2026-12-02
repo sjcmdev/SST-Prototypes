@@ -4,6 +4,10 @@
 #include <fstream>
 #include <stdexcept>
 #include <cwctype>
+#include <nlohmann/json.hpp>
+#include <cmath>
+#include <set>
+#include <algorithm>
 #ifdef _WIN32
 #include <Windows.h>
 #else
@@ -115,5 +119,80 @@ void SaveProjectFiles(const std::filesystem::path& destination,const std::functi
     if(!TextFileIO::Save(Path(directory/"ready"),imports?withImports:withoutImports,error))throw std::runtime_error(error);
     if(afterCommit)afterCommit(0);
     Commit(destination,imports,afterCommit);
+}
+}
+
+namespace SST::Prototypes::PlotLab {
+namespace {
+using Json=nlohmann::json;
+void Keys(const Json& j,std::initializer_list<std::string_view> allowed) {
+    if(!j.is_object())throw std::invalid_argument("Expected import settings object");
+    for(auto it=j.begin();it!=j.end();++it)if(std::find(allowed.begin(),allowed.end(),it.key())==allowed.end())throw std::invalid_argument("Unknown import field: "+it.key());
+}
+Json RecipeFile(const pl::ImportRecipe& r) {
+    if(!std::isfinite(r.timeoutSeconds) || r.timeoutSeconds<=0)throw std::invalid_argument("Invalid hook timeout");
+    if(static_cast<unsigned>(r.options.header)>2 || static_cast<unsigned>(r.options.units)>2)throw std::invalid_argument("Invalid import row mode");
+    for(const auto& m:r.mapping)if(static_cast<unsigned>(m.role)>7)throw std::invalid_argument("Invalid mapping role");
+    for(const auto& h:r.hooks)for(const auto& [name,value]:h.numbers)if(!std::isfinite(value))throw std::invalid_argument("Hook settings must be finite");
+    Json mapping=Json::array(),hooks=Json::object();
+    for(const auto& m:r.mapping)mapping.push_back({{"source",m.sourceName},{"name",m.outputName},{"units",m.units},{"role",m.role},{"required",m.required},{"numeric",m.numeric}});
+    for(std::size_t i=0;i<r.hooks.size();++i) {const auto& h=r.hooks[i];hooks[pl::importStageNames[i]]={{"source",h.source},{"reference",h.reference},{"version",h.version},{"numbers",h.numbers},{"strings",h.strings}};}
+    return {{"name",r.name},{"version",r.version},{"reference",r.reference},{"preamble_lines",r.preambleLines},{"timeout_s",r.timeoutSeconds},
+        {"delimiter",r.options.delimiter?std::string(1,r.options.delimiter):""},{"decimal",r.options.decimal?std::string(1,r.options.decimal):""},
+        {"header",r.options.header},{"units_row",r.options.units},{"extra",r.options.extra},{"mapping",std::move(mapping)},{"hooks",std::move(hooks)}};
+}
+pl::ImportRecipe RecipeFile(const Json& j) {
+    Keys(j,{"name","version","reference","preamble_lines","timeout_s","delimiter","decimal","header","units_row","extra","mapping","hooks"});
+    pl::ImportRecipe r;r.name=j.value("name",r.name);r.version=j.value("version",r.version);r.reference=j.value("reference",r.reference);
+    if(j.contains("preamble_lines") && !j.at("preamble_lines").is_number_integer())throw std::invalid_argument("Preamble lines must be an integer");
+    const auto lines=j.value("preamble_lines",std::int64_t{0});if(lines<0)throw std::invalid_argument("Negative preamble lines");r.preambleLines=static_cast<std::size_t>(lines);
+    r.timeoutSeconds=j.value("timeout_s",5.);if(!std::isfinite(r.timeoutSeconds) || r.timeoutSeconds<=0)throw std::invalid_argument("Invalid hook timeout");
+    const auto separator=[&](const char* key){const auto text=j.value(key,std::string{});if(text.size()>1)throw std::invalid_argument("Separator must be one character or empty for Detect");return text.empty()?char{}:text.front();};
+    r.options.delimiter=separator("delimiter");r.options.decimal=separator("decimal");
+    const auto row=[&](const char* key){if(j.contains(key) && !j.at(key).is_number_integer())throw std::invalid_argument("Import row mode must be an integer");const int n=j.value(key,0);if(n<0 || n>2)throw std::invalid_argument("Invalid import row mode");return static_cast<pl::RowMode>(n);};
+    r.options.header=row("header");r.options.units=row("units_row");r.options.extra=j.value("extra",pl::Parameters{});
+    if(j.contains("mapping") && !j.at("mapping").is_array())throw std::invalid_argument("Expected import mapping array");
+    if(j.contains("hooks") && !j.at("hooks").is_object())throw std::invalid_argument("Expected import hooks object");
+    if(j.contains("mapping"))for(const auto& c:j.at("mapping")) {
+        Keys(c,{"source","name","units","role","required","numeric"});pl::ImportMapping m;m.sourceName=c.at("source").get<std::string>();m.outputName=c.value("name",m.sourceName);m.units=c.value("units",std::string{});
+        if(c.contains("role") && !c.at("role").is_number_integer())throw std::invalid_argument("Mapping role must be an integer");const int role=c.value("role",2);if(role<0 || role>7)throw std::invalid_argument("Invalid mapping role");m.role=static_cast<pl::Role>(role);m.required=c.value("required",true);m.numeric=c.value("numeric",true);r.mapping.push_back(std::move(m));
+    }
+    if(j.contains("hooks"))for(auto it=j.at("hooks").begin();it!=j.at("hooks").end();++it) {
+        const auto stage=std::find(std::begin(pl::importStageNames),std::end(pl::importStageNames),it.key());if(stage==std::end(pl::importStageNames))throw std::invalid_argument("Unknown hook stage");
+        const auto& h=it.value();Keys(h,{"source","reference","version","numbers","strings"});auto& hook=r.hooks[stage-std::begin(pl::importStageNames)];
+        hook.source=h.value("source",std::string{});hook.reference=h.value("reference",std::string{});hook.version=h.value("version",std::string{"1"});hook.numbers=h.value("numbers",std::map<std::string,double>{});hook.strings=h.value("strings",pl::Parameters{});
+        for(const auto& [name,value]:hook.numbers)if(!std::isfinite(value))throw std::invalid_argument("Hook settings must be finite");
+    }
+    return r;
+}
+}
+void SaveImportPresets(const std::filesystem::path& path,const std::map<std::string,pl::ImportRecipe>& recipes,const ImportUiState* ui,const ImportRecipes* history) {
+    const auto filename=path.filename().string();
+    if(!filename.ends_with(".imports.json") && !filename.ends_with(".plotimport.json"))throw std::invalid_argument("Use a .plotimport.json preset file");
+    if(filename.ends_with(".imports.json") && !ui && (!history || history->empty()))throw std::invalid_argument("Project sidecars are reserved; use a .plotimport.json preset file");
+    Json bundle={{"format","sst.plotlab.imports"},{"version",1},{"presets",Json::object()}};
+    for(const auto& [name,r]:recipes){if(name!=r.name)throw std::invalid_argument("Preset key/name mismatch");bundle["presets"][name]=RecipeFile(r);}
+    if(ui) {std::vector<std::string> paths;for(const auto& source:ui->paths)paths.push_back(Path(source).Utf8());bundle["ui"]={{"recipe",RecipeFile(ui->recipe)},{"paths",paths},{"open",ui->open}};}
+    if(history)for(const auto& [key,r]:*history) {if(!r || key!=pl::importRecipeFingerprint(*r))throw std::invalid_argument("Historical recipe fingerprint mismatch");bundle["recipes"][key]=RecipeFile(*r);}
+    std::string error;if(!TextFileIO::Save(Path(path),bundle.dump(2),error))throw std::runtime_error(error);
+}
+std::map<std::string,pl::ImportRecipe> LoadImportPresets(const std::filesystem::path& path,ImportUiState* ui,ImportRecipes* history) {
+    std::string text,error;if(!TextFileIO::Load(Path(path),text,error))throw std::runtime_error(error);
+    // Reject duplicate fields rather than silently accepting a different recipe.
+    std::vector<std::set<std::string>> keys;
+    const auto bundle=Json::parse(text,[&](int,Json::parse_event_t event,Json& value){
+        if(event==Json::parse_event_t::object_start)keys.emplace_back();
+        if(event==Json::parse_event_t::key && !keys.back().insert(value.get<std::string>()).second)throw std::invalid_argument("Duplicate import preset field");
+        if(event==Json::parse_event_t::object_end)keys.pop_back();return true;
+    });
+    Keys(bundle,{"format","version","presets","ui","recipes"});if(bundle.at("format")!="sst.plotlab.imports" || !bundle.at("version").is_number_integer() || bundle.at("version")!=1)throw std::invalid_argument("Unsupported import preset schema");
+    if(!bundle.at("presets").is_object())throw std::invalid_argument("Expected named import presets");
+    if(bundle.contains("recipes") && !bundle.at("recipes").is_object())throw std::invalid_argument("Expected historical recipes object");
+    std::map<std::string,pl::ImportRecipe> result;ImportUiState nextUi;ImportRecipes nextHistory;
+    for(auto it=bundle.at("presets").begin();it!=bundle.at("presets").end();++it) {auto r=RecipeFile(it.value());if(r.name!=it.key())throw std::invalid_argument("Preset key/name mismatch");result.emplace(it.key(),std::move(r));}
+    if(bundle.contains("recipes"))for(auto it=bundle.at("recipes").begin();it!=bundle.at("recipes").end();++it) {auto r=RecipeFile(it.value());if(it.key()!=pl::importRecipeFingerprint(r))throw std::invalid_argument("Historical recipe fingerprint mismatch");nextHistory.emplace(it.key(),std::make_shared<const pl::ImportRecipe>(std::move(r)));}
+    if(bundle.contains("ui")) {const auto& state=bundle.at("ui");Keys(state,{"recipe","paths","open"});if(state.contains("recipe"))nextUi.recipe=RecipeFile(state.at("recipe"));for(const auto& source:state.value("paths",std::vector<std::string>{}))nextUi.paths.push_back(std::filesystem::u8path(source));nextUi.open=state.value("open",false);}
+    if(result.empty() && !bundle.contains("ui") && nextHistory.empty())throw std::invalid_argument("Expected named import presets");
+    if(ui)*ui=std::move(nextUi);if(history)*history=std::move(nextHistory);return result;
 }
 }

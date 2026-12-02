@@ -3,6 +3,9 @@
 #include "Core/IO/TextFileIO.hpp"
 #include "WorksheetPython.hpp"
 #include <sst/plotlab/edges/CommandJson.hpp>
+#include <sst/plotlab/host/SnapshotGeometry.hpp>
+#include <sst/plotlab/host/HostServices.hpp>
+#include <sst/plotlab/GraphTemplates.hpp>
 #include "Core/JobSystem/JobContext.hpp"
 #include "PlotLabExport.hpp"
 #include "Core/Platform/PlatformFontDiscovery.hpp"
@@ -875,7 +878,7 @@ TEST(WindowMigration, UnclaimedGhostsDoNotTileAndActivationFocusesTheRenamedReal
     auto ghost=CreateRef<HostedEditorWindow>("###Worksheet: 1:3");panels.AddExisting(ghost);
     auto old=CreateRef<HostedEditorWindow>("Worksheet: old###Worksheet: 1:4");panels.AddExisting(old);
     workspace->SetAvailableArea(0,20,1200,780);
-    ASSERT_TRUE(workspace->Execute({WindowAction::TileVertical})); EXPECT_FLOAT_EQ(graph->GetState().width,1200);
+    ASSERT_TRUE(workspace->Execute({WindowAction::TileVertical})); EXPECT_FLOAT_EQ(graph->GetState().width,640);
     EXPECT_FLOAT_EQ(ghost->GetState().width,640);EXPECT_FLOAT_EQ(old->GetState().width,640);
     const auto frame=[&] {ImGui::NewFrame();graph->Render([]{ImGui::TextUnformatted("Data");});workspace->RenderOverlays();ImGui::Render();};
     frame();frame();graph->SetLegacyName("Graph: Renamed###Graph: 1:2");
@@ -1140,4 +1143,95 @@ TEST(PlotLabShell, InstalledExamplesContainUsableWorkbookAndGraph) {
         }
         EXPECT_GT(sheets,0);EXPECT_EQ(graphs,1);EXPECT_EQ(layers,std::string_view(name)=="two-layers"?2:1);
     }
+}
+
+TEST_F(PlotLabApp, PL46InsertCountPreservesRowIdentitiesValuesAndSingleUndo) {
+    const auto columns=doc.project->children(sheet);const auto rows=std::get<pl::Worksheet>(doc.project->object(sheet).data).rows;
+    doc.WorksheetCommand(pl::WorksheetInsert{sheet,3,false,x});
+    const auto added=doc.project->children(sheet);ASSERT_EQ(added.size(),5u);EXPECT_EQ(added.front(),x);EXPECT_EQ(added.back(),y);EXPECT_EQ(undo->GetUndoDepth(),1u);
+    EXPECT_TRUE(undo->Undo());EXPECT_EQ(doc.project->children(sheet),columns);EXPECT_TRUE(undo->Redo());EXPECT_EQ(doc.project->children(sheet),added);
+    ASSERT_TRUE(undo->Undo());doc.WorksheetCommand(pl::WorksheetInsert{sheet,2,true,rows[0]});
+    EXPECT_EQ(Values(y).size(),5u);EXPECT_EQ(Values(y)[0],2);EXPECT_TRUE(std::isnan(Values(y)[1]));EXPECT_EQ(Values(y)[3],4);EXPECT_EQ(Values(y)[4],6);
+    const auto newRows=std::get<pl::Worksheet>(doc.project->object(sheet).data).rows;EXPECT_EQ(newRows[3],rows[1]);
+    EXPECT_TRUE(undo->Undo());EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(sheet).data).rows,rows);EXPECT_EQ(Values(y),(std::vector<double>{2,4,6}));
+    EXPECT_THROW(doc.WorksheetCommand(pl::WorksheetInsert{sheet,0,false,0}),std::invalid_argument);
+    EXPECT_THROW(doc.WorksheetCommand(pl::WorksheetInsert{sheet,10001,true,0}),std::invalid_argument);
+    EXPECT_THROW(doc.WorksheetCommand(pl::WorksheetInsert{sheet,1,true,x}),std::invalid_argument);
+}
+TEST_F(PlotLabApp, PL44PointColorsUseTypedViewsSurviveSnapshotAndUndo) {
+    const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();
+    const plot::Palette colors{{1,0,0,1},{0,0,1,1}};
+    auto style=std::get<pl::Plot>(doc.project->object(curve).data).style;style.pointColors[0]={plot::PointColorMode::ColorMapping,x,colors,"Test",1};
+    style.pointColors[1]={plot::PointColorMode::Increment,0,colors,"Test",2};
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Style;edit.series={std::to_string(curve)};edit.style=style;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),1u);
+    const auto view=doc.project->series(curve);ASSERT_EQ(view.data.colorValues[0],Values(x).data());
+    plot::PointColorScale scale(style.pointColors[0],view.data,0,style.color);EXPECT_EQ(scale.At(0),colors[0]);EXPECT_EQ(scale.At(2),colors[1]);EXPECT_FLOAT_EQ(scale.At(1)[0],.5f);
+    auto restored=pl::Project::fromJson(doc.project->toJson());EXPECT_EQ(restored.series(curve).style,view.style);
+    const auto snapshot=doc.SnapshotGraph(graph);ASSERT_EQ(snapshot->series.size(),1u);EXPECT_EQ(snapshot->series[0].colorValues[0],Values(x));
+    const auto round=pl::snapshotFromJson(pl::snapshotJson(*snapshot));EXPECT_EQ(round.series[0].style.pointColors,style.pointColors);EXPECT_EQ(round.series[0].colorValues[0],Values(x));
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->series(curve).style.pointColors[0].mode,plot::PointColorMode::Single);
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(doc.project->series(curve).style.pointColors,style.pointColors);
+    style.pointColors[0].column=graph;edit.style=style;EXPECT_FALSE(ExecutePlotEdit(*registry,doc.project,layer,edit));
+}
+TEST_F(PlotLabApp, PL44PointColorModesMatchOriginIndexAndRGBConventions) {
+    const double xvalues[]{1,2,3},yvalues[]{-2,0,2},indices[]{1.9,2,3},rgb[]{16777471,65280,16711680};
+    plot::XYView view{xvalues,yvalues,3};view.colorValues[0]=indices;
+    const plot::Palette colors{{1,0,0,1},{0,0,1,1}};const plot::Color fallback{0,1,0,1};
+    plot::PointColorSpec spec{plot::PointColorMode::Indexing,x,colors,"Test",1};
+    plot::PointColorScale indexed(spec,view,0,fallback);EXPECT_EQ(indexed.At(0),colors[0]);EXPECT_EQ(indexed.At(1),colors[1]);EXPECT_EQ(indexed.At(2),colors[0]);
+    spec.mode=plot::PointColorMode::DirectRGB;view.colorValues[0]=rgb;plot::PointColorScale direct(spec,view,0,fallback);EXPECT_EQ(direct.At(0),colors[0]);EXPECT_EQ(direct.At(1),fallback);EXPECT_EQ(direct.At(2),colors[1]);
+    const double tiny[]{0,std::numeric_limits<double>::denorm_min(),0},huge[]{-1e308,1e308,0};
+    spec.mode=plot::PointColorMode::ColorMapping;view.colorValues[0]=tiny;plot::PointColorScale subnormal(spec,view,0,fallback);EXPECT_EQ(subnormal.At(0),colors[0]);EXPECT_EQ(subnormal.At(1),colors[1]);
+    view.colorValues[0]=huge;plot::PointColorScale wide(spec,view,0,fallback);EXPECT_EQ(wide.At(0),colors[0]);EXPECT_EQ(wide.At(1),colors[1]);EXPECT_FLOAT_EQ(wide.At(2)[0],.5f);
+    spec.mode=plot::PointColorMode::YSign;plot::PointColorScale sign(spec,view,0,fallback);EXPECT_EQ(sign.At(0),colors[1]);EXPECT_EQ(sign.At(2),colors[0]);
+    spec.mode=plot::PointColorMode::YMapping;plot::PointColorScale mapping(spec,view,0,fallback);EXPECT_EQ(mapping.At(0),colors[0]);EXPECT_EQ(mapping.At(2),colors[1]);
+    spec.mode=plot::PointColorMode::Increment;spec.start=2;plot::PointColorScale increment(spec,view,0,fallback);EXPECT_EQ(increment.At(0),colors[1]);EXPECT_EQ(increment.At(1),colors[0]);
+}
+TEST_F(PlotLabApp, PL47GridStylesAndOpacityPersistWithOneUndo) {
+    const auto layer=pl::activeLayer(*doc.project,graph);const auto before=std::get<pl::Layer>(doc.project->object(layer).data).spec;
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Axis;edit.axisBefore=before.x;edit.axis=before.x;
+    edit.axis->grid=false;edit.axis->minorGrid=true;edit.axis->ticks.minorCount=4;edit.axis->minorGridColor={1,0,0,.2f};edit.axis->minorGridStyle=plot::LineStyle::Dotted;edit.axis->minorGridWidthPt=.75f;
+    edit.axes={{layer,plot::AxisSide::Bottom},{layer,plot::AxisSide::Left}};ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),1u);
+    const auto spec=std::get<pl::Layer>(doc.project->object(layer).data).spec;EXPECT_TRUE(spec.x.minorGrid);EXPECT_TRUE(spec.y.minorGrid);EXPECT_FLOAT_EQ(spec.y.minorGridColor[3],.2f);
+    const auto restored=pl::Project::fromJson(doc.project->toJson());EXPECT_EQ(std::get<pl::Layer>(restored.object(layer).data).spec,spec);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<pl::Layer>(doc.project->object(layer).data).spec,before);
+}
+
+TEST_F(PlotLabApp, PL44ColorsReachFillGeometryAndTemplateBindings) {
+    const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();
+    const plot::Palette colors{{1,0,0,1},{0,0,1,1}};auto o=doc.project->object(curve);auto& style=std::get<pl::Plot>(o.data).style;
+    style.fillUnderCurve=true;style.pointColors[2]={plot::PointColorMode::Indexing,x,colors,"Test",1};doc.Execute(doc.project->change("Fill point colours",{o}));
+    const auto snapshot=doc.SnapshotGraph(graph);ASSERT_EQ(snapshot->series.size(),2u);ASSERT_TRUE(snapshot->series.front().chart);
+    bool red=false,blue=false;for(const auto& path:snapshot->series.front().chart->paths)if(path.filled){red|=path.fillColor==colors[0];blue|=path.fillColor==colors[1];}EXPECT_TRUE(red);EXPECT_TRUE(blue);
+    auto t=pl::captureGraphTemplate(*doc.project,graph);const auto copySheet=doc.Create(book,2,"Target");
+    doc.GrowRows(copySheet,3);const auto xx=doc.AddColumn(copySheet),yy=doc.AddColumn(copySheet);doc.Rename(xx,"X");doc.Rename(yy,"Y");
+    pl::ColumnSettings xs;xs.column=xx;xs.role=pl::Role::X;doc.WorksheetCommand(xs);doc.SetValues(xx,{std::vector<double>{1,2,3}});doc.SetValues(yy,{std::vector<double>{2,4,6}});
+    auto mapping=pl::mapGraphTemplate(*doc.project,copySheet,t);ASSERT_TRUE(mapping.valid());doc.Execute(t.instantiate(*doc.project,doc.project->root(),copySheet,mapping.columns,{}));
+    for(auto id:doc.project->children(doc.project->root()))if(id!=graph && std::holds_alternative<pl::Graph>(doc.project->object(id).data)) {
+        const auto copied=doc.project->children(doc.project->children(id).front()).front();EXPECT_EQ(doc.project->series(copied).style.pointColors[2].column,xx);
+    }
+}
+TEST_F(PlotLabApp, PL44PaletteStoreSaveRenameAndUndoUseExistingDefaultsFile) {
+    const auto layer=pl::activeLayer(*doc.project,graph);plot::PlotEdit edit;edit.kind=plot::PlotEditKind::PaletteSave;
+    edit.text="PL44 native";edit.palette={{1,0,0,1},{0,0,1,1}};edit.paletteType=plot::PaletteType::Diverging;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));ASSERT_TRUE(plot::DefaultPlotDefaults().colorLists.contains(edit.text));
+    std::string file,error;ASSERT_TRUE(TextFileIO::Load(Path{PlotHostConfigDirectory()/"plot-defaults.json"},file,error));
+    EXPECT_EQ(nlohmann::json::parse(file).at("color_lists").at(edit.text).at("type").get<int>(),2);
+    edit.previousPaletteName=edit.text;edit.text="PL44 renamed";ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));
+    EXPECT_FALSE(plot::DefaultPlotDefaults().colorLists.contains(edit.previousPaletteName));EXPECT_EQ(plot::NamedPalette(edit.text),edit.palette);
+    ASSERT_TRUE(undo->Undo());EXPECT_TRUE(plot::DefaultPlotDefaults().colorLists.contains("PL44 native"));EXPECT_FALSE(plot::DefaultPlotDefaults().colorLists.contains("PL44 renamed"));
+    ASSERT_TRUE(undo->Undo());EXPECT_FALSE(plot::DefaultPlotDefaults().colorLists.contains("PL44 native"));
+}
+
+TEST_F(PlotLabApp, PL44NonColumnModesIgnoreFormerColorColumnAfterDeletion) {
+    const auto extra=doc.AddColumn(sheet);const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();
+    auto object=doc.project->object(curve);auto& style=std::get<pl::Plot>(object.data).style;
+    style.pointColors[0]={plot::PointColorMode::Increment,extra,{{1,0,0,1},{0,0,1,1}},"Custom",1};
+    doc.Execute(doc.project->change("Increment without a column",{object}));doc.Delete(extra);
+    EXPECT_NO_THROW(doc.SnapshotGraph(graph));
+    EXPECT_NO_THROW(pl::captureGraphTemplate(*doc.project,graph));
+    const auto loaded=pl::Project::fromJson(doc.project->toJson());EXPECT_EQ(loaded.series(curve).style.pointColors[0].column,0u);
+    const auto before=plot::DefaultPlotDefaults();auto defaults=before;defaults.style=style;
+    plot::SetDefaultPlotDefaults(defaults);EXPECT_EQ(plot::DefaultPlotDefaults().style.pointColors[0].mode,plot::PointColorMode::Increment);EXPECT_EQ(plot::DefaultPlotDefaults().style.pointColors[0].column,0u);plot::SetDefaultPlotDefaults(before);
 }
