@@ -61,6 +61,7 @@ namespace SST
 		}
 		catch (const std::exception &exception)
 		{
+            CaptureLocalCrash();
 #ifdef SST_GUI_TESTS
             GuiTests::FatalError(exception.what());
 #endif
@@ -72,6 +73,7 @@ namespace SST
 		}
 		catch (...)
 		{
+            CaptureLocalCrash();
 #ifdef SST_GUI_TESTS
             GuiTests::FatalError("Unhandled non-standard exception in main loop");
 #endif

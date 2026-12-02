@@ -5,6 +5,7 @@
 #include <charconv>
 #include <fstream>
 #include <csignal>
+#include <exception>
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
@@ -26,7 +27,18 @@ namespace {
     wchar_t s_Executable[32768]{};
     wchar_t s_DumpPath[32768]{};
     wchar_t s_DumpCommand[32768]{};
+    constexpr const wchar_t* CrashFiles[]={L"crash.dmp",L"crash.stack.txt",L"build.txt"};
+    wchar_t s_CrashFiles[3][32768]{},s_LogFiles[3][32768]{};
     LONG s_Capturing = 0;
+    struct CrashContext { EXCEPTION_POINTERS exception; USHORT frameCount=0; void* frames[64]{}; };
+    thread_local USHORT s_ThrowFrameCount=0;
+    thread_local void* s_ThrowFrames[64]{};
+    PVOID s_ThrowHandler=nullptr;
+    LONG CALLBACK RecordCppThrow(EXCEPTION_POINTERS* exception) {
+        if(exception->ExceptionRecord->ExceptionCode==0xE06D7363)
+            s_ThrowFrameCount=CaptureStackBackTrace(1,64,s_ThrowFrames,nullptr);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
 #endif
 }
 Path DiagnosticsDirectory() {
@@ -77,12 +89,22 @@ void InitializeLocalDiagnostics() {
 #ifdef _WIN32
     GetModuleFileNameW(nullptr, s_Executable, 32768);
     wcscpy_s(s_DumpPath, (s_CrashDirectory/"crash.dmp").wstring().c_str());
+    for(unsigned i=0;i<3;++i)_snwprintf_s(s_CrashFiles[i],_TRUNCATE,L"%s\\%s",s_CrashDirectory.wstring().c_str(),CrashFiles[i]);
     s_Pending = CreateFileW((s_CrashDirectory/"pending").wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if(s_Pending == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot create crash recovery marker. Check diagnostics directory permissions.");
+    if(!s_ThrowHandler)s_ThrowHandler=AddVectoredExceptionHandler(1,RecordCppThrow);
+#endif
+}
+void SetCrashLogDirectory(const Path& directory) {
+#ifdef _WIN32
+    for(unsigned i=0;i<3;++i)_snwprintf_s(s_LogFiles[i],_TRUNCATE,L"%s\\%s",directory.wstring().c_str(),CrashFiles[i]);
+#else
+    (void)directory;
 #endif
 }
 void FinishLocalDiagnostics() {
 #ifdef _WIN32
+    if(s_ThrowHandler){RemoveVectoredExceptionHandler(s_ThrowHandler);s_ThrowHandler=nullptr;}
     if(s_Pending != INVALID_HANDLE_VALUE) { CloseHandle(s_Pending); s_Pending = INVALID_HANDLE_VALUE; }
 #endif
     if(!s_CrashDirectory.Empty()) {
@@ -96,12 +118,21 @@ void FinishLocalDiagnostics() {
 void CaptureLocalCrash(void* pointers) noexcept {
 #ifdef _WIN32
     if(!*s_DumpPath || InterlockedExchange(&s_Capturing, 1)) return;
+    CONTEXT context{};EXCEPTION_RECORD record{};CrashContext crash{};
+    if(!pointers) {
+        // The dump preserves the catch context; recorded throw frames survive C++ unwinding.
+        RtlCaptureContext(&context);record.ExceptionCode=0xE06D7363;record.ExceptionAddress=reinterpret_cast<void*>(context.Rip);
+        crash.exception={&record,&context};
+        if(std::current_exception()){crash.frameCount=s_ThrowFrameCount;std::copy_n(s_ThrowFrames,crash.frameCount,crash.frames);}
+    } else crash.exception=*static_cast<EXCEPTION_POINTERS*>(pointers);
+    pointers=&crash.exception;
     if(_snwprintf_s(s_DumpCommand, _TRUNCATE, L"\"%s\" --sst-minidump %lu %lu %llu \"%s\"", s_Executable, GetCurrentProcessId(), GetCurrentThreadId(), static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(pointers)), s_DumpPath) < 0) return;
     STARTUPINFOW startup{}; startup.cb = sizeof(startup);
     PROCESS_INFORMATION child{};
     if(CreateProcessW(s_Executable, s_DumpCommand, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &child)) {
         if(WaitForSingleObject(child.hProcess, 15000) == WAIT_TIMEOUT) TerminateProcess(child.hProcess, 1);
         CloseHandle(child.hThread); CloseHandle(child.hProcess);
+        for(unsigned i=0;i<3;++i)if(*s_LogFiles[i])CopyFileW(s_CrashFiles[i],s_LogFiles[i],FALSE);
     }
 #else
     (void)pointers;
@@ -175,7 +206,36 @@ int RunMinidumpHelper(int argc, char** argv) {
     if(file==INVALID_HANDLE_VALUE) { CloseHandle(process); return 1; }
     MINIDUMP_EXCEPTION_INFORMATION info{static_cast<DWORD>(numbers[1]),reinterpret_cast<EXCEPTION_POINTERS*>(static_cast<std::uintptr_t>(numbers[2])),TRUE};
     const bool ok=MiniDumpWriteDump(process, static_cast<DWORD>(numbers[0]), file, MiniDumpNormal, numbers[2] ? &info : nullptr, nullptr, nullptr)!=FALSE;
-    CloseHandle(file); CloseHandle(process);
+    CloseHandle(file);
+    // Resolve the crashing thread in the helper, outside the damaged process and logger locks.
+    std::ofstream stack(destination.parent_path()/"crash.stack.txt");
+    CrashContext remote{};EXCEPTION_RECORD exception{};CONTEXT context{};
+    if(numbers[2] && ReadProcessMemory(process,reinterpret_cast<void*>(numbers[2]),&remote,sizeof(remote),nullptr) && remote.frameCount<=64 &&
+       ReadProcessMemory(process,remote.exception.ExceptionRecord,&exception,sizeof(exception),nullptr) &&
+       ReadProcessMemory(process,remote.exception.ContextRecord,&context,sizeof(context),nullptr)) {
+        stack<<"exception=0x"<<std::hex<<exception.ExceptionCode<<" thread="<<std::dec<<numbers[1]<<" frames="<<(remote.frameCount?"C++ throw":"exception context")<<'\n';
+        SymSetOptions(SYMOPT_UNDNAME|SYMOPT_LOAD_LINES|SYMOPT_DEFERRED_LOADS|SYMOPT_FAIL_CRITICAL_ERRORS|SYMOPT_NO_PROMPTS);
+        if(SymInitialize(process,nullptr,TRUE)) {
+            HANDLE thread=OpenThread(THREAD_QUERY_INFORMATION|THREAD_GET_CONTEXT,FALSE,static_cast<DWORD>(numbers[1]));
+            STACKFRAME64 frame{};frame.AddrPC.Offset=context.Rip;frame.AddrStack.Offset=context.Rsp;frame.AddrFrame.Offset=context.Rbp;
+            frame.AddrPC.Mode=frame.AddrStack.Mode=frame.AddrFrame.Mode=AddrModeFlat;
+            for(unsigned i=0;i<64;++i) {
+                DWORD64 address=0;
+                if(remote.frameCount) {if(i>=remote.frameCount)break;address=reinterpret_cast<DWORD64>(remote.frames[i]);}
+                else {if(!thread || !StackWalk64(IMAGE_FILE_MACHINE_AMD64,process,thread,&frame,&context,nullptr,SymFunctionTableAccess64,SymGetModuleBase64,nullptr) || !frame.AddrPC.Offset)break;address=frame.AddrPC.Offset;}
+                alignas(SYMBOL_INFO) char storage[sizeof(SYMBOL_INFO)+MAX_SYM_NAME]{};
+                auto* symbol=reinterpret_cast<SYMBOL_INFO*>(storage);symbol->SizeOfStruct=sizeof(SYMBOL_INFO);symbol->MaxNameLen=MAX_SYM_NAME;
+                DWORD64 displacement=0;IMAGEHLP_LINE64 line{};line.SizeOfStruct=sizeof(line);DWORD lineOffset=0;
+                stack<<"stack["<<i<<"]=0x"<<std::hex<<address<<std::dec;
+                if(SymFromAddr(process,address,&displacement,symbol))stack<<" "<<symbol->Name<<"+0x"<<std::hex<<displacement<<std::dec;
+                if(SymGetLineFromAddr64(process,address,&lineOffset,&line))stack<<" "<<line.FileName<<":"<<line.LineNumber;
+                stack<<'\n';
+            }
+            if(thread)CloseHandle(thread);
+            SymCleanup(process);
+        }
+    } else stack<<"Could not read exception context: "<<GetLastError()<<'\n';
+    stack.close();CloseHandle(process);
     if(!ok) { std::error_code error; std::filesystem::remove(destination,error); }
     return ok ? 0 : 1;
 #else

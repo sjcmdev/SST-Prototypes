@@ -377,7 +377,9 @@ namespace SST::Prototypes::PlotLab
         excludeFiltered=col.formula && col.formula->excludeFiltered;
         recalculate=col.formula?static_cast<int>(col.formula->recalculate):1;
         formulaMode=col.formula && col.formula->language==pl::FormulaLanguage::Python?1:0;
-        lastPreviewSource.clear();previewDue=ImGui::GetTime()+.15;formulaCode={};formulaPreview={};
+        if(previewJob)state->document->CancelPython(previewJob);
+        if(formulaCode.completionJob)state->document->CancelPython(formulaCode.completionJob);
+        previewJob=0;lastPreviewSource.clear();previewDue=ImGui::GetTime()+.25;formulaCode={};formulaPreview={};
     }
     void WorkspacePanel::SyncProject()
     {
@@ -1984,7 +1986,13 @@ namespace SST::Prototypes::PlotLab
             const auto current = p.objects().at(metadata);
             const auto columns = p.children(current->parent);
             ImGui::Text("%s / %s (%zu selected)", p.object(current->parent).name.c_str(), current->name.c_str(),metadataColumns.size());
-            const auto close = [&] { metadata = 0; ImGui::CloseCurrentPopup(); };
+            const auto close = [&] {
+                if(valuesDialog) {
+                    doc.CancelPython(previewJob);doc.CancelPython(formulaCode.completionJob);
+                    previewJob=0;previewDue=0;formulaCode.completionJob=0;formulaCode.completionDue=0;
+                }
+                metadata = 0; ImGui::CloseCurrentPopup();
+            };
             if (valuesDialog) {
                 const auto& info = p.recomputeInfo(metadata);
                 const char* states[] = {"Clean", "Dirty", "Running", "Failed", "Blocked"};

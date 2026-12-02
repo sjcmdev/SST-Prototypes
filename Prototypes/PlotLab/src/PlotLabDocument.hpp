@@ -116,7 +116,7 @@ namespace SST::Prototypes::PlotLab
         ImportUiState importUi;
         void SetColumnValues(pl::Id column, pl::Formula);
         JobId SubmitPython(PythonRequest);
-        const PythonResult& PollPython(JobId);
+        const PythonResult& PollPython(JobId,bool observe=true);
         PythonResult WaitPython(JobId);
         void CancelPython(JobId);
         void PollPythonJobs();
