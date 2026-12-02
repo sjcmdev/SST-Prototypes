@@ -40,6 +40,12 @@ bool WorkspacePanel::CodeEditor(const char* label,std::string& text,CodeState& e
     const bool active=ImGui::IsItemActive();const auto rect=GImGui->LastItemData.Rect;
     ImVec2 scroll{};if(auto* input=ImGui::GetInputTextState(inputId))scroll=input->Scroll;
     auto* draw=ImGui::GetWindowDrawList();const float lineHeight=ImGui::GetTextLineHeight();
+    ImGuiWindow* inputWindow=nullptr;
+    for(auto* child:ImGui::GetCurrentWindow()->DC.ChildWindows)if(child->ChildId==inputId)inputWindow=child;
+    // Multiline inputs paint in a child window, above the parent's draw list.
+    auto* tokens=inputWindow?inputWindow->DrawList:draw;
+    const auto tokenClip=inputWindow?inputWindow->InnerClipRect:rect;
+    tokens->PushClipRect(tokenClip.Min,tokenClip.Max,true);
     draw->PushClipRect({gutter.x,rect.Min.y},{rect.Max.x-16,rect.Max.y},true);
     std::size_t first=0;int line=1;
     const std::set<std::string_view> keywords={"import","from","as","def","return","for","in","if","else","elif","while","try","except","with","True","False","None","and","or","not","result","params"};
@@ -57,20 +63,25 @@ bool WorkspacePanel::CodeEditor(const char* label,std::string& text,CodeState& e
                     color=IM_COL32(180,205,150,255);
                 }
                 else if(Word(text[pos])) {while(tokenEnd<end && Word(text[tokenEnd]))++tokenEnd;if(keywords.contains(std::string_view(text).substr(pos,tokenEnd-pos)))color=IM_COL32(125,170,235,255);else {auto next=tokenEnd;while(next<end && text[next]==' ')++next;if(next<end && text[next]=='(')color=IM_COL32(220,205,125,255);}}
-                if(color) {const float x=rect.Min.x+ImGui::GetStyle().FramePadding.x+ImGui::CalcTextSize(text.data()+first,text.data()+pos).x-scroll.x;draw->AddText({x,y},color,text.data()+pos,text.data()+tokenEnd);}
+                if(color) {const float x=rect.Min.x+ImGui::GetStyle().FramePadding.x+ImGui::CalcTextSize(text.data()+first,text.data()+pos).x-scroll.x;tokens->AddText({x,y},color,text.data()+pos,text.data()+tokenEnd);}
                 pos=tokenEnd;
             }
         }
         if(end==text.size())break;first=end+1;++line;
     }
     draw->PopClipRect();
+    tokens->PopClipRect();
     auto& doc=*state->document;
     if(active && (&editor!=&formulaCode || formulaMode)) {
         const auto cursor=std::min(text.size(),static_cast<std::size_t>(std::max(editor.cursor,0)));
         const auto prefix=text.substr(0,cursor);
         if(prefix!=editor.completionSource || (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space))) {
             if(editor.completionJob)doc.CancelPython(editor.completionJob);
-            editor.completionSource=prefix;PythonRequest request;request.action=PythonAction::Completion;request.source=prefix;request.worksheet=sheet;
+            editor.completionJob=0;editor.completionSource=prefix;
+            editor.completionDue=ImGui::GetTime()+(ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space)?0:.25);
+        }
+        if(editor.completionDue && ImGui::GetTime()>=editor.completionDue) {
+            editor.completionDue=0;PythonRequest request;request.action=PythonAction::Completion;request.source=editor.completionSource;request.worksheet=sheet;
             if(&editor==&consoleCode)request.consoleSession=1;
             editor.completionJob=doc.SubmitPython(std::move(request));
         }
@@ -113,8 +124,9 @@ bool WorkspacePanel::PythonHeader(pl::Id column) {
     if(ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)){EditColumn(column);valuesDialog=true;}
     if(focused) {
         const auto prefix=text.substr(0,std::min(text.size(),static_cast<std::size_t>(std::max(editor.cursor,0))));
-        if(prefix!=editor.completionSource){if(editor.completionJob)doc.CancelPython(editor.completionJob);editor.completionSource=prefix;PythonRequest request;request.action=PythonAction::Completion;request.source=prefix;request.worksheet=object.parent;editor.completionJob=doc.SubmitPython(std::move(request));}
-        if(lastPreviewSource!=text || headerPreviewColumn!=column){lastPreviewSource=text;headerPreviewColumn=column;previewDue=ImGui::GetTime()+.15;}
+        if(prefix!=editor.completionSource){if(editor.completionJob)doc.CancelPython(editor.completionJob);editor.completionJob=0;editor.completionSource=prefix;editor.completionDue=ImGui::GetTime()+.25;}
+        if(editor.completionDue && ImGui::GetTime()>=editor.completionDue){editor.completionDue=0;PythonRequest request;request.action=PythonAction::Completion;request.source=editor.completionSource;request.worksheet=object.parent;editor.completionJob=doc.SubmitPython(std::move(request));}
+        if(lastPreviewSource!=text || headerPreviewColumn!=column){lastPreviewSource=text;headerPreviewColumn=column;previewDue=ImGui::GetTime()+.25;}
         if(previewDue && ImGui::GetTime()>=previewDue && doc.PythonTrusted()){previewDue=0;Attempt([&]{StartPythonFormula(column,text,true);});}
     }
     if(editor.completionJob){const auto& result=doc.PollPython(editor.completionJob);if(!result.running){editor.completions=result.completions;editor.completionJob=0;}}
@@ -144,7 +156,7 @@ void WorkspacePanel::StartPythonFormula(pl::Id column,const std::string& source,
 void WorkspacePanel::PythonFormulaEditor(pl::Id column) {
     auto& doc=*state->document;const auto sheet=doc.project->object(column).parent;
     const bool changed=CodeEditor("Column formula",formula,formulaCode,sheet,110);
-    if(changed || lastPreviewSource!=formula) {lastPreviewSource=formula;previewDue=ImGui::GetTime()+.15;}
+    if(changed || lastPreviewSource!=formula) {lastPreviewSource=formula;previewDue=ImGui::GetTime()+.25;}
     if(previewDue && ImGui::GetTime()>=previewDue && doc.PythonTrusted()) {
         previewDue=0;Attempt([&]{StartPythonFormula(column,formula,true);});
     }

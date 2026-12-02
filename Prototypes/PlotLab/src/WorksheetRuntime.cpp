@@ -279,7 +279,7 @@ public:
     std::optional<std::map<std::string,pl::ImportRecipe>> importPresetChanges;
     pl::Formula formula;
     PythonResult result;
-    bool published=false;
+    bool published=false, observed=false;
     std::string GetName() const override {return request.action==PythonAction::Script?"Run worksheet Python":"Worksheet Python preview / completion";}
     std::string GetType() const override {return "plotlab.python";}
     bool UsesPythonRuntime() const override {return true;}
@@ -407,16 +407,21 @@ JobId Document::SubmitPython(PythonRequest request) {
     if(work->request.action==PythonAction::Script || work->request.action==PythonAction::Console){work->analysisRecipes=workflowState.acceptedRecipes;for(const auto& [id,view]:graphViews)work->graphViews.emplace(id,CapturePublicationView(view));}
     work->snapshot=Ref<pl::Project>(project->operationSnapshot().release());
     const auto job=dataJobs->Submit(work);if(!job)throw std::runtime_error("Could not submit Python job");
-    // Completed UI requests are disposable; callers retain the latest result only.
-    if(pythonWork.size()>32)std::erase_if(pythonWork,[](const auto& item){return item.second->published;});
+    // Publication by the frame pump does not mean the UI has consumed a result.
+    if(pythonWork.size()>32)std::erase_if(pythonWork,[](const auto& item){return item.second->published && item.second->observed;});
     pythonWork[job]=std::move(work);return job;
 }
-const PythonResult& Document::PollPython(JobId job) {
-    auto work=pythonWork.at(job);
-    if(work->published)return work->result;
+const PythonResult& Document::PollPython(JobId job,bool observe) {
+    const auto found=pythonWork.find(job);
+    if(found==pythonWork.end()) {
+        static const PythonResult expired=[] {PythonResult r;r.running=false;r.errorCode=PythonErrorCode::Cancelled;r.error="Python result expired or was cancelled; run again";return r;}();
+        return expired;
+    }
+    auto work=found->second;
+    if(work->published){if(observe)work->observed=true;return work->result;}
     const auto status=dataJobs->GetJob(job);
     if(!status || (status->status!=JobStatus::Completed && status->status!=JobStatus::Failed && status->status!=JobStatus::Cancelled)) {static const PythonResult running;return running;}
-    work->published=true;auto& result=work->result;result.running=false;
+    work->published=true;if(observe)work->observed=true;auto& result=work->result;result.running=false;
     if(status->status!=JobStatus::Completed) {result.ok=false;result.error=status->errorMessage.empty()?"Python cancelled":status->errorMessage;result.errorCode=status->status==JobStatus::Cancelled?PythonErrorCode::Cancelled:PythonErrorCode::Execution;}
     if(result.ok && (work->base!=project || work->revision!=project->revision())) {result.ok=false;result.error="Project changed during Python execution; run again";result.errorCode=PythonErrorCode::Conflict;}
     if(result.ok && work->importPresetChanges && importPresets!=work->importPresets){result.ok=false;result.error="Import presets changed during Python execution; run again";result.errorCode=PythonErrorCode::Conflict;}
@@ -447,8 +452,11 @@ PythonResult Document::WaitPython(JobId job) {
 #endif
     while(PollPython(job).running){if(Threading::IsMainThread())PlotRaster::Pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));}return PollPython(job);
 }
-void Document::CancelPython(JobId job) {if(job && dataJobs)(void)dataJobs->RequestCancel(job);}
-void Document::PollPythonJobs() {for(const auto& [id,work]:pythonWork)if(!work->published)(void)PollPython(id);}
+void Document::CancelPython(JobId job) {
+    if(auto it=pythonWork.find(job);it!=pythonWork.end())it->second->observed=true;
+    if(job && dataJobs)(void)dataJobs->RequestCancel(job);
+}
+void Document::PollPythonJobs() {for(const auto& [id,work]:pythonWork)if(!work->published)(void)PollPython(id,false);}
 void Document::ResetPython() {
     for(const auto& [id,work]:pythonWork) {
         CancelPython(id);const auto status=dataJobs->GetJob(id);

@@ -331,6 +331,7 @@ namespace SST
 					retainSessions(root, std::max(std::size_t{1}, options.retainedSessions)-1);
 					s_SessionDirectory = root / ("session-" + s_Session);
 				logFilePath = s_SessionDirectory / "application.log";
+                    SetCrashLogDirectory(s_SessionDirectory);
 				resolvedLogFilePath = logFilePath.Utf8();
 				if (!logFilePath.parent_path().empty())
 					FileSystem::CreateDirectories(logFilePath.parent_path().Native());

@@ -176,7 +176,7 @@ TEST_F(WorksheetUi, PythonColdStartPreview) {
     WorkspaceTestAccess::SelectColumn(panel,sheet,columns[1]);Key(ImGuiKey_Q,true,false,true);
     const std::string source="np.sqrt(A) * 10 + i";
     WorkspaceTestAccess::PythonFormula(panel,columns[1],source);
-    for(int n=0;n<15;++n)Frame(true);
+    for(int n=0;n<30;++n)Frame(true);
     const auto job=WorkspaceTestAccess::PreviewJob(panel);
     const auto result=job?doc->WaitPython(job):WorkspaceTestAccess::Preview(panel);
     ASSERT_TRUE(result.ok)<<result.error;
@@ -242,7 +242,7 @@ TEST_F(WorksheetUi, PythonCtrlQPreviewCompletionAutoRecalcAndLegacyMode) {
     WorkspaceTestAccess::SelectColumn(panel,sheet,columns[1]);Key(ImGuiKey_Q,true,false,true);
     ASSERT_TRUE(WorkspaceTestAccess::ValuesDialog(panel));
     WorkspaceTestAccess::PythonFormula(panel,columns[1],"np.asarray(A) * 2 + i");
-    for(int n=0;n<15;++n)Frame(true);
+    for(int n=0;n<30;++n)Frame(true);
     const auto previewJob=WorkspaceTestAccess::PreviewJob(panel);
     const auto preview=previewJob?doc->WaitPython(previewJob):WorkspaceTestAccess::Preview(panel);ASSERT_FALSE(preview.running);ASSERT_TRUE(preview.ok)<<preview.error;
     Frame(true);EXPECT_EQ(WorkspaceTestAccess::Preview(panel).preview,(std::vector<double>{3,6,9,12,15}));
@@ -268,7 +268,7 @@ TEST_F(WorksheetUi, PythonPreviewReportsRowAndDoesNotChangeDataOrHistory) {
     doc->SetMasks(columns[0],{true,false,false,false,false});
     const auto depth=undo->GetUndoDepth();
     WorkspaceTestAccess::PythonFormula(panel,columns[1],"np.log(A)");
-    for(int n=0;n<15;++n)Frame(true);
+    for(int n=0;n<30;++n)Frame(true);
     const auto id=WorkspaceTestAccess::PreviewJob(panel);
     const auto result=id?doc->WaitPython(id):WorkspaceTestAccess::Preview(panel);ASSERT_FALSE(result.running);EXPECT_FALSE(result.ok);EXPECT_NE(result.error.find("row 2"),std::string::npos)<<result.error;
     Frame(true);EXPECT_EQ(undo->GetUndoDepth(),depth);EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[1],2);
@@ -282,7 +282,7 @@ TEST_F(WorksheetUi, PythonTrustBlocksPreviewAndScriptUntilExplicitTrust) {
     // Render the same banner used in Project Explorer without a desktop backend.
     ImGui::NewFrame();ImGui::Begin("Trust fixture");panel.PythonTrustBanner();EXPECT_EQ(GImGui->LastItemData.ID,0u);ImGui::End();ImGui::Render();
     WorkspaceTestAccess::PythonFormula(panel,columns[1],"A*2");
-    for(int n=0;n<15;++n)Frame(true);
+    for(int n=0;n<30;++n)Frame(true);
     EXPECT_EQ(WorkspaceTestAccess::PreviewJob(panel),0);
     PythonRequest script;script.source="sheet.A[:] = [99]";script.worksheet=sheet;
     EXPECT_THROW(doc->SubmitPython(script),std::invalid_argument);

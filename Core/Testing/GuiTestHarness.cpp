@@ -1,6 +1,8 @@
 #include "GuiTestHarness.hpp"
 #include "Core/App/Application.hpp"
 #include "Core/App/Window.hpp"
+#include "Core/Diagnostics/LocalDiagnostics.hpp"
+#include "Core/Platform/PlatformSystem.hpp"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <imgui_te_engine.h>
@@ -14,6 +16,7 @@
 #include <stdexcept>
 
 namespace {
+[[noreturn]] __declspec(noinline) void MainLoopExceptionProbe() {throw std::out_of_range("PL-13 intentional main loop exception");}
 ImGuiTestEngine* engine = nullptr;
 GLFWwindow* window = nullptr;
 std::string xml;
@@ -86,6 +89,7 @@ void ClickAndCheck(ImGuiTestContext* ctx, const char* path, const std::function<
 }
 int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
         const std::function<void(ImGuiTestEngine*, Application&)>& registerTests) {
+    if(argc>1 && (std::string_view(argv[1])=="--sst-minidump" || std::string_view(argv[1])=="--crash-probe" || std::string_view(argv[1])=="--export-diagnostics"))return *HandleEarlyApplicationArguments(argc,argv);
     std::string filter,selfCheck;
     std::filesystem::path output;
     for (int i=1;i<argc;++i) {
@@ -104,8 +108,9 @@ int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
     std::filesystem::current_path(std::filesystem::absolute(argv[0]).parent_path());
     int result=1;
     try {
-        char* appArgs[]={argv[0],nullptr};
-        result=RunApplication(1,appArgs,[&](Application& app) {
+        std::string logArgument="--log-file="+(output/"application.log").string();
+        char* appArgs[]={argv[0],logArgument.data(),nullptr};
+        result=RunApplication(2,appArgs,[&](Application& app) {
             window=glfwGetCurrentContext();
             glfwHideWindow(window); glfwSetWindowSize(window,1366,768); glfwSwapInterval(0);
             auto& io=ImGui::GetIO(); io.IniFilename=nullptr;
@@ -136,6 +141,7 @@ int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
             testIO.ExportResultsFormat=ImGuiTestEngineExportFormat_JUnitXml;
             ImGuiTestEngine_Start(engine,ImGui::GetCurrentContext());
             ImGuiTestEngine_InstallDefaultCrashHandler();
+            if(selfCheck=="main-loop-seh")Platform::InstallNativeCrashHandler(nullptr);
             setup(app);
             if(selfCheck.empty())registerTests(engine,app);
             else {
@@ -149,6 +155,8 @@ int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
                         ImGui::InputTextMultiline(selfCheck=="multiline-duplicate"?"##first":"##second",second,sizeof(second));
                     }
                     if(selfCheck=="assert") IM_ASSERT(false);
+                    if(selfCheck=="main-loop-exception")MainLoopExceptionProbe();
+                    if(selfCheck=="main-loop-seh")RunCrashProbe(CrashProbeMode::Native);
                     ImGui::End();
                 };
                 test->TestFunc=[selfCheck](ImGuiTestContext* ctx) {

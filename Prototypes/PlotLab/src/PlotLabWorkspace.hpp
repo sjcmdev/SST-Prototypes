@@ -134,6 +134,7 @@ namespace SST::Prototypes::PlotLab
             int cursor=0, first=0, last=0, jumpLine=0, moveCursor=-1;
             bool refocus=false;
             JobId completionJob=0;
+            double completionDue=0;
             std::string completionSource;
             std::vector<PythonCompletion> completions;
         };

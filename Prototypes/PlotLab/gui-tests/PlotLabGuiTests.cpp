@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <fstream>
 #include <cmath>
+#include <thread>
 #include "Vendor/ImGuiNotify/win32Example/fonts/IconsFontAwesome6.h"
 
 namespace SST { void SetupApplication(Application&); }
@@ -679,8 +680,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         _putenv_s("SST_DIAGNOSTICS_ROOT",Path::FromResolved(root).Utf8().c_str());
         Platform::ProcessRunOptions options;
         const auto* configured=std::getenv("PLOTLAB_EXE");
-        const auto repo=std::filesystem::path(SST_PLOTLAB_PYTHON_ROOT).parent_path().parent_path().parent_path();
-        options.executable=Path::FromResolved(configured?std::filesystem::path(configured):repo/"build/bin/Release-windows-x86_64/PlotLab/PlotLab.exe");
+        const auto executable=Platform::CurrentExecutablePath();IM_CHECK(executable.HasValue());
+        options.executable=configured?Path::FromResolved(std::filesystem::path(configured)):executable.Value();
         options.arguments={"--crash-probe"};options.timeout=std::chrono::seconds(25);
         const auto crash=Platform::RunProcess(options);
         IM_CHECK(crash.HasValue());IM_CHECK(!crash.Value().timedOut);IM_CHECK_NE(crash.Value().exitCode,0);
@@ -695,6 +696,28 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(diagnostic.find("Interrupted previous sessions: 1")!=std::string::npos);
         IM_CHECK(std::filesystem::exists(dump));IM_CHECK(std::filesystem::exists(root/"application.prev.log"));
     });
+    for(const auto& [name,mode]:{std::pair{"PL_13_DumpAndStack_main-loop-exception","main-loop-exception"},std::pair{"PL_13_DumpAndStack_main-loop-seh","main-loop-seh"}}) {
+        add(name,false,[mode](ImGuiTestContext* ctx) {
+            const auto root=std::filesystem::absolute(mode);std::filesystem::create_directories(root);
+            const auto* old=std::getenv("SST_DIAGNOSTICS_ROOT");
+            struct Restore {std::string value;~Restore(){_putenv_s("SST_DIAGNOSTICS_ROOT",value.c_str());}} restore{old?old:""};
+            _putenv_s("SST_DIAGNOSTICS_ROOT",Path::FromResolved(root).Utf8().c_str());
+            Platform::ProcessRunOptions options;
+            const auto executable=Platform::CurrentExecutablePath();IM_CHECK(executable.HasValue());options.executable=executable.Value();
+            options.arguments={"--self-check",mode,"--output",Path::FromResolved(root/"child").Utf8()};options.timeout=std::chrono::seconds(45);
+            const auto child=Platform::RunProcess(options);
+            IM_CHECK(child.HasValue());IM_CHECK(!child.Value().timedOut);IM_CHECK_NE(child.Value().exitCode,0);
+            std::filesystem::path dump;
+            for(const auto& item:std::filesystem::recursive_directory_iterator(root/"child"))if(item.path().filename()=="crash.dmp")dump=item.path();
+            IM_CHECK(!dump.empty());IM_CHECK(std::filesystem::exists(dump.parent_path()/"application.log"));
+            std::ifstream input(dump,std::ios::binary);char magic[4]{};input.read(magic,4);IM_CHECK(std::string_view(magic,4)=="MDMP");
+            IM_CHECK(std::filesystem::file_size(dump)>1024);IM_CHECK(std::filesystem::exists(dump.parent_path()/"build.txt"));
+            std::ifstream stack(dump.parent_path()/"crash.stack.txt");const std::string trace{std::istreambuf_iterator<char>(stack),{}};
+            IM_CHECK(trace.find("exception=0x")!=std::string::npos);IM_CHECK(trace.find("stack[0]")!=std::string::npos);
+            IM_CHECK(trace.find("Application::Run")!=std::string::npos);
+            IM_CHECK(trace.find(std::string_view(mode)=="main-loop-exception"?"MainLoopExceptionProbe":"RunCrashProbe")!=std::string::npos);
+        });
+    }
     add("PL_14_SingleClickTypingReplacesCell",true,[f](ImGuiTestContext* ctx) {
         auto* table=WorksheetTable();IM_CHECK(table!=nullptr);ctx->MouseMoveToPos(Cell(*table,1,0));ctx->MouseClick();
         ctx->KeyChars("42");ctx->KeyPress(ImGuiKey_Enter);ctx->Yield(3);IM_CHECK_EQ(Values(*f).front(),42.);
@@ -741,6 +764,48 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);
         FormulaText(ctx,"sin(col(X))");ctx->ItemClick("OK");ctx->Yield(3);f->session->document->project->recompute().wait();ctx->Yield(2);
         IM_CHECK(std::abs(Values(*f).front()-std::sin(1.))<1e-10);
+    });
+    add("PL_48_FastFormulaTypingCancelAndAccept",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;
+        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);Choose(ctx,"###Language","Python");
+        FormulaText(ctx,"np.arange(4)");
+        const auto jobs=Application::Get().GetRuntimeServices().jobSystem.lock();
+        const auto count=[&]{const auto all=jobs->GetAllJobs();return std::count_if(all.begin(),all.end(),[](const auto& job){return job.type=="plotlab.python";});};
+        const auto beforeTyping=count();
+        for(int i=0;i<50;++i)ctx->KeyChars(" ");
+        IM_CHECK_LE(count()-beforeTyping,2);
+        ctx->KeyPress(ImGuiKey_Backspace,5);ctx->KeyChars(" + 1");
+        ctx->ItemClick("Cancel");ctx->Yield(3);
+        IM_CHECK(Values(*f)==std::vector<double>({2,4,6,8}));
+        // The frame pump publishes results before their UI owner polls them.
+        PythonRequest request;request.action=PythonAction::Preview;request.column=f->columns[1];request.worksheet=f->sheet;request.source="np.arange(4)";
+        const auto retained=doc.SubmitPython(request);
+        for(int i=0;i<5000;++i){const auto status=jobs->GetJob(retained);if(status && status->status==JobStatus::Completed)break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        IM_CHECK(jobs->GetJob(retained).has_value());IM_CHECK_EQ(jobs->GetJob(retained)->status,JobStatus::Completed);doc.PollPythonJobs();
+        for(int i=0;i<40;++i){auto next=request;next.action=PythonAction::Completion;next.source="np.";IM_CHECK(doc.WaitPython(doc.SubmitPython(std::move(next))).ok);}
+        IM_CHECK(doc.PollPython(retained).ok);
+        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);Choose(ctx,"###Language","Python");
+        FormulaText(ctx,"np.arange(4) + 10");ctx->ItemClick("OK");
+        for(int i=0;i<600 && Values(*f).front()!=10;++i)ctx->Yield();
+        IM_CHECK(Values(*f)==std::vector<double>({10,11,12,13}));
+    });
+    add("PL_10_PythonFormulaRenderedTokenColours",true,[](ImGuiTestContext* ctx) {
+        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);Choose(ctx,"###Language","Python");
+        constexpr std::string_view source="np.where(True, 12, len('ab')) # note";
+        FormulaText(ctx,source.data());ctx->Yield(3);
+        auto* parent=UiWindow("Set Values");IM_CHECK(parent!=nullptr);
+        const auto id=ImHashStr("##code",0,ImHashStr("Column formula",0,parent->ID));
+        ImGuiWindow* child=nullptr;for(auto* w:GImGui->Windows)if(w->Active && w->ChildId==id)child=w;
+        IM_CHECK(child!=nullptr);
+        // Inspect the actual input child: parent decorations are painted underneath it.
+        for(const auto& [token,colour]:std::vector<std::pair<std::string_view,ImU32>>{{"True",IM_COL32(125,170,235,255)},{"12",IM_COL32(180,205,150,255)},{"'ab'",IM_COL32(210,165,110,255)},{"# note",IM_COL32(106,160,110,255)},{"where",IM_COL32(220,205,125,255)}}) {
+            const auto begin=source.find(token);const float left=child->Pos.x+ImGui::GetStyle().FramePadding.x+ImGui::CalcTextSize(source.data(),source.data()+begin).x;
+            const float right=left+ImGui::CalcTextSize(token.data(),token.data()+token.size()).x;
+            int vertices=0;for(const auto& v:child->DrawList->VtxBuffer)if(v.col==colour && child->InnerClipRect.Contains(v.pos) && v.pos.x>=left && v.pos.x<=right)++vertices;
+            IM_CHECK_GE(vertices,4);
+        }
+        ctx->CaptureScreenshotWindow(parent->ID);
+        ctx->ItemClick("Cancel");
     });
     add("PL_10_PythonFormulaLengthMismatch",true,[f](ImGuiTestContext* ctx) {
         ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);Choose(ctx,"###Language","Python");
