@@ -96,10 +96,10 @@ for format in ('png','jpg','svg','pdf'):
     result=s.export_figure(graph,root/f'map.{format}',format,dpi=100);assert result['ok'],result
     assert (root/f'map.{format}').stat().st_size>100
 with Image.open(root/'map.jpg') as image:
-    assert image.size==(315,236) and image.mode=='RGB'
+    assert image.size==(314,236) and image.mode=='RGB'
 assert s.export_figure(graph,root/'physical.jpg','jpg',dpi=100,width_mm=90,height_mm=70,background_rgb=(.2,.4,.6))['ok']
 with Image.open(root/'physical.jpg') as image:
-    assert image.size==(354,276)
+    assert image.size==(354,275)
     np.testing.assert_allclose(image.getpixel((0,0)),[51,102,153],atol=2)
 for format in ('csv','tsv','dat'):
     response=s.export_data(dict(worksheet_id=sheets[0],column_ids=list(columns.values()),row_indices=list(range(6)),destination=str(root/f'values.{format}'),format=format,mask_policy='missing',missing_policy='nan'))

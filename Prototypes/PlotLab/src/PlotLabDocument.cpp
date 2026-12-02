@@ -472,9 +472,6 @@ namespace SST::Prototypes::PlotLab
         l.spec.legend.outside = true; l.spec.legend.position = plot::LegendPosition::OutsideRight;
         pl::Plot p{sheet, x, y, 0, error};
         p.kind = plot::SeriesKind::LineScatter;
-        p.style.color = plot::Color{0.12f, 0.45f, 0.78f, 1};
-        p.style.lineWidthPt = 1;
-        p.style.markerSizePt = 4;
         p.style.marker = plot::Marker::Circle;
         Execute(project->change("Create graph", {{graph, folder, NextName(4, "Graph"), 0, pl::Graph{}},
                                                  {layer, graph, "Layer1", 0, l},
@@ -543,7 +540,10 @@ namespace SST::Prototypes::PlotLab
                 else addedSeries = AddSeries(graph, sheet, x, column, error);
                 const auto layer = addedSeries?p.object(addedSeries).parent:pl::activeLayer(p,graph);
                 auto o = p.object(addedSeries ? addedSeries : p.children(layer).front()); auto& series = std::get<pl::Plot>(o.data);
-                series.kind = kind; series.style.color = plot::ScientificColor(p.children(layer).size() - 1);
+                series.kind = kind;
+                const auto colorIndex = p.children(layer).size() - 1;
+                series.style.color = plot::ResolveColor(series.style.color, series.style.colorRole, std::get<pl::Layer>(p.object(layer).data).spec.palette, colorIndex);
+                if (series.style.color[3] < 0) series.style.color = plot::ScientificColor(colorIndex);
                 series.style.marker = kind == plot::SeriesKind::Line || kind == plot::SeriesKind::Column || kind >= plot::SeriesKind::HorizontalStep ? plot::Marker::None : plot::Marker::Circle;
                 series.style.markerAuto = false; series.group = "Worksheet selection";
                 if(kind==plot::SeriesKind::Box)series.style.offsetX=static_cast<double>(p.children(layer).size()-1);

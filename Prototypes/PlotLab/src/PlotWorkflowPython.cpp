@@ -119,7 +119,7 @@ nb::object AnalysisStatusObject(const AnalysisStatus& s,bool includeArrays=true)
             v["peak_x_x_units"]=Numbers(r.peakX);v["peak_y_y_units"]=Numbers(r.peakY);v["peak_height_y_units"]=Numbers(r.peakHeight);v["peak_fwhm_x_units"]=Numbers(r.peakFwhm);v["peak_row_ids"]=nb::cast(r.peakRowIds);
             nb::list components;for(const auto& c:r.components)components.append(Numbers(c));v["component_y_units"]=components;
         }
-        v["parameter_values_parameter_units"]=Numbers(r.parameters);v["standard_errors_parameter_units"]=Numbers(r.standardErrors);nb::list definitions;
+        v["parameter_values_parameter_units"]=Numbers(r.parameters);v["standard_errors_parameter_units"]=Numbers(r.standardErrors);v["unscaled_standard_errors_parameter_units"]=Numbers(r.unscaledStandardErrors);nb::list definitions;
         static constexpr const char* estimates[]={"available","fixed","active_bound","rank_deficient","insufficient_degrees_of_freedom","unavailable"};v["error_estimate"]=estimates[static_cast<int>(r.errorEstimate)];
         for(const auto& p:r.parameterDefinitions){nb::dict a;a["name"]=p.name;a["units"]=p.units;a["shared"]=p.shared;definitions.append(a);}v["parameters"]=definitions;
         v["used_points"]=r.usedPoints;v["excluded_points"]=r.excludedPoints;v["objective"]=Number(r.objective);v["degrees_of_freedom"]=r.degreesOfFreedom;items.append(v);

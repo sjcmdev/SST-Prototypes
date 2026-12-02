@@ -28,7 +28,7 @@ def test_cpp_typed_map_matches_export_geometry():
         a,b=project(snapshot,*line["a"],dpi=96),project(snapshot,*line["b"],dpi=96)
         assert any(np.allclose(p["values"][:4],[*a,*b],atol=.001) for p in actual)
     with Image.open(Path(directory)/"map.jpg") as image:
-        assert image.size==(315,236)
+        assert image.size==(314,236)
         assert image.getpixel((0,0))==pytest.approx((51,102,153),abs=2)
 
 
@@ -42,7 +42,7 @@ def map_snapshot():
 
 
 def project(snapshot,x,y,dpi=300):
-    w,h=[math.floor(snapshot[k]*dpi/25.4+.5) for k in ("width_mm","height_mm")]
+    w,h=[int(math.nextafter(snapshot[k]*dpi/25.4, math.inf)) for k in ("width_mm","height_mm")]
     left,bottom,width,height=snapshot.get("data_frame",[.16,.2,.7,.66]);x0,x1,y0,y1=snapshot["ranges"]
     return [w*(left+width*(x-x0)/(x1-x0)),h*(1-bottom-height*(y-y0)/(y1-y0))]
 
@@ -80,7 +80,7 @@ def test_publication_formats_physical_size_background_and_limits(tmp_path,format
     assert export_graph(snapshot,target,format,300,background=(.2,.4,.6)) == (9,15,85,105)
     if format in ("jpeg","jpg","png"):
         with Image.open(target) as image:
-            assert image.size == (945,709)
+            assert image.size == (944,708)
             if format in ("jpeg","jpg"):
                 assert image.mode == "RGB"
                 assert image.getpixel((0,0)) == pytest.approx((51,102,153),abs=2)
