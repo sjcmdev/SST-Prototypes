@@ -21,6 +21,7 @@ def read_case(folder: Path,name: str,returncode: int):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--app',choices=('PlotLab','JFM','ScapsLab'),default='PlotLab')
     parser.add_argument('--exe',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--filter',default='')
@@ -28,12 +29,12 @@ def main():
     args=parser.parse_args()
     root=Path(__file__).resolve().parents[1]
     lock=next((parent/'tools/agents/build-lock.sh' for parent in root.parents if (parent/'tools/agents/build-lock.sh').is_file()),None)
-    names=re.findall(r'add\("([A-Za-z0-9_]+)"', (root/'Prototypes/PlotLab/gui-tests/PlotLabGuiTests.cpp').read_text(encoding='utf-8'))
+    names=re.findall(r'add\("([A-Za-z0-9_]+)"', (root/'Prototypes'/args.app/'gui-tests'/f'{args.app}GuiTests.cpp').read_text(encoding='utf-8'))
     names=[name for name in names if args.filter in name]
     if not names or not args.exe.is_file() or lock is None or not args.bash:
         parser.error('No matching tests, executable, bash or build-lock.sh')
     output=args.output.resolve();output.mkdir(parents=True,exist_ok=True)
-    suite=ET.Element('testsuite',name='PlotLabGuiTests',tests=str(len(names)),failures='0',errors='0')
+    suite=ET.Element('testsuite',name=f'{args.app}GuiTests',tests=str(len(names)),failures='0',errors='0')
     failed=0
     for name in names:
         folder=output/name;folder.mkdir(parents=True,exist_ok=True)

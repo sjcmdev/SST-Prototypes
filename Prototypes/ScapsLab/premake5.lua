@@ -37,7 +37,9 @@ project "ScapsCore"
         vectorextensions "AVX2"          -- numperf2: /arch:AVX2, bit-identical output, ~20% on plain pn
         flags { "LinkTimeOptimization" } -- /GL + lib /LTCG
     filter {}
-for _, name in ipairs { "ScapsLab", "ScapsLabTests", "ScapsLabHeadless" } do
+local apps = { "ScapsLab", "ScapsLabTests", "ScapsLabHeadless" }
+if _OPTIONS["gui-tests"] then table.insert(apps,"ScapsLabGuiTests") end
+for _, name in ipairs(apps) do
     project(name)
     location (_SST_ROOT .. "/build/generated/%{_ACTION}/%{prj.name}")
     kind "ConsoleApp"
@@ -69,7 +71,7 @@ for _, name in ipairs { "ScapsLab", "ScapsLabTests", "ScapsLabHeadless" } do
         
     end
     defines { 'SCAPSLAB_HEADLESS="' .. _SST_ROOT .. '/build/bin/' .. outputdir .. '/ScapsLabHeadless/ScapsLabHeadless.exe"', "YAML_CPP_STATIC_DEFINE", 'SCAPSLAB_TUTORIAL_ARTIFACTS="' .. _SST_ROOT .. '/build/tutorial-artifacts"', 'SCAPSLAB_TUTORIALS="' .. root .. '/tutorials"', 'SCAPSLAB_EXAMPLES="' .. root .. '/examples"', 'SCAPSLAB_SOLVER_VERSION="scaps_core-ui-' .. solverStamp .. '"', 'SCAPSLAB_PROJECT="' .. scaps .. '/device_project.yaml"', 'SCAPSLAB_PYTHON="' .. root .. '/python"', 'SCAPSLAB_PYTHON_TEST="' .. root .. '/tests/test_headless.py"' }
-    if name == "ScapsLab" then
+    if name == "ScapsLab" or name == "ScapsLabGuiTests" then
         files { root .. "/src/**.cpp", root .. "/src/**.hpp" }
         removefiles { root .. "/src/Headless.cpp" }
         debugdir ("%{cfg.targetdir}")
@@ -115,3 +117,11 @@ for _, name in ipairs { "ScapsLab", "ScapsLabTests", "ScapsLabHeadless" } do
 end
 
 
+
+if _OPTIONS["gui-tests"] then
+    project "ScapsLabGuiTests"
+        files { root .. "/gui-tests/**.cpp", _SST_ROOT .. "/Core/Testing/GuiTestHarness.cpp", _SST_ROOT .. "/Core/Testing/GuiTestFileDialogs.cpp" }
+        includedirs { _SST_ROOT .. "/Vendor/ImGuiTestEngine" }
+        links { "ImGuiTestEngine", "GLFW", "GLAD", "opengl32" }
+        defines { "main=SstScapsLabNormalMain" }
+end
