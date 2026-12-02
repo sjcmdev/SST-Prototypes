@@ -7,6 +7,8 @@
 #include <scaps_core/../../src/parallel.hpp>
 #include <thread>
 #include <fstream>
+#include <cstdio>
+#include <cstdlib>
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
 using namespace SST;
 using namespace SST::ScapsLab;
@@ -136,6 +138,109 @@ TEST(DltsUi,FourPanelsKeepTypedPlotsWithoutIdConflictsOrAutoRuns) {
     {
         Workflow w(CreateRef<JobSystem>(nullptr,1));w.lightResponse=true;w.Current().SetDraft(DeviceDlts());Panel panel(&w,25,true);
         for(int action=6;action<10;++action){w.project.ui["dlts_action"]=action;for(int frame=0;frame<3;++frame){io.DeltaTime=1.f/60;ImGui::NewFrame();ImGui::SetNextWindowSize({1300,2100});ImGui::Begin("DLTS test");panel.RenderContent();ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);EXPECT_FALSE(w.Pending());}}
+    }
+    ImPlot::DestroyContext();ImGui::DestroyContext();
+}
+
+TEST(DltsUi,ParallelIndependentTracesMatchSerialAndReportCompletedMembers) {
+    for(auto kind:{ActionKind::Dlts,ActionKind::Laplace,ActionKind::Capture,ActionKind::Optical}) {
+        Json reference;
+        for(int workers:{1,4}) {
+            Workflow w(CreateRef<JobSystem>(nullptr,workers));w.lightResponse=true;w.Current().SetDraft(DeviceDlts(true));
+            auto plan=PlanDlts(kind);plan->actions[int(kind)].range->custom={290,300,310};
+            w.SingleShotTyped(plan);const auto job=w.ActiveJob();float previous=0;
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+            while(w.Pending() && std::chrono::steady_clock::now()<deadline) {
+                w.OnUpdate(0);const auto snapshot=w.jobs->GetJob(job);
+                if(snapshot && snapshot->currentStage==std::string(ActionId(kind))+" traces" && snapshot->totalWork==3) {
+                    EXPECT_GE(snapshot->completedWork,previous);EXPECT_LE(snapshot->completedWork,3);previous=snapshot->completedWork;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            ASSERT_FALSE(w.Pending());const auto result=w.Current().Ac(ActionId(kind));ASSERT_TRUE(result);ASSERT_TRUE(result->dlts);ASSERT_EQ(result->dlts->traces.size(),3u);
+            for(int i=0;i<3;++i){const auto& trace=*result->dlts->traces[i];EXPECT_EQ(trace.id,"trace-"+std::to_string(i));EXPECT_EQ(trace.temperature_K,290+10*i);EXPECT_EQ(trace.status,"converged")<<trace.message;}
+            // Compare every physics field using the existing codec as a test oracle, without a text round trip.
+            if(reference.is_null())reference=DltsDataJson(*result->dlts);else EXPECT_EQ(DltsDataJson(*result->dlts),reference);
+        }
+    }
+}
+
+TEST(DltsUi,ParallelCancellationRetainsOrderedCompletedTraces) {
+    Workflow w(CreateRef<JobSystem>(nullptr,4));w.lightResponse=true;w.Current().SetDraft(DeviceDlts());
+    auto plan=PlanDlts(ActionKind::Dlts);plan->actions[6].range=SweepRange{SweepSampling::Points,false,290,310,1,101};w.SingleShotTyped(plan);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);
+    while(w.Pending() && w.Current().liveDlts.empty() && std::chrono::steady_clock::now()<deadline){w.OnUpdate(0);std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    ASSERT_TRUE(w.Pending());ASSERT_FALSE(w.Current().liveDlts.empty());
+    ASSERT_TRUE(w.Exec(Cmd::Cancel::With()).at("ok"));WaitDlts(w);
+    const auto result=w.Current().Ac("dlts");ASSERT_TRUE(result);ASSERT_TRUE(result->dlts);EXPECT_TRUE(result->dlts->cancelled);ASSERT_FALSE(result->dlts->traces.empty());EXPECT_LT(result->dlts->traces.size(),101u);
+    double previous=0;for(const auto& trace:result->dlts->traces){EXPECT_GT(trace->temperature_K,previous);previous=trace->temperature_K;EXPECT_EQ(trace->status,"converged");}
+}
+
+// Opt-in real typed workflow probe; fixture/result JSON is only a file edge.
+TEST(PerfProbe,DltsWorkflow) {
+    const char* input=std::getenv("SCAPSLAB_DLTS_PERF_INPUT");
+    const char* output=std::getenv("SCAPSLAB_DLTS_PERF_OUTPUT");
+    if(!input || !output) {
+        if(!std::getenv("SCAPSLAB_PERF_TEST"))GTEST_SKIP()<<"set SCAPSLAB_DLTS_PERF_INPUT and SCAPSLAB_DLTS_PERF_OUTPUT";
+        RecordProperty("mode","typed-smoke-3T");
+        Workflow w(CreateRef<JobSystem>(nullptr,4));w.lightResponse=true;w.Current().SetDraft(DeviceDlts());
+        auto plan=PlanDlts(ActionKind::Dlts);plan->actions[6].range->custom={290,300,310};w.SingleShotTyped(plan);WaitDlts(w);
+        const auto result=w.Current().Ac("dlts");ASSERT_TRUE(result);ASSERT_TRUE(result->dlts);ASSERT_EQ(result->dlts->traces.size(),3u);
+        for(const auto& trace:result->dlts->traces){EXPECT_EQ(trace->status,"converged")<<trace->message;EXPECT_EQ(trace->capacitance_F.size(),33u);}
+        return;
+    }
+    std::ifstream file(input);ASSERT_TRUE(file);Json fixture;file>>fixture;
+    auto plan=CreateRef<RunPlan>(ReadRunPlan(fixture.at("plan")));
+    const auto kind=fixture.at("kind").get<std::string>();
+    ActionKind action=ActionKind::Dlts;
+    for(auto& a:plan->actions){a.include=kind==ActionId(a.kind);if(a.include)action=a.kind;}
+    const int workers=std::getenv("SCAPSLAB_DLTS_PERF_THREADS")?std::atoi(std::getenv("SCAPSLAB_DLTS_PERF_THREADS")):1;
+    const int repeats=std::getenv("SCAPSLAB_DLTS_PERF_REPEATS")?std::atoi(std::getenv("SCAPSLAB_DLTS_PERF_REPEATS")):5;
+    ASSERT_GT(workers,0);ASSERT_GT(repeats,0);
+    using Clock=std::chrono::steady_clock;
+    const auto ms=[](auto start){return std::chrono::duration<double,std::milli>(Clock::now()-start).count();};
+    Json evidence=Json::array(),reference;
+    ImGui::CreateContext();ImPlot::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1400,2200};io.Fonts->AddFontDefault();io.Fonts->Build();io.ConfigDebugHighlightIdConflicts=true;
+    for(int repeat=-1;repeat<repeats;++repeat) {
+        const auto setup=Clock::now();
+        Workflow w(CreateRef<JobSystem>(nullptr,workers));w.lightResponse=true;w.viewIdleSeconds=5;w.Current().SetDocument(fixture.at("document"));w.SetRunPlanTyped(plan,"perf");
+        const double setupMs=ms(setup);
+        using namespace scaps_core::boundary_probe;
+        dlts_dc_ns=0;dlts_step_ns=0;dlts_ac_ns=0;dlts_steps=0;dlts_newton=0;dlts_linear=0;dlts_rejected=0;
+        const auto start=Clock::now();w.SingleShotTyped(plan);double uiMs=0;
+        const auto deadline=start+std::chrono::minutes(8);
+        while(w.Pending() && Clock::now()<deadline){const auto update=Clock::now();w.OnUpdate(0);uiMs+=ms(update);std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        ASSERT_FALSE(w.Pending())<<w.status;
+        const double wallMs=ms(start);const auto result=w.Current().Ac(kind);ASSERT_TRUE(result)<<w.status;ASSERT_TRUE(result->dlts);
+        for(const auto& trace:result->dlts->traces)ASSERT_EQ(trace->status,"converged")<<trace->message;
+        const auto processing=Clock::now();auto reprocessed=*result->dlts;AnalyzeDlts(reprocessed,plan->actions[int(action)].dlts,action==ActionKind::Laplace);const double processingMs=ms(processing);
+        const auto encoded=DltsDataJson(*result->dlts);
+        if(reference.is_null())reference=encoded;else EXPECT_EQ(encoded,reference)<<"repeat changed physics";
+        w.project.ui["dlts_action"]=int(action);Panel panel(&w,25,true);
+        const auto plot=Clock::now();
+        for(int frame=0;frame<60;++frame){io.DeltaTime=1.f/60;ImGui::NewFrame();ImGui::SetNextWindowSize({1300,2100});ImGui::Begin("DLTS perf");panel.RenderContent();ImGui::End();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);EXPECT_FALSE(w.Pending());}
+        const double plotMs=ms(plot)/60;
+        Json row={{"repeat",repeat},{"workers",workers},{"setup_ms",setupMs},{"wall_ms",wallMs},{"ui_update_ms",uiMs},{"processing_ms",processingMs},{"plot_frame_ms",plotMs},{"traces",result->dlts->traces.size()},{"dc_ms",dlts_dc_ns.load()/1e6},{"step_ms",dlts_step_ns.load()/1e6},{"readout_ms",dlts_ac_ns.load()/1e6},{"steps",dlts_steps.load()},{"newton",dlts_newton.load()},{"linear",dlts_linear.load()},{"rejected",dlts_rejected.load()}};
+        if(std::getenv("SCAPSLAB_DLTS_PERF_DC")) {
+            // Supplementary kernel timings are outside the timed end-to-end job.
+            const auto& p=w.Current().draft->project;auto device=scaps_core::make_device_from_project(p);device.external.series_ohm_m2=0;device.illumination.intensity_multiplier=0;if(action!=ActionKind::Optical)device.illumination.enabled=false;
+            const auto pc=scaps_core::physical_constants(p.constants_mode);const auto mesh=scaps_core::mesh_from_coordinates(device,result->mesh_x_m.get());
+            row["dc_by_temperature"]=Json::array();
+            for(const auto& trace:result->dlts->traces) {
+                Json times=Json::array();int iterations=0;double residual=0;
+                for(int sample=0;sample<3;++sample){const auto dcStart=Clock::now();const auto dc=scaps_core::solve_iv(device,mesh,{-trace->reverse_V},trace->temperature_K,p.solver,pc).front();times.push_back(ms(dcStart));ASSERT_EQ(dc.status,scaps_core::SolverStatus::Converged);iterations=dc.iterations;residual=dc.final_residual_norm;}
+                row["dc_by_temperature"].push_back({{"temperature_K",trace->temperature_K},{"reverse_V",trace->reverse_V},{"time_ms",times},{"iterations",iterations},{"residual",residual}});
+            }
+            row["rate_window_family_ms"]=Json::array();const auto& trace=*result->dlts->traces.front();
+            for(auto filter:{d::FilterKind::Boxcar,d::FilterKind::MultiGate,d::FilterKind::Square,d::FilterKind::Sine,d::FilterKind::Exponential}) {
+                auto config=plan->actions[int(action)].dlts;config.filter=filter;const auto started=Clock::now();
+                for(const auto& f:DltsFilters(config)){const auto window=d::rateWindow({f,d::Transient{trace.time_s,trace.capacitance_F,trace.baseline_F}});EXPECT_TRUE(std::isfinite(window.gain));ASSERT_TRUE(window.signal_F);}
+                row["rate_window_family_ms"].push_back({{"filter",int(filter)},{"time_ms",ms(started)}});
+            }
+        }
+        std::printf("DLTSPERF %s\n",row.dump().c_str());std::fflush(stdout);
+        if(repeat>=0)evidence.push_back(std::move(row));
+        std::ofstream(output)<<Json{{"runs",evidence},{"result",reference}}.dump(2);
     }
     ImPlot::DestroyContext();ImGui::DestroyContext();
 }

@@ -1,6 +1,7 @@
 #include "Workflow.hpp"
 #include <scaps_core/transient.hpp>
 #include <scaps_core/../../src/parallel.hpp>
+#include "Core/JobSystem/ParallelFor.hpp"
 #include <numbers>
 #include <numeric>
 
@@ -90,11 +91,17 @@ void SolveDlts(Operation& operation,JobContext& ctx,const scaps_core::Mesh1D& me
     data->warnings={"N_T uses the dilute one-sided depletion approximation with the configured lambda correction; inspect recapture, barriers and Debye broadening.","Capture sigma assumes the specified local carrier density and thermal velocity; nonuniform injection can invalidate a single capture rate."};
     if(optical)data->warnings.push_back("Optical pulses inject carriers through prescribed generation. Direct optical trap ionization is outside the qualified engine.");
     const double eps=pc.eps0_Fm*c.profiling_eps_r,area=device.external.area_m2;
-    try {for(std::size_t i=0;i<values.size();++i) {
-        ctx.ThrowIfCancellationRequested();if(operation.cancellation.stop_requested()){data->cancelled=true;throw JobCancelledException();}
+    std::vector<std::shared_ptr<const DltsTrace>> traces(values.size());
+    std::mutex publication;std::size_t published=0;
+    const auto execution=scaps_core::detail::current_execution?*scaps_core::detail::current_execution:ExecutionContext{};
+    ctx.SetStage(std::string(ActionId(a.kind))+" traces");
+    ctx.SetProgress(0,float(values.size()));
+    const auto solve=[&](std::size_t i) {
+        // One independent trace owns its entire solver workspace; Core owns the only parallel level.
+        auto serial=execution;serial.budget=1;scaps_core::detail::ExecutionScope scope(serial,false);
+        ctx.ThrowIfCancellationRequested();if(operation.cancellation.stop_requested())throw JobCancelledException();
         auto row=std::make_shared<DltsTrace>();row->id="trace-"+std::to_string(i);
         row->temperature_K=(c.series==DltsSeries::Temperature || c.series==DltsSeries::DoublePulse)?values[i]:p.temperature_K;row->pulse_width_s=c.series==DltsSeries::PulseWidth?values[i]:c.pulse_width_s;row->reverse_V=c.series==DltsSeries::Depth?values[i]:c.reverse_V;row->pulse_V=optical && c.minority?row->reverse_V:c.pulse_V;
-        ctx.SetStage(std::string(ActionId(a.kind))+" trace "+std::to_string(i+1)+" / "+std::to_string(values.size()));
         int pass=0;const int passes=c.series==DltsSeries::DoublePulse?2:1;
         const auto acquire=[&](double pulse)->std::pair<std::vector<double>,std::vector<double>> {
             TransientConfig time;time.retention=TransientRetention::ObservablesOnly;time.initial_step_s=c.initial_step_s;time.max_step_s=c.max_step_s;time.max_steps=c.max_steps;time.poole_frenkel=c.poole_frenkel;time.prebias_generation_multiplier=0;
@@ -103,11 +110,11 @@ void SolveDlts(Operation& operation,JobContext& ctx,const scaps_core::Mesh1D& me
             else {time.ac_amplitude_V=c.ac_amplitude_V;time.ac_frequency_Hz=frequency;time.max_step_s=std::min(time.max_step_s,1/(frequency*64));}
             std::vector<double> relative;
             for(int j=0;j<c.samples;++j){const double t=c.first_sample_s*std::pow(c.last_sample_s/c.first_sample_s,double(j)/(c.samples-1));relative.push_back(t);time.sample_times_s.push_back(width+t);if(c.readout==DltsReadout::Demodulated && t<1/frequency)throw std::invalid_argument("AC demodulation requires first sample >= one probe period");}
-            time.progress=[&](double progress){ctx.SetProgress(float(i+(pass+progress)/passes),float(values.size()));if(operation.cancellation.stop_requested())throw ExecutionCancelled();};
+            time.progress=[&](double progress){if(values.size()==1 || operation.parallelMember)ctx.SetProgress(float(i+(pass+progress)/passes),float(values.size()));if(operation.cancellation.stop_requested())throw ExecutionCancelled();};
             std::vector<TransientDrive> drive={{0,-pulse,optical?c.generation_multiplier:0},{width,-row->reverse_V,0}};
             double baseline=0;bool baselineSet=false;
             const auto solved=solve_transient(device,mesh,-row->reverse_V,row->temperature_K,drive,width+c.last_sample_s,time,p.solver,pc,{},[&](const TransientPoint& point,double origin){if(!baselineSet){const auto ac=solve_transient_ac(device,mesh,point,frequency,c.poole_frenkel,pc,origin);if(ac.status!=SolverStatus::Converged || !std::isfinite(ac.C_F))throw std::runtime_error("DLTS equilibrium C readout failed");baseline=ac.C_F;baselineSet=true;}return true;});
-            if(solved.status==TransientStatus::Cancelled){data->cancelled=true;throw JobCancelledException();}
+            if(solved.status==TransientStatus::Cancelled)throw JobCancelledException();
             if(solved.status!=TransientStatus::Converged)throw std::runtime_error(solved.message);
             std::vector<double> cap,current;
             if(c.readout==DltsReadout::Frozen) {
@@ -145,13 +152,22 @@ void SolveDlts(Operation& operation,JobContext& ctx,const scaps_core::Mesh1D& me
                 }catch(const dlts::Error& e){row->density_valid=false;row->message=e.what();}catch(const std::invalid_argument& e){row->density_valid=false;row->message=e.what();}
             }
 
-        } catch(const JobCancelledException&){data->cancelled=true;throw;}
-        catch(const ExecutionCancelled&){data->cancelled=true;throw;}
+        } catch(const JobCancelledException&){throw;}
+        catch(const ExecutionCancelled&){throw;}
         catch(const std::exception& e){row->status="solve_failed";row->message=e.what();}
-        data->traces.push_back(row);if(operation.feed)operation.feed->Dlts(row);
+        std::lock_guard lock(publication);traces[i]=std::move(row);
+        // Publish only the completed prefix, so live plots and final output retain the requested order.
+        while(published<traces.size() && traces[published]){if(operation.feed)operation.feed->Dlts(traces[published]);++published;}
+    };
+    try {
+        if(operation.parallelMember || values.size()==1)for(std::size_t i=0;i<values.size();++i)solve(i);
+        else if(!ParallelFor(ctx,values.size(),solve,0,1,operation.cancellation.get_token()))data->cancelled=true;
+    }catch(const JobCancelledException&){data->cancelled=true;}catch(const ExecutionCancelled&){data->cancelled=true;}
+    // On cancellation retain every completed member, including those beyond an unfinished prefix.
+    for(const auto& row:traces)if(row) {
+        data->traces.push_back(row);
         AcPoint point;point.has=((1u<<13)-1)|(1u<<15);point.point_id=row->id;point.voltage_V=row->reverse_V;point.frequency_Hz=a.frequency_Hz;point.temperature_K=row->temperature_K;point.capacitance_F=row->baseline_F;point.status=row->status;point.valid=row->status=="converged";point.validity_status=point.valid?"valid":"solve_failed";result->points.push_back(std::move(point));
     }
-    }catch(const JobCancelledException&){data->cancelled=true;}catch(const ExecutionCancelled&){data->cancelled=true;}
     try{AnalyzeDlts(*data,c,laplace);}catch(const ExecutionCancelled&){data->cancelled=true;}catch(const dlts::Error& e){data->warnings.push_back(e.what());}
 }
 }
