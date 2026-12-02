@@ -1002,24 +1002,39 @@ TEST_F(UnicodePaths, EmbeddedPythonPathAndImport) {
     TEST(JFMProjectJobsTests, NanobindFitAcceptsJsonAndMethodKeyword)
     {
 #if DS_PYTHON_CAPI_AVAILABLE
+        const auto start = std::chrono::steady_clock::now();
         auto runtime=EnsurePythonRuntimeForBridgeTests(); ASSERT_TRUE(runtime);
+        std::cout << "JFM timing runtime_start_ms="
+                  << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-start).count()
+                  << std::endl;
         if (const auto* portable = std::getenv("SST_PORTABLE_ROOT"); portable &&
             FileSystem::Exists((Path(portable) / "python/jfm_import/__init__.py").Native()))
             EXPECT_EQ(ResolveJFMPythonRoot(ApplicationConfig{}), Path(portable) / "python");
         std::optional<PythonGilAcquireScope> gil{std::in_place};
         const int status=PyRun_SimpleString(R"PY(
+import time
+_import_start = time.perf_counter()
 import json, math, sst_jfm
+print(f"JFM timing imports_ms={(time.perf_counter()-_import_start)*1000:.3f}", flush=True)
+def timed_fit(request, **kwargs):
+    start = time.perf_counter()
+    result = sst_jfm.fit(request, **kwargs)
+    elapsed = time.perf_counter() - start
+    print(f"JFM timing fit method={kwargs.get('method', 'lm')} samples={request.get('samples', 0)} "
+          f"objective={request.get('objective_mode', 'auto')} ms={elapsed*1000:.3f}", flush=True)
+    assert elapsed < 2., f"Tiny JFM fit took {elapsed:.3f}s"
+    return result
 q = dict(voltage_V=[.1+i*.02 for i in range(30)], temperature_K=300.,
          model_id="SD-0", parameters=dict(I0_A=1e-10,ideality_factor=1.5))
 q["current_A"]=[1e-10*math.exp(v/(1.5*1.380649e-23/1.602176634e-19*300.)) for v in q["voltage_V"]]
 for method in ("lm", "nm"):
-    r=sst_jfm.fit(q,method=method)
+    r=timed_fit(q,method=method)
     assert r["ok"], r
     assert r["fit_method"] in (("LM", "LM\u2192NM") if method == "lm" else ("NM",)), r
     assert "I0_A" in r["parameters"] and "ideality_factor" in r["parameters"], r
     json.dumps(r,allow_nan=False)
 
-mc=sst_jfm.fit(dict(q,samples=2,noise_percent=0.,start_perturbation_percent=0.,
+mc=timed_fit(dict(q,samples=2,noise_percent=0.,start_perturbation_percent=0.,
                    fixed_parameters=["I0_A"],bounds={"ideality_factor":[.5,3.]}),method="lm")
 assert mc["ok"], mc
 assert mc["parameter_names"] == ["I0_A","ideality_factor"], mc
@@ -1028,14 +1043,14 @@ for mode in ("signed_sigma","isc_shift"):
     light=dict(q,model_id="SD-0-I_ph",parameters=dict(I0_A=1e-10,ideality_factor=1.5,Iph_A=.03),objective_mode=mode,sigma_abs_A=1e-5)
     light["voltage_V"]=[-.1+i*.02 for i in range(45)]
     light["current_A"]=[1e-10*math.exp(v/(1.5*1.380649e-23/1.602176634e-19*300.))-.03 for v in light["voltage_V"]]
-    r=sst_jfm.fit(light)
+    r=timed_fit(light)
     assert r["ok"], r
     assert r["objective"]["mode"]==mode and r["objective"]["sigma_abs_A"]==1e-5, r
     json.dumps(r,allow_nan=False)
 json.dumps(mc,allow_nan=False)
 import pathlib, tempfile
 with tempfile.TemporaryDirectory(prefix="jfm-speed1-") as folder:
-    stored=sst_jfm.fit(dict(q,samples=2,save_samples=True,output_directory=folder,
+    stored=timed_fit(dict(q,samples=2,save_samples=True,output_directory=folder,
         export_samples_tsv_directory=str(pathlib.Path(folder)/"export")))
     assert stored["ok"] and stored["sample_save_status"]=="saved", stored
     assert (pathlib.Path(stored["sample_directory"])/"samples.h5").is_file(), stored
@@ -1043,28 +1058,28 @@ with tempfile.TemporaryDirectory(prefix="jfm-speed1-") as folder:
     assert (pathlib.Path(folder)/"export/noise.tsv").is_file()
     json.dumps(stored,allow_nan=False)
     assert stored["export_ok"], stored
-    assert sst_jfm.fit(dict(q,export_samples_tsv_directory=folder))["error"]["code"]=="jfm.fit.validation"
+    assert timed_fit(dict(q,export_samples_tsv_directory=folder))["error"]["code"]=="jfm.fit.validation"
     bad=pathlib.Path(folder)/"file"; bad.write_text("keep")
-    failed_export=sst_jfm.fit(dict(q,samples=2,export_samples_tsv_directory=str(bad)))
+    failed_export=timed_fit(dict(q,samples=2,export_samples_tsv_directory=str(bad)))
     assert failed_export["ok"] and not failed_export["export_ok"], failed_export
     assert len(failed_export["samples"])==2 and failed_export["sample_export_error"]["code"]=="jfm.mc.export", failed_export
 density_q=dict(q,parameters=dict(I0_A_per_cm2=1e-10,ideality_factor=1.5))
 density_q["current_density_A_per_cm2"]=density_q.pop("current_A")
-wrong_units=sst_jfm.fit(dict(density_q,sigma_abs_A=1e-6))
+wrong_units=timed_fit(dict(density_q,sigma_abs_A=1e-6))
 assert not wrong_units["ok"] and wrong_units["error"]["code"]=="jfm.fit.validation", wrong_units
-floor_density=sst_jfm.fit(dict(density_q,objective_mode="signed_sigma",sigma_abs_A_per_cm2=1e-6))
+floor_density=timed_fit(dict(density_q,objective_mode="signed_sigma",sigma_abs_A_per_cm2=1e-6))
 assert floor_density["ok"] and floor_density["objective"]["sigma_abs_A_per_cm2"]==1e-6, floor_density
 json.dumps(floor_density,allow_nan=False)
-density=sst_jfm.fit(dict(density_q,samples=2,noise_percent=0.,start_perturbation_percent=0.))
+density=timed_fit(dict(density_q,samples=2,noise_percent=0.,start_perturbation_percent=0.))
 assert density["ok"], density
 assert density["parameter_names"] == ["I0_A_per_cm2","ideality_factor"], density
 assert density["ideal_current_density_A_per_cm2"] == mc["ideal_current_A"], density
 assert "current_A" not in density and "noisy_current_A" not in density, density
 json.dumps(density,allow_nan=False)
 
-assert sst_jfm.fit(q,method="invalid")["error"]["code"] == "jfm.fit.validation"
+assert timed_fit(q,method="invalid")["error"]["code"] == "jfm.fit.validation"
 bad=dict(q,parameters=dict(I0=1e-10,A=1.5))
-assert sst_jfm.fit(bad)["error"]["code"] == "jfm.fit.validation"
+assert timed_fit(bad)["error"]["code"] == "jfm.fit.validation"
 
 )PY");
         EXPECT_EQ(status,0);
@@ -1073,7 +1088,7 @@ assert sst_jfm.fit(bad)["error"]["code"] == "jfm.fit.validation"
                 "import json, os, sys\n"
                 "sys.path.extend(json.loads(os.environ['SST_ROOT_PYTHON_PATHS']))\n"
                 "import pytest\n"
-                "pytest_result = pytest.main([os.environ['SST_RUN_PYTEST'], '-q', '-p', 'no:cacheprovider'])\n"
+                "pytest_result = pytest.main([os.environ['SST_RUN_PYTEST'], '-q', '-p', 'no:cacheprovider', '--durations=20'])\n"
                 "sys.stdout.flush(); sys.stderr.flush()\n"
                 "assert pytest_result == 0\n"), 0);
         gil.reset();
