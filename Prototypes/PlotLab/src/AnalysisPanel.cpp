@@ -1,4 +1,5 @@
 #include "AnalysisPanel.hpp"
+#include <sst/ui/Plot/UiStyle.hpp>
 #include "Core/Platform/NativeFileDialog.hpp"
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
@@ -72,10 +73,11 @@ void AnalysisPanel::Run(bool preview) {
     } catch(const std::exception& error) {message=error.what();}
 }
 void AnalysisPanel::Draw() {
+    plot::CompactStyle compact("Curve and residual columns");
     DrawBatch();
     if(!open)return;
     ImGui::PushID(this);
-    ImGui::SetNextWindowSize({1180,680},ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize({1000,540},ImGuiCond_FirstUseEver);
     const auto display=ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowSizeConstraints({std::min(900.f,display.x),std::min(500.f,display.y)},display);
     if(!ImGui::Begin("Scientific analysis",&open)) {ImGui::End();ImGui::PopID();return;}

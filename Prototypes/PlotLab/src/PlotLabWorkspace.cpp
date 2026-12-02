@@ -1,4 +1,4 @@
-﻿#include "Vendor/ImGuiNotify/win32Example/fonts/IconsFontAwesome6.h"
+#include "Vendor/ImGuiNotify/win32Example/fonts/IconsFontAwesome6.h"
 #include "PlotLabWorkspace.hpp"
 #include "WorksheetPython.hpp"
 #include "PlotWorkflowPanel.hpp"
@@ -27,6 +27,7 @@
 #include <implot_internal.h>
 #include <misc/cpp/imgui_stdlib.h>
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
+#include <sst/ui/Plot/UiStyle.hpp>
 #include <sst/ui/Plot/AxisGeometry.hpp>
 #include <sst/ui/Theme/ScientificPlotPreset.hpp>
 
@@ -86,7 +87,7 @@ namespace SST::Prototypes::PlotLab
             {"set_none", "None", "Column/Set As..."}, {"set_x", "X", "Column/Set As..."}, {"set_y", "Y", "Column/Set As..."}, {"set_z", "Z", "Column/Set As..."},
             {"set_yerr", "yErr", "Column/Set As..."}, {"set_xerr", "xErr", "Column/Set As..."}, {"set_label", "Label", "Column/Set As..."}, {"set_disregard", "Disregard", "Column/Set As..."},
             {"values", "Set Column Values...", "Column", "Ctrl+Q"}, {"properties", "Properties...", "Column", "F4"},
-            {"add_columns", "Add New Columns", "Column", "Ctrl+D"}, {"mask", "Mask", "Column"}, {"unmask", "Unmask", "Column"},
+            {"add_columns", "Add New Columns", "Column", "Ctrl+D"}, {"add_rows", "Add New Rows", "Worksheet", "Ctrl+Alt+D"}, {"mask", "Mask", "Column"}, {"unmask", "Unmask", "Column"},
             {"sort_column", "Sort...", "Column"}, {"fill_sequence", "Row Numbers", "Column/Fill"}, {"fill_random", "Uniform Random", "Column/Fill"},
             {"add_sheet", "Add Sheet", "Worksheet"}, {"sort_sheet", "Sort Worksheet...", "Worksheet"}, {"statistics", "Statistics...", "Worksheet"},
             {"contents", "Layer Contents...", "Graph"}, {"details", "Plot Details...", "Graph", "F2"}, {"axes", "Axes...", "Graph"},
@@ -405,6 +406,7 @@ namespace SST::Prototypes::PlotLab
     }
     void WorkspacePanel::Render()
     {
+        plot::CompactStyle compact;
         SyncProject();
         ProcessCommands();
         SyncProject();
@@ -696,7 +698,7 @@ namespace SST::Prototypes::PlotLab
         } else if (action == "values" || action == "properties") {
             auto& selected = sheetViews[sheet]; if (!Exists(p, selected.column, 3)) throw std::invalid_argument("Select a column first.");
             EditColumn(selected.column); valuesDialog = action == "values";
-        } else if (action == "add_columns") doc.AddColumn(sheet);
+        } else if (action == "add_columns" || action == "add_rows") BeginInsert(sheet,action=="add_rows");
         else if (action == "mask" || action == "unmask") MaskSelection(sheet, action == "mask");
         else if (action == "fill_sequence" || action == "fill_random") FillSelection(sheet, action == "fill_random");
         else if (action == "sort_column" || action == "sort_sheet" || action == "statistics") {
@@ -1185,8 +1187,10 @@ namespace SST::Prototypes::PlotLab
         SyncProject();
         auto& doc = *state->document; auto& p = *doc.project; auto& v = sheetViews[id];
         doc.activeSheet=id;
-        const ImVec4 selectionBlue{.16f,.60f,.94f,1};
-        const auto selectionColor = ImGui::ColorConvertFloat4ToU32({selectionBlue.x,selectionBlue.y,selectionBlue.z,.13f});
+        const auto* app=Application::TryGet();
+        const auto appAccent=app?app->GetConfig().appearance.accentColor:AppearanceConfig{}.accentColor;
+        const ImVec4 selectionAccent{appAccent[0],appAccent[1],appAccent[2],appAccent[3]};
+        const auto selectionColor = ImGui::ColorConvertFloat4ToU32({selectionAccent.x,selectionAccent.y,selectionAccent.z,.13f});
         const auto selectable = [](const char* label, bool selected, ImGuiSelectableFlags flags) {
             if (selected) { ImGui::PushStyleColor(ImGuiCol_HeaderHovered, {0,0,0,0}); ImGui::PushStyleColor(ImGuiCol_HeaderActive, {0,0,0,0}); }
             const bool pressed = ImGui::Selectable(label, false, flags);
@@ -1202,7 +1206,7 @@ namespace SST::Prototypes::PlotLab
         if (keyboard && keymapRegistered && ImGui::GetIO().KeyShift && ImGui::IsKeyPressed(ImGuiKey_F10) && Exists(p, v.column, 3)) { contextColumn = v.column; ImGui::OpenPopup("Column menu"); }
         if (focused && !state->activate) state->selected = id;
         if (keyboard && !keymapRegistered) {
-            if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D)) Attempt([&] { doc.AddColumn(id); });
+            if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D)) BeginInsert(id,ImGui::GetIO().KeyAlt);
             if ((ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Q)) || ImGui::IsKeyPressed(ImGuiKey_F4)) {
                 if (Exists(p, v.column, 3)) { EditColumn(v.column); valuesDialog = !ImGui::IsKeyPressed(ImGuiKey_F4); }
             }
@@ -1224,7 +1228,7 @@ namespace SST::Prototypes::PlotLab
         button(ICON_FA_FLASK "##analysis", "Fit model / scientific analysis", [&] { RunAction("analysis"); });
         button(ICON_FA_BORDER_ALL "##map", "Heatmap / contour / surface / 3D scatter / 3D line", [&] { RunAction("map"); });
         button(ICON_FA_FILE_EXPORT "##data", "Export worksheet CSV / TSV / DAT", [&] { RunAction("export_data"); });
-        button(ICON_FA_TABLE_COLUMNS, "Add New Columns (Ctrl+D)", [&] { doc.AddColumn(id); });
+        button(ICON_FA_TABLE_COLUMNS, "Add New Columns (Ctrl+D)", [&] { BeginInsert(id,false); });
         button(ICON_FA_CALCULATOR, "Set Column Values (Ctrl+Q)", [&] { if (!v.column) throw std::invalid_argument("Select a column first"); EditColumn(v.column); valuesDialog = true; });
         button(".0+##decimals", "Increase decimal places (display only)", [&] { ChangeDecimals(id,1); });
         button(".0-##decimals", "Decrease decimal places (display only)", [&] { ChangeDecimals(id,-1); });
@@ -1404,7 +1408,7 @@ namespace SST::Prototypes::PlotLab
                     const auto at=columns.begin()+c;
                     const bool fillPreview=fillDragging && firstColumn!=columns.end() && fillTarget!=columns.end() && fillTarget>=lastColumn && fillRow>=lastRow && r>=firstRow && r<=(horizontalFill?lastRow:fillRow) && at>=firstColumn && at<=(horizontalFill?fillTarget:lastColumn) && !(at<=lastColumn && r<=lastRow);
                     if(fillPreview) {
-                        ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg,ImGui::ColorConvertFloat4ToU32({selectionBlue.x,selectionBlue.y,selectionBlue.z,.22f}));
+                        ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg,ImGui::ColorConvertFloat4ToU32({selectionAccent.x,selectionAccent.y,selectionAccent.z,.22f}));
                         try {const auto value=p.filledCell(fillSource,firstRow,lastRow,static_cast<std::size_t>(at-firstColumn),r,horizontalFill,io.KeyCtrl);text=std::holds_alternative<double>(value)?pl::formatValue(std::get<double>(value),col.display):std::get<std::string>(value);}
                         catch(const std::exception&){text="Incompatible fill";}
                     }
@@ -1415,17 +1419,17 @@ namespace SST::Prototypes::PlotLab
                     if(plotHandle)ImGui::SetNextItemAllowOverlap();
                     if (selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick | static_cast<ImGuiSelectableFlags>(ImGuiSelectableFlags_SelectOnClick)) && !overPlotHandle && !(selected && ImGui::IsMouseHoveringRect({ImGui::GetItemRectMax().x-14,ImGui::GetItemRectMax().y-8},{ImGui::GetItemRectMax().x-7,ImGui::GetItemRectMax().y-1},false))) SelectCell(id, column, rows[r], io.KeyShift);
                     const auto cellMin=ImGui::GetItemRectMin(),cellMax=ImGui::GetItemRectMax();auto* draw=ImGui::GetWindowDrawList();
-                    const auto blue=ImGui::ColorConvertFloat4ToU32(selectionBlue);
+                    const auto accent=ImGui::ColorConvertFloat4ToU32(selectionAccent);
                     if(selected && v.row && !selectedRows.empty()) {
-                        if(r==firstRow)draw->AddLine(cellMin,{cellMax.x,cellMin.y},blue);
-                        if(r==lastRow)draw->AddLine({cellMin.x,cellMax.y},cellMax,blue);
-                        if(at==firstColumn)draw->AddLine(cellMin,{cellMin.x,cellMax.y},blue);
-                        if(at==lastColumn)draw->AddLine({cellMax.x,cellMin.y},cellMax,blue);
+                        if(r==firstRow)draw->AddLine(cellMin,{cellMax.x,cellMin.y},accent);
+                        if(r==lastRow)draw->AddLine({cellMin.x,cellMax.y},cellMax,accent);
+                        if(at==firstColumn)draw->AddLine(cellMin,{cellMin.x,cellMax.y},accent);
+                        if(at==lastColumn)draw->AddLine({cellMax.x,cellMin.y},cellMax,accent);
                     }
                     if(fillDragging && ImGui::IsMouseHoveringRect(cellMin,cellMax,false)){fillColumn=column;fillRow=r;}
                     if(selected && !selectedRows.empty() && r==lastRow && at==lastColumn) {
                         const ImVec2 handleMin{cellMax.x-14,cellMax.y-8},handleMax{cellMax.x-7,cellMax.y-1};
-                        draw->AddRectFilled(handleMin,handleMax,blue);
+                        draw->AddRectFilled(handleMin,handleMax,accent);
                         if(ImGui::IsMouseHoveringRect(handleMin,handleMax,false)){ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);if(ImGui::IsMouseClicked(0)){fillDragging=true;fillColumn=column;fillRow=r;}}
                     }
                     if (!fillDragging && !overPlotHandle && !ImGui::GetDragDropPayload() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseDragging(0) && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) SelectCell(id, column, rows[r], true);
@@ -1478,7 +1482,7 @@ namespace SST::Prototypes::PlotLab
                         const ImRect rect(icon,{icon.x+14,icon.y+14});const auto key=ImGui::GetID("##plot-selection");bool hovered=false,held=false;
                         if(ImGui::ItemAdd(rect,key))ImGui::ButtonBehavior(rect,key,&hovered,&held);
                         IMGUI_TEST_ENGINE_ITEM_INFO(key,"##plot-selection",GImGui->LastItemData.StatusFlags);
-                        draw->AddRect(icon,{icon.x+13,icon.y+13},blue);draw->AddLine({icon.x+2,icon.y+10},{icon.x+6,icon.y+6},blue);draw->AddLine({icon.x+6,icon.y+6},{icon.x+11,icon.y+3},blue);
+                        draw->AddRect(icon,{icon.x+13,icon.y+13},accent);draw->AddLine({icon.x+2,icon.y+10},{icon.x+6,icon.y+6},accent);draw->AddLine({icon.x+6,icon.y+6},{icon.x+11,icon.y+3},accent);
                         if(ImGui::IsItemHovered()) {ImGui::SetTooltip("Drag selected columns onto a graph to add plots");ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);}
                         if(ImGui::BeginDragDropSource()) {std::vector<pl::Id> payload{p.id(),id};payload.insert(payload.end(),fillSource.begin(),fillSource.end());ImGui::SetDragDropPayload("SST_PLOT_COLUMNS",payload.data(),payload.size()*sizeof(pl::Id));ImGui::Text("Add %zu column(s) to graph",fillSource.size());ImGui::EndDragDropSource();}
                         g.LastItemData=saved;
@@ -1531,6 +1535,7 @@ namespace SST::Prototypes::PlotLab
         SyncProject();
         auto& doc = *state->document; auto& p = *doc.project;
         const auto active=pl::activeLayer(p,id);const auto activeKey=active;auto& editor = state->plotEditors[activeKey];
+        editor.sampleColor=state->sampleColor;
         if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !state->activate) state->selected = id;
         const auto plotsInLayer = p.children(active);
         if(layerPopupGraph==id){ImGui::OpenPopup("Layers / inset");layerPopupGraph=0;}
@@ -1547,6 +1552,11 @@ namespace SST::Prototypes::PlotLab
         if (toolbarAction=="rescale") { plot::PlotEdit edit; edit.kind = plot::PlotEditKind::Rescale; editor.pending.push_back(std::move(edit)); }
         if (toolbarAction=="contents") BeginGraphDialog(id);
         if (toolbarAction=="details") details();
+        if(toolbarAction=="grid_settings"){editor.axisDialog=plot::AxisSide::Bottom;editor.axisSection=4;editor.axisScrollTo=-2;}
+        if(toolbarAction=="grids") {
+            const auto& spec=std::get<pl::Layer>(p.object(active).data).spec;const bool enabled=!(spec.x.grid || spec.y.grid);
+            plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Axis;edit.side=plot::AxisSide::Bottom;edit.axisBefore=spec.x;edit.axisBefore->grid=!enabled;edit.axis=spec.x;edit.axis->grid=enabled;edit.axes={{active,plot::AxisSide::Bottom},{active,plot::AxisSide::Left}};editor.pending.push_back(std::move(edit));
+        }
         if (toolbarAction=="axes") ImGui::OpenPopup("Axes");
         if (ImGui::BeginPopup("Axes")) {
             const char* sides[] = {"Bottom", "Left", "Top", "Right"};
@@ -1885,6 +1895,7 @@ namespace SST::Prototypes::PlotLab
             ImGui::PopFont();
             if (auto* rendered = ImPlot::GetPlot("##graph"); rendered && rendered->PlotRect.Contains(ImGui::GetMousePos()) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseReleased(1) && !ImGui::IsMouseDragPastThreshold(1) && !plot::IsPlotLegendHovered(editor)) ImGui::OpenPopup("Graph actions");
             if (ImGui::BeginPopup("Graph actions")) {
+                editor.contextAxis.reset();plot::RenderGridMenu(spec,editor);
                 if(ImGui::MenuItem("Export Graph..."))OpenGraphExport(WorkspaceExportSource(state,id));
                 if(ImGui::MenuItem("Copy graph to clipboard"))OpenGraphExport(WorkspaceExportSource(state,id),true);
                 if (ImGui::MenuItem("Add Plot to Layer...")) BeginGraphDialog(id);
@@ -1915,12 +1926,38 @@ namespace SST::Prototypes::PlotLab
                         state->sheets.insert(source.worksheet);
                     });
     }
+    void WorkspacePanel::BeginInsert(pl::Id sheet,bool rows) {
+        insertSheet=sheet;insertRows=rows;insertCount=1;insertAfter=true;
+    }
     void WorkspacePanel::Dialogs()
     {
         SyncProject();
         auto &doc = *state->document;
         const auto dialogProject = doc.project;
         auto &p = *dialogProject;
+        if(insertSheet && !Exists(p,insertSheet,2))insertSheet=0;
+        const char* insertTitle=insertRows?"Add rows":"Add columns";
+        if(insertSheet && !ImGui::IsPopupOpen(insertTitle)) ImGui::OpenPopup(insertTitle);
+        ImGui::SetNextWindowSize({330,0},ImGuiCond_Appearing);
+        if(ImGui::BeginPopupModal(insertTitle,nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
+            sst::ui::widgets::Int("Count",&insertCount,1,1,10000,"Number to insert (1..10000); Ctrl+click for exact typing.");
+            int position=insertAfter?0:1;
+            if(sst::ui::widgets::Combo("Insert",&position,"After selection\0At end\0"))insertAfter=position==0;
+            const bool enter=ImGui::IsKeyPressed(ImGuiKey_Enter) && !ImGui::GetIO().KeyCtrl;
+            if(ImGui::Button("OK") || enter) {
+                Attempt([&] {
+                    const auto& v=sheetViews[insertSheet];pl::Id after=0;
+                    if(insertAfter) {
+                        if(insertRows) {const auto& selection=p.selection();if(selection.worksheet==insertSheet && !selection.rows.empty())after=selection.rows.back();}
+                        else {for(auto id:p.children(insertSheet))if(v.columns.contains(id))after=id;}
+                    }
+                    doc.WorksheetCommand(pl::WorksheetInsert{insertSheet,static_cast<std::size_t>(insertCount),insertRows,after});
+                    insertSheet=0;ImGui::CloseCurrentPopup();
+                });
+            }
+            ImGui::SameLine();if(ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)){insertSheet=0;ImGui::CloseCurrentPopup();}
+            ImGui::EndPopup();
+        }
         if (helpDialog) ImGui::OpenPopup("PlotLab Help");
         if (ImGui::BeginPopupModal("PlotLab Help", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::TextUnformatted("PlotLab - Semiconductor Studio\nCreate a workbook from the Project Explorer context menu.\nSelect columns, then choose Plot > Line / Scatter / Line + Symbol / Column.\nCtrl+Q: Set Column Values; F4: Properties; Ctrl+D: Add New Columns.\nF2: Plot Details; Ctrl+R: Rescale; double-click an axis to edit it.\nCtrl+click a numeric control for exact entry.");
@@ -2048,13 +2085,15 @@ namespace SST::Prototypes::PlotLab
         if (metadata && !Exists(p, metadata, 3)) metadata = 0;
         const char* columnDialog = valuesDialog ? "Set Values" : formatOnly ? "Format Cells" : "Column Properties";
         if (metadata) {
-            ImGui::SetNextWindowSize(valuesDialog ? ImVec2(720, 660) : ImVec2(650, 400), ImGuiCond_Appearing);
-            ImGui::SetNextWindowSizeConstraints({560, 300}, {1100, std::max(400.0f, ImGui::GetMainViewport()->WorkSize.y - 40)});
+            ImGui::SetNextWindowSize(valuesDialog ? ImVec2(640, 520) : ImVec2(600, 280), ImGuiCond_Appearing);
+            ImGui::SetNextWindowSizeConstraints({560, 260}, {1100, std::max(400.0f, ImGui::GetMainViewport()->WorkSize.y - 40)});
             if(!valuesDialog)ImGui::OpenPopup(columnDialog);
         }
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImGui::GetStyleColorVec4(ImGuiCol_TableHeaderBg));
         bool formulaOpen=true;const bool formulaWindow=valuesDialog && metadata;
+        {
+        plot::CompactStyle columnStyle(valuesDialog?"Before Formula Scripts (Python)":"Plot designation");
         const bool columnOpen=valuesDialog ? metadata && ImGui::Begin(columnDialog,&formulaOpen,ImGuiWindowFlags_NoSavedSettings) : ImGui::BeginPopupModal(columnDialog,nullptr,ImGuiWindowFlags_NoSavedSettings);
         if (columnOpen) {
             const auto current = p.objects().at(metadata);
@@ -2148,6 +2187,7 @@ namespace SST::Prototypes::PlotLab
             if(!valuesDialog)ImGui::EndPopup();
         }
         if(formulaWindow) {ImGui::End();if(!formulaOpen)metadata=0;}
+        }
         ImGui::PopStyleColor(); ImGui::PopStyleVar();
         if (graphDialog) {
             ImGui::SetNextWindowSize({840, 550}, ImGuiCond_Appearing);
@@ -2175,7 +2215,7 @@ namespace SST::Prototypes::PlotLab
                 if (Exists(p, sheetChoice, 2)) for (auto column : p.children(sheetChoice)) {
                     const auto& o = p.object(column); const auto& c = std::get<pl::Column>(o.data);
                     if (c.values.index() != 0 || c.role == pl::Role::X || c.role == pl::Role::YError || c.role == pl::Role::XError || c.role == pl::Role::Label || c.role == pl::Role::Disregard) continue;
-                    const auto text = o.name + (c.longName.empty() ? "" : " — " + c.longName) + "##" + std::to_string(column);
+                    const auto text = o.name + (c.longName.empty() ? "" : " â€” " + c.longName) + "##" + std::to_string(column);
                     if (ImGui::Selectable(text.c_str(), availableColumns.contains(column))) {
                         if (!availableColumns.erase(column)) availableColumns.insert(column);
                     }

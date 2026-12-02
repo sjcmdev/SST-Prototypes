@@ -1,4 +1,4 @@
-﻿#include "Core/Testing/GuiTestHarness.hpp"
+#include "Core/Testing/GuiTestHarness.hpp"
 #include "Core/Testing/GuiTestFileDialogs.hpp"
 #include "Core/Platform/ProcessRunner.hpp"
 #include "Core/Diagnostics/LocalDiagnostics.hpp"
@@ -39,7 +39,7 @@ struct WorkspaceTestAccess {
     }
     static void ClearDialogs(WorkspacePanel& panel) {
         panel.metadata=panel.remove=panel.copySource=panel.operationsSheet=0;
-        panel.valuesDialog=false;
+        panel.valuesDialog=false;panel.insertSheet=0;
         panel.rename=panel.exportGraph=panel.targetGraph=panel.sheetChoice=panel.layerPopupGraph=panel.errorPopupGraph=0;
         panel.helpDialog=panel.consoleWindow=panel.historyWindow=panel.scriptWindow=false;
     }
@@ -1117,8 +1117,9 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     add("PL_31",true,[f](ImGuiTestContext* ctx) {
         auto* table=WorksheetTable();IM_CHECK(table!=nullptr);ctx->MouseMoveToPos(Cell(*table,1,1));ctx->MouseClick();ctx->Yield(3);
         const auto& p=*f->session->document->project;IM_CHECK_EQ(p.selection().rows.size(),1u);
-        bool blue=false;for(auto* window:GImGui->Windows)if(window->Active)for(const auto& vertex:window->DrawList->VtxBuffer)if(vertex.col==IM_COL32(41,153,240,255))blue=true;
-        IM_CHECK(blue);IM_CHECK_EQ(p.selection().rows.front(),std::get<pl::Worksheet>(p.object(f->sheet).data).rows[1]);
+        const auto& c=Application::Get().GetConfig().appearance.accentColor;const ImVec4 color{c[0],c[1],c[2],c[3]};IM_CHECK(color.x>color.y && color.y>color.z);
+        const auto accent=ImGui::ColorConvertFloat4ToU32(color);bool found=false;for(auto* window:GImGui->Windows)if(window->Active)for(const auto& vertex:window->DrawList->VtxBuffer)if(vertex.col==accent)found=true;
+        IM_CHECK(found);IM_CHECK_EQ(p.selection().rows.front(),std::get<pl::Worksheet>(p.object(f->sheet).data).rows[1]);
     });
     add("PL_32",true,[f](ImGuiTestContext* ctx) {
         FocusGraph(ctx,*f);ctx->MenuClick("//##MainMenuBar/Graph/Plot Details...");ctx->Yield(4);
@@ -1154,7 +1155,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->MouseUp();ctx->Yield(3);IM_CHECK(!WorkspaceTestAccess::Filling(*f->panel));IM_CHECK_EQ(Values(*f)[3],7.);
     });
     add("PL_35",true,[f](ImGuiTestContext* ctx) {
-        ctx->MenuClick("//##MainMenuBar/Column/Add New Columns");ctx->Yield(3);
+        ctx->MenuClick("//##MainMenuBar/Column/Add New Columns");ctx->Yield(3);ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);
         IM_CHECK_NE(Item(ctx,"A(X)"),0u);IM_CHECK_NE(Item(ctx,"B(Y)"),0u);IM_CHECK_NE(Item(ctx,"C(Y)"),0u);
         auto* table=WorksheetTable();IM_CHECK(table!=nullptr);auto* book=UiWindow("Workbook:");IM_CHECK(book!=nullptr);
         IM_CHECK_LT(table->OuterRect.Min.y-book->WorkRect.Min.y,ImGui::GetFrameHeightWithSpacing()*2.2f);
@@ -1241,6 +1242,92 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto legend=editor.legendRect;IM_CHECK(legend.has_value());IM_CHECK_GE((*legend)[0],editor.surface->dataMin.x);IM_CHECK_LE((*legend)[2],editor.surface->dataMax.x+1);
     });
 
+    add("PL_44",true,[f](ImGuiTestContext* ctx) {
+        const auto topItem=[&](const char* label) {
+            for(int i=GImGui->Windows.Size-1;i>=0;--i)if(auto* window=GImGui->Windows[i];window->Active) {
+                ImGuiTestItemList items;ctx->GatherItems(&items,window->ID);
+                for(const auto& item:items)if(std::string_view(item.DebugLabel)==label || (item.ParentID && item.ID==ImHashStr(label,0,item.ParentID)))return item.ID;
+            }
+            return ImGuiID{};
+        };
+        auto& doc=*f->session->document;FocusGraph(ctx,*f);ctx->MenuClick("//##MainMenuBar/Graph/Plot Details...");ctx->Yield(3);
+        ctx->ItemClick(topItem("Line"));ctx->Yield(2);ctx->ItemClick(topItem("###Colour"));ctx->Yield(2);
+        ctx->ItemClick(topItem("By Points"));ctx->Yield(3);
+        const auto layer=pl::activeLayer(*doc.project,f->graph),curve=doc.project->children(layer).front();
+        const char* modes[]={"Indexing","Direct RGB","Color Mapping","Y Value Plus-Minus","Y Value Color Mapping","Increment from N"};
+        const auto colorOptions=topItem("###Color Options");
+        for(int mode=0;mode<6;++mode){ctx->ItemClick(colorOptions);ctx->Yield();ctx->ItemClick(topItem(modes[mode]));ctx->Yield(3);IM_CHECK_EQ(int(std::get<pl::Plot>(doc.project->object(curve).data).style.pointColors[0].mode),mode+1);if(mode>=3)IM_CHECK_EQ(std::get<pl::Plot>(doc.project->object(curve).data).style.pointColors[0].column,0u);}
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"PL_44-ByPoints.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        IM_CHECK_EQ(std::get<pl::Plot>(doc.project->object(curve).data).style.pointColors[0].mode,plot::PointColorMode::Increment);
+        ctx->ItemClick(topItem("##edit-colors"));ctx->Yield(4);IM_CHECK(UiWindow("Build Colors")!=nullptr);
+        auto& builder=f->session->plotEditors[layer].colorBuilder;const auto initial=builder.colors.size();
+        ctx->ItemClick(topItem("Add"));ctx->Yield(3);IM_CHECK_EQ(builder.colors.size(),initial+1);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK_EQ(builder.colors.size(),initial);IM_CHECK(doc.undo->Redo());ctx->Yield(3);IM_CHECK_EQ(builder.colors.size(),initial+1);
+        ctx->ItemClick(topItem("Top"));ctx->Yield(3);IM_CHECK_EQ(builder.selected.front(),0);
+        ctx->ItemInputValue(topItem("###HTML"),"#FF0000");ctx->Yield(2);ctx->ItemClick(topItem("Replace"));ctx->Yield(3);IM_CHECK_EQ(builder.colors[0],(plot::Color{1,0,0,1}));
+        ctx->ItemClick(topItem("Eyedropper"));ctx->Yield(2);IM_CHECK(builder.picking);ctx->MouseMoveToPos({1345,749});ctx->MouseClick();ctx->Yield(2);IM_CHECK(!builder.picking);IM_CHECK_EQ(builder.current[3],1.f);
+        ctx->ItemInputValue(topItem("###Name"),"PL44 owner palette");ctx->Yield(2);ctx->ItemClick(topItem("Save"));ctx->Yield(3);
+        IM_CHECK(plot::DefaultPlotDefaults().colorLists.count("PL44 owner palette")==1);
+        const auto& style=std::get<pl::Plot>(doc.project->object(curve).data).style;
+        IM_CHECK_EQ(style.pointColors[0].colors.size(),initial+1);
+        auto restored=pl::Project::fromJson(doc.project->toJson());IM_CHECK(restored.series(curve).style==doc.project->series(curve).style);
+        const auto snapshot=doc.SnapshotGraph(f->graph);IM_CHECK_EQ(snapshot->series.front().style.pointColors[0].mode,plot::PointColorMode::Increment);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"PL_44-BuildColors.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        ctx->ItemClick(topItem("Close"));ctx->Yield(3);ctx->ItemClick(topItem("Symbol"));ctx->Yield(2);ctx->ItemClick(topItem("###Symbol fill"));ctx->Yield(2);ctx->ItemClick(topItem("By Points"));ctx->Yield(2);Choose(ctx,topItem("###Color Options"),"Y Value Color Mapping");ctx->Yield(3);
+        IM_CHECK_EQ(std::get<pl::Plot>(doc.project->object(curve).data).style.pointColors[1].mode,plot::PointColorMode::YMapping);ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(2);
+        ctx->ItemClick(topItem("Fill"));ctx->Yield(2);ctx->ItemClick(topItem("###Fill area under curve"));ctx->Yield(2);ctx->ItemClick(topItem("###Fill colour"));ctx->Yield(2);ctx->ItemClick(topItem("By Points"));ctx->Yield(3);
+        IM_CHECK_EQ(std::get<pl::Plot>(doc.project->object(curve).data).style.pointColors[2].mode,plot::PointColorMode::Increment);ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(2);
+    });
+    add("PL_45",true,[f](ImGuiTestContext* ctx) {
+        const auto capture=[&](const char* name){ctx->Yield(2);ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,name,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());};
+        capture("PL_45-Workbook.png");FocusGraph(ctx,*f);capture("PL_45-Graph.png");ctx->MenuClick("//##MainMenuBar/Graph/Plot Details...");ctx->Yield(3);ctx->ItemClick(Item(ctx,"Line"));ctx->Yield(2);
+        const auto width=ctx->ItemInfo(Item(ctx,"###Width (pt)")),connect=ctx->ItemInfo(Item(ctx,"###Connect"));
+        IM_CHECK_LT(std::abs(width.RectFull.Min.x-connect.RectFull.Min.x),1.f);
+        IM_CHECK_LT(width.RectFull.GetHeight(),23.f);
+        auto* details=UiWindow("Plot Details");IM_CHECK(details!=nullptr);IM_CHECK_LE(details->Size.x,970.f);IM_CHECK_LE(details->Size.y,630.f);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"PL_45-PlotDetails.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(2);FocusSheet(ctx,*f);ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->Yield(3);
+        auto* values=UiWindow("Set Values");IM_CHECK(values!=nullptr);const auto mode=ctx->ItemInfo(Item(ctx,"###Recalculate"));IM_CHECK_LT(mode.RectFull.GetHeight(),23.f);capture("PL_45-SetValues.png");
+        ctx->WindowFocus(values->ID);ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);FocusSheet(ctx,*f);ctx->MenuClick("//##MainMenuBar/Column/Properties...");ctx->Yield(3);IM_CHECK(UiWindow("Column Properties")!=nullptr);capture("PL_45-ColumnProperties.png");
+        ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);FocusSheet(ctx,*f);ctx->MenuClick(R"(//##MainMenuBar/Analysis/Fit model \/ scientific analysis...)");ctx->Yield(3);IM_CHECK(UiWindow("Scientific analysis")!=nullptr);capture("PL_45-Fit.png");
+    });
+    add("PL_46",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto before=doc.project->children(f->sheet);const auto depth=doc.undo->GetUndoDepth();
+        WorkspaceTestAccess::Select(*f->panel,f->sheet,f->columns[0]);ctx->MenuClick("//##MainMenuBar/Column/Add New Columns");ctx->Yield(3);
+        IM_CHECK(UiWindow("Add columns")!=nullptr);ctx->ItemInputValue(Item(ctx,"###Count"),3);ctx->Yield(3);
+        auto columns=doc.project->children(f->sheet);IM_CHECK_EQ(columns.size(),before.size()+3);IM_CHECK_EQ(columns[0],before[0]);IM_CHECK_EQ(columns[4],before[1]);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(doc.project->children(f->sheet)==before);
+        const auto rows=std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows;WorkspaceTestAccess::CellSelect(*f->panel,f->sheet,f->columns[1],rows[1]);
+        ctx->MenuClick("//##MainMenuBar/Worksheet/Add New Rows");ctx->Yield(3);IM_CHECK(UiWindow("Add rows")!=nullptr);
+        ctx->ItemInputValue(Item(ctx,"###Count"),2);ctx->Yield(3);
+        const auto& after=std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows;IM_CHECK_EQ(after.size(),rows.size()+2);IM_CHECK_EQ(after[4],rows[2]);IM_CHECK_EQ(Values(*f)[4],6.);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows==rows);
+        ctx->MenuClick("//##MainMenuBar/Column/Add New Columns");ctx->Yield(3);
+    });
+    add("PL_47",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;FocusGraph(ctx,*f);ctx->Yield(3);const auto layer=pl::activeLayer(*doc.project,f->graph);auto& editor=f->session->plotEditors[layer];
+        const auto button=Item(ctx,ICON_FA_BORDER_ALL);IM_CHECK_NE(button,0u);ctx->ItemClick(button,ImGuiMouseButton_Right);ctx->Yield(3);
+        IM_CHECK(editor.axisDialog.has_value());IM_CHECK_EQ(editor.axisSection,4);IM_CHECK_NE(Item(ctx,"##opacity"),0u);
+        ctx->ItemClick(Item(ctx,"##show"));ctx->Yield(3);
+        IM_CHECK(!std::get<pl::Layer>(doc.project->object(layer).data).spec.x.grid);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"PL_47-Grids.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);IM_CHECK(!editor.axisDialog.has_value());
+        const auto old=std::get<pl::Layer>(doc.project->object(layer).data).spec;const auto depth=doc.undo->GetUndoDepth();ctx->ItemClick(Item(ctx,ICON_FA_BORDER_ALL));ctx->Yield(3);
+        const auto& spec=std::get<pl::Layer>(doc.project->object(layer).data).spec;IM_CHECK(!spec.x.grid && !spec.y.grid);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(std::get<pl::Layer>(doc.project->object(layer).data).spec==old);
+    });
+
 }
 }
-int main(int argc,char** argv) { return GuiTests::Run(argc,argv,SetupApplication,Register); }
+int main(int argc,char** argv) {
+    int outputIndex=0;
+    for(int i=1;i+1<argc;++i)if(std::string_view(argv[i])=="--output")outputIndex=++i;
+    std::string output;
+    if(outputIndex) {
+        // Recovery snapshots add nested staging directories to the evidence path.
+        output=std::filesystem::absolute(argv[outputIndex]).lexically_normal().make_preferred().string();
+        if(!output.starts_with("\\\\?\\"))output=output.starts_with("\\\\")?"\\\\?\\UNC\\"+output.substr(2):"\\\\?\\"+output;
+        argv[outputIndex]=output.data();
+    }
+    return GuiTests::Run(argc,argv,SetupApplication,Register);
+}

@@ -27,6 +27,7 @@ namespace SST::Prototypes::PlotLab
             : document(std::move(document)), jobs(std::move(jobs)), pythonRoot(std::move(pythonRoot)),views(this->document->graphViews)
         {
         }
+        std::function<std::optional<plot::Color>(ImVec2)> sampleColor;
         Ref<Document> document;
         Ref<JobSystem> jobs;
         std::filesystem::path pythonRoot, examplesRoot;
@@ -171,6 +172,10 @@ namespace SST::Prototypes::PlotLab
         void NewWorksheet(pl::Id book);
         pl::Id contextColumn = 0, operationsSheet = 0;
         bool valuesDialog = false;
+        pl::Id insertSheet = 0;
+        bool insertRows = false, insertAfter = true;
+        int insertCount = 1;
+        void BeginInsert(pl::Id, bool);
         void SelectColumn(pl::Id, pl::Id, bool extend, bool toggle);
         void SelectCell(pl::Id, pl::Id, pl::Id, bool extend);
         void ColumnMenu(pl::Id);

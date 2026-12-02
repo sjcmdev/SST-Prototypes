@@ -11,6 +11,7 @@
 #include "Core/Diagnostics/OperationOutcome.hpp"
 #include "PlotLabWorkspace.hpp"
 #include <imgui.h>
+#include <glad/gl.h>
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
 #include <fstream>
 
@@ -66,6 +67,15 @@ namespace SST
             root = SST_PLOTLAB_PYTHON_ROOT;
         if(PythonInterpreter::IsRuntimeInitialized()) InstallWorksheetPython(doc.get(),root);
         auto state = CreateRef<Session>(doc, runtime.jobSystem.lock(), root);
+        state->sampleColor=[](ImVec2 mouse)->std::optional<plot::Color> {
+            const auto* viewport=ImGui::GetMainViewport();const auto scale=ImGui::GetIO().DisplayFramebufferScale;
+            const int x=int((mouse.x-viewport->Pos.x)*scale.x),y=int((viewport->Size.y-(mouse.y-viewport->Pos.y))*scale.y)-1;
+            if(x<0 || y<0 || x>=int(viewport->Size.x*scale.x) || y>=int(viewport->Size.y*scale.y))return {};
+            unsigned char rgb[3]{};GLint buffer,alignment;glGetIntegerv(GL_READ_BUFFER,&buffer);glGetIntegerv(GL_PACK_ALIGNMENT,&alignment);
+            glReadBuffer(GL_FRONT);glPixelStorei(GL_PACK_ALIGNMENT,1);glReadPixels(x,y,1,1,GL_RGB,GL_UNSIGNED_BYTE,rgb);glPixelStorei(GL_PACK_ALIGNMENT,alignment);glReadBuffer(buffer);
+            return plot::Color{rgb[0]/255.f,rgb[1]/255.f,rgb[2]/255.f,1};
+        };
+
         if(!PythonInterpreter::IsRuntimeInitialized())state->status="Python is unavailable: formulas and scripts need Python. Saving and autosave remain available.";
         doc->windows = application.GetEditorLayer().GetWindows();
         state->examplesRoot = runtime.paths.installRoot.Native().parent_path() / "examples";

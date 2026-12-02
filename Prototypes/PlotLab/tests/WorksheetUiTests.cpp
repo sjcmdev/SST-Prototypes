@@ -376,7 +376,10 @@ TEST_F(WorksheetUi, ShortcutsOpenSeparateDialogsEscapeAndAddColumns) {
     auto* properties = ImGui::FindWindowByName("Column Properties"); ASSERT_NE(properties, nullptr);
     EXPECT_GE(properties->Size.x, 560);
     Key(ImGuiKey_Escape, false, false, true);
-    Key(ImGuiKey_D, true);
+    Key(ImGuiKey_D, true, false, true);
+    EXPECT_EQ(doc->project->children(sheet).size(), 3);
+    ASSERT_NE(ImGui::FindWindowByName("Add columns"),nullptr);
+    Key(ImGuiKey_Enter,false,false,true);
     EXPECT_EQ(doc->project->children(sheet).size(), 4);
 }
 TEST_F(WorksheetUi, TypedSetValuesAndMaskPreserveSourceAndExcludeAnalysis) {
@@ -515,11 +518,11 @@ TEST_F(WorksheetUi, SelectionPaintsAccentCellsAndActiveOutlineAtUiScale) {
             for (const auto& v : window->DrawList->VtxBuffer) if (v.col == color && table->OuterRect.Contains(v.pos)) ++found;
         return found;
     };
-    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.16f,.60f,.94f,.13f})), 16u);
+    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.941f,.541f,.141f,.13f})), 16u);
     WorkspaceTestAccess::SelectCell(panel, sheet, columns[1], rows[1]);
     WorkspaceTestAccess::SelectCell(panel, sheet, columns[2], rows[3], true); Frame();
-    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.16f,.60f,.94f,.13f})), 16u);
-    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.16f,.60f,.94f,1})), 0u);
+    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.941f,.541f,.141f,.13f})), 16u);
+    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.941f,.541f,.141f,1})), 0u);
     EXPECT_EQ(WorkspaceTestAccess::View(panel, sheet).columns.size(), 2u);
     EXPECT_EQ(doc->project->selection().rows.size(), 3u);
     auto* table = Table();
@@ -578,7 +581,7 @@ TEST_F(WorksheetUi, GraphNamesAndLayerContentsUseRealDesignatedXAndMaskedStylePe
 TEST_F(WorksheetUi, CommandMenusHaveShortcutsAndExecuteTypedEditsWithUndo) {
     auto keys = CreateRef<KeymapResolver>(); panel.RegisterCommands(keys);
     EXPECT_TRUE(keys->GetConflicts().empty());
-    for (const auto& [id, category, shortcut] : {std::tuple{"values","Column","Ctrl+Q"}, {"properties","Column","F4"}, {"add_columns","Column","Ctrl+D"}, {"rescale","Graph","Ctrl+R"}, {"details","Graph","F2"}, {"save","File","Ctrl+S"}, {"copy","Edit","Ctrl+C"}}) {
+    for (const auto& [id, category, shortcut] : {std::tuple{"values","Column","Ctrl+Q"}, {"properties","Column","F4"}, {"add_columns","Column","Ctrl+D"}, {"add_rows","Worksheet","Ctrl+Alt+D"}, {"rescale","Graph","Ctrl+R"}, {"details","Graph","F2"}, {"save","File","Ctrl+S"}, {"copy","Edit","Ctrl+C"}}) {
         auto meta = registry->GetMeta(CommandID{"plotlab.ui." + std::string(id)}); ASSERT_TRUE(meta);
         EXPECT_EQ(meta->category, category); EXPECT_EQ(meta->description, shortcut);
     }
