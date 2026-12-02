@@ -37,7 +37,6 @@ public:
         if(done) {
             if(auto *fw=panels[0]->GetWorkflow();fw->focusPanel>=0) {ImGui::SetWindowFocus(panels[fw->focusPanel]->ImGuiName().c_str());fw->focusPanel=-1;}
             auto *w=panels[0]->GetWorkflow();
-            if(w->focusLayers) {ImGui::SetWindowFocus(panels[w->Current().selectedInterface>=0?12:1]->ImGuiName().c_str());w->focusLayers=false;}
             if(w->revealView>=0 && w->revealView<int(panels.size())) {
                 auto& p=panels[w->revealView];auto state=p->GetState();state.visible=true;if(state.mode==WindowMode::Minimized)state.mode=WindowMode::Normal;p->ApplyState(state);
                 if(auto* native=ImGui::FindWindowByName(p->ImGuiName().c_str());native && native->DockNode && native->DockNode->TabBar)native->DockNode->TabBar->NextSelectedTabId=native->TabId;

@@ -418,7 +418,7 @@ public:
     bool dragging = false, dragSeen = false, fineLock = false, liveSeen = false; // dragSeen: set by the slider helper each frame, App copies it to dragging
     int livePreviewStride = 4; // 0: auto, 1..4: every n-th sweep point (both endpoints retained)
     double lastFullMs = 0; unsigned previewsStarted = 0, liveBandsStarted = 0; std::chrono::steady_clock::time_point lastLive, lastBandLive, lastAcLive;
-    bool autoRecalculateBand = false, autoRecalculate = false, interacting = false, focusLayers = false, resetLayout = false, pendingSheet = false;
+    bool autoRecalculateBand = false, autoRecalculate = false, interacting = false, resetLayout = false, pendingSheet = false;
     std::string focusResultDevice,focusResultRun;
     void FocusResults(const DeviceState&);
     void RestoreResultFocus();

@@ -1712,11 +1712,22 @@ bool Panel::Structure(ProjectDraft &draft) {
             }
         }
         draw->PopClipRect();
-        ImGui::PushID(i);ImGui::SetCursorScreenPos(ImVec2(x1,origin.y));ImGui::InvisibleButton("##select-layer",ImVec2(std::max(1.f,x2-x1-7),height));
-        if(ImGui::IsItemClicked()) {w->Current().selectedLayer=i;w->Current().selectedInterface=-1;w->focusLayers=true;}
+        ImGui::PushID(i);
+        if(i+1<int(layers.size())) {
+            ImGui::SetCursorScreenPos(ImVec2(x2-22,origin.y+3));
+            if(ImGui::InvisibleButton("##interface-defects",ImVec2(18,18))) {
+                w->Current().selectedLayer=i;w->Current().selectedInterface=i;
+                const auto &defects=draft.project.interface_defects;
+                const auto first=std::find_if(defects.begin(),defects.end(),[&](const auto& d){return d.left_layer_index==i;});
+                w->pendingDefect=first==defects.end()?-1:int(first-defects.begin());w->pendingSheet=true;w->revealView=12;
+            }
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("Select interface defects after %s",l.name.c_str());
+        }
+        ImGui::SetCursorScreenPos(ImVec2(x1,origin.y));ImGui::InvisibleButton("##select-layer",ImVec2(std::max(1.f,x2-x1-7),height));
+        if(ImGui::IsItemClicked()) {w->Current().selectedLayer=i;w->Current().selectedInterface=-1;}
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s (%s) | %.6g um | chi %.4g eV | Eg %.4g eV\nClick: select layer. Drag right edge: thickness (total %.5g um).",l.name.c_str(),LayerType(l)>0?"n":LayerType(l)<0?"p":"i",l.thickness_m*1e6,m.chi_eV,m.Eg_eV,total*1e6);
         ImGui::SetCursorScreenPos(ImVec2(x2-7,origin.y));ImGui::InvisibleButton("##thickness-interface",ImVec2(7,height));TrackGesture();
-        if(ImGui::IsItemClicked()) {w->Current().selectedInterface=i+1<int(layers.size())?i:-1;w->Current().selectedLayer=i;w->focusLayers=true;}
+        if(ImGui::IsItemClicked()) {w->Current().selectedInterface=i+1<int(layers.size())?i:-1;w->Current().selectedLayer=i;}
         if(ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {w->dragSeen=true;const auto bounds=BoundsTable()->at("thickness_m");const double next=l.thickness_m+ImGui::GetIO().MouseDelta.x*total/width;if(bounds.Contains(next)){l.thickness_m=next;changed|=ImGui::GetIO().MouseDelta.x!=0;}else w->status=bounds.Error("thickness_m",next);}
         if(ImGui::IsItemHovered()) {ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);ImGui::SetTooltip("Drag: thickness [um]. Click: interface after %s",l.name.c_str());}
         if(i+1<int(layers.size())) {

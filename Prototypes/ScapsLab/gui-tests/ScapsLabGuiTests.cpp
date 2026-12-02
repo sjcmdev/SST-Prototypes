@@ -52,7 +52,7 @@ struct Fixture {
         ctx->Yield(8);const auto loaded=app.GetEditorLayer().GetWindows()->LoadLayout(layout);IM_CHECK(bool(loaded));
         for(auto& p:app.GetEditorLayer().GetWindows()->Windows())p->SetVisible(false);ctx->Yield(4);
         w->plotSession.settings.ivAbsoluteLog=false;w->plotSession.ResetRanges();
-        w->Current().selectedLayer=0;w->Current().selectedInterface=-1;w->focusLayers=false;w->focusPanel=w->focusView=-1;
+        w->Current().selectedLayer=0;w->Current().selectedInterface=-1;w->focusPanel=w->focusView=-1;
         GuiTests::SetFileDialogAnswers({});width=1320;ctx->Yield(3);IM_CHECK_EQ(glfwGetWindowAttrib(native,GLFW_VISIBLE),GLFW_FALSE);
     }
     void Show(ImGuiTestContext* ctx,int view) {this->view=view;page=CreateRef<Panel>(w,view);surface=true;ctx->Yield(5);auto* window=ImGui::FindWindowByName("SL test surface");IM_CHECK(window!=nullptr);if(window){ctx->WindowFocus(window->ID);ctx->SetRef(window->ID);}ctx->Yield(2);}
@@ -118,7 +118,10 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     add("SL_07_StructureSelectionAndUndo",[](auto* ctx,auto& f){
         f.Show(ctx,14);const int index=0;const auto edge=ImHashStr("##thickness-interface",0,ImHashData(&index,sizeof(index),ImGui::FindWindowByName("SL test surface")->ID));
         ctx->ItemClick(edge);ctx->Yield(3);IM_CHECK_EQ(f.w->Current().selectedInterface,0);const auto thickness=f.w->Current().draft->project.layers[0].thickness_m;
-        ctx->MouseMove(edge);ctx->MouseDragWithDelta(ImVec2(-25,0));ctx->Yield(5);f.Idle(ctx);IM_CHECK_LT(f.w->Current().draft->project.layers[0].thickness_m,thickness);f.Exec(ctx,Cmd::Undo::With());IM_CHECK_EQ(f.w->Current().draft->project.layers[0].thickness_m,thickness);
+        ctx->MouseMove(edge);ctx->MouseDown();const auto start=ImGui::GetMousePos();ctx->MouseMoveToPos(start+ImVec2(-12,0));ctx->Yield(3);
+        const auto liveThickness=f.w->Current().draft->project.layers[0].thickness_m;IM_CHECK_LT(liveThickness,thickness);
+        ctx->MouseMoveToPos(start+ImVec2(-25,0));ctx->Yield(3);IM_CHECK_LT(f.w->Current().draft->project.layers[0].thickness_m,liveThickness);
+        ctx->MouseUp();ctx->Yield(5);f.Idle(ctx);IM_CHECK_LT(f.w->Current().draft->project.layers[0].thickness_m,thickness);f.Exec(ctx,Cmd::Undo::With());IM_CHECK_EQ(f.w->Current().draft->project.layers[0].thickness_m,thickness);
     });
     add("SL_08_ResistanceAndArea",[](auto* ctx,auto& f){
         f.Show(ctx,13);Exact(ctx,f.Number("Device area [cm^2]","##exponent"),"0");Exact(ctx,f.Number("Device area [cm^2]","##mantissa"),"2");f.Idle(ctx);const auto area=f.w->Current().draft->project.external.area_m2;IM_CHECK(area>0 && area<1);

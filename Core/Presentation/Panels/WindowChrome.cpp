@@ -340,7 +340,7 @@ namespace SST
         {
             if (window->DockIsActive && ImGui::DockNodeBeginAmendTabBar(window->DockNode))
             {
-                ImGui::PushID("sst-window-actions");
+                ImGui::PushID(window->Name);
                 auto *tabBar = window->DockNode->TabBar;
                 float trailingRight = 0.0f;
                 for (const auto &tab : tabBar->Tabs)
