@@ -109,11 +109,43 @@ TEST(ScapsLab,SameSolveAsHeadlessKernelAndMesh) {
     for(std::size_t i=0;i<expected.size();++i) {
         const auto &point=w.Current().result.at("points")[i]; const auto &e=expected[i];
         EXPECT_EQ(point.at("status"),scaps_core::to_string(e.status));
+        EXPECT_EQ(point.at("iterations"),e.iterations);
+        EXPECT_EQ(point.at("residual"),e.final_residual_norm);
+        EXPECT_EQ(point.at("EFn_eV").get<std::vector<double>>(),e.state.EFn_eV);
+        EXPECT_EQ(point.at("EFp_eV").get<std::vector<double>>(),e.state.EFp_eV);
         EXPECT_EQ(point.at("x_m").get<std::vector<double>>(),e.state.x_m.empty()?mesh.x_m:e.state.x_m);
         if(e.status==scaps_core::SolverStatus::Converged) {
             const double current=e.state.Jn_Am2.front()+e.state.Jp_Am2.front();
             EXPECT_NEAR(point.at("J_A_m2").get<double>(),current,std::abs(current)*1e-10);
         } else EXPECT_TRUE(point.at("J_A_m2").is_null());
+    }
+}
+TEST(ScapsLab,ExternalRunAndBandUseKernelSession) {
+    auto document=ReadProject(SCAPSLAB_PROJECT);
+    document["external"]={{"area_m2",1e-4},{"series_ohm_m2",1e-5},{"shunt_ohm_m2",1.0}};
+    const auto p=Model(document); const auto device=scaps_core::make_device_from_project(p);
+    const auto pc=scaps_core::physical_constants(p.constants_mode);
+    for(const auto *operation:{"run","band"}) {
+        SCOPED_TRACE(operation);
+        auto volts=std::string(operation)=="band"?std::vector<double>{-0.1}:scaps_core::make_voltage_list(p.voltage);
+        if(std::string(operation)=="run") for(auto &v:volts)v=-v;
+        const auto mesh=scaps_core::prepare_mesh(device,p.mesh,volts,{p.temperature_K},p.solver,pc);
+        const auto expected=scaps_core::solve_iv(device,mesh,volts,p.temperature_K,p.solver,pc);
+        Workflow w(CreateRef<JobSystem>(nullptr,1)); w.Current().document=document;
+        ASSERT_TRUE(Execute(w,{{"operation",operation},{"voltage_V",0.1}}).at("ok").get<bool>());
+        const auto &result=std::string(operation)=="band"?w.Current().bandResult:w.Current().result;
+        const auto &points=result.at("points"); ASSERT_EQ(points.size(),expected.size());
+        for(std::size_t i=0;i<expected.size();++i) {
+            SCOPED_TRACE(i); const auto &point=points[i]; const auto &e=expected[i];
+            ASSERT_EQ(e.status,scaps_core::SolverStatus::Converged);
+            EXPECT_EQ(point.at("status"),scaps_core::to_string(e.status));
+            EXPECT_EQ(point.at("J_A_m2"),e.J_total_Am2);
+            EXPECT_EQ(point.at("terminal_voltage_V"),-e.voltage_V);
+            EXPECT_EQ(point.at("internal_voltage_V"),-e.state.applied_voltage_V);
+            EXPECT_EQ(point.at("iterations"),e.iterations);
+            EXPECT_EQ(point.at("residual"),e.final_residual_norm);
+            EXPECT_EQ(point.at("EFn_eV").get<std::vector<double>>(),e.state.EFn_eV);
+        }
     }
 }
 TEST(ScapsLab,EditsStableIdsValidationAndCancellation) {
