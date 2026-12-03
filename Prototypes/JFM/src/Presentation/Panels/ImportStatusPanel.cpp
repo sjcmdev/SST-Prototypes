@@ -10,7 +10,7 @@
 namespace SST::Prototypes::JFM
 {
 	ImportStatusPanel::ImportStatusPanel(Ref<JFMWorkspaceStore> store, std::string title, bool visibleByDefault, Ref<EventBus> eventBus)
-		: EditorWindow("jfm.import-status", std::move(title), visibleByDefault, {.duplicable = true}), m_Store(std::move(store)), m_EventBus(eventBus)
+		: EditorWindow("jfm.import-status", std::move(title), visibleByDefault, {.duplicable = true, .kind = PanelKind::Tool, .home = DockZone::Bottom}), m_Store(std::move(store)), m_EventBus(eventBus)
     {
         if (eventBus) {
             AddSubscription(eventBus->Subscribe<ImportFailed>([this](const auto&) { SetVisible(true); }));

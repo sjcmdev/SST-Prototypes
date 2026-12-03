@@ -22,23 +22,11 @@ namespace SST::Prototypes::JFM
 {
 	namespace ControlPanelDetail
 	{
-		std::array<float, 4> colorFromMetadata(const JFMCharacteristicInfo &info)
+		std::array<float, 4> characteristicColor(const JFMCharacteristicInfo &info)
 		{
-			if (const auto it = info.metadata.find("plot_color"); it != info.metadata.end())
-			{
-				std::array<float, 4> color = {0.95f, 0.45f, 0.08f, 1.0f};
-				if (std::sscanf(it->second.c_str(), "%f,%f,%f,%f", &color[0], &color[1], &color[2], &color[3]) >= 3)
-					return color;
-			}
-			return {0.95f, 0.45f, 0.08f, 1.0f};
+			return info.plotColor.value_or(sst::ui::plot::Color{0.95f, 0.45f, 0.08f, 1.0f});
 		}
 
-		std::string colorToMetadata(const std::array<float, 4> &color)
-		{
-			char buffer[96]{};
-			std::snprintf(buffer, sizeof(buffer), "%.6g,%.6g,%.6g,%.6g", color[0], color[1], color[2], color[3]);
-			return buffer;
-		}
 
 		std::optional<double> metadataDouble(const JFMCharacteristicInfo &info, const std::string &key)
 		{
@@ -175,7 +163,7 @@ namespace SST::Prototypes::JFM
 		Ref<EventBus> eventBus,
 		WeakRef<CommandRegistry> commandRegistry,
 		WeakRef<UndoStack> undoStack)
-		: EditorWindow("jfm.control", "Control Panel", true, {.duplicable = true}),
+		: EditorWindow("jfm.control", "Control Panel", true, {.duplicable = true, .kind = PanelKind::Tool, .home = DockZone::Right}),
 		  m_Store(std::move(store)),
 		  m_Settings(std::move(settings)),
 		  m_EventBus(std::move(eventBus)),
@@ -317,7 +305,16 @@ namespace SST::Prototypes::JFM
 		}
 
 		ImGui::Text("Selected: %d", static_cast<int>(ids.size()));
-		RenderModelControls(project, ids);
+		        if (!m_TemperatureHeld) m_TemperatureK = static_cast<float>(activeRecord->info.temperatureK.value_or(300));
+        ImGui::TextUnformatted("Temperature"); ImGui::SameLine();
+        ImGui::DragFloat("##manual_temperature_K", &m_TemperatureK, 0.2f, 0.01f, 10000.0f, "%.2f K", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Apply temperature to all selected characteristics. Ctrl+click for exact kelvin. One undo step on release; invalidates old fits and runs prefit.");
+        m_TemperatureHeld = ImGui::IsItemActive();
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            CommandContext context; context.Set("project", project); context.Set("characteristic_ids", ids);
+            context.Set("temperature_K", static_cast<double>(m_TemperatureK)); Execute(JFMSetTemperatureCommandId, std::move(context));
+        }
+        RenderModelControls(project, ids);
         RenderSolverControls(project, ids, activeRecord->info);
 		RenderPrefitDisplayControls();
 		RenderColorControls(project, ids, activeRecord->info);
@@ -468,19 +465,22 @@ namespace SST::Prototypes::JFM
 
 	void ControlPanel::RenderColorControls(ProjectHandle project, const std::vector<CharacteristicId> &ids, const JFMCharacteristicInfo &activeInfo)
 	{
-		if (ids.size() == 1)
-			m_ColorDraft = colorFromMetadata(activeInfo);
-		if (sst::ui::widgets::BeginLabelledRow("Color")) {
-            ImGui::ColorEdit4("##plot-colour", m_ColorDraft.data(), ImGuiColorEditFlags_NoInputs);
-            sst::ui::widgets::EndLabelledRow();
+		if (project != m_ColorDraftProject || ids != m_ColorDraftIds || activeInfo.plotColor != m_ColorDraftSource)
+        {
+            m_ColorDraftProject = project;
+            m_ColorDraftIds = ids;
+            m_ColorDraftSource = activeInfo.plotColor;
+            m_ColorDraft = characteristicColor(activeInfo);
         }
-		ImGui::SameLine();
+		if (sst::ui::widgets::BeginLabelledRow("Color"))
+			ImGui::ColorEdit4("##color", m_ColorDraft.data(), ImGuiColorEditFlags_NoInputs);
+		sst::ui::widgets::EndLabelledRow();
 		if (ImGui::Button("Apply color"))
 		{
 			CommandContext context;
 			context.Set("project", project);
 			context.Set("characteristic_ids", ids);
-			context.Set("plot_color", colorToMetadata(m_ColorDraft));
+			context.Set("plot_color", std::optional<sst::ui::plot::Color>{m_ColorDraft});
 			Execute(JFMSetPlotColorCommandId, std::move(context));
 		}
 		ImGui::SameLine();
@@ -489,7 +489,7 @@ namespace SST::Prototypes::JFM
 			CommandContext context;
 			context.Set("project", project);
 			context.Set("characteristic_ids", ids);
-			context.Set("plot_color", std::string{});
+			context.Set("plot_color", std::optional<sst::ui::plot::Color>{});
 			Execute(JFMSetPlotColorCommandId, std::move(context));
 		}
 	}

@@ -33,6 +33,9 @@ namespace SST::Prototypes::JFM
 		CharacteristicId selectedCharacteristicId = InvalidCharacteristicId;
 		std::vector<CharacteristicId> selectedCharacteristicIds;
 		std::uint64_t revision = 0;
+		std::unordered_map<CharacteristicId, Ref<const JFMPrefitCurve>> prefitCurves;
+		std::unordered_map<CharacteristicId, Ref<const JFMFitCurve>> fitCurves;
+		std::unordered_map<CharacteristicId, Ref<const JFMMonteCarloResult>> monteCarloResults;
 	};
 
 	class JFMWorkspaceStore
@@ -123,8 +126,10 @@ namespace SST::Prototypes::JFM
 		bool SetSeriesShortName(ProjectHandle handle, const std::string &seriesId, std::string shortName);
 		bool SetCharacteristicShortName(const CharacteristicId &id, std::string shortName);
 		bool SetCharacteristicShortName(ProjectHandle handle, const CharacteristicId &id, std::string shortName);
-		bool SetCharacteristicPlotColor(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string color);
+		bool SetCharacteristicPlotColor(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::optional<sst::ui::plot::Color> color);
 		bool SetCharacteristicMetadata(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string key, std::string value);
+		bool SetTemperature(ProjectHandle handle, const std::vector<CharacteristicId> &ids, double temperatureK);
+        void RememberAnalysisSettings(JFMCharacteristicRef ref, JFMFitMonteCarloSettings settings, bool monteCarlo, bool tunedStart = false);
 		bool SetPrefitModel(ProjectHandle handle, const std::vector<CharacteristicId> &ids, const std::string &modelId);
 		bool SetManualFitRange(ProjectHandle handle, CharacteristicId id, double lowerVoltage, double upperVoltage);
 		bool ResetFitRange(ProjectHandle handle, CharacteristicId id);
@@ -141,6 +146,7 @@ namespace SST::Prototypes::JFM
 		[[nodiscard]] bool IsMonteCarloGenerationCurrent(JFMCharacteristicRef ref, std::uint64_t generation) const;
 		bool ApplyMonteCarloResult(JFMCharacteristicRef ref, std::uint64_t generation, JFMMonteCarloState state, Ref<const JFMMonteCarloResult> result);
 		bool FailMonteCarlo(JFMCharacteristicRef ref, std::uint64_t generation, std::string error, bool cancelled = false);
+		bool FinishMonteCarloSave(JFMCharacteristicRef ref, std::uint64_t generation, Path path, std::string status, std::string error);
 		bool ClearMonteCarloResults(ProjectHandle handle, const std::vector<CharacteristicId> &ids);
 
 		JFMGroupingDefinition AddGrouping(ProjectHandle handle, JFMGroupingDefinition grouping);

@@ -20,6 +20,8 @@
 #include <sstream>
 #include <string>
 
+#include "App/JFMCommands.hpp"
+#include "Core/Commands/CommandRegistry.hpp"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <implot.h>
@@ -38,7 +40,7 @@ namespace SST::Prototypes::JFM
 			"Rs(T) [T]",
 			"Rsh(T) [T]",
 			"alpha(T) [T]",
-			"Rsh2(T) [T]"};
+			"Rsh2(T) [T]", "Voc(T) [K]"};
 
 		constexpr const char *FitModelLabels[] = {"TE-IR", "TE-SCR"};
 		constexpr const char *DrawModeLabels[] = {"Scatter", "Line", "Line + scatter"};
@@ -46,7 +48,7 @@ namespace SST::Prototypes::JFM
 
 		JFMArrheniusQuantity ToQuantity(int index)
 		{
-			return static_cast<JFMArrheniusQuantity>(std::clamp(index, 0, 7));
+			return static_cast<JFMArrheniusQuantity>(std::clamp(index, 0, 8));
 		}
 
 		ImVec4 ToVec4(const std::array<float, 4> &color)
@@ -276,37 +278,41 @@ namespace SST::Prototypes::JFM
 			if (count < 2)
 				return std::nullopt;
 
-			const auto values = RunArrheniusFitScript(points, lower, upper, quantity, model);
-			if (!values)
-				return std::nullopt;
-
-			ArrheniusPlotPanel::FitLine fit;
-			fit.model = std::clamp(model, 0, static_cast<int>(IM_ARRAYSIZE(FitModelLabels)) - 1);
-			fit.lower = lower;
-			fit.upper = upper;
-			const auto mode = values->find("mode");
-			fit.modelName = mode != values->end() ? mode->second : FitModeFor(quantity, model);
-			fit.name = fit.modelName + " " + std::to_string(fitIndex + 1);
-			bool hasValue = false;
-			fit.slope = ReadDouble(*values, "slope", &hasValue);
-			fit.slopeStd = ReadDouble(*values, "slope_std", &fit.hasSlopeStd);
-			fit.intercept = ReadDouble(*values, "intercept", &hasValue);
-			fit.interceptStd = ReadDouble(*values, "intercept_std", &fit.hasInterceptStd);
-			fit.eaEv = ReadDouble(*values, "E_a", &fit.hasEa);
-			fit.eaStd = ReadDouble(*values, "E_a_std", &fit.hasEaStd);
-			fit.j00 = ReadDouble(*values, "J_00", &fit.hasJ00);
-			fit.j00Std = ReadDouble(*values, "J_00_std", &fit.hasJ00Std);
-			fit.e00 = ReadDouble(*values, "E_00", &fit.hasE00);
-			fit.e00Std = ReadDouble(*values, "E_00_std", &fit.hasE00Std);
-			fit.eStar = ReadDouble(*values, "E_star", &fit.hasEStar);
-			fit.eStarStd = ReadDouble(*values, "E_star_std", &fit.hasEStarStd);
-			fit.tStar = ReadDouble(*values, "T_star", &fit.hasTStar);
-			fit.tStarStd = ReadDouble(*values, "T_star_std", &fit.hasTStarStd);
-			if (const auto fitX = values->find("fit_x"); fitX != values->end())
-				fit.fitX = ParseDoubleList(fitX->second);
-			if (const auto fitY = values->find("fit_y"); fitY != values->end())
-				fit.fitY = ParseDoubleList(fitY->second);
-			return fit;
+			            if (quantity == JFMArrheniusQuantity::A || quantity == JFMArrheniusQuantity::InvA) {
+                const auto values = RunArrheniusFitScript(points, lower, upper, quantity, model);
+                if (!values) return std::nullopt;
+                ArrheniusPlotPanel::FitLine fit;
+                fit.model = model; fit.lower = lower; fit.upper = upper;
+                fit.modelName = FitModeFor(quantity, model); fit.name = fit.modelName + " " + std::to_string(fitIndex+1);
+                fit.slope = ReadDouble(*values, "slope"); fit.intercept = ReadDouble(*values, "intercept");
+                fit.slopeStd = ReadDouble(*values, "slope_std", &fit.hasSlopeStd);
+                fit.interceptStd = ReadDouble(*values, "intercept_std", &fit.hasInterceptStd);
+                fit.eaEv = ReadDouble(*values, "E_a", &fit.hasEa); fit.eaStd = ReadDouble(*values, "E_a_std", &fit.hasEaStd);
+                fit.j00 = ReadDouble(*values, "J_00", &fit.hasJ00); fit.j00Std = ReadDouble(*values, "J_00_std", &fit.hasJ00Std);
+                fit.e00 = ReadDouble(*values, "E_00", &fit.hasE00); fit.e00Std = ReadDouble(*values, "E_00_std", &fit.hasE00Std);
+                fit.eStar = ReadDouble(*values, "E_star", &fit.hasEStar); fit.eStarStd = ReadDouble(*values, "E_star_std", &fit.hasEStarStd);
+                fit.tStar = ReadDouble(*values, "T_star", &fit.hasTStar); fit.tStarStd = ReadDouble(*values, "T_star_std", &fit.hasTStarStd);
+                if (const auto x = values->find("fit_x"); x != values->end()) fit.fitX = ParseDoubleList(x->second);
+                if (const auto y = values->find("fit_y"); y != values->end()) fit.fitY = ParseDoubleList(y->second);
+                return fit;
+            }
+            std::vector<JFMArrheniusPoint> selected(points.begin()+lower, points.begin()+upper+1);
+            const auto result = FitJFMArrhenius(selected, quantity);
+            if (!result) return std::nullopt;
+            ArrheniusPlotPanel::FitLine fit;
+            fit.model = model; fit.lower = lower; fit.upper = upper;
+            fit.modelName = "Linear";
+            fit.name = "Linear " + std::to_string(fitIndex+1);
+            fit.slope = result->slope; fit.intercept = result->intercept;
+            fit.slopeStd = result->slopeStd; fit.interceptStd = result->interceptStd;
+            fit.hasSlopeStd = fit.hasInterceptStd = true;
+            fit.eaEv = result->eaEv; fit.eaStd = result->eaStd;
+            fit.hasEa = fit.hasEaStd = JFMArrheniusUsesInvTemperature(quantity) || quantity == JFMArrheniusQuantity::Voc;
+            fit.i00 = result->prefactor; fit.hasI00 = quantity == JFMArrheniusQuantity::LnI0;
+            fit.fitX = {points[lower].x, points[upper].x};
+            fit.fitY = {fit.intercept+fit.slope*fit.fitX.front(), fit.intercept+fit.slope*fit.fitX.back()};
+            fit.rSquared = result->rSquared;
+            return fit;
 		}
 
 		bool Refit(ArrheniusPlotPanel::FitLine &fit, const std::vector<JFMArrheniusPoint> &points, JFMArrheniusQuantity quantity)
@@ -367,14 +373,14 @@ namespace SST::Prototypes::JFM
 		}
 	}
 
-	ArrheniusPlotPanel::ArrheniusPlotPanel(Ref<JFMWorkspaceStore> store)
-		: EditorWindow("jfm.arrhenius", "Arrhenius Plots", true, {.duplicable = true}), m_Store(std::move(store))
+	ArrheniusPlotPanel::ArrheniusPlotPanel(Ref<JFMWorkspaceStore> store, WeakRef<CommandRegistry> registry)
+		: EditorWindow("jfm.arrhenius", "Arrhenius Plots", false, {.duplicable=true,.kind=PanelKind::Document,.home=DockZone::Main}), m_CommandRegistry(std::move(registry)), m_Store(std::move(store))
 	{
 	}
 
 	WindowDuplicate ArrheniusPlotPanel::Duplicate() const
 	{
-		auto copy=CreateRef<ArrheniusPlotPanel>(m_Store);
+		auto copy=CreateRef<ArrheniusPlotPanel>(m_Store,m_CommandRegistry);
         copy->RestoreViewState(CaptureViewState());copy->m_Windows.UseInstanceIdentity();
         return {copy, {}};
 	}
@@ -497,7 +503,8 @@ namespace SST::Prototypes::JFM
 		{
 			if (!record.info.temperatureK || *record.info.temperatureK <= 0.0)
 				continue;
-			const auto value = JFMArrheniusValue(quantity, record.info, parameterSource);
+			const auto light = quantity == JFMArrheniusQuantity::Voc && record.data ? AnalyzeJFMLight(*record.data) : std::nullopt;
+            const auto value = quantity == JFMArrheniusQuantity::Voc ? (light ? std::optional<double>(light->vocV) : std::nullopt) : JFMArrheniusValue(quantity, record.info, parameterSource);
 			if (!value || !std::isfinite(*value))
 				continue;
 
@@ -537,6 +544,8 @@ namespace SST::Prototypes::JFM
 				aStd,
 				i0,
 				i0Std});
+            points.back().id = record.info.id;
+            points.back().excluded = record.info.metadata.contains("arrhenius.excluded") && record.info.metadata.at("arrhenius.excluded") == "true";
 		}
 		std::sort(points.begin(), points.end(), [](const JFMArrheniusPoint &lhs, const JFMArrheniusPoint &rhs) {
 			return lhs.x < rhs.x;
@@ -586,7 +595,7 @@ namespace SST::Prototypes::JFM
 		window.quantity = m_Quantity;
 		window.fitModel = m_FitModel;
 		window.preferFit = m_PreferFit;
-		window.title = entry.title + " - " + QuantityLabels[std::clamp(m_Quantity, 0, 7)];
+		window.title = entry.title + " - " + QuantityLabels[std::clamp(m_Quantity, 0, 8)];
 		entry.style.color = sst::ui::plot::ScientificColor(0);
 		entry.tunedStyle.color = TunedColor(0);
 		entry.tunedStyle.visible = m_UseTuned;
@@ -674,7 +683,8 @@ namespace SST::Prototypes::JFM
 				for (const FitLine &fit : series.fits)
 				{
 					JFMArrheniusFitLayout fitLayout;
-					fitLayout.name = fit.name;
+					fitLayout.slope = fit.slope; fitLayout.intercept = fit.intercept; fitLayout.slopeStd = fit.slopeStd; fitLayout.interceptStd = fit.interceptStd; fitLayout.rSquared = fit.rSquared; fitLayout.eaEv = fit.eaEv; fitLayout.eaStd = fit.eaStd; fitLayout.prefactor = fit.i00;
+                    fitLayout.name = fit.name;
 					fitLayout.modelName = fit.modelName;
 					fitLayout.model = fit.model;
 					fitLayout.lower = fit.lower;
@@ -724,7 +734,8 @@ namespace SST::Prototypes::JFM
 				for (const JFMArrheniusFitLayout &fitLayout : seriesLayout.fits)
 				{
 					FitLine fit;
-					fit.name = fitLayout.name;
+					fit.slope = fitLayout.slope; fit.intercept = fitLayout.intercept; fit.slopeStd = fitLayout.slopeStd; fit.interceptStd = fitLayout.interceptStd; fit.rSquared = fitLayout.rSquared; fit.eaEv = fitLayout.eaEv; fit.eaStd = fitLayout.eaStd; fit.i00 = fitLayout.prefactor;
+                    fit.name = fitLayout.name;
 					fit.modelName = fitLayout.modelName;
 					fit.model = fitLayout.model;
 					fit.lower = fitLayout.lower;
@@ -1127,9 +1138,23 @@ namespace SST::Prototypes::JFM
 				std::vector<double> excludedX;
 				std::vector<double> excludedY;
 				bool hasUncertainty = false;
+                if (window.activeSeries == static_cast<int>(seriesIndex) && ImPlot::IsPlotHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive())
+                    for (const auto &point : points) {
+                        const auto pixel = ImPlot::PlotToPixels(point.x, point.y);
+                        const auto mouse = ImGui::GetMousePos();
+                        if (std::hypot(pixel.x-mouse.x, pixel.y-mouse.y) > 8.0f) continue;
+                        if (auto registry = m_CommandRegistry.lock()) {
+                            CommandContext context; context.Set("project", projectHandle);
+                            context.Set("characteristic_ids", std::vector<CharacteristicId>{point.id});
+                            context.Set("metadata_key", std::string("arrhenius.excluded"));
+                            context.Set("metadata_value", std::string(point.excluded ? "false" : "true"));
+                            (void)registry->Execute(CommandID{JFMSetCharacteristicMetadataCommandId}, std::move(context));
+                        }
+                        break;
+                    }
 				for (std::size_t pointIndex = 0; pointIndex < points.size(); ++pointIndex)
 				{
-					const bool included = static_cast<int>(pointIndex) >= series.lower && static_cast<int>(pointIndex) <= series.upper;
+					const bool included = !points[pointIndex].excluded && static_cast<int>(pointIndex) >= series.lower && static_cast<int>(pointIndex) <= series.upper;
 					if (included)
 					{
 						includedX.push_back(points[pointIndex].x);
@@ -1252,8 +1277,7 @@ namespace SST::Prototypes::JFM
 				{
 					if (!fit.visible)
 						continue;
-					if (window.autoRefit || fit.fitX.empty())
-						(void)Refit(fit, points, quantity);
+					if ((window.autoRefit || fit.fitX.empty()) && !Refit(fit, points, quantity)) continue;
 					const int lower = std::clamp(fit.lower, 0, static_cast<int>(points.size()) - 1);
 					const int upper = std::clamp(fit.upper, lower, static_cast<int>(points.size()) - 1);
 					const double xx[2] = {points[static_cast<std::size_t>(lower)].x, points[static_cast<std::size_t>(upper)].x};
@@ -1262,7 +1286,7 @@ namespace SST::Prototypes::JFM
 					fitSpec.LineColor = ToVec4(fit.color);
 					fitSpec.LineWeight = fit.lineWeight;
 					if (!fit.plotKey) fit.plotKey = window.document->project.reserveId();
-					const std::string fitLabel = series.title + " " + fit.name + "###arrhenius_fit_" + std::to_string(fit.plotKey);
+					const std::string fitLabel = series.title + " " + fit.name + " R2=" + ValueText(fit.rSquared, false, 0) + (fit.hasEa ? " Ea=" + ValueText(fit.eaEv, true, fit.eaStd) + " eV" : "") + "###arrhenius_fit_" + std::to_string(fit.plotKey);
 					if (fit.fitX.size() == fit.fitY.size() && fit.fitX.size() >= 2)
 						AddPlotDocumentSeries(*window.document, {fitLabel.c_str(), {fit.fitX.data(), fit.fitY.data(), static_cast<std::size_t>(fit.fitX.size())}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(fitSpec)});
 					else

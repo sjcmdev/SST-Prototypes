@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <yaml-cpp/yaml.h>
 
 #include "IO/JFMProjectYamlSerializer.hpp"
 
@@ -6,6 +7,31 @@
 
 namespace SST::Prototypes::JFM
 {
+    TEST(JFMProjectYamlSerializerTests, LegacyColourLoadsTypedAndSavesCompatibleMetadata) {
+        JFMProject project;JFMCharacteristicInfo info;info.id=7;info.name="colour";
+        project.characteristics.push_back(info);
+        auto node=JFMProjectYamlSerializer::ToNode(project);
+        node["characteristics"][0]["metadata"]["plot_color"]="0.25,0.5,0.75,1";
+        auto loaded=JFMProjectYamlSerializer::FromNode(node);ASSERT_TRUE(loaded);
+        const auto& curve=loaded->characteristics.front();
+        const std::optional<sst::ui::plot::Color> color=sst::ui::plot::Color{.25f,.5f,.75f,1};
+        EXPECT_EQ(curve.plotColor,color);EXPECT_FALSE(curve.metadata.contains("plot_color"));
+        auto saved=JFMProjectYamlSerializer::ToNode(*loaded);
+        EXPECT_EQ(saved["characteristics"][0]["metadata"]["plot_color"].as<std::string>(),"0.25,0.5,0.75,1");
+        auto round=JFMProjectYamlSerializer::FromNode(saved);ASSERT_TRUE(round);
+        EXPECT_EQ(round->characteristics.front().plotColor,color);
+        loaded->characteristics.front().plotColor.reset();
+        EXPECT_FALSE(JFMProjectYamlSerializer::ToNode(*loaded)["characteristics"][0]["metadata"]["plot_color"]);
+        for (const char* text : {"bad", "2,0,0,1", "nan,0,0,1"}) {
+            node["characteristics"][0]["metadata"]["plot_color"]=text;
+            auto invalid=JFMProjectYamlSerializer::FromNode(node);ASSERT_TRUE(invalid);
+            EXPECT_FALSE(invalid->characteristics.front().plotColor);
+        }
+        node["characteristics"][0]["metadata"]["plot_color"]="0.25,0.5,0.75";
+        auto rgb=JFMProjectYamlSerializer::FromNode(node);ASSERT_TRUE(rgb);
+        EXPECT_EQ(rgb->characteristics.front().plotColor,color);
+    }
+
 	TEST(JFMProjectYamlSerializerTests, RoundTripsMetadataWithoutInlineRawArrays)
 	{
 		JFMProject project;
@@ -28,6 +54,8 @@ namespace SST::Prototypes::JFM
 		characteristic.importOptions.delimiter = "\t";
 		characteristic.importOptions.decimalSeparator = ".";
 		characteristic.importOptions.temperatureExtraction = "filename";
+        characteristic.importOptions.seriesLayout="wide";characteristic.importOptions.splitForwardReverse=false;
+        characteristic.importOptions.seriesTemperaturesK["file|curve-0"]=345;
 		characteristic.importOptions.customVariables.push_back({"sample", "stem", 1, 0, 4});
 		characteristic.prefit = JFMPrefitState{};
 		characteristic.prefit->modelId = "SD-RsRsh-alpha-Rsh2";
@@ -40,7 +68,7 @@ namespace SST::Prototypes::JFM
 		characteristic.fit->modelId = characteristic.prefit->modelId;
 		characteristic.fit->status = "completed";
         characteristic.fit->objective={"isc_shift","A",.03,1e-6,.01,4.,12,30};
-        characteristic.fit->fitMethod = "LM→NM"; characteristic.fit->stopReason = "converged";
+        characteristic.fit->fitMethod = "LMÃ¢â€ â€™NM"; characteristic.fit->stopReason = "converged";
         characteristic.fit->accepted = true; characteristic.fit->lmStatus = 3;
 		characteristic.fit->fitRange = characteristic.prefit->fitRange;
 		characteristic.fit->parameters["A"] = JFMParameterEstimate{1.58, 0.01, "simplex_cpu", {}};
@@ -81,6 +109,9 @@ namespace SST::Prototypes::JFM
 		auto loaded = JFMProjectYamlSerializer::Deserialize(*text);
 		ASSERT_TRUE(loaded) << loaded.Error().technicalDetails;
 		EXPECT_EQ(loaded->name, "JFM test");
+        EXPECT_EQ(loaded->characteristics.front().importOptions.seriesLayout,"wide");
+        EXPECT_FALSE(loaded->characteristics.front().importOptions.splitForwardReverse);
+        EXPECT_EQ(loaded->characteristics.front().importOptions.seriesTemperaturesK.at("file|curve-0"),345);
         ASSERT_TRUE(loaded->characteristics.front().monteCarlo);
         EXPECT_EQ(loaded->characteristics.front().monteCarlo->convergedCount,400);
 		ASSERT_EQ(loaded->series.size(), 1);
@@ -115,7 +146,7 @@ namespace SST::Prototypes::JFM
         const auto &objective=loaded->characteristics.front().fit->objective;
         EXPECT_EQ(objective.mode,"isc_shift"); EXPECT_DOUBLE_EQ(objective.shift,.03);
         EXPECT_DOUBLE_EQ(objective.sigmaAbsolute,1e-6); EXPECT_EQ(objective.linearPoints,12);
-        EXPECT_EQ(loaded->characteristics.front().fit->fitMethod,"LM→NM");
+        EXPECT_EQ(loaded->characteristics.front().fit->fitMethod,"LMÃ¢â€ â€™NM");
         EXPECT_EQ(loaded->characteristics.front().fit->stopReason,"converged");
         EXPECT_TRUE(loaded->characteristics.front().fit->accepted); EXPECT_EQ(loaded->characteristics.front().fit->lmStatus,3);
 		ASSERT_TRUE(loaded->characteristics.front().monteCarlo.has_value());
@@ -147,6 +178,7 @@ series:
 		EXPECT_TRUE(loaded->groupings.empty());
 		ASSERT_EQ(loaded->characteristics.size(), 1);
 		EXPECT_EQ(loaded->characteristics.front().importOptions.parser, "dat");
+		EXPECT_EQ(loaded->characteristics.front().importOptions.seriesLayout, "single");
 		EXPECT_TRUE(loaded->characteristics.front().sourceRecordKey.empty());
 	}
 
@@ -174,4 +206,22 @@ series:
 		ASSERT_EQ(loaded->characteristics.size(), 1);
 		EXPECT_TRUE(loaded->characteristics.front().sourceRecordKey.empty());
 	}
+
+    TEST(JFMProjectYamlSerializerTests, LegacyImportRecipeKeepsSingleRecordAndPersistsItsMigration) {
+        const auto loaded=JFMProjectYamlSerializer::Deserialize(R"yaml(
+schema_version: 5
+project: {id: legacy-v5, name: Legacy}
+characteristics:
+  - id: 1
+    name: Curve
+    parser: dat
+    source_record_key: 0
+    import: {parser: dat}
+)yaml");
+        ASSERT_TRUE(loaded);
+        EXPECT_EQ(loaded->characteristics.front().importOptions.seriesLayout,"single");
+        const auto saved=JFMProjectYamlSerializer::Serialize(*loaded);ASSERT_TRUE(saved);
+        const auto restored=JFMProjectYamlSerializer::Deserialize(*saved);ASSERT_TRUE(restored);
+        EXPECT_EQ(restored->characteristics.front().importOptions.seriesLayout,"single");
+    }
 } // namespace SST::Prototypes::JFM

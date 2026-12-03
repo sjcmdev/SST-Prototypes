@@ -92,11 +92,12 @@ void ClickAndCheck(ImGuiTestContext* ctx, const char* path, const std::function<
 int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
         const std::function<void(ImGuiTestEngine*, Application&)>& registerTests) {
     if(argc>1 && (std::string_view(argv[1])=="--sst-minidump" || std::string_view(argv[1])=="--crash-probe" || std::string_view(argv[1])=="--export-diagnostics"))return *HandleEarlyApplicationArguments(argc,argv);
-    std::string filter,selfCheck;
+    std::string filter,selfCheck,openProject;
     std::filesystem::path output;
     for (int i=1;i<argc;++i) {
         const std::string arg=argv[i];
         if(arg=="--gui-tests") { if(i+1<argc && argv[i+1][0]!='-') filter=argv[++i]; }
+        else if(arg=="--open" && i+1<argc) openProject=argv[++i];
         else if(arg=="--self-check" && i+1<argc) selfCheck=argv[++i];
         else if(arg=="--output" && i+1<argc) output=std::filesystem::absolute(argv[++i]);
         else { std::fprintf(stderr,"Unknown argument: %s\n",argv[i]); return 2; }
@@ -111,8 +112,9 @@ int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
     int result=1;
     try {
         std::string logArgument="--log-file="+(output/"application.log").string();
-        char* appArgs[]={argv[0],logArgument.data(),nullptr};
-        result=RunApplication(2,appArgs,[&](Application& app) {
+        char openArg[]="--open";
+        char* appArgs[]={argv[0],logArgument.data(),openArg,openProject.data(),nullptr};
+        result=RunApplication(openProject.empty()?2:4,appArgs,[&](Application& app) {
             window=glfwGetCurrentContext();
             glfwHideWindow(window); glfwSetWindowSize(window,1366,768); glfwSwapInterval(0);
             auto& io=ImGui::GetIO(); io.IniFilename=nullptr;
@@ -180,7 +182,9 @@ int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
                 };
             }
             std::filesystem::current_path(output);
-            if(auto* exact=ImGuiTestEngine_FindTestByName(engine,"PlotLab",filter.c_str()))
+            ImGuiTest* exact=nullptr;
+            for(auto* test:tests)if(filter==test->Name) { exact=test;break; }
+            if(exact)
                 ImGuiTestEngine_QueueTest(engine,exact,ImGuiTestRunFlags_RunFromCommandLine);
             else ImGuiTestEngine_QueueTests(engine,ImGuiTestGroup_Tests,filter.empty()?nullptr:filter.c_str(),ImGuiTestRunFlags_RunFromCommandLine);
         });

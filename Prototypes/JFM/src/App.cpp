@@ -11,6 +11,8 @@
 #include "IO/JFMFitJobs.hpp"
 #include "App/JFMUserSettings.hpp"
 #include "Core/EntryPoint.hpp"
+#include "Core/Commands/CommandRegistry.hpp"
+#include "Core/Input/KeyBinding.hpp"
 #include "Core/Utils/Assert.hpp"
 #include "Core/Utils/Memory.hpp"
 #include "Domain/JFMDomainLayer.hpp"
@@ -27,7 +29,11 @@
 #include "Presentation/Panels/JFMImportDialogPanel.hpp"
 #include "Presentation/Panels/JFMOverviewPanel.hpp"
 #include "Presentation/Panels/JFMSettingsPanel.hpp"
-#include "Presentation/Panels/MonteCarloCurvesPanel.hpp"
+#include "Presentation/JFMWorkspaces.hpp"
+#include "sst/plotlab/host/PlotTools.hpp"
+#include "Core/Presentation/PythonConsolePanel.hpp"
+#include "Core/IO/TextFileIO.hpp"
+#include "Core/Events/EditorUiEvents.hpp"
 #include "Presentation/Panels/MonteCarloScatterPanel.hpp"
 #include "Presentation/Panels/MonteCarloSettingsPanel.hpp"
 #include "Presentation/Panels/ProjectTreePanel.hpp"
@@ -82,10 +88,8 @@ namespace SST
 			workspace,
 			settings,
 			application.GetEventBusRef());
-		panelIds.monteCarloCurves = editorLayer.RegisterPanel<MonteCarloCurvesPanel>(
-			workspace,
-			application.GetEventBusRef());
-		panelIds.arrhenius = editorLayer.RegisterPanel<ArrheniusPlotPanel>(workspace);
+        panelIds.monteCarloCurves = panelIds.monteCarloScatter;
+		panelIds.arrhenius = editorLayer.RegisterPanel<ArrheniusPlotPanel>(workspace, application.GetRuntimeServices().commandRegistry);
 		// Keep analysis tools available from View without occupying the startup plot dock.
 		for (auto id : {panelIds.details, panelIds.control, panelIds.monteCarloSettings, panelIds.arrhenius})
 			if (auto panel = editorLayer.FindPanel(id).lock()) panel->SetVisible(false);
@@ -100,40 +104,68 @@ namespace SST
 		editorLayer.RegisterSettingsTab(SettingsTabExtension{
 			"jfm",
 			"JFM",
-			[jfmSettingsPanel]() {
+			[jfmSettingsPanel,workspace,commands=application.GetRuntimeServices().commandRegistry]() {
+                const auto project=workspace->GetProjectSnapshot();
+                const auto setting=project.metadata.find("auto_refresh");
+                bool enabled=setting!=project.metadata.end() && setting->second=="true";
+                ImGui::TextUnformatted("Project: auto-refresh source files"); ImGui::SameLine();
+                if (ImGui::Checkbox("##jfm_auto_refresh",&enabled)) {
+                    CommandContext context; context.Set("enabled",enabled);
+                    if (auto registry=commands.lock()) (void)registry->Execute(CommandID{JFMAutoRefreshCommandId},std::move(context));
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Refresh after source files remain stable for one second; saved in this project.");
 				jfmSettingsPanel->RenderContent();
 			}});
         const auto windows = editorLayer.GetWindows();
-        windows->SetDefaultLayout([owner = WeakRef<WindowWorkspace>(windows), panelIds] {
-            const auto windows = owner.lock(); if (!windows) return;
-            const auto* viewport = ImGui::GetMainViewport();
-            ImGuiID center = viewport->ID;
-            ImGui::DockBuilderRemoveNode(center);
-            ImGui::DockBuilderAddNode(center, ImGuiDockNodeFlags_DockSpace);
-            ImGui::DockBuilderSetNodePos(center, viewport->WorkPos);
-            ImGui::DockBuilderSetNodeSize(center, viewport->WorkSize);
-            const auto left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, .22f, nullptr, &center);
-            const auto bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, .25f, nullptr, &center);
-            const auto right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, .28f, nullptr, &center);
-            for (const auto& window : windows->Windows()) {
-                const auto& type = window->GetType();
-                const bool rawPlot = type.starts_with("hosted.###jfm_raw_plot_");
-                if ((!type.starts_with("jfm.") && !rawPlot) || type == "jfm.settings") continue;
-                auto state = window->GetState();
-                state.mode = state.restoreMode = WindowMode::Normal; state.pinned = false; state.visible = true;
-                state.dockId = window->GetId() == panelIds.projectTree ? left :
-                    window->GetId() == panelIds.overview || window->GetId() == panelIds.importStatus ? bottom :
-                    window->GetId() == panelIds.details || window->GetId() == panelIds.control || window->GetId() == panelIds.monteCarloSettings ? right : center;
-                window->ApplyState(state);
-                ImGui::DockBuilderDockWindow(window->ImGuiName().c_str(), state.dockId);
-            }
-            ImGui::DockBuilderFinish(viewport->ID);
+        auto layoutSubscriptions=CreateRef<std::vector<SubscriptionHandle>>();
+        const auto bus=application.GetEventBusRef();
+        const auto saveLayout=[workspace,bus](const auto& event) {
+            if (workspace->GetActiveProjectHandle()!=event.project) return;
+            auto path=event.path.Native(); path += ".workspace.ini";
+            bus->Queue(EditorUiEvents::LayoutSaveRequested{Path::FromResolved(path)});
+        };
+        layoutSubscriptions->push_back(bus->Subscribe<ProjectSaveCompleted>(saveLayout));
+        layoutSubscriptions->push_back(bus->Subscribe<ProjectBundleSaveCompleted>(saveLayout));
+        editorLayer.RegisterMenuRenderer("jfm.project-layout", [workspace,bus,layoutSubscriptions,previous=std::optional<Path>{}](EditorServices&) mutable {
+            const auto path=workspace->GetProjectPath();
+            if (path==previous) return;
+            previous=path;
+            if (!path) return;
+            auto layout=path->Native(); layout += ".workspace.ini";
+            std::error_code error;
+            if (std::filesystem::is_regular_file(layout,error)) bus->Queue(EditorUiEvents::LayoutLoadRequested{Path::FromResolved(layout)});
         });
-        editorLayer.RegisterMenuRenderer("jfm.layout", [windows, initialized = false](EditorServices&) mutable {
-            if (!initialized) {
-                initialized = true; windows->RestoreDefaultLayoutIfNeeded("jfm.");
-                windows->RestoreDefaultLayoutIfNeeded("hosted.###jfm_raw_plot_");
-            }
+        windows->EnableDockZones();
+        const auto services=editorLayer.GetServices();
+        auto jobs=services.jobSystem.lock(); auto commands=services.commandRegistry.lock();
+        const auto consoleId=editorLayer.RegisterPanel<PythonConsolePanel>(jobs,commands);
+        auto console=std::dynamic_pointer_cast<PythonConsolePanel>(editorLayer.FindPanel(consoleId).lock());
+        class ShowConsole final:public ICommand {
+            Ref<PythonConsolePanel> panel; Ref<WindowWorkspace> windows;
+        public: ShowConsole(Ref<PythonConsolePanel> panel,Ref<WindowWorkspace> windows):panel(std::move(panel)),windows(std::move(windows)){}
+            Result<void> Execute(CommandContext&) override{panel->FocusInput();return windows->Apply({WindowAction::Activate,panel->GetId()});}
+            std::string Description() const override{return "Show Python Console";}
+        };
+        auto registered=commands->Register({CommandID{"python.console.show"},"Python Console","View"},[console,windows](CommandContext&){return CreateUnique<ShowConsole>(console,windows);});
+        if(!registered)throw std::runtime_error(registered.Error().userMessage);
+        auto keys=services.keymapResolver.lock();
+        registered=keys->RegisterBinding({"python.console.show",*ParseKeyChord("Ctrl+`"),CommandID{"python.console.show"}});
+        if(!registered)throw std::runtime_error(registered.Error().userMessage);
+        editorLayer.RegisterPanel<PlotTools>(false);
+        editorLayer.RegisterPanel<PlotTools>(true);
+        editorLayer.RegisterMenuRenderer("jfm.layout", [windows, panelIds, initialized = false](EditorServices&) mutable {
+            if (initialized) return;
+            initialized = true;
+            const auto* vp = ImGui::GetMainViewport();
+            const auto& monitors = ImGui::GetPlatformIO().Monitors;
+            const ImVec2 work = monitors.empty() ? vp->WorkSize : monitors[0].WorkSize;
+            const float dpi = monitors.empty() ? vp->DpiScale : monitors[0].DpiScale;
+            const bool laptop = UseLaptopWorkspace(work.x / dpi, work.y / dpi);
+            auto addLaptop = [&] { windows->RegisterBuiltinWorkspace("Laptop", {}, panelIds.rawPlot, WindowAction::Tabbed, {false,false,false}); };
+            auto addWide = [&] { windows->RegisterBuiltinWorkspace("Wide", {}, panelIds.rawPlot); };
+            if (laptop) { addLaptop(); addWide(); } else { addWide(); addLaptop(); }
+            windows->RegisterBuiltinWorkspace("Fitting", {panelIds.rawPlot,panelIds.details,panelIds.arrhenius}, panelIds.control);
+            if (windows->ActiveWorkspace().empty()) windows->BuildDefaultDockZones();
         });
 		editorLayer.RegisterMenuRenderer(
 			"jfm.menu",
@@ -181,7 +213,7 @@ namespace SST
 				settings,
 				runtime.commandRegistry,
 				ResolveJFMPythonRoot(*runtime.config)});
-		application.InsertLayerBefore(LayerId::ImGui, CreateUnique<JFMDomainLayer>(workspace));
+		application.InsertLayerBefore(LayerId::ImGui, CreateUnique<JFMDomainLayer>(workspace,application.GetEventBusRef()));
 		RegisterJFMEditor(application, workspace, settings, importDialog);
         application.InsertLayerBefore(LayerId::ImGui, CreateUnique<JFMProjectSessionLayer>(workspace,
             application.GetEditorLayer().GetWindows(), eventBus));

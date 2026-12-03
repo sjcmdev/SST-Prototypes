@@ -270,7 +270,7 @@ namespace SST::Prototypes::JFM
 			value.selectedSeriesId,
 			value.selectedCharacteristicId,
 			value.selectedCharacteristicIds,
-			value.revision};
+			value.revision, value.prefitCurves, value.fitCurves, value.monteCarloResults};
 	}
 
 	std::optional<JFMProjectBundleSnapshot> JFMWorkspaceStore::CaptureProjectBundle(ProjectHandle handle) const
@@ -314,9 +314,10 @@ namespace SST::Prototypes::JFM
 		value.selectedCharacteristicId = snapshot.selectedCharacteristicId;
 		value.selectedCharacteristicIds = std::move(snapshot.selectedCharacteristicIds);
 		value.revision = snapshot.revision;
-		value.prefitCurves.clear();
-		value.fitCurves.clear();
-		value.monteCarloResults.clear();
+        m_NextRevision=std::max(m_NextRevision,value.revision+1);
+		value.prefitCurves = std::move(snapshot.prefitCurves);
+		value.fitCurves = std::move(snapshot.fitCurves);
+		value.monteCarloResults = std::move(snapshot.monteCarloResults);
 		for (auto &[id, generation] : value.prefitGenerations)
 		{
 			(void)id;
@@ -1080,8 +1081,9 @@ namespace SST::Prototypes::JFM
 		return true;
 	}
 
-	bool JFMWorkspaceStore::SetCharacteristicPlotColor(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string color)
+	bool JFMWorkspaceStore::SetCharacteristicPlotColor(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::optional<sst::ui::plot::Color> color)
 	{
+		if (color) sst::ui::plot::ValidatePalette({*color});
 		std::scoped_lock lock(m_Mutex);
 		auto document = findDocumentLocked(handle);
 		if (!document)
@@ -1092,14 +1094,9 @@ namespace SST::Prototypes::JFM
 			auto info = findInfoLocked(document->get(), id);
 			if (!info)
 				continue;
-			if (color.empty())
-			{
-				changed = info->get().metadata.erase("plot_color") > 0 || changed;
+			if (info->get().plotColor == color)
 				continue;
-			}
-			if (info->get().metadata["plot_color"] == color)
-				continue;
-			info->get().metadata["plot_color"] = color;
+			info->get().plotColor = color;
 			changed = true;
 		}
 		if (changed)
@@ -1107,9 +1104,34 @@ namespace SST::Prototypes::JFM
 		return changed;
 	}
 
+    bool JFMWorkspaceStore::SetTemperature(ProjectHandle handle, const std::vector<CharacteristicId> &ids, double temperatureK)
+    {
+        if (!std::isfinite(temperatureK) || temperatureK <= 0) return false;
+        std::scoped_lock lock(m_Mutex);
+        auto document = findDocumentLocked(handle);
+        if (!document) return false;
+        bool changed = false;
+        for (auto id : ids)
+            if (auto info = findInfoLocked(document->get(), id))
+            {
+                info->get().temperatureK = temperatureK;
+                info->get().temperatureSource = "manual";
+                info->get().qc.hasMissingTemperature = false;
+                // Invalidate pending results and curves computed at the old temperature.
+                if (info->get().prefit) { info->get().prefit->parameters.clear(); info->get().prefit->status = "queued"; }
+                info->get().fit.reset(); info->get().monteCarlo.reset();
+                document->get().prefitCurves.erase(id); document->get().fitCurves.erase(id);
+                document->get().monteCarloResults.erase(id);
+                ++document->get().prefitGenerations[id]; ++document->get().fitGenerations[id];
+                ++document->get().monteCarloGenerations[id];
+                changed = true;
+            }
+        if (changed) bumpRevisionLocked(document->get());
+        return changed;
+    }
 	bool JFMWorkspaceStore::SetCharacteristicMetadata(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string key, std::string value)
 	{
-		if (key.empty())
+		if (key.empty() || key == "plot_color")
 			return false;
 		std::scoped_lock lock(m_Mutex);
 		auto document = findDocumentLocked(handle);
@@ -1511,6 +1533,20 @@ namespace SST::Prototypes::JFM
 		bumpRevisionLocked(document->get());
 		return true;
 	}
+
+    bool JFMWorkspaceStore::FinishMonteCarloSave(JFMCharacteristicRef ref, std::uint64_t generation, Path path, std::string status, std::string error) {
+        std::scoped_lock lock(m_Mutex);
+        auto document=findDocumentLocked(ref.project);
+        if (!document || document->get().monteCarloGenerations[ref.characteristic]!=generation) return false;
+        auto info=findInfoLocked(document->get(),ref.characteristic);
+        if (!info || !info->get().monteCarlo) return false;
+        auto& state=*info->get().monteCarlo;
+        state.sampleSaveStatus=std::move(status); state.sampleSaveError=std::move(error);
+        if (state.sampleSaveStatus=="saved") state.outputPath=std::move(path);
+        document->get().status="MC samples " + state.sampleSaveStatus + (state.sampleSaveError.empty() ? "" : ": " + state.sampleSaveError);
+        bumpRevisionLocked(document->get());
+        return true;
+    }
 
 	bool JFMWorkspaceStore::ClearMonteCarloResults(ProjectHandle handle, const std::vector<CharacteristicId> &ids)
 	{
@@ -2225,3 +2261,16 @@ namespace SST::Prototypes::JFM
 		return value == info.metadata.end() || value->second.empty() ? std::nullopt : std::optional<std::string>{value->second};
 	}
 } // namespace SST::Prototypes::JFM
+
+namespace SST::Prototypes::JFM {
+void JFMWorkspaceStore::RememberAnalysisSettings(JFMCharacteristicRef ref,JFMFitMonteCarloSettings settings,bool monteCarlo,bool tunedStart) {
+    std::scoped_lock lock(m_Mutex);
+    auto document=findDocumentLocked(ref.project);
+    if (!document) return;
+    auto info=findInfoLocked(document->get(),ref.characteristic);
+    if (info) {
+        if (monteCarlo) info->get().lastMonteCarloSettings=std::move(settings);
+        else { info->get().lastFitSettings=std::move(settings); info->get().lastFitUsedTunedStart=tunedStart; }
+    }
+}
+}

@@ -1,4 +1,6 @@
+#include "Presentation/Panels/JFMImportDialogPanel.hpp"
 #include <gtest/gtest.h>
+#include <yaml-cpp/yaml.h>
 #include "JFMRealData.hpp"
 #include <sst/physics/constants.hpp>
 
@@ -19,6 +21,7 @@
 #include "Core/IO/TextFileIO.hpp"
 #include <sstream>
 #include "Core/JobSystem/JobContext.hpp"
+#include "Core/JobSystem/JobEvents.hpp"
 #include "Core/Utils/Memory.hpp"
 #include "Events/JFMEvents.hpp"
 #include "IO/JFMExportRawTsvJob.hpp"
@@ -47,6 +50,7 @@
 #include "Core/Platform/PlatformFontDiscovery.hpp"
 #include "Core/Logging/Logger.hpp"
 #include "IO/JFMProjectBundleSerializer.hpp"
+#include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMPythonRuntime.hpp"
 #include "Vendor/ImGui/imgui.h"
 #if DS_PYTHON_CAPI_AVAILABLE
@@ -179,11 +183,27 @@ namespace SST::Prototypes::JFM
         const auto mcGeneration = store->BeginMonteCarlo(ref);
         ASSERT_TRUE(mcQueue->Enqueue({{ref, mcGeneration, *store->FindCharacteristicRecord(ref), prefit, *store->GetFitState(ref), settings, root}}));
         JFMMonteCarloJob mcJob(bus, store, mcQueue);
+        Ref<IJob> pendingSave;
+        auto saveRequested=bus->Subscribe<JobSubmitRequested>([&](const auto& event) { pendingSave=event.job; });
         mcJob.Execute(context); bus->ProcessQueue();
+        ASSERT_TRUE(pendingSave);
+        ASSERT_EQ(store->GetMonteCarloState(ref)->sampleSaveStatus,"pending");
+        ASSERT_TRUE(store->GetMonteCarloResult(ref));
+        pendingSave->Execute(context); bus->ProcessQueue();
+        EXPECT_EQ(store->GetMonteCarloState(ref)->sampleSaveStatus,"saved");
         const auto mc = store->GetMonteCarloResult(ref);
         ASSERT_TRUE(mc);
+        auto binary=ReadJFMMonteCarloHdf5(store->GetMonteCarloState(ref)->outputPath/Path("samples.h5"));
+        ASSERT_TRUE(binary) << binary.Error().technicalDetails;
+        EXPECT_EQ(binary->samples.size(),mc->samples.size());
+        for (std::size_t i=0;i<mc->samples.size();++i) {
+            EXPECT_EQ(binary->samples[i].parameters,mc->samples[i].parameters);
+            EXPECT_EQ(JFMMonteCarloNoisyCurve(*binary,i),JFMMonteCarloNoisyCurve(*mc,i));
+        }
+        EXPECT_FALSE(FileSystem::Exists((store->GetMonteCarloState(ref)->outputPath/Path("noise.tsv")).Native()));
+        ASSERT_TRUE(ExportJFMMonteCarloTsv(root/Path("export"),*mc,settings.monteCarloNoisePercent));
         std::string savedNoise, readError;
-        ASSERT_TRUE(TextFileIO::Load(store->GetMonteCarloState(ref)->outputPath / Path("noise.tsv"), savedNoise, readError)) << readError;
+        ASSERT_TRUE(TextFileIO::Load(root / Path("export/noise.tsv"), savedNoise, readError)) << readError;
         std::istringstream rows(savedNoise);
         std::string header;
         std::getline(rows, header);
@@ -865,6 +885,7 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     project.name = root.filename().Utf8();
     JFMCharacteristicInfo info;
     info.id = 1; info.name = "curve";
+    info.plotColor=sst::ui::plot::Color{.25f,.5f,.75f,1};
     info.sourcePath = root / name / "source.dat";
     info.monteCarlo = JFMMonteCarloState{};
     info.monteCarlo->objective={"signed_sigma","A",0.,1e-5,.01,3.,2,0};
@@ -886,19 +907,22 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     JFMProjectBundleSnapshot snapshot; snapshot.project = project;
     JFMMonteCarloResult mc; mc.parameterNames = {"I0","A"}; mc.freeParameterCount = 2; mc.confidenceAvailable = false;
     JFMMonteCarloSample sample; sample.parameters = {1e-10,1.5}; sample.accepted = sample.converged = true;
-    sample.solverConverged = false; sample.stopReason = "max_iter"; sample.fitMethod = "LM→NM";
+    sample.solverConverged = false; sample.stopReason = "max_iter"; sample.fitMethod = "LMÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢NM";
     sample.lmStatus = 0; sample.flatDirections = true; sample.objectiveChiSquared = .125; mc.samples.push_back(sample);
     mc.voltage={0.,.1};mc.idealCurrent={-.03,.02};mc.currentSigma={.00123,.0006};mc.noisyCurrent={-.029,.021};
     snapshot.monteCarloResults.push_back({1,CreateRef<const JFMMonteCarloResult>(mc)});
     const auto bundle = root / "bundle.jfm";
     auto saved = JFMProjectBundleSerializer::Save(bundle, snapshot);
     ASSERT_TRUE(saved) << saved.Error().technicalDetails;
+    ASSERT_TRUE(ExportJFMMonteCarloTsv(bundle/Path("mc/1"),mc,0.));
     std::string exported, exportError;
     ASSERT_TRUE(TextFileIO::Load(bundle / Path("mc/1/parameters.tsv"), exported, exportError)) << exportError;
     EXPECT_NE(exported.find("\t0\t1\t0\tmax_iter\t"), std::string::npos);
     auto opened = JFMProjectBundleSerializer::Load(bundle);
     ASSERT_TRUE(opened) << opened.Error().technicalDetails;
     EXPECT_EQ(opened->snapshot.project.characteristics[0].monteCarlo->outputPath, bundle / Path("mc/1"));
+    EXPECT_EQ(opened->snapshot.project.characteristics[0].plotColor,info.plotColor);
+    EXPECT_FALSE(opened->snapshot.project.characteristics[0].metadata.contains("plot_color"));
     ASSERT_EQ(opened->snapshot.monteCarloResults.size(),1);
     ASSERT_TRUE(opened->snapshot.monteCarloResults.front().result);
     const auto &roundtrip = *opened->snapshot.monteCarloResults.front().result;
@@ -908,9 +932,40 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     EXPECT_FALSE(roundtrip.confidenceAvailable); ASSERT_EQ(roundtrip.samples.size(),1);
     EXPECT_TRUE(roundtrip.samples.front().accepted); EXPECT_FALSE(roundtrip.samples.front().solverConverged);
     EXPECT_EQ(roundtrip.samples.front().stopReason,"max_iter");
-    EXPECT_EQ(roundtrip.samples.front().fitMethod,"LM→NM"); EXPECT_EQ(roundtrip.samples.front().lmStatus,0);
+    EXPECT_EQ(roundtrip.samples.front().fitMethod,"LMÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢NM"); EXPECT_EQ(roundtrip.samples.front().lmStatus,0);
     EXPECT_TRUE(roundtrip.samples.front().flatDirections); EXPECT_DOUBLE_EQ(roundtrip.samples.front().objectiveChiSquared,.125);
+    EXPECT_EQ(roundtrip.noisyCurrent,mc.noisyCurrent);
+    std::string fitting;
+    ASSERT_TRUE(TextFileIO::Load(bundle/Path("analysis/fitting.yaml"),fitting,exportError));
+    auto legacy=YAML::Load(fitting);
+    auto files=legacy["characteristics"][0]["monte_carlo_files"];
+    files.remove("hdf5"); files["parameters"]="mc/1/parameters.tsv"; files["noise"]="mc/1/noise.tsv";
+    std::ostringstream yaml; yaml << legacy;
+    ASSERT_TRUE(TextFileIO::Save(bundle/Path("analysis/fitting.yaml"),yaml.str(),exportError));
+    auto migrated=JFMProjectBundleSerializer::Load(bundle); ASSERT_TRUE(migrated);
+    ASSERT_EQ(migrated->snapshot.monteCarloResults.size(),1);
+    EXPECT_EQ(migrated->snapshot.monteCarloResults[0].result->samples[0].parameters,mc.samples[0].parameters);
+    ASSERT_TRUE(JFMProjectBundleSerializer::Save(bundle,migrated->snapshot));
+    auto reopened=JFMProjectBundleSerializer::Load(bundle); ASSERT_TRUE(reopened);
+    EXPECT_EQ(reopened->snapshot.monteCarloResults[0].result->noisyCurrent,mc.noisyCurrent);
 }
+TEST(JFMProjectJobsTests, NanobindColourKeepsLegacyMetadataAtBindingEdge) {
+#if DS_PYTHON_CAPI_AVAILABLE
+    auto runtime=EnsurePythonRuntimeForBridgeTests();ASSERT_TRUE(runtime);
+    PythonGilAcquireScope gil;ASSERT_TRUE(gil.IsActive());
+    namespace nb=nanobind;
+    auto info=nb::module_::import_("sst_jfm").attr("JFMCharacteristicInfo")();
+    nb::dict metadata;metadata["plot_color"]="0.25,0.5,0.75,1";metadata["sample"]="A";
+    info.attr("metadata")=metadata;
+    const auto& typed=nb::cast<JFMCharacteristicInfo&>(info);
+    EXPECT_EQ(typed.plotColor,(std::optional<sst::ui::plot::Color>{{.25f,.5f,.75f,1}}));
+    EXPECT_FALSE(typed.metadata.contains("plot_color"));EXPECT_EQ(typed.metadata.at("sample"),"A");
+    EXPECT_EQ(nb::cast<std::string>(info.attr("metadata")["plot_color"]),"0.25,0.5,0.75,1");
+    info.attr("plot_color")=nb::none();EXPECT_FALSE(typed.plotColor);
+    EXPECT_FALSE(nb::cast<nb::dict>(info.attr("metadata")).contains("plot_color"));
+#endif
+}
+
 TEST_F(UnicodePaths, EmbeddedPythonPathAndImport) {
 #if DS_PYTHON_CAPI_AVAILABLE
     auto runtime = EnsurePythonRuntimeForBridgeTests();
@@ -947,24 +1002,39 @@ TEST_F(UnicodePaths, EmbeddedPythonPathAndImport) {
     TEST(JFMProjectJobsTests, NanobindFitAcceptsJsonAndMethodKeyword)
     {
 #if DS_PYTHON_CAPI_AVAILABLE
+        const auto start = std::chrono::steady_clock::now();
         auto runtime=EnsurePythonRuntimeForBridgeTests(); ASSERT_TRUE(runtime);
+        std::cout << "JFM timing runtime_start_ms="
+                  << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-start).count()
+                  << std::endl;
         if (const auto* portable = std::getenv("SST_PORTABLE_ROOT"); portable &&
             FileSystem::Exists((Path(portable) / "python/jfm_import/__init__.py").Native()))
             EXPECT_EQ(ResolveJFMPythonRoot(ApplicationConfig{}), Path(portable) / "python");
         std::optional<PythonGilAcquireScope> gil{std::in_place};
         const int status=PyRun_SimpleString(R"PY(
+import time
+_import_start = time.perf_counter()
 import json, math, sst_jfm
+print(f"JFM timing imports_ms={(time.perf_counter()-_import_start)*1000:.3f}", flush=True)
+def timed_fit(request, **kwargs):
+    start = time.perf_counter()
+    result = sst_jfm.fit(request, **kwargs)
+    elapsed = time.perf_counter() - start
+    print(f"JFM timing fit method={kwargs.get('method', 'lm')} samples={request.get('samples', 0)} "
+          f"objective={request.get('objective_mode', 'auto')} ms={elapsed*1000:.3f}", flush=True)
+    assert elapsed < 2., f"Tiny JFM fit took {elapsed:.3f}s"
+    return result
 q = dict(voltage_V=[.1+i*.02 for i in range(30)], temperature_K=300.,
          model_id="SD-0", parameters=dict(I0_A=1e-10,ideality_factor=1.5))
 q["current_A"]=[1e-10*math.exp(v/(1.5*1.380649e-23/1.602176634e-19*300.)) for v in q["voltage_V"]]
 for method in ("lm", "nm"):
-    r=sst_jfm.fit(q,method=method)
+    r=timed_fit(q,method=method)
     assert r["ok"], r
-    assert r["fit_method"] in (("LM", "LM→NM") if method == "lm" else ("NM",)), r
+    assert r["fit_method"] in (("LM", "LM\u2192NM") if method == "lm" else ("NM",)), r
     assert "I0_A" in r["parameters"] and "ideality_factor" in r["parameters"], r
     json.dumps(r,allow_nan=False)
 
-mc=sst_jfm.fit(dict(q,samples=2,noise_percent=0.,start_perturbation_percent=0.,
+mc=timed_fit(dict(q,samples=2,noise_percent=0.,start_perturbation_percent=0.,
                    fixed_parameters=["I0_A"],bounds={"ideality_factor":[.5,3.]}),method="lm")
 assert mc["ok"], mc
 assert mc["parameter_names"] == ["I0_A","ideality_factor"], mc
@@ -973,28 +1043,43 @@ for mode in ("signed_sigma","isc_shift"):
     light=dict(q,model_id="SD-0-I_ph",parameters=dict(I0_A=1e-10,ideality_factor=1.5,Iph_A=.03),objective_mode=mode,sigma_abs_A=1e-5)
     light["voltage_V"]=[-.1+i*.02 for i in range(45)]
     light["current_A"]=[1e-10*math.exp(v/(1.5*1.380649e-23/1.602176634e-19*300.))-.03 for v in light["voltage_V"]]
-    r=sst_jfm.fit(light)
+    r=timed_fit(light)
     assert r["ok"], r
     assert r["objective"]["mode"]==mode and r["objective"]["sigma_abs_A"]==1e-5, r
     json.dumps(r,allow_nan=False)
 json.dumps(mc,allow_nan=False)
+import pathlib, tempfile
+with tempfile.TemporaryDirectory(prefix="jfm-speed1-") as folder:
+    stored=timed_fit(dict(q,samples=2,save_samples=True,output_directory=folder,
+        export_samples_tsv_directory=str(pathlib.Path(folder)/"export")))
+    assert stored["ok"] and stored["sample_save_status"]=="saved", stored
+    assert (pathlib.Path(stored["sample_directory"])/"samples.h5").is_file(), stored
+    assert (pathlib.Path(folder)/"export/parameters.tsv").is_file()
+    assert (pathlib.Path(folder)/"export/noise.tsv").is_file()
+    json.dumps(stored,allow_nan=False)
+    assert stored["export_ok"], stored
+    assert timed_fit(dict(q,export_samples_tsv_directory=folder))["error"]["code"]=="jfm.fit.validation"
+    bad=pathlib.Path(folder)/"file"; bad.write_text("keep")
+    failed_export=timed_fit(dict(q,samples=2,export_samples_tsv_directory=str(bad)))
+    assert failed_export["ok"] and not failed_export["export_ok"], failed_export
+    assert len(failed_export["samples"])==2 and failed_export["sample_export_error"]["code"]=="jfm.mc.export", failed_export
 density_q=dict(q,parameters=dict(I0_A_per_cm2=1e-10,ideality_factor=1.5))
 density_q["current_density_A_per_cm2"]=density_q.pop("current_A")
-wrong_units=sst_jfm.fit(dict(density_q,sigma_abs_A=1e-6))
+wrong_units=timed_fit(dict(density_q,sigma_abs_A=1e-6))
 assert not wrong_units["ok"] and wrong_units["error"]["code"]=="jfm.fit.validation", wrong_units
-floor_density=sst_jfm.fit(dict(density_q,objective_mode="signed_sigma",sigma_abs_A_per_cm2=1e-6))
+floor_density=timed_fit(dict(density_q,objective_mode="signed_sigma",sigma_abs_A_per_cm2=1e-6))
 assert floor_density["ok"] and floor_density["objective"]["sigma_abs_A_per_cm2"]==1e-6, floor_density
 json.dumps(floor_density,allow_nan=False)
-density=sst_jfm.fit(dict(density_q,samples=2,noise_percent=0.,start_perturbation_percent=0.))
+density=timed_fit(dict(density_q,samples=2,noise_percent=0.,start_perturbation_percent=0.))
 assert density["ok"], density
 assert density["parameter_names"] == ["I0_A_per_cm2","ideality_factor"], density
 assert density["ideal_current_density_A_per_cm2"] == mc["ideal_current_A"], density
 assert "current_A" not in density and "noisy_current_A" not in density, density
 json.dumps(density,allow_nan=False)
 
-assert sst_jfm.fit(q,method="invalid")["error"]["code"] == "jfm.fit.validation"
+assert timed_fit(q,method="invalid")["error"]["code"] == "jfm.fit.validation"
 bad=dict(q,parameters=dict(I0=1e-10,A=1.5))
-assert sst_jfm.fit(bad)["error"]["code"] == "jfm.fit.validation"
+assert timed_fit(bad)["error"]["code"] == "jfm.fit.validation"
 
 )PY");
         EXPECT_EQ(status,0);
@@ -1003,7 +1088,7 @@ assert sst_jfm.fit(bad)["error"]["code"] == "jfm.fit.validation"
                 "import json, os, sys\n"
                 "sys.path.extend(json.loads(os.environ['SST_ROOT_PYTHON_PATHS']))\n"
                 "import pytest\n"
-                "pytest_result = pytest.main([os.environ['SST_RUN_PYTEST'], '-q', '-p', 'no:cacheprovider'])\n"
+                "pytest_result = pytest.main([os.environ['SST_RUN_PYTEST'], '-q', '-p', 'no:cacheprovider', '--durations=20'])\n"
                 "sys.stdout.flush(); sys.stderr.flush()\n"
                 "assert pytest_result == 0\n"), 0);
         gil.reset();
@@ -1132,5 +1217,262 @@ TEST(JFMUIFix, OwnerProjectMaterializesAllNumericDataWithoutPython) {
     auto context=MakeTestJobContext();MaterializeProjectDataJob job(bus,project.Value(),Path{"missing-python-root"});job.Execute(context);bus->ProcessQueue();
     EXPECT_EQ(records.size(),project->characteristics.size());EXPECT_TRUE(warnings.empty());
     for (const auto& curve:records) {ASSERT_TRUE(curve.data);EXPECT_GT(curve.data->voltage.size(),10u);}
+}
+}
+
+#include "IO/JFMRefresh.hpp"
+#include "App/JFMCommands.hpp"
+#include <fstream>
+namespace SST::Prototypes::JFM {
+namespace {
+struct RefreshTestDirectory {
+    std::filesystem::path root = FileSystem::TempDirectoryPath() / ("sst-jfm-refresh-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    RefreshTestDirectory() {
+        while (!std::filesystem::create_directory(root)) root += "-";
+    }
+    ~RefreshTestDirectory() {
+        std::error_code error;
+        std::filesystem::remove_all(root, error);
+        EXPECT_FALSE(error) << "Cannot clean refresh fixtures: " << error.message();
+    }
+};
+Path RefreshTestFile(const char* name) {
+    static const RefreshTestDirectory directory;
+    return Path::FromResolved(directory.root) / Path(name);
+}
+void WriteRefreshData(const Path& path,double scale=1) {
+    std::ofstream out(path.Native()); out<<"Voltage Current\n";
+    for (int i=0;i<48;++i) { const double v=0.02+0.7*i/47.; out<<v<<' '<<scale*EvaluateJFMCurrent("SD-0",v,300,{{"I0",1e-10},{"A",1.5}})<<'\n'; }
+}
+RefreshCompleted RefreshForTest(JFMProjectStateSnapshot state,bool force=false,std::vector<CharacteristicId> ids={}) {
+    auto bus=CreateRef<EventBus>(); RefreshCompleted result;
+    auto subscription=bus->Subscribe<RefreshCompleted>([&](const auto& event) { result=event; });
+    auto context=MakeTestJobContext();
+    JFMRefreshJob job(bus,1,std::move(state),std::move(ids),force,Path("Prototypes/JFM/python"));
+    job.Execute(context); bus->ProcessQueue(); return result;
+}
+JFMProjectStateSnapshot RefreshState(const Path& path) {
+    JFMPythonImportBridge importer(Path("Prototypes/JFM/python"));
+    auto data=importer.ImportFiles({path},{},{});
+    EXPECT_TRUE(data) << (data ? "" : data.Error().technicalDetails); if (!data || data->characteristics.empty()) return {};
+    auto c=std::move(data->characteristics.front()); c.info.id=1;
+    c.info.sourceFingerprint=ReadJFMSourceFingerprint(path);
+    JFMProjectStateSnapshot state; state.project.characteristics.push_back(c.info);
+    state.characteristicData[1]=CreateRef<const JFMCharacteristicData>(std::move(c.data)); return state;
+}
+}
+TEST(JFMRefreshTests, TemporaryDirectoriesArePrivateAndCleanedUp) {
+    std::filesystem::path firstRoot, secondRoot;
+    {
+        const RefreshTestDirectory first, second;
+        firstRoot = first.root; secondRoot = second.root;
+        EXPECT_NE(firstRoot, secondRoot);
+        EXPECT_TRUE(std::filesystem::equivalent(firstRoot.parent_path(), FileSystem::TempDirectoryPath()));
+        EXPECT_TRUE(std::filesystem::is_directory(secondRoot));
+        WriteRefreshData(Path::FromResolved(firstRoot / "cleanup.dat"));
+        EXPECT_TRUE(std::filesystem::is_regular_file(firstRoot / "cleanup.dat"));
+    }
+    EXPECT_FALSE(std::filesystem::exists(firstRoot));
+    EXPECT_FALSE(std::filesystem::exists(secondRoot));
+}
+TEST(JFMRefreshTests, SkipsUnchangedUnlessForcedAndDetectsSameSizeSameTimeEdit) {
+    auto path=RefreshTestFile("refresh_300K.dat"); WriteRefreshData(path);
+    auto state=RefreshState(path); ASSERT_EQ(state.project.characteristics.size(),1u);
+    auto skipped=RefreshForTest(state); EXPECT_EQ(skipped.skipped,1u); EXPECT_EQ(skipped.refreshed,0u);
+    auto forced=RefreshForTest(state,true); EXPECT_EQ(forced.refreshed,1u); EXPECT_TRUE(forced.warnings.empty());
+    const auto time=std::filesystem::last_write_time(path.Native());
+    std::string text,error; ASSERT_TRUE(TextFileIO::Load(path,text,error));
+    auto pos=text.find("e-"); ASSERT_NE(pos,std::string::npos); text[pos-1]=text[pos-1]=='1'?'2':'1';
+    ASSERT_TRUE(TextFileIO::Save(path,text,error)); std::filesystem::last_write_time(path.Native(),time);
+    auto changed=RefreshForTest(state); EXPECT_EQ(changed.refreshed,1u); EXPECT_EQ(changed.skipped,0u);
+}
+TEST(JFMRefreshTests, MultiSeriesKeepsSplitKeysAndPerSeriesState) {
+    const auto path=RefreshTestFile("multi_300K.dat");std::string error;
+    ASSERT_TRUE(TextFileIO::Save(path,"V;I_300K;I_310K\n0;1;2\n1;3;4\n",error));
+    JFMPythonImportBridge bridge(Path("Prototypes/JFM/python"));
+    auto imported=bridge.ImportFiles({path},{},{});ASSERT_TRUE(imported);ASSERT_EQ(imported->characteristics.size(),2u);
+    JFMProjectStateSnapshot state;
+    for(std::size_t i=0;i<2;++i) {
+        auto& c=imported->characteristics[i];c.info.id=i+1;
+        c.info.temperatureK=350+i;c.info.temperatureSource="manual";c.info.name="custom "+std::to_string(i);
+        state.project.characteristics.push_back(c.info);
+        state.characteristicData[i+1]=CreateRef<const JFMCharacteristicData>(std::move(c.data));
+    }
+    ASSERT_TRUE(TextFileIO::Save(path,"V;I_300K;I_310K\n0;5;6\n1;7;8\n",error));
+    auto refreshed=RefreshForTest(state,true);ASSERT_TRUE(refreshed.snapshot);EXPECT_EQ(refreshed.refreshed,2u);
+    EXPECT_EQ(refreshed.snapshot->characteristicData[1]->current,(std::vector<double>{5,7}));
+    EXPECT_EQ(refreshed.snapshot->characteristicData[2]->current,(std::vector<double>{6,8}));
+    for(std::size_t i=0;i<2;++i) {
+        const auto& c=refreshed.snapshot->project.characteristics[i];
+        EXPECT_EQ(c.sourceRecordKey,state.project.characteristics[i].sourceRecordKey);
+        EXPECT_EQ(c.temperatureK,350+i);EXPECT_EQ(c.name,"custom "+std::to_string(i));
+        EXPECT_EQ(c.importOptions.seriesLayout,"wide");
+    }
+}
+TEST(JFMRefreshTests, MissingAndChangedColumnsKeepOldDataWhileOthersContinue) {
+    auto good=RefreshTestFile("good_300K.dat"),missing=RefreshTestFile("missing_300K.dat");
+    WriteRefreshData(good); WriteRefreshData(missing);
+    auto state=RefreshState(good),other=RefreshState(missing); ASSERT_EQ(state.project.characteristics.size(),1u); ASSERT_EQ(other.project.characteristics.size(),1u);
+    other.project.characteristics.front().id=2;
+    state.project.characteristics.push_back(other.project.characteristics.front()); state.characteristicData[2]=other.characteristicData[1];
+    std::filesystem::remove(missing.Native()); WriteRefreshData(good,2);
+    auto result=RefreshForTest(state); ASSERT_TRUE(result.snapshot); EXPECT_EQ(result.refreshed,1u); ASSERT_EQ(result.warnings.size(),1u);
+    EXPECT_EQ(result.snapshot->characteristicData[2],state.characteristicData[2]);
+    EXPECT_FALSE(result.snapshot->project.characteristics[1].refreshWarning.empty());
+    std::ofstream out(good.Native()); out<<"Voltage [V]\tCurrent [A]\tExtra\n0 1 2\n1 2 3\n"; out.close();
+    auto layout=RefreshForTest(state,true,{1}); EXPECT_EQ(layout.refreshed,0u); EXPECT_EQ(layout.warnings.size(),1u);
+    EXPECT_EQ(layout.snapshot->characteristicData[1],state.characteristicData[1]);
+}
+TEST(JFMRefreshTests, DebounceRestartsForPartialWrites) {
+    auto path=RefreshTestFile("debounce.dat"); WriteRefreshData(path);
+    JFMFileDebounce watch; const auto now=JFMFileDebounce::Clock::now();
+    EXPECT_FALSE(watch.Poll(path,now)); EXPECT_FALSE(watch.Poll(path,now+std::chrono::milliseconds(900)));
+    WriteRefreshData(path,2); EXPECT_FALSE(watch.Poll(path,now+std::chrono::milliseconds(950)));
+    EXPECT_FALSE(watch.Poll(path,now+std::chrono::milliseconds(1500)));
+    EXPECT_TRUE(watch.Poll(path,now+std::chrono::milliseconds(1950)));
+    EXPECT_FALSE(watch.Poll(path,now+std::chrono::seconds(3)));
+}
+TEST(JFMRefreshTests, RefitPreservesModelRangeTemperatureAndExclusionsAndUndo) {
+#if DS_PYTHON_CAPI_AVAILABLE
+    auto runtime=EnsurePythonRuntimeForBridgeTests(); ASSERT_TRUE(runtime)<<runtime.Error().technicalDetails;
+    auto path=RefreshTestFile("fit_300K.dat"); WriteRefreshData(path);
+    auto state=RefreshState(path); ASSERT_EQ(state.project.characteristics.size(),1u);
+    auto& info=state.project.characteristics.front();
+    info.name="User name"; info.temperatureK=310; info.temperatureSource="manual"; info.metadata["arrhenius_excluded"]="true";
+    info.prefit=JFMPrefitState{}; info.prefit->modelId="SD-0"; info.prefit->status="completed";
+    info.prefit->manualLowerVoltage=0.1; info.prefit->manualUpperVoltage=0.6;
+    info.prefit->fitRange={0,40,0.1,0.6,"manual"}; info.fit=JFMFitState{}; info.fit->modelId="SD-0"; info.fit->status="completed"; info.fit->fitRange=info.prefit->fitRange;
+    info.lastFitSettings=JFMFitMonteCarloSettings{}; info.lastFitSettings->preferGpu=false;
+    state.fitCurves[1]=CreateRef<const JFMFitCurve>(JFMFitCurve{{0.1,0.6},{1,2}});
+    auto store=CreateRef<JFMWorkspaceStore>(); auto project=store->GetActiveProjectHandle();
+    ASSERT_TRUE(store->RestoreProjectState(project,state));
+    WriteRefreshData(path,2); auto result=RefreshForTest(state); ASSERT_TRUE(result.snapshot); ASSERT_EQ(result.refreshed,1u)<< (result.warnings.empty()?"":result.warnings.front());
+    const auto& updated=result.snapshot->project.characteristics.front();
+    EXPECT_EQ(updated.prefit->modelId,"SD-0"); EXPECT_EQ(updated.temperatureK,310); EXPECT_EQ(updated.temperatureSource,"manual");
+    EXPECT_EQ(updated.name,"User name"); EXPECT_EQ(updated.metadata.at("arrhenius_excluded"),"true");
+    EXPECT_DOUBLE_EQ(updated.fit->fitRange.lowerVoltage,0.1); EXPECT_DOUBLE_EQ(updated.fit->fitRange.upperVoltage,0.6);
+    EXPECT_NE(result.snapshot->fitCurves[1],state.fitCurves[1]);
+    auto command=CreateJFMProjectEditCommand(store,{project,"Refresh 1 characteristics",[snapshot=result.snapshot](JFMWorkspaceStore& target,ProjectHandle handle)->Result<void>{target.RestoreProjectState(handle,*snapshot);return {};},{}});
+    CommandContext ctx; ASSERT_TRUE(command->Execute(ctx)); ASSERT_TRUE(command->Undo(ctx));
+    EXPECT_EQ(store->FindCharacteristicRecord({project,1})->data,state.characteristicData[1]); EXPECT_EQ(store->GetFitCurve({project,1}),state.fitCurves[1]);
+    ASSERT_TRUE(command->Redo(ctx)); EXPECT_EQ(store->GetFitCurve({project,1}),result.snapshot->fitCurves[1]);
+    state.project.metadata["auto_refresh"]="true";
+    auto yaml=JFMProjectYamlSerializer::Serialize(state.project); ASSERT_TRUE(yaml);
+    auto loaded=JFMProjectYamlSerializer::Deserialize(*yaml); ASSERT_TRUE(loaded);
+    EXPECT_EQ(loaded->metadata.at("auto_refresh"),"true"); ASSERT_TRUE(loaded->characteristics.front().lastFitSettings);
+    EXPECT_FALSE(loaded->characteristics.front().lastFitSettings->preferGpu);
+    auto legacy=state;
+    legacy.project.characteristics.front().lastFitSettings.reset();
+    auto legacyResult=RefreshForTest(legacy,true);
+    EXPECT_EQ(legacyResult.refreshed,1u);
+    auto& mcInfo=state.project.characteristics.front();
+    mcInfo.monteCarlo=JFMMonteCarloState{}; mcInfo.monteCarlo->status="completed";
+    mcInfo.lastMonteCarloSettings=*mcInfo.lastFitSettings;
+    mcInfo.lastMonteCarloSettings->monteCarloSamples=8;
+    mcInfo.lastMonteCarloSettings->saveSamples=false;
+    auto mcResult=RefreshForTest(state,true);
+    ASSERT_EQ(mcResult.refreshed,1u)<<(mcResult.warnings.empty()?"":mcResult.warnings.front());
+    ASSERT_TRUE(mcResult.snapshot->monteCarloResults.contains(1));
+    EXPECT_EQ(mcResult.snapshot->monteCarloResults.at(1)->samples.size(),8u);
+#else
+    GTEST_SKIP()<<"Python unavailable";
+#endif
+}
+}
+
+#include "Core/Input/KeymapResolver.hpp"
+#include "Core/Input/ContextManager.hpp"
+#include "Core/Commands/CommandRegistry.hpp"
+namespace SST::Prototypes::JFM {
+TEST(JFMRefreshTests, RegisteredF5HasNoConflictsAndPythonUsesSameCommand) {
+    auto bus=CreateRef<EventBus>(); auto store=CreateRef<JFMWorkspaceStore>(); auto commands=CreateRef<CommandRegistry>();
+    auto keys=CreateRef<KeymapResolver>(); auto settings=CreateRef<JFMUserSettingsStore>(RefreshTestFile("settings"));
+    auto dialog=CreateRef<JFMImportDialogState>();
+    RegisterJFMRefreshCommands({bus,commands,keys,store,settings,dialog});
+    EXPECT_TRUE(keys->GetConflicts().empty());
+    ContextManager contexts; auto binding=keys->Resolve({KeyCode::F5,KeyModifiers::None},contexts);
+    ASSERT_TRUE(binding); EXPECT_EQ(binding->commandId,CommandID{JFMRefreshCommandId});
+    std::vector<RefreshRequested> requests; auto subscription=bus->Subscribe<RefreshRequested>([&](const auto& event){requests.push_back(event);});
+    CommandContext ctx;ctx.Set("characteristic_ids",std::vector<CharacteristicId>{42});ctx.Set("force",true);
+    ASSERT_TRUE(commands->Execute(CommandID{JFMRefreshCommandId},std::move(ctx)));bus->ProcessQueue();
+    ASSERT_EQ(requests.size(),1u);EXPECT_EQ(requests.front().ids,std::vector<CharacteristicId>{42});EXPECT_TRUE(requests.front().force);
+#if DS_PYTHON_CAPI_AVAILABLE
+    auto runtime=EnsurePythonRuntimeForBridgeTests();ASSERT_TRUE(runtime);
+    ConfigureJFMFitServices(commands,{});
+    {
+        PythonGilAcquireScope gil;
+        auto module=nanobind::module_::import_("sst_jfm");
+        auto result=module.attr("refresh")(nanobind::none(),true);
+        EXPECT_TRUE(nanobind::cast<bool>(result["ok"]));
+    }
+    bus->ProcessQueue();EXPECT_EQ(requests.size(),2u);
+    ConfigureJFMFitServices({},{});
+#endif
+}
+TEST(JFMRefreshTests, CancellationPublishesNothing) {
+    auto path=RefreshTestFile("cancel_300K.dat");WriteRefreshData(path);auto state=RefreshState(path);
+    auto bus=CreateRef<EventBus>();bool published=false;
+    auto subscription=bus->Subscribe<RefreshCompleted>([&](const auto&){published=true;});
+    JobContext ctx([](float,float){},[](const std::string&){},[](const std::string&){},[](JobLogLevel,const std::string&){},[]{return true;});
+    JFMRefreshJob job(bus,1,state,{},true,Path("Prototypes/JFM/python"));EXPECT_ANY_THROW(job.Execute(ctx));bus->ProcessQueue();EXPECT_FALSE(published);
+}
+TEST(JFMRefreshTests, PythonDetectAndImportSeriesUseSharedJob) {
+#if DS_PYTHON_CAPI_AVAILABLE
+    auto runtime=EnsurePythonRuntimeForBridgeTests();ASSERT_TRUE(runtime);
+    const auto path=RefreshTestFile("python_300K.dat");std::string error;
+    ASSERT_TRUE(TextFileIO::Save(path,"V;I_300K;I_310K\n0;1;2\n1;3;4\n",error));
+    PythonGilAcquireScope gil;
+    auto module=nanobind::module_::import_("sst_jfm");
+    auto detected=module.attr("detect_series")(path.Utf8());
+    EXPECT_EQ(nanobind::cast<std::string>(detected["layout"]),"wide");
+    auto imported=module.attr("import_series")(path.Utf8(),"wide",false,nanobind::dict{});
+    EXPECT_TRUE(nanobind::cast<bool>(imported["ok"]));
+    EXPECT_EQ(nanobind::len(nanobind::cast<nanobind::list>(imported["series"])),2u);
+#else
+    GTEST_SKIP()<<"Python unavailable";
+#endif
+}
+}
+
+#include "Core/Presentation/Panels/WindowWorkspace.hpp"
+#include "Core/Input/KeyBinding.hpp"
+#include <sst/plotlab/host/HostServices.hpp>
+#include "Core/Presentation/EditorLayer.hpp"
+namespace SST::Prototypes::JFM {
+TEST(JFMDockTests, JFMBindingsCoexistWithCoreSequencesAndKeepF5) {
+    PanelRegistry panels;
+    auto commands=CreateRef<CommandRegistry>(); auto keys=CreateRef<KeymapResolver>();
+    auto windows=CreateRef<WindowWorkspace>(panels);
+    ASSERT_TRUE(windows->Bind(commands,keys));
+    auto bus=CreateRef<EventBus>(); auto store=CreateRef<JFMWorkspaceStore>();
+    auto settings=CreateRef<JFMUserSettingsStore>(RefreshTestFile("dock-settings"));
+    auto dialog=CreateRef<JFMImportDialogState>();
+    RegisterJFMCommands({bus,commands,keys,store,settings,dialog});
+    auto jobs=CreateRef<JobSystem>(bus,1);EditorLayer editor;
+    ConfigurePlotHost(editor,{RefreshTestFile("plot-host").Native(),commands,{},jobs,keys,[]{return false;},[]{return false;}},bus);
+    ASSERT_TRUE(keys->RegisterBinding({"python.console.show",*ParseKeyChord("Ctrl+`"),CommandID{"python.console.show"}}));
+    EXPECT_TRUE(keys->GetConflicts().empty());
+    ContextManager contexts;
+    auto refresh=keys->Resolve(*ParseKeyChord("F5"),contexts);
+    ASSERT_TRUE(refresh); EXPECT_EQ(refresh->commandId,CommandID{JFMRefreshCommandId});
+    EXPECT_TRUE(keys->Resolve(*ParseKeyChord("Ctrl+N, Ctrl+P"),contexts));
+    EXPECT_TRUE(keys->Resolve(*ParseKeyChord("Ctrl+Shift+S, Ctrl+S"),contexts));
+    for(const auto* chord:{"Ctrl+E, Ctrl+N","Ctrl+E, Ctrl+P","Ctrl+1","Ctrl+9","Ctrl+J","Ctrl+Alt+J","Ctrl+Shift+J","Ctrl+`"}) EXPECT_TRUE(keys->Resolve(*ParseKeyChord(chord),contexts))<<chord;
+}
+}
+
+namespace SST::Prototypes::JFM {
+TEST(JFMDockTests, ConsoleRetainsVariablesAndCapturesErrorsThroughBinding) {
+#if DS_PYTHON_CAPI_AVAILABLE
+    ASSERT_TRUE(EnsurePythonRuntimeForBridgeTests());
+    nanobind::gil_scoped_acquire gil;
+    auto module=nanobind::module_::import_("sst_jfm");
+    module.attr("console")("jfmdock_value=40");
+    EXPECT_EQ(nanobind::cast<std::string>(module.attr("console")("jfmdock_value+2")),"42\n");
+    EXPECT_NE(nanobind::cast<std::string>(module.attr("console")("1/0")).find("ZeroDivisionError"),std::string::npos);
+#else
+    GTEST_SKIP()<<"Python embedding unavailable";
+#endif
 }
 }

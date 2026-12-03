@@ -16,10 +16,15 @@ namespace SST
     struct ImGuiLayout;
     struct WindowSnapshot
     {
+        struct DockNode { std::uint32_t id,parent,children[2]; int flags,axis; float x,y,width,height,refX,refY; };
+        std::vector<DockNode> dockTree;
         struct Item { Entry entry; WindowState state; };
         std::vector<Item> items;
         bool locked = false;
         WindowId active = 0;
+        std::array<bool, 3> zonePinned{true, true, true};
+        std::array<std::uint32_t, 4> zoneNodes{};
+        std::string activeWorkspace;
     };
 
     struct WindowLayout
@@ -27,6 +32,9 @@ namespace SST
         struct Item { Entry entry; WindowState state; std::any view; };
         std::vector<Item> items;
         bool locked = false;
+        std::array<bool,3> zonePinned{true,true,true};
+        std::array<std::uint32_t,4> zoneNodes{};
+        std::string activeWorkspace;
         WindowId active = 0;
     };
 
@@ -61,6 +69,7 @@ namespace SST
         { m_Factories[std::move(type)] = std::move(factory); }
         [[nodiscard]] bool IsLocked() const { return m_Locked; }
         void SetActive(WindowId id) { if (!m_FocusRequested) m_Active = id; }
+        [[nodiscard]] std::vector<std::uint32_t> MainGroups() const;
         void RenderMenu();
         void SetDefaultLayout(std::function<void()> reset) { m_DefaultLayout = std::move(reset); }
         // One startup check; saved user layouts change only through explicit Reset layout.
@@ -71,6 +80,18 @@ namespace SST
         void RemoveSettingsHandler();
         void FreezeSettings();
         void SetAvailableArea(float x, float y, float width, float height);
+        // Opt-in: existing applications retain their current docking until migrated.
+        void EnableDockZones() { m_Zones = true; }
+        bool HasDockZones() const { return m_Zones; }
+        static constexpr std::uint32_t MainDockId = 0x53535401;
+        void RenderDockZones();
+        void BuildDefaultDockZones();
+        std::uint32_t ZoneNode(DockZone zone) const;
+        DockZone ZoneOf(const EditorWindow &window) const;
+        bool IsZonePinned(DockZone zone) const;
+        bool PrepareAutoHide(EditorWindow &window);
+        void RegisterBuiltinWorkspace(std::string name, std::vector<WindowId> documents = {}, WindowId focus = 0, WindowAction arrangement = WindowAction::TileGrid, std::array<bool,3> pins = {true,true,true});
+        const std::string &ActiveWorkspace() const { return m_ActiveWorkspace; }
         [[nodiscard]] const std::string &LastError() const { return m_Error; }
 
     private:
@@ -83,9 +104,27 @@ namespace SST
         WeakRef<CommandRegistry> m_Commands;
         std::size_t m_CommandObserver = 0;
         bool m_Locked = false;
+        double m_LockNoticeUntil = 0;
+        double m_GroupNoticeUntil = 0;
         WindowId m_Active = 0;
         float m_X = 0, m_Y = 30, m_Width = 1280, m_Height = 690;
         std::map<std::string, std::pair<WindowLayout, Ref<const ImGuiLayout>>> m_Workspaces;
+        struct BuiltinWorkspace { std::vector<WindowId> documents; WindowId focus=0; WindowAction arrangement=WindowAction::TileGrid; std::array<bool,3> pins{true,true,true}; };
+        std::map<std::string, BuiltinWorkspace> m_Builtins;
+        std::string m_ActiveWorkspace;
+        std::string m_DefaultWorkspace;
+        bool m_Zones = false;
+        bool m_BuildZonesRequested = false;
+        std::optional<WindowAction> m_ArrangeRequested;
+        std::string m_LoadBuiltinRequested;
+        std::vector<WindowSnapshot::DockNode> m_RestoreDockTree;
+        std::array<std::uint32_t, 4> m_ZoneNodes{};
+        std::array<bool, 3> m_ZonePinned{true, true, true};
+        std::array<bool, 3> m_ZoneCollapsed{};
+        std::array<float, 3> m_ZoneExtent{260,260,180};
+        WindowId m_SlideOut = 0;
+        std::map<WindowId, DockZone> m_AutoHidden;
+        Result<void> ArrangeDocuments(WindowAction action);
         std::optional<WindowRequest> m_PendingClose;
         WindowId m_RenameId = 0;
         WindowId m_RenameOpenId = 0;

@@ -32,6 +32,7 @@
 #include "Presentation/Panels/TaskMonitorWindow.hpp"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 namespace SST
 {
@@ -236,6 +237,7 @@ namespace SST
 	{
 		initializePanelsIfNeeded();
 		m_Windows->InstallSettingsHandler();
+		m_Windows->RenderDockZones();
 		renderMenuBar();
 		renderSupportDialogs();
 		renderCommandPalettePopup();
@@ -244,6 +246,13 @@ namespace SST
 		for (const auto &entry : panels)
 			entry.panel->Render();
 		m_Windows->RenderOverlays();
+		if(const auto hint=Application::Get().GetKeySequenceHint();!hint.empty()) {
+			const auto *viewport=ImGui::GetMainViewport();
+			ImGui::SetNextWindowPos({viewport->WorkPos.x,viewport->WorkPos.y+viewport->WorkSize.y-ImGui::GetFrameHeight()});
+			ImGui::SetNextWindowSize({viewport->WorkSize.x,ImGui::GetFrameHeight()});
+			ImGui::Begin("##key-sequence-status",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoDocking|ImGuiWindowFlags_NoInputs);
+			ImGui::TextUnformatted(hint.c_str());ImGui::End();
+		}
 	}
 
 	void EditorLayer::initializePanelsIfNeeded()
@@ -323,6 +332,8 @@ namespace SST
 
 	void EditorLayer::handleFontShortcuts(Event &event)
 	{
+		if(Input::IsKeyDown(KeyCode::RightAlt) || !Application::Get().GetKeySequenceHint().empty())return;
+		if(ImGui::GetCurrentContext())if(auto *modal=ImGui::GetTopMostPopupModal();modal && std::string_view(modal->Name).starts_with("Edit shortcut"))return;
 		if (!HasModifier(Input::GetCurrentKeyModifiers(), KeyModifiers::Ctrl))
 			return;
 

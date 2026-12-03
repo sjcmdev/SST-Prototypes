@@ -14,6 +14,7 @@ RULES = {
     "text-json": r"\b(?:dump|Dump)\s*\(|\b(?:Json|json|nlohmann\s*::\s*json)\s*::\s*parse\s*\(",
     "text-yaml": r"\bYAML\s*::\s*(?:Load(?:File)?|Dump|Emitter|Node)\b|\bNode\s*\(",
     "text-stream": r"\b(?:std\s*::\s*)?(?:o|string)stringstream\b",
+    "text-style-codec": r"\b(?:Write|Read|Encode|Decode|Serialize|Deserialize)(?:Plot)?(?:Colou?r|Style)\w*\s*\(",
     "text-number": r"\bstd\s*::\s*sto[fdl]+\s*\(",
     "packed-result": r"\bPack\s*\(|\bPJson\s*[({]",
     "json-api": r"\b\w+_json\s*\(",
@@ -106,7 +107,9 @@ def self_test():
         assert check(root, config), "duplicating an allowed call must fail"
         for rule, sample in {"text-yaml": 'auto n=YAML::Load(text);',
                              "text-stream": 'std::ostringstream data;',
-                             "text-number": 'auto x=std::stod(text);',
+                             "text-style-codec": r"\b(?:Write|Read|Encode|Decode|Serialize|Deserialize)(?:Plot)?(?:Colou?r|Style)\w*\s*\(",
+    "text-number": 'auto x=std::stod(text);',
+                             "text-style-codec": 'context.Set("color", WritePlotColour(color)); auto c=ReadPlotColour(text);',
                              "packed-result": 'auto x=Pack(result);',
                              "json-api": 'run_batch_json(a,b);',
                              "python": 'nb::module_::import("solver");'}.items():
@@ -114,6 +117,16 @@ def self_test():
             assert any(h["rule"] == rule for h in inventory(root, config)), rule
         file.write_text('document.PythonTrusted();', encoding="utf-8")
         assert not inventory(root, config), "ordinary C++ Python-prefixed methods are not Python API calls"
+        file.write_text('context.Set("color", WritePlotColour(color));', encoding="utf-8")
+        other = root / "plot.cpp"
+        other.write_text('auto color = ReadPlotColour(record.color);', encoding="utf-8")
+        style_hits = inventory(root, config)
+        assert len(style_hits) == 2 and all(h["rule"] == "text-style-codec" for h in style_hits)
+        assert check(root, config), "cross-module style text must fail"
+        config["edges"] = [dict(h, reason="Self-test project codec / Python adapter edge") for h in style_hits]
+        assert not check(root, config), "explicit file/binding edges must pass"
+        config["edges"] = []
+        other.unlink()
         file.unlink()
         for name, prefix in (("SolverPython.cpp", ""), ("AdapterPython.hpp", ""),
                              ("module.cpp", "NB_MODULE(example, module) {}\n"),

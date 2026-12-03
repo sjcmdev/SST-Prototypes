@@ -22,8 +22,13 @@ namespace SST::Prototypes::JFM
         int iteration = 0;
         NLOHMANN_DEFINE_TYPE_INTRUSIVE(JFMMonteCarloCurveOptions, showIdeal, showNoisy, showFitted, showRejected, semiLog, singleIteration, iteration)
     };
+    struct JFMMonteCarloCurveCache {
+        std::weak_ptr<const JFMMonteCarloResult> result;
+        std::string model;double temperatureK=0;int iteration=-1;
+        std::vector<std::vector<double>> fitted,noisy;
+    };
     std::shared_ptr<sst::plotlab::GraphSnapshot> JFMMonteCarloCurvesSnapshot(const JFMMonteCarloResult&,
-        const JFMCharacteristicInfo&, const JFMMonteCarloCurveOptions&, std::array<double,2>);
+        const JFMCharacteristicInfo&, const JFMMonteCarloCurveOptions&, std::array<double,2>, std::size_t maxSamples=0);
 	class MonteCarloCurvesPanel final : public EditorWindow, public EventReceiver
 	{
 	public:
@@ -55,6 +60,7 @@ namespace SST::Prototypes::JFM
 		Ref<JFMWorkspaceStore> m_Store;
 		Ref<EventBus> m_EventBus;
 		std::vector<JFMCharacteristicRef> m_Plots;
+        std::map<std::pair<ProjectHandle,CharacteristicId>,JFMMonteCarloCurveCache> m_Caches;
         mutable std::map<ProjectHandle,JFMMonteCarloCurveOptions> m_Options;
         std::map<std::pair<ProjectHandle,CharacteristicId>, NativeGraphState> m_Views;
         mutable std::map<ProjectHandle, Ref<JFMPlotDocument>> m_ExportDocuments;

@@ -3,11 +3,12 @@
 #include "Presentation/Panels/CharacteristicDetailsPanel.hpp"
 
 #include <imgui.h>
+#include "Presentation/JFMLightWidgets.hpp"
 
 namespace SST::Prototypes::JFM
 {
 	CharacteristicDetailsPanel::CharacteristicDetailsPanel(Ref<JFMWorkspaceStore> store)
-		: EditorWindow("jfm.details", "Characteristic Details", true, {.duplicable = true}), m_Store(std::move(store))
+		: EditorWindow("jfm.details", "Characteristic Details", true, {.duplicable = true, .kind = PanelKind::Document, .home = DockZone::Main}), m_Store(std::move(store))
 	{
 	}
 
@@ -26,7 +27,8 @@ namespace SST::Prototypes::JFM
 			return;
 		}
 
-		const JFMCharacteristicInfo &info = selected->info;
+		RenderJFMLightMetrics(*selected);
+        const JFMCharacteristicInfo &info = selected->info;
 		ImGui::Text("Name: %s", info.name.c_str());
 		ImGui::Text("Source: %s", info.sourcePath.Utf8().c_str());
 		ImGui::Text("Parser: %s", info.parser.c_str());

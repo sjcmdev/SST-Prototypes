@@ -12,7 +12,7 @@ namespace SST
     public:
         explicit HostedEditorWindow(const std::string &legacyName, bool preserveIdentity = true, bool auxiliary = false)
             : EditorWindow("hosted." + legacyName.substr(legacyName.rfind("###") == std::string::npos ? 0 : legacyName.rfind("###")), legacyName.substr(0, legacyName.rfind("###")), true,
-                {.renamable = false, .auxiliary = auxiliary}), m_LegacyName(legacyName), m_PreserveIdentity(preserveIdentity) {}
+                {.renamable = false, .auxiliary = auxiliary, .kind = legacyName.find("jfm_") != std::string::npos || legacyName.starts_with("Arrhenius") ? PanelKind::Document : PanelKind::Tool, .home = legacyName == "Logging Panel" ? DockZone::Bottom : legacyName.find("jfm_") != std::string::npos || legacyName.starts_with("Arrhenius") ? DockZone::Main : DockZone::Left}), m_LegacyName(legacyName), m_PreserveIdentity(preserveIdentity) {}
         void SetLegacyName(const std::string &name)
         {
             m_LegacyName = name;

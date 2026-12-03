@@ -2,6 +2,9 @@
 #include "Core/ScientificRuntime/Python/OperationErrorJson.hpp"
 
 #include "IO/JFMPythonBindings.hpp"
+#include <sst/plotlab/host/PlotColours.hpp>
+#include "IO/JFMNativeDat.hpp"
+#include "IO/JFMImportJob.hpp"
 
 #include "Core/Logging/Logger.hpp"
 #include "Domain/JFMTypes.hpp"
@@ -10,6 +13,8 @@
 #include <cmath>
 #include "IO/JFMFitJobs.hpp"
 #include "Analysis/JFMFitEngine.hpp"
+#include "Analysis/JFMArrheniusAnalysis.hpp"
+#include "App/JFMCommands.hpp"
 #include "Events/JFMEvents.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
@@ -24,7 +29,7 @@ WeakRef<CommandRegistry> fitCommands;
 WeakRef<JobSystem> fitJobs;
 Ref<JobSystem> FitJobs() {
     if (auto jobs=fitJobs.lock()) return jobs;
-    static auto headless=CreateRef<JobSystem>(Ref<EventBus>{},1);
+    static auto headless=CreateRef<JobSystem>(Ref<EventBus>{},std::max(2u,std::thread::hardware_concurrency())-1);
     return headless;
 }
 Ref<CommandRegistry> FitCommands() {
@@ -85,6 +90,7 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
         settings.fitMethod = method; settings.preferGpu = request.value("backend", "cpu") == "cuda";
         if (request.value("backend", "cpu") != "cpu" && request.value("backend", "cpu") != "cuda")
             throw std::invalid_argument("backend must be cpu or cuda");
+        settings.useCpuWithGpu = request.value("use_cpu_with_gpu", true);
         settings.fitMaxIterations = settings.monteCarloMaxIterations = request.value("max_iterations", 2500);
         if (settings.fitMaxIterations < 1) throw std::invalid_argument("max_iterations must be positive");
         settings.monteCarloSamples = request.value("samples", 0);
@@ -98,7 +104,12 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
         if (!std::isfinite(settings.monteCarloNoisePercent) || settings.monteCarloNoisePercent < 0 || settings.monteCarloNoisePercent > 100
             || !std::isfinite(settings.monteCarloStartPerturbationPercent) || settings.monteCarloStartPerturbationPercent < 0 || settings.monteCarloStartPerturbationPercent > 1000)
             throw std::invalid_argument("noise_percent must be in [0, 100] and start_perturbation_percent in [0, 1000]");
-        settings.autoCalibrateGpuSimplexIterations = false; settings.saveSamples = false;
+        settings.autoCalibrateGpuSimplexIterations = false; settings.saveSamples = request.value("save_samples",false);
+        const auto exportDirectory=request.value("export_samples_tsv_directory",std::string{});
+        if (settings.monteCarloSamples==0 && (settings.saveSamples || !exportDirectory.empty()))
+            throw std::invalid_argument("MC sample persistence and export require samples > 0");
+        if (settings.saveSamples && request.value("output_directory",std::string{}).empty())
+            throw std::invalid_argument("save_samples requires output_directory");
         for (const auto &[name, bound] : request.value("bounds", Json::object()).items()) {
             if (std::find(names.begin(), names.end(), name) == names.end()) throw std::invalid_argument("Unknown bound parameter: "+name);
             const double lo = bound.at(0), hi = bound.at(1);
@@ -134,7 +145,9 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
                 {"lm_status", event.state.lmStatus}, {"backend", event.state.backend}, {"objective", objectiveJson(event.state.objective)}};
         });
         auto fitFailed = bus->Subscribe<FitFailed>(failed);
+        Ref<const JFMMonteCarloResult> completedSamples;
         auto mcDone = bus->Subscribe<MonteCarloCompleted>([&](const MonteCarloCompleted &event) {
+            completedSamples=event.result;
             const auto &mc=*event.result;
             Json samples = Json::array();
             for (std::size_t i = 0; i < mc.samples.size(); ++i) {
@@ -142,7 +155,7 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
                 samples.push_back({{"sample_id", i}, {"parameters", s.parameters}, {"chi_squared", s.chiSquared},
                     {"objective_chi_squared", s.objectiveChiSquared}, {"linear_points",s.linearPoints}, {"log_points",s.logPoints}, {"reduced_chi_squared", s.reducedChiSquared}, {"accepted", s.accepted}, {"converged", s.solverConverged},
                     {"solver_converged", s.solverConverged}, {"stop_reason", s.stopReason}, {"fit_method", s.fitMethod},
-                    {"lm_status", s.lmStatus}, {"flat_directions", s.flatDirections}, {"iterations", s.iterations}});
+                    {"lm_status", s.lmStatus}, {"flat_directions", s.flatDirections}, {"iterations", s.iterations}, {"sample_backend",s.usedGpu ? "cuda" : "cpu"}});
             }
             // Explicit Python output materializes curves only at the binding edge.
             Json noisy=Json::array();
@@ -154,7 +167,14 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
                 {"accepted_count", event.state.acceptedCount}, {"converged_count", event.state.convergedCount},
                 {"backend", event.state.backend}, {"warnings", event.state.warnings}, {"objective", objectiveJson(event.state.objective)},
                 {"sigma_current_A", mc.currentSigma}, {"free_parameter_count", mc.freeParameterCount},
-                {"fit_dof", static_cast<int>(mc.voltage.size())-mc.freeParameterCount}};
+                {"fit_dof", static_cast<int>(mc.voltage.size())-mc.freeParameterCount},
+                {"sample_save_status",event.state.sampleSaveStatus},{"sample_directory",event.state.outputPath.Utf8()}};
+        });
+        bool saveFinished=!settings.saveSamples;
+        auto saved=bus->Subscribe<MonteCarloSamplesSaved>([&](const auto& event) {
+            saveFinished=true; result["sample_save_status"]=event.status;
+            if (!event.error.empty()) result["sample_save_error"]=SST::PythonBoundary::Failure(
+                SST::MakeOperationError(event.status=="cancelled" ? ErrorCategory::Cancelled : ErrorCategory::IO,event.error,"JFM","jfm.mc.save"))["error"];
         });
         auto mcFailed = bus->Subscribe<MonteCarloFailed>(failed);
         Ref<IJob> job;
@@ -166,7 +186,7 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
             JFMFitState fit; fit.modelId = pre.modelId; fit.status = "completed"; fit.parameters = pre.parameters;
             if (!store->ApplyFitResult(ref, store->BeginFit(ref), fit, {})) throw std::runtime_error("Cannot initialize Monte Carlo fit");
             auto queue = CreateRef<JFMMonteCarloWorkQueue>();
-            const auto output = Path::FromResolved(std::filesystem::temp_directory_path()/"sst-jfm-headless");
+            const auto output = Path::FromResolved(std::filesystem::u8path(request.value("output_directory",(std::filesystem::temp_directory_path()/"sst-jfm-headless").string())));
             (void)queue->Enqueue({{ref, store->BeginMonteCarlo(ref), record, *record.info.prefit, fit, settings, output}});
             job = CreateRef<JFMMonteCarloJob>(bus, store, queue);
         }
@@ -202,6 +222,29 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         bus->ProcessQueue();
+        while (!saveFinished && settings.monteCarloSamples>0 && result.value("ok",false)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1)); bus->ProcessQueue();
+        }
+        if (!exportDirectory.empty() && completedSamples) {
+            auto exportId=CreateRef<JobId>(0);
+            CommandContext exportContext; exportContext.Set("jobs",jobs.get()); exportContext.Set("job_id",exportId);
+            Ref<IJob> exportJob=CreateRef<JFMMonteCarloSaveJob>(bus,ref,0,Path::FromResolved(std::filesystem::u8path(exportDirectory)),completedSamples,true,settings.monteCarloNoisePercent);
+            exportContext.Set("job",exportJob);
+            if (!commands->Execute(command,std::move(exportContext)) || !*exportId) throw std::runtime_error("MC export submission failed");
+            result["export_ok"]=true;
+            while (true) {
+                const auto status=jobs->GetJob(*exportId);
+                if (!status) throw std::runtime_error("MC export job disappeared");
+                if (status->status==JobStatus::Completed) break;
+                if (status->status==JobStatus::Failed || status->status==JobStatus::Cancelled) {
+                    auto error=SST::JobError(*status); error.code="jfm.mc.export";
+                    result["export_ok"]=false; result["sample_export_error"]=SST::PythonBoundary::Failure(error)["error"];
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            result["export_job_id"]=*exportId;
+        }
         if (result.is_null()) throw std::runtime_error("Fit job produced no result");
         result["project_id"] = project; result["characteristic_id"] = ref.characteristic; result["job_id"] = *id;
         return result;
@@ -219,6 +262,8 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
 #include "ScientificRuntime/Python/PythonInterpreter.hpp"
 
 #include <nanobind/nanobind.h>
+#include "Core/Presentation/PythonConsolePanel.hpp"
+#include <sst/plotlab/host/PlotTransferPython.hpp>
 #include "sst/plotlab/host/PlotEditingPython.hpp"
 #include "Presentation/JFMPlotDocument.hpp"
 #include <nanobind/stl/optional.h>
@@ -235,6 +280,115 @@ NB_MODULE(sst_jfm, module)
     SST::PlotEditingPython::Bind<SST::Prototypes::JFM::JFMPlotDocument>(module);
 	using namespace SST::Prototypes::JFM;
 	module.attr("schema_version") = JFMProjectSchemaVersion;
+    module.def("console",[](const std::string& source) {
+        auto jobs=FitJobs();auto commands=FitCommands();
+        auto job=SST::CreateRef<SST::ConsoleJob>();job->source=source;
+        const auto result=SST::SubmitPythonConsole(*commands,jobs,job);
+        if(!result)throw std::runtime_error(result.Error().userMessage);
+        const auto id=*result;
+        {nb::gil_scoped_release release;for(;;){auto state=jobs->TryGetStatus(id);if(!state || *state==SST::JobStatus::Completed || *state==SST::JobStatus::Failed || *state==SST::JobStatus::Cancelled)break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}}
+        const auto status=jobs->GetJob(id);if(!status || status->status!=SST::JobStatus::Completed)throw std::runtime_error(status?status->errorMessage:"Console job disappeared");
+        return job->output;
+    });
+    SST::PlotTransferPython::Bind(module,FitJobs,FitCommands);
+
+    nb::class_<JFMImportOptions>(module,"JFMImportOptions")
+        .def(nb::init<>())
+        .def_rw("series_layout",&JFMImportOptions::seriesLayout)
+        .def_rw("split_forward_reverse",&JFMImportOptions::splitForwardReverse)
+        .def_rw("series_temperatures_K",&JFMImportOptions::seriesTemperaturesK);
+    module.def("detect_series",[](const std::string& path) {
+        const auto result=ImportNativeDat({SST::Path{path}}, {}, {});
+        if(!result) throw std::runtime_error(result.Error().technicalDetails);
+        nb::dict detected; nb::list series;
+        for(const auto& curve:result->characteristics) {
+            nb::dict item;
+            item["key"]=curve.info.sourceRecordKey;item["label"]=curve.info.name;
+            item["temperature_K"]=nb::cast(curve.info.temperatureK);item["temperature_source"]=curve.info.temperatureSource;
+            item["direction"]=curve.info.sweep.direction;series.append(item);
+            detected["layout"]=curve.info.importOptions.seriesLayout;
+        }
+        detected["series"]=series;return detected;
+    },nb::arg("path"));
+    module.def("import_series",[](const std::string& path,const std::string& layout,bool split,
+                                  const std::unordered_map<std::string,double>& temperatures) {
+        auto bus=SST::CreateRef<SST::EventBus>();std::vector<JFMCharacteristicRecord> records;std::string failure;
+        auto completed=bus->Subscribe<ImportCompleted>([&](const auto& event){
+            records.insert(records.end(),event.characteristics.begin(),event.characteristics.end());
+        });
+        auto failed=bus->Subscribe<ImportFailed>([&](const auto& event){failure=event.error;});
+        JFMImportOptions options;options.seriesLayout=layout;options.splitForwardReverse=split;
+        for(const auto& [key,t]:temperatures) options.seriesTemperaturesK[path+"|"+key]=t;
+        auto jobs=FitJobs();auto commands=FitCommands();auto id=SST::CreateRef<SST::JobId>(0);
+        const SST::CommandID command{"jfm.import.headless"};
+        if(!commands->HasCommand(command)) {
+            auto registered=commands->Register({command,"Import JFM data","JFM","Import using the shared import job.",{},SST::CommandFlags::HiddenFromPalette | SST::CommandFlags::AsyncCapable},
+                [](SST::CommandContext& context) {
+                    return SST::CreateUnique<SubmitFitCommand>(**context.TryGet<SST::JobSystem*>("jobs"),*context.TryGet<SST::Ref<SST::IJob>>("job"),*context.TryGet<SST::Ref<SST::JobId>>("job_id"));
+                });
+            if(!registered) throw std::runtime_error(registered.Error().technicalDetails);
+        }
+        SST::CommandContext context;context.Set("jobs",jobs.get());context.Set("job_id",id);
+        SST::Ref<SST::IJob> job=SST::CreateRef<JFMImportJob>(bus,std::vector<SST::Path>{SST::Path{path}},SST::Path{},options);
+        context.Set("job",job);
+        {
+            nb::gil_scoped_release release;
+            if(!commands->Execute(command,std::move(context))) throw std::runtime_error("Import submission failed");
+            while(true) {
+                auto status=jobs->GetJob(*id);if(!status) throw std::runtime_error("Import job disappeared");
+                if(status->status==SST::JobStatus::Completed) break;
+                if(status->status==SST::JobStatus::Failed || status->status==SST::JobStatus::Cancelled) throw std::runtime_error("Import job failed");
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            bus->ProcessQueue();
+        }
+        nb::dict result;result["ok"]=failure.empty();result["error_code"]=failure.empty()?"":"jfm.import.failed";
+        result["error"]=failure;nb::list series;
+        for(const auto& record:records) {
+            nb::dict item;item["key"]=record.info.sourceRecordKey;item["name"]=record.info.name;
+            item["temperature_K"]=nb::cast(record.info.temperatureK);item["temperature_source"]=record.info.temperatureSource;
+            item["voltage_V"]=record.data->voltage;item["current_A"]=record.data->current;series.append(item);
+        }
+        result["series"]=series;return result;
+    },nb::arg("path"),nb::arg("layout")="auto",nb::arg("split_forward_reverse")=true,
+      nb::arg("temperatures_K")=std::unordered_map<std::string,double>{});
+    module.def("refresh", [](std::optional<std::vector<CharacteristicId>> selection,bool force) {
+        SST::CommandContext context;
+        if (selection) context.Set("characteristic_ids",std::move(*selection));
+        context.Set("force",force);
+        const auto result=FitCommands()->Execute(SST::CommandID{JFMRefreshCommandId},std::move(context));
+        nb::dict response; response["ok"]=static_cast<bool>(result);
+        if (!result) response["error_code"]="refresh_command_failed";
+        return response;
+    },nb::arg("selection")=nb::none(),nb::arg("force")=false);
+    module.def("set_temperature", [](ProjectHandle project, std::vector<CharacteristicId> ids, double kelvin) {
+        nb::dict response;
+        if (!std::isfinite(kelvin) || kelvin <= 0) { response["ok"]=false; response["error_code"]="invalid_temperature"; return response; }
+        SST::CommandContext context; context.Set("project", project); context.Set("characteristic_ids", std::move(ids)); context.Set("temperature_K", kelvin);
+        const auto result = FitCommands()->Execute(SST::CommandID{JFMSetTemperatureCommandId}, std::move(context));
+        response["ok"]=static_cast<bool>(result);
+        if (!result) response["error_code"]="temperature_command_failed";
+        return response;
+    }, nb::arg("project_id"), nb::arg("characteristic_ids"), nb::arg("temperature_K"));
+    module.def("light_metrics", [](std::vector<double> voltage, std::vector<double> current) {
+        JFMCharacteristicData data; data.voltage=std::move(voltage); data.current=std::move(current);
+        const auto m=AnalyzeJFMLight(data); nb::dict response; response["ok"]=static_cast<bool>(m);
+        if (!m) { response["error_code"]="light_metrics_unavailable"; return response; }
+        response["Voc_V"]=m->vocV; response["Isc_A"]=m->iscA; response["Pmax_W"]=m->pmaxW;
+        response["Vmp_V"]=m->vmpV; response["Imp_A"]=m->impA; response["FF"]=m->ff; return response;
+    }, nb::arg("voltage_V"), nb::arg("current_A"));
+    module.def("arrhenius_linear_fit", [](std::vector<double> x, std::vector<double> y, std::vector<double> sigma, std::vector<bool> excluded, const std::string &quantity) {
+        nb::dict response; response["ok"]=false;
+        if (x.size()!=y.size() || (!sigma.empty() && sigma.size()!=x.size()) || (!excluded.empty() && excluded.size()!=x.size()) ||
+            (quantity!="ln_I0" && quantity!="A_ln_I0" && quantity!="Voc")) { response["error_code"]="invalid_input"; return response; }
+        std::vector<JFMArrheniusPoint> points;
+        for (std::size_t n=0;n<x.size();++n) { JFMArrheniusPoint p; p.x=x[n]; p.y=y[n]; if (!sigma.empty()) p.uncertainty=sigma[n]; p.excluded=!excluded.empty() && excluded[n]; points.push_back(p); }
+        auto q=quantity=="Voc" ? JFMArrheniusQuantity::Voc : quantity=="ln_I0" ? JFMArrheniusQuantity::LnI0 : JFMArrheniusQuantity::ALnI0;
+        const auto f=FitJFMArrhenius(points,q);
+        if (!f) { response["error_code"]="insufficient_fit_points"; return response; }
+        response["ok"]=true; response["slope"]=f->slope; response["intercept"]=f->intercept; response["slope_std"]=f->slopeStd;
+        response["intercept_std"]=f->interceptStd; response["R_squared"]=f->rSquared; response["Ea_eV"]=f->eaEv; response["Ea_std_eV"]=f->eaStd; response["prefactor"]=f->prefactor; return response;
+    }, nb::arg("x_1000_per_K_or_T_K"), nb::arg("y"), nb::arg("sigma"), nb::arg("excluded"), nb::arg("quantity"));
     module.def("plot", [](nb::dict request) -> nb::object {
         auto json = nb::module_::import_("json");
         auto response = [&](const nlohmann::json &value) -> nb::object {
@@ -391,7 +545,26 @@ NB_MODULE(sst_jfm, module)
 		.def_rw("columns", &JFMCharacteristicInfo::columns)
 		.def_rw("sweep", &JFMCharacteristicInfo::sweep)
 		.def_rw("qc", &JFMCharacteristicInfo::qc)
-		.def_rw("metadata", &JFMCharacteristicInfo::metadata);
+		.def_prop_rw("plot_color",
+            [](const JFMCharacteristicInfo &info) { return info.plotColor; },
+            [](JFMCharacteristicInfo &info, std::optional<sst::ui::plot::Color> color) {
+                if (color) sst::ui::plot::ValidatePalette({*color});
+                info.plotColor = color;
+            })
+        .def_prop_rw("metadata",
+            [](const JFMCharacteristicInfo &info) {
+                auto metadata = info.metadata;
+                if (info.plotColor) metadata["plot_color"] = SST::WritePlotColour(*info.plotColor);
+                return metadata;
+            },
+            [](JFMCharacteristicInfo &info, std::unordered_map<std::string, std::string> metadata) {
+                info.plotColor.reset();
+                if (const auto it = metadata.find("plot_color"); it != metadata.end()) {
+                    info.plotColor = SST::ReadPlotColour(it->second);
+                    metadata.erase(it);
+                }
+                info.metadata = std::move(metadata);
+            });
 
 	nb::class_<JFMCharacteristicData>(module, "JFMCharacteristicData")
 		.def(nb::init<>())
@@ -447,3 +620,10 @@ namespace SST::Prototypes::JFM
 #endif
 	}
 } // namespace SST::Prototypes::JFM
+
+namespace SST::Prototypes::JFM {
+SST::PlotExportRequest MakeJFMPlotExportRequest(std::shared_ptr<const sst::plotlab::GraphSnapshot> snapshot,
+    const std::filesystem::path& path,const std::string& format,double dpi,JFMPlotSize size) {
+    return SST::MakePlotExportRequest(std::move(snapshot),path,format,dpi,size);
+}
+}

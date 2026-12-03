@@ -56,7 +56,7 @@ namespace SST::Prototypes::JFM
 			sst::ui::plot::RenderSeries({label, {x.data(), y.data(), x.size()}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(spec)});
 		}
         template<class Emit> void VisitCurves(const JFMMonteCarloResult& result, const JFMCharacteristicInfo& info,
-            const JFMMonteCarloCurveOptions& options, bool previous, Emit emit, std::size_t maxSamples=0) {
+            const JFMMonteCarloCurveOptions& options, bool previous, Emit emit, std::size_t maxSamples=0, JFMMonteCarloCurveCache* cache=nullptr) {
             const auto pointCount = result.voltage.size();
             if (!pointCount) return;
             const auto sampleCount = result.noiseSeed ? result.samples.size() : std::min(result.samples.size(), result.noisyCurrent.size()/pointCount);
@@ -72,10 +72,12 @@ namespace SST::Prototypes::JFM
 
 				const std::size_t first = options.singleIteration ? std::min(static_cast<std::size_t>(std::max(0,options.iteration)),sampleCount-1) : 0;
                 const std::size_t drawCount=options.singleIteration?1:maxSamples?std::min(sampleCount,maxSamples):sampleCount;
+                if(cache){cache->fitted.resize(drawCount);cache->noisy.resize(drawCount);}
+                bool noisyLegend=false, fittedLegend=false;
                 for (std::size_t preview=0;preview<drawCount;++preview)
                 {
                     const auto sampleIndex=options.singleIteration?first:drawCount>1?preview*(sampleCount-1)/(drawCount-1):0;
-                    const bool rejected = !result.samples[sampleIndex].converged;
+                    const bool rejected = !result.samples[sampleIndex].accepted;
                     if (rejected && !options.showRejected) continue;
 					if (options.showNoisy)
 					{
@@ -83,24 +85,30 @@ namespace SST::Prototypes::JFM
 						spec.LineColor = ImVec4(1.0, 0.0f, 0.0f, rejected ? 0.06f : options.singleIteration ? 0.9f : 0.18f);
 						if (previous) spec.LineColor.w *= 0.45f;
 						spec.LineWeight = 2.0f;
-						spec.Flags = ImPlotItemFlags_NoLegend;
-						const std::string label = "##mc_noisy_" + std::to_string(sampleIndex);
+						spec.Flags = noisyLegend ? ImPlotItemFlags_NoLegend : ImPlotItemFlags_None;
+                        const std::string label = noisyLegend ? "##mc_noisy_" + std::to_string(sampleIndex) : "Noisy";
+                        noisyLegend = true;
                         if(sampleIndex<result.noisyCurrent.size()/pointCount)
                             emit(label.c_str(),result.voltage,result.noisyCurrent.data()+sampleIndex*pointCount,pointCount,spec,options.semiLog);
                         else {
-                            const auto curve=JFMMonteCarloNoisyCurve(result,sampleIndex);
+                            auto transient=cache?std::vector<double>{}:JFMMonteCarloNoisyCurve(result,sampleIndex);
+                            auto& curve=cache?cache->noisy[preview]:transient;
+                            if(curve.empty())curve=JFMMonteCarloNoisyCurve(result,sampleIndex);
                             emit(label.c_str(),result.voltage,curve.data(),curve.size(),spec,options.semiLog);
                         }
 					}
 					if (options.showFitted)
 					{
-						std::vector<double> fitted = FitCurveForSample(result, result.samples[sampleIndex], info.monteCarlo ? info.monteCarlo->modelId : "SD-RsRsh", info.temperatureK.value_or(300.0));
+						std::vector<double> transient;
+                        auto& fitted=cache?cache->fitted[preview]:transient;
+                        if(fitted.empty()) fitted=FitCurveForSample(result,result.samples[sampleIndex],info.monteCarlo?info.monteCarlo->modelId:"SD-RsRsh",info.temperatureK.value_or(300.0));
 						ImPlotSpec spec;
 						spec.LineColor = ImVec4(0.10f, 0.56f, 1.0f, rejected ? 0.08f : options.singleIteration ? 1.0f : 0.28f);
 						if (previous) spec.LineColor.w *= 0.45f;
 						spec.LineWeight = 2.5;
-						spec.Flags = ImPlotItemFlags_NoLegend;
-						const std::string label = "##mc_fit_" + std::to_string(sampleIndex);
+						spec.Flags = fittedLegend ? ImPlotItemFlags_NoLegend : ImPlotItemFlags_None;
+                        const std::string label = fittedLegend ? "##mc_fit_" + std::to_string(sampleIndex) : "Fitted";
+                        fittedLegend = true;
 						emit(label.c_str(), result.voltage, fitted.data(), std::min(pointCount, fitted.size()), spec, options.semiLog);
 					}
 				}
@@ -109,17 +117,17 @@ namespace SST::Prototypes::JFM
 	}
 
     std::shared_ptr<sst::plotlab::GraphSnapshot> JFMMonteCarloCurvesSnapshot(const JFMMonteCarloResult& result,
-        const JFMCharacteristicInfo& info,const JFMMonteCarloCurveOptions& options,std::array<double,2> size) {
+        const JFMCharacteristicInfo& info,const JFMMonteCarloCurveOptions& options,std::array<double,2> size,std::size_t maxSamples) {
         auto snapshot=std::make_shared<sst::plotlab::GraphSnapshot>();snapshot->widthMm=size[0];snapshot->heightMm=size[1];
         const bool previous=info.monteCarlo && info.monteCarlo->status=="running";
         VisitCurves(result,info,options,previous,[&](const char* label,const std::vector<double>& voltage,const double* current,std::size_t count,ImPlotSpec spec,bool semiLog) {
             AppendNativeSeries(*snapshot,{label,{voltage.data(),current,std::min(count,voltage.size())},sst::ui::plot::SeriesKind::Line,sst::ui::plot::FromImPlotStyle(spec)},semiLog);
-        });
+        },maxSamples);
         return snapshot;
     }
 
 	MonteCarloCurvesPanel::MonteCarloCurvesPanel(Ref<JFMWorkspaceStore> store, Ref<EventBus> eventBus, std::string title, bool visibleByDefault)
-		: EditorWindow("jfm.mc-curves", std::move(title), visibleByDefault, {.duplicable = true}),
+		: EditorWindow("jfm.mc-curves", std::move(title), visibleByDefault, {.duplicable = true,.kind=PanelKind::Document,.home=DockZone::Main}),
 		  m_Store(std::move(store)),
 		  m_EventBus(std::move(eventBus))
 	{
@@ -168,8 +176,7 @@ namespace SST::Prototypes::JFM
 				AddPlot({project, id});
 		}
 		ImGui::SameLine();
-		if (ImGui::Button("Clear"))
-			m_Plots.clear();
+		if (ImGui::Button("Clear")) {m_Plots.clear();m_Caches.clear();}
         if (ImGui::BeginTable("##curve_controls", 2, ImGuiTableFlags_SizingFixedFit))
         {
             const std::pair<const char *, bool *> controls[] = {
@@ -203,7 +210,17 @@ namespace SST::Prototypes::JFM
             const auto converged = std::count_if(result->samples.begin(), result->samples.end(), [](const auto &s) { return s.solverConverged; });
             const bool previous = record->info.monteCarlo && record->info.monteCarlo->status == "running";
             ImGui::TextDisabled("%s", previous ? "MC running - showing previous result" : "MC result");
-            ImGui::Text("%s: %d/%d accepted, %d converged", record->info.name.c_str(), static_cast<int>(accepted), static_cast<int>(result->samples.size()), static_cast<int>(converged));
+            if (record->info.monteCarlo) {
+                const auto& state=*record->info.monteCarlo;
+                ImGui::Text("Samples: %s", state.sampleSaveStatus.c_str());
+                if (!state.sampleSaveError.empty()) ImGui::TextWrapped("%s", state.sampleSaveError.c_str());
+            }
+            ImGui::Text("%s: %d/%d accepted", record->info.name.c_str(), static_cast<int>(accepted), static_cast<int>(result->samples.size()));
+            const double convergencePercent = 100.0 * converged / result->samples.size();
+            if (convergencePercent < 50.0) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, .65f, .2f, 1.f));
+            ImGui::Text("Solver converged: %d/%d (%.1f%%)", static_cast<int>(converged), static_cast<int>(result->samples.size()), convergencePercent);
+            if (convergencePercent < 50.0) ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Solver convergence is separate from accepted finite samples. Below 50%%: review the stop reasons and fit method.");
 			std::map<std::string, int> reasons;
             int fallback = 0, flat = 0;
             for (const auto &s : result->samples) { ++reasons[s.stopReason]; fallback += s.fitMethod == "LM→NM"; flat += s.flatDirections; }
@@ -219,6 +236,9 @@ namespace SST::Prototypes::JFM
 			if (sampleCount == 0)
 				continue;
 			options.iteration = std::clamp(options.iteration, 0, static_cast<int>(sampleCount - 1));
+            const auto previewCount=std::min(sampleCount,std::size_t{256});
+            if (!options.singleIteration && previewCount<sampleCount)
+                ImGui::TextDisabled("Preview: %zu / %zu evenly spaced samples. Use Single iteration to inspect any sample.",previewCount,sampleCount);
 			if (options.singleIteration)
 			{
 				ImGui::SetNextItemWidth(-1.0f);
@@ -240,18 +260,20 @@ namespace SST::Prototypes::JFM
                 ApplyNativeGraphState(view);
                 BeginNativeGraphScene(view);
 
-                VisitCurves(*result,record->info,options,previous,PlotCurrent,256);
+                auto& cache=m_Caches[{ref.project,ref.characteristic}];
+                const auto model=record->info.monteCarlo?record->info.monteCarlo->modelId:"SD-RsRsh";
+                const auto iteration=options.singleIteration?options.iteration:-1;
+                if(cache.result.lock()!=result || cache.model!=model || cache.temperatureK!=*record->info.temperatureK || cache.iteration!=iteration)
+                    cache={result,model,*record->info.temperatureK,iteration};
+                VisitCurves(*result,record->info,options,previous,PlotCurrent,256,&cache);
                 const auto document=ExportDocument(ref.project);
                 auto source=EngineGraphExportSource(document->engine,document->graph);
                 source.clearView=[owner=WeakRef<int>(m_Lifetime),this] {
                     if(owner.expired())throw std::invalid_argument("MC curves window is closed");
                     (void)ClearProjectViewSettings();
                 };
-                const auto data=[store=WeakRef<JFMWorkspaceStore>(m_Store),ref,options=options](std::array<double,2> size) {
-                    const auto owner=store.lock();if(!owner)throw std::invalid_argument("Project is closed");
-                    const auto result=owner->GetMonteCarloResult(ref);const auto record=owner->FindCharacteristicRecord(ref);
-                    if(!result || !record)throw std::invalid_argument("Monte Carlo result is unavailable");
-                    return JFMMonteCarloCurvesSnapshot(*result,record->info,options,size);
+                const auto data=[result,info=record->info,options](std::array<double,2> size) {
+                    return JFMMonteCarloCurvesSnapshot(*result,info,options,size,256);
                 };
                 NativeGraphContext(title.c_str(),view,std::move(source),data);
 				EndNativeGraphScene(view);

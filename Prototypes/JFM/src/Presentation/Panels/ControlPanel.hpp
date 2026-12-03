@@ -33,7 +33,9 @@ namespace SST::Prototypes::JFM
         void OnContentSkipped() override;
 
 	private:
-		void Execute(const char *commandId, CommandContext context = {}) const;
+		float m_TemperatureK = 300.0f;
+        bool m_TemperatureHeld = false;
+        void Execute(const char *commandId, CommandContext context = {}) const;
 		void FinishRangeUndoGroup(bool cancel = false);
 		void FinishTunedUndoGroup(bool cancel = false);
 		void ResetTuning(ProjectHandle project, const std::vector<CharacteristicId> &ids);
@@ -61,6 +63,9 @@ namespace SST::Prototypes::JFM
 		std::string m_TunedAutoFixedParameter;
 		bool m_TunedAutoFixedWasFree = false;
 		bool m_HidePrefitParameters = false;
+		ProjectHandle m_ColorDraftProject = InvalidProjectHandle;
+		std::vector<CharacteristicId> m_ColorDraftIds;
+		std::optional<sst::ui::plot::Color> m_ColorDraftSource;
 		std::array<float, 4> m_ColorDraft = {0.95f, 0.45f, 0.08f, 1.0f};
 	};
 } // namespace SST::Prototypes::JFM

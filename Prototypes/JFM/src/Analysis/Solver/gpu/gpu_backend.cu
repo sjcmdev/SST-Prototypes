@@ -54,39 +54,6 @@ struct GpuSimplexTraceResult
     int iteration = 0;
 };
 
-__device__ __forceinline__ uint64_t splitmix64(uint64_t value)
-{
-    value += 0x9E3779B97F4A7C15ULL;
-    value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    value = (value ^ (value >> 27)) * 0x94D049BB133111EBULL;
-    return value ^ (value >> 31);
-}
-
-__host__ __device__ __forceinline__ double unitFromBits(uint64_t bits)
-{
-    return ((bits >> 11) + 1.0) * (1.0 / 9007199254740993.0);
-}
-
-__host__ __device__ __forceinline__ double deterministicNormal(uint64_t seed, int index)
-{
-    const uint64_t base = seed + static_cast<uint64_t>(index) * 0x9E3779B97F4A7C15ULL;
-#ifdef __CUDA_ARCH__
-    const double u1 = unitFromBits(splitmix64(base));
-    const double u2 = unitFromBits(splitmix64(base + 0xD1B54A32D192ED03ULL));
-    return sqrt(-2.0 * log(u1)) * cos(6.28318530717958647692 * u2);
-#else
-    auto splitmix64Host = [](uint64_t value) {
-        value += 0x9E3779B97F4A7C15ULL;
-        value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ULL;
-        value = (value ^ (value >> 27)) * 0x94D049BB133111EBULL;
-        return value ^ (value >> 31);
-    };
-    const double u1 = unitFromBits(splitmix64Host(base));
-    const double u2 = unitFromBits(splitmix64Host(base + 0xD1B54A32D192ED03ULL));
-    return std::sqrt(-2.0 * std::log(u1)) * std::cos(6.28318530717958647692 * u2);
-#endif
-}
-
 __global__ void validateLambertWKernel(const double* inputs, double* outputs, double* residuals, int count)
 {
     const int index = blockIdx.x * blockDim.x + threadIdx.x;
@@ -121,7 +88,7 @@ __global__ void addPercentNoiseKernel(const double* input, double* output, doubl
     if (index >= count)
         return;
     const double noise = input[index] * noise_pct / 100.0;
-    output[index] = input[index] + deterministicNormal(seed, index) * noise;
+    output[index] = input[index] + lm::normal(seed, 0, index) * noise;
 }
 
 __global__ void addPercentNoiseMcKernel(
@@ -130,7 +97,7 @@ __global__ void addPercentNoiseMcKernel(
     double* output,
     uint64_t seed,
     int point_count,
-    int sample_count)
+    int sample_count, int sample_offset)
 {
     const int index = blockIdx.x * blockDim.x + threadIdx.x;
     const int total = point_count * sample_count;
@@ -138,7 +105,7 @@ __global__ void addPercentNoiseMcKernel(
         return;
     const int sample = index / point_count;
     const int point = index - sample * point_count;
-    output[index] = input[point] + deterministicNormal(seed + static_cast<uint64_t>(sample) * 0xD1B54A32D192ED03ULL, point) * sigma[point];
+    output[index] = input[point] + lm::normal(seed, sample_offset+sample, point) * sigma[point];
 }
 
 __device__ __forceinline__ void buildFullParams_d(const GpuParamLayout& layout, const double* free_values, double* full)
@@ -596,7 +563,7 @@ __global__ void simplexOneStepKernel(
 
 __global__ void sharedFitKernel(GpuModelType model, GpuParamLayout layout, GpuNmConfig config,
     const double* voltages, const double* measured, const double* reference_current,
-    int point_count, int sample_count, uint64_t seed, double perturb, double noise, bool use_lm, GpuMcResult* result)
+    int point_count, int sample_count, uint64_t seed, double perturb, double noise, bool use_lm, int sample_offset, GpuMcResult* result)
 {
     const int run = blockIdx.x*blockDim.x+threadIdx.x;
     if (run >= sample_count) return;
@@ -604,7 +571,7 @@ __global__ void sharedFitKernel(GpuModelType model, GpuParamLayout layout, GpuNm
     // The whole result is copied to the host, including padding and unused fields.
     memset(&out, 0, sizeof(out));
     const auto fit = lm::fitSample(model, layout, config, voltages, measured+size_t(run)*point_count,
-        point_count, seed, run, perturb, use_lm);
+        point_count, seed, sample_offset+run, perturb, use_lm);
     for (int j = 0; j < layout.n_free; ++j) out.best_free_params[j] = fit.result.p[j];
     double full[8]; lm::full(layout, fit.result.p, full);
     double chi = 0;
@@ -653,16 +620,7 @@ __global__ void simplexFullKernel(
     const int n_vertices = n_free + 1;
     int iteration = 0;
 
-    for (int j = 0; j < n_free; ++j)
-    {
-        const double start = layout.fixed_values[layout.free_to_total[j]];
-        const double scale = fabs(start) > 1.0e-300
-            ? fabs(start)
-            : fmax((layout.max_bounds[j] - layout.min_bounds[j]) * 1.0e-12, 1.0e-15);
-        const uint64_t bits = splitmix64(start_seed + static_cast<uint64_t>(run) * 0xD1B54A32D192ED03ULL + static_cast<uint64_t>(j));
-        const double centered = unitFromBits(bits) * 2.0 - 1.0;
-        vertices[0][j] = fmin(fmax(start + centered * start_perturbation_pct * 0.01 * scale, layout.min_bounds[j]), layout.max_bounds[j]);
-    }
+    lm::start(layout, start_seed, run, start_perturbation_pct, vertices[0]);
     initSimplexFromStart_d(model, layout, vertices[0], voltages, measured_run, sigma, point_count, vertices, chi2);
 
 
@@ -1215,7 +1173,7 @@ GpuNumericValidationResult gpuValidateNoise()
     std::vector<double> expected(count);
     std::vector<double> output(count);
     for (int i = 0; i < count; ++i)
-        expected[i] = input[i] + deterministicNormal(seed, i) * (input[i] * noisePct / 100.0);
+        expected[i] = input[i] + lm::normal(seed, 0, i) * (input[i] * noisePct / 100.0);
 
     double* deviceInput = nullptr;
     double* deviceOutput = nullptr;
@@ -1462,7 +1420,7 @@ GpuSimplexParityReport gpuValidateSimplexParityTrace()
         voltages[i] = -0.5 + 1.2 * static_cast<double>(i) / static_cast<double>(pointCount - 1);
         trueCurrent[i] = evaluateDiodeIV4(voltages[i], trueParams, 300.0);
         const double noiseAmplitude = trueCurrent[i] * noisePct / 100.0;
-        measured[i] = trueCurrent[i] + deterministicNormal(noiseSeed, i) * noiseAmplitude;
+        measured[i] = trueCurrent[i] + lm::normal(noiseSeed, 0, i) * noiseAmplitude;
         sigma[i] = std::max(std::abs(noiseAmplitude), 1e-30);
     }
 
@@ -1657,7 +1615,8 @@ GpuMonteCarloOutput gpuRunMonteCarlo(const GpuMonteCarloRequest& request)
         output.message = device.message;
         return output;
     }
-    if (request.n_samples <= 0 || request.noisy_samples < 0 || request.noisy_samples > request.n_samples)
+    if (request.n_samples <= 0 || request.sample_offset < 0 ||
+        request.sample_offset > INT_MAX-(request.n_samples-1) || request.noisy_samples < 0 || request.noisy_samples > request.n_samples)
     {
         output.message = "GPU MC: invalid sample or retained curve count";
         return output;
@@ -1732,7 +1691,7 @@ GpuMonteCarloOutput gpuRunMonteCarlo(const GpuMonteCarloRequest& request)
         for (int run = 0; run < sampleCount; ++run)
             for (int i = 0; i < pointCount; ++i)
                 measured[size_t(run)*pointCount+i] = request.true_current[i] +
-                    lm::normal(request.noise_seed+uint64_t(run)*0xD1B54A32D192ED03ULL, i)*noiseAmplitude[i];
+                    lm::normal(request.noise_seed, request.sample_offset+run, i)*noiseAmplitude[i];
         error = cudaMemcpy(deviceNoisy, measured.data(), noisyBytes, cudaMemcpyHostToDevice);
         if (error != cudaSuccess) goto cuda_failure;
         if (request.noisy_samples) {
@@ -1746,7 +1705,7 @@ GpuMonteCarloOutput gpuRunMonteCarlo(const GpuMonteCarloRequest& request)
     auto layout = request.layout; layout.point_sigma = deviceSigma;
     sharedFitKernel<<<1+(sampleCount-1)/128, 128>>>(request.model_type, layout, request.nm_config,
         deviceVoltages, deviceNoisy, deviceTrueCurrent, pointCount, sampleCount, request.noise_seed,
-        request.start_perturbation_pct, noiseFactor, request.use_lm, deviceResults);
+        request.start_perturbation_pct, noiseFactor, request.use_lm, request.sample_offset, deviceResults);
     }
     error = cudaGetLastError();
     if (error != cudaSuccess)

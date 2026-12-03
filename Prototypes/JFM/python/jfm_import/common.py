@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
+import math
 from typing import Any
 
 import numpy as np
@@ -227,6 +228,27 @@ def make_curve(
     if extra_metadata:
         metadata.update(extra_metadata)
     add_custom_variables(metadata, options)
+    custom_values = [(str(rule.get("name") or "").strip(), metadata.get(str(rule.get("name") or "").strip()))
+                     for rule in options.custom_variables if isinstance(rule, dict)]
+    for name, custom_value in custom_values:
+        if not name or name not in metadata:
+            continue
+        metadata[f"variable_source.{name}"] = "custom"
+        if name in ("T", "temperature_K"):
+            raw = str(custom_value).strip().removesuffix("K").strip().replace(",", ".")
+            try:
+                resolved = float(raw)
+            except ValueError as exc:
+                # Legacy T labels may be text when the physical temperature is already known.
+                if name == "T" and temperature is not None and math.isfinite(temperature) and temperature > 0:
+                    continue
+                raise ValueError(f"Invalid custom temperature {metadata[name]!r}") from exc
+            if not math.isfinite(resolved) or resolved <= 0:
+                raise ValueError(f"Invalid custom temperature {metadata[name]!r}")
+            metadata["T"] = metadata["temperature_K"] = resolved
+            metadata["temperature_source"] = "custom"
+            metadata["variable_source.T"] = metadata["variable_source.temperature_K"] = "custom"
+            all_warnings = [w for w in all_warnings if w != "temperature_missing"]
     short_name = build_curve_name(metadata, options.short_name_pattern, options.user_overrides)
     if options.short_name_pattern and short_name:
         metadata["short_name"] = short_name

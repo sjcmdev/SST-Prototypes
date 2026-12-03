@@ -166,3 +166,9 @@ def test_scaps_dark_search_continues_past_short_diode_patch(rs_ohm_cm2) -> None:
     assert selected["model_id"] == "SD-RsRsh"
     lo, hi = selected["fit_range"]["lo"], selected["fit_range"]["hi"]
     assert values[hi-1, 0]-values[lo, 0] >= .95*values[-1, 0]
+
+
+def test_model_search_fits_each_model_once():
+    result = run_auto_prefit(_dark_sample())
+    models = [candidate.model_id for candidate in result.tested_candidates]
+    assert len(models) == len(set(models))

@@ -42,6 +42,7 @@ namespace SST
 		ProgressTracker &GetProgressTracker();
 		CommandService &GetCommandService();
 		KeymapResolver &GetKeymapResolver();
+		[[nodiscard]] std::string GetKeySequenceHint() const;
 		ContextManager &GetContextManager();
 		UndoStack &GetUndoStack();
 		[[nodiscard]] WeakRef<JobSystem> GetJobSystemHandle() const;
@@ -83,5 +84,6 @@ namespace SST
 		Ref<CommandService> m_CommandService;
 		Ref<KeymapResolver> m_KeymapResolver;
 		Ref<ContextManager> m_ContextManager;
+		Ref<class KeyInputProcessor> m_KeyInputProcessor;
 	};
 } // namespace SST

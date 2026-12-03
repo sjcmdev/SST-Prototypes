@@ -53,6 +53,7 @@ struct GpuMonteCarloRequest
     int noisy_samples = 0; // Only this prefix is retained on the host; zero returns fit results only.
     double noise_pct = 0.0;
     std::uint64_t noise_seed = 42;
+    int sample_offset = 0; // Global first sample; never encode chunk offsets in the seed.
     double start_perturbation_pct = 0.0;
 };
 

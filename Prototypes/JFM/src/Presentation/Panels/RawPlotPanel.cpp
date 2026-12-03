@@ -33,15 +33,10 @@ namespace SST::Prototypes::JFM
 
 		ImVec4 colorFor(const JFMCharacteristicInfo &info)
 		{
-			if (const auto it = info.metadata.find("plot_color"); it != info.metadata.end())
-			{
-				float r = 0.0f;
-				float g = 0.0f;
-				float b = 0.0f;
-				float a = 1.0f;
-				if (std::sscanf(it->second.c_str(), "%f,%f,%f,%f", &r, &g, &b, &a) >= 3)
-					return {r, g, b, a};
-			}
+			if (info.plotColor) {
+                const auto& c = *info.plotColor;
+                return {c[0], c[1], c[2], c[3]};
+            }
 			const float hue = static_cast<float>(std::fmod(static_cast<double>((info.id * 37) % 997) / 997.0, 1.0));
 			return ImColor::HSV(hue, 0.78f, 0.96f).Value;
 		}
@@ -150,12 +145,6 @@ namespace SST::Prototypes::JFM
 			return {};
 		}
 
-		std::string colorToMetadata(const std::array<float, 4> &color)
-		{
-			char buffer[96]{};
-			std::snprintf(buffer, sizeof(buffer), "%.6g,%.6g,%.6g,%.6g", color[0], color[1], color[2], color[3]);
-			return buffer;
-		}
 
 		template <typename Curve>
 		void copyFitRange(const Curve &curve, const JFMFitRange &range, std::vector<double> &x, std::vector<double> &y)
@@ -230,7 +219,7 @@ namespace SST::Prototypes::JFM
 		WeakRef<UndoStack> undoStack,
 		std::string title,
 		bool visibleByDefault)
-		: EditorWindow("jfm.raw_plots", std::move(title), visibleByDefault, {.duplicable = true}),
+		: EditorWindow("jfm.raw_plots", std::move(title), visibleByDefault, {.duplicable = true, .kind = PanelKind::Document, .home = DockZone::Main}),
 		  m_Store(std::move(store)),
 		  m_Settings(std::move(settings)),
 		  m_EventBus(std::move(eventBus)),
@@ -344,8 +333,10 @@ namespace SST::Prototypes::JFM
 
 	void RawPlotPanel::PlotRequest(PlotRequested request)
 	{
-		if (request.groups.empty())
-			return;
+		if (request.groups.empty()) {
+            m_PlotAreas.emplace_back(CreatePlotArea(request.project));
+            return;
+        }
 		PlotArea area = CreatePlotArea(request.project);
 		if (!request.title.empty())
 			area.title = std::move(request.title);
@@ -702,27 +693,11 @@ namespace SST::Prototypes::JFM
 		return wantsResizeCursor;
 	}
 
-	void RawPlotPanel::RenderContent()
-	{
-		if (m_Store == nullptr)
-		{
-			ImGui::TextDisabled("Workspace unavailable");
-			return;
-		}
-		if (ImGui::Button("+ Empty Plot"))
-			m_PlotAreas.emplace_back(CreatePlotArea());
-		ImGui::SameLine();
-		if (ImGui::Button("Plot Selection"))
-			PlotIds(m_Store->GetSelectedCharacteristicIds(), {}, m_Store->GetActiveProjectHandle());
-		ImGui::SameLine();
-		if (ImGui::Button("Plot Series"))
-			PlotSeries(m_Store->GetSelectedSeriesId());
-		ImGui::SameLine();
-		if (ImGui::Button("Plot Group"))
-			PlotSelectedGroup();
-		ImGui::TextDisabled("Plot windows: %d", static_cast<int>(m_PlotAreas.size()));
+    void RawPlotPanel::Render() {
+        SetVisible(false); // The document windows own the actions; no separate controls window.
         RenderPlots();
     }
+    void RawPlotPanel::RenderContent() { RenderPlots(); }
 
     void RawPlotPanel::OnContentSkipped()
     {
@@ -736,7 +711,8 @@ namespace SST::Prototypes::JFM
         if (m_Store == nullptr) { m_Windows.EndFrame(); return; }
 
 
-		for (std::size_t areaIndex = 0; areaIndex < m_PlotAreas.size();)
+		PlotCreationAction creation = PlotCreationAction::None;
+        for (std::size_t areaIndex = 0; areaIndex < m_PlotAreas.size();)
 		{
 			PlotArea &area = m_PlotAreas[areaIndex];
 			RefreshDynamicGroups(area);
@@ -905,9 +881,9 @@ namespace SST::Prototypes::JFM
 									id,
 									toArray(colorFor(characteristic != records.end() ? characteristic->second.info : fallbackInfo)))
 									.first->second;
-								if (characteristic != records.end() && characteristic->second.info.metadata.find("plot_color") != characteristic->second.info.metadata.end())
-									color = toArray(colorFor(characteristic->second.info));
 								const std::string colorEditKey = std::to_string(area.id) + ":" + group.key + ":" + std::to_string(id);
+                                if (!m_ColorEditBefore.contains(colorEditKey) && characteristic != records.end() && characteristic->second.info.plotColor)
+                                    color = *characteristic->second.info.plotColor;
 								const std::array<float, 4> colorBeforeItem = color;
 								(void)ImGui::ColorEdit4("##color", color.data(), ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel);
 								if (ImGui::IsItemActivated())
@@ -918,7 +894,7 @@ namespace SST::Prototypes::JFM
 									CommandContext context;
 									context.Set("project", area.project);
 									context.Set("characteristic_ids", std::vector<CharacteristicId>{id});
-									context.Set("plot_color", colorToMetadata(editedColor));
+									context.Set("plot_color", std::optional<sst::ui::plot::Color>{editedColor});
 									Execute(JFMSetPlotColorCommandId, std::move(context));
 									if (const auto before = m_ColorEditBefore.find(colorEditKey); before != m_ColorEditBefore.end())
 									{
@@ -926,6 +902,8 @@ namespace SST::Prototypes::JFM
 										m_ColorEditBefore.erase(before);
 									}
 								}
+								if (ImGui::IsItemDeactivated())
+									m_ColorEditBefore.erase(colorEditKey);
 								ImGui::SameLine();
 								bool shown = !containsId(group.hiddenCharacteristicIds, id);
 								if (ImGui::Checkbox("##visible", &shown))
@@ -973,6 +951,8 @@ namespace SST::Prototypes::JFM
 			const bool rendered = m_Windows.Render(windowTitle, plotVisible, 0, [&] {
 
 			ImGui::PushID(static_cast<int>(area.id));
+            const auto requested = RenderPlotCreationActions();
+            if (requested != PlotCreationAction::None) creation = requested;
 			if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
 				(void)HandleUndoShortcuts();
 			if (ImGui::Button("Rename figure..."))
@@ -1112,7 +1092,7 @@ namespace SST::Prototypes::JFM
 							continue;
 						const auto color = group.colors.find(id);
 						const std::array<float, 4> fallbackColor = toArray(colorFor(characteristic->second.info));
-						const bool hasMetadataColor = characteristic->second.info.metadata.find("plot_color") != characteristic->second.info.metadata.end();
+						const bool hasMetadataColor = characteristic->second.info.plotColor.has_value();
 						const ImPlotSpec spec(ImPlotProp_LineColor, toVec4(hasMetadataColor || color == group.colors.end() ? fallbackColor : color->second));
 						ImPlotSpec rawSpec = spec;
 						if (area.hoveredCharacteristicId == id)
@@ -1251,5 +1231,12 @@ namespace SST::Prototypes::JFM
 				++areaIndex;
 		}
         m_Windows.EndFrame();
+        switch (creation) {
+        case PlotCreationAction::Empty: m_PlotAreas.emplace_back(CreatePlotArea()); break;
+        case PlotCreationAction::Selection: PlotIds(m_Store->GetSelectedCharacteristicIds(), {}, m_Store->GetActiveProjectHandle()); break;
+        case PlotCreationAction::Series: PlotSeries(m_Store->GetSelectedSeriesId()); break;
+        case PlotCreationAction::Group: PlotSelectedGroup(); break;
+        default: break;
+        }
 	}
 } // namespace SST::Prototypes::JFM

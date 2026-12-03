@@ -2748,7 +2748,7 @@
                       "line":  35,
                       "code":  "YAML::Node node(YAML::NodeType::Map);",
                       "sha256":  "b537eb7d37e86410ba847fbb54ddfad09c1a35bce90a1869988514d72ee148d7",
-                      "count":  7,
+                      "count":  8,
                       "reason":  "JFM project/bundle file adapter or embedded Python import/runtime binding."
                   },
                   {
@@ -8771,10 +8771,204 @@
                       "sha256":  "6368a3f24dc4b1118acd062d65fcd4f2023f0cc08a7dab12d47a3d07443ee88e",
                       "count":  1,
                       "reason":  "Import-settings disk file adapter: typed presets are encoded immediately before TextFileIO::Save or decoded immediately after TextFileIO::Read. No C++ module transport."
-                  }
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  8,
+                      "code":  "if(!PythonInterpreter::IsRuntimeInitialized())throw std::runtime_error(\"Embedded Python is unavailable\");",
+                      "sha256":  "8ffe4e83f8808c7b64618169beb867a2071470841bb05c47c8e7ced1891bdb7f",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  9,
+                      "code":  "const auto gil=PythonInterpreter::AcquireRuntimeGil();",
+                      "sha256":  "31b9c345e22e4dd236a0f7edf82d6c17410a70d00b10cc6bb0870b28561b2c07",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  10,
+                      "code":  "auto* module=PyImport_AddModule(\"sst_console\");",
+                      "sha256":  "d7f1b72c12ce89e25ae1c95501d804bb9de3e8b0c621df72ef3c977478137a3f",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  11,
+                      "code":  "auto* globals=module?PyModule_GetDict(module):nullptr;",
+                      "sha256":  "02e546d97f986302d8db0d2ac1a131ff4e492bb54315e79b802e245e68f4aa64",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  30,
+                      "code":  "auto* initialized=globals?PyRun_String(helper,Py_file_input,globals,globals):nullptr;",
+                      "sha256":  "805bb6ac28764e2fdc407ae470afd8374e8769eb62555039fed9c69aba13745e",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  31,
+                      "code":  "auto* function=initialized?PyDict_GetItemString(globals,\"_console_run\"):nullptr;",
+                      "sha256":  "0cf29b9c1bef763429e22ed6a659d31504d6cfefcb9a600499c94d3e5e9f31ad",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  32,
+                      "code":  "auto* input=PyUnicode_FromStringAndSize(source.data(),Py_ssize_t(source.size()));",
+                      "sha256":  "1974413061c7f8123f2a416b91b4f489cf42dd47ae3180614509bb6d2355609d",
+                      "count":  2,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  33,
+                      "code":  "auto* result=function \u0026\u0026 input?PyObject_CallOneArg(function,input):nullptr;",
+                      "sha256":  "274f54376f9821f91e2ed50fcd69535d804da6119aeb3d4aa8f22de8b91bdcb6",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  35,
+                      "code":  "if(result){const auto* value=PyUnicode_AsUTF8(result);if(value)output=value;}",
+                      "sha256":  "33c5dd50860678e2e98c858ec258872200ef8d10fc1527e1fe36f497f217bded",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  36,
+                      "code":  "const bool failed=!result || PyErr_Occurred();",
+                      "sha256":  "f5f76adec3aa5bb46f5da3282372e69237b2c6e51f1c84b6f067fb891fdaa82a",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  37,
+                      "code":  "if(failed)PyErr_Clear();",
+                      "sha256":  "e551d57a5dcf2bbcf42bd467780df23efe6c92107b73fef4ddbab4bfdad996a3",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  38,
+                      "code":  "Py_XDECREF(result);Py_XDECREF(input);Py_XDECREF(initialized);",
+                      "sha256":  "b48ec45c66777b0f056a2e384cbcd92edc435497983271c16719ed1576ab7938",
+                      "count":  3,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Core/ScientificRuntime/Python/PythonConsole.hpp",
+                      "rule":  "python",
+                      "line":  39,
+                      "code":  "PythonInterpreter::ReleaseRuntimeGil(gil);",
+                      "sha256":  "2bf9f883cebea458e974a5dc07a3b08b7fe1fe4cf790b05e986d011160521888",
+                      "count":  1,
+                      "reason":  "Embedded Python Console evaluator; source text is intentional Python language input."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/IO/JFMMonteCarloStorage.cpp",
+                      "rule":  "text-stream",
+                      "line":  119,
+                      "code":  "auto flush=[](FILE *stream,std::ostringstream \u0026buffer) {",
+                      "sha256":  "909553f7a1fd3c41daedbe61671bc6f261042769e7255f29ec9b1ff7f4dfdbc8",
+                      "count":  1,
+                      "reason":  "Explicit Monte Carlo TSV file export; unchanged writer moved from the bundle codec. No in-process text transport."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/IO/JFMMonteCarloStorage.cpp",
+                      "rule":  "text-stream",
+                      "line":  124,
+                      "code":  "std::ostringstream parameters;",
+                      "sha256":  "df92964cd82f27599459e32a28b9ee37680134e2d411d46003197ac9fcd5145f",
+                      "count":  1,
+                      "reason":  "Explicit Monte Carlo TSV file export; unchanged writer moved from the bundle codec. No in-process text transport."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/IO/JFMMonteCarloStorage.cpp",
+                      "rule":  "text-stream",
+                      "line":  144,
+                      "code":  "std::ostringstream noise;",
+                      "sha256":  "7cb3ce530414345ed0588e830996ecc2fdb6caf841c2005c4ca93d97e4c77c44",
+                      "count":  1,
+                      "reason":  "Explicit Monte Carlo TSV file export; unchanged writer moved from the bundle codec. No in-process text transport."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule":  "text-yaml",
+                      "line":  384,
+                      "code":  "YAML::Node refreshSettingsNode(const JFMFitMonteCarloSettings\u0026 settings) {",
+                      "sha256":  "ef10bb2589508f94b1ca5d8fcb86e0421d404e6b2bfe3da402cb9c1d922e329e",
+                      "count":  1,
+                      "reason":  "Project file edge: persisted typed refresh recipe and source fingerprint."
+                  },
+                  {
+                      "file":  "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule":  "text-yaml",
+                      "line":  407,
+                      "code":  "std::optional\u003cJFMFitMonteCarloSettings\u003e readRefreshSettings(const YAML::Node\u0026 node) {",
+                      "sha256":  "4192f40d31572e64097119edfdc61f54a44a9619abd4b5688b8d0c6bee157316",
+                      "count":  1,
+                      "reason":  "Project file edge: persisted typed refresh recipe and source fingerprint."
+                  },
+                  {"file": "Core/App/Serialization/YamlConfigSerializer.cpp", "rule": "text-style-codec", "line": 190, "code": "std::array<float, 4> ReadColorNode(const YAML::Node &node, std::array<float, 4> fallback)", "sha256": "a5a405e0f3e37abfa5a38673a42b16f45b22589752732074e1918a7e738a26f6", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Core/App/Serialization/YamlConfigSerializer.cpp", "rule": "text-style-codec", "line": 227, "code": "std::array<float, 4> ReadColor(const YAML::Node &root,", "sha256": "b8830c6d55f0bc538cb0752a6ec9c502693e9d8ec76001081097ac195148ecee", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport.", "count": 2},
+                  {"file": "Core/App/Serialization/YamlConfigSerializer.cpp", "rule": "text-style-codec", "line": 232, "code": "return ReadColorNode(FindNode(root, path, legacyFlatKey), fallback);", "sha256": "09f8ae68b732f0613d7288fac20a0f301c9db3b744c51ba3dedfda90527067ec", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Core/App/Serialization/YamlConfigSerializer.cpp", "rule": "text-style-codec", "line": 240, "code": "return ReadColor(root, std::span<const std::string_view>(path.begin(), path.size()), legacyFlatKey, fallback);", "sha256": "5f4e971d55f34465dfd02c2f05349f6db5762ac1adf8c68961967ee446fac7fe", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Core/App/Serialization/YamlConfigSerializer.cpp", "rule": "text-style-codec", "line": 297, "code": "return ReadColorNode(node, fallback);", "sha256": "6cc3cf0128b84ddc77182deae88499a4e70fb458cfeecc91708b6a8fe38a5070", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Core/App/Serialization/YamlConfigSerializer.cpp", "rule": "text-style-codec", "line": 323, "code": "appearance.backgroundColor = ReadColor(root, colorPath, {}, appearance.backgroundColor);", "sha256": "8976c9e6bfe79a8b4c10d7a35ea849ad2079000222f391f1448c66514ca79da9", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Core/App/Serialization/YamlConfigSerializer.cpp", "rule": "text-style-codec", "line": 326, "code": "appearance.surfaceColor = ReadColor(root, colorPath, {}, appearance.surfaceColor);", "sha256": "6c0cc2c457c42e319127e5aee46b0cf11d9a3c8921be5571c96042331d40758c", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Core/App/Serialization/YamlConfigSerializer.cpp", "rule": "text-style-codec", "line": 329, "code": "appearance.raisedSurfaceColor = ReadColor(root, colorPath, {}, appearance.raisedSurfaceColor);", "sha256": "6c985d0353e079d12aae10857c671d61e9af3c2101e18f67777500e778aee838", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Core/App/Serialization/YamlConfigSerializer.cpp", "rule": "text-style-codec", "line": 332, "code": "appearance.borderColor = ReadColor(root, colorPath, {}, appearance.borderColor);", "sha256": "c79465ff9e8b7c41f350ed2018057437715f8313e9709f6ecfb10ddd5dbaf545", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Core/App/Serialization/YamlConfigSerializer.cpp", "rule": "text-style-codec", "line": 335, "code": "appearance.collapsibleColor = ReadColor(root, colorPath, {}, appearance.collapsibleColor);", "sha256": "91c9a9ef4452493543fbe319d41ef0f700f5d61bc3da67635fce84dcb3d6ed22", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Core/App/Serialization/YamlConfigSerializer.cpp", "rule": "text-style-codec", "line": 338, "code": "appearance.textColor = ReadColor(root, colorPath, {}, appearance.textColor);", "sha256": "03da683e954ffd396982083c3da3db82bfa3cb3e494d7b9656de04d0cc9e3693", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Core/App/Serialization/YamlConfigSerializer.cpp", "rule": "text-style-codec", "line": 341, "code": "appearance.mutedTextColor = ReadColor(root, colorPath, {}, appearance.mutedTextColor);", "sha256": "2881f1fd72c7849e2257ded6c37baa1e3ebd7953bfc766ff27ef77696da6eae0", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Core/App/Serialization/YamlConfigSerializer.cpp", "rule": "text-style-codec", "line": 344, "code": "appearance.accentColor = ReadColor(root, colorPath, {}, appearance.accentColor);", "sha256": "44b02c7471d792d9ce50fccadb4defd5a5a73f5a5920250ec8add2a49265d8c6", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/App/JFMUserSettings.cpp", "rule": "text-style-codec", "line": 64, "code": "std::array<float, 4> ReadColor(const YAML::Node &node, std::array<float, 4> fallback)", "sha256": "23b1167eadfc98750fe72e164eb6daa16abc885a360702358933670fab472c0f", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/App/JFMUserSettings.cpp", "rule": "text-style-codec", "line": 175, "code": "candidate.prefitCurveColor = ReadColor(root[\"prefit_curve_color\"], candidate.prefitCurveColor);", "sha256": "f0c9ee8a940f7f638c1ab112450195caeaa1409f7e8f1357f50cd6855f6df4b0", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/App/JFMUserSettings.cpp", "rule": "text-style-codec", "line": 179, "code": "candidate.fitCurveColor = ReadColor(root[\"fit_curve_color\"], candidate.fitCurveColor);", "sha256": "a25b0a5ec1ae737f3b498de500184a395988f1ce618894a35e9fc39dd70bcf20", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/App/JFMUserSettings.cpp", "rule": "text-style-codec", "line": 183, "code": "candidate.tunedCurveColor = ReadColor(root[\"tuned_curve_color\"], candidate.tunedCurveColor);", "sha256": "98b47dde9885014d2ac447e8cdcf7547f8243bfff8af42fe147d71a10493e5d1", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/App/JFMUserSettings.cpp", "rule": "text-style-codec", "line": 217, "code": "candidate.fitMonteCarlo.sigmaColors[index] = ReadColor(colors[index], candidate.fitMonteCarlo.sigmaColors[index]);", "sha256": "93fe0550cd56359f760473390085d3ab498cb65b53b6328c364da1e30127ca6b", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/App/JFMUserSettings.cpp", "rule": "text-style-codec", "line": 267, "code": "preset.start = ReadColor(presetNode[\"start\"], preset.start);", "sha256": "bf6344e6844909babf8b2a3fd082ce93f4bbb14670d624ad87bd255c16298687", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/App/JFMUserSettings.cpp", "rule": "text-style-codec", "line": 268, "code": "preset.end = ReadColor(presetNode[\"end\"], preset.end);", "sha256": "17affd4961c73ada86ee2e0499f48b882fb21ae3ed8762a70fe447f57cea90d8", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/IO/JFMProjectBundleSerializer.cpp", "rule": "text-style-codec", "line": 102, "code": "std::array<float, 4> ReadColor(const YAML::Node &node, std::array<float, 4> fallback)", "sha256": "23b1167eadfc98750fe72e164eb6daa16abc885a360702358933670fab472c0f", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/IO/JFMProjectBundleSerializer.cpp", "rule": "text-style-codec", "line": 123, "code": "JFMArrheniusLayoutStyle ReadStyle(const YAML::Node &node, JFMArrheniusLayoutStyle fallback)", "sha256": "06460ba82af5ed9501287f23cbce7f425366bc2d6b2ddf87ad37349c08960ff6", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/IO/JFMProjectBundleSerializer.cpp", "rule": "text-style-codec", "line": 127, "code": "fallback.color = ReadColor(node[\"color\"], fallback.color);", "sha256": "44e25faa078813055c16a8919b455b186d29f80515d6ef045120df65f49c1f20", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/IO/JFMProjectBundleSerializer.cpp", "rule": "text-style-codec", "line": 623, "code": "entry.style = ReadStyle(seriesNode[\"style\"], entry.style);", "sha256": "2a7f7f9a72b12e08401d618ef8e5a2fea88aa8e5203c55086a8852bb035935f6", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/IO/JFMProjectBundleSerializer.cpp", "rule": "text-style-codec", "line": 624, "code": "entry.tunedStyle = ReadStyle(seriesNode[\"tuned_style\"], entry.tunedStyle);", "sha256": "9c55f4275759a437d4938ff88c2c1651b40e3f3d292de47eba4a8275364de124", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/IO/JFMProjectBundleSerializer.cpp", "rule": "text-style-codec", "line": 642, "code": "fit.color = ReadColor(fitNode[\"color\"], fit.color);", "sha256": "2fc537a58488b5e6dd5382a3a9945e3b9681de6e62e1fdc0ffeb7f97f657e41d", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/IO/JFMProjectBundleSerializer.cpp", "rule": "text-style-codec", "line": 669, "code": "if (info.plotColor) node[\"metadata\"][\"plot_color\"] = WritePlotColour(*info.plotColor);", "sha256": "d38ef26dad4c94ce799e1effe00c4ef1bdddeda197a128f97ce4025729b083b0", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/IO/JFMProjectBundleSerializer.cpp", "rule": "text-style-codec", "line": 705, "code": "info.plotColor=ReadPlotColour(it->second);", "sha256": "900dbb88a170ce4c3732b8df89feb32cad5bc99f254e9881f17cfe892b57d5d5", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp", "rule": "text-style-codec", "line": 453, "code": "if (characteristic.plotColor) node[\"metadata\"][\"plot_color\"] = WritePlotColour(*characteristic.plotColor);", "sha256": "d29ccc114a10d5efe8048310b13eed3ca444d3bcf5f87982452ca33c4cf25573", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp", "rule": "text-style-codec", "line": 512, "code": "characteristic.plotColor = ReadPlotColour(it->second);", "sha256": "54554c23689295bea369b00efd13edd7a6abc7a1c90a584f7cdf08766bf1446f", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp", "rule": "text-style-codec", "line": 557, "code": "if (info.plotColor) metadata[\"plot_color\"] = SST::WritePlotColour(*info.plotColor);", "sha256": "d5a075a3d47440241ee0a046767b7e0b21f7e39ab4307a1dfcee1c942c7153f6", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {"file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp", "rule": "text-style-codec", "line": 563, "code": "info.plotColor = SST::ReadPlotColour(it->second);", "sha256": "7794862796b6085403f90babedfd76f997064eb15130984693d89963b357f520", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."}
               ],
     "known-debt":  [
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Domain/CapLabPlotStyle.hpp",
                            "rule":  "text-json",
                            "line":  21,
@@ -8783,7 +8977,7 @@
                            "count":  2,
                            "reason":  "F26: legacy saved-view text bridge used by analysis plot setup."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
                            "rule":  "python",
                            "line":  476,
@@ -8792,7 +8986,7 @@
                            "count":  1,
                            "reason":  "F12: GUI analysis still transports measurement/options/results as JSON through Python."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
                            "rule":  "python",
                            "line":  485,
@@ -8801,7 +8995,7 @@
                            "count":  1,
                            "reason":  "F12: GUI analysis still transports measurement/options/results as JSON through Python."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
                            "rule":  "python",
                            "line":  487,
@@ -8810,7 +9004,7 @@
                            "count":  1,
                            "reason":  "F12: GUI analysis still transports measurement/options/results as JSON through Python."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
                            "rule":  "python",
                            "line":  490,
@@ -8819,7 +9013,7 @@
                            "count":  1,
                            "reason":  "F12: GUI analysis still transports measurement/options/results as JSON through Python."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
                            "rule":  "python",
                            "line":  491,
@@ -8828,7 +9022,7 @@
                            "count":  1,
                            "reason":  "F12: GUI analysis still transports measurement/options/results as JSON through Python."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
                            "rule":  "python",
                            "line":  496,
@@ -8837,7 +9031,7 @@
                            "count":  1,
                            "reason":  "F12: GUI analysis still transports measurement/options/results as JSON through Python."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
                            "rule":  "python",
                            "line":  501,
@@ -8846,7 +9040,7 @@
                            "count":  1,
                            "reason":  "F12: GUI analysis still transports measurement/options/results as JSON through Python."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
                            "rule":  "python",
                            "line":  510,
@@ -8855,7 +9049,7 @@
                            "count":  1,
                            "reason":  "F12: GUI analysis still transports measurement/options/results as JSON through Python."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/IO/PrototypeWorkflow.cpp",
                            "rule":  "text-json",
                            "line":  36,
@@ -8864,7 +9058,7 @@
                            "count":  1,
                            "reason":  "F26: legacy analysis stale-check/configuration text inside workflow."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/IO/PrototypeWorkflow.cpp",
                            "rule":  "text-json",
                            "line":  342,
@@ -8873,7 +9067,7 @@
                            "count":  1,
                            "reason":  "F26: legacy analysis stale-check/configuration text inside workflow."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabASPanel.cpp",
                            "rule":  "text-json",
                            "line":  63,
@@ -8882,7 +9076,7 @@
                            "count":  2,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabASPanel.cpp",
                            "rule":  "text-json",
                            "line":  72,
@@ -8891,7 +9085,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabASPanel.cpp",
                            "rule":  "text-json",
                            "line":  74,
@@ -8900,7 +9094,7 @@
                            "count":  2,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabASPanel.cpp",
                            "rule":  "text-json",
                            "line":  98,
@@ -8909,7 +9103,7 @@
                            "count":  2,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabASPanel.cpp",
                            "rule":  "text-json",
                            "line":  105,
@@ -8918,7 +9112,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabASPanel.cpp",
                            "rule":  "text-json",
                            "line":  112,
@@ -8927,7 +9121,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabCVPanel.cpp",
                            "rule":  "text-json",
                            "line":  93,
@@ -8936,7 +9130,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabCVPanel.cpp",
                            "rule":  "text-json",
                            "line":  95,
@@ -8945,7 +9139,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabCVPanel.cpp",
                            "rule":  "text-json",
                            "line":  97,
@@ -8954,7 +9148,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabCVPanel.cpp",
                            "rule":  "text-json",
                            "line":  103,
@@ -8963,7 +9157,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabISPanel.cpp",
                            "rule":  "text-json",
                            "line":  99,
@@ -8972,7 +9166,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabISPanel.cpp",
                            "rule":  "text-json",
                            "line":  206,
@@ -8981,7 +9175,7 @@
                            "count":  2,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabISPanel.cpp",
                            "rule":  "text-json",
                            "line":  304,
@@ -8990,7 +9184,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabProjectPanel.cpp",
                            "rule":  "text-json",
                            "line":  113,
@@ -8999,7 +9193,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabProjectPanel.cpp",
                            "rule":  "text-json",
                            "line":  162,
@@ -9008,7 +9202,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  130,
@@ -9017,7 +9211,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  147,
@@ -9026,7 +9220,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  152,
@@ -9035,7 +9229,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  181,
@@ -9044,7 +9238,7 @@
                            "count":  2,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  182,
@@ -9053,7 +9247,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  206,
@@ -9062,7 +9256,7 @@
                            "count":  2,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  210,
@@ -9071,7 +9265,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  211,
@@ -9080,7 +9274,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  228,
@@ -9089,7 +9283,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  233,
@@ -9098,7 +9292,7 @@
                            "count":  2,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  234,
@@ -9107,7 +9301,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  235,
@@ -9116,7 +9310,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  236,
@@ -9125,7 +9319,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  238,
@@ -9134,7 +9328,7 @@
                            "count":  2,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  239,
@@ -9143,7 +9337,7 @@
                            "count":  2,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  240,
@@ -9152,7 +9346,7 @@
                            "count":  2,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  242,
@@ -9161,7 +9355,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  244,
@@ -9170,7 +9364,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  268,
@@ -9179,7 +9373,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
                            "rule":  "text-json",
                            "line":  269,
@@ -9188,7 +9382,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabWalterPanel.cpp",
                            "rule":  "text-json",
                            "line":  32,
@@ -9197,7 +9391,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabWalterPanel.cpp",
                            "rule":  "text-json",
                            "line":  97,
@@ -9206,7 +9400,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabWalterPanel.cpp",
                            "rule":  "text-json",
                            "line":  104,
@@ -9215,7 +9409,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabWalterPanel.cpp",
                            "rule":  "text-json",
                            "line":  108,
@@ -9224,7 +9418,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabWalterPanel.cpp",
                            "rule":  "text-json",
                            "line":  109,
@@ -9233,7 +9427,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/CapLabWalterPanel.cpp",
                            "rule":  "text-json",
                            "line":  110,
@@ -9242,7 +9436,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/CapLab/src/Presentation/SelectionLabel.hpp",
                            "rule":  "text-json",
                            "line":  51,
@@ -9251,7 +9445,7 @@
                            "count":  1,
                            "reason":  "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  36,
@@ -9260,7 +9454,7 @@
                            "count":  2,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  38,
@@ -9269,7 +9463,7 @@
                            "count":  3,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  41,
@@ -9278,7 +9472,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  45,
@@ -9287,7 +9481,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  50,
@@ -9296,7 +9490,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  53,
@@ -9305,7 +9499,7 @@
                            "count":  4,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  55,
@@ -9314,7 +9508,7 @@
                            "count":  6,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  60,
@@ -9323,7 +9517,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  66,
@@ -9332,7 +9526,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  70,
@@ -9341,7 +9535,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  72,
@@ -9350,7 +9544,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  74,
@@ -9359,7 +9553,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  93,
@@ -9368,7 +9562,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  96,
@@ -9377,7 +9571,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  97,
@@ -9386,7 +9580,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  99,
@@ -9395,7 +9589,7 @@
                            "count":  2,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  103,
@@ -9404,7 +9598,7 @@
                            "count":  4,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  107,
@@ -9413,7 +9607,7 @@
                            "count":  2,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  108,
@@ -9422,7 +9616,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  109,
@@ -9431,7 +9625,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  110,
@@ -9440,7 +9634,7 @@
                            "count":  2,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  112,
@@ -9449,7 +9643,7 @@
                            "count":  4,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  114,
@@ -9458,7 +9652,7 @@
                            "count":  6,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  124,
@@ -9467,7 +9661,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  125,
@@ -9476,7 +9670,7 @@
                            "count":  4,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  127,
@@ -9485,7 +9679,7 @@
                            "count":  6,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  128,
@@ -9494,7 +9688,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  129,
@@ -9503,7 +9697,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  130,
@@ -9512,7 +9706,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  131,
@@ -9521,7 +9715,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  134,
@@ -9530,7 +9724,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  135,
@@ -9539,7 +9733,7 @@
                            "count":  4,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  137,
@@ -9548,7 +9742,7 @@
                            "count":  4,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  139,
@@ -9557,7 +9751,7 @@
                            "count":  4,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  141,
@@ -9566,7 +9760,7 @@
                            "count":  6,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  143,
@@ -9575,7 +9769,7 @@
                            "count":  2,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  144,
@@ -9584,7 +9778,7 @@
                            "count":  2,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  146,
@@ -9593,7 +9787,7 @@
                            "count":  2,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  182,
@@ -9602,7 +9796,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  183,
@@ -9611,7 +9805,7 @@
                            "count":  2,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  188,
@@ -9620,7 +9814,7 @@
                            "count":  3,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  197,
@@ -9629,7 +9823,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  201,
@@ -9638,7 +9832,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  202,
@@ -9647,7 +9841,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  209,
@@ -9656,7 +9850,7 @@
                            "count":  1,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  249,
@@ -9665,7 +9859,7 @@
                            "count":  2,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        },
-                       {
+                  {
                            "file":  "Prototypes/JFM/src/IO/JFMPythonPrefitBridge.cpp",
                            "rule":  "python",
                            "line":  257,
@@ -9674,5 +9868,5 @@
                            "count":  2,
                            "reason":  "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
                        }
-                   ]
+              ]
 }

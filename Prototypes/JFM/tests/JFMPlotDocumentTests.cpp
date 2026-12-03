@@ -1,5 +1,7 @@
 #include <sst/plotlab/host/PlotFont.hpp>
 #include <gtest/gtest.h>
+#include "Presentation/Panels/ControlPanel.hpp"
+#include "Presentation/Panels/JFMSettingsPanel.hpp"
 #include "Presentation/JFMPlotDocument.hpp"
 #include "sst/plotlab/host/PlotEditing.hpp"
 #include "Core/EventSystem/BusEventSystem/EventBus.hpp"
@@ -14,6 +16,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <imgui_internal.h>
 #include "Presentation/Panels/MonteCarloCurvesPanel.hpp"
 #include "Vendor/implot/implot.h"
 #include "Vendor/implot/implot_internal.h"
@@ -116,6 +119,9 @@ namespace SST::Prototypes::JFM
         const auto invalidSize = ExportJFMPlot(snapshot, "figure.png", "png", 300, JFMPlotSize{0, 60});
         ASSERT_FALSE(invalidSize);
         EXPECT_EQ(invalidSize.Error().code, "jfm.plot.validation");
+        const auto missingJob=JFMPlotExportStatus(0);
+        ASSERT_FALSE(missingJob);
+        EXPECT_EQ(missingJob.Error().code,"jfm.plot.validation");
         doc.view.viewport = plot::Bounds{0,0,1,4};
         EXPECT_THROW(doc.Snapshot(), std::exception);
     }
@@ -184,6 +190,103 @@ namespace SST::Prototypes::JFM
             ASSERT_EQ(plot->Plots.GetBufSize(),1);
             // Ideal + accepted noisy + accepted fitted; rejected curves create no items.
             EXPECT_EQ(plot->Plots.GetByIndex(0)->Items.GetItemCount(),3);
+        }
+        ImPlot::DestroyContext(plot); ImGui::DestroyContext(gui);
+    }
+
+    TEST(JFMPlotDocumentTests, SolverConvergencePercentageWarnsBelowFiftyPercent)
+    {
+        auto store = CreateRef<JFMWorkspaceStore>(); auto bus = CreateRef<EventBus>();
+        const auto project = store->GetActiveProjectHandle();
+        JFMCharacteristic curve; curve.info.name = "Convergence"; curve.info.temperatureK = 300.;
+        curve.data.voltage = {.2,.3}; curve.data.current = {1e-5,2e-5};
+        const auto id = store->AddCharacteristics(project,{curve}).front();
+        const JFMCharacteristicRef ref{project,id};
+        ASSERT_TRUE(store->SetPrefitModel(project,{id},"SD-0"));
+        JFMPrefitState pre; pre.modelId = "SD-0";
+        ASSERT_TRUE(store->ApplyPrefitResult(ref,store->BeginPrefit(ref),pre,{}));
+        JFMFitState fit; fit.modelId = "SD-0";
+        ASSERT_TRUE(store->ApplyFitResult(ref,store->BeginFit(ref),fit,{}));
+        auto *gui = ImGui::CreateContext(); auto *plot = ImPlot::CreateContext();
+        auto &io = ImGui::GetIO(); io.DisplaySize = {1200,800}; io.DeltaTime = 1.f/60; io.IniFilename = nullptr;
+        io.ConfigDebugHighlightIdConflicts = true; io.Fonts->AddFontDefault(); SST::PlotGeometry::SceneFont(SST::ResolvePlotFontAsset("DejaVu Sans","",400,-1),13); io.Fonts->Build();
+        {
+            MonteCarloCurvesPanel panel(store,bus);
+            for (int converged : {1,2}) {
+                JFMMonteCarloResult result; result.parameterNames = {"I0","A"};
+                result.voltage = curve.data.voltage; result.idealCurrent = curve.data.current; result.noiseSeed = 42;
+                for (int i = 0; i < 4; ++i) {
+                    JFMMonteCarloSample sample; sample.parameters = {1e-10,1.5};
+                    sample.accepted = sample.converged = true; sample.solverConverged = i < converged; result.samples.push_back(sample);
+                }
+                JFMMonteCarloState state; state.modelId = "SD-0"; state.status = "completed";
+                const auto generation = store->BeginMonteCarlo(ref);
+                ASSERT_TRUE(store->ApplyMonteCarloResult(ref,generation,state,CreateRef<const JFMMonteCarloResult>(std::move(result))));
+                bus->PublishNew<MonteCarloCompleted>(ref,generation,state,JFMMonteCarloResult{});
+                ImGui::NewFrame(); ImGui::SetNextWindowSize({1100,700}); ImGui::Begin("Convergence test");
+                ImGui::LogToBuffer(); panel.RenderContent();
+                const std::string text = gui->LogBuffer.c_str(); ImGui::LogFinish();
+                ImGui::End(); ImGui::Render();
+                EXPECT_NE(text.find(converged == 1 ? "Solver converged: 1/4 (25.0%)" : "Solver converged: 2/4 (50.0%)"), std::string::npos);
+                bool highlighted = false;
+                const auto warning = ImGui::ColorConvertFloat4ToU32(ImVec4(1.f,.65f,.2f,1.f));
+                for (auto *list : ImGui::GetDrawData()->CmdLists)
+                    for (const auto &vertex : list->VtxBuffer) highlighted |= vertex.col == warning;
+                EXPECT_EQ(highlighted, converged == 1);
+                EXPECT_EQ(gui->DebugDrawIdConflictsCount, 0);
+            }
+        }
+        ImPlot::DestroyContext(plot); ImGui::DestroyContext(gui);
+    }
+
+    TEST(JFMPlotDocumentTests, MonteCarloPreviewRefreshesForNewResultAndModel)
+    {
+        auto store = CreateRef<JFMWorkspaceStore>(); auto bus = CreateRef<EventBus>();
+        const auto project = store->GetActiveProjectHandle();
+        JFMCharacteristic curve; curve.info.name = "Preview refresh"; curve.info.temperatureK = 300.;
+        curve.data.voltage = {0.,.2,.4}; curve.data.current = {0.,0.,0.};
+        const auto id = store->AddCharacteristics(project,{curve}).front();
+        const JFMCharacteristicRef ref{project,id};
+        ASSERT_TRUE(store->SetPrefitModel(project,{id},"SD-0"));
+        JFMPrefitState pre; pre.modelId = "SD-0";
+        ASSERT_TRUE(store->ApplyPrefitResult(ref,store->BeginPrefit(ref),pre,{}));
+        JFMFitState fit; fit.modelId = "SD-0";
+        ASSERT_TRUE(store->ApplyFitResult(ref,store->BeginFit(ref),fit,{}));
+        JFMMonteCarloState state; state.modelId = "SD-0";
+        const auto makeResult = [&](double saturationCurrent) {
+            JFMMonteCarloResult result; result.parameterNames = {"I0","A","Rs","Rsh"};
+            result.voltage = curve.data.voltage; result.idealCurrent = curve.data.current;
+            result.noiseSeed = 42; result.noiseAmplitude.assign(3,0.);
+            result.samples = {{{saturationCurrent,1.5,100.,10.},0,0,1,true}};
+            return CreateRef<const JFMMonteCarloResult>(std::move(result));
+        };
+        auto shared = makeResult(1e-8);
+        ASSERT_TRUE(store->ApplyMonteCarloResult(ref,store->BeginMonteCarlo(ref),state,shared));
+        auto *gui = ImGui::CreateContext(); auto *plot = ImPlot::CreateContext();
+        auto &io = ImGui::GetIO(); io.DisplaySize = {1200,800}; io.DeltaTime = 1.f/60; io.IniFilename = nullptr;
+        io.Fonts->AddFontDefault(); SST::PlotGeometry::SceneFont(SST::ResolvePlotFontAsset("DejaVu Sans","",400,-1),13); io.Fonts->Build();
+        {
+            MonteCarloCurvesPanel panel(store,bus,"Preview refresh",true);
+            bus->PublishNew<MonteCarloRequested>(project,std::vector<CharacteristicId>{id});
+            const auto renderMaximum = [&] {
+                ImGui::NewFrame(); ImGui::SetNextWindowSize({1100,700});
+                ImPlot::SetNextAxesToFit(); panel.Render(); ImGui::Render();
+                return plot->Plots.GetByIndex(0)->Axes[ImAxis_Y1].FitExtents.Max;
+            };
+            const double original = renderMaximum();
+            EXPECT_DOUBLE_EQ(renderMaximum(),original);
+            shared = makeResult(1e-6);
+            EXPECT_TRUE(store->ApplyMonteCarloResult(ref,store->BeginMonteCarlo(ref),state,shared));
+            const double replaced = renderMaximum();
+            EXPECT_GT(replaced,original*10.);
+            state.modelId = "SD-RsRsh";
+            EXPECT_TRUE(store->SetPrefitModel(project,{id},state.modelId));
+            pre.modelId = state.modelId; fit.modelId = state.modelId;
+            EXPECT_TRUE(store->ApplyPrefitResult(ref,store->BeginPrefit(ref),pre,{}));
+            EXPECT_TRUE(store->ApplyFitResult(ref,store->BeginFit(ref),fit,{}));
+            EXPECT_TRUE(store->ApplyMonteCarloResult(ref,store->BeginMonteCarlo(ref),state,shared));
+            EXPECT_GT(std::abs(renderMaximum()-replaced),1e-8);
+            EXPECT_EQ(store->GetMonteCarloResult(ref),shared);
         }
         ImPlot::DestroyContext(plot); ImGui::DestroyContext(gui);
     }
@@ -384,6 +487,27 @@ TEST(JFMUIFix, AutoFitUsesCurrentVisibleFinitePointsAcrossLinearAndLogFrames) {
     }
 }
 
+#include "Presentation/JFMWorkspaces.hpp"
+#include "sst/plotlab/host/PlotTools.hpp"
+#include "Presentation/Panels/HostedEditorWindow.hpp"
+namespace SST::Prototypes::JFM {
+TEST(JFMDockTests, WorkAreaPolicyAndSharedPanelHomes) {
+    EXPECT_TRUE(UseLaptopWorkspace(1366,768));
+    EXPECT_TRUE(UseLaptopWorkspace(1920,900));
+    EXPECT_FALSE(UseLaptopWorkspace(1600,1000));
+    EXPECT_FALSE(UseLaptopWorkspace(2560,1440));
+    PlotTools exportPanel(false), palettes(true);
+    EXPECT_EQ(exportPanel.Capabilities().home,DockZone::Bottom);
+    EXPECT_EQ(palettes.Capabilities().kind,PanelKind::Tool);
+    HostedEditorWindow plot("Raw###jfm_raw_plot_1"), log("Logging Panel");
+    EXPECT_EQ(plot.Capabilities().kind,PanelKind::Document);
+    EXPECT_EQ(plot.Capabilities().home,DockZone::Main);
+    EXPECT_EQ(log.Capabilities().home,DockZone::Bottom);
+    MonteCarloCurvesPanel curves({},{});
+    EXPECT_EQ(curves.Capabilities().home,DockZone::Main);
+}
+}
+
 namespace SST::Prototypes::JFM {
 TEST(JFMPlotDocumentTests, SharedDetailsTypeStyleAndPageSurviveDomainRefresh) {
     JFMPlotDocument doc;const double x[]={0,1,2},y[]={1,2,3};
@@ -517,10 +641,14 @@ TEST(JFMPlotDocumentTests, NativeCurvePublicationMatchesSelectionsAndSemilogWith
     JFMMonteCarloCurveOptions options;options.showFitted=false;options.semiLog=true;
     auto snapshot=JFMMonteCarloCurvesSnapshot(result,info,options,{90,70});
     ASSERT_EQ(snapshot->series.size(),2);EXPECT_EQ(snapshot->series.front().y,std::vector<double>{1e-5});
-    EXPECT_EQ(snapshot->legendEntries.size(),1);EXPECT_DOUBLE_EQ(snapshot->widthMm,90);
+    ASSERT_EQ(snapshot->legendEntries.size(),2);
+    EXPECT_EQ(snapshot->legendEntries[0].label,"Ideal");EXPECT_EQ(snapshot->legendEntries[1].label,"Noisy");
+    const auto acceptedAlpha=snapshot->series.back().style.color[3];
+    EXPECT_DOUBLE_EQ(snapshot->widthMm,90);
     options.showRejected=true;options.singleIteration=true;options.iteration=1;
     snapshot=JFMMonteCarloCurvesSnapshot(result,info,options,{90,70});
     ASSERT_EQ(snapshot->series.size(),2);EXPECT_EQ(snapshot->series.back().y,(std::vector<double>{3e-5,4e-5}));
+    EXPECT_LT(snapshot->series.back().style.color[3],acceptedAlpha);
 }
 TEST(JFMPlotDocumentTests, LegacyRawFigureMigratesRuntimeHandleKeysWithoutLosingStyles) {
     const double x[]={1,2,3},y[]={4,5,6};auto doc=CreateRef<JFMPlotDocument>();
@@ -558,4 +686,38 @@ TEST(PlotFormatDefaults, QuantityDefaultIsOneCoreUndoStepAndRedoRestoresIt) {
     ASSERT_TRUE(doc->editUndo->Undo());EXPECT_EQ(plot::DefaultPlotDefaults().roleStyles,before);
     ASSERT_TRUE(doc->editUndo->Redo());EXPECT_EQ(plot::DefaultPlotDefaults().roleStyles.at(edit.text).lineWidthPt,7);
     ASSERT_TRUE(doc->editUndo->Undo());
+}
+
+namespace SST::Prototypes::JFM {
+TEST(JFMUIFix, PlotSettingsUseLeftLabelRowsAtNarrowAndWideWidths) {
+    auto* gui=ImGui::CreateContext();auto* plotContext=ImPlot::CreateContext();
+    auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1400,2400};io.DeltaTime=1.f/60;
+    io.ConfigDebugHighlightIdConflicts=true;io.Fonts->AddFontDefault();io.Fonts->Build();
+    {
+        auto store=CreateRef<JFMWorkspaceStore>();auto bus=CreateRef<EventBus>();
+        auto settings=CreateRef<JFMUserSettingsStore>(Path::FromResolved(std::filesystem::temp_directory_path()/"sst-s0j2-ui"));
+        JFMCharacteristic curve;curve.info.name="colour";curve.data.voltage={0,1};curve.data.current={0,1};
+        store->AddImportedCharacteristics({curve});
+        ControlPanel controls(store,settings,bus,{},{});JFMSettingsPanel defaults(settings);
+        for (float width:{300.f,700.f}) for(int frame=0;frame<3;++frame) {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({width,2000});
+            ImGui::Begin("Settings rows");defaults.RenderContent();
+            for(const char* label:{"Semi-log by default##row","Default scroll out##row","Prefit curve color",
+                    "Default preset##row","Preset name##row","Start color","End color"}) {
+                const auto* table=ImGui::TableFindByID(ImGui::GetID(label));
+                ASSERT_NE(table,nullptr);EXPECT_EQ(table->ColumnsCount,2);
+                EXPECT_LE(table->Columns[0].WorkMaxX,table->Columns[1].WorkMinX);
+            }
+            ImGui::End();
+            ImGui::SetNextWindowPos({width+10,0});ImGui::SetNextWindowSize({width,2200});
+            ImGui::Begin("Control rows");controls.RenderContent();
+            const auto* colour=ImGui::TableFindByID(ImGui::GetID("Color"));
+            ASSERT_NE(colour,nullptr);EXPECT_EQ(colour->ColumnsCount,2);
+            EXPECT_LE(colour->Columns[0].WorkMaxX,colour->Columns[1].WorkMinX);
+            ImGui::End();ImGui::Render();EXPECT_EQ(gui->DebugDrawIdConflictsCount,0);
+        }
+    }
+    ImPlot::DestroyContext(plotContext);ImGui::DestroyContext(gui);
+}
 }

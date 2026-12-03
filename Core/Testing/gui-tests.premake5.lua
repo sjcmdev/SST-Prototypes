@@ -15,6 +15,7 @@ project "ImGuiTestEngine"
     files { _SST_ROOT .. "/Vendor/ImGuiTestEngine/**.cpp", _SST_ROOT .. "/Vendor/ImGuiTestEngine/**.h" }
     includedirs { _SST_ROOT .. "/Vendor/ImGui" }
 
+if premake.workspace.findproject(premake.api.scope.workspace, "PlotLab") then
 project "PlotLabGuiTests"
     kind "ConsoleApp"
     language "C++"
@@ -44,6 +45,8 @@ project "PlotLabGuiTests"
     filter "files:**/PlotLab/src/App.cpp"
         defines { "main=SstPlotLabNormalMain" }
     filter {}
+
+end
 
 -- Keep /MP bounded even when building directly with MSBuild.
 for _, prj in ipairs(premake.api.scope.workspace.projects) do

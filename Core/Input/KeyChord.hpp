@@ -35,10 +35,12 @@ namespace SST
 	{
 		KeyCode key = KeyCode::Unknown;
 		KeyModifiers modifiers = KeyModifiers::None;
+		KeyCode secondKey = KeyCode::Unknown;
+		KeyModifiers secondModifiers = KeyModifiers::None;
 
 		[[nodiscard]] bool operator==(const KeyChord &other) const noexcept
 		{
-			return key == other.key && modifiers == other.modifiers;
+			return key == other.key && modifiers == other.modifiers && secondKey == other.secondKey && secondModifiers == other.secondModifiers;
 		}
 	};
 

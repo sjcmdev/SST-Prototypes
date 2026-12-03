@@ -1,4 +1,5 @@
 #pragma once
+#include "Presentation/Panels/MonteCarloCurvesPanel.hpp"
 #include "Presentation/Panels/HostedWindows.hpp"
 #include "Presentation/JFMPlotSessionJson.hpp"
 
@@ -24,13 +25,15 @@ namespace SST::Prototypes::JFM
 			Ref<JFMWorkspaceStore> store,
 			Ref<JFMUserSettingsStore> settings,
 			Ref<EventBus> eventBus,
-			std::string title = "MC Scatter",
+			std::string title = "Monte Carlo",
 			bool visibleByDefault = false);
 
 		[[nodiscard]] WindowDuplicate Duplicate() const override;
 		void RenderContent() override;
 
 	private:
+        MonteCarloCurvesPanel m_Curves;
+        void RenderScatterContent();
         friend struct JFMPlotSessionTestAccess;
         std::any CaptureViewState() const override;
         bool ProjectViewOnly() const override { return true; }

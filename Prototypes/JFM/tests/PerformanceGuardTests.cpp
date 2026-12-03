@@ -23,7 +23,7 @@ TEST(PerformanceGuard, MonteCarlo512FrameBudget_F32) {
         JFMMonteCarloResult result;result.parameterNames={"I0","A","Rs","Rsh"};
         for(int i=0;i<1000;++i)result.voltage.push_back(.7*i/999.);
         result.idealCurrent.resize(1000,.001);result.noisyCurrent.resize(512*1000,.001);
-        for(int i=0;i<512;++i){JFMMonteCarloSample sample;sample.parameters={1e-10,1.5,2.,1e6};sample.converged=true;sample.solverConverged=true;result.samples.push_back(sample);}
+        for(int i=0;i<512;++i){JFMMonteCarloSample sample;sample.parameters={1e-10,1.5,2.,1e6};sample.accepted=sample.converged=true;sample.solverConverged=true;result.samples.push_back(sample);}
         JFMMonteCarloState state;state.modelId="SD-RsRsh";state.status="completed";state.sampleCount=512;state.acceptedCount=512;
         ASSERT_TRUE(store->ApplyMonteCarloResult(ref,generation,state,CreateRef<const JFMMonteCarloResult>(std::move(result))));
         MonteCarloCurvesPanel panel(store,bus);bus->PublishNew<MonteCarloCompleted>(ref,generation,state,JFMMonteCarloResult{});
@@ -34,7 +34,13 @@ TEST(PerformanceGuard, MonteCarlo512FrameBudget_F32) {
             EXPECT_EQ(gui->DebugDrawIdConflictsCount,0);
             EXPECT_GT(ImGui::GetDrawData()->TotalVtxCount,1000);
         },350.);
+        const auto source=ActiveGraphExportSource();
+        ASSERT_TRUE(source.snapshot);
+        const auto snapshot=CaptureGraphExport(source,sst::ui::plot::ExportOptions{});
+        EXPECT_EQ(snapshot->series.size(),513u);
+        EXPECT_EQ(snapshot->series.front().x.size(),1000u);
     }
+    ResetGraphExportUi();
     ImPlot::DestroyContext(plot);ImGui::DestroyContext(gui);
 }
 }

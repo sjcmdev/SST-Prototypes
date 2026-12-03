@@ -1407,7 +1407,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
 
     add("PL_44",true,[f](ImGuiTestContext* ctx) {
         const auto topItem=[&](const char* label) {
-            for(int i=GImGui->Windows.Size-1;i>=0;--i)if(auto* window=GImGui->Windows[i];window->Active) {
+            for(int i=GImGui->Windows.Size-1;i>=0;--i)if(auto* window=GImGui->Windows[i];window->Active && !std::string_view(window->Name).starts_with("##TOAST")) {
                 ImGuiTestItemList items;ctx->GatherItems(&items,window->ID);
                 for(const auto& item:items)if(std::string_view(item.DebugLabel)==label || (item.ParentID && item.ID==ImHashStr(label,0,item.ParentID)))return item.ID;
             }

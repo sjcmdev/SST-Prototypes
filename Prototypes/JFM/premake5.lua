@@ -40,7 +40,9 @@ end
     filter {}
 end
 
-project "JFM"
+local jfmApps = _OPTIONS["gui-tests"] and {"JFM", "JFMGuiTests"} or {"JFM"}
+for _, appTarget in ipairs(jfmApps) do
+project(appTarget)
 
     location (_SST_ROOT .. "/build/generated/%{_ACTION}/%{prj.name}")
     kind "ConsoleApp"
@@ -95,6 +97,7 @@ project "JFM"
     end
 
     sst_link_libraries()
+    sst_link_hdf5()
 
     links {
         "Core",
@@ -158,6 +161,8 @@ project "JFM"
 
     filter {}
 
+end
+
 project "JFMTests"
     location (_SST_ROOT .. "/build/generated/%{_ACTION}/%{prj.name}")
     kind "ConsoleApp"
@@ -185,6 +190,7 @@ project "JFMTests"
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMProjectYamlSerializer.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMProjectBundleSerializer.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMMonteCarloStorage.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMProjectJobs.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMProjectJobs.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMIORegistration.cpp",
@@ -227,6 +233,7 @@ project "JFMTests"
     }
 
     includedirs {
+        _SST_ROOT .. "/Vendor/GLAD/generated/include",
         _SST_ROOT,
         _SST_ROOT .. "/Core",
         _SST_ROOT .. "/Prototypes/JFM/src",
@@ -254,6 +261,7 @@ project "JFMTests"
     end
 
     sst_link_libraries()
+    sst_link_hdf5()
 
     links {
         "Core",
@@ -304,7 +312,7 @@ project "JFMTests"
 
     filter {}
 
-for _, target in ipairs { "JFM", "JFMTests" } do
+for _, target in ipairs(_OPTIONS["gui-tests"] and {"JFM", "JFMTests", "JFMGuiTests"} or {"JFM", "JFMTests"}) do
     project(target)
     defines { 'SST_IMPORT_PYTHON_ROOT="' .. _SST_ROOT .. '/Core/ScientificRuntime/Python"' }
     postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/Core/ScientificRuntime/Python/sst_import_metadata" "%{cfg.targetdir}/python/sst_import_metadata"' }
@@ -317,6 +325,8 @@ project "JFMTests"
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/JFMPlotWidgets.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/JFMFitMonteCarloWidgets.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/RawPlotPanel.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/ControlPanel.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/JFMSettingsPanel.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/ArrheniusPlotPanel.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/MonteCarloScatterPanel.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/MonteCarloCurvesPanel.cpp",
@@ -328,7 +338,7 @@ project "JFM"
         '{COPYDIR} "' .. _SST_ROOT .. '/Prototypes/JFM/install/app/assets/fonts" "%{cfg.targetdir}/install/app/assets/fonts"'
     }
 
-for _, target in ipairs { "JFM", "JFMTests" } do
+for _, target in ipairs(_OPTIONS["gui-tests"] and {"JFM", "JFMTests", "JFMGuiTests"} or {"JFM", "JFMTests"}) do
     project(target)
     filter { "system:windows" }
         includedirs { _SST_ROOT .. "/Vendor/Tracy/public" }
@@ -338,4 +348,23 @@ for _, target in ipairs { "JFM", "JFMTests" } do
     filter { "system:windows", "files:**/cpu_kernel_avx2.cpp" }
         vectorextensions "AVX2"
     filter {}
+end
+
+project "JFMTests"
+    filter "system:windows"
+        buildoptions { "/bigobj" }
+    filter {}
+
+project "JFMTests"
+    files { _SST_ROOT .. "/Prototypes/JFM/src/App/JFMCommands.cpp" }
+
+if _OPTIONS["gui-tests"] then
+    project "JFMGuiTests"
+        kind "ConsoleApp"
+        files { _SST_ROOT .. "/Prototypes/JFM/gui-tests/**.cpp",
+            _SST_ROOT .. "/Core/Testing/GuiTestHarness.cpp", _SST_ROOT .. "/Core/Testing/GuiTestFileDialogs.cpp" }
+        includedirs { _SST_ROOT .. "/Vendor/ImGuiTestEngine" }
+        defines { "SST_GUI_TEST_MAIN" }
+        defines { 'SST_JFM_GUI_FIXTURES="' .. _SST_ROOT .. '/Prototypes/JFM/tests/fixtures"' }
+        links { "ImGuiTestEngine", "GLFW", "GLAD", "opengl32" }
 end

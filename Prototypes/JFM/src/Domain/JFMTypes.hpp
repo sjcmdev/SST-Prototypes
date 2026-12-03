@@ -1,7 +1,10 @@
 #pragma once
 
 #include "Core/Utils/Memory.hpp"
+#include "Domain/JFMFitSettings.hpp"
 #include "Core/Utils/Path.hpp"
+
+#include <sst/ui/Plot/Model.hpp>
 
 #include <array>
 #include <cstdint>
@@ -96,6 +99,9 @@ namespace SST::Prototypes::JFM
 		std::string delimiter;
 		std::string decimalSeparator = "auto";
 		std::string temperatureExtraction = "auto";
+		std::string seriesLayout = "auto";
+		bool splitForwardReverse = true;
+		std::unordered_map<std::string, double> seriesTemperaturesK;
 		std::string customScriptPath;
 	};
 
@@ -188,6 +194,9 @@ namespace SST::Prototypes::JFM
 		std::uint32_t seed = 42;
 		std::string backend;
 		Path outputPath;
+        std::string sampleSaveStatus = "not_requested";
+        std::string sampleSaveError;
+        std::string sampleStorageId;
 		double totalMilliseconds = 0.0;
 		std::vector<std::string> warnings;
 	};
@@ -204,6 +213,7 @@ namespace SST::Prototypes::JFM
         std::string stopReason = "unknown";
         std::string fitMethod = "NM";
         bool flatDirections = false;
+        bool usedGpu = false;
         int lmStatus = -1;
         double objectiveChiSquared = 0.0;
         int linearPoints = 0;
@@ -221,8 +231,9 @@ namespace SST::Prototypes::JFM
         std::vector<double> currentSigma;
 		// Live noisy data: at most 16 MiB, and no more than the requested saved-sample prefix.
 		std::vector<double> noisyCurrent;
-		// Transient recipe; file adapters still store the original TSV rows.
+		// Persisted recipe reproduces all sample IDs without storing repeated noisy curves.
 		std::optional<std::uint64_t> noiseSeed;
+		int noiseRecipeVersion = 2; // HDF5 without a version uses the historical v1 recipe.
 		std::vector<double> noiseAmplitude;
 	};
 
@@ -244,6 +255,7 @@ namespace SST::Prototypes::JFM
 
 	struct JFMArrheniusFitLayout
 	{
+        double slope = 0, intercept = 0, slopeStd = 0, interceptStd = 0, rSquared = 0, eaEv = 0, eaStd = 0, prefactor = 0;
 		std::string name;
 		std::string modelName;
 		int model = 0;
@@ -306,10 +318,16 @@ namespace SST::Prototypes::JFM
 		JFMSweepInfo sweep;
 		JFMQualityControl qc;
 		std::unordered_map<std::string, std::string> metadata;
+		std::optional<sst::ui::plot::Color> plotColor;
 		JFMImportOptions importOptions;
 		std::optional<JFMPrefitState> prefit;
 		std::optional<JFMFitState> fit;
 		std::optional<JFMMonteCarloState> monteCarlo;
+		std::optional<JFMFitMonteCarloSettings> lastFitSettings;
+        bool lastFitUsedTunedStart = false;
+		std::optional<JFMFitMonteCarloSettings> lastMonteCarloSettings;
+		std::optional<std::array<std::uint64_t, 3>> sourceFingerprint;
+		std::string refreshWarning;
 	};
 
 	struct JFMCharacteristicData

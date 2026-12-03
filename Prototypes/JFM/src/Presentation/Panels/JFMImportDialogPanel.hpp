@@ -48,7 +48,7 @@ namespace SST::Prototypes::JFM
 	class JFMImportDialogState
 	{
 	public:
-		void Open(JFMImportDialogRequest request);
+		void Open(JFMImportDialogRequest request) { std::scoped_lock lock(m_Mutex); m_Request=std::move(request); }
 		[[nodiscard]] std::optional<JFMImportDialogRequest> ConsumeOpenRequest();
 
 	private:
@@ -71,6 +71,9 @@ namespace SST::Prototypes::JFM
 		void Render() override;
 
 	private:
+#ifdef SST_GUI_TESTS
+        friend struct JFMPlotSessionTestAccess;
+#endif
         HostedWindows m_Windows;
 		struct VariableRuleDraft
 		{
@@ -142,6 +145,7 @@ namespace SST::Prototypes::JFM
 		bool m_PreviewOpen = false;
 		bool m_PlotAfterImport = true;
 		bool m_ImportSubmitted = false;
+        bool m_StagingFailed = false;
 		bool m_SelectImportTab = false;
 		bool m_SelectAnalysisTab = false;
 		bool m_SelectFitTab = false;
@@ -170,6 +174,8 @@ namespace SST::Prototypes::JFM
 		int m_Parser = 0;
 		int m_DecimalSeparator = 0;
 		int m_TemperatureExtraction = 0;
+        int m_SeriesLayout = 0; bool m_SplitForwardReverse = true;
+        std::unordered_map<std::string,double> m_SeriesTemperaturesK;
 		int m_PreviewFileIndex = 0;
 		int m_PreviewScale = 0;
 		int m_PreviewFolderIndex = 0;

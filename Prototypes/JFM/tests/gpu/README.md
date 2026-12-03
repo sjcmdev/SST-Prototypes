@@ -25,6 +25,7 @@ local memory per sample. Properties are cached; free memory is queried per job.
 The job log records the device, compute capability, memory and chosen chunk.
 
 Cancellation is checked before and after each calibration/fit chunk. Progress
-updates follow calibration and fit chunks. Noisy curves use the original seed/index recipe;
+updates follow calibration and fit chunks. RNG v2 keys the seed, global sample,
+point/parameter index and disjoint noise-radius/noise-angle/start domains;
 only an explicitly requested prefix is retained. The GPU never downloads curves
 that were already generated on the host.

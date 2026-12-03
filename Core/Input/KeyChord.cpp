@@ -16,6 +16,7 @@ namespace SST
 
 		switch (key)
 		{
+		case KeyCode::GraveAccent: return "`";
 		case KeyCode::Space:
 			return "Space";
 		case KeyCode::Enter:
@@ -56,6 +57,7 @@ namespace SST
 
 	std::string ToString(const KeyChord &chord)
 	{
+		if(chord.secondKey!=KeyCode::Unknown)return ToString(KeyChord{chord.key,chord.modifiers})+", "+ToString(KeyChord{chord.secondKey,chord.secondModifiers});
 		std::ostringstream out;
 		if (HasModifier(chord.modifiers, KeyModifiers::Ctrl))
 			out << "Ctrl+";

@@ -66,7 +66,8 @@ JFM_HD inline FitOutcome fitSample(GpuModelType model, const GpuParamLayout& l,
         auto nm = gpu3b_nm::fit(model, l, config, v, y, nullptr, nullptr, count, seed, perturbPercent, 0, sample, true);
         const int work = useLm ? out.result.iterations : 0;
         if (!useLm || nm.chi <= out.result.chi) out.result = nm;
-        if (useLm && isfinite(nm.chi)) {
+        // NM and LM fallback share the same terminal stationarity refinement.
+        if (isfinite(nm.chi)) {
             auto polish = fit_variant(model, l, nm.p, v, y, count, config.max_iter < 300 ? config.max_iter : 300);
             if (polish.chi <= out.result.chi) out.result = polish;
             out.result.iterations = work + nm.iterations + polish.iterations;

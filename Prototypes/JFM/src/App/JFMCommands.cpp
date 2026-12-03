@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include "Core/Input/KeyBinding.hpp"
 
 #include "App/JFMCommands.hpp"
 
@@ -42,7 +43,7 @@ namespace SST::Prototypes::JFM
 
 	constexpr NativeFileDialogFilter JFMProjectFilter{"JFM Project", "jfm.yaml,yaml"};
 	constexpr NativeFileDialogFilter JFMProjectBundleFilter{"JFM Project Bundle", "jfm"};
-	constexpr NativeFileDialogFilter JFMDataFilter{"JFM Data", "dat,iv,txt,csv"};
+	constexpr NativeFileDialogFilter JFMDataFilter{"JFM Data", "dat,iv,txt,csv,tsv"};
 	constexpr NativeFileDialogFilter TsvFilter{"TSV", "tsv"};
 	StructuredError makeCommandError(std::string message, std::string details);
 
@@ -803,12 +804,11 @@ namespace SST::Prototypes::JFM
 
 	void queueSave(EventBus &eventBus, const Ref<JFMWorkspaceStore> &workspace, ProjectHandle project, const Path &path)
 	{
-		eventBus.Queue(ProjectSaveRequested{
-			path,
-			workspace->GetProjectSnapshot(project),
-			project,
-			InvalidJFMOperationId,
-			workspace->GetProjectRevision(project)});
+        auto snapshot=workspace->CaptureProjectBundle(project);
+        if (!snapshot) return;
+        ProjectSaveRequested event{path,std::move(snapshot->project),project,InvalidJFMOperationId,snapshot->revision};
+        event.monteCarloResults=std::move(snapshot->monteCarloResults);
+        eventBus.Queue(std::move(event));
 	}
 
 	void queueBundleSave(EventBus &eventBus, const Ref<JFMWorkspaceStore> &workspace, ProjectHandle project, const Path &path)
@@ -994,6 +994,7 @@ namespace SST::Prototypes::JFM
 				}};
 			});
 
+        RegisterJFMRefreshCommands({eventBus,registry,resolver,workspace,settings,importDialog});
 		registerCommand(
 			registry,
 			CommandMeta{CommandID{JFMCopyTreeItemCommandId}, "Copy Project Tree Item", "JFM", "Copy the focused project tree item.", {}, CommandFlags::None},
@@ -1093,12 +1094,13 @@ namespace SST::Prototypes::JFM
 				std::vector<CharacteristicId> ids = workspace->GetSelectedCharacteristicIds();
 				if (auto *value = commandContext.TryGet<std::vector<CharacteristicId>>("characteristic_ids"))
 					ids = *value;
-				const std::string color = contextString(commandContext, "plot_color");
+				const auto color = commandContext.GetCopy<std::optional<sst::ui::plot::Color>>("plot_color");
 				return JFMProjectEditRequest{
 					project,
 					"Set plot color",
 					[ids, color](JFMWorkspaceStore &store, ProjectHandle handle) {
-						(void)store.SetCharacteristicPlotColor(handle, ids, color);
+						if (!color) return Result<void>{color.Error()};
+						(void)store.SetCharacteristicPlotColor(handle, ids, *color);
 						return Result<void>{};
 					}};
 			});
@@ -1174,6 +1176,19 @@ namespace SST::Prototypes::JFM
 					}};
 			});
 
+        registerEditCommand(registry,
+            CommandMeta{CommandID{JFMSetTemperatureCommandId}, "Set Temperature", "JFM", "Set selected temperatures in K.", {}, CommandFlags::Undoable},
+            workspace, [workspace, eventBus](CommandContext &context) {
+                const auto project = projectFromContext(workspace, context);
+                auto ids = workspace->GetSelectedCharacteristicIds();
+                if (auto value = context.TryGet<std::vector<CharacteristicId>>("characteristic_ids")) ids = *value;
+                const double temperature = context.TryGet<double>("temperature_K") ? *context.TryGet<double>("temperature_K") : 0;
+                return JFMProjectEditRequest{project, "Set temperature", [ids, temperature](JFMWorkspaceStore &store, ProjectHandle handle) {
+                    if (!std::isfinite(temperature) || temperature <= 0) return Result<void>{StructuredError{ErrorCategory::Validation, Severity::Error, "Invalid temperature", "Temperature must be positive and finite.", "Enter kelvin.", "JFM", "jfm.temperature"}};
+                    store.SetTemperature(handle, ids, temperature);
+                    return Result<void>{};
+                }, [eventBus, project, ids]() { if (eventBus && !ids.empty()) eventBus->Queue(PrefitRequested{project, ids}); }};
+            });
 		registerEditCommand(
 			registry,
 			CommandMeta{CommandID{JFMSetFitRangeCommandId}, "Set Fit Range", "JFM", "Set a manual fit range for one characteristic.", {}, CommandFlags::Undoable | CommandFlags::HiddenFromPalette},
@@ -1393,10 +1408,22 @@ namespace SST::Prototypes::JFM
 			CommandMeta{ExportCharacteristicsFitTsvCommand, "Export Characteristics + Fit TSV", "JFM", "Export measured characteristics and fitted curves in one TSV.", {}, CommandFlags::AsyncCapable},
 			std::bind(handleExportCharacteristicsFitTsv, eventBus, workspace, std::placeholders::_1));
 
-		registerBinding(resolver, {"jfm.new_project", KeyChord{KeyCode::N, KeyModifiers::Ctrl}, NewProjectCommand, {}, KeymapLayer::Project, true});
+        registerCommand(registry,
+            CommandMeta{CommandID{JFMExportMonteCarloTsvCommandId}, "Export MC samples TSV", "JFM", "Export all parameter samples and noisy curves in the background.", {}, CommandFlags::AsyncCapable},
+            [eventBus,workspace](CommandContext& context) -> Result<void> {
+                const auto project=projectFromContext(workspace,context);
+                auto id=context.GetCopy<CharacteristicId>("characteristic_id");
+                auto path=context.GetCopy<Path>("directory");
+                if (!id || !path || !workspace->GetMonteCarloResult({project,*id}))
+                    return makeCommandError("MC export requires a result and directory.",{});
+                ExportMonteCarloTsvRequested event; event.ref={project,*id}; event.directory=*path;
+                eventBus->Queue(std::move(event)); return {};
+            });
+
+		registerBinding(resolver, {"jfm.new_project", *ParseKeyChord("Ctrl+N, Ctrl+P"), NewProjectCommand, {}, KeymapLayer::Project, true});
 		registerBinding(resolver, {"jfm.open_project", KeyChord{KeyCode::O, KeyModifiers::Ctrl}, OpenProjectCommand, {}, KeymapLayer::Project, true});
 		registerBinding(resolver, {"jfm.save_project", KeyChord{KeyCode::S, KeyModifiers::Ctrl}, SaveProjectCommand, {}, KeymapLayer::Project, true});
-		registerBinding(resolver, {"jfm.save_project_as", KeyChord{KeyCode::S, KeyModifiers::Ctrl | KeyModifiers::Shift}, SaveProjectAsCommand, {}, KeymapLayer::Project, true});
+		registerBinding(resolver, {"jfm.save_project_as", *ParseKeyChord("Ctrl+Shift+S, Ctrl+S"), SaveProjectAsCommand, {}, KeymapLayer::Project, true});
 		registerBinding(resolver, {"jfm.redo_alt", KeyChord{KeyCode::Z, KeyModifiers::Ctrl | KeyModifiers::Shift}, CommandID{"edit.redo"}, {}, KeymapLayer::Project, true});
 		registerBinding(resolver, {"jfm.import_files", KeyChord{KeyCode::I, KeyModifiers::Ctrl | KeyModifiers::Shift}, ImportFilesCommand, {}, KeymapLayer::Project, true});
 		registerBinding(resolver, {"jfm.import_directory", KeyChord{KeyCode::D, KeyModifiers::Ctrl | KeyModifiers::Shift}, ImportDirectoryCommand, {}, KeymapLayer::Project, true});

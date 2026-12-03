@@ -5,13 +5,14 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "Core/Input/KeymapResolver.hpp"
 
 #include "App/Events/ApplicationConfigEvents.hpp"
 #include "App/ApplicationState.hpp"
 #include "Core/EventSystem/BusEventSystem/EventReceiver.hpp"
 #include "Core/Utils/Memory.hpp"
 #include "Presentation/EditorUiState.hpp"
-#include "Presentation/Panels/IPanel.hpp"
+#include "Presentation/Panels/EditorWindow.hpp"
 #include "Presentation/Panels/SettingsProfileManager.hpp"
 
 namespace SST
@@ -34,7 +35,7 @@ namespace SST
         struct LayoutListFailed;
     }
 
-    class SettingsPanel final : public IPanel, public EventReceiver
+    class SettingsPanel final : public EditorWindow, public EventReceiver
     {
     public:
         explicit SettingsPanel(Ref<EventBus> eventBus = {},
@@ -48,8 +49,8 @@ namespace SST
                           bool visibleByDefault = true);
         SettingsPanel(const SettingsPanel &other);
 
-        void Render() override;
-        [[nodiscard]] Ref<IPanel> Clone() const override;
+        void RenderContent() override;
+        [[nodiscard]] WindowDuplicate Duplicate() const override;
 
         [[nodiscard]] bool IsUrgentWorkerReserved() const;
         [[nodiscard]] float GetFontScaleStep() const;
@@ -132,6 +133,10 @@ namespace SST
         std::array<char, 320> m_ThemeLoadPathBuffer = {};
         std::array<char, 320> m_LayoutPathBuffer = {};
         std::array<char, 128> m_KeyBindingSearchBuffer = {};
+        std::array<char, 128> m_KeyBindingEditBuffer = {};
+        std::optional<KeyBinding> m_EditingBinding;
+        std::optional<KeyChord> m_RecordedPrefix;
+        bool m_RecordingBinding=false;
         std::vector<ApplicationConfig> m_UndoHistory;
         std::vector<ApplicationConfig> m_RedoHistory;
         std::optional<ApplicationConfig> m_PendingUndoSnapshot;

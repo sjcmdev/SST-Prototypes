@@ -673,6 +673,7 @@ TEST_F(WorksheetUi, PlotDialogsUseOwnerUiFontAndStayInsideMainViewport) {
     ImGui::GetStyle().FontScaleMain = .75f; GraphFrame(graph); GraphFrame(graph);
     const auto* owner = ImGui::FindWindowByName("Graph test"); const auto* main = ImGui::GetMainViewport();
     int dialogs = 0;
+    // Details has scrollable child panes; the viewport contract applies to its dialog window.
     for (const auto* window : GImGui->Windows) if (window->Active && !(window->Flags & ImGuiWindowFlags_ChildWindow) && (std::string_view(window->Name).starts_with("Plot Details###") || std::string_view(window->Name).starts_with("Axis editor###"))) {
         ++dialogs; EXPECT_NEAR(window->FontRefSize, owner->FontRefSize, 1);
         EXPECT_GE(window->Pos.x, main->WorkPos.x); EXPECT_GE(window->Pos.y, main->WorkPos.y);

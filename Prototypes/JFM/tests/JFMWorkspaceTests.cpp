@@ -2,6 +2,8 @@
 #include <gtest/gtest.h>
 
 #include "App/JFMCommands.hpp"
+#include "Core/EventSystem/BusEventSystem/EventBus.hpp"
+#include "Core/Input/KeymapResolver.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Core/Undo/UndoStack.hpp"
 #include "Workspace/JFMWorkspaceStore.hpp"
@@ -9,6 +11,39 @@
 
 namespace SST::Prototypes::JFM
 {
+    TEST(JFMWorkspaceStoreTests, TypedColourCommandCommitsOnceAndUndoRedoRestoresOptional) {
+        auto store=CreateRef<JFMWorkspaceStore>();
+        auto registry=CreateRef<CommandRegistry>();auto undo=CreateRef<UndoStack>();registry->SetUndoStack(undo);
+        auto resolver=CreateRef<KeymapResolver>();auto bus=CreateRef<EventBus>();
+        auto settings=CreateRef<JFMUserSettingsStore>(Path::FromResolved(std::filesystem::temp_directory_path()/"sst-s0j2-settings"));
+        RegisterJFMCommands({bus,registry,resolver,store,settings,CreateRef<JFMImportDialogState>()});
+        JFMCharacteristic curve;curve.info.name="colour";curve.data.voltage={0,1};curve.data.current={0,1};
+        store->AddImportedCharacteristics({curve});
+        const auto record=store->GetSelectedCharacteristic();ASSERT_TRUE(record);
+        const auto id=record->info.id;const auto project=store->GetActiveProjectHandle();
+        const auto raw=store->FindCharacteristicRecord({project,id})->data;
+        auto execute=[&](auto color) {
+            CommandContext context;context.Set("project",project);
+            context.Set("characteristic_ids",std::vector<CharacteristicId>{id});context.Set("plot_color",color);
+            return registry->Execute(CommandID{JFMSetPlotColorCommandId},std::move(context));
+        };
+        const std::optional<sst::ui::plot::Color> color=sst::ui::plot::Color{.25f,.5f,.75f,1};
+        ASSERT_TRUE(execute(color));EXPECT_EQ(undo->GetUndoDepth(),1u);
+        EXPECT_EQ(store->FindCharacteristic(id)->info.plotColor,color);
+        EXPECT_FALSE(store->FindCharacteristic(id)->info.metadata.contains("plot_color"));
+        EXPECT_EQ(store->FindCharacteristicRecord({project,id})->data,raw);
+        ASSERT_TRUE(undo->Undo());EXPECT_FALSE(store->FindCharacteristic(id)->info.plotColor);
+        ASSERT_TRUE(undo->Redo());EXPECT_EQ(store->FindCharacteristic(id)->info.plotColor,color);
+        ASSERT_TRUE(execute(std::optional<sst::ui::plot::Color>{}));EXPECT_EQ(undo->GetUndoDepth(),2u);
+        EXPECT_FALSE(store->FindCharacteristic(id)->info.plotColor);
+        ASSERT_TRUE(undo->Undo());EXPECT_EQ(store->FindCharacteristic(id)->info.plotColor,color);
+        const auto depth=undo->GetUndoDepth();
+        EXPECT_FALSE(execute(std::string("1,0,0,1")));EXPECT_EQ(undo->GetUndoDepth(),depth);
+        EXPECT_FALSE(execute(std::optional<sst::ui::plot::Color>{sst::ui::plot::Color{2,0,0,1}}));
+        EXPECT_EQ(store->FindCharacteristic(id)->info.plotColor,color);
+        EXPECT_FALSE(store->SetCharacteristicMetadata(project,{id},"plot_color","1,0,0,1"));
+    }
+
     TEST(JFMWorkspaceStoreTests, OpeningReplacesPristineStartupAndKeepsPathClean)
     {
         JFMWorkspaceStore store;
@@ -362,7 +397,7 @@ namespace SST::Prototypes::JFM
 		ASSERT_TRUE(store.GetPrefitCurve({project, id}));
 	}
 
-	TEST(JFMWorkspaceStoreTests, StoresPlotColorMetadataForManyCharacteristics)
+	TEST(JFMWorkspaceStoreTests, StoresTypedPlotColorForManyCharacteristics)
 	{
 		JFMWorkspaceStore store;
 		const ProjectHandle project = store.GetActiveProjectHandle();
@@ -372,12 +407,13 @@ namespace SST::Prototypes::JFM
 		second.info.name = "B";
 		const std::vector<CharacteristicId> ids = store.AddCharacteristics(project, {first, second}, store.GetSelectedSeriesId());
 
-		ASSERT_TRUE(store.SetCharacteristicPlotColor(project, ids, "1,0,0,1"));
+		ASSERT_TRUE(store.SetCharacteristicPlotColor(project, ids, sst::ui::plot::Color{1,0,0,1}));
 		for (CharacteristicId id : ids)
 		{
 			const auto record = store.FindCharacteristicRecord({project, id});
 			ASSERT_TRUE(record);
-			EXPECT_EQ(record->info.metadata.at("plot_color"), "1,0,0,1");
+			EXPECT_EQ(record->info.plotColor,(std::optional<sst::ui::plot::Color>{{1,0,0,1}}));
+            EXPECT_FALSE(record->info.metadata.contains("plot_color"));
 		}
 
 		ASSERT_TRUE(store.SetCharacteristicPlotColor(project, ids, {}));
@@ -386,6 +422,7 @@ namespace SST::Prototypes::JFM
 			const auto record = store.FindCharacteristicRecord({project, id});
 			ASSERT_TRUE(record);
 			EXPECT_FALSE(record->info.metadata.contains("plot_color"));
+            EXPECT_FALSE(record->info.plotColor);
 		}
 	}
 
