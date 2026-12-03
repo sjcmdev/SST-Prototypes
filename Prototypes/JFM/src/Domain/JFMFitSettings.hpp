@@ -10,6 +10,7 @@ namespace SST::Prototypes::JFM {
 		double minimum = 0.0;
 		double maximum = 1.0;
 		bool monteCarloFree = true;
+        bool operator==(const JFMParameterSolverSetting&) const = default;
 	};
 
 	struct JFMMonteCarloParameterPair
@@ -61,6 +62,7 @@ namespace SST::Prototypes::JFM {
 		float scatterZoomOut = 0.08f;
 		std::vector<JFMMonteCarloParameterPair> defaultParameterPairs = {{"A", "I0"}, {"Rs", "Rsh"}};
 		std::unordered_map<std::string, JFMParameterSolverSetting> parameters;
+        bool operator==(const JFMFitMonteCarloSettings&) const = default;
 	};
 
 }

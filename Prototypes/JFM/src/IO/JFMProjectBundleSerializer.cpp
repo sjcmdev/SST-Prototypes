@@ -1,5 +1,6 @@
 #include "Core/dspch.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
+#include "IO/JFMCampaignJobs.hpp"
 
 #include "IO/JFMProjectBundleSerializer.hpp"
 #include <sst/plotlab/host/PlotColours.hpp>
@@ -755,6 +756,8 @@ namespace SST::Prototypes::JFM
 				return BundleError("JFM bundle directory could not be created.", directoryError.message());
 
 			JFMProject project = snapshot.project;
+            const auto campaigns=SaveJFMCampaignFiles(project,root,Path("campaigns.jfm-data"));
+            if(!campaigns)return campaigns.Error();
 			for (JFMCharacteristicInfo &info : project.characteristics)
 			{
 				info.prefit.reset();
@@ -838,6 +841,8 @@ namespace SST::Prototypes::JFM
 
 			JFMProjectBundleLoadResult loaded;
 			loaded.snapshot.project = std::move(project).Value();
+            const auto campaigns=LoadJFMCampaignFiles(loaded.snapshot.project,root);
+            if(!campaigns)return campaigns.Error();
 			std::unordered_map<CharacteristicId, JFMCharacteristicInfo *> infoById;
 			for (JFMCharacteristicInfo &info : loaded.snapshot.project.characteristics)
 				infoById[info.id] = &info;

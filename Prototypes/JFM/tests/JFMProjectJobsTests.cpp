@@ -1081,6 +1081,25 @@ assert timed_fit(q,method="invalid")["error"]["code"] == "jfm.fit.validation"
 bad=dict(q,parameters=dict(I0=1e-10,A=1.5))
 assert timed_fit(bad)["error"]["code"] == "jfm.fit.validation"
 
+# Campaign dict entry reaches the same typed Core command/job as the panel.
+curve=dict(voltage_V=q["voltage_V"],current_A=q["current_A"],temperature_K=300.,model_id="SD-0",
+           initial_parameters=dict(I0=1e-10,A=1.5),fit_range_V=[.1,.68])
+plan=sst_jfm.campaign(dict(operation="create",curves=[curve],models=["SD-0","SD-Rs"],noise_percent=[1.,2.],
+                        sample_counts=[4],seeds=[42],fit_max_iterations=30,mc_max_iterations=30))
+assert plan["ok"] and len(plan["cells"])==4, plan
+queued=sst_jfm.campaign(dict(operation="submit",project_id=plan["project_id"],campaign_id=plan["campaign_id"]))
+assert queued["ok"] and len(set(queued["run_ids"]))==4, queued
+end=time.monotonic()+30
+while True:
+    state=sst_jfm.campaign(dict(operation="status",project_id=plan["project_id"],campaign_id=plan["campaign_id"]))
+    if all(r["status"] in ("completed","failed","cancelled") for r in state["runs"]): break
+    assert time.monotonic()<end, state
+    time.sleep(.005)
+assert all(r["status"]=="completed" and r["durable"]==4 for r in state["runs"]), state
+result=sst_jfm.campaign(dict(operation="results",project_id=plan["project_id"],run_id=queued["run_ids"][0],include_samples=True))
+assert result["ok"] and len(result["samples"])==4, result
+json.dumps(result,allow_nan=False)
+
 )PY");
         EXPECT_EQ(status,0);
         if (std::getenv("SST_RUN_PYTEST"))

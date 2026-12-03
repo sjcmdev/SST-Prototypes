@@ -15,7 +15,7 @@
 
 namespace SST::Prototypes::JFM
 {
-	inline constexpr int JFMProjectSchemaVersion = 5;
+	inline constexpr int JFMProjectSchemaVersion = 6;
 	using ProjectHandle = std::uint64_t;
 	inline constexpr ProjectHandle InvalidProjectHandle = 0;
 	using JFMOperationId = std::uint64_t;
@@ -63,6 +63,7 @@ namespace SST::Prototypes::JFM
 		std::string name;
 		std::string unit;
 		std::string role;
+        bool operator==(const JFMColumn&) const = default;
 	};
 
 	struct JFMSweepInfo
@@ -71,6 +72,7 @@ namespace SST::Prototypes::JFM
 		std::optional<double> vStart;
 		std::optional<double> vStop;
 		std::size_t pointCount = 0;
+        bool operator==(const JFMSweepInfo&) const = default;
 	};
 
 	struct JFMQualityControl
@@ -111,6 +113,7 @@ namespace SST::Prototypes::JFM
 		std::optional<double> standardError;
 		std::string source;
 		std::vector<std::string> warnings;
+        bool operator==(const JFMParameterEstimate&) const = default;
 	};
 
 	struct JFMFitRange
@@ -120,6 +123,7 @@ namespace SST::Prototypes::JFM
 		double lowerVoltage = 0.0;
 		double upperVoltage = 0.0;
 		std::string reason = "automatic";
+        bool operator==(const JFMFitRange&) const = default;
 	};
 
 	struct JFMPrefitState
@@ -136,6 +140,7 @@ namespace SST::Prototypes::JFM
 		// modelId above (docs/model-detection.md §12.3). Sticky across re-fits
 		// until an explicit manual model/range edit turns it back off.
 		bool autoModelSelection = false;
+        bool operator==(const JFMPrefitState&) const = default;
 	};
 
 	struct JFMPrefitCurve
@@ -335,6 +340,7 @@ namespace SST::Prototypes::JFM
 		std::vector<double> voltage;
 		std::vector<double> current;
 		std::vector<double> currentDensity;
+        bool operator==(const JFMCharacteristicData&) const = default;
 	};
 
 	struct JFMCharacteristic
@@ -420,6 +426,74 @@ namespace SST::Prototypes::JFM
 		std::vector<CharacteristicId> characteristicIds;
 	};
 
+    enum class JFMCampaignType { MeasurementBootstrap, NoiseSensitivity, KnownTruthClosure };
+    enum class JFMRunStatus { Queued, Prefitting, Fitting, Sampling, Saving, Completed, Failed, Cancelled, Interrupted };
+    enum class JFMCampaignBackend { CpuFp64, GpuFp64 };
+    enum class JFMCampaignOutput { ParameterSamples, SummaryOnly };
+    inline constexpr const char* JFMCampaignPointPolicy="LM425-production-v1";
+    inline constexpr const char* JFMCampaignRngContract="counter-v2/noise-radius/noise-angle/start/31bit";
+
+    struct JFMModelPlan {
+        std::string modelId = "SD-RsRsh";
+        std::string revision;
+    };
+    struct JFMCampaignDefinition {
+        std::string id, name;
+        std::uint64_t revision = 1;
+        JFMCampaignType type = JFMCampaignType::MeasurementBootstrap;
+        std::vector<CharacteristicId> curves;
+        std::vector<JFMModelPlan> models;
+        std::vector<double> noisePercent;
+        std::vector<int> sampleCounts;
+        std::vector<std::uint32_t> seeds;
+        JFMFitMonteCarloSettings settings;
+        JFMCampaignBackend backend = JFMCampaignBackend::CpuFp64;
+        JFMCampaignOutput output = JFMCampaignOutput::ParameterSamples;
+        // C3: outer measurements require truth fixtures and a declared confirmation family.
+        std::string truthFixtureRevision, confirmationFamily;
+        std::uint64_t outerMeasurements = 0;
+    };
+    struct JFMRunInput {
+        JFMCharacteristicRecord characteristic;
+        Path artifact;
+        JFMFitMonteCarloSettings settings;
+        std::string modelRevision, buildIdentity;
+        std::string solverPolicy = JFMCampaignPointPolicy;
+        std::string rngContract = JFMCampaignRngContract;
+        JFMCampaignOutput output = JFMCampaignOutput::ParameterSamples;
+    };
+    struct JFMCampaignCell {
+        std::string id;
+        Ref<const JFMRunInput> input;
+    };
+    struct JFMCampaign {
+        JFMCampaignDefinition definition;
+        std::vector<JFMCampaignCell> cells;
+    };
+    // C1 commits one complete population. C2 may split this into disjoint global-ID ranges.
+    struct JFMChunkRecord {
+        std::string workId;
+        std::uint64_t firstSampleId = 0, count = 0;
+        Path artifact;
+        bool committed = false;
+        std::string backend;
+    };
+    struct JFMRunRecord {
+        std::string id, attemptId, campaignId, cellId, workId;
+        std::string createdUtc, finishedUtc;
+        Ref<const JFMRunInput> input;
+        JFMRunStatus status = JFMRunStatus::Queued;
+        std::uint64_t jobId = 0;
+        int attempted = 0, durable = 0;
+        bool cancelRequested = false;
+        std::string error, reusedPointRunId;
+        Ref<const JFMPrefitState> prefit;
+        Ref<const JFMFitState> pointFit;
+        JFMMonteCarloState summary;
+        Ref<const JFMMonteCarloResult> result;
+        JFMChunkRecord chunk;
+    };
+
 	struct JFMProject
 	{
 		int schemaVersion = JFMProjectSchemaVersion;
@@ -434,6 +508,8 @@ namespace SST::Prototypes::JFM
 		std::vector<JFMDerivedAnalysis> derivedAnalyses;
 		std::vector<JFMScriptInfo> scripts;
 		std::vector<JFMGroupingDefinition> groupings;
+        std::vector<Ref<const JFMCampaign>> campaigns;
+        std::vector<Ref<const JFMRunRecord>> analysisRuns;
 	};
 
 	struct JFMProjectBundleSnapshot

@@ -81,7 +81,8 @@ namespace SST::Prototypes::JFM
     class JFMMonteCarloSaveJob final : public IJob {
     public:
         JFMMonteCarloSaveJob(Ref<EventBus> bus, JFMCharacteristicRef ref, std::uint64_t generation,
-            Path directory, Ref<const JFMMonteCarloResult> result, bool tsv = false, double noisePercent = 0.0);
+            Path directory, Ref<const JFMMonteCarloResult> result, bool tsv = false, double noisePercent = 0.0,
+            Ref<JFMWorkspaceStore> store = {}, std::string runId = {});
         ~JFMMonteCarloSaveJob() override;
         std::string GetName() const override { return m_Tsv ? "Export MC samples TSV" : "Save MC samples HDF5"; }
         std::string GetType() const override { return m_Tsv ? "jfm.mc.export" : "jfm.mc.save"; }
@@ -95,6 +96,8 @@ namespace SST::Prototypes::JFM
         Ref<const JFMMonteCarloResult> m_Result;
         bool m_Tsv, m_Finished = false;
         double m_NoisePercent;
+        Ref<JFMWorkspaceStore> m_Store;
+        std::string m_RunId;
     };
 
 	class JFMMonteCarloJob final : public IJob

@@ -1,9 +1,11 @@
 #include "Core/dspch.hpp"
 
 #include "IO/JFMProjectYamlSerializer.hpp"
+#include "Analysis/JFMCampaign.hpp"
 #include <sst/plotlab/host/PlotColours.hpp>
 
 #include <yaml-cpp/yaml.h>
+#include <cmath>
 
 namespace SST::Prototypes::JFM
 {
@@ -162,6 +164,7 @@ namespace SST::Prototypes::JFM
 		YAML::Node node(YAML::NodeType::Map);
 		node["model"] = prefit.modelId;
 		node["status"] = prefit.status;
+        node["auto_model_selection"] = prefit.autoModelSelection;
 		emitOptionalDouble(node, "manual_lower_voltage", prefit.manualLowerVoltage);
 		emitOptionalDouble(node, "manual_upper_voltage", prefit.manualUpperVoltage);
 		YAML::Node rangeNode(YAML::NodeType::Map);
@@ -193,6 +196,7 @@ namespace SST::Prototypes::JFM
 		JFMPrefitState prefit;
 		prefit.modelId = readOr<std::string>(node, "model", "SD-RsRsh");
 		prefit.status = readOr<std::string>(node, "status", "not_started");
+        prefit.autoModelSelection=readOr<bool>(node,"auto_model_selection",false);
 		prefit.manualLowerVoltage = readOptionalDouble(node, "manual_lower_voltage");
 		prefit.manualUpperVoltage = readOptionalDouble(node, "manual_upper_voltage");
 		const YAML::Node range = node["fit_range"];
@@ -544,6 +548,89 @@ namespace SST::Prototypes::JFM
 		return characteristic;
 	}
 
+
+    YAML::Node campaignInputNode(const JFMRunInput& input) {
+        YAML::Node n;
+        n["characteristic"]=characteristicInfoNode(input.characteristic.info);
+        n["settings"]=refreshSettingsNode(input.settings);
+        n["artifact"]=input.artifact.Utf8();n["model_revision"]=input.modelRevision;
+        n["build_identity"]=input.buildIdentity;n["solver_policy"]=input.solverPolicy;
+        n["rng_contract"]=input.rngContract;n["output"]=static_cast<int>(input.output);
+        return n;
+    }
+    Ref<const JFMRunInput> readCampaignInput(const YAML::Node& n) {
+        auto input=CreateRef<JFMRunInput>();
+        input->characteristic.info=readCharacteristicInfo(n["characteristic"]);
+        if(!input->characteristic.info.prefit || !input->characteristic.info.temperatureK
+            || !std::isfinite(*input->characteristic.info.temperatureK) || *input->characteristic.info.temperatureK<=0)
+            throw std::runtime_error("Frozen campaign model/prefit policy or temperature_K is missing or invalid.");
+        const auto settings=readRefreshSettings(n["settings"]);
+        if(!settings)throw std::runtime_error("Missing frozen campaign settings.");
+        input->settings=*settings;input->artifact=Path(n["artifact"].as<std::string>());
+        input->modelRevision=n["model_revision"].as<std::string>();input->buildIdentity=n["build_identity"].as<std::string>();
+        input->solverPolicy=n["solver_policy"].as<std::string>();input->rngContract=n["rng_contract"].as<std::string>();
+        const int output=n["output"].as<int>();if(output<0 || output>1)throw std::runtime_error("Invalid campaign output policy.");
+        input->output=static_cast<JFMCampaignOutput>(output);return input;
+    }
+    YAML::Node campaignNode(const JFMCampaign& campaign) {
+        const auto& d=campaign.definition;YAML::Node n;
+        n["id"]=d.id;n["name"]=d.name;n["revision"]=d.revision;n["type"]=static_cast<int>(d.type);
+        n["curves"]=d.curves;n["noise_percent"]=d.noisePercent;n["sample_counts"]=d.sampleCounts;n["seeds"]=d.seeds;
+        n["settings"]=refreshSettingsNode(d.settings);n["backend"]=static_cast<int>(d.backend);n["output"]=static_cast<int>(d.output);
+        n["truth_fixture_revision"]=d.truthFixtureRevision;n["confirmation_family"]=d.confirmationFamily;n["outer_measurements"]=d.outerMeasurements;
+        for(const auto& model:d.models) {YAML::Node m;m["id"]=model.modelId;m["revision"]=model.revision;n["models"].push_back(m);}
+        for(const auto& cell:campaign.cells) {YAML::Node c;c["id"]=cell.id;c["input"]=campaignInputNode(*cell.input);n["cells"].push_back(c);}
+        return n;
+    }
+    Ref<const JFMCampaign> readCampaign(const YAML::Node& n) {
+        auto campaign=CreateRef<JFMCampaign>();auto& d=campaign->definition;
+        d.id=n["id"].as<std::string>();d.name=n["name"].as<std::string>();d.revision=n["revision"].as<std::uint64_t>();
+        const int type=n["type"].as<int>(),backend=n["backend"].as<int>(),output=n["output"].as<int>();
+        if(type<0 || type>2 || backend<0 || backend>1 || output<0 || output>1)throw std::runtime_error("Invalid campaign enums.");
+        d.type=static_cast<JFMCampaignType>(type);d.backend=static_cast<JFMCampaignBackend>(backend);d.output=static_cast<JFMCampaignOutput>(output);
+        d.curves=n["curves"].as<std::vector<CharacteristicId>>();d.noisePercent=n["noise_percent"].as<std::vector<double>>();
+        d.sampleCounts=n["sample_counts"].as<std::vector<int>>();d.seeds=n["seeds"].as<std::vector<std::uint32_t>>();
+        const auto settings=readRefreshSettings(n["settings"]);if(!settings)throw std::runtime_error("Missing campaign settings.");d.settings=*settings;
+        d.truthFixtureRevision=readOr<std::string>(n,"truth_fixture_revision",{});d.confirmationFamily=readOr<std::string>(n,"confirmation_family",{});
+        d.outerMeasurements=readOr<std::uint64_t>(n,"outer_measurements",0);
+        for(const auto& m:n["models"])d.models.push_back({m["id"].as<std::string>(),m["revision"].as<std::string>()});
+        for(const auto& c:n["cells"])campaign->cells.push_back({c["id"].as<std::string>(),readCampaignInput(c["input"])});
+        return campaign;
+    }
+    YAML::Node analysisRunNode(const JFMRunRecord& r) {
+        YAML::Node n;n["id"]=r.id;n["attempt_id"]=r.attemptId;n["campaign_id"]=r.campaignId;n["cell_id"]=r.cellId;n["work_id"]=r.workId;
+        n["created_utc"]=r.createdUtc;n["finished_utc"]=r.finishedUtc;n["status"]=static_cast<int>(r.status);
+        n["attempted"]=r.attempted;n["durable"]=r.durable;n["error"]=r.error;n["reused_point_run_id"]=r.reusedPointRunId;
+        if(r.prefit)n["prefit"]=prefitStateNode(*r.prefit);
+        if(r.pointFit)n["point_fit"]=fitStateNode(*r.pointFit);
+        n["summary"]=monteCarloStateNode(r.summary);
+        n["chunk"]["work_id"]=r.chunk.workId;n["chunk"]["first_sample_id"]=r.chunk.firstSampleId;
+        n["chunk"]["count"]=r.chunk.count;n["chunk"]["artifact"]=r.chunk.artifact.Utf8();
+        n["chunk"]["committed"]=r.chunk.committed;n["chunk"]["backend"]=r.chunk.backend;
+        return n;
+    }
+    Ref<const JFMRunRecord> readAnalysisRun(const YAML::Node& n,const JFMProject& project) {
+        auto r=CreateRef<JFMRunRecord>();r->id=n["id"].as<std::string>();r->attemptId=n["attempt_id"].as<std::string>();
+        r->campaignId=n["campaign_id"].as<std::string>();r->cellId=n["cell_id"].as<std::string>();r->workId=n["work_id"].as<std::string>();
+        r->createdUtc=n["created_utc"].as<std::string>();r->finishedUtc=n["finished_utc"].as<std::string>();
+        const int status=n["status"].as<int>();if(status<0 || status>static_cast<int>(JFMRunStatus::Interrupted))throw std::runtime_error("Invalid Run state.");
+        r->status=static_cast<JFMRunStatus>(status);
+        if(!JFMRunFinished(r->status)) {r->status=JFMRunStatus::Interrupted;r->error="Execution interrupted; C1 rerun creates a new Attempt. Chunk resume requires C2.";}
+        else r->error=readOr<std::string>(n,"error",{});
+        r->attempted=n["attempted"].as<int>();r->durable=n["durable"].as<int>();r->reusedPointRunId=readOr<std::string>(n,"reused_point_run_id",{});
+        if(auto prefit=readPrefitState(n["prefit"]))r->prefit=CreateRef<const JFMPrefitState>(std::move(*prefit));
+        if(auto fit=readFitState(n["point_fit"]))r->pointFit=CreateRef<const JFMFitState>(std::move(*fit));
+        if(auto summary=readMonteCarloState(n["summary"]))r->summary=std::move(*summary);
+        const auto chunk=n["chunk"];r->chunk.workId=readOr<std::string>(chunk,"work_id",{});
+        r->chunk.firstSampleId=readOr<std::uint64_t>(chunk,"first_sample_id",0);r->chunk.count=readOr<std::uint64_t>(chunk,"count",0);
+        r->chunk.artifact=Path(readOr<std::string>(chunk,"artifact",{}));r->chunk.committed=readOr<bool>(chunk,"committed",false);
+        r->chunk.backend=readOr<std::string>(chunk,"backend",{});
+        for(const auto& c:project.campaigns)if(c->definition.id==r->campaignId)
+            for(const auto& cell:c->cells)if(cell.id==r->cellId)r->input=cell.input;
+        if(!r->input)throw std::runtime_error("Run references an absent campaign cell.");
+        return r;
+    }
+
 	YAML::Node JFMProjectYamlSerializer::ToNode(const JFMProject &project)
 	{
 		YAML::Node node(YAML::NodeType::Map);
@@ -646,6 +733,8 @@ namespace SST::Prototypes::JFM
 			groupingNode["include_missing"] = grouping.includeMissing;
 			groupingsNode.push_back(groupingNode);
 		}
+        for(const auto& campaign:project.campaigns)node["campaigns"].push_back(campaignNode(*campaign));
+        for(const auto& run:project.analysisRuns)node["analysis_runs"].push_back(analysisRunNode(*run));
 		node["groupings"] = groupingsNode;
 		return node;
 	}
@@ -759,6 +848,8 @@ namespace SST::Prototypes::JFM
 				project.groupings.push_back(std::move(grouping));
 			}
 
+            for(const auto& n:root["campaigns"])project.campaigns.push_back(readCampaign(n));
+            for(const auto& n:root["analysis_runs"])project.analysisRuns.push_back(readAnalysisRun(n,project));
 			if (project.series.empty())
 				project.series.push_back(JFMSeries{"series-1", "Series 1", {}, {}});
 			return project;

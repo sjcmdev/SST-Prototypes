@@ -13,6 +13,8 @@
 #include "IO/JFMNativeDat.hpp"
 #include "IO/JFMProjectYamlSerializer.hpp"
 #include "Analysis/JFMFitEngine.hpp"
+#include "Analysis/JFMCampaign.hpp"
+#include "Core/JobSystem/JobSystem.hpp"
 #include <imgui_internal.h>
 #include <imgui_te_context.h>
 #include <imgui_capture_tool.h>
@@ -232,6 +234,28 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto record=f->store->GetSelectedCharacteristicRecord();IM_CHECK(record.has_value());
         if(record) {IM_CHECK(record->data!=nullptr);IM_CHECK_GT(record->data->voltage.size(),100u);}
     },false);
+    add("JFMX-CMP01_MatrixFreeze",[f](ImGuiTestContext* ctx) {
+        f->Select(330);f->Show(ctx,"Campaigns");
+        Click(ctx,"Add noise");Click(ctx,"Preview plan");
+        IM_CHECK(f->store->GetProjectSnapshot().campaigns.empty());
+        Click(ctx,"Freeze campaign");const auto project=f->store->GetProjectSnapshot();
+        IM_CHECK_EQ(project.campaigns.size(),1u);if(project.campaigns.empty())return;
+        IM_CHECK_EQ(project.campaigns.front()->cells.size(),2u);
+        IM_CHECK_NE(project.campaigns.front()->cells[0].id,project.campaigns.front()->cells[1].id);
+        IM_CHECK_EQ(project.campaigns.front()->cells[0].input->characteristic.info.temperatureK.value_or(0),330.);
+        IM_CHECK(project.analysisRuns.empty());
+    });
+    add("JFMX-CMP02_QueueCancel",[f](ImGuiTestContext* ctx) {
+        f->Select(330);f->Show(ctx,"Campaigns");Click(ctx,"Freeze campaign");
+        auto jobs=f->app.GetJobSystemHandle().lock();IM_CHECK(jobs!=nullptr);if(!jobs)return;
+        struct Resume {Ref<JobSystem> jobs;~Resume(){(void)jobs->ResumeAllJobs();}} resume{jobs};
+        IM_CHECK(jobs->PauseAllJobs());Click(ctx,"Select all cells");Click(ctx,"Queue selected cells");
+        const auto queued=f->store->GetProjectSnapshot();IM_CHECK_GT(queued.analysisRuns.size(),0u);
+        for(const auto& r:queued.analysisRuns){IM_CHECK_EQ(int(r->status),int(JFMRunStatus::Queued));IM_CHECK_EQ(r->attempted,0);}
+        Click(ctx,"Select active Runs");Click(ctx,"Cancel selected Runs");ctx->Yield(3);
+        const auto cancelled=f->store->GetProjectSnapshot();IM_CHECK_EQ(cancelled.analysisRuns.size(),queued.analysisRuns.size());
+        for(const auto& r:cancelled.analysisRuns){IM_CHECK_EQ(int(r->status),int(JFMRunStatus::Cancelled));IM_CHECK_EQ(r->durable,0);}
+    });
     add("JFM_01_HzbSelectionAndVisibleXAxis",[f](ImGuiTestContext* ctx) {
         f->Select(181);f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");
         IM_CHECK_EQ(f->store->GetSelectedCharacteristic()->info.temperatureK.value_or(0),181.);

@@ -10,6 +10,8 @@
 
 #include "IO/JFMFitJobs.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
+#include "IO/JFMCampaignJobs.hpp"
+#include "Core/BuildInfo.hpp"
 
 #include "Analysis/JFMFitEngine.hpp"
 #include "Core/JobSystem/JobContext.hpp"
@@ -70,7 +72,8 @@ namespace SST::Prototypes::JFM
         Path MonteCarloDirectory(const JFMMonteCarloWorkItem& item) {
             static std::atomic_uint64_t sequence{0};
             const auto stamp=std::chrono::system_clock::now().time_since_epoch().count();
-            return item.outputRoot / std::filesystem::path("monte-carlo")
+            const auto root=item.outputRoot.Empty()?Path::FromResolved(std::filesystem::temp_directory_path()/"sst-jfm-history"):item.outputRoot;
+            return root / std::filesystem::path("monte-carlo")
                 / std::filesystem::path("project-"+std::to_string(item.ref.project))
                 / std::filesystem::path("characteristic-"+std::to_string(item.ref.characteristic))
                 / std::filesystem::path("run-"+std::to_string(stamp)+"-"+std::to_string(++sequence));
@@ -79,15 +82,23 @@ namespace SST::Prototypes::JFM
 	} // namespace
 
     JFMMonteCarloSaveJob::JFMMonteCarloSaveJob(Ref<EventBus> bus, JFMCharacteristicRef ref, std::uint64_t generation,
-        Path directory, Ref<const JFMMonteCarloResult> result, bool tsv, double noisePercent)
+        Path directory, Ref<const JFMMonteCarloResult> result, bool tsv, double noisePercent, Ref<JFMWorkspaceStore> store, std::string runId)
         : m_Bus(std::move(bus)), m_Ref(ref), m_Generation(generation), m_Directory(std::move(directory)),
-          m_Result(std::move(result)), m_Tsv(tsv), m_NoisePercent(noisePercent) {}
+          m_Result(std::move(result)), m_Tsv(tsv), m_NoisePercent(noisePercent), m_Store(std::move(store)), m_RunId(std::move(runId)) {}
 
     JFMMonteCarloSaveJob::~JFMMonteCarloSaveJob() {
         if (!m_Finished) Finish("cancelled", "Sample save cancelled before starting; the result remains available in the project.");
     }
     void JFMMonteCarloSaveJob::Finish(std::string status, std::string error) {
         m_Finished=true;
+        if(m_Store && !m_RunId.empty()) (void)m_Store->UpdateAnalysisRun(m_Ref.project,m_RunId,[&](auto& r){
+            r.finishedUtc=JFMCampaignUtcNow();
+            r.summary.sampleSaveStatus=status;r.summary.sampleSaveError=error;r.error=error;
+            if(status=="saved") {
+                r.chunk={r.workId,0,m_Result->samples.size(),m_Directory/Path("samples.h5"),true,r.summary.backend};
+                r.durable=static_cast<int>(m_Result->samples.size());r.result.reset();r.status=JFMRunStatus::Completed;
+            } else r.status=status=="cancelled"?JFMRunStatus::Cancelled:JFMRunStatus::Failed;
+        });
         if (!m_Bus) return;
         MonteCarloSamplesSaved event;
         event.ref=m_Ref; event.generation=m_Generation; event.path=m_Directory;
@@ -96,6 +107,13 @@ namespace SST::Prototypes::JFM
         if (!m_Tsv) m_Bus->Queue(std::move(event));
     }
     void JFMMonteCarloSaveJob::Execute(JobContext& context) {
+        if(m_Store && !m_RunId.empty()) {
+            const auto run=m_Store->FindAnalysisRun(m_Ref.project,m_RunId);
+            if(!run || run->status!=JFMRunStatus::Saving) {
+                m_Finished=true;
+                throw OperationException(MakeOperationError(ErrorCategory::Validation,"The archived Run is immutable; save or export a new snapshot instead.","JFM","jfm.campaign.immutable"));
+            }
+        }
         const auto started=std::chrono::steady_clock::now();
         context.SetStage(m_Tsv ? "Exporting MC samples" : "Saving MC samples");
         try {
@@ -113,6 +131,18 @@ namespace SST::Prototypes::JFM
                 });
             }
             if (!saved) throw OperationException(saved.Error());
+            if(m_Store && !m_RunId.empty()) {
+                auto archived=m_Store->FindAnalysisRun(m_Ref.project,m_RunId);
+                if(archived) {
+                    auto complete=*archived;complete.status=JFMRunStatus::Completed;
+                    complete.finishedUtc=JFMCampaignUtcNow();
+                    complete.chunk={complete.workId,0,m_Result->samples.size(),m_Directory/Path("samples.h5"),true,complete.summary.backend};
+                    complete.durable=static_cast<int>(m_Result->samples.size());complete.summary.sampleSaveStatus="saved";
+                    complete.result.reset();
+                    const auto manifest=SaveJFMCampaignRun(m_Store->GetProjectSnapshot(m_Ref.project),complete,m_Directory);
+                    if(!manifest)throw OperationException(manifest.Error());
+                }
+            }
             context.SetProgress(1,1); Finish("saved");
             DS_LOG_INFO("JFM MC storage N={} save_ms={:.3f} path={}",m_Result->samples.size(),
                 std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count(),m_Directory.Utf8());
@@ -265,10 +295,33 @@ namespace SST::Prototypes::JFM
                     result->state.sampleSaveStatus=item.settings.saveSamples ? "pending" : "not_requested";
                     result->state.outputPath=item.settings.saveSamples ? runDirectory : Path{};
                     auto samples=CreateRef<const JFMMonteCarloResult>(std::move(result->result));
+                    // The latest view and history share this immutable result until the sidecar commits.
+                    auto input=CreateRef<JFMRunInput>();input->characteristic=item.characteristic;
+                    input->characteristic.info.prefit=item.prefit;input->characteristic.info.fit.reset();input->characteristic.info.monteCarlo.reset();
+                    input->settings=item.settings;input->buildIdentity=JFMCampaignBuildIdentity();
+                    // shortcut: legacy point-fit start/bounds are not frozen; require a verified point key before reuse.
+                    input->solverPolicy="legacy-point-fit-unverified";
+                    input->output=JFMCampaignOutput::ParameterSamples;
+                    input->modelRevision="builtin-Drobiazg31-32/"+item.prefit.modelId+"/"+std::string(GetBuildInfo().sourceSha256);
+                    auto campaign=CreateRef<JFMCampaign>();auto& definition=campaign->definition;
+                    definition.id=NewJFMCampaignId("campaign");definition.name="Interactive / "+item.characteristic.info.name;
+                    definition.curves={item.ref.characteristic};definition.models={{item.prefit.modelId,input->modelRevision}};
+                    definition.noisePercent={item.settings.monteCarloNoisePercent};definition.sampleCounts={item.settings.monteCarloSamples};
+                    definition.seeds={item.settings.monteCarloSeed};definition.settings=item.settings;
+                    definition.backend=item.settings.preferGpu?JFMCampaignBackend::GpuFp64:JFMCampaignBackend::CpuFp64;
+                    definition.output=input->output;
+                    const auto cellId=NewJFMCampaignId("cell");campaign->cells.push_back({cellId,input});
+                    auto archived=CreateRef<JFMRunRecord>();archived->id=result->state.sampleStorageId;
+                    archived->createdUtc=JFMCampaignUtcNow();
+                    archived->attemptId=archived->id+"/attempt-0001";archived->workId=archived->attemptId+"/0-"+std::to_string(samples->samples.size());
+                    archived->campaignId=definition.id;archived->cellId=cellId;archived->input=input;archived->status=JFMRunStatus::Saving;
+                    archived->prefit=CreateRef<const JFMPrefitState>(item.prefit);archived->pointFit=CreateRef<const JFMFitState>(item.fit);
+                    archived->summary=result->state;archived->summary.outputPath=runDirectory;archived->summary.sampleSaveStatus="pending";
+                    archived->result=samples;archived->attempted=static_cast<int>(samples->samples.size());
+                    if(m_Store){(void)m_Store->AddCampaign(item.ref.project,campaign);(void)m_Store->AppendAnalysisRun(item.ref.project,archived);}
                     MonteCarloCompleted published;
                     published.ref=item.ref; published.generation=item.generation;
                     published.state=std::move(result->state); published.result=samples;
-                    const auto directory=published.state.outputPath;
                     const auto backend=published.state.backend;
                     if (m_EventBus) m_EventBus->Queue(std::move(published));
                     DS_LOG_INFO("JFM MC [{}] backend={} N={} workers={} solve_ms={:.3f} publish_ms={:.3f}",
@@ -276,12 +329,18 @@ namespace SST::Prototypes::JFM
                         std::chrono::duration<double,std::milli>(solved-started).count(),
                         std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-solved).count());
                     ++completed;
-                    if (item.settings.saveSamples) {
-                        auto save=CreateRef<JFMMonteCarloSaveJob>(m_EventBus,item.ref,item.generation,directory,samples);
+                    if(item.settings.saveSamples) {
+                        auto save=CreateRef<JFMMonteCarloSaveJob>(m_EventBus,item.ref,item.generation,runDirectory,samples,false,0.,m_Store,archived->id);
                         if (!context.SubmitJob(save,JobPriority::Low)) {
                             if (m_EventBus) m_EventBus->Queue(JobSubmitRequested{save,JobPriority::Low,"jfm.mc.save"});
                             else throw std::runtime_error("MC sample save could not be submitted; retain the result and save the project.");
                         }
+                    } else {
+                        // Legacy auto-save controls latest metadata; history still preserves the parameter population.
+                        JFMMonteCarloSaveJob save(nullptr,item.ref,item.generation,runDirectory,samples,false,0.,m_Store,archived->id);
+                        try { save.Execute(context); }
+                        catch(const JobCancelledException&) { throw; }
+                        catch(const std::exception& error) { context.LogWarning(error.what()); }
                     }
 				}
 				context.SetProgress(static_cast<float>(items->size()), static_cast<float>(items->size()));

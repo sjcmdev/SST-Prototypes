@@ -93,6 +93,10 @@ namespace SST::Prototypes::JFM
 		[[nodiscard]] Ref<const JFMFitCurve> GetFitCurve(JFMCharacteristicRef ref) const;
 		[[nodiscard]] std::optional<JFMMonteCarloState> GetMonteCarloState(JFMCharacteristicRef ref) const;
 		[[nodiscard]] Ref<const JFMMonteCarloResult> GetMonteCarloResult(JFMCharacteristicRef ref) const;
+        bool AddCampaign(ProjectHandle handle, Ref<const JFMCampaign> campaign);
+        bool AppendAnalysisRun(ProjectHandle handle, Ref<const JFMRunRecord> run);
+        Ref<const JFMRunRecord> FindAnalysisRun(ProjectHandle handle, const std::string& id) const;
+        bool UpdateAnalysisRun(ProjectHandle handle, const std::string& id, const std::function<void(JFMRunRecord&)>& update);
 
 		JFMGroup AddGroup(std::string name, std::string parentId = {});
 		JFMGroup AddGroup(ProjectHandle handle, std::string name, std::string parentId = {});
