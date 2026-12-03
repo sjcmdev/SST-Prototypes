@@ -113,6 +113,39 @@ for format in ('png','jpg','svg','pdf'):
     assert len(batch['result']['status']['graph_ids'])==2 and not batch['result']['status']['errors'],batch
 collision=s.template_batch(template,[dict(worksheet_id=sheets[0],destination=str(root/f'batch-{sheets[0]}.png'))])
 assert collision['ok'] and not collision['result']['valid'],collision
+# plbatchui2: persisted Long Name remap, preflight-only, physical dimensions and per-item status.
+source=next(item for item in s.sheets if item.id==sheets[0])
+target=next(item for item in s.sheets if item.id==sheets[1])
+for column in source.columns:
+    column.long_name="Measured "+column.name
+for column in target.columns:
+    column.long_name="Measured "+column.name
+    column.name="Other "+column.name
+semantic=root/'semantic.plottemplate'
+assert s.save_graph_template(graph,semantic)['ok']
+assert any(ref['longName'] for ref in json.loads(semantic.read_text())['columns'])
+inputs=[dict(worksheet_id=sheet) for sheet in sheets]
+options=dict(name_pattern='{book}_{sheet}',output_directory=str(root),width_mm=90,height_mm=70)
+preflight=s.template_batch(semantic,inputs,options=dict(options,preflight_only=True))
+assert preflight['ok'] and preflight['result']['valid'] and 'status' not in preflight['result'],preflight
+before_preview=s._session.undo_depth
+thumbnail=s.template_batch_preview(semantic,sheets[1],options=dict(width_mm=90,height_mm=70))
+assert thumbnail['ok'] and thumbnail['result']['width_mm']==90 and thumbnail['result']['height_mm']==70,thumbnail
+assert s._session.undo_depth==before_preview
+named=s.template_batch(semantic,inputs,options=options)
+assert named['ok'] and named['result']['valid'],named
+assert all(item['stage']=='completed' for item in named['result']['status']['items']),named
+for item in named['result']['items']:
+    with Image.open(item['destination']) as image:
+        assert image.size==(1062,826),image.size  # 90x70 mm at the batch default 300 dpi.
+    assert not Path(item['destination']+'.batch-writing').exists()
+collision=s.template_batch(semantic,inputs,options=options)
+assert collision['ok'] and not collision['result']['valid'],collision
+missing=s.template_batch(semantic,inputs,options=dict(options,name_pattern='{unavailable}'))
+assert missing['ok'] and not missing['result']['valid'],missing
+# Restore target short names for the remaining original integration cases.
+for column in target.columns:
+    column.name=column.name.removeprefix('Other ')
 pixels=np.array([[1,2,3],[4,5,6]],dtype=np.uint16);image_file=root/'asymmetric-λ.tif';Image.fromarray(pixels).save(image_file);image_bytes=image_file.read_bytes()
 image=s.import_image(image_file,dict(first_x_x_units=10,first_y_y_units=20,step_x_x_units=2,step_y_y_units=-3,x_units='um',y_units='um',z_units='counts'))
 assert image['ok'],image

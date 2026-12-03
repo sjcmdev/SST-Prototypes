@@ -30,6 +30,7 @@
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
 #include <sst/ui/Plot/UiStyle.hpp>
 #include <sst/ui/Plot/AxisGeometry.hpp>
+#include <sst/ui/Plot/SceneRenderer.hpp>
 #include <sst/ui/Theme/ScientificPlotPreset.hpp>
 
 namespace SST::Prototypes::PlotLab
@@ -1618,6 +1619,50 @@ namespace SST::Prototypes::PlotLab
                     bool changed=ColumnPicker("X error minus",p,source.worksheet,edit.xError,true);changed|=ColumnPicker("X error plus",p,source.worksheet,edit.xErrorPlus,true);changed|=ColumnPicker("Y error minus",p,source.worksheet,edit.yError,true);changed|=ColumnPicker("Y error plus",p,source.worksheet,edit.yErrorPlus,true);if(changed)editor.pending.push_back(edit);
                     if(sst::ui::widgets::BeginCombo("Plot type",plot::SeriesNames[static_cast<int>(source.kind)])){for(int k=0;k<=21;++k)if(k<3 || k>=8)if(ImGui::Selectable(plot::SeriesNames[k],static_cast<int>(source.kind)==k)){plot::PlotEdit e;e.kind=plot::PlotEditKind::Kind;e.series=targets;e.seriesKind=static_cast<plot::SeriesKind>(k);editor.pending.push_back(e);}sst::ui::widgets::EndCombo();}
                     auto group=source.group;if(sst::ui::widgets::Text("Group",&group)){plot::PlotEdit e;e.kind=plot::PlotEditKind::Group;e.series=targets;e.text=group;editor.pending.push_back(e);}
+                    {
+                        namespace widgets=sst::ui::widgets;
+                        const auto groupName=source.group;
+                        auto metadata=source.metadata;bool hasTemperature=metadata.contains("T_K");
+                        bool metadataChanged=widgets::Checkbox("Temperature metadata",&hasTemperature);
+                        if(hasTemperature) {
+                            if(!metadata.contains("T_K"))metadata["T_K"]={300,"K"};
+                            metadataChanged|=widgets::Double("Temperature (K)",&metadata["T_K"].value,1,"%.6g","Explicit series metadata; Ctrl+click for exact value");
+                        } else metadata.erase("T_K");
+                        if(metadataChanged)Attempt([&]{doc.Execute(pl::setSeriesMetadata(p,plotId,std::move(metadata)));});
+                        if(!groupName.empty() && ImGui::TreeNode("Group rules")) {
+                            const auto& rulesByGroup=std::get<pl::Layer>(p.object(active).data).groupRules;
+                            auto rules=rulesByGroup.contains(groupName)?rulesByGroup.at(groupName):pl::GroupRules{};bool changed=false;
+                            int index=static_cast<int>(rules.index),increment=static_cast<int>(rules.increment),size=static_cast<int>(std::min<std::size_t>(rules.subgroupSize,1000000));
+                            changed|=widgets::Combo("Colour assignment",&index,"Stable identity\0Position (Origin)\0");rules.index=static_cast<pl::GroupIndex>(index);
+                            changed|=widgets::Combo("Increment",&increment,"Concerted\0Nested\0");rules.increment=static_cast<pl::GroupIncrement>(increment);
+                            changed|=widgets::Checkbox("Independent group",&rules.independent);
+                            changed|=widgets::Int("Subgroup size (0 = none)",&size,1,0,1000000);rules.subgroupSize=std::clamp(size,0,1000000);
+                            const char* elements[]={"Colour","Symbol","Line"};
+                            for(unsigned i=0;i<3;++i) {
+                                ImGui::PushID(static_cast<int>(i));int element=static_cast<int>(rules.hierarchy[i]);
+                                if(widgets::Combo("Hierarchy level",&element,elements,3)) {auto other=std::find(rules.hierarchy.begin(),rules.hierarchy.end(),static_cast<pl::GroupElement>(element));std::swap(rules.hierarchy[i],*other);changed=true;}
+                                int subgroup=static_cast<int>(rules.subgroups[i]);changed|=widgets::Combo(elements[i],&subgroup,"All\0Within subgroup\0Between subgroups\0");rules.subgroups[i]=static_cast<pl::GroupSubgroup>(subgroup);ImGui::PopID();
+                            }
+                            int count=static_cast<int>(rules.colors.size());
+                            if(widgets::Int("Colour list (0 = layer palette)",&count,1,0,256)){rules.colors.resize(std::clamp(count,0,256),plot::Color{0,0,0,1});changed=true;}
+                            for(std::size_t i=0;i<rules.colors.size();++i){ImGui::PushID(static_cast<int>(i));widgets::BeginLabelledRow("List colour");changed|=ImGui::ColorEdit4("##color",rules.colors[i].data());widgets::EndLabelledRow();ImGui::PopID();}
+                            count=static_cast<int>(rules.symbols.size());if(widgets::Int("Symbol list (0 = own)",&count,1,0,256)){rules.symbols.resize(std::clamp(count,0,256),plot::Marker::Circle);changed=true;}
+                            for(std::size_t i=0;i<rules.symbols.size();++i){ImGui::PushID(static_cast<int>(i));int symbol=static_cast<int>(rules.symbols[i]);changed|=widgets::Combo("List symbol",&symbol,"None\0Circle\0Square\0Diamond\0Cross\0Plus\0Asterisk\0Up\0Down\0Left\0Right\0");rules.symbols[i]=static_cast<plot::Marker>(symbol);ImGui::PopID();}
+                            count=static_cast<int>(rules.lines.size());if(widgets::Int("Line list (0 = own)",&count,1,0,256)){rules.lines.resize(std::clamp(count,0,256),plot::LineStyle::Solid);changed=true;}
+                            for(std::size_t i=0;i<rules.lines.size();++i){ImGui::PushID(static_cast<int>(i));int line=static_cast<int>(rules.lines[i]);changed|=widgets::Combo("List line",&line,"Solid\0Dashed\0Dotted\0Dash dot\0");rules.lines[i]=static_cast<plot::LineStyle>(line);ImGui::PopID();}
+                            bool mapped=rules.metadata.has_value();if(widgets::Checkbox("Map Temperature to colour",&mapped)){rules.metadata=mapped?std::optional{pl::GroupMetadataColor{}}:std::nullopt;changed=true;}
+                            if(rules.metadata) {
+                                auto& mapping=*rules.metadata;
+                                changed|=widgets::Text("Metadata key",&mapping.key);changed|=widgets::Text("Metadata unit",&mapping.unit);changed|=widgets::Checkbox("Colourbar",&mapping.colorbar);
+                                if(widgets::BeginCombo("Metadata palette",mapping.palette.c_str())){for(const auto* name:{"Viridis","Okabe-Ito","Default"})if(ImGui::Selectable(name,mapping.palette==name)){mapping.palette=name;changed=true;}for(const auto& [name,list]:plot::DefaultPlotDefaults().colorLists)if(name!="Viridis" && name!="Okabe-Ito" && name!="Default")if(ImGui::Selectable(name.c_str(),mapping.palette==name)){mapping.palette=name;changed=true;}widgets::EndCombo();}
+                                bool fixed=mapping.range.has_value();if(widgets::Checkbox("Fixed colour range",&fixed)){mapping.range=fixed?std::optional{std::array<double,2>{181,330}}:std::nullopt;changed=true;}
+                                if(mapping.range){changed|=widgets::Double("Minimum (metadata units)",&(*mapping.range)[0]);changed|=widgets::Double("Maximum (metadata units)",&(*mapping.range)[1]);}
+                            }
+                            if(changed)Attempt([&]{doc.Execute(pl::setGroupRules(p,active,groupName,std::move(rules)));});
+                            if(ImGui::Button("Reset selected overrides"))Attempt([&]{auto transaction=doc.undo->ScopedGroup("Reset group overrides");for(auto id:plotsInLayer)if(std::find(targets.begin(),targets.end(),std::to_string(id))!=targets.end())doc.Execute(pl::setGroupOverrides(p,id,{}));});
+                            ImGui::TreePop();
+                        }
+                    }
                     if(sst::ui::widgets::BeginCombo("Move to layer",p.object(active).name.c_str())){for(auto key:p.children(id))if(key!=active && ImGui::Selectable((p.object(key).name+"###layer"+std::to_string(key)).c_str())){plot::PlotEdit e;e.kind=plot::PlotEditKind::Transfer;e.series=targets;e.targetLayer=key;editor.pending.push_back(e);}sst::ui::widgets::EndCombo();}
                 }
             }else ImGui::TextDisabled("Add a plot to select its errors and group.");
@@ -1854,6 +1899,13 @@ namespace SST::Prototypes::PlotLab
                 const auto& source = std::get<pl::Plot>(p.object(series).data);
                 sources.emplace_back(series,static_cast<std::uint64_t>(source.kind));
                 sources.emplace_back(series,std::bit_cast<std::uint64_t>(source.style.baseline));sources.emplace_back(series,std::bit_cast<std::uint64_t>(source.style.offsetX));sources.emplace_back(series,std::bit_cast<std::uint64_t>(source.style.offsetY));sources.emplace_back(series,source.style.histogramBins);sources.emplace_back(series,source.style.density);
+                sources.emplace_back(series,static_cast<std::uint64_t>(source.style.histogramNormalization));
+                sources.emplace_back(series,source.style.histogramRange.has_value());
+                if(source.style.histogramRange)for(double value:*source.style.histogramRange)sources.emplace_back(series,std::bit_cast<std::uint64_t>(value));
+                sources.emplace_back(series,source.style.histogramBinWidth.has_value());
+                if(source.style.histogramBinWidth)sources.emplace_back(series,std::bit_cast<std::uint64_t>(*source.style.histogramBinWidth));
+                sources.emplace_back(series,source.style.histogramEdges.size());
+                for(double value:source.style.histogramEdges)sources.emplace_back(series,std::bit_cast<std::uint64_t>(value));
                 for (auto column : {source.x, source.y, source.z, source.yError, source.xError, source.xErrorPlus, source.yErrorPlus, source.worksheet})
                     if (column) sources.emplace_back(column, p.object(column).revision);
             }
@@ -1940,7 +1992,12 @@ namespace SST::Prototypes::PlotLab
                 const auto source=entries[i].id.substr(7);
                 if(const auto visible=view.visibility.find(source);visible!=view.visibility.end())view.visibility[entries[i].id]=visible->second;
             }
-            plot::RenderPlot("##graph", spec, entries.data(), entries.size(), view, publication.metrics, publication.size, &editor);
+            auto colorbars=pl::groupColorbarOverlays(p,layer);
+            plot::RenderPlot("##graph", spec, entries.data(), entries.size(), view, publication.metrics, publication.size, &editor,[&] {
+                if(colorbars.empty())return;
+                auto scene=plot::CurrentPlotScene(spec,publication.metrics);scene.overlays=std::move(colorbars);
+                plot::PaintCurrentScene(scene,publication.metrics,PlotGeometry::Overlays);
+            });
             ImGui::PopFont();
             if (auto* rendered = ImPlot::GetPlot("##graph"); rendered && rendered->PlotRect.Contains(ImGui::GetMousePos()) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseReleased(1) && !ImGui::IsMouseDragPastThreshold(1) && !plot::IsPlotLegendHovered(editor)) ImGui::OpenPopup("Graph actions");
             if (ImGui::BeginPopup("Graph actions")) {
@@ -2314,4 +2371,3 @@ namespace SST::Prototypes::PlotLab
         }
     }
 } // namespace SST::Prototypes::PlotLab
-

@@ -1,3 +1,4 @@
+#include <sst/plotlab/edges/GroupRulesJson.hpp>
 #include "PlotLabDocument.hpp"
 #include "WorksheetPython.hpp"
 #include "PlotWorkflow.hpp"
@@ -775,6 +776,34 @@ NB_MODULE(_sst_plotlab, module)
             }
         }, nanobind::arg("worksheet_id"), nanobind::arg("column_ids"), nanobind::arg("kind") = 2,
            nanobind::arg("graph_id") = 0, nanobind::arg("x_column_id") = 0, nanobind::arg("y_error_column_id") = 0)
+        .def("group_command", [](Document& doc, pl::Id layer, nanobind::dict request) {
+            using Json=nlohmann::json;
+            try {
+                const auto input=SST::PlotEditingPython::Request(request);const auto action=input.at("action").get<std::string>();
+                const auto& target=std::get<pl::Layer>(doc.project->object(layer).data);
+                if(action=="state") {
+                    Json result={{"rules",pl::edges::groupRules(target.groupRules)},{"series",Json::array()},{"colorbars",Json::array()}};
+                    for(auto id:doc.project->children(layer)) {const auto& plot=std::get<pl::Plot>(doc.project->object(id).data);const auto style=pl::resolveGroupStyle(*doc.project,id);
+                        result["series"].push_back({{"series_id",id},{"group",plot.group},{"metadata",pl::edges::seriesMetadata(plot.metadata)},{"overrides",pl::edges::groupOverrides(plot.groupOverrides)},{"color",style.color},{"symbol",pl::edges::groupSymbols[static_cast<unsigned>(style.marker)]},{"line",pl::edges::groupLines[static_cast<unsigned>(style.lineStyle)]}});
+                    }
+                    for(const auto& bar:pl::groupColorbars(*doc.project,layer))result["colorbars"].push_back({{"group",bar.group},{"key",bar.key},{"unit",bar.unit},{"minimum_metadata_units",bar.minimum},{"maximum_metadata_units",bar.maximum},{"colors",bar.colors}});
+                    return SST::PlotEditingPython::Response(Json{{"ok",true},{"result",std::move(result)},{"error",nullptr}});
+                }
+                if(action=="rules") {
+                    std::optional<pl::GroupRules> rules;if(!input.at("rules").is_null())rules=pl::edges::groupRules(input.at("rules"));
+                    doc.Execute(pl::setGroupRules(*doc.project,layer,input.at("group").get<std::string>(),std::move(rules)));
+                } else {
+                    const auto id=pl::edges::id(input.at("series_id"));if(doc.project->object(id).parent!=layer)throw std::invalid_argument("plot.group.target: series belongs to another layer");
+                    if(action=="metadata")doc.Execute(pl::setSeriesMetadata(*doc.project,id,pl::edges::seriesMetadata(input.at("metadata"))));
+                    else if(action=="overrides")doc.Execute(pl::setGroupOverrides(*doc.project,id,pl::edges::groupOverrides(input.at("overrides"))));
+                    else throw std::invalid_argument("plot.group.action: expected rules, metadata, overrides or state");
+                }
+                return SST::PlotEditingPython::Response(Json{{"ok",true},{"error",nullptr}});
+            } catch(const std::exception& e) {
+                const std::string message=e.what();const auto end=message.find(':');const auto code=message.starts_with("plot.group.")?message.substr(0,end):"plot.group.invalid";
+                return SST::PlotEditingPython::Response(Json{{"ok",false},{"error",{{"code",code},{"message",message}}}});
+            }
+        },nanobind::arg("layer_id"),nanobind::arg("request"))
         .def("plot_edit", [](Document& doc, pl::Id layer, nanobind::dict request) {
             auto edit=SST::PlotEditingPython::Decode(SST::PlotEditingPython::Request(request),*doc.project,layer);
             auto result=SST::ExecutePlotEdit(*doc.commands,doc.project,layer,edit);

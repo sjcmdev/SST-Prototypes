@@ -12,14 +12,25 @@ struct ExportRequest {
     std::filesystem::path destination,pythonRoot;
     std::string format;
     double dpi=300;
+    bool failIfExists=false;
     std::array<double,3> background{1,1,1};
 };
+enum class BatchItemStage { Pending, Creating, Exporting, Completed, Failed, Cancelled };
+struct BatchItemStatus {
+    pl::Id worksheet=0,graph=0;
+    std::string name,message;
+    std::filesystem::path destination;
+    BatchItemStage stage=BatchItemStage::Pending;
+};
+struct BatchPlotPreview {std::shared_ptr<const pl::Project> project;pl::Id graph=0;};
+BatchPlotPreview PreviewBatchPlot(const pl::Project&,const pl::BatchPlotPlan&,std::size_t item);
 struct BatchPlotStatus {
     bool running=false,cancelled=false;
     std::size_t next=0;
     JobId job=0;
     std::vector<pl::Id> graphs;
     std::vector<std::string> errors;
+    std::vector<BatchItemStatus> items;
 };
 struct MapPreviewStatus {std::shared_ptr<pl::Project> project;pl::Id graph=0;bool running=false;std::string message;};
 class MapPreviewJob;

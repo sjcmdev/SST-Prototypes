@@ -64,6 +64,32 @@ for kind in (8,9,10,11,12,13,14,15,16,17,18):
         snapshot=_sst_plotlab.PlotSession(json.dumps(s.command(dict(action='snapshot'))['result'])).snapshot(graph,[0,12,0,1])
         geometry=snapshot['series'][0]['chart'];assert geometry['samples']==6 and len(geometry['paths'])==3
         mass=sum((p['points'][1][0]-p['points'][0][0])*p['points'][2][1] for p in geometry['paths']);assert abs(mass-1)<1e-12
+        # PL-21/PL-28 histogram subcase: Python edge -> command/Undo -> shared geometry -> file.
+        edit(layer,action='style',series_ids=ids,style=dict(histogram_range_y_units=[2,10],histogram_bin_width_y_units=3,histogram_normalization='relative_frequency'))
+        def histogram_snapshot():
+            return _sst_plotlab.PlotSession(json.dumps(s.command(dict(action='snapshot'))['result'])).snapshot(graph,[2,10,0,1])
+        paths=histogram_snapshot()['series'][0]['chart']['paths']
+        assert len(paths)==3 and [p['points'][2][1] for p in paths]==[.5,1/6,1/3]
+        edit(layer,action='style',series_ids=ids,style=dict(histogram_range_y_units=None,histogram_bin_width_y_units=None,histogram_edges_y_units=[2,4,10],histogram_normalization='density'))
+        assert children(layer)[0]['style']['histogramEdges']==[2,4,10]
+        assert s.command(dict(action='undo'))['ok'];assert children(layer)[0]['style']['histogramEdges']==[]
+        assert s.command(dict(action='redo'))['ok'];assert children(layer)[0]['style']['histogramEdges']==[2,4,10]
+        snapshot=histogram_snapshot();paths=snapshot['series'][0]['chart']['paths']
+        assert abs(paths[0]['points'][2][1]-1/6)<1e-12 and abs(paths[1]['points'][2][1]-1/9)<1e-12
+        histogram_file=root/'histogram-custom.plotlab';s._session.save(str(histogram_file))
+        loaded=WorksheetSession();loaded._session.open(str(histogram_file))
+        saved=next(o for o in loaded.command(dict(action='snapshot'))['result']['objects'] if o['id']==ids[0])['style']
+        assert saved['histogramEdges']==[2,4,10] and saved['histogramNormalization']==2
+        for format in ('png','svg','pdf','eps'):
+            assert s.export_figure(graph,root/f'histogram-custom.{format}',format)['ok']
+        assert not s.edit_plot(layer,dict(action='style',series_ids=ids,style=dict(histogram_edges_y_units=[2,2,10])))['ok']
+        try:
+            rejected=s.edit_plot(layer,dict(action='style',series_ids=ids,style=dict(histogram_range_y_units=[0,1,2])))
+        except ValueError:
+            pass
+        else:
+            assert not rejected['ok']
+
     if kind==17:
         primary=layer;multi=graph
         inset=s.create_layer(graph,dict(name='Inset',copy_layer_id=layer,frame_page_fraction=[.55,.55,.4,.4]));assert inset['ok'],inset
@@ -100,7 +126,7 @@ project=root/'should.plotlab';s._session.save(str(project))
 reopened=WorksheetSession();reopened._session.open(str(project))
 for format in ('png','svg','pdf','jpg','eps'):
     result=reopened.export_figure(multi,root/f'reopened-layers.{format}',format);assert result['ok'],result
-assert json.loads(project.read_text())['version']==11
+assert json.loads(project.read_text())['version']==12
 assert (root/'kind-14.eps').read_bytes().startswith(b'%!PS-Adobe-3.0 EPSF-3.0')
 (root/'evidence.json').write_text(json.dumps(results,indent=2))
 print('plotshould1 native vertical slices passed',flush=True)

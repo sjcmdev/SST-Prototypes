@@ -125,6 +125,10 @@ class WorksheetSession:
     def create_map(self, request):
         return self._session.create_map(request)
 
+    def group_command(self, layer_id, request):
+        """Group rules/overrides/explicit series metadata via the shared Core command path."""
+        return self._session.group_command(layer_id, request)
+
     def edit_plot(self, layer_id, request):
         """Typed Core command: kind/style/errors/group/transfer; stable IDs and coordinate units."""
         return self._session.plot_edit(layer_id, request)
@@ -145,8 +149,11 @@ class WorksheetSession:
     def save_graph_template(self, graph_id, path):
         return self._session.save_graph_template(graph_id, str(path))
 
-    def template_batch(self, path, inputs, *, format="png", wait=True):
-        return self._session.template_batch(str(path), inputs, format, wait)
+    def template_batch(self, path, inputs, *, format="png", wait=True, options=None):
+        return self._session.template_batch(str(path), inputs, format, wait, options or {})
+
+    def template_batch_preview(self, path, worksheet_id, *, bindings=None, options=None):
+        return self._session.template_batch_preview(str(path), worksheet_id, bindings or {}, options or {})
 
     def export_data(self, request):
         return self._session.export_data(request)

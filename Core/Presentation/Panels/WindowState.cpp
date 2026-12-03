@@ -18,7 +18,7 @@ namespace SST
                 message, "Check the window capabilities or layout data.", "WindowWorkspace", "window.invalid"};
         }
         bool docked(const EditorWindow& window) {
-            if(ImGui::GetCurrentContext())if(const auto* native=ImGui::FindWindowByName(window.ImGuiName().c_str()))return native->DockNode!=nullptr;
+            if(ImGui::GetCurrentContext())if(const auto* native=ImGui::FindWindowByName(window.ImGuiName().c_str()))return native->DockNode && ImGui::DockNodeGetRootNode(native->DockNode)->IsDockSpace();
             return window.GetState().dockId!=0;
         }
         bool validName(const std::string &name)

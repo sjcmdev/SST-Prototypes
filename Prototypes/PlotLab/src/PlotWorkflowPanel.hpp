@@ -1,5 +1,7 @@
 #pragma once
 #include "PlotWorkflow.hpp"
+#include <imgui.h>
+namespace SST::PlotGeometry {struct Geometry;}
 namespace SST::Prototypes::PlotLab {
 struct Session;
 class PlotWorkflowPanel {
@@ -28,6 +30,16 @@ private:
     std::shared_ptr<const pl::GraphTemplate> graphTemplate;
     std::optional<pl::BatchPlotPlan> plan;
     std::filesystem::path outputDirectory;
+    pl::Id batchBook=0;
+    std::string batchMetadataKey,batchMetadataValue,batchNamePattern="{book}_{sheet}";
+    double batchWidthMm=160,batchHeightMm=100;
+    std::shared_ptr<const PlotGeometry::Geometry> batchPreview;
+    plot::FontAsset batchPreviewFont;
+    ImVec2 batchPreviewSize;
+    float batchPreviewFontPx=10,batchPreviewPixelsPerPoint=1;
+    std::size_t batchPreviewItem=0;
+    std::uint64_t planRevision=0;
+    std::weak_ptr<pl::Project> planOwner;
     pl::ImageGrid calibration;
     std::filesystem::path imageFile;
     void Maps();

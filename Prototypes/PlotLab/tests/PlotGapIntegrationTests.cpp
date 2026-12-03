@@ -4,6 +4,9 @@
 #include <gtest/gtest.h>
 #include <imgui_internal.h>
 #include <fstream>
+#include <sst/plotlab/Extensions.hpp>
+#include <sst/plotlab/GraphSnapshot.hpp>
+#include <nlohmann/json.hpp>
 
 using namespace SST;
 using namespace SST::Prototypes::PlotLab;
@@ -38,4 +41,30 @@ TEST(PlotGapIntegration, ImportPanelKeepsNativeImGuiIdsUnique) {
     for(int frame=0;frame<3;++frame){ImGui::NewFrame();panel.Render();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);}
     EXPECT_EQ(doc->project->objects().size(),1u);std::filesystem::remove(file);
     ImGui::DestroyContext();
+}
+
+TEST(PlotGapIntegration, HistogramFileAndSnapshotRoundTrip) {
+    pl::Project project;pl::Table table;table.names={"X","Y"};table.columns.resize(2);
+    table.columns[0].role=pl::Role::X;table.columns[0].values=std::vector<double>{0,1,2,3};
+    table.columns[1].role=pl::Role::Y;table.columns[1].values=std::vector<double>{0,1,2,3};
+    pl::importTable(project,project.root(),"Book",table).apply(project);
+    const auto sheet=project.children(project.children(project.root()).front()).front();const auto columns=project.children(sheet);
+    const auto graph=project.reserveId(),layer=project.reserveId(),curve=project.reserveId();
+    pl::Plot plot;plot.worksheet=sheet;plot.x=columns[0];plot.y=columns[1];plot.kind=pl::plot::SeriesKind::Histogram;
+    plot.style.histogramEdges={0,1,3};plot.style.histogramNormalization=pl::plot::HistogramNormalization::Density;
+    project.change("Histogram",{{graph,project.root(),"Graph",0,pl::Graph{}},{layer,graph,"Layer",0,pl::Layer{}},{curve,layer,"Histogram",0,plot}}).apply(project);
+    const auto loaded=pl::Project::fromJson(project.toJson());
+    EXPECT_EQ(std::get<pl::Plot>(loaded.object(curve).data).style,plot.style);
+    pl::plot::PlotViewState view;view.viewport=pl::plot::Bounds{0,3,0,1};
+    const auto snapshot=pl::snapshotGraph(loaded,graph,view);
+    const auto decoded=pl::snapshotFromJson(pl::snapshotJson(*snapshot));
+    EXPECT_EQ(decoded.series[0].style.histogramEdges,plot.style.histogramEdges);
+    EXPECT_EQ(decoded.series[0].style.histogramNormalization,plot.style.histogramNormalization);
+    EXPECT_EQ(decoded.series[0].chart->paths.size(),2u);
+    auto encoded=pl::encodeSnapshot(*snapshot);encoded["series"][0]["histogram_normalization"]=4294967296ULL;
+    EXPECT_THROW(pl::decodeSnapshot(encoded),std::invalid_argument);
+    encoded=pl::encodeSnapshot(*snapshot);encoded["series"][0]["bins"]=4294967306ULL;
+    EXPECT_THROW(pl::decodeSnapshot(encoded),std::invalid_argument);
+    encoded=pl::encodeSnapshot(*snapshot);encoded["series"][0]["histogram_range_y_units"]={0,1,2};
+    EXPECT_THROW(pl::decodeSnapshot(encoded),std::invalid_argument);
 }

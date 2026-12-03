@@ -1,6 +1,7 @@
 #include "PlotWorkflow.hpp"
 #include "PlotLabExport.hpp"
 #include "WorksheetPython.hpp"
+#include "Core/Utils/Path.hpp"
 #if DS_PYTHON_CAPI_AVAILABLE
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
@@ -157,7 +158,12 @@ pl::MapPlotRequest MapRequest(const nb::dict& d) {
     r.spec.contours.levels=Field<std::vector<double>>(d,"contour_levels_z_units",{});r.spec.contours.labels=Field<bool>(d,"contour_labels",true);r.spec.colormap=Field<std::string>(d,"colormap","Viridis");
     if(d.contains("color_range_z_units")) {auto range=nb::cast<std::vector<double>>(d["color_range_z_units"]);if(range.size()!=2)throw std::invalid_argument("Expected two physical Z bounds");r.spec.colorRange=std::array<double,2>{range[0],range[1]};}return r;
 }
-nb::dict BatchStatusDict(const BatchPlotStatus& s) {nb::dict d;d["running"]=s.running;d["cancelled"]=s.cancelled;d["next"]=s.next;d["graph_ids"]=nb::cast(s.graphs);d["errors"]=nb::cast(s.errors);return d;}
+nb::dict BatchStatusDict(const BatchPlotStatus& s) {
+    nb::dict d;d["running"]=s.running;d["cancelled"]=s.cancelled;d["next"]=s.next;d["graph_ids"]=nb::cast(s.graphs);d["errors"]=nb::cast(s.errors);
+    static const char* stages[]={"pending","creating","exporting","completed","failed","cancelled"};nb::list items;
+    for(const auto& item:s.items) {nb::dict i;i["worksheet_id"]=item.worksheet;i["graph_id"]=item.graph;i["name"]=item.name;i["destination"]=Path(item.destination).Utf8();i["stage"]=stages[static_cast<int>(item.stage)];i["message"]=item.message;items.append(i);}
+    d["items"]=items;return d;
+}
 }
 pl::UserAnalysisModel LoadUserAnalysisModel(Document& doc,const std::filesystem::path& path,pl::AnalysisRecipe& recipe) {
     if(!doc.PythonTrusted())throw pl::AnalysisException(pl::AnalysisError::Trust,"Trust this project before loading a Python model");
@@ -215,14 +221,27 @@ void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
         nb::dict r;r["graph_id"]=d.Workflow().CreateImage(LoadIntensityImage(std::filesystem::u8path(file),std::move(grid)));return r;
     });})
     .def("save_graph_template",[](Document& d,pl::Id graph,const std::string& file){return Respond([&]()->nb::object {pl::saveGraphTemplate(pl::captureGraphTemplate(*d.project,graph),std::filesystem::u8path(file));return nb::dict();});})
-    .def("template_batch",[](Document& d,const std::string& file,nb::list inputs,const std::string& format,bool wait){return Respond([&]()->nb::object {
+    .def("template_batch",[](Document& d,const std::string& file,nb::list inputs,const std::string& format,bool wait,nb::dict options){return Respond([&]()->nb::object {
+        Keys(options,{"name_pattern","output_directory","width_mm","height_mm","preflight_only"});
+        pl::BatchPlotOptions settings;settings.namePattern=Field<std::string>(options,"name_pattern","");settings.outputDirectory=std::filesystem::u8path(Field<std::string>(options,"output_directory",""));settings.format=format;
+        if(options.contains("width_mm")!=options.contains("height_mm"))throw std::invalid_argument("Specify both width_mm and height_mm");
+        if(options.contains("width_mm"))settings.sizeMm=std::array<double,2>{nb::cast<double>(options["width_mm"]),nb::cast<double>(options["height_mm"])};
         auto t=std::make_shared<const pl::GraphTemplate>(pl::loadGraphTemplate(std::filesystem::u8path(file)));std::vector<pl::BatchPlotInput> batch;
         for(auto value:inputs){auto v=nb::cast<nb::dict>(value);batch.push_back({nb::cast<pl::Id>(v["worksheet_id"]),std::filesystem::u8path(Field<std::string>(v,"destination","")),Field<std::map<std::string,pl::Id>>(v,"bindings",{})});}
-        auto plan=pl::planBatchPlots(*d.project,std::move(t),batch);nb::list items;
-        for(const auto& item:plan.items) {nb::dict i;i["worksheet_id"]=item.worksheet;i["bindings"]=nb::cast(item.mapping.columns);nb::list issues;for(const auto& issue:item.mapping.issues)issues.append(issue.message);i["issues"]=issues;items.append(i);}
+        auto plan=pl::planBatchPlots(*d.project,std::move(t),batch,settings);nb::list items;
+        for(const auto& item:plan.items) {nb::dict i;i["worksheet_id"]=item.worksheet;i["graph_name"]=item.graphName;i["destination"]=Path(item.destination).Utf8();i["bindings"]=nb::cast(item.mapping.columns);nb::list issues;for(const auto& issue:item.mapping.issues)issues.append(issue.message);i["issues"]=issues;items.append(i);}
         nb::dict result;result["valid"]=plan.valid();result["items"]=items;
-        if(plan.valid()) {auto& w=d.Workflow();w.StartBatch(std::move(plan),format,SST_PLOTLAB_PYTHON_ROOT);if(wait){nb::gil_scoped_release release;w.WaitBatch();}result["status"]=BatchStatusDict(w.PollBatch());}return result;
-    });},nb::arg("template_file"),nb::arg("inputs"),nb::arg("format")="png",nb::arg("wait")=true)
+        if(plan.valid() && !Field<bool>(options,"preflight_only",false)) {auto& w=d.Workflow();w.StartBatch(std::move(plan),format,SST_PLOTLAB_PYTHON_ROOT);if(wait){nb::gil_scoped_release release;w.WaitBatch();}result["status"]=BatchStatusDict(w.PollBatch());}return result;
+    });},nb::arg("template_file"),nb::arg("inputs"),nb::arg("format")="png",nb::arg("wait")=true,nb::arg("options")=nb::dict())
+    .def("template_batch_preview",[](Document& d,const std::string& file,pl::Id sheet,const std::map<std::string,pl::Id>& bindings,nb::dict options){return Respond([&]()->nb::object {
+        Keys(options,{"width_mm","height_mm"});
+        auto t=std::make_shared<const pl::GraphTemplate>(pl::loadGraphTemplate(std::filesystem::u8path(file)));
+        pl::BatchPlotPlan plan{t,{{sheet,t->name,{},pl::mapGraphTemplate(*d.project,sheet,*t,bindings)}}};
+        if(options.contains("width_mm")!=options.contains("height_mm"))throw std::invalid_argument("Specify both width_mm and height_mm");
+        if(options.contains("width_mm"))plan.sizeMm=std::array<double,2>{nb::cast<double>(options["width_mm"]),nb::cast<double>(options["height_mm"])};
+        const auto preview=PreviewBatchPlot(*d.project,plan,0);const auto snapshot=PublicationSnapshot(*preview.project,preview.graph);
+        return nb::module_::import_("json").attr("loads")(nb::str(pl::snapshotJson(*snapshot).c_str()));
+    });},nb::arg("template_file"),nb::arg("worksheet_id"),nb::arg("bindings")=std::map<std::string,pl::Id>{},nb::arg("options")=nb::dict())
     .def("template_batch_status",[](Document& d){return BatchStatusDict(d.Workflow().PollBatch());})
     .def("template_batch_cancel",[](Document& d){d.Workflow().CancelBatch();})
     .def("export_data",[](Document& d,nb::dict request){return Respond([&]()->nb::object {

@@ -18,6 +18,7 @@
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 #include <sst/plotlab/host/PlotEditing.hpp>
 #include <sst/plotlab/GraphTemplates.hpp>
+#include <sst/plotlab/PlotEditing.hpp>
 #include <stdexcept>
 #include <fstream>
 #include <cmath>
@@ -89,7 +90,9 @@ struct Fixture {
 };
 ImGuiID Item(ImGuiTestContext* ctx,const char* label) {
     std::vector<ImGuiID> windows;
-    for(auto* window:GImGui->Windows)if(window->Active)windows.push_back(window->ID);
+    if(!GImGui->OpenPopupStack.empty() && GImGui->OpenPopupStack.back().Window)windows.push_back(GImGui->OpenPopupStack.back().Window->ID);
+    if(ctx->RefWindowID)windows.push_back(ctx->RefWindowID);
+    for(auto* window:GImGui->Windows)if(window->Active && std::find(windows.begin(),windows.end(),window->ID)==windows.end())windows.push_back(window->ID);
     for(auto id:windows) {
         ImGuiTestItemList items;ctx->GatherItems(&items,id);
         for(const auto& item:items)if(std::string_view(item.DebugLabel)==label || (item.ParentID && item.ID==ImHashStr(label,0,item.ParentID)))return item.ID;
@@ -120,7 +123,9 @@ void FocusSheet(ImGuiTestContext* ctx,Fixture& f) {
     ctx->WindowFocus(window->ID);ctx->Yield(2);WorkspaceTestAccess::Select(*f.panel,f.sheet,f.columns[1]);
 }
 void FocusGraph(ImGuiTestContext* ctx,Fixture& f) {
-    auto* window=UiWindow("Graph:");if(!window)throw std::runtime_error("Missing graph window");
+    const auto key="###Graph: "+std::to_string(f.session->document->project->id())+":"+std::to_string(f.graph);
+    ImGuiWindow* window=nullptr;for(auto* candidate:GImGui->Windows)if(candidate->Active && std::string_view(candidate->Name).ends_with(key))window=candidate;
+    if(!window)throw std::runtime_error("Missing graph window");
     ctx->WindowFocus(window->ID);ctx->Yield(2);
     const bool locked=Application::Get().GetEditorLayer().GetWindows()->IsLocked();
     if(!window->DockNode && !locked){ctx->WindowMove(window->ID,{340,60});ctx->WindowResize(window->ID,{1000,680});ctx->Yield(3);}
@@ -173,6 +178,85 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             ctx->PopupCloseAll();ctx->Yield(2);
         };
     };
+    add("PL_21_HistogramSettingsGeometryUndoAndFile",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;
+        FocusSheet(ctx,*f);ctx->MenuClick("//##MainMenuBar/Plot/Histogram");ctx->Yield(4);
+        f->graph=f->session->selected;const auto layer=pl::activeLayer(*doc.project,f->graph);
+        const auto curve=doc.project->children(layer).front();
+        FocusGraph(ctx,*f);ctx->MenuClick("//##MainMenuBar/Graph/Plot Details...");ctx->Yield(3);
+        ctx->SetRef(UiWindow("Plot Details"));
+        ctx->ItemClick(Item(ctx,"Fill"));ctx->Yield(3);
+        Choose(ctx,Item(ctx,"###Data height"),"Relative frequency");ctx->Yield(2);
+        IM_CHECK(f->session->views[layer].viewport.has_value());IM_CHECK_LT(f->session->views[layer].viewport->maxY,.5);
+        ctx->ItemClick(Item(ctx,"###Custom bin range"));ctx->Yield(2);
+        ctx->ItemInputValue(Item(ctx,"###End (sample units)"),8.f);ctx->Yield(2);
+        ctx->ItemClick(Item(ctx,"###By bin width"));ctx->Yield(2);
+        ctx->ItemInputValue(Item(ctx,"###Bin width (sample units)"),4.f);ctx->Yield(3);
+        IM_CHECK_EQ(doc.project->series(curve).style.histogramNormalization,plot::HistogramNormalization::RelativeFrequency);
+        auto entry=doc.project->series(curve);const auto geometry=plot::BuildChartGeometry(&entry,1,0);IM_CHECK_EQ(geometry.paths.size(),2u);
+        IM_CHECK_EQ(geometry.paths[0].points[2][1],.25);IM_CHECK_EQ(geometry.paths[1].points[2][1],.75);
+        doc.undo->Undo();IM_CHECK_EQ(*doc.project->series(curve).style.histogramBinWidth,1.);
+        doc.undo->Redo();ctx->Yield(2);
+        ctx->ItemClick(Item(ctx,"###Explicit bin edges"));ctx->Yield(2);
+        ctx->ItemInputValue(Item(ctx,"###Edge 2 (sample units)"),8.f);ctx->Yield(2);
+        Choose(ctx,Item(ctx,"###Data height"),"Density");ctx->Yield(2);
+        IM_CHECK_EQ(doc.project->series(curve).style.histogramEdges,(std::vector<double>{0,8}));
+        entry=doc.project->series(curve);const auto density=plot::BuildChartGeometry(&entry,1,0);IM_CHECK_EQ(density.paths[0].points[2][1]*8,1.);
+        const auto file=std::filesystem::temp_directory_path()/"placcept1-histogram.plotlab";doc.Save(file);
+        auto loaded=pl::Project::load(file);IM_CHECK(loaded.series(curve).style==doc.project->series(curve).style);std::filesystem::remove(file);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"PL_21-histogram-settings.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("PL_44_GroupMetadataSixteenCurvesAndControls",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;
+        for(int i=1;i<16;++i){const auto column=doc.AddColumn(f->sheet);doc.SetValues(column,std::vector<double>{double(i),double(i+1),double(i+2),double(i+3)});doc.PlotColumns(f->sheet,{column},plot::SeriesKind::Line,f->graph);}
+        const auto layer=pl::activeLayer(*doc.project,f->graph);const auto ids=doc.project->children(layer);
+        auto appearance=std::get<pl::Layer>(doc.project->object(layer).data);appearance.spec.legend.columns=2;doc.Execute(pl::editLayer(*doc.project,layer,std::move(appearance)));
+        IM_CHECK_EQ(ids.size(),16u);plot::PlotEdit group;group.kind=plot::PlotEditKind::Group;group.text="IV";
+        for(auto id:ids)group.series.push_back(std::to_string(id));IM_CHECK(ExecutePlotEdit(*doc.commands,doc.project,layer,group));
+        for(unsigned i=0;i<ids.size();++i)doc.Execute(pl::setSeriesMetadata(*doc.project,ids[i],{{"T_K",{181+149.*i/15,"K"}}}));
+        f->session->plotEditors[layer].selected={std::to_string(ids.front())};
+        FocusGraph(ctx,*f);ctx->MenuClick(R"(//##MainMenuBar/Graph/Series \/ errors...)");ctx->Yield(3);
+        ctx->ItemInputValue(Item(ctx,"###Temperature (K)"),182.f);ctx->Yield(2);
+        IM_CHECK_EQ(std::get<pl::Plot>(doc.project->object(ids.front()).data).metadata.at("T_K").value,182.);doc.undo->Undo();ctx->Yield(2);
+        ctx->ItemClick(Item(ctx,"Group rules"));ctx->Yield(3);
+        Choose(ctx,Item(ctx,"###Colour assignment"),"Position (Origin)");ctx->Yield(2);
+        IM_CHECK_EQ(std::get<pl::Layer>(doc.project->object(layer).data).groupRules.at("IV").index,pl::GroupIndex::Position);
+        Choose(ctx,Item(ctx,"###Colour assignment"),"Stable identity");ctx->Yield(2);
+        ctx->ItemClick(Item(ctx,"###Map Temperature to colour"));ctx->Yield(3);
+        const auto bars=pl::groupColorbars(*doc.project,layer);IM_CHECK_EQ(bars.size(),1u);IM_CHECK_EQ(bars[0].unit,"K");IM_CHECK_EQ(bars[0].minimum,181.);IM_CHECK_EQ(bars[0].maximum,330.);
+        auto snapshot=doc.SnapshotGraph(f->graph);IM_CHECK_EQ(snapshot->series.size(),16u);
+        IM_CHECK(snapshot->series.front().style.color!=snapshot->series.back().style.color);
+        IM_CHECK(std::any_of(snapshot->overlays.begin(),snapshot->overlays.end(),[](const auto& overlay){return overlay.text=="IV: T_K (K)";}));
+        ctx->ItemClick(Item(ctx,"###Metadata palette"));ctx->Yield(2);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);ctx->PopupCloseAll();ctx->Yield(3);
+        const auto& color=snapshot->overlays.front().color;const auto expected=ImGui::ColorConvertFloat4ToU32({color[0],color[1],color[2],color[3]});
+        ImGuiCaptureImageBuf captured;ctx->CaptureReset();ctx->CaptureArgs->InOutputImageBuf=&captured;
+        const bool capturedOk=ctx->CaptureScreenshot();ctx->CaptureArgs->InOutputImageBuf=nullptr;IM_CHECK(capturedOk);
+        IM_CHECK(captured.SaveFile("PL_44-temperature-group.png"));
+        IM_CHECK(std::any_of(captured.Data,captured.Data+captured.Width*captured.Height,[&](auto pixel){return (pixel&0x00ffffff)==(expected&0x00ffffff);}));
+    });
+    add("PL_40_TemplateBatchControlsAndPublication",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;
+        FocusGraph(ctx,*f);ctx->MenuClick(R"(//##MainMenuBar/Graph/Graph templates \/ batch...)");ctx->Yield(3);
+        ctx->SetRef(UiWindow("Graph templates / batch"));
+        ctx->ItemClick(Item(ctx,"Capture selected graph"));ctx->Yield(2);
+        ctx->ItemInputValue(Item(ctx,"###Name pattern"),"{book}_{sheet}");
+        ctx->ItemInputValue(Item(ctx,"###Width [mm]"),90.f);ctx->ItemInputValue(Item(ctx,"###Height [mm]"),70.f);
+        ctx->ItemClick(Item(ctx,"Select matching sheets"));ctx->Yield(2);
+        ctx->ItemClick(Item(ctx,"Preflight mapping / destinations"));ctx->Yield(3);
+        IM_CHECK(doc.Workflow().PollBatch().graphs.empty());
+        const auto output=std::filesystem::temp_directory_path()/"placcept1-batch";std::filesystem::create_directories(output);
+        GuiTests::SetFileDialogAnswers({Path(output/"batch.png")});ctx->ItemClick(Item(ctx,"Output directory..."));ctx->Yield(2);
+        ctx->ItemClick(Item(ctx,"Preflight mapping / destinations"));ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,"Preview thumbnail"));ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,"Run template batch"));
+        for(int frame=0;frame<1200 && doc.Workflow().PollBatch().running;++frame){std::this_thread::sleep_for(std::chrono::milliseconds(2));ctx->Yield();}
+        const auto& status=doc.Workflow().PollBatch();IM_CHECK(!status.running);IM_CHECK(status.errors.empty());IM_CHECK_EQ(status.graphs.size(),1u);
+        const auto& graph=std::get<pl::Graph>(doc.project->object(status.graphs.front()).data);IM_CHECK_EQ(graph.widthMm,90.);IM_CHECK_EQ(graph.heightMm,70.);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+        for(const auto& item:status.items)std::filesystem::remove(item.destination);std::filesystem::remove(output);
+    });
     add("PL_01_EmptyStartNewProject",false,[f](ImGuiTestContext* ctx) {
         IM_CHECK_EQ(f->session->document->project->objects().size(),1u);
         const auto old=f->session->document->project;
