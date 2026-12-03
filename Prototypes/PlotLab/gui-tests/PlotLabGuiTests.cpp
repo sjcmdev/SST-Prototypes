@@ -154,7 +154,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     auto add=[&](const char* name,bool sample,ImFuncPtr(ImGuiTestTestFunc) body) {
         auto* test=IM_REGISTER_TEST(engine,"PlotLab",name);
         test->TestFunc=[f,sample,body,name](ImGuiTestContext* ctx) {
-            try { f->Reset(sample);ctx->Yield(6);if(sample){FocusSheet(ctx,*f);ctx->Yield(2);}body(ctx);if(std::string_view(name).size()==5 && !ctx->IsError()){ctx->Yield(2);ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"%s.png",name);IM_CHECK(ctx->CaptureScreenshot());} }
+            try { f->Reset(sample);ctx->Yield(6);if(sample){FocusSheet(ctx,*f);ctx->Yield(2);}body(ctx);if((std::string_view(name).size()==5 || std::string_view(name).starts_with("IMP-")) && !ctx->IsError()){ctx->Yield(2);ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"%s.png",name);IM_CHECK(ctx->CaptureScreenshot());} }
             catch(const std::exception& e) {ctx->LogError("Unhandled test/app exception: %s",e.what());IM_CHECK(false);}
             catch(...) {ctx->LogError("Unhandled nonstandard test/app exception");IM_CHECK(false);}
         };
@@ -657,6 +657,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
 
     add("PL_07_SixteenFilesImportWithMetadata",false,[f](ImGuiTestContext* ctx) {
+        pl::MetadataRule temperature;temperature.id="filename.T";temperature.field="temperature";temperature.units="K";temperature.token=1;temperature.prefix="T";temperature.suffix="K";temperature.numeric=true;
+        f->session->document->importUi.recipe.variables={temperature};
         std::filesystem::create_directories("import-fixture");std::vector<Path> paths;
         for(int i=0;i<16;++i) {
             const auto path=std::filesystem::absolute("import-fixture/HZB_T"+std::to_string(300+i)+"K.csv");
@@ -666,12 +668,64 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto& doc=*f->session->document;ctx->Yield(30);doc.WaitImport();ctx->Yield(3);
         ctx->ItemClick(Item(ctx,"Use displayed column names / roles"));
         ctx->Yield(30);doc.WaitImport();ctx->Yield(3);
-        const auto accept=Item(ctx,"Import accepted items");IM_CHECK_NE(accept,0u);ctx->ItemClick(accept);ctx->Yield(2);doc.WaitImport();ctx->Yield(3);
+        const auto accept=Item(ctx,"Import selected files");IM_CHECK_NE(accept,0u);ctx->ItemClick(accept);ctx->Yield(2);doc.WaitImport();ctx->Yield(3);
         int sheets=0,withTemperature=0;
         for(const auto& [id,object]:doc.project->objects())if(const auto* sheet=std::get_if<pl::Worksheet>(&object->data)) {
-            ++sheets;for(const auto& parameter:sheet->parameters)if(parameter.name=="T")++withTemperature;
+            ++sheets;for(const auto& field:sheet->importMetadata)if(field.name=="temperature" && field.value)++withTemperature;
         }
         IM_CHECK_EQ(sheets,16);IM_CHECK_EQ(withTemperature,16);
+    });
+    add("IMP-01",false,[f](ImGuiTestContext* ctx) {
+        const auto folder=std::filesystem::path(std::getenv("SST_JFM_GUI_HZB")?std::getenv("SST_JFM_GUI_HZB"):"D:/SJCM/01_SemiconductorStudio/tools/ui-test/testdata/jfm/HZB");
+        std::vector<Path> paths;for(const auto& entry:std::filesystem::directory_iterator(folder))if(entry.path().extension()==".dat")paths.emplace_back(entry.path());
+        GuiTests::SetFileDialogAnswers(std::move(paths));ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(20);
+        Choose(ctx,Item(ctx,"###Preset"),"HZB IV(T) [built-in; raw Unknown units]");ctx->Yield(30);
+        auto& doc=*f->session->document;auto preview=doc.WaitImport();ctx->Yield(3);
+        IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK_EQ(preview->items.size(),16u);
+        for(const auto& item:preview->items){IM_CHECK(item.plan && item.plan->ready());IM_CHECK_EQ(item.plan->parsedPreview.metadata.size(),3u);}
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("IMP-02",false,[f](ImGuiTestContext* ctx) {
+        const auto folder=std::filesystem::path(std::getenv("SST_JFM_GUI_HZB")?std::getenv("SST_JFM_GUI_HZB"):"D:/SJCM/01_SemiconductorStudio/tools/ui-test/testdata/jfm/HZB");
+        f->session->document->importUi.recipe=pl::hzbImportRecipe();
+        GuiTests::SetFileDialogAnswers({Path(folder/"ivd_HZB25_T181_L0.dat")});ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(30);
+        auto& doc=*f->session->document;doc.WaitImport();ctx->Yield(3);ctx->ItemClick(Item(ctx,"Validate All"));ctx->Yield(3);doc.WaitImport();ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,"Import selected files"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(3);
+        IM_CHECK_EQ(result->items.size(),1u);IM_CHECK_NE(result->items[0].worksheet,0u);IM_CHECK_EQ(doc.undo->GetUndoDepth(),1u);
+        IM_CHECK(doc.undo->Undo());IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK(doc.undo->Redo());
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("IMP-03",false,[f](ImGuiTestContext* ctx) {
+        const auto folder=std::filesystem::path(std::getenv("SST_JFM_GUI_HZB")?std::getenv("SST_JFM_GUI_HZB"):"D:/SJCM/01_SemiconductorStudio/tools/ui-test/testdata/jfm/HZB");
+        f->session->document->importUi.recipe=pl::hzbImportRecipe();
+        FilesDroppedEvent drop({Path(folder)});WorkspaceLayer layer(f->session,false);layer.OnEvent(drop);ctx->Yield(30);
+        auto preview=f->session->document->WaitImport();ctx->Yield(3);IM_CHECK_EQ(preview->items.size(),16u);IM_CHECK_EQ(f->session->document->project->objects().size(),1u);
+        const auto rule=Item(ctx,"rule");IM_CHECK_NE(rule,0u);ctx->ItemClick(rule);ctx->Yield(3);
+        const auto confirm=Item(ctx,"###Confirm matching candidates");IM_CHECK_NE(confirm,0u);ctx->ItemClick(confirm);ctx->Yield(30);
+        auto updated=f->session->document->WaitImport();ctx->Yield(3);
+        IM_CHECK_EQ(updated->items.front().plan->parsedPreview.metadata.front().status,pl::MetadataStatus::Confirmed);
+        IM_CHECK_EQ(f->session->document->project->objects().size(),1u);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("IMP-04",false,[f](ImGuiTestContext* ctx) {
+        const auto folder=std::filesystem::path(std::getenv("SST_JFM_GUI_HZB")?std::getenv("SST_JFM_GUI_HZB"):"D:/SJCM/01_SemiconductorStudio/tools/ui-test/testdata/jfm/HZB");
+        f->session->document->importUi.focused=15;
+        GuiTests::SetFileDialogAnswers({Path(folder/"ivd_HZB25_T181_L0.dat")});ctx->MenuClick("//##MainMenuBar/File/Open...");ctx->Yield(30);
+        IM_CHECK(f->session->importPanel!=nullptr);IM_CHECK_EQ(f->session->document->importUi.focused,0);IM_CHECK_EQ(f->session->document->project->objects().size(),1u);
+    });
+    add("IMP-05",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto recipe=pl::hzbImportRecipe();recipe.preambleLines=1;
+        auto header=recipe.variables[1];header.source=pl::MetadataSource::HeaderKey;header.id="header.T";header.key="T";header.prefix="";header.token=0;recipe.variables.push_back(header);doc.importUi.recipe=recipe;
+        const auto source=std::filesystem::absolute("import-conflict/ivd_HZB25_T181_L0.dat");std::filesystem::create_directories(source.parent_path());
+        {std::ofstream out(source,std::ios::binary);out<<"\xef\xbb\xbfT=190\n1\t2\t3\n2\t3\t4\n";}
+        GuiTests::SetFileDialogAnswers({Path(source)});ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(30);
+        auto conflict=doc.WaitImport();ctx->Yield(3);IM_CHECK(!conflict->items.front().plan->ready());
+        IM_CHECK_EQ(conflict->items.front().plan->parsedPreview.metadata[1].candidates.size(),2u);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"IMP-05-conflict.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        const auto candidate=Item(ctx,"Use candidate");IM_CHECK_NE(candidate,0u);ctx->ItemClick(candidate);ctx->Yield(30);
+        auto resolved=doc.WaitImport();ctx->Yield(3);IM_CHECK(resolved->items.front().plan->ready());
+        const auto& temperature=resolved->items.front().plan->table->metadata[1];IM_CHECK_EQ(temperature.status,pl::MetadataStatus::Confirmed);IM_CHECK_EQ(std::get<double>(*temperature.value),181.);
+        IM_CHECK(!temperature.resolution.empty());IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK_EQ(doc.undo->GetUndoDepth(),0u);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
     add("PL_04_FilterKeepsSourceValues",true,[f](ImGuiTestContext* ctx) {
         const auto before=Values(*f,0);ctx->MenuClick("//##MainMenuBar/Worksheet/Sort Worksheet...");

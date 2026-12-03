@@ -78,14 +78,41 @@ class WorksheetSession:
         return json.loads(self._session.command_json(json.dumps(request, allow_nan=False)))
 
     def import_preview(self, paths, recipe, *, wait=True):
-        """Plan every full input without publication; names/roles/units are explicit.
+        """Bounded UTF-8 sample, with no project changes. Validate All checks every row.
 
-        mapping: [{source, name, role (0..7), units, required, numeric}].
-        hooks: stage -> {source, reference, version, numbers, strings}; see
-        importing.STAGES. Hooks run only in preview, after explicit trust.
-        Import commits that immutable preview after checking its source hash.
+        Explicit legacy Python hooks retain full-input preview and require trust.
+        Commit verifies source hashes and publishes selected files as one undo step.
         """
         return self._session.import_preview([str(p) for p in paths], recipe, wait)
+
+    def import_validate(self, paths, recipe, *, wait=True):
+        """Prepare every selected file; failures prevent the entire batch commit."""
+        return self._session.import_validate([str(p) for p in paths], recipe, wait)
+
+    def execute(self, request):
+        """Import edge: JSON-compatible request/response; shared native Core commands."""
+        operation = request['op']
+        if operation in ('import.preview', 'import.validate'):
+            method = self.import_preview if operation == 'import.preview' else self.import_validate
+            return method(request['paths'], request['profile'], wait=request.get('wait', True))
+        if operation == 'import.commit':
+            return self.import_commit(wait=request.get('wait', True))
+        if operation == 'import.status':
+            return self.import_status()
+        if operation == 'import.cancel':
+            self.import_cancel()
+            return {'ok': True}
+        if operation == 'import.profiles':
+            import _sst_plotlab
+            return {'ok': True, 'profiles': {**self._session.import_presets, 'HZB IV(T)': _sst_plotlab.hzb_import_profile()}}
+        if operation == 'import.collect':
+            return self._session.collect_import_sources([str(p) for p in request['paths']], request.get('recursive', False))
+        if operation == 'import.profile.load':
+            return {'ok': True, 'profiles': self.load_import_presets(request['path'])}
+        if operation == 'import.profile.save':
+            self.save_import_presets(request['path'], request['profiles'])
+            return {'ok': True}
+        raise ValueError(f'Unknown import operation: {operation}')
 
     def import_commit(self, *, wait=True):
         return self._session.import_commit(wait)

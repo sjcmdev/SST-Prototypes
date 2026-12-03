@@ -8771,6 +8771,78 @@
                       "sha256":  "6368a3f24dc4b1118acd062d65fcd4f2023f0cc08a7dab12d47a3d07443ee88e",
                       "count":  1,
                       "reason":  "Import-settings disk file adapter: typed presets are encoded immediately before TextFileIO::Save or decoded immediately after TextFileIO::Read. No C++ module transport."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 100,
+                      "code": "nb::dict d;WriteImportMetadataRecipe(d,r);d[\"name\"]=r.name;d[\"version\"]=r.version;d[\"reference\"]=r.reference;d[\"preamble_lines\"]=r.preambleLines;d[\"timeout_s\"]=r.timeoutSeconds;",
+                      "sha256": "2addb485f070f727dd57c147b851db370c8e04c2419f58b4db75ed72bd2745f2",
+                      "count": 1,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 219,
+                      "code": "auto metadata=std::move(table.metadata);nb::gil_scoped_acquire gil;Runtime();table=ImportTableFrom(nb::cast<nb::dict>(RunImportHook(*r,pl::ImportStage::PostImport,nb::make_tuple(MoveImportTable(table)),c)));table.metadata=std::move(metadata);",
+                      "sha256": "396e2bad0d46ecb902c0597f8697795c33244148e5e1ad2f25ea757a6069c13c",
+                      "count": 4,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 502,
+                      "code": "std::vector<Path> inputs;for(const auto& path:paths)inputs.emplace_back(std::filesystem::u8path(path));nb::list sources;",
+                      "sha256": "157161810272b92bd97471608c8ae2900e35159bd88b4d98a5e1d8a0359e0088",
+                      "count": 1,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 504,
+                      "code": "nb::dict source;source[\"path\"]=entry.source.path.Utf8();source[\"source_id\"]=pl::importFingerprint(entry.source.path.Utf8());source[\"label\"]=ImportSourceLabel(entry.source);source[\"error\"]=entry.error?nb::cast(entry.error->technicalDetails):nb::none();sources.append(source);",
+                      "sha256": "851ddf9d15d1277aa69271cc65e0d074ed9f51684b7465b8358f98172758abdd",
+                      "count": 3,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 505,
+                      "code": "}nb::dict result;result[\"ok\"]=true;result[\"sources\"]=sources;return result;",
+                      "sha256": "100ab7c9eb97b481cc12a4529e3f043852e9cf6addf39b645c12f5b571760edf",
+                      "count": 1,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 508,
+                      "code": "cls.def(\"import_validate\",[](Document& d,const std::vector<std::string>& paths,nb::dict recipe,bool wait) {",
+                      "sha256": "0f5a04df605402f724e4efc631e2e881b575389e703bdd059ee1080d3a6777c7",
+                      "count": 1,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 510,
+                      "code": "},nb::arg(\"paths\"),nb::arg(\"recipe\"),nb::arg(\"wait\")=true);",
+                      "sha256": "3b82a36ae73ad6da7061d6ddfb937f025e6466145bdfbe1359a2679d00411df3",
+                      "count": 3,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 511,
+                      "code": "cls.def_prop_ro(\"import_presets\",[](Document& d){nb::dict result;for(const auto& [name,recipe]:d.importPresets)result[nb::str(name.c_str())]=ImportRecipeDict(recipe);return result;});",
+                      "sha256": "f16a832debd9171a7a38cd0c4e1f624819fb2bc2450ac38540d05a0188b8a7ad",
+                      "count": 2,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
                   }
               ],
     "known-debt":  [

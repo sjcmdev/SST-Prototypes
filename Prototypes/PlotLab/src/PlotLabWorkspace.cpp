@@ -214,11 +214,16 @@ namespace SST::Prototypes::PlotLab
         const auto action = pending;
         if (action == FileAction::Open)
         {
-            auto source = pendingPath.Empty() ? OpenFileDialog({"PlotLab project / data", "plotlab,csv,txt,dat"}) : std::optional<Path>{pendingPath};
+            auto source = pendingPath.Empty() ? OpenFileDialog({"PlotLab project / data", "plotlab,csv,tsv,txt,dat"}) : std::optional<Path>{pendingPath};
             if (!source)
             {
                 pending = FileAction::None;
                 return;
+            }
+            auto extension=source->Native().extension().string();std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char c){return char(std::tolower(c));});
+            if(extension!=".plotlab") {
+                if(!importPanel)importPanel=CreateRef<ImportPanel>(*this);
+                importProject=document->project;importPanel->Open({source->Native()});pending=FileAction::None;return;
             }
             openingBase = document->project;
             openingRevision = document->project->revision();
@@ -238,6 +243,16 @@ namespace SST::Prototypes::PlotLab
             Application::EmitEvent(WindowCloseEvent{});
         }
         pending = FileAction::None;
+    }
+    void WorkspaceLayer::OnEvent(Event& event) {
+        EventDispatcher dispatcher(event);
+        dispatcher.Dispatch<FilesDroppedEvent>([&](const auto& drop){
+            if(drop.paths.empty())return false;
+            if(!state->importPanel)state->importPanel=CreateRef<ImportPanel>(*state);
+            state->importProject=state->document->project;
+            std::vector<std::filesystem::path> paths;for(const auto& path:drop.paths)paths.push_back(path.Native());
+            state->importPanel->Open(std::move(paths));return true;
+        });
     }
     void WorkspaceLayer::OnUpdate(float)
     {
@@ -1304,6 +1319,7 @@ namespace SST::Prototypes::PlotLab
             int headers = 1;
             for (const auto* h : pl::headerNames) if (std::find(sheet.hiddenHeaders.begin(), sheet.hiddenHeaders.end(), h) == sheet.hiddenHeaders.end()) ++headers;
             for (const auto& row : sheet.parameters) if (row.visible) ++headers;
+            headers+=static_cast<int>(sheet.importMetadata.size());
             ImGui::TableSetupScrollFreeze(1, headers);
             ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Row");
             if (ImGui::BeginPopupContextItem("Header rows")) { HeaderMenu(id); ImGui::EndPopup(); }
@@ -1379,6 +1395,13 @@ namespace SST::Prototypes::PlotLab
             };
             for (const auto* h : pl::headerNames) if (std::find(sheet.hiddenHeaders.begin(), sheet.hiddenHeaders.end(), h) == sheet.hiddenHeaders.end()) headerRow(h, 0);
             for (const auto& row : sheet.parameters) if (row.visible) headerRow(row.name, row.id);
+            for(const auto& field:sheet.importMetadata) {
+                ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::Text("%s [%s]",field.name.c_str(),field.units.empty()?"Unknown":field.units.c_str());
+                for(std::size_t c=0;c<count;++c)if(ImGui::TableSetColumnIndex(static_cast<int>(c+1))){
+                    if(field.value)std::visit([](const auto& value){if constexpr(std::is_same_v<std::decay_t<decltype(value)>,double>)ImGui::Text("%.12g",value);else ImGui::TextUnformatted(value.c_str());},*field.value);else ImGui::TextUnformatted("--");
+                    if(ImGui::IsItemHovered())ImGui::SetTooltip("Imported metadata; %s",field.resolution.empty()?"extracted candidate":field.resolution.c_str());
+                }
+            }
             const bool filtering = !sheet.filters.empty();
             ImGuiListClipper clipper; clipper.Begin(static_cast<int>(filtering ? sheet.visibleRows.size() : rows.size()));
             if (navigate) {

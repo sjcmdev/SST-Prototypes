@@ -64,6 +64,7 @@ namespace SST::Prototypes::PlotLab
         {
         }
         void OnUpdate(float) override;
+        void OnEvent(Event&) override;
 
       private:
         Ref<Session> state;

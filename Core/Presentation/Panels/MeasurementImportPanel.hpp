@@ -1,0 +1,71 @@
+#pragma once
+#include <sst/plotlab/ImportWorkflow.hpp>
+#include <sst/ui/Widgets/LabelledControls.hpp>
+#include <sst/ui/Plot/ImPlotRenderer.hpp>
+#include <algorithm>
+
+namespace SST {
+// Shared wizard components; adapters own destinations and Core command/job publication.
+inline bool RenderImportVariableRules(sst::plotlab::ImportRecipe& recipe) {
+    namespace widgets=sst::ui::widgets;namespace pl=sst::plotlab;
+    bool changed=false;
+    if(!ImGui::CollapsingHeader("Variables",ImGuiTreeNodeFlags_DefaultOpen))return false;
+    ImGui::TextWrapped("Token, character and line positions below start at 1. Profiles store index_base = 0. Unknown units preserve raw numbers.");
+    if(ImGui::Button("Add variable rule")){pl::MetadataRule r;r.id="variable-"+std::to_string(recipe.variables.size()+1);r.field=r.id;recipe.variables.push_back(std::move(r));changed=true;}
+    for(std::size_t n=0;n<recipe.variables.size();++n) {
+        auto& r=recipe.variables[n];ImGui::PushID(static_cast<int>(n));
+        if(ImGui::TreeNodeEx("rule",ImGuiTreeNodeFlags_None,"%s (%s)",r.field.c_str(),r.id.c_str())) {
+            changed|=widgets::Text("Field",&r.field);changed|=widgets::Text("Rule ID",&r.id);
+            int source=static_cast<int>(r.source);if(widgets::Combo("Source",&source,"File stem\0Parent folder\0Header key/value\0Header position\0")){r.source=static_cast<pl::MetadataSource>(source);changed=true;}
+            if(r.source==pl::MetadataSource::HeaderKey)changed|=widgets::Text("Header key",&r.key);
+            if(r.source==pl::MetadataSource::HeaderPosition){int line=r.line+1;if(widgets::Int("Header line",&line,1,1,100000)){r.line=line-1;changed=true;}}
+            changed|=widgets::Text("Token delimiter",&r.delimiter,0,"Empty means the entire source value.");
+            int token=r.token+1,start=r.start+1;
+            if(!r.delimiter.empty() && widgets::Int("Token",&token,1,1,100000)){r.token=token-1;changed=true;}
+            if(widgets::Int("First character",&start,1,1,100000)){r.start=start-1;changed=true;}
+            changed|=widgets::Int("Character count",&r.length,1,-1,100000,"-1 means to the end. Positions count Unicode characters.");
+            changed|=widgets::Text("Strip prefix",&r.prefix);changed|=widgets::Text("Strip suffix",&r.suffix);
+            changed|=widgets::Checkbox("Numeric",&r.numeric);changed|=widgets::Text("Units",&r.units,0,"Empty = Unknown; no scaling or conversion.");
+            changed|=widgets::Checkbox("Required",&r.required);changed|=widgets::Checkbox("Confirm matching candidates",&r.confirm);
+            const bool remove=ImGui::Button("Remove rule");ImGui::TreePop();
+            if(remove){recipe.variables.erase(recipe.variables.begin()+n);changed=true;ImGui::PopID();break;}
+        }
+        ImGui::PopID();
+    }
+    return changed;
+}
+inline bool RenderImportMetadata(const sst::plotlab::ImportPlan& plan,sst::plotlab::ImportRecipe& recipe) {
+    namespace pl=sst::plotlab;bool changed=false;
+    if(ImGui::BeginTable("metadata",4,ImGuiTableFlags_Borders|ImGuiTableFlags_Resizable)) {
+        for(const auto* name:{"Field / units","Value","State","Candidates / resolution"})ImGui::TableSetupColumn(name);ImGui::TableHeadersRow();
+        for(const auto& f:plan.parsedPreview.metadata) {
+            ImGui::PushID(f.name.c_str());ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::Text("%s [%s]",f.name.c_str(),f.units.empty()?"Unknown":f.units.c_str());
+            ImGui::TableSetColumnIndex(1);if(f.value)std::visit([](const auto& v){if constexpr(std::is_same_v<std::decay_t<decltype(v)>,double>)ImGui::Text("%.12g",v);else ImGui::TextUnformatted(v.c_str());},*f.value);else ImGui::TextUnformatted("--");
+            ImGui::TableSetColumnIndex(2);const char* states[]={"Extracted","Confirmed","Missing","Conflict"};ImGui::TextUnformatted(states[static_cast<unsigned>(f.status)]);
+            ImGui::TableSetColumnIndex(3);
+            for(std::size_t n=0;n<f.candidates.size();++n){const auto& c=f.candidates[n];ImGui::PushID(static_cast<int>(n));ImGui::TextWrapped("%s / %s:",c.rule.c_str(),c.location.c_str());
+                std::visit([](const auto& value){if constexpr(std::is_same_v<std::decay_t<decltype(value)>,double>)ImGui::Text("%.12g",value);else ImGui::TextWrapped("%s",value.c_str());},c.value);
+                if(f.status==pl::MetadataStatus::Conflict){if(ImGui::SmallButton("Use candidate")){
+                    std::erase_if(recipe.resolutions,[&](const auto& r){return r.path==plan.path && r.field==f.name;});recipe.resolutions.push_back({plan.path,f.name,c.rule+"/"+c.location,"Selected "+c.rule+" at "+c.location,{}});changed=true;
+                }}ImGui::PopID();}
+            if(!f.resolution.empty())ImGui::TextWrapped("%s",f.resolution.c_str());ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    return changed;
+}
+inline void RenderImportPreviewPlot(const sst::plotlab::Table& table,sst::ui::plot::PlotViewState& view,sst::ui::plot::PlotEditorState& editor) {
+    namespace plot=sst::ui::plot;namespace pl=sst::plotlab;
+    const std::vector<double>* x=nullptr;std::string xLabel;
+    for(std::size_t n=0;n<table.columns.size();++n)if(table.columns[n].role==pl::Role::X){x=std::get_if<std::vector<double>>(&table.columns[n].values);xLabel=table.names[n]+" ["+(table.columns[n].units.empty()?"Unknown":table.columns[n].units)+"]";break;}
+    if(!x)return;
+    std::vector<plot::SeriesEntryView> series;
+    for(std::size_t n=0;n<table.columns.size();++n)if(table.columns[n].role==pl::Role::Y)if(const auto* y=std::get_if<std::vector<double>>(&table.columns[n].values)) {
+        plot::SeriesEntryView s;s.id=table.names[n]+" ["+(table.columns[n].units.empty()?"Unknown":table.columns[n].units)+"]";s.data={x->data(),y->data(),std::min<std::size_t>({x->size(),y->size(),512})};s.style.color=plot::ResolveColor({0,0,0,-1},plot::ColorRole::Series,plot::DefaultPlotDefaults().palette,series.size());
+        if(s.style.color[3]<0){const auto color=ImPlot::GetColormapColor(static_cast<int>(series.size()));s.style.color={color.x,color.y,color.z,color.w};}
+        series.push_back(std::move(s));
+    }
+    plot::PlotSpec spec;spec.customAxes=true;spec.x.label=xLabel;spec.y.label="Raw values (units in legend)";spec.legend.position=plot::LegendPosition::OutsideRight;
+    plot::RenderPlot("##import-live-preview",spec,series.data(),series.size(),view,{},ImVec2(-1,240),&editor);
+}
+}

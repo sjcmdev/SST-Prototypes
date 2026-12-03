@@ -79,3 +79,12 @@ def test_native_import_public_parity():
     result = subprocess.run([str(executable), '--worksheet-script', str(Path(__file__).with_name('import_headless.py'))], cwd=cwd, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'plotimpl-c import integration passed' in result.stdout
+
+
+def test_shared_import_stages_one_two():
+    repo = Path(__file__).resolve().parents[4]
+    executable = Path(os.environ.get('PLOTLAB_EXE', repo / 'build/bin/Release-windows-x86_64/PlotLab/PlotLab.exe'))
+    result = subprocess.run([str(executable), '--worksheet-script', str(Path(__file__).with_name('shared_import_headless.py'))],
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'plimp1 shared import parity passed' in result.stdout
