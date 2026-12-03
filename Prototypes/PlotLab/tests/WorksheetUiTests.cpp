@@ -714,14 +714,28 @@ TEST_F(WorksheetUi, PhysicalPageAndFontsCalibrateTheInteractiveGraph) {
     auto object=doc->project->object(graph); auto& settings=std::get<pl::Graph>(object.data);
     settings.widthMm=300; settings.heightMm=20; settings.fontSizePt=72;
     doc->project->change("Export settings",{object}).apply(*doc->project);
-    for (float scale : {1.f,1.5f}) {
+    auto& view=session->views[Layer(graph)];
+    for (float scale : {1.f,1.5f}) for (bool expanded : {false,true}) for (float width : {280.f,420.f}) {
+        SCOPED_TRACE(::testing::Message()<<"scale="<<scale<<", expanded="<<expanded<<", width="<<width);
+        view.curvesColumn=expanded;view.curvesWidth=width;
         ImGui::GetStyle().FontScaleMain=scale; GraphFrame(graph); GraphFrame(graph);
         auto* owner=ImGui::FindWindowByName("Graph test");
         const auto* plot=Chart(graph); ASSERT_NE(plot,nullptr);
-        EXPECT_GE(plot->FrameRect.GetWidth(),owner->InnerRect.GetWidth()*.9f);
+        const ImGuiWindow* column=nullptr;
+        for(const auto* child:owner->DC.ChildWindows)
+            if(child->Active && std::string_view(child->Name).find("##plot-curves-column")!=std::string_view::npos)column=child;
+        ASSERT_NE(column,nullptr);
+        if(expanded)EXPECT_FLOAT_EQ(column->Size.x,width);
+        else EXPECT_LT(column->Size.x,280.f);
+        // The embedded column is editor chrome, outside the physical publication page.
+        const float plotAreaWidth=owner->WorkRect.GetWidth()-column->Size.x-6;
+        EXPECT_GE(plot->FrameRect.GetWidth(),plotAreaWidth*.9f);
+        EXPECT_NEAR(plot->FrameRect.GetWidth(),plotAreaWidth,1.f);
+        EXPECT_NEAR(plot->FrameRect.Min.x,owner->WorkRect.Min.x,1.f);
+        EXPECT_NEAR(plot->FrameRect.Max.x+6,column->Pos.x,1.f);
+        EXPECT_NEAR(column->Pos.x+column->Size.x,owner->WorkRect.Max.x,1.f);
         EXPECT_NEAR(plot->FrameRect.GetHeight(),plot->FrameRect.GetWidth()/15.f,1.f);
         ASSERT_TRUE(session->views[Layer(graph)].legendLayout);
-        const auto& view=session->views[Layer(graph)];
         EXPECT_FLOAT_EQ(view.legendLayout->fontSizePt,72);
         EXPECT_NEAR(view.renderedDpi/72,plot->FrameRect.GetWidth()/(300*72/25.4),.001);
     }
