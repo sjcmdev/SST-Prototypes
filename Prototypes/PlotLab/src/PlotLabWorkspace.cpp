@@ -1726,8 +1726,14 @@ namespace SST::Prototypes::PlotLab
             const auto activeView=active;
             auto& indicator=state->plotEditors[activeView];ConfigurePlotLayout(p,active,indicator,true);
             ImGui::SameLine();ImGui::PushID(static_cast<int>(id));plot::RenderLayerIndicator(indicator);ImGui::PopID();
+            auto& view=state->views.try_emplace(active,std::get<pl::Layer>(p.object(active).data).view).first->second;
+            std::vector<plot::SeriesEntryView> curves;
+            for(const auto plot:p.children(active)) {auto curve=p.series(plot);curve.id=pl::legendLabel(p,plot)+"###"+std::to_string(plot);curves.push_back(std::move(curve));}
+            ImGui::PushID(static_cast<int>(id));
+            const auto available=plot::RenderCurvesColumn(curves.data(),curves.size(),view,indicator,ImGui::GetContentRegionAvail());
+            ImGui::PopID();ApplyPlotEdits(id,active);
             const auto origin=ImGui::GetCursorScreenPos();
-            auto paper=plot::PublicationPreview(fontSettings.widthMm,fontSettings.heightMm,ImGui::GetContentRegionAvail());paper.metrics.interactive=true;const auto size=paper.size;
+            auto paper=plot::PublicationPreview(fontSettings.widthMm,fontSettings.heightMm,available);paper.metrics.interactive=true;const auto size=paper.size;
             pl::Id legendTarget=0;bool captureInput=false;
             const auto mouse=ImGui::GetMousePos();
             const bool graphHovered=ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows|ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);

@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include "Presentation/JFMPlotWidgets.hpp"
 
 #include "Presentation/Panels/ProjectTreePanel.hpp"
 
@@ -344,10 +345,31 @@ namespace SST::Prototypes::JFM
 		m_OpenShortNamePopup = true;
 	}
 
+    void ProjectTreePanel::RenderPlotTargets(const std::vector<CharacteristicId>& ids,const std::string& title) {
+        const auto target=JFMActiveRawPlot(m_CurrentProject);
+        if(ImGui::MenuItem("Add to active plot",nullptr,false,target && !ids.empty())) {
+            JFMPlotOverlayRequested request;request.project=m_CurrentProject;request.target=target;
+            const auto project=m_Store->GetProjectSnapshot(m_CurrentProject);
+            for(const auto& series:project.series) {
+                std::vector<CharacteristicId> selected;
+                for(auto id:series.characteristicIds)if(containsId(ids,id))selected.push_back(id);
+                if(!selected.empty())request.groups.push_back({series.id,displayName(series.name,series.metadata),std::move(selected),{}, {}});
+            }
+            if(m_EventBus)m_EventBus->Queue(std::move(request));
+        }
+        if(!target && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Focus an I-V plot in this project first.");
+        if(ImGui::MenuItem("New comparison plot",nullptr,false,!ids.empty()))QueuePlot(ids,title);
+    }
 	void ProjectTreePanel::QueuePlot(std::vector<CharacteristicId> ids, std::string title)
 	{
-		if (m_EventBus != nullptr && !ids.empty())
-			m_EventBus->Queue(PlotRequested{m_CurrentProject, title, {{"selection", std::move(title), std::move(ids), {}, {}}}});
+        if(!m_EventBus || ids.empty())return;
+        PlotRequested request;request.project=m_CurrentProject;request.title=std::move(title);
+        for(const auto& series:m_Store->GetProjectSnapshot(m_CurrentProject).series) {
+            std::vector<CharacteristicId> selected;
+            for(const auto id:series.characteristicIds)if(containsId(ids,id))selected.push_back(id);
+            if(!selected.empty())request.groups.push_back({series.id,displayName(series.name,series.metadata),std::move(selected),{}, {}});
+        }
+        m_EventBus->Queue(std::move(request));
 	}
 
 	void ProjectTreePanel::QueuePlotsForProjectGroups(const JFMProject &project)
@@ -397,6 +419,7 @@ namespace SST::Prototypes::JFM
 		if (ImGui::BeginPopupContextItem())
 		{
 			FocusItem(RenameTarget::Project, {});
+            RenderPlotTargets(state.selectedIds,"Comparison");
             if (ImGui::MenuItem("Refresh", "F5")) {
                 CommandContext context; context.Set("characteristic_ids",std::vector<CharacteristicId>{});
                 ExecuteCommand(JFMRefreshCommandId,std::move(context));
@@ -570,6 +593,8 @@ namespace SST::Prototypes::JFM
 				OpenImportFolderDialog(series.id, {}, false);
 			if (ImGui::MenuItem("Import Folder Recursively"))
 				OpenImportFolderDialog(series.id, {}, true);
+			const auto selected=m_Store->GetSelectedCharacteristicIds();
+            RenderPlotTargets(std::any_of(series.characteristicIds.begin(),series.characteristicIds.end(),[&](auto id){return containsId(selected,id);})?selected:series.characteristicIds,shownName);
 			if (ImGui::MenuItem("Plot Series"))
 				QueuePlot(series.characteristicIds, shownName);
 			if (ImGui::BeginMenu("Prefit model"))
@@ -712,6 +737,7 @@ namespace SST::Prototypes::JFM
 			const std::vector<CharacteristicId> targetIds = selected && state.selectedIds.size() > 1
 				? state.selectedIds
 				: std::vector<CharacteristicId>{characteristicId};
+            RenderPlotTargets(targetIds,"Comparison");
             if (ImGui::MenuItem("Refresh", "F5")) {
                 CommandContext context; context.Set("characteristic_ids",targetIds);
                 ExecuteCommand(JFMRefreshCommandId,std::move(context));
@@ -748,7 +774,7 @@ namespace SST::Prototypes::JFM
 		}
 	}
 
-	void ProjectTreePanel::QueueGroupingPlot(const JFMGroupingDefinition &grouping)
+	void ProjectTreePanel::QueueGroupingPlot(const JFMGroupingDefinition &grouping, bool addToActive)
 	{
 		if (m_EventBus == nullptr || m_Store == nullptr)
 			return;
@@ -762,7 +788,12 @@ namespace SST::Prototypes::JFM
 				grouping.id,
 				bucket.key});
 		}
-		m_EventBus->Queue(PlotRequested{m_CurrentProject, grouping.name, std::move(groups)});
+        if(addToActive) {
+            if(auto target=JFMActiveRawPlot(m_CurrentProject)) {
+                JFMPlotOverlayRequested request;request.project=m_CurrentProject;request.target=target;request.groups=std::move(groups);
+                m_EventBus->Queue(std::move(request));
+            }
+        } else m_EventBus->Queue(PlotRequested{m_CurrentProject, grouping.name, std::move(groups)});
 	}
 
 	void ProjectTreePanel::OpenGroupingPopup(const JFMProject &project, const JFMGroupingDefinition *grouping)
@@ -810,8 +841,11 @@ namespace SST::Prototypes::JFM
 				QueueGroupingPlot(grouping);
 			if (ImGui::BeginPopupContextItem())
 			{
-				if (ImGui::MenuItem("Plot Grouping"))
+				if (ImGui::MenuItem("New comparison plot"))
 					QueueGroupingPlot(grouping);
+                const bool target=bool(JFMActiveRawPlot(m_CurrentProject));
+                if(ImGui::MenuItem("Add to active plot",nullptr,false,target))QueueGroupingPlot(grouping,true);
+                if(!target && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Focus an I-V plot in this project first.");
 				if (ImGui::MenuItem("Edit"))
 					OpenGroupingPopup(project, &grouping);
 				if (ImGui::MenuItem("Delete"))

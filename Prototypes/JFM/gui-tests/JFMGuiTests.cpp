@@ -10,6 +10,7 @@
 #include "Presentation/Panels/MonteCarloSettingsPanel.hpp"
 #include "Presentation/Panels/MonteCarloScatterPanel.hpp"
 #include "Presentation/JFMFitMonteCarloWidgets.hpp"
+#include "Presentation/JFMPlotWidgets.hpp"
 #include "IO/JFMNativeDat.hpp"
 #include "IO/JFMProjectYamlSerializer.hpp"
 #include "Analysis/JFMFitEngine.hpp"
@@ -32,6 +33,10 @@ struct JFMPlotSessionTestAccess {
     static ProjectHandle Staging(JFMImportDialogPanel& p) { return p.m_StagingProject; }
     static auto Store(RawPlotPanel& p) { return p.m_Store; }
     static auto Settings(RawPlotPanel& p) { return p.m_Settings; }
+    static auto LegacyPlot(RawPlotPanel& panel,ProjectHandle project,CharacteristicId id) {
+        panel.PlotRequest(PlotRequested{project,{},{{"legacy","Saved colours",{id},{},{}}}});
+        auto& area=panel.m_PlotAreas.back();area.groups.front().colors[id]={.8f,.2f,.4f,1};return area.document;
+    }
     static void Clear(RawPlotPanel& p) { p.m_PlotAreas.clear(); }
     static auto Documents(RawPlotPanel& p) {
         std::vector<Ref<JFMPlotDocument>> out;
@@ -43,6 +48,9 @@ struct JFMPlotSessionTestAccess {
         for(auto& group:p.m_Groups)for(auto& plot:group.plots)out.push_back(plot.document);
         return out;
     }
+    static auto RunResult(MonteCarloScatterPanel& p) {return p.m_RunView?p.m_RunView->result:Ref<const JFMMonteCarloResult>{};}
+    static auto RunDocument(MonteCarloScatterPanel& p) {return p.m_RunView?p.m_RunView->document:Ref<JFMPlotDocument>{};}
+    static int RunKind(MonteCarloScatterPanel& p) {return p.m_RunView?p.m_RunView->kind:-1;}
     static std::size_t ScatterCount(MonteCarloScatterPanel& p) {
         std::size_t n=0; for(auto& g:p.m_Groups)n+=g.plots.size(); return n;
     }
@@ -232,6 +240,71 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto record=f->store->GetSelectedCharacteristicRecord();IM_CHECK(record.has_value());
         if(record) {IM_CHECK(record->data!=nullptr);IM_CHECK_GT(record->data->voltage.size(),100u);}
     },false);
+    add("JFMX-LEG1_EmbeddedColumn",[f](ImGuiTestContext* ctx) {
+        f->store->SetSelectedCharacteristics(f->project,f->ids,f->ids.front());
+        f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");ctx->Yield(5);
+        bool column=false;
+        for(auto* window:GImGui->Windows) {
+            if(window->Active && std::string_view(window->Name).find("##plot-curves-column")!=std::string_view::npos)column=true;
+            IM_CHECK(!(window->Active && std::string_view(window->Name).find("jfm_raw_plot_curves_")!=std::string_view::npos));
+        }
+        IM_CHECK(column);
+        for(const auto& doc:JFMPlotSessionTestAccess::Documents(*f->raw))if(!doc->Snapshot()->series.empty()) {
+            doc->view.curvesWidth=345;doc->view.curvesFilter="300";const auto copy=doc->Clone();
+            IM_CHECK_EQ(copy->view.curvesWidth,345.f);IM_CHECK_EQ(copy->view.curvesFilter,"300");
+        }
+    });
+    add("JFMX-LEG2_LegacyColourMigratesToPlotLab",[f](ImGuiTestContext* ctx) {
+        const auto doc=JFMPlotSessionTestAccess::LegacyPlot(*f->raw,f->project,f->id);ctx->Yield(6);
+        const auto ids=doc->project.children(doc->layer);IM_CHECK_EQ(ids.size(),1u);if(ids.empty())return;
+        const auto& source=std::get<sst::plotlab::Plot>(doc->project.object(ids.front()).data);
+        IM_CHECK(source.groupOverrides.color.has_value());
+        IM_CHECK(doc->project.series(ids.front()).style.color==(sst::ui::plot::Color{.8f,.2f,.4f,1}));
+    });
+    add("JFMX-OVL1_HzbOneLayer",[f](ImGuiTestContext* ctx) {
+        std::vector<CharacteristicId> first(f->ids.begin(),f->ids.begin()+8),second(f->ids.begin()+8,f->ids.end());
+        f->store->SetSelectedCharacteristics(f->project,first,first.front());
+        f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");ctx->Yield(5);
+        Ref<JFMPlotDocument> doc;for(const auto& candidate:JFMPlotSessionTestAccess::Documents(*f->raw))if(!candidate->Snapshot()->series.empty())doc=candidate;
+        IM_CHECK(doc!=nullptr);if(!doc)return;
+        JFMPlotOverlayRequested event;event.project=f->project;event.target=doc;event.groups={{"other","Other temperatures",second,{}, {}}};
+        f->app.GetEventBusRef()->Queue(event);ctx->Yield(5);
+        IM_CHECK_EQ(doc->project.children(doc->graph).size(),1u);IM_CHECK_EQ(doc->Snapshot()->series.size(),16u);
+        f->app.GetEventBusRef()->Queue(event);ctx->Yield(4);IM_CHECK_EQ(doc->Snapshot()->series.size(),16u);
+    });
+    add("JFMX-COL1_SelectedAndUndo",[f](ImGuiTestContext* ctx) {
+        f->store->SetSelectedCharacteristics(f->project,f->ids,f->ids.front());f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");ctx->Yield(5);
+        for(const auto& doc:JFMPlotSessionTestAccess::Documents(*f->raw))if(doc->project.children(doc->layer).size()>2) {
+            const auto ids=doc->project.children(doc->layer);const auto untouched=doc->project.series(ids[1]).style;
+            std::vector<sst::ui::plot::SeriesEntryView> entries;for(auto id:ids){auto e=doc->project.series(id);e.id=std::to_string(id);entries.push_back(e);}
+            doc->editor.selected={std::to_string(ids.front()),std::to_string(ids.back())};
+            auto edit=sst::ui::plot::SelectedColourEdit(entries.data(),entries.size(),doc->editor.selected,{{1,0,0,1},{0,0,1,1}},true);
+            IM_CHECK_EQ(edit.details.size(),2u);doc->editor.pending.push_back(edit);doc->ApplyEdits();ctx->Yield(3);
+            IM_CHECK(doc->project.series(ids[1]).style==untouched);IM_CHECK_EQ(doc->editUndo->GetUndoDepth(),1u);
+            IM_CHECK(doc->editUndo->Undo().HasValue());IM_CHECK_EQ(doc->editUndo->GetUndoDepth(),0u);
+            IM_CHECK(sst::ui::plot::SelectedColourEdit(entries.data(),entries.size(),{},{{1,0,0,1}}).details.empty());
+        }
+    });
+    add("JFMX-MCW1_SharedRunUndockDuplicate",[f](ImGuiTestContext* ctx) {
+        f->Select(247);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx,false,true);if(ctx->IsError())return;
+        const auto result=f->store->GetMonteCarloResult(f->RefId());f->Show(ctx,"Monte Carlo");Click(ctx,"Open result documents");ctx->Yield(6);
+        Ref<MonteCarloScatterPanel> curves;int count=0;
+        for(const auto& entry:f->app.GetEditorLayer().PanelsForTesting())if(auto panel=std::dynamic_pointer_cast<MonteCarloScatterPanel>(entry.panel)) {
+            if(JFMPlotSessionTestAccess::RunResult(*panel)==result)++count;
+            if(JFMPlotSessionTestAccess::RunKind(*panel)==0)curves=panel;
+        }
+        IM_CHECK_EQ(count,3);IM_CHECK(curves!=nullptr);if(!curves)return;
+        const auto duplicate=std::dynamic_pointer_cast<MonteCarloScatterPanel>(curves->Duplicate().window);
+        IM_CHECK(JFMPlotSessionTestAccess::RunResult(*duplicate)==result);
+        IM_CHECK(f->app.GetEditorLayer().GetWindows()->Execute({WindowAction::Float,curves->GetId()}).HasValue());ctx->Yield(4);
+        IM_CHECK_EQ(curves->GetState().dockId,0u);IM_CHECK(JFMPlotSessionTestAccess::RunResult(*curves)==result);
+        IM_CHECK(f->store->GetMonteCarloResult(f->RefId())==result);
+        const auto workspace=f->app.GetEditorLayer().GetWindows();
+        const auto session=workspace->SaveLayout(workspace->CaptureLayout());
+        const auto decoded=workspace->ParseLayout(session);IM_CHECK(decoded.HasValue());if(!decoded)return;
+        IM_CHECK(workspace->LoadLayout(decoded.Value()).HasValue());ctx->Yield(5);
+        IM_CHECK(JFMPlotSessionTestAccess::RunResult(*curves)==result);
+    });
     add("JFM_01_HzbSelectionAndVisibleXAxis",[f](ImGuiTestContext* ctx) {
         f->Select(181);f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");
         IM_CHECK_EQ(f->store->GetSelectedCharacteristic()->info.temperatureK.value_or(0),181.);
@@ -276,14 +349,18 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         check("JFMX-BG1-style.png",ImGui::ColorConvertFloat4ToU32({.2f,.3f,.4f,1}));
         IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
-    add("JFM_02_CloseRawKeepsDockAndPlot",[f](ImGuiTestContext* ctx) {
+    add("JFM_02_CloseRawKeepsDockAndSourceData",[f](ImGuiTestContext* ctx) {
         f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");
         auto* plot=Window("Raw Plot ");IM_CHECK(plot!=nullptr);if(!plot)return;
+        const auto data=f->store->GetSelectedCharacteristicRecord()->data;
+        const auto count=f->store->GetProjectSnapshot().characteristics.size();
         const std::string name=plot->Name;
         Chrome(ctx,name.c_str(),0);ctx->Yield(5);IM_CHECK(!f->raw->IsVisible());
-        bool tree=false;for(auto& panel:f->app.GetEditorLayer().GetWindows()->Windows())if(panel->GetTitle()=="Project Tree")tree=panel->IsVisible();IM_CHECK(tree);IM_CHECK(Window("Raw Plot ")!=nullptr);
+        bool tree=false;for(auto& panel:f->app.GetEditorLayer().GetWindows()->Windows())if(panel->GetTitle()=="Project Tree")tree=panel->IsVisible();IM_CHECK(tree);IM_CHECK(Window("Raw Plot ")==nullptr);
+        IM_CHECK_EQ(f->store->GetProjectSnapshot().characteristics.size(),count);
+        IM_CHECK(f->store->GetSelectedCharacteristicRecord()->data==data);
         const auto dock=ImGui::DockBuilderGetNode(WindowWorkspace::MainDockId);IM_CHECK(dock!=nullptr);
-        f->Show(ctx,"Raw Plot");plot=Window("Raw Plot ");IM_CHECK(plot!=nullptr);const auto dockId=plot?plot->DockId:0;
+        f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");plot=Window("Raw Plot ");IM_CHECK(plot!=nullptr);const auto dockId=plot?plot->DockId:0;
         for(int i=0;i<20;++i) {ctx->Yield();auto* next=Window("Raw Plot ");IM_CHECK(next!=nullptr);if(next)IM_CHECK_EQ(next->DockId,dockId);}
     });
     add("JFM_02_SharedPlotActionsRemainAvailable",[f](ImGuiTestContext* ctx) {
@@ -327,17 +404,16 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
     add("JFM_04_CurveLegendAndRejectedSwitch",[f](ImGuiTestContext* ctx) {
         f->Select(247);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx,false,true);if(ctx->IsError())return;
-        f->Show(ctx,"Monte Carlo");Click(ctx,"Curves");Click(ctx,"Add selected");
+        f->Show(ctx,"Monte Carlo");Click(ctx,"Open result documents");
         // The label owns the ID scope; the checkbox itself keeps a hidden label.
-        ctx->ItemCheck("**/Show rejected (dimmed)/##value");ctx->Yield(3);
+        ctx->ItemCheck(Item(ctx,"###Show rejected (dimmed)"));ctx->Yield(3);
         bool ideal=false,noisy=false,fitted=false;
-        for(int i=0;i<ImPlot::GetCurrentContext()->Plots.GetBufSize();++i) {
-            auto* p=ImPlot::GetCurrentContext()->Plots.GetByIndex(i);
-            for(int j=0;j<p->Items.GetLegendCount();++j) {
-                const std::string_view label=p->Items.GetLegendLabel(j);
-                ideal|=label=="Ideal";noisy|=label=="Noisy";fitted|=label=="Fitted";
-            }
-        }
+        for(const auto& entry:f->app.GetEditorLayer().PanelsForTesting())
+            if(auto panel=std::dynamic_pointer_cast<MonteCarloScatterPanel>(entry.panel);panel && JFMPlotSessionTestAccess::RunKind(*panel)==0)
+                if(const auto doc=JFMPlotSessionTestAccess::RunDocument(*panel))
+                    for(const auto& legend:doc->Snapshot()->legendEntries) {
+                        ideal|=legend.label=="Ideal";noisy|=legend.label=="Noisy";fitted|=legend.label=="Fitted";
+                    }
         IM_CHECK(ideal);IM_CHECK(noisy);IM_CHECK(fitted);
         const auto result=f->store->GetMonteCarloResult(f->RefId());
         const auto n=std::count_if(result->samples.begin(),result->samples.end(),[](auto& s){return !s.accepted;});
@@ -362,8 +438,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
     add("JFM_05_ScatterAxesAndExport",[f](ImGuiTestContext* ctx) {
         f->Select(247);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx,false,true);if(ctx->IsError())return;
-        f->Show(ctx,"Monte Carlo");Click(ctx,"Scatter");Click(ctx,"Plot all MC");
-        std::size_t count=0;for(auto& e:f->app.GetEditorLayer().PanelsForTesting())if(auto p=std::dynamic_pointer_cast<MonteCarloScatterPanel>(e.panel))count=JFMPlotSessionTestAccess::ScatterCount(*p);
+        f->Show(ctx,"Monte Carlo");Click(ctx,"Plot all MC");
+        std::size_t count=0;for(auto& e:f->app.GetEditorLayer().PanelsForTesting())if(auto p=std::dynamic_pointer_cast<MonteCarloScatterPanel>(e.panel))count+=JFMPlotSessionTestAccess::ScatterCount(*p);
         IM_CHECK_GE(count,2u);bool axis=false;
         for(auto& e:f->app.GetEditorLayer().PanelsForTesting())if(auto panel=std::dynamic_pointer_cast<MonteCarloScatterPanel>(e.panel))
             for(const auto& doc:JFMPlotSessionTestAccess::Documents(*panel)) {

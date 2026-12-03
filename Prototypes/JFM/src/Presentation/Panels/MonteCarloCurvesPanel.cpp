@@ -2,6 +2,7 @@
 #include <map>
 
 #include "Presentation/Panels/MonteCarloCurvesPanel.hpp"
+#include "Presentation/JFMFitMonteCarloWidgets.hpp"
 
 #include "Analysis/JFMFitEngine.hpp"
 
@@ -86,7 +87,7 @@ namespace SST::Prototypes::JFM
 						if (previous) spec.LineColor.w *= 0.45f;
 						spec.LineWeight = 2.0f;
 						spec.Flags = noisyLegend ? ImPlotItemFlags_NoLegend : ImPlotItemFlags_None;
-                        const std::string label = noisyLegend ? "##mc_noisy_" + std::to_string(sampleIndex) : "Noisy";
+                        const std::string label = noisyLegend ? "Noisy " + std::to_string(sampleIndex) + "##mc_noisy_" + std::to_string(sampleIndex) : "Noisy";
                         noisyLegend = true;
                         if(sampleIndex<result.noisyCurrent.size()/pointCount)
                             emit(label.c_str(),result.voltage,result.noisyCurrent.data()+sampleIndex*pointCount,pointCount,spec,options.semiLog);
@@ -107,7 +108,7 @@ namespace SST::Prototypes::JFM
 						if (previous) spec.LineColor.w *= 0.45f;
 						spec.LineWeight = 2.5;
 						spec.Flags = fittedLegend ? ImPlotItemFlags_NoLegend : ImPlotItemFlags_None;
-                        const std::string label = fittedLegend ? "##mc_fit_" + std::to_string(sampleIndex) : "Fitted";
+                        const std::string label = fittedLegend ? "Fitted " + std::to_string(sampleIndex) + "##mc_fit_" + std::to_string(sampleIndex) : "Fitted";
                         fittedLegend = true;
 						emit(label.c_str(), result.voltage, fitted.data(), std::min(pointCount, fitted.size()), spec, options.semiLog);
 					}
@@ -126,6 +127,24 @@ namespace SST::Prototypes::JFM
         return snapshot;
     }
 
+    void PopulateJFMMonteCarloCurves(JFMPlotDocument& doc,const Ref<const JFMMonteCarloResult>& result,
+        const JFMCharacteristicInfo& info,const JFMMonteCarloCurveOptions& options,JFMMonteCarloCurveCache& cache) {
+        const auto model=info.monteCarlo?info.monteCarlo->modelId:"SD-RsRsh";
+        const auto temperature=info.temperatureK.value_or(300.0);
+        const auto iteration=options.singleIteration?options.iteration:-1;
+        if(cache.result.lock()!=result || cache.model!=model || cache.temperatureK!=temperature || cache.iteration!=iteration)
+            cache={result,model,temperature,iteration};
+        doc.BeginFrame();
+        VisitCurves(*result,info,options,false,[&](const char* label,const std::vector<double>& x,const double* y,std::size_t n,ImPlotSpec style,bool) {
+            std::vector<double> absolute;
+            if(options.semiLog) {absolute.assign(y,y+n);for(auto& value:absolute)value=std::abs(value);y=absolute.data();}
+            doc.SetSeries({label,{x.data(),y,n},sst::ui::plot::SeriesKind::Line,sst::ui::plot::FromImPlotStyle(style)},options.semiLog);
+        },256,&cache);
+        const auto units=JFMMeasurementUnits(&info);
+        sst::ui::plot::PlotSpec spec;spec.x.label="Voltage";spec.x.unit=units[0];spec.y.label="Current";spec.y.unit=units[1];
+        spec.y.scale=options.semiLog?sst::ui::plot::AxisScale::Log10:sst::ui::plot::AxisScale::Linear;
+        doc.EndFrame(spec);
+    }
 	MonteCarloCurvesPanel::MonteCarloCurvesPanel(Ref<JFMWorkspaceStore> store, Ref<EventBus> eventBus, std::string title, bool visibleByDefault)
 		: EditorWindow("jfm.mc-curves", std::move(title), visibleByDefault, {.duplicable = true,.kind=PanelKind::Document,.home=DockZone::Main}),
 		  m_Store(std::move(store)),

@@ -531,6 +531,19 @@ TEST(JFMPlotDocumentTests, SharedDetailsTypeStyleAndPageSurviveDomainRefresh) {
 
 namespace SST::Prototypes::JFM {
 struct JFMPlotSessionTestAccess {
+    static void Run(MonteCarloScatterPanel& panel,const Ref<const JFMMonteCarloResult>& result) {
+        MonteCarloScatterPanel::RunView run;run.runId="run-A";run.storageId="artifact-A";run.characteristic=77;
+        run.project=panel.m_Store->GetActiveProjectHandle();run.name="Frozen";run.modelId="SD-RsRsh";run.temperatureK=300;run.columns={{"Voltage","V","voltage"},{"Density","mA/cm^2","current_density"}};run.sampleCount=int(result->samples.size());run.result=result;
+        panel.m_RunView=std::move(run);
+    }
+    static auto RunResult(MonteCarloScatterPanel& panel) {return panel.m_RunView->result;}
+    static auto RunDocument(MonteCarloScatterPanel& panel) {return panel.m_RunView->document;}
+    static auto RunId(MonteCarloScatterPanel& panel) {return panel.m_RunView->runId;}
+    static auto RunColumns(MonteCarloScatterPanel& panel) {return panel.m_RunView->columns;}
+    static std::string Encode(MonteCarloScatterPanel& panel) {return panel.EncodeViewState(panel.CaptureViewState());}
+    static void Decode(MonteCarloScatterPanel& panel,const std::string& value) {(void)panel.RestoreViewState(panel.DecodeViewState(value));}
+    static void Overlay(RawPlotPanel& panel,const std::vector<CharacteristicId>& ids) {panel.AppendGroups(panel.m_PlotAreas.front(),{{"test","Test",ids,{}, {}}});}
+    static std::size_t CurveCount(RawPlotPanel& panel) {std::size_t n=0;for(auto& group:panel.m_PlotAreas.front().groups)n+=group.characteristicIds.size();return n;}
     static std::vector<Ref<JFMPlotDocument>> Seed(RawPlotPanel& raw, ArrheniusPlotPanel& arrhenius, MonteCarloScatterPanel& mc) {
         arrhenius.m_PlotWindows.emplace_back();arrhenius.m_PlotWindows.back().id=9;
         arrhenius.m_PlotWindows.back().title="Saved Arrhenius";
@@ -719,5 +732,93 @@ TEST(JFMUIFix, PlotSettingsUseLeftLabelRowsAtNarrowAndWideWidths) {
         }
     }
     ImPlot::DestroyContext(plotContext);ImGui::DestroyContext(gui);
+}
+}
+
+namespace SST::Prototypes::JFM {
+TEST(JFMPlotDocumentTests, JFMX_COL_SelectedPaletteIsOneUndoAndKeepsUnselectedStyleAndView) {
+    auto doc=CreateRef<JFMPlotDocument>();const double x[]={1,2},y[]={3,4};
+    doc->BeginFrame();const auto a=doc->SetSeries({"A###a",{x,y,2}}),b=doc->SetSeries({"B###b",{x,y,2}});doc->EndFrame({});
+    const auto originalA=doc->project.series(a).style,originalB=doc->project.series(b).style;
+    auto entries=std::vector<plot::SeriesEntryView>{doc->project.series(a),doc->project.series(b)};entries[0].id=std::to_string(a);entries[1].id=std::to_string(b);
+    doc->editor.selected={std::to_string(a)};doc->view.selectedSeries=doc->editor.selected;doc->view.curvesWidth=333;doc->view.curvesFilter="A";
+    doc->editor.pending.push_back(plot::SelectedColourEdit(entries.data(),entries.size(),doc->editor.selected,{{1,0,0,1}}));doc->ApplyEdits();
+    EXPECT_EQ(doc->project.series(a).style.color,(plot::Color{1,0,0,1}));EXPECT_EQ(doc->project.series(b).style,originalB);
+    ASSERT_EQ(doc->editUndo->GetUndoDepth(),1u);ASSERT_TRUE(doc->editUndo->Undo());EXPECT_EQ(doc->project.series(a).style,originalA);EXPECT_FALSE(doc->editUndo->CanUndo());
+    const auto copy=doc->Clone();EXPECT_EQ(copy->view.curvesWidth,333);EXPECT_EQ(copy->view.curvesFilter,"A");EXPECT_EQ(copy->view.selectedSeries,doc->editor.selected);
+}
+TEST(JFMPlotDocumentTests, JFMX_OVL_AddDeduplicatesAcrossGroupsAndUndoRestoresSources) {
+    const auto store=CreateRef<JFMWorkspaceStore>();const auto bus=CreateRef<EventBus>();const auto history=CreateRef<UndoStack>();
+    const auto series=store->AddSeries("Temperatures");
+    JFMCharacteristic curve;curve.info.name="300 K";curve.data.voltage={0,1};curve.data.current={1,2};
+    const auto ids=store->AddCharacteristics({curve},series.id);
+    RawPlotPanel panel(store,{},bus,{},history);
+    JFMPlotSessionTestAccess::Overlay(panel,ids);EXPECT_EQ(JFMPlotSessionTestAccess::CurveCount(panel),1u);
+    JFMPlotSessionTestAccess::Overlay(panel,ids);EXPECT_EQ(JFMPlotSessionTestAccess::CurveCount(panel),1u);
+    ASSERT_EQ(history->GetUndoDepth(),1u);ASSERT_TRUE(history->Undo());EXPECT_EQ(JFMPlotSessionTestAccess::CurveCount(panel),0u);EXPECT_FALSE(history->CanUndo());
+}
+TEST(JFMPlotDocumentTests, JFMX_MCW_DuplicateSharesSamplesAndSessionNeverSerializesThem) {
+    const auto store=CreateRef<JFMWorkspaceStore>();const auto bus=CreateRef<EventBus>();
+    auto result=CreateRef<JFMMonteCarloResult>();result->parameterNames={"A","I0"};result->samples.resize(2);result->samples[0].parameters={1,2};
+    MonteCarloScatterPanel panel(store,{},bus);JFMPlotSessionTestAccess::Run(panel,result);
+    const auto duplicate=std::dynamic_pointer_cast<MonteCarloScatterPanel>(panel.Duplicate().window);ASSERT_TRUE(duplicate);
+    EXPECT_EQ(JFMPlotSessionTestAccess::RunResult(*duplicate),result);
+    EXPECT_NE(JFMPlotSessionTestAccess::RunDocument(*duplicate),JFMPlotSessionTestAccess::RunDocument(panel));
+    const auto text=JFMPlotSessionTestAccess::Encode(panel);EXPECT_EQ(text.find("parameters"),std::string::npos);EXPECT_EQ(text.find("samples"),std::string::npos);
+    MonteCarloScatterPanel restored(store,{},bus);JFMPlotSessionTestAccess::Decode(restored,text);
+    EXPECT_EQ(JFMPlotSessionTestAccess::RunId(restored),"run-A");EXPECT_FALSE(JFMPlotSessionTestAccess::RunResult(restored));
+    const auto columns=JFMPlotSessionTestAccess::RunColumns(restored);ASSERT_EQ(columns.size(),2u);EXPECT_EQ(columns[1].unit,"mA/cm^2");
+    JFMCharacteristicInfo info;info.columns=columns;JFMPlotDocument doc;JFMMonteCarloCurveCache cache;
+    PopulateJFMMonteCarloCurves(doc,result,info,{},cache);
+    EXPECT_EQ(std::get<pl::Layer>(doc.project.object(doc.layer).data).spec.y.unit,"mA/cm^2");
+}
+}
+
+namespace SST::Prototypes::JFM {
+TEST(JFMPlotDocumentTests, JFMX_COL_DomainWidthRefreshKeepsManualColour) {
+    auto doc=CreateRef<JFMPlotDocument>();const double x[]={1,2},y[]={3,4};plot::SeriesEntryView entry{"A###a",{x,y,2}};
+    doc->BeginFrame();const auto id=doc->SetSeries(entry);doc->EndFrame({});
+    auto shown=doc->project.series(id);shown.id=std::to_string(id);
+    doc->editor.pending.push_back(plot::SelectedColourEdit(&shown,1,{shown.id},{{1,0,0,1}}));doc->ApplyEdits();
+    entry.style.lineWidthPt=3;doc->BeginFrame();doc->SetSeries(entry);doc->EndFrame({});
+    const auto style=doc->project.series(id).style;EXPECT_EQ(style.color,(plot::Color{1,0,0,1}));EXPECT_FLOAT_EQ(style.lineWidthPt,3);
+}
+TEST(JFMPlotDocumentTests, JFMX_LEG_HostSeriesLabelsReachFigureLegend) {
+    JFMPlotDocument doc;const double x[]={1,2},y[]={3,4};doc.BeginFrame();
+    doc.SetSeries({"Ideal###ideal",{x,y,2}});doc.SetSeries({"Noisy###noisy",{x,y,2}});doc.EndFrame({});
+    doc.view.viewport=plot::Bounds{0,3,0,5};
+    const auto snapshot=doc.Snapshot();ASSERT_EQ(snapshot->legendEntries.size(),2u);
+    EXPECT_EQ(snapshot->legendEntries[0].label,"Ideal");EXPECT_EQ(snapshot->legendEntries[1].label,"Noisy");
+    doc.BeginFrame();doc.SetSeries({"Renamed###ideal",{x,y,2}});doc.SetSeries({"Noisy###noisy",{x,y,2}});doc.EndFrame({});
+    EXPECT_EQ(doc.Snapshot()->legendEntries[0].label,"Renamed");
+}
+TEST(JFMPlotDocumentTests, JFMX_OVL_NewMemberGetsMetadataBeforeMappedGroupValidation) {
+    JFMPlotDocument doc;const double x[]={1,2},y[]={3,4};doc.BeginFrame();
+    plot::SeriesEntryView entry{"A###a",{x,y,2}};entry.group="sample";
+    doc.SetSeries(entry,false,std::map<std::string,pl::SeriesMetadata>{{"T_K",{200,"K"}}});
+    pl::GroupRules rules;rules.metadata=pl::GroupMetadataColor{};pl::setGroupRules(doc.project,doc.layer,"sample",rules).apply(doc.project);
+    entry.id="B###b";
+    const auto id=doc.SetSeries(entry,false,std::map<std::string,pl::SeriesMetadata>{{"T_K",{300,"K"}}});doc.EndFrame({});
+    EXPECT_EQ(doc.project.children(doc.layer).size(),2u);EXPECT_DOUBLE_EQ(std::get<pl::Plot>(doc.project.object(id).data).metadata.at("T_K").value,300);
+    auto shown=doc.project.series(id);shown.id=std::to_string(id);
+    doc.editor.pending.push_back(plot::SelectedColourEdit(&shown,1,{shown.id},{{1,0,0,1}}));doc.ApplyEdits();
+    EXPECT_TRUE(std::get<pl::Plot>(doc.project.object(id).data).groupOverrides.color);
+    shown=doc.project.series(id);shown.id=std::to_string(id);
+    doc.editor.pending.push_back(plot::SelectedColourEdit(&shown,1,{shown.id},{},false,true));doc.ApplyEdits();
+    EXPECT_FALSE(std::get<pl::Plot>(doc.project.object(id).data).groupOverrides.color);
+}
+}
+
+namespace SST::Prototypes::JFM {
+TEST(JFMPlotDocumentTests, JFMX_OVL_RejectsCurrentDensityAndUnitMismatchWithoutChangingTarget) {
+    const auto store=CreateRef<JFMWorkspaceStore>();const auto bus=CreateRef<EventBus>();
+    const auto series=store->AddSeries("Units");JFMCharacteristic current,density,milliamps;
+    current.info.name="A";current.data.voltage={0,1};current.data.current={1,2};
+    density.info.name="J";density.data.voltage={0,1};density.data.currentDensity={1,2};
+    milliamps=current;milliamps.info.name="mA";milliamps.info.columns.push_back({"Current","mA","current"});
+    const auto ids=store->AddCharacteristics({current,density,milliamps},series.id);
+    RawPlotPanel panel(store,{},bus,{},{});JFMPlotSessionTestAccess::Overlay(panel,{ids[0]});
+    JFMPlotSessionTestAccess::Overlay(panel,{ids[1]});EXPECT_EQ(JFMPlotSessionTestAccess::CurveCount(panel),1u);
+    JFMPlotSessionTestAccess::Overlay(panel,{ids[2]});EXPECT_EQ(JFMPlotSessionTestAccess::CurveCount(panel),1u);
 }
 }

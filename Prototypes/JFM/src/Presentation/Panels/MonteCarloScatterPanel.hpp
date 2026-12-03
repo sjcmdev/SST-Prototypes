@@ -30,9 +30,30 @@ namespace SST::Prototypes::JFM
 
 		[[nodiscard]] WindowDuplicate Duplicate() const override;
 		void RenderContent() override;
+        void OpenRunDocuments(JFMCharacteristicRef, const std::string& runId, const JFMCharacteristicInfo&,
+            Ref<const JFMMonteCarloResult>, const Path& artifact = {});
 
 	private:
-        MonteCarloCurvesPanel m_Curves;
+        struct RunView {
+            std::string runId, storageId, sampleFile, name, modelId;
+            mutable std::string artifactChecksum;
+            ProjectHandle project=InvalidProjectHandle;
+            CharacteristicId characteristic=InvalidCharacteristicId;
+            std::optional<double> temperatureK;
+            std::vector<JFMColumn> columns;
+            int kind=0, sampleCount=0;
+            JFMMonteCarloCurveOptions curves;
+            JFMMonteCarloScatterPlotOptions scatter;
+            Ref<JFMPlotDocument> document=CreateRef<JFMPlotDocument>();
+            Ref<const JFMMonteCarloResult> result;
+            bool loadAttempted=false;
+            std::string error;
+            NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(RunView, runId, storageId, sampleFile, artifactChecksum, name, modelId, characteristic, temperatureK, columns, kind, sampleCount, curves, scatter, document)
+        };
+        std::optional<RunView> m_RunView;
+        JFMMonteCarloCurveCache m_RunCurveCache;
+        void OpenRunDocuments(JFMCharacteristicRef);
+        void RenderRunView();
         void RenderScatterContent();
         friend struct JFMPlotSessionTestAccess;
         std::any CaptureViewState() const override;
@@ -71,7 +92,8 @@ namespace SST::Prototypes::JFM
             std::vector<CharacteristicId> characteristics;
             std::size_t activeGroup = 0;
             std::uint64_t activePlot = 0;
-            NLOHMANN_DEFINE_TYPE_INTRUSIVE(ViewState, groups, characteristics, activeGroup, activePlot)
+            std::optional<RunView> run;
+            NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(ViewState, groups, characteristics, activeGroup, activePlot, run)
         };
 
 		void AddGroup(std::string title = {});

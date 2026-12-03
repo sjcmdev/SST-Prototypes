@@ -29,6 +29,8 @@ namespace SST::Prototypes::JFM
     };
     std::shared_ptr<sst::plotlab::GraphSnapshot> JFMMonteCarloCurvesSnapshot(const JFMMonteCarloResult&,
         const JFMCharacteristicInfo&, const JFMMonteCarloCurveOptions&, std::array<double,2>, std::size_t maxSamples=0);
+    void PopulateJFMMonteCarloCurves(JFMPlotDocument&, const Ref<const JFMMonteCarloResult>&,
+        const JFMCharacteristicInfo&, const JFMMonteCarloCurveOptions&, JFMMonteCarloCurveCache&);
 	class MonteCarloCurvesPanel final : public EditorWindow, public EventReceiver
 	{
 	public:

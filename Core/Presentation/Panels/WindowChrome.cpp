@@ -324,7 +324,7 @@ namespace SST
         }
         if (content)
         {
-            if (window->DockNode && ImGui::DockNodeBeginAmendTabBar(window->DockNode))
+            if (window->DockNode && window->DockNode->VisibleWindow == window && ImGui::DockNodeBeginAmendTabBar(window->DockNode))
             {
                 ImGui::PushID("sst-window-actions");
                 auto *tabBar = window->DockNode->TabBar;

@@ -83,13 +83,13 @@ namespace SST::Prototypes::JFM
 			std::string title;
 			std::vector<PlotCurveGroup> groups;
 			PlotScale scale = PlotScale::Linear;
+            std::unordered_map<sst::plotlab::Id,CharacteristicId> sourceCharacteristics;
 			bool showLegend = false;
 			bool autoFit = true;
 			bool showOnlyActive = false;
 			float fitPadding = 0.08f;
 			bool renaming = false;
 			bool curvesWindowVisible = true;
-			int groupTreeOpenRequest = 0;
 			CharacteristicId hoveredCharacteristicId = InvalidCharacteristicId;
 			CharacteristicId rangeCharacteristic = InvalidCharacteristicId;
 			double rangeLower = 0.0;
@@ -107,17 +107,16 @@ namespace SST::Prototypes::JFM
 		[[nodiscard]] PlotCurveGroup CreateCurveGroup(JFMPlotCurveGroupRequest request) const;
 		void Execute(const char *commandId, CommandContext context = {}) const;
 		void PlotRequest(PlotRequested request);
+        void AppendGroups(PlotArea&, std::vector<JFMPlotCurveGroupRequest>);
+        bool ValidatePlotUnits(const PlotArea&, const std::vector<JFMPlotCurveGroupRequest>&) const;
 		void PlotIds(std::vector<CharacteristicId> ids, std::string title = {}, ProjectHandle project = InvalidProjectHandle);
 		void PlotSeries(const std::string &seriesId);
 		void PlotSelectedGroup();
-		void ApplyColorRange(PlotCurveGroup &group);
+
 		void RefreshDynamicGroups(PlotArea &area);
-		void SetGroupVisible(PlotCurveGroup &group, bool visible);
-		void SetGroupCharacteristicsVisible(PlotCurveGroup &group, bool visible);
 		void FinishRangeUndoGroup(PlotArea &area, bool cancel = false);
 		void PushPlotUndo(std::vector<PlotArea> before, std::string description);
 		bool HandleUndoShortcuts();
-		void SelectCurveInWorkspace(const PlotArea &area, const PlotCurveGroup &group, CharacteristicId id);
 		void SelectAdjacentCurveInWorkspace(const PlotArea &area, CharacteristicId active, int direction);
 		bool RenderRangeDragLines(PlotArea &area, const std::unordered_map<CharacteristicId, JFMCharacteristicRecord> &records);
 
@@ -127,7 +126,6 @@ namespace SST::Prototypes::JFM
 		WeakRef<CommandRegistry> m_CommandRegistry;
 		WeakRef<UndoStack> m_UndoStack;
 		std::vector<PlotArea> m_PlotAreas;
-		std::unordered_map<std::string, std::array<float, 4>> m_ColorEditBefore;
 		std::uint64_t m_NextPlotAreaId = 1;
 	};
 } // namespace SST::Prototypes::JFM
