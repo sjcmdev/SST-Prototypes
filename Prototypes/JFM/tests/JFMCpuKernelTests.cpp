@@ -214,11 +214,13 @@ TEST(JFMCpuKernel, N300PointOrderPinsPolishBoundary)
 	for (int i = 0; i < 300; ++i)
 	{
 		fitVoltage[i] = 0.1 + (1.02 - 0.1) * i / 299;
+		// Frozen historical input: keep the LM425 rounding oracle independent of RNG v2.
 		fitCurrent[i] = lm::current(GpuModelType::SDRsRshAlphaRsh2, fitVoltage[i], truth, 257, nullptr, true)
-			* (1 + .01 * lm::normal(12345 + std::uint64_t(41) * 0xD1B54A32D192ED03ULL, i));
+			* (1 + .01 * lm::legacyNormal(12345 + std::uint64_t(41) * 0xD1B54A32D192ED03ULL, i));
 	}
-	double initial[8]{};
-	lm::start(fitLayout, 12345, 41, 3, initial);
+	// Frozen v1 start for the same LM425 boundary fixture.
+	double initial[8]={0x1.103488f55b9afp-37,0x1.aa59b45f11df9p+0,0x1.ea6252de3a1a2p+2,
+		0x1.325cdff756400p+14,0x1.aea233599ea3ap+0,0x1.0cc3dee7f64c1p+14};
 	const auto fit = lm::fit_variant(GpuModelType::SDRsRshAlphaRsh2, fitLayout, initial,
 		fitVoltage.data(), fitCurrent.data(), 300, 50);
 	EXPECT_EQ(fit.status, 1); EXPECT_EQ(fit.iterations, 9);

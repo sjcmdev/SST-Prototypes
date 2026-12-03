@@ -279,7 +279,8 @@ namespace SST::Prototypes::JFM
                 GpuMonteCarloRequest request; request.model_type = model.gpuType; request.layout = layout;
                 request.nm_config = config; request.use_lm = settings.fitMethod == "lm";
                 request.voltages = data.voltage; request.true_current = data.current;
-                request.generate_noise = false; request.sigma = data.sigma; request.n_samples = 1; request.noise_pct = 0; request.noise_seed = static_cast<unsigned int>(seed);
+                request.generate_noise = false; request.sigma = data.sigma; request.n_samples = 1; request.noise_pct = 0;
+                request.noise_seed = seed; request.sample_offset = sample;
                 request.start_perturbation_pct = perturb;
                 auto gpu = gpuRunMonteCarlo(request);
                 if (gpu.success && gpu.results.size() == 1) {
@@ -474,10 +475,15 @@ namespace SST::Prototypes::JFM
 		if (sample >= result.samples.size() || points == 0) return {};
 		if (sample < result.noisyCurrent.size()/points)
 			return {result.noisyCurrent.begin()+sample*points,result.noisyCurrent.begin()+(sample+1)*points};
-		if (!result.noiseSeed || result.noiseAmplitude.size()!=points || result.idealCurrent.size()!=points) return {};
+		if (!result.noiseSeed || result.noiseAmplitude.size()!=points || result.idealCurrent.size()!=points
+            || (result.noiseRecipeVersion!=1 && result.noiseRecipeVersion!=2)) return {};
 		std::vector<double> curve(points);
-		for (std::size_t point=0;point<points;++point)
-			curve[point]=result.idealCurrent[point]+lm::normal(*result.noiseSeed+static_cast<std::uint64_t>(sample)*0xD1B54A32D192ED03ULL,static_cast<int>(point))*result.noiseAmplitude[point];
+		for (std::size_t point=0;point<points;++point) {
+            const auto noise=result.noiseRecipeVersion==1 ?
+                lm::legacyNormal(*result.noiseSeed+sample*0xD1B54A32D192ED03ULL,static_cast<int>(point)) :
+                lm::normal(*result.noiseSeed,static_cast<int>(sample),static_cast<int>(point));
+			curve[point]=result.idealCurrent[point]+noise*result.noiseAmplitude[point];
+        }
 		return curve;
 	}
 
@@ -571,7 +577,7 @@ namespace SST::Prototypes::JFM
 			for (std::size_t point = 0; point < output.result.idealCurrent.size(); ++point)
 			{
 				const double noiseAmplitude = source.objective.objective == JfmObjective::LogLegacy ? output.result.idealCurrent[point]*factor : output.result.currentSigma[point];
-				noisyData.current[point] = output.result.idealCurrent[point] + lm::normal(settings.monteCarloSeed + static_cast<uint64_t>(run)*0xD1B54A32D192ED03ULL, static_cast<int>(point)) * noiseAmplitude;
+				noisyData.current[point] = output.result.idealCurrent[point] + lm::normal(settings.monteCarloSeed, run, static_cast<int>(point)) * noiseAmplitude;
 				if (static_cast<std::size_t>(run)<retainedCurves) output.result.noisyCurrent[static_cast<std::size_t>(run)*output.result.voltage.size()+point] = noisyData.current[point];
 			}
 			ParameterArray start = prefitValues;
@@ -637,7 +643,7 @@ namespace SST::Prototypes::JFM
                 for(int offset=0;offset<calibrationSamples;offset+=calibration.n_samples) {
                     if (context) context->ThrowIfCancellationRequested();
                     calibration.n_samples=std::min(chunkSize,calibrationSamples-offset);
-                    calibration.noise_seed=static_cast<std::uint64_t>(settings.monteCarloSeed)+static_cast<std::uint64_t>(offset)*0xD1B54A32D192ED03ULL;
+                    calibration.sample_offset=offset;
                     const auto calibrationOutput=gpuRunMonteCarlo(calibration);
                     if (context) context->ThrowIfCancellationRequested();
                     if(!calibrationOutput.success || calibrationOutput.results.empty()) {
@@ -700,7 +706,7 @@ namespace SST::Prototypes::JFM
                             context->ThrowIfCancellationRequested();
                             request.n_samples=count; request.noisy_samples=static_cast<int>(std::min<std::size_t>(count,
                                 retainedCurves>static_cast<std::size_t>(begin) ? retainedCurves-begin : 0));
-                            request.noise_seed=static_cast<std::uint64_t>(settings.monteCarloSeed)+static_cast<std::uint64_t>(begin)*0xD1B54A32D192ED03ULL;
+                            request.sample_offset=begin;
                             const auto started=std::chrono::steady_clock::now();
                             auto gpu=gpuRunMonteCarlo(request);
                             context->ThrowIfCancellationRequested();
@@ -738,14 +744,14 @@ namespace SST::Prototypes::JFM
                 finishSamples(); return output;
             }
 
-            // Seed offsets preserve the original global sample index at every chunk size.
+            // Global sample indices preserve streams at every chunk size.
 
             for (int offset=0;!gpuFailed && offset<settings.monteCarloSamples;offset+=request.n_samples) {
             if (context) context->ThrowIfCancellationRequested();
             request.n_samples=std::min(chunkSize,settings.monteCarloSamples-offset);
             request.noisy_samples=static_cast<int>(std::min(static_cast<std::size_t>(request.n_samples),
                 retainedCurves > static_cast<std::size_t>(offset) ? retainedCurves-offset : 0));
-            request.noise_seed=static_cast<std::uint64_t>(settings.monteCarloSeed)+static_cast<std::uint64_t>(offset)*0xD1B54A32D192ED03ULL;
+            request.sample_offset=offset;
             GpuMonteCarloOutput gpu = gpuRunMonteCarlo(request);
             if (context) context->ThrowIfCancellationRequested();
 			if (!gpu.success)

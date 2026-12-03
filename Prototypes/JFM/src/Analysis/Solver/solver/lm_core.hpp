@@ -28,7 +28,23 @@ JFM_HD inline uint64_t mix(uint64_t x) {
  x=(x^(x>>27))*0x94D049BB133111EBULL; return x^(x>>31);
 }
 JFM_HD inline double unit(uint64_t b) { return ((b>>11)+1.0)*(1.0/9007199254740993.0); }
-JFM_HD inline double normal(uint64_t seed,int i) {
+enum class RngDomain : uint64_t { NoiseRadius=0, NoiseAngle=1, Start=2 };
+// RNG v2: nonnegative int sample/index occupy disjoint 31-bit fields; domains
+// occupy two bits. For a fixed seed, XOR and the bijective mix preserve unique
+// counters (including both Box-Muller uniforms). Never fold a sample into seed:
+// use its global index on CPU/CUDA, independent of workers, chunks and device.
+JFM_HD inline uint64_t rngCounter(RngDomain domain,int sample,int index) {
+ return (uint64_t(sample)<<33)|(uint64_t(index)<<2)|uint64_t(domain);
+}
+JFM_HD inline uint64_t rngBits(uint64_t seed,RngDomain domain,int sample,int index) {
+ return mix(mix(seed)^rngCounter(domain,sample,index));
+}
+JFM_HD inline double normal(uint64_t seed,int sample,int i) {
+ return sqrt(-2*log(unit(rngBits(seed,RngDomain::NoiseRadius,sample,i))))*
+     cos(6.28318530717958647692*unit(rngBits(seed,RngDomain::NoiseAngle,sample,i)));
+}
+// Archive replay only: v1 HDF5 recipes predate independent sample streams.
+inline double legacyNormal(uint64_t seed,int i) {
  uint64_t b=seed+uint64_t(i)*0x9E3779B97F4A7C15ULL;
  return sqrt(-2*log(unit(mix(b))))*cos(6.28318530717958647692*unit(mix(b+0xD1B54A32D192ED03ULL)));
 }
@@ -36,7 +52,7 @@ JFM_HD inline void start(const GpuParamLayout& l,uint64_t seed,int sample,double
  for(int j=0;j<l.n_free;++j) {
   double s=l.fixed_values[l.free_to_total[j]];
   double scale=fabs(s)>1e-300?fabs(s):fmax((l.max_bounds[j]-l.min_bounds[j])*1e-12,1e-15);
-  p[j]=fmin(fmax(s+(2*unit(mix(seed+uint64_t(sample)*0xD1B54A32D192ED03ULL+j))-1)*pct*.01*scale,l.min_bounds[j]),l.max_bounds[j]);
+  p[j]=fmin(fmax(s+(2*unit(rngBits(seed,RngDomain::Start,sample,j))-1)*pct*.01*scale,l.min_bounds[j]),l.max_bounds[j]);
  }
 }
 JFM_HD inline double wlog(double L,bool shared=false) {

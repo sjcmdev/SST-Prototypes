@@ -2,6 +2,8 @@
 #include "Analysis/JFMFitEngine.hpp"
 #include "Core/JobSystem/JobContext.hpp"
 #include "gpu/gpu_backend.hpp"
+#include "solver/fit_solver.hpp"
+#include <climits>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -116,12 +118,18 @@ TEST(JFMGpuBatch, BackendInitializesEveryResultFieldAndPadding) {
         }
         for (const int chunk : {1,8,16}) for (int offset=0;offset<q.n_samples;offset+=chunk) {
             auto part=q; part.n_samples=std::min(chunk,q.n_samples-offset);
-            part.noise_seed=q.noise_seed+static_cast<std::uint64_t>(offset)*0xD1B54A32D192ED03ULL;
+            part.sample_offset=q.sample_offset+offset;
             const auto output=gpuRunMonteCarlo(part); ASSERT_TRUE(output.success);
             ASSERT_EQ(output.results.size(),static_cast<std::size_t>(part.n_samples));
             for (int i=0;i<part.n_samples;++i) ExpectSameGpuResult(whole.results[offset+i],output.results[i]);
         }
     }
+}
+
+TEST(JFMGpuBatch, SharedRngNoiseMatchesDevice) {
+    if (!gpuQueryDevice().available) GTEST_SKIP() << gpuQueryDevice().message;
+    const auto validation=gpuValidateNoise();
+    EXPECT_TRUE(validation.passed) << validation.message;
 }
 
 TEST(JFMGpuBatch, BackendReturnsOnlyRequestedNoisePrefix) {
@@ -136,6 +144,32 @@ TEST(JFMGpuBatch, BackendReturnsOnlyRequestedNoisePrefix) {
         EXPECT_EQ(prefix.results[i].objective_chi2,all.results[i].objective_chi2);
     }
     q.noisy_samples=q.n_samples+1;EXPECT_FALSE(gpuRunMonteCarlo(q).success);
+}
+
+TEST(JFMGpuBatch, GlobalSampleOffsetPreservesNoiseAndCpuFp64Fit) {
+    if (!gpuQueryDevice().available) GTEST_SKIP() << gpuQueryDevice().message;
+    auto q=GpuRequest();q.noise_seed=0xfedcba9876543210ULL;q.sample_offset=1023;
+    q.noisy_samples=q.n_samples;q.start_perturbation_pct=5.;
+    for (bool useLm:{true,false}) {
+        q.use_lm=useLm;
+        const auto gpu=gpuRunMonteCarlo(q);ASSERT_TRUE(gpu.success);
+        for (int run=0;run<q.n_samples;++run) {
+            std::vector<double> y(q.voltages.size());
+            for (int i=0;i<int(y.size());++i) {
+                y[i]=q.true_current[i]+lm::normal(q.noise_seed,q.sample_offset+run,i)*(q.true_current[i]*.01);
+                EXPECT_EQ(y[i],gpu.noisy_current[run*y.size()+i]);
+            }
+            const auto cpu=lm::fitSample(q.model_type,q.layout,q.nm_config,q.voltages.data(),y.data(),int(y.size()),
+                q.noise_seed,q.sample_offset+run,q.start_perturbation_pct,useLm);
+            EXPECT_EQ(cpu.result.status,gpu.results[run].stop_status);
+            EXPECT_EQ(cpu.result.iterations,gpu.results[run].iterations);
+            EXPECT_EQ(cpu.result.chi,gpu.results[run].objective_chi2);
+            for (int j=0;j<q.layout.n_free;++j)EXPECT_EQ(cpu.result.p[j],gpu.results[run].best_free_params[j]);
+        }
+    }
+    q.sample_offset=-1;EXPECT_FALSE(gpuRunMonteCarlo(q).success);
+    q.sample_offset=INT_MAX;EXPECT_FALSE(gpuRunMonteCarlo(q).success);
+    q.n_samples=q.noisy_samples=1;EXPECT_TRUE(gpuRunMonteCarlo(q).success);
 }
 
 TEST(JFMGpuBatch, PlanUsesDeviceAndBoundsOverridesByMemory) {

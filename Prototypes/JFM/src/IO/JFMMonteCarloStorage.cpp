@@ -29,11 +29,13 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
         if (result.samples.empty() || !parameters || parameters > 8 || !points || result.idealCurrent.size() != points
             || (!result.currentSigma.empty() && result.currentSigma.size() != points)
             || (result.noiseSeed && result.noiseAmplitude.size() != points)
+            || (result.noiseRecipeVersion!=1 && result.noiseRecipeVersion!=2)
             || result.noisyCurrent.size() % points != 0 || result.noisyCurrent.size()/points > result.samples.size())
             throw std::runtime_error("Inconsistent MC sample dimensions.");
-        sst::hdf5::Attributes attributes{{"schema", "jfm.mc.1"}, {"parameter_count", std::to_string(parameters)},
+        sst::hdf5::Attributes attributes{{"schema", result.noiseSeed && result.noiseRecipeVersion==2 ? "jfm.mc.2" : "jfm.mc.1"}, {"parameter_count", std::to_string(parameters)},
             {"free_parameter_count", std::to_string(result.freeParameterCount)}, {"confidence_available", result.confidenceAvailable ? "1" : "0"},
             {"noise_seed", result.noiseSeed ? std::to_string(*result.noiseSeed) : ""},
+            {"noise_recipe_version", std::to_string(result.noiseRecipeVersion)},
             {"has_sigma", result.currentSigma.empty() ? "0" : "1"}, {"has_noise", result.noisyCurrent.empty() ? "0" : "1"}};
         for (std::size_t i=0; i<parameters; ++i) attributes["parameter_"+std::to_string(i)] = result.parameterNames[i];
         std::vector<double> values;
@@ -77,7 +79,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
     try {
         auto table=sst::hdf5::read(file.Native(),"/samples");
         const auto& a=table.fileAttributes;
-        if (a.at("schema")!="jfm.mc.1") throw std::runtime_error("Unsupported MC sample schema.");
+        if (a.at("schema")!="jfm.mc.1" && a.at("schema")!="jfm.mc.2") throw std::runtime_error("Unsupported MC sample schema.");
         const auto parameters=std::stoull(a.at("parameter_count"));
         if (!parameters || parameters>8 || table.shape.size()!=2 || table.shape[1]!=parameters+SampleFields
             || table.shape[0]>64*1024*1024/sizeof(JFMMonteCarloSample)) throw std::runtime_error("Invalid MC table dimensions.");
@@ -85,6 +87,11 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
         result.freeParameterCount=std::stoi(a.at("free_parameter_count"));
         if (result.freeParameterCount<0 || result.freeParameterCount>parameters) throw std::runtime_error("Invalid MC free parameter count.");
         result.confidenceAvailable=a.at("confidence_available")=="1";
+        const auto recipe=a.find("noise_recipe_version");
+        if ((recipe!=a.end() && recipe->second!="1" && recipe->second!="2")
+            || (a.at("schema")=="jfm.mc.2" && (recipe==a.end() || recipe->second!="2")))
+            throw std::runtime_error("Unsupported MC noise recipe.");
+        result.noiseRecipeVersion=recipe==a.end() || recipe->second=="1" ? 1 : 2;
         for (std::size_t i=0;i<parameters;++i) result.parameterNames.push_back(a.at("parameter_"+std::to_string(i)));
         auto read=[&](const char* id) { return sst::hdf5::read(file.Native(),id).values; };
         result.voltage=read("/voltage"); result.idealCurrent=read("/ideal_current");

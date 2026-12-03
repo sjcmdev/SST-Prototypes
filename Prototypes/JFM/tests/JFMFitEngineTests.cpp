@@ -8,6 +8,7 @@
 #include "IO/JFMProjectBundleSerializer.hpp"
 #include "IO/JFMProjectJobs.hpp"
 #include <sst/math/lambert_w.hpp>
+#include <sst/hdf5/storage.hpp>
 #include "solver/diode_model.hpp"
 #include "solver/objective.hpp"
 #include "solver/fit_solver.hpp"
@@ -66,6 +67,46 @@ namespace SST::Prototypes::JFM
 			return record;
 		}
 	} // namespace
+
+    TEST(JFMFitEngineTests, NoiseRecipeRoundtripPreservesNewAndHistoricalCurves)
+    {
+        const auto file=std::filesystem::temp_directory_path()/"rngfix1-noise-recipe.h5";
+        const auto path=Path::FromResolved(file);
+        JFMMonteCarloResult result;result.parameterNames={"I0"};result.freeParameterCount=1;
+        result.voltage={.1,.2};result.idealCurrent={1.,2.};result.noiseAmplitude={.01,.02};result.noiseSeed=42;
+        result.samples.resize(3);for(auto& sample:result.samples)sample.parameters={1e-10};
+        ASSERT_TRUE(SaveJFMMonteCarloHdf5(path,result));
+        const auto current=ReadJFMMonteCarloHdf5(path);ASSERT_TRUE(current);
+        EXPECT_EQ(current->noiseRecipeVersion,2);
+        EXPECT_EQ(JFMMonteCarloNoisyCurve(*current,2),JFMMonteCarloNoisyCurve(result,2));
+        auto table=sst::hdf5::read(file,"/samples");
+        const std::vector<sst::hdf5::Dataset> datasets={
+            {"/samples",table.shape,table.values,table.units,{},{},0},
+            {"/voltage",{2},result.voltage,"V",{},{},0},
+            {"/ideal_current",{2},result.idealCurrent,"A",{},{},0},
+            {"/noise_amplitude",{2},result.noiseAmplitude,"A",{},{},0}};
+        EXPECT_EQ(table.fileAttributes.at("schema"),"jfm.mc.2");
+        table.fileAttributes.erase("noise_recipe_version");
+        sst::hdf5::save(file,datasets,table.fileAttributes);
+        EXPECT_FALSE(ReadJFMMonteCarloHdf5(path));
+        table.fileAttributes["schema"]="jfm.mc.1";
+        sst::hdf5::save(file,datasets,table.fileAttributes);
+        const auto historical=ReadJFMMonteCarloHdf5(path);ASSERT_TRUE(historical);
+        EXPECT_EQ(historical->noiseRecipeVersion,1);
+        for(int point=0;point<2;++point)
+            EXPECT_EQ(JFMMonteCarloNoisyCurve(*historical,2)[point],result.idealCurrent[point]+lm::legacyNormal(42+2*0xD1B54A32D192ED03ULL,point)*result.noiseAmplitude[point]);
+        EXPECT_NE(JFMMonteCarloNoisyCurve(*historical,2),JFMMonteCarloNoisyCurve(result,2));
+        ASSERT_TRUE(SaveJFMMonteCarloHdf5(path,*historical));
+        const auto resaved=ReadJFMMonteCarloHdf5(path);ASSERT_TRUE(resaved);
+        EXPECT_EQ(resaved->noiseRecipeVersion,1);
+        EXPECT_EQ(JFMMonteCarloNoisyCurve(*resaved,2),JFMMonteCarloNoisyCurve(*historical,2));
+        table.fileAttributes["noise_recipe_version"]="3";
+        sst::hdf5::save(file,datasets,table.fileAttributes);
+        EXPECT_FALSE(ReadJFMMonteCarloHdf5(path));
+        result.noiseRecipeVersion=3;EXPECT_FALSE(SaveJFMMonteCarloHdf5(path,result));
+        EXPECT_TRUE(JFMMonteCarloNoisyCurve(result,2).empty());
+        std::filesystem::remove(file);
+    }
 
 	TEST(JFMFitEngineTests, EvaluatesEveryRegisteredModel)
 	{
@@ -939,7 +980,7 @@ TEST(PerfRetain, MonteCarlo4096) {
     const auto stats=CalculateJFMMonteCarloScatterStatistics(result->result,0,1);
     ASSERT_TRUE(stats); add(stats->meanX); add(stats->meanY); add(stats->covarianceXX); add(stats->covarianceXY); add(stats->covarianceYY);
     std::printf("RETAIN jfm numeric_hash=%llu\n",static_cast<unsigned long long>(hash));
-    EXPECT_EQ(hash,324877544310535566ULL); // Frozen MSVC baseline: all sample values, noise and scatter statistics.
+    EXPECT_EQ(hash,15741504047096830994ULL); // RNG v2 MSVC baseline: sample values, noise and scatter; v1 draws shared uniforms.
     EXPECT_TRUE(result->result.noisyCurrent.empty());
     PROCESS_MEMORY_COUNTERS_EX m{}; m.cb=sizeof(m);
     ASSERT_TRUE(K32GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m),sizeof(m)));

@@ -233,6 +233,7 @@ namespace SST::Prototypes::JFM
 		std::vector<double> noisyCurrent;
 		// Persisted recipe reproduces all sample IDs without storing repeated noisy curves.
 		std::optional<std::uint64_t> noiseSeed;
+		int noiseRecipeVersion = 2; // HDF5 without a version uses the historical v1 recipe.
 		std::vector<double> noiseAmplitude;
 	};
 
