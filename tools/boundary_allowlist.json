@@ -7,6 +7,110 @@
              ],
     "edges":  [
                   {
+                      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule": "text-yaml",
+                      "line": 551,
+                      "code": "YAML::Node campaignInputNode(const JFMRunInput& input) {",
+                      "sha256": "94ead7546692c11e692c3fa4b390355ec721c8a1e386181fb71b0d71237dd69b",
+                      "reason": "Campaign project manifest file edge: frozen metadata, Run/Attempt/Work IDs and HDF5 references are serialized only for disk save/load."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule": "text-yaml",
+                      "line": 552,
+                      "code": "YAML::Node n;",
+                      "sha256": "cdc08f21e2c4e142849da8260d063a7c6e6ad185dea7c8a9ab82525473c33f74",
+                      "reason": "Campaign project manifest file edge: frozen metadata, Run/Attempt/Work IDs and HDF5 references are serialized only for disk save/load."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule": "text-yaml",
+                      "line": 560,
+                      "code": "Ref<const JFMRunInput> readCampaignInput(const YAML::Node& n) {",
+                      "sha256": "1e5e6c611222db0bbb8ab70bf9cb489c7596e781e1dece6238baf7ae5c2ddc91",
+                      "reason": "Campaign project manifest file edge: frozen metadata, Run/Attempt/Work IDs and HDF5 references are serialized only for disk save/load."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule": "text-yaml",
+                      "line": 571,
+                      "code": "YAML::Node campaignNode(const JFMCampaign& campaign) {",
+                      "sha256": "ce8c33bab3a511f5d443cdbcb30f1fbe86bd94d727d823d241e533ef290a8840",
+                      "reason": "Campaign project manifest file edge: frozen metadata, Run/Attempt/Work IDs and HDF5 references are serialized only for disk save/load."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule": "text-yaml",
+                      "line": 572,
+                      "code": "const auto& d=campaign.definition;YAML::Node n;",
+                      "sha256": "408ed1fbd9a6f6cb74d934939219c6184c5748d4755d34bf16f869b689a930ba",
+                      "reason": "Campaign project manifest file edge: frozen metadata, Run/Attempt/Work IDs and HDF5 references are serialized only for disk save/load."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule": "text-yaml",
+                      "line": 577,
+                      "code": "for(const auto& model:d.models) {YAML::Node m;m[\"id\"]=model.modelId;m[\"revision\"]=model.revision;n[\"models\"].push_back(m);}",
+                      "sha256": "328c68b1fc0c7f90b2dc92fc77ffcb84c155580b5b722d1453ea6e92de79126c",
+                      "reason": "Campaign project manifest file edge: frozen metadata, Run/Attempt/Work IDs and HDF5 references are serialized only for disk save/load."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule": "text-yaml",
+                      "line": 578,
+                      "code": "for(const auto& cell:campaign.cells) {YAML::Node c;c[\"id\"]=cell.id;c[\"input\"]=campaignInputNode(*cell.input);n[\"cells\"].push_back(c);}",
+                      "sha256": "45b2bdea0a8b2cecd0bc58be3c84c9ad912be957fe015ee7bd2b4d076de3f706",
+                      "reason": "Campaign project manifest file edge: frozen metadata, Run/Attempt/Work IDs and HDF5 references are serialized only for disk save/load."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule": "text-yaml",
+                      "line": 581,
+                      "code": "Ref<const JFMCampaign> readCampaign(const YAML::Node& n) {",
+                      "sha256": "1d2776d0b6e4958df5ac839881e856501ec5ad1cfce3a6df65a873d6297ee6dd",
+                      "reason": "Campaign project manifest file edge: frozen metadata, Run/Attempt/Work IDs and HDF5 references are serialized only for disk save/load."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule": "text-yaml",
+                      "line": 596,
+                      "code": "YAML::Node analysisRunNode(const JFMRunRecord& r) {",
+                      "sha256": "c4b295092e3c05259f73463c32af4b140c4b9f4909da46f914836f7799dab754",
+                      "reason": "Campaign project manifest file edge: frozen metadata, Run/Attempt/Work IDs and HDF5 references are serialized only for disk save/load."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule": "text-yaml",
+                      "line": 597,
+                      "code": "YAML::Node n;n[\"id\"]=r.id;n[\"attempt_id\"]=r.attemptId;n[\"campaign_id\"]=r.campaignId;n[\"cell_id\"]=r.cellId;n[\"work_id\"]=r.workId;",
+                      "sha256": "b40a78cb24bde5fa6897e995ce08cf8c68cc451f720d6423ecd8d62fe6bcb456",
+                      "reason": "Campaign project manifest file edge: frozen metadata, Run/Attempt/Work IDs and HDF5 references are serialized only for disk save/load."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule": "text-yaml",
+                      "line": 608,
+                      "code": "Ref<const JFMRunRecord> readAnalysisRun(const YAML::Node& n,const JFMProject& project) {",
+                      "sha256": "3e4d6266019b6f3866c25233e5492a10950d5fdbe0b11c625a5cfeed083e2167",
+                      "reason": "Campaign project manifest file edge: frozen metadata, Run/Attempt/Work IDs and HDF5 references are serialized only for disk save/load."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+                      "rule": "text-json",
+                      "line": 600,
+                      "code": "const auto input=nlohmann::json::parse(nb::cast<std::string>(json.attr(\"dumps\")(request)));",
+                      "sha256": "bf271a93d7895504fec50c5a70c1aeb56552e905b629d5309290126a68fbc716",
+                      "reason": "Campaign nanobind boundary: Python dict converts to typed Core command request; JSON does not cross the C++ command/job/UI path."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+                      "rule": "text-json",
+                      "line": 603,
+                      "code": "return json.attr(\"loads\")(result.dump());",
+                      "sha256": "8f3b066c7078111a5b34c6a37b8e9dd225494722ee74c280a82e8ed331578a74",
+                      "reason": "Campaign nanobind boundary: Python dict converts to typed Core command request; JSON does not cross the C++ command/job/UI path."
+                  },
+                  {
                       "file":  "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
                       "rule":  "python",
                       "line":  546,

@@ -308,6 +308,19 @@ namespace SST::Prototypes::JFM
 		if (!document)
 			return false;
 		ProjectDocument &value = document->get();
+		const bool historyChanged=snapshot.project.analysisRuns!=value.project.analysisRuns || snapshot.project.campaigns!=value.project.campaigns;
+        // Undo edits the working document; it cannot erase or rewind computation history.
+        const auto preserve=[](auto& incoming,const auto& current) {
+            for(const auto& record:current) {
+                const auto found=std::find_if(incoming.begin(),incoming.end(),[&](const auto& candidate){return candidate->id==record->id;});
+                if(found==incoming.end())incoming.push_back(record);else *found=record;
+            }
+        };
+        preserve(snapshot.project.analysisRuns,value.project.analysisRuns);
+        for(const auto& campaign:value.project.campaigns) {
+            const auto found=std::find_if(snapshot.project.campaigns.begin(),snapshot.project.campaigns.end(),[&](const auto& candidate){return candidate->definition.id==campaign->definition.id;});
+            if(found==snapshot.project.campaigns.end())snapshot.project.campaigns.push_back(campaign);else *found=campaign;
+        }
 		value.project = std::move(snapshot.project);
 		value.characteristicData = std::move(snapshot.characteristicData);
 		value.selectedSeriesId = std::move(snapshot.selectedSeriesId);
@@ -315,6 +328,7 @@ namespace SST::Prototypes::JFM
 		value.selectedCharacteristicIds = std::move(snapshot.selectedCharacteristicIds);
 		value.revision = snapshot.revision;
         m_NextRevision=std::max(m_NextRevision,value.revision+1);
+        if(historyChanged)bumpRevisionLocked(value);
 		value.prefitCurves = std::move(snapshot.prefitCurves);
 		value.fitCurves = std::move(snapshot.fitCurves);
 		value.monteCarloResults = std::move(snapshot.monteCarloResults);
@@ -2272,5 +2286,35 @@ void JFMWorkspaceStore::RememberAnalysisSettings(JFMCharacteristicRef ref,JFMFit
         if (monteCarlo) info->get().lastMonteCarloSettings=std::move(settings);
         else { info->get().lastFitSettings=std::move(settings); info->get().lastFitUsedTunedStart=tunedStart; }
     }
+}
+}
+
+namespace SST::Prototypes::JFM {
+bool JFMWorkspaceStore::AddCampaign(ProjectHandle handle,Ref<const JFMCampaign> campaign) {
+    std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);
+    if(!document || !campaign) return false;
+    auto& d=document->get();
+    if(std::any_of(d.project.campaigns.begin(),d.project.campaigns.end(),[&](const auto& c){return c->definition.id==campaign->definition.id;})) return false;
+    d.project.campaigns.push_back(std::move(campaign));bumpRevisionLocked(d);return true;
+}
+bool JFMWorkspaceStore::AppendAnalysisRun(ProjectHandle handle,Ref<const JFMRunRecord> run) {
+    std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);
+    if(!document || !run || !run->input) return false;
+    auto& d=document->get();
+    if(std::any_of(d.project.analysisRuns.begin(),d.project.analysisRuns.end(),[&](const auto& r){return r->id==run->id;})) return false;
+    d.project.analysisRuns.push_back(std::move(run));bumpRevisionLocked(d);return true;
+}
+Ref<const JFMRunRecord> JFMWorkspaceStore::FindAnalysisRun(ProjectHandle handle,const std::string& id) const {
+    std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);if(!document)return {};
+    for(const auto& run:document->get().project.analysisRuns)if(run->id==id)return run;
+    return {};
+}
+bool JFMWorkspaceStore::UpdateAnalysisRun(ProjectHandle handle,const std::string& id,const std::function<void(JFMRunRecord&)>& update) {
+    std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);if(!document)return false;
+    for(auto& run:document->get().project.analysisRuns)if(run->id==id) {
+        if(run->status>=JFMRunStatus::Completed)return false;
+        auto next=CreateRef<JFMRunRecord>(*run);update(*next);run=std::move(next);bumpRevisionLocked(document->get());return true;
+    }
+    return false;
 }
 }

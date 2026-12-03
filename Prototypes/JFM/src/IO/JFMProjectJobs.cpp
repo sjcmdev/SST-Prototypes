@@ -1,5 +1,6 @@
 #include "Core/dspch.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
+#include "IO/JFMCampaignJobs.hpp"
 
 #include "IO/JFMProjectJobs.hpp"
 
@@ -152,6 +153,11 @@ namespace SST::Prototypes::JFM
                 info.monteCarlo->sampleSaveStatus="saved"; info.monteCarlo->sampleSaveError.clear();
             }
         }
+        auto campaigns=SaveJFMCampaignFiles(m_Snapshot,m_Path.parent_path(),Path(m_Path.filename().Utf8()+".jfm-data"));
+        if(!campaigns) {
+            if(m_EventBus)m_EventBus->Queue(ProjectSaveFailed{m_Path,campaigns.Error().technicalDetails,m_Project,m_Operation});
+            throw std::runtime_error(campaigns.Error().technicalDetails);
+        }
 		context.SetStage("Serialize");
 		context.SetProgress(0.0f, 2.0f);
 		auto serialized = JFMProjectYamlSerializer::Serialize(m_Snapshot);
@@ -217,6 +223,8 @@ namespace SST::Prototypes::JFM
 			return;
 		}
 
+        auto campaigns=LoadJFMCampaignFiles(*project,m_Path.parent_path());
+        if(!campaigns)throw std::runtime_error(campaigns.Error().technicalDetails);
 		context.SetProgress(2.0f, 2.0f);
         std::vector<JFMMonteCarloBundleRecord> samples;
         for (auto& info:project->characteristics) if (info.monteCarlo && !info.monteCarlo->outputPath.Empty()) {

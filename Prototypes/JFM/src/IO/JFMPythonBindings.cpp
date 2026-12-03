@@ -12,6 +12,9 @@
 #include <sst/plotlab/SnapshotJson.hpp>
 #include <cmath>
 #include "IO/JFMFitJobs.hpp"
+#include "IO/JFMCampaignJobs.hpp"
+#include "IO/JFMMonteCarloStorage.hpp"
+#include "IO/JFMImportPaths.hpp"
 #include "Analysis/JFMFitEngine.hpp"
 #include "Analysis/JFMArrheniusAnalysis.hpp"
 #include "App/JFMCommands.hpp"
@@ -37,6 +40,15 @@ Ref<CommandRegistry> FitCommands() {
     static auto headless=CreateRef<CommandRegistry>();
     return headless;
 }
+std::string ParameterField(const std::string& name,bool density,bool incoming,const std::string& area="cm2") {
+    const std::pair<std::string,std::string> fields[] = {
+        {"I0",density?"I0_A_per_"+area:"I0_A"},{"A","ideality_factor"},
+        {"Rs",density?"Rs_ohm_"+area:"Rs_ohm"},{"Rsh",density?"Rsh_ohm_"+area:"Rsh_ohm"},
+        {"alpha","alpha"},{"Rsh2",density?"Rsh2_V_pow_alpha_"+area+"_per_A":"Rsh2_V_pow_alpha_per_A"},
+        {"I_ph",density?"Iph_A_per_"+area:"Iph_A"}};
+    for(const auto& [id,unit]:fields)if(name==(incoming?unit:id))return incoming?id:unit;
+    throw std::invalid_argument("Unknown parameter field: "+name);
+}
 class SubmitFitCommand final : public ICommand {
     JobSystem &jobs;
     Ref<IJob> job;
@@ -50,6 +62,171 @@ public:
 void ConfigureJFMFitServices(WeakRef<CommandRegistry> commands, WeakRef<JobSystem> jobs) {
     fitCommands=std::move(commands); fitJobs=std::move(jobs);
 }
+
+namespace {
+WeakRef<JFMWorkspaceStore> campaignWorkspace;
+Path campaignPythonRoot, campaignOutputRoot;
+std::uint64_t CampaignInteger(const nlohmann::json& value,std::uint64_t minimum,std::uint64_t maximum,const char* field) {
+    if(!value.is_number_integer() || (!value.is_number_unsigned() && value.get<std::int64_t>()<0)
+        || value<minimum || value>maximum)throw std::invalid_argument(std::string(field)+" requires integers in the declared ID/counter range.");
+    return value.get<std::uint64_t>();
+}
+Ref<JFMWorkspaceStore> CampaignWorkspace() {
+    if(auto store=campaignWorkspace.lock())return store;
+    static auto store=CreateRef<JFMWorkspaceStore>();return store;
+}
+}
+void ConfigureJFMCampaignServices(Ref<JFMWorkspaceStore> store,Path pythonRoot,Path outputRoot) {
+    campaignWorkspace=store;campaignPythonRoot=pythonRoot.Empty()?ResolveJFMPythonRoot(ApplicationConfig{}):std::move(pythonRoot);campaignOutputRoot=std::move(outputRoot);
+    RegisterJFMCampaignCommand(*FitCommands(),FitJobs(),std::move(store),campaignPythonRoot,campaignOutputRoot);
+}
+nlohmann::json RunJFMCampaignRequest(const nlohmann::json& request) {
+    using Json=nlohmann::json;
+    try {
+        auto store=CampaignWorkspace();auto commands=FitCommands();auto jobs=FitJobs();
+        if(campaignOutputRoot.Empty())campaignOutputRoot=Path::FromResolved(std::filesystem::temp_directory_path()/"sst-jfm-campaigns");
+        if(campaignPythonRoot.Empty())campaignPythonRoot=ResolveJFMPythonRoot(ApplicationConfig{});
+        RegisterJFMCampaignCommand(*commands,jobs,store,campaignPythonRoot,campaignOutputRoot);
+        const auto operation=request.value("operation",std::string("status"));
+        auto project=request.contains("project_id")?CampaignInteger(request.at("project_id"),1,UINT64_MAX,"project_id"):store->GetActiveProjectHandle();
+        if(operation=="create" || operation=="preview") {
+            for(const char* key:{"models","noise_percent","sample_counts","seeds"})
+                if(!request.at(key).is_array())throw std::invalid_argument(std::string(key)+" requires an array.");
+            for(const char* key:{"curves","curve_ids"})if(request.contains(key) && !request.at(key).is_array())
+                throw std::invalid_argument(std::string(key)+" requires an array.");
+            if(request.contains("curves")) {
+                project=store->CreateTransientProject(request.value("name",std::string("Python campaign")));
+                std::vector<JFMCharacteristicRecord> records;
+                for(const auto& c:request.at("curves")) {
+                    JFMCharacteristicRecord record;auto data=CreateRef<JFMCharacteristicData>();
+                    data->voltage=c.at("voltage_V").get<std::vector<double>>();
+                    if(c.contains("current_A"))data->current=c.at("current_A").get<std::vector<double>>();
+                    if(c.contains("current_density_A_per_cm2"))data->currentDensity=c.at("current_density_A_per_cm2").get<std::vector<double>>();
+                    if(!data->current.empty() && !data->currentDensity.empty())throw std::invalid_argument("Choose current_A or current_density_A_per_cm2.");
+                    record.info.temperatureK=c.at("temperature_K").get<double>();record.info.name=c.value("name",std::string("Curve"));
+                    record.info.columns={{"Voltage","V","voltage"},{"Current",data->current.empty()?"A/cm2":"A",data->current.empty()?"current_density":"current"}};
+                    if(c.contains("initial_parameters")) {
+                        JFMPrefitState pre;pre.modelId=c.value("model_id",std::string("SD-RsRsh"));pre.status="completed";
+                        const auto range=c.at("fit_range_V").get<std::vector<double>>();
+                        if(range.size()!=2 || !std::isfinite(range[0]) || !std::isfinite(range[1]) || range[0]>=range[1])throw std::invalid_argument("fit_range_V requires increasing bounds.");
+                        pre.fitRange={0,data->voltage.size(),range[0],range[1],"manual"};
+                        pre.manualLowerVoltage=range[0];pre.manualUpperVoltage=range[1];
+                        for(const auto& [name,value]:c.at("initial_parameters").items()) {
+                            const double v=value.get<double>();if(!std::isfinite(v))throw std::invalid_argument("Non-finite initial parameter.");
+                            pre.parameters[name]={v,{},"manual",{}};
+                        }
+                        record.info.prefit=std::move(pre);
+                    }
+                    record.data=std::move(data);records.push_back(std::move(record));
+                }
+                const auto ids=store->AddCharacteristicRecords(project,std::move(records));
+                store->SetSelectedCharacteristics(project,ids,ids.empty()?InvalidCharacteristicId:ids.front());
+            }
+        }
+        if(!store->CaptureProjectState(project))throw std::invalid_argument("Unknown project_id.");
+        if(operation=="create" || operation=="preview" || operation=="submit" || operation=="cancel") {
+            JFMCampaignRequest typed;typed.project=project;
+            if(operation=="create" || operation=="preview") {
+                typed.operation=operation=="create"?JFMCampaignOperation::Create:JFMCampaignOperation::Preview;
+                auto& d=typed.definition;d.name=request.value("name",std::string("Campaign"));
+                const auto type=request.value("type",std::string("measurement_bootstrap"));
+                if(type=="measurement_bootstrap")d.type=JFMCampaignType::MeasurementBootstrap;
+                else if(type=="noise_sensitivity")d.type=JFMCampaignType::NoiseSensitivity;
+                else if(type=="known_truth_closure")d.type=JFMCampaignType::KnownTruthClosure;
+                else throw std::invalid_argument("Unknown campaign type.");
+                if(request.contains("curve_ids"))for(const auto& id:request.at("curve_ids"))d.curves.push_back(CampaignInteger(id,1,UINT64_MAX,"curve_ids"));
+                else d.curves=store->CaptureProjectState(project)->selectedCharacteristicIds;
+                for(const auto& model:request.at("models"))d.models.push_back({model.get<std::string>(),{}});
+                d.noisePercent=request.at("noise_percent").get<std::vector<double>>();
+                for(const auto& n:request.at("sample_counts")) {
+                    d.sampleCounts.push_back(static_cast<int>(CampaignInteger(n,1,INT32_MAX,"sample_counts")));
+                }
+                for(const auto& seed:request.at("seeds")) {
+                    d.seeds.push_back(static_cast<std::uint32_t>(CampaignInteger(seed,0,UINT32_MAX,"seeds")));
+                }
+                const auto backend=request.value("backend",std::string("cpu_fp64"));
+                if(backend!="cpu_fp64" && backend!="gpu_fp64")throw std::invalid_argument("Backend must be cpu_fp64 or gpu_fp64; FP32 is experimental.");
+                d.backend=backend=="gpu_fp64"?JFMCampaignBackend::GpuFp64:JFMCampaignBackend::CpuFp64;
+                const auto output=request.value("output",std::string("parameter_samples"));
+                if(output!="parameter_samples" && output!="summary_only")throw std::invalid_argument("Unknown output preset.");
+                d.output=output=="summary_only"?JFMCampaignOutput::SummaryOnly:JFMCampaignOutput::ParameterSamples;
+                auto& s=d.settings;s.fitMethod=request.value("method",std::string("lm"));s.objectiveMode=request.value("objective_mode",std::string("auto"));
+                for(const char* key:{"fit_max_iterations","mc_max_iterations"})if(request.contains(key))(void)CampaignInteger(request.at(key),1,INT32_MAX,key);
+                s.fitMaxIterations=request.value("fit_max_iterations",2500);s.monteCarloMaxIterations=request.value("mc_max_iterations",1500);
+                std::string unit="A";
+                if(!d.curves.empty())if(auto curve=store->FindCharacteristicRecord({project,d.curves.front()}))unit=JFMCampaignCurrentUnit(*curve);
+                const std::string sigmaKey=unit=="A/cm2"?"sigma_absolute_A_per_cm2":unit=="A/m2"?"sigma_absolute_A_per_m2":"sigma_absolute_A";
+                for(const char* key:{"sigma_absolute_A","sigma_absolute_A_per_cm2","sigma_absolute_A_per_m2"})
+                    if(request.contains(key) && sigmaKey!=key)throw std::invalid_argument("Absolute noise floor units must match the curve current unit.");
+                s.sigmaAbsolute=request.value(sigmaKey,0.0);s.objectiveSwitchK=request.value("objective_switch_k",3.0);
+                s.monteCarloStartPerturbationPercent=request.value("start_perturbation_percent",5.0);
+                if(request.contains("parameters"))for(const auto& [name,b]:request.at("parameters").items())
+                    s.parameters[name]={b.at("minimum").get<double>(),b.at("maximum").get<double>(),b.value("free",true)};
+            } else if(operation=="submit") {
+                typed.operation=JFMCampaignOperation::Submit;typed.campaignId=request.at("campaign_id");typed.cellIds=request.value("cell_ids",std::vector<std::string>{});
+            } else {typed.operation=JFMCampaignOperation::Cancel;typed.runIds=request.at("run_ids").get<std::vector<std::string>>();}
+            auto response=CreateRef<JFMCampaignResponse>();CommandContext context;context.Set("request",std::move(typed));context.Set("response",response);
+            auto executed=commands->Execute(CommandID{JFMCampaignCommandId},std::move(context));
+            if(!executed)return PythonBoundary::Failure(executed.Error());
+            Json result={{"ok",true},{"project_id",project},{"campaign_id",response->campaignId},{"run_ids",response->runIds}};
+            if(response->plan) {
+                result["cells"]=Json::array();std::uint64_t draws=0;
+                for(const auto& cell:response->plan->cells) {
+                    const auto& input=*cell.input;draws+=input.settings.monteCarloSamples;
+                    result["cells"].push_back({{"cell_id",cell.id},{"curve_id",input.characteristic.info.id},{"model_id",input.characteristic.info.prefit->modelId},
+                        {"temperature_K",*input.characteristic.info.temperatureK},{"noise_percent",input.settings.monteCarloNoisePercent},
+                        {"sample_count",input.settings.monteCarloSamples},{"seed",input.settings.monteCarloSeed},{"model_revision",input.modelRevision},{"rng_contract",input.rngContract}});
+                }
+                result["requested_draws"]=draws;result["prefix_reuse"]=false;
+            }
+            return result;
+        }
+        const auto snapshot=store->GetProjectSnapshot(project);
+        if(operation=="status") {
+            Json result={{"ok",true},{"project_id",project},{"runs",Json::array()},{"campaigns",Json::array()}};
+            for(const auto& c:snapshot.campaigns)result["campaigns"].push_back({{"campaign_id",c->definition.id},{"name",c->definition.name},{"cell_count",c->cells.size()}});
+            for(const auto& r:snapshot.analysisRuns) {
+                if(request.contains("campaign_id") && request.at("campaign_id")!=r->campaignId)continue;
+                result["runs"].push_back({{"run_id",r->id},{"attempt_id",r->attemptId},{"work_id",r->workId},{"campaign_id",r->campaignId},{"cell_id",r->cellId},
+                    {"status",JFMRunStatusName(r->status)},{"attempted",r->attempted},{"durable",r->durable},{"requested",r->input->settings.monteCarloSamples},
+                    {"job_id",r->jobId},{"backend",r->summary.backend},{"error",r->error},{"reused_point_run_id",r->reusedPointRunId},
+                    {"sample_save_status",r->summary.sampleSaveStatus},{"sample_save_error",r->summary.sampleSaveError}});
+            }
+            return result;
+        }
+        if(operation=="results") {
+            auto run=store->FindAnalysisRun(project,request.at("run_id").get<std::string>());
+            if(!run)throw std::invalid_argument("Unknown run_id.");
+            const auto unit=JFMCampaignCurrentUnit(run->input->characteristic);
+            const bool density=unit!="A";
+            const auto quantityKey=[&](const std::string& name){return ParameterField(name,density,false,unit=="A/m2"?"m2":"cm2");};
+            Json result={{"ok",true},{"run_id",run->id},{"status",JFMRunStatusName(run->status)},{"accepted_count",run->summary.acceptedCount},
+                {"sample_count",run->summary.sampleCount},{"backend",run->summary.backend},{"rng_contract",run->input->rngContract},
+                {"seed",run->input->settings.monteCarloSeed},{"noise_percent",run->input->settings.monteCarloNoisePercent},
+                {"temperature_K",*run->input->characteristic.info.temperatureK},{"error",run->error}};
+            result["current_unit"]=unit;
+            if(run->pointFit)for(const auto& [name,value]:run->pointFit->parameters)result["point_parameters"][quantityKey(name)]=value.value;
+            if(request.value("include_samples",false)) {
+                auto samples=run->result;
+                if(!samples && run->chunk.committed) {
+                    auto loaded=ReadJFMMonteCarloHdf5(run->chunk.artifact);
+                    if(!loaded)return PythonBoundary::Failure(loaded.Error());
+                    samples=CreateRef<const JFMMonteCarloResult>(std::move(*loaded));
+                }
+                if(!samples)throw std::invalid_argument("Samples unavailable for this Run/output preset.");
+                result["parameter_names"]=Json::array();for(const auto& name:samples->parameterNames)result["parameter_names"].push_back(quantityKey(name));
+                result["samples"]=Json::array();
+                for(std::size_t id=0;id<samples->samples.size();++id) {const auto& sample=samples->samples[id];
+                    result["samples"].push_back({{"sample_id",id},{"parameters",sample.parameters},{"accepted",sample.accepted},{"solver_converged",sample.solverConverged},
+                        {"stop_reason",sample.stopReason},{"flat_directions",sample.flatDirections},{"objective_chi_squared",sample.objectiveChiSquared}});
+                }
+            }
+            return result;
+        }
+        throw std::invalid_argument("Unknown campaign operation.");
+    } catch(const std::exception& e){return PythonBoundary::Failure(MakeOperationError(ErrorCategory::Validation,e.what(),"JFM campaign","jfm.campaign.validation"));}
+}
+
 nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
     using Json = nlohmann::json;
     try {
@@ -455,6 +632,14 @@ NB_MODULE(sst_jfm, module)
         }
     });
 
+    module.def("campaign", [](nb::dict request) {
+        auto json=nb::module_::import_("json");
+        const auto input=nlohmann::json::parse(nb::cast<std::string>(json.attr("dumps")(request)));
+        nlohmann::json result;
+        { nb::gil_scoped_release release; result=RunJFMCampaignRequest(input); }
+        return json.attr("loads")(result.dump());
+    },nb::arg("request"));
+
     module.def("fit", [](nb::dict request, const std::string &method) {
         auto json = nb::module_::import_("json");
         nlohmann::json result;
@@ -464,16 +649,7 @@ NB_MODULE(sst_jfm, module)
             if (density && input.contains("current_A")) throw std::invalid_argument("Choose current_A or current_density_A_per_cm2");
             if (density) { input["current_A"] = std::move(input["current_density_A_per_cm2"]); input.erase("current_density_A_per_cm2"); }
             // Preserve GUI density values: converting to A would change the current log-ratio weights.
-            const std::pair<const char *, const char *> fields[] = {
-                {"I0", density ? "I0_A_per_cm2" : "I0_A"}, {"A", "ideality_factor"},
-                {"Rs", density ? "Rs_ohm_cm2" : "Rs_ohm"}, {"Rsh", density ? "Rsh_ohm_cm2" : "Rsh_ohm"},
-                {"alpha", "alpha"}, {"Rsh2", density ? "Rsh2_V_pow_alpha_cm2_per_A" : "Rsh2_V_pow_alpha_per_A"},
-                {"I_ph", density ? "Iph_A_per_cm2" : "Iph_A"}};
-            auto field = [&](const std::string &name, bool incoming) -> std::string {
-                for (const auto &[id, unitName] : fields)
-                    if (name == (incoming ? unitName : id)) return incoming ? id : unitName;
-                throw std::invalid_argument("Unknown parameter field: " + name);
-            };
+            auto field=[&](const std::string& name,bool incoming){return ParameterField(name,density,incoming);};
             if ((density && input.contains("sigma_abs_A")) || (!density && input.contains("sigma_abs_A_per_cm2")))
                 throw std::invalid_argument("Absolute sigma units must match the supplied current or current density");
             if (density && input.contains("sigma_abs_A_per_cm2")) {

@@ -368,3 +368,9 @@ if _OPTIONS["gui-tests"] then
         defines { 'SST_JFM_GUI_FIXTURES="' .. _SST_ROOT .. '/Prototypes/JFM/tests/fixtures"' }
         links { "ImGuiTestEngine", "GLFW", "GLAD", "opengl32" }
 end
+
+project "JFMTests"
+    files { _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMCampaign.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMCampaignJobs.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMCampaignStorage.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/CampaignPanel.cpp" }

@@ -25,6 +25,7 @@
 #include "Presentation/Panels/ArrheniusPlotPanel.hpp"
 #include "Presentation/Panels/CharacteristicDetailsPanel.hpp"
 #include "Presentation/Panels/ControlPanel.hpp"
+#include "Presentation/Panels/CampaignPanel.hpp"
 #include "Presentation/Panels/ImportStatusPanel.hpp"
 #include "Presentation/Panels/JFMImportDialogPanel.hpp"
 #include "Presentation/Panels/JFMOverviewPanel.hpp"
@@ -65,6 +66,7 @@ namespace SST
 			application.GetRuntimeServices().commandRegistry,
 			application.GetRuntimeServices().contextManager);
 		panelIds.overview = editorLayer.RegisterPanel<JFMOverviewPanel>(workspace);
+        panelIds.campaigns=editorLayer.RegisterPanel<CampaignPanel>(workspace,settings,application.GetRuntimeServices().commandRegistry);
 		panelIds.importStatus = editorLayer.RegisterPanel<ImportStatusPanel>(workspace, "Import Status", true, application.GetEventBusRef());
 		panelIds.rawPlot = editorLayer.RegisterPanel<RawPlotPanel>(
 			workspace,
@@ -219,6 +221,7 @@ namespace SST
             application.GetEditorLayer().GetWindows(), eventBus));
 		ConfigureJFMPlotServices(runtime.commandRegistry, application.GetJobSystemHandle());
         ConfigureJFMFitServices(runtime.commandRegistry, application.GetJobSystemHandle());
+        ConfigureJFMCampaignServices(workspace,ResolveJFMPythonRoot(*runtime.config),runtime.configDirectory/Path("campaigns"));
 		RegisterJFMCommands(JFMCommandRegistrationContext{
 			eventBus,
 			runtime.commandRegistry,
