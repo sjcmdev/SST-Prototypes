@@ -1108,3 +1108,35 @@ TEST_F(WorksheetUi, PL40FilledCurveKeepsPointPickMappedToOriginalPlot) {
     ASSERT_EQ(doc->project->selection().rows.size(),1u);EXPECT_EQ(doc->project->selection().rows.front(),rows[2]);
     io.AddMouseButtonEvent(0,false);io.AddKeyEvent(ImGuiMod_Ctrl,false);GraphFrame(graph);
 }
+
+
+TEST_F(WorksheetUi, GSFIX1SeparateKeystrokesAndEscapeCloseCellPopup) {
+    WorkspaceTestAccess::SelectCell(panel,sheet,columns[1],rows[0]);Frame();ImGui::SetWindowFocus("Worksheet test");
+    auto& io=ImGui::GetIO();io.AddInputCharactersUTF8("4");Frame();Frame();
+    io.AddInputCharactersUTF8("2");Frame();Frame();EXPECT_EQ(WorkspaceTestAccess::CellText(panel),"42");
+    Key(ImGuiKey_Enter);Frame();
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[0],42);
+    Key(ImGuiKey_F2);io.AddInputCharactersUTF8("88");Frame();Key(ImGuiKey_Escape);Frame();
+    EXPECT_TRUE(GImGui->OpenPopupStack.empty());
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[1],2);
+}
+TEST_F(WorksheetUi, GSFIX1PythonSetValuesGrowthUndoBeforeAndAfterSave) {
+    EnsureWorksheetPython();
+    PythonRequest request;request.action=PythonAction::Formula;request.column=columns[1];request.worksheet=sheet;request.source="[1, 2, 3]";
+    auto run=[&]{const auto result=doc->WaitPython(doc->SubmitPython(request));ASSERT_TRUE(result.ok)<<result.error;doc->project->recompute().wait();};
+    run();
+    const auto file=std::filesystem::temp_directory_path()/("gsfix1-python-"+std::to_string(doc->project->id())+".plotlab");
+    for(bool save:{false,true}) {
+        SCOPED_TRACE(save);request.source="list(range(8))";run();
+        if(save)doc->Save(file);
+        const auto result=undo->Undo();ASSERT_TRUE(result)<<result.Error().technicalDetails;doc->project->recompute().wait();
+        EXPECT_EQ(std::get<pl::Worksheet>(doc->project->object(sheet).data).rows.size(),5u);
+        const auto& column=std::get<pl::Column>(doc->project->object(columns[1]).data);ASSERT_TRUE(column.formula);
+        EXPECT_EQ(column.formula->expression,"[1, 2, 3]");EXPECT_EQ(std::get<std::vector<double>>(column.values)[0],1);
+        ASSERT_TRUE(undo->Redo());doc->project->recompute().wait();
+        EXPECT_EQ(std::get<pl::Worksheet>(doc->project->object(sheet).data).rows.size(),8u);
+        ASSERT_TRUE(undo->Undo());doc->project->recompute().wait();
+    }
+    std::filesystem::remove(file);
+}
+

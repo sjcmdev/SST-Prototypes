@@ -492,18 +492,6 @@ namespace SST
 			timer.Finish(m_CapabilityService != nullptr);
 		}
 		{
-			ZoneScopedN("Application.RegisterCapabilities");
-			ApplicationDetail::StartupStepTimer timer("CreateFromSpecification.registerCapabilities");
-			timer.Finish(true);
-		}
-		{
-			ZoneScopedN("Application.LockCapabilitiesAfterStartup");
-			ApplicationDetail::StartupStepTimer timer("CreateFromSpecification.lockCapabilitiesAfterStartup");
-			if (m_CapabilityService)
-				m_CapabilityService->LockAfterStartup();
-			timer.Finish(true);
-		}
-		{
 			ZoneScopedN("Application.CreateNotifier");
 			ApplicationDetail::StartupStepTimer timer("CreateFromSpecification.createNotifier");
 			m_Notifier = CreateRef<Notifier>(m_EventBus);
@@ -564,6 +552,20 @@ namespace SST
 		auto scientificRuntimeLayer = m_LayerStack.FindLayerAs<ScientificRuntimeLayer>(LayerId::ScientificRuntime).lock();
 		if (scientificRuntimeLayer != nullptr)
 			scientificRuntimeLayer->InitializeRuntime();
+		{
+			ZoneScopedN("Application.RegisterCapabilities");
+			ApplicationDetail::StartupStepTimer timer("CreateFromSpecification.registerCapabilities");
+			if (m_CapabilityService && scientificRuntimeLayer)
+				scientificRuntimeLayer->RegisterCapability(*m_CapabilityService,scientificRuntimeLayer->BuildPythonBridgeCapability());
+			timer.Finish(true);
+		}
+		{
+			ZoneScopedN("Application.LockCapabilitiesAfterStartup");
+			ApplicationDetail::StartupStepTimer timer("CreateFromSpecification.lockCapabilitiesAfterStartup");
+			if (m_CapabilityService)
+				m_CapabilityService->LockAfterStartup();
+			timer.Finish(true);
+		}
 
 		if (!imGuiLayer->IsInitialized())
 		{

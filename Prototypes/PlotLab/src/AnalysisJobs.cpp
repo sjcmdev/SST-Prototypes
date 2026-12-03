@@ -111,6 +111,8 @@ JobId AnalysisController::Submit(pl::AnalysisRecipe recipe,pl::UserAnalysisModel
     return SubmitBatch(std::move(batch),std::move(model),preview);
 }
 JobId AnalysisController::SubmitBatch(std::vector<std::pair<std::string,pl::AnalysisRecipe>> recipes,pl::UserAnalysisModel model,bool preview,std::optional<pl::AnalysisRecipe> global) {
+    Cancel();status.preview.reset();status.stage=AnalysisStage::Failed;status.error=pl::AnalysisError::InvalidInput;
+    status.message="Analysis request rejected; correct settings and recalculate";
     if(recipes.empty())throw std::invalid_argument("Select at least one analysis source");
     const auto sourceProject=document.project;
     auto next=CreateRef<AnalysisJob>();next->globalRecipe=std::move(global);std::set<std::string> ids;
@@ -129,7 +131,7 @@ JobId AnalysisController::SubmitBatch(std::vector<std::pair<std::string,pl::Anal
     CommandContext context;context.Set("analysis.submission",submission);
     const auto outcome=document.commands->Execute(CommandID{"plotlab.analysis.run"},std::move(context));
     if(!outcome)throw std::runtime_error(outcome.Error().technicalDetails);
-    Cancel();base=sourceProject;coarsePreview=preview;work=std::move(next);
+    base=sourceProject;coarsePreview=preview;work=std::move(next);status.progress=0;
     status.job=submission->id;status.exact=!preview;status.stage=AnalysisStage::Running;status.error=pl::AnalysisError::None;status.message="Computing analysis";return status.job;
 }
 void AnalysisController::Cancel() {

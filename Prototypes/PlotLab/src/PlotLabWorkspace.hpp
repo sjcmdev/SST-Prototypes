@@ -68,6 +68,7 @@ namespace SST::Prototypes::PlotLab
       private:
         Ref<Session> state;
         bool smoke;
+        bool runtimeChecked = false;
         int frames = 0;
     };
     class WorkspacePanel final : public IPanel

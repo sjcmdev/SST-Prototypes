@@ -76,7 +76,6 @@ namespace SST
             return plot::Color{rgb[0]/255.f,rgb[1]/255.f,rgb[2]/255.f,1};
         };
 
-        if(!PythonInterpreter::IsRuntimeInitialized())state->status="Python is unavailable: formulas and scripts need Python. Saving and autosave remain available.";
         doc->windows = application.GetEditorLayer().GetWindows();
         state->examplesRoot = runtime.paths.installRoot.Native().parent_path() / "examples";
         state->selected = doc->project->root();

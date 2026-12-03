@@ -40,7 +40,7 @@ struct AnalysisStatus {
     JobId job=0;
     bool exact=true;
     float progress=0;
-    // These remain visible during recompute/cancel/failure. No per-frame data copies.
+    // Preview belongs to the current request; accepted publication remains available separately.
     std::shared_ptr<const AnalysisJobResult> preview, accepted;
     std::size_t publishedCopiedBytes=0;
     std::vector<pl::Id> outputWorksheets;

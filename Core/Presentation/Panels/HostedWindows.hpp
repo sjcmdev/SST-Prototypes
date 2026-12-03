@@ -41,7 +41,7 @@ namespace SST
         }
         ~HostedWindows() { for (auto &[key, entry] : m_Windows) entry.window->SetVisible(false); }
         bool Render(const std::string &name, bool &open, int flags, const std::function<void()> &content, bool auxiliary = false,
-                    std::uint32_t defaultDock = 0, bool resetDock = false)
+                    std::uint32_t defaultDock = 0, bool resetDock = false, PanelKind kind = PanelKind::Tool)
         {
             auto &editor = Application::Get().GetEditorLayer();
             const auto suffix = name.rfind("###");
@@ -76,6 +76,7 @@ namespace SST
             if (editor.FindPanel(window->GetId()).expired())
                 editor.RegisterWindow(window, window->GetId()); // Undo may have removed a host's child entries.
             entry.used = true;
+            window->m_Capabilities.kind = kind;
             if (defaultDock) window->m_DefaultState.dockId = defaultDock;
             if (resetDock) { auto current = window->GetState(); current.dockId = defaultDock; current.mode = current.restoreMode = WindowMode::Normal; current.pinned = false; current.visible = open; window->ApplyState(current); }
             window->SetLegacyName(name);

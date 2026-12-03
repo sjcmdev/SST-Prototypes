@@ -14,6 +14,7 @@
 #include <imgui_capture_tool.h>
 #include "Core/IO/ProjectRecovery.hpp"
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
+#include "Core/ScientificRuntime/Python/PythonBridgeBuildConfig.hpp"
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 #include <sst/plotlab/host/PlotEditing.hpp>
 #include <sst/plotlab/GraphTemplates.hpp>
@@ -128,7 +129,7 @@ void FocusGraph(ImGuiTestContext* ctx,Fixture& f) {
 
 void DockDocuments(ImGuiTestContext* ctx,Fixture& f) {
     const auto dock=WorkspaceTestAccess::Dock(*f.panel);IM_CHECK_NE(dock,0u);
-    for(auto* window:GImGui->Windows)if(!(window->Flags&ImGuiWindowFlags_ChildWindow) && (std::string_view(window->Name).find("Workbook:")!=std::string_view::npos || std::string_view(window->Name).find("Graph:")!=std::string_view::npos))ImGui::DockBuilderDockWindow(window->Name,dock);
+    for(auto* window:GImGui->Windows)if(window->Active && (!(window->Flags&ImGuiWindowFlags_ChildWindow) || window->DockNode) && (std::string_view(window->Name).find("Workbook:")!=std::string_view::npos || std::string_view(window->Name).find("Graph:")!=std::string_view::npos))ImGui::DockBuilderDockWindow(window->Name,dock);
     ImGui::DockBuilderFinish(ImGui::GetMainViewport()->ID);ctx->Yield(6);
 }
 
@@ -151,6 +152,15 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         if(auto panel=std::dynamic_pointer_cast<WorkspacePanel>(item.panel)) f->panel=panel;
     if(!f->panel) throw std::runtime_error("Normal PlotLab setup did not register WorkspacePanel");
     f->session=WorkspaceTestAccess::State(*f->panel);
+    auto* startup=IM_REGISTER_TEST(engine,"PlotLab","PL_01_GSFIX1_StartupPythonCapability");
+    startup->TestFunc=[f,&app](ImGuiTestContext* ctx) {
+        ctx->Yield(2);
+        const bool ready=app.GetCapabilityService().IsAvailable(PythonBridgeCapabilityId);
+        IM_CHECK(app.GetCapabilityService().IsLocked());
+        IM_CHECK_EQ(ready,PythonInterpreter::IsRuntimeInitialized());
+        IM_CHECK_EQ(f->session->status.find("Python is unavailable")==std::string::npos,ready);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GSFIX1-startup-after.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    };
     auto add=[&](const char* name,bool sample,ImFuncPtr(ImGuiTestTestFunc) body) {
         auto* test=IM_REGISTER_TEST(engine,"PlotLab",name);
         test->TestFunc=[f,sample,body,name](ImGuiTestContext* ctx) {
@@ -1175,8 +1185,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto floatingPos=book->Pos;const auto floatingSize=book->Size;
         ctx->MenuClick("//##MainMenuBar/Window/Tile horizontally");ctx->Yield(5);
         IM_CHECK(book->DockNode==nullptr);IM_CHECK(book->Pos.x==floatingPos.x && book->Pos.y==floatingPos.y);IM_CHECK(book->Size.x==floatingSize.x && book->Size.y==floatingSize.y);
-        auto main=ImGui::DockBuilderGetNode(ImGui::GetMainViewport()->ID);IM_CHECK(main!=nullptr && main->IsSplitNode());IM_CHECK_EQ(main->SplitAxis,ImGuiAxis_Y);
-        ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(5);main=ImGui::DockBuilderGetNode(ImGui::GetMainViewport()->ID);IM_CHECK_EQ(main->SplitAxis,ImGuiAxis_X);
+        auto main=ImGui::DockBuilderGetNode(WorkspaceTestAccess::Dock(*f->panel));IM_CHECK(main!=nullptr && main->IsSplitNode());IM_CHECK_EQ(main->SplitAxis,ImGuiAxis_Y);
+        ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(5);main=ImGui::DockBuilderGetNode(WorkspaceTestAccess::Dock(*f->panel));IM_CHECK_EQ(main->SplitAxis,ImGuiAxis_X);
         IM_CHECK(f->session->graphs.contains(second));IM_CHECK(book->Pos.x==floatingPos.x && book->Size.x==floatingSize.x);
     });
     add("PL_31",true,[f](ImGuiTestContext* ctx) {
@@ -1384,6 +1394,79 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto old=std::get<pl::Layer>(doc.project->object(layer).data).spec;const auto depth=doc.undo->GetUndoDepth();ctx->ItemClick(Item(ctx,ICON_FA_BORDER_ALL));ctx->Yield(3);
         const auto& spec=std::get<pl::Layer>(doc.project->object(layer).data).spec;IM_CHECK(!spec.x.grid && !spec.y.grid);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
         IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(std::get<pl::Layer>(doc.project->object(layer).data).spec==old);
+    });
+
+    add("PL_14_GSFIX1_SeparateCharactersEscape",true,[f](ImGuiTestContext* ctx) {
+        auto* table=WorksheetTable();IM_CHECK(table!=nullptr);ctx->MouseMoveToPos(Cell(*table,1,0));ctx->MouseClick();ctx->Yield(2);
+        ctx->KeyChars("4");ctx->Yield(3);ctx->KeyChars("2");ctx->Yield(2);ctx->KeyPress(ImGuiKey_Enter);ctx->Yield(3);
+        IM_CHECK_EQ(Values(*f).front(),42.);
+        ctx->KeyPress(ImGuiKey_F2);ctx->Yield(3);ctx->ItemInput(Item(ctx,"##value"));ctx->KeyCharsReplace("88");
+        ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);IM_CHECK_EQ(Item(ctx,"##value"),0u);IM_CHECK_EQ(Values(*f)[1],4.);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GSFIX1-cell-after.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("PL_09_GSFIX1_StaleLayoutToolbar",false,[f](ImGuiTestContext* ctx) {
+        const auto* main=ImGui::GetMainViewport();auto* toolbar=UiWindow("##plotlab-app-toolbar");IM_CHECK(toolbar!=nullptr);
+        ImGui::DockBuilderSetNodePos(main->ID,{main->Pos.x,toolbar->Pos.y});
+        ImGui::DockBuilderSetNodeSize(main->ID,main->Size);ctx->Yield(5);
+        auto* explorer=UiWindow("Project Explorer");IM_CHECK(explorer!=nullptr);
+        IM_CHECK_GE(explorer->Pos.y,toolbar->Pos.y+toolbar->Size.y-1);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GSFIX1-toolbar-after.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("PL_30_GSFIX1_ArrangementPreservesExplorer",true,[f](ImGuiTestContext* ctx) {
+        const auto second=f->session->document->AddGraph(f->session->document->project->root(),f->sheet,f->columns[0],f->columns[1]);
+        f->session->RefreshWindows();ctx->Yield(5);DockDocuments(ctx,*f);
+        auto* explorer=UiWindow("Project Explorer");IM_CHECK(explorer!=nullptr);const auto explorerDock=explorer->DockId;const auto width=explorer->Size.x;
+        for(const auto* action:{"Tile horizontally","Tile vertically","Arrange as Grid"}) {
+            ctx->MenuClick((std::string("//##MainMenuBar/Window/")+action).c_str());ctx->Yield(5);
+            IM_CHECK_EQ(explorer->DockId,explorerDock);IM_CHECK_LT(std::abs(explorer->Size.x-width),2.f);
+            int documents=0;std::set<ImGuiID> docks;
+            for(const auto* window:GImGui->Windows)if(window->Active && window->DockNode &&
+                (std::string_view(window->Name).find("Graph:")!=std::string_view::npos || std::string_view(window->Name).find("Workbook:")!=std::string_view::npos)) {
+                ++documents;IM_CHECK(docks.insert(window->DockNode->ID).second);IM_CHECK_GE(window->Pos.x,explorer->Pos.x+explorer->Size.x-1);IM_CHECK_GT(window->Size.x,100.f);IM_CHECK_GT(window->Size.y,80.f);
+            }
+            IM_CHECK_EQ(documents,3);
+        }
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GSFIX1-arrangement-after.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        ctx->MenuClick("//##MainMenuBar/Window/Cascade");ctx->Yield(5);IM_CHECK_EQ(explorer->DockId,explorerDock);
+        int cascaded=0;
+        for(const auto* window:GImGui->Windows)if(window->Active && (!(window->Flags&ImGuiWindowFlags_ChildWindow) || window->DockNode) &&
+            (std::string_view(window->Name).find("Graph:")!=std::string_view::npos || std::string_view(window->Name).find("Workbook:")!=std::string_view::npos)) {
+            ++cascaded;IM_CHECK(window->DockNode==nullptr);
+        }
+        IM_CHECK_EQ(cascaded,3);IM_CHECK(f->session->graphs.contains(second));
+    });
+    add("PL_06_GSFIX1_AnnotationEditAndDrag",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph);
+        auto object=doc.project->object(layer);std::get<pl::Layer>(object.data).spec.annotations={{.1,.8,"Fit parameters",true}};
+        doc.Execute(doc.project->change("Fit annotation fixture",{std::move(object)}));FocusGraph(ctx,*f);ctx->Yield(6);
+        auto& editor=f->session->plotEditors[layer];IM_CHECK_EQ(editor.annotationRects.size(),1u);
+        const auto bounds=f->session->views.at(layer).viewport;const auto depth=doc.undo->GetUndoDepth();const auto hit=editor.annotationRects.front();
+        ctx->MouseMoveToPos({hit[0]+5,hit[1]+5});ctx->Yield(2);ctx->MouseDown();ctx->MouseMoveToPos({hit[0]+65,hit[1]+45});ctx->MouseUp();ctx->Yield(4);
+        const auto moved=std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations.front();IM_CHECK_GT(moved.x,.1);IM_CHECK_LT(moved.y,.8);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);IM_CHECK(f->session->views.at(layer).viewport==bounds);
+        const auto current=editor.annotationRects.front();ctx->MouseMoveToPos({current[0]+5,current[1]+5});ctx->MouseClick(ImGuiMouseButton_Right);ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,"Annotations"));ctx->Yield(4);ctx->ItemClick(Item(ctx,"Annotation 1"));ctx->Yield(4);
+        ctx->ItemInput(Item(ctx,"###Text"));ctx->KeyCharsReplace("Owner-edited fit parameters");ctx->KeyPress(ImGuiKey_Tab);ctx->Yield(3);ctx->PopupCloseAll();ctx->Yield(3);
+        IM_CHECK_EQ(std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations.front().text,"Owner-edited fit parameters");
+        IM_CHECK(doc.undo->Undo());ctx->Yield(2);IM_CHECK_EQ(std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations.front().text,"Fit parameters");
+        IM_CHECK(doc.undo->Redo());ctx->Yield(2);
+        const auto file=std::filesystem::absolute("gsfix1-annotation.plotlab");doc.Save(file);const auto saved=pl::Project::load(file);std::filesystem::remove(file);
+        IM_CHECK_EQ(std::get<pl::Layer>(saved.object(layer).data).spec.annotations.front().text,"Owner-edited fit parameters");
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GSFIX1-annotation-after.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+
+    add("PL_07_GSFIX1_LegendPopupFitsClient",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);ctx->Yield(4);const auto layer=pl::activeLayer(*f->session->document->project,f->graph);
+        const auto& editor=f->session->plotEditors.at(layer);IM_CHECK(editor.legendRect.has_value());const auto r=*editor.legendRect;
+        ctx->MouseMoveToPos({(r[0]+r[2])*.5f,(r[1]+r[3])*.5f});ctx->MouseClick(ImGuiMouseButton_Right);ctx->Yield(4);
+        IM_CHECK(!GImGui->OpenPopupStack.empty());const auto* popup=GImGui->OpenPopupStack.back().Window;IM_CHECK(popup!=nullptr);
+        const auto* viewport=popup->Viewport;IM_CHECK(viewport!=nullptr);
+        IM_CHECK_GE(popup->Pos.x,viewport->WorkPos.x);IM_CHECK_GE(popup->Pos.y,viewport->WorkPos.y);
+        IM_CHECK_LE(popup->Pos.x+popup->Size.x,viewport->WorkPos.x+viewport->WorkSize.x);
+        IM_CHECK_LE(popup->Pos.y+popup->Size.y,viewport->WorkPos.y+viewport->WorkSize.y);
+        const auto input=Item(ctx,"###Legend name");IM_CHECK_NE(input,0u);
+        IM_CHECK_LE(ctx->ItemInfo(input).RectFull.Max.x,popup->WorkRect.Max.x+1);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GSFIX1-legend-popup-after.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
 
 }

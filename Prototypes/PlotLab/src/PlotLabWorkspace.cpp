@@ -5,6 +5,7 @@
 #include "sst/plotlab/host/PlotEditing.hpp"
 #include "sst/plotlab/host/GraphExportUi.hpp"
 #include "Core/App/Application.hpp"
+#include "Core/ScientificRuntime/Python/PythonBridgeBuildConfig.hpp"
 #include "Core/Presentation/EditorLayer.hpp"
 #include "Core/IO/TextFileIO.hpp"
 #include "Core/IO/RecentFiles.hpp"
@@ -241,6 +242,11 @@ namespace SST::Prototypes::PlotLab
     }
     void WorkspaceLayer::OnUpdate(float)
     {
+        if (!runtimeChecked) {
+            runtimeChecked = true;
+            if (!Application::Get().GetCapabilityService().IsAvailable(PythonBridgeCapabilityId))
+                state->status="Python is unavailable: formulas and scripts need Python. Saving and autosave remain available.";
+        }
         state->document->project->pollRecompute();
         state->document->PollDataOperation();
         const auto dataStatus=state->document->DataStatus();
@@ -581,7 +587,14 @@ namespace SST::Prototypes::PlotLab
             ImGui::SameLine();button(ICON_FA_COPY,"Copy Page","copy_page");
             button(ICON_FA_FILE_EXPORT,"Export","export");
         }
+        const float bottom=ImGui::GetWindowPos().y+ImGui::GetWindowSize().y;
         ImGui::End();
+        const float reserved=std::max(0.f,bottom-viewport->WorkPos.y);
+        viewport->WorkPos.y+=reserved;viewport->WorkSize.y=std::max(1.f,viewport->WorkSize.y-reserved);
+        if(auto* dock=ImGui::DockBuilderGetNode(viewport->ID);dock && dock->Pos.y<bottom) {
+            ImGui::DockBuilderSetNodePos(viewport->ID,viewport->WorkPos);
+            ImGui::DockBuilderSetNodeSize(viewport->ID,viewport->WorkSize);
+        }
     }
     void WorkspacePanel::RenderMenus(bool helpOnly) {
         const auto registry = state->document->commands;
@@ -1181,7 +1194,7 @@ namespace SST::Prototypes::PlotLab
         ImGui::SetNextWindowPos({ImGui::GetMainViewport()->WorkPos.x + 350, ImGui::GetMainViewport()->WorkPos.y + 10}, ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize({std::max(900.0f, ImGui::GetMainViewport()->WorkSize.x - 370), std::max(600.0f, ImGui::GetMainViewport()->WorkSize.y - 60)}, ImGuiCond_FirstUseEver);
         const auto book = p.object(id).parent;
-        windows.Render(Title("Workbook: ", p.object(book), p.id()), open, 0, [&] { WorksheetContents(id); }, false, contentDock, layoutRebuilt);
+        windows.Render(Title("Workbook: ", p.object(book), p.id()), open, 0, [&] { WorksheetContents(id); }, false, contentDock, layoutRebuilt, PanelKind::Document);
         if (!open) for (auto sheet : p.children(book)) state->sheets.erase(sheet);
     }
     void WorkspacePanel::WorksheetContents(pl::Id id)
@@ -1464,9 +1477,14 @@ namespace SST::Prototypes::PlotLab
                         ImGui::EndPopup();
                     }
                     if (ImGui::BeginPopup("Edit cell")) {
-                        ImGui::TextUnformatted("Value (column units)");
-                        if (cellFocusFrames>0) {ImGui::SetKeyboardFocusHere();--cellFocusFrames;}
-                        const bool submitted=ImGui::InputText("##value", &cellText, ImGuiInputTextFlags_EnterReturnsTrue);
+                        ImGui::TextUnformatted("Value (column units)");ImGui::SameLine();
+                        bool focus=cellFocusFrames>0;
+                        if (focus) {ImGui::SetKeyboardFocusHere();--cellFocusFrames;}
+                        const auto keepOpeningText=[](ImGuiInputTextCallbackData* data) {
+                            if(*static_cast<const bool*>(data->UserData))data->CursorPos=data->SelectionStart=data->SelectionEnd=data->BufTextLen;
+                            return 0;
+                        };
+                        const bool submitted=ImGui::InputText("##value", &cellText, ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_CallbackAlways,keepOpeningText,&focus);
                         const bool enter=submitted || (ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Enter));
                         const bool tab=ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Tab);
                         if (enter || tab) Attempt([&] {
@@ -1476,7 +1494,7 @@ namespace SST::Prototypes::PlotLab
                             const auto nextC=tab?std::min(c+1,count-1):c;const auto nextR=tab?r:std::min(r+1,rows.size()-1);
                             SelectCell(id,columns[nextC],rows[nextR],false);
                         });
-                        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+                        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape,ImGuiInputFlags_None,ImGuiKeyOwner_Any)) ImGui::CloseCurrentPopup();
                         ImGui::EndPopup();
                     }
                     if(selected && at==lastColumn && r==firstRow && !fillDragging) {
@@ -1529,7 +1547,7 @@ namespace SST::Prototypes::PlotLab
         auto& p = *state->document->project; bool open = true;
         ImGui::SetNextWindowPos({ImGui::GetMainViewport()->WorkPos.x + 350, ImGui::GetMainViewport()->WorkPos.y + 320}, ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize({900, 650}, ImGuiCond_FirstUseEver);
-        windows.Render(Title("Graph: ", p.object(id), p.id()), open, 0, [&] { GraphContents(id); }, false, contentDock, layoutRebuilt);
+        windows.Render(Title("Graph: ", p.object(id), p.id()), open, 0, [&] { GraphContents(id); }, false, contentDock, layoutRebuilt, PanelKind::Document);
         if (!open) state->graphs.erase(id);
     }
     void WorkspacePanel::GraphContents(pl::Id id)
@@ -1927,6 +1945,7 @@ namespace SST::Prototypes::PlotLab
             if (auto* rendered = ImPlot::GetPlot("##graph"); rendered && rendered->PlotRect.Contains(ImGui::GetMousePos()) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseReleased(1) && !ImGui::IsMouseDragPastThreshold(1) && !plot::IsPlotLegendHovered(editor)) ImGui::OpenPopup("Graph actions");
             if (ImGui::BeginPopup("Graph actions")) {
                 editor.contextAxis.reset();plot::RenderGridMenu(spec,editor);
+                plot::RenderAnnotationMenu(spec,editor);
                 if(ImGui::MenuItem("Export Graph..."))OpenGraphExport(WorkspaceExportSource(state,id));
                 if(ImGui::MenuItem("Copy graph to clipboard"))OpenGraphExport(WorkspaceExportSource(state,id),true);
                 if (ImGui::MenuItem("Add Plot to Layer...")) BeginGraphDialog(id);

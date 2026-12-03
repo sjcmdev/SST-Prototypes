@@ -50,14 +50,14 @@ TEST_F(PlotGapAnalysisJobs, CoreCommandSharedPoolTypedParityAndOneAcceptUndo) {
     std::cout<<"ANALYSIS publication_copy_bytes="<<analysis.Status().publishedCopiedBytes<<'\n';
     commands->RemoveObserver(observer);
 }
-TEST_F(PlotGapAnalysisJobs, StaleFailureCancelAndProjectReplacementKeepLastResult) {
-    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);auto previous=analysis.Status().preview;
+TEST_F(PlotGapAnalysisJobs, StaleFailureCancelAndProjectReplacementClearPreviousPreview) {
+    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);ASSERT_TRUE(analysis.Status().preview);
     analysis.Submit(recipe);doc.SetValues(recipe.yColumn,std::vector<double>{4,7,10,13});
-    EXPECT_EQ(analysis.Wait().stage,AnalysisStage::Stale);EXPECT_EQ(analysis.Status().preview,previous);EXPECT_EQ(undo->GetUndoDepth(),1);
-    recipe.settings.xFrom=100;analysis.Submit(recipe);EXPECT_EQ(analysis.Wait().stage,AnalysisStage::Failed);EXPECT_EQ(analysis.Status().preview,previous);
-    recipe.settings.xFrom.reset();analysis.Submit(recipe);analysis.Cancel();EXPECT_EQ(analysis.Poll().stage,AnalysisStage::Cancelled);EXPECT_EQ(analysis.Status().preview,previous);
+    EXPECT_EQ(analysis.Wait().stage,AnalysisStage::Stale);EXPECT_FALSE(analysis.Status().preview);EXPECT_EQ(undo->GetUndoDepth(),1);
+    recipe.settings.xFrom=100;analysis.Submit(recipe);EXPECT_EQ(analysis.Wait().stage,AnalysisStage::Failed);EXPECT_FALSE(analysis.Status().preview);
+    recipe.settings.xFrom.reset();analysis.Submit(recipe);analysis.Cancel();EXPECT_EQ(analysis.Poll().stage,AnalysisStage::Cancelled);EXPECT_FALSE(analysis.Status().preview);
     std::weak_ptr<pl::Project> oldProject=doc.project;
-    analysis.Submit(recipe);doc.New();EXPECT_TRUE(oldProject.expired());EXPECT_EQ(analysis.Wait().stage,AnalysisStage::Stale);EXPECT_EQ(analysis.Status().preview,previous);
+    analysis.Submit(recipe);doc.New();EXPECT_TRUE(oldProject.expired());EXPECT_EQ(analysis.Wait().stage,AnalysisStage::Stale);EXPECT_FALSE(analysis.Status().preview);
 }
 TEST_F(PlotGapAnalysisJobs, PreviewCannotBeAcceptedAndBatchKeepsMixedStatusIds) {
     analysis.Submit(recipe,{},true);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);EXPECT_THROW(analysis.Accept(),std::invalid_argument);EXPECT_EQ(undo->GetUndoDepth(),0);
@@ -67,14 +67,14 @@ TEST_F(PlotGapAnalysisJobs, PreviewCannotBeAcceptedAndBatchKeepsMixedStatusIds) 
     EXPECT_EQ(result->items[1].id,"bad");EXPECT_EQ(result->items[1].recipeId,"bad-recipe");EXPECT_EQ(result->items[1].result->error,pl::AnalysisError::InsufficientPoints);
     analysis.Accept();EXPECT_EQ(analysis.Status().outputWorksheets.size(),3);EXPECT_EQ(undo->GetUndoDepth(),1);
 }
-TEST_F(PlotGapAnalysisJobs, EmptyModelDiagnosticKeepsLastResultAndReportsFailure) {
-    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);const auto previous=analysis.Status().preview;
+TEST_F(PlotGapAnalysisJobs, EmptyModelDiagnosticClearsPreviousPreviewAndReportsFailure) {
+    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);ASSERT_TRUE(analysis.Status().preview);
     recipe.settings.operation=pl::ScientificOperation::UserFit;recipe.settings.userModelId="empty-error";
     recipe.settings.parameters={{"a","V",2,-10,10}};
     pl::UserAnalysisModel model{"empty-error","s","V",1,{"a"},[](auto,auto,auto){throw std::runtime_error("");}};
     analysis.Submit(recipe,model);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::Failed);
     EXPECT_FALSE(analysis.Status().message.empty());EXPECT_NE(analysis.Status().error,pl::AnalysisError::None);
-    EXPECT_EQ(analysis.Status().preview,previous);EXPECT_THROW(analysis.Accept(),std::invalid_argument);
+    EXPECT_FALSE(analysis.Status().preview);EXPECT_THROW(analysis.Accept(),std::invalid_argument);
 }
 TEST_F(PlotGapAnalysisJobs, GlobalFitUsesSameCommandJobAndAtomicAcceptWithFullRecipe) {
     auto second=doc.AddColumn(recipe.worksheet);doc.SetValues(second,std::vector<double>{4,7,10,13});auto column=doc.project->object(second);std::get<pl::Column>(column.data).units="V";doc.Execute(doc.project->change("Units",{std::move(column)}));
@@ -101,12 +101,12 @@ TEST_F(PlotGapAnalysisJobs, UntrustedProjectRejectsUserCallableBeforeExecution) 
     std::filesystem::remove(file);
 }
 TEST_F(PlotGapAnalysisJobs, CancelRunningCallableReleasesSourceAndDoesNotPublish) {
-    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);auto previous=analysis.Status().preview;
+    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);ASSERT_TRUE(analysis.Status().preview);
     recipe.settings.operation=pl::ScientificOperation::UserFit;recipe.settings.userModelId="slow";recipe.settings.parameters={{"a","V",2,-10,10,true}};
     std::promise<void> entered,release;auto gate=release.get_future().share();
     pl::UserAnalysisModel model{"slow","s","V",1,{"a"},[&](auto x,auto p,auto out){entered.set_value();gate.wait();for(std::size_t i=0;i<x.size();++i)out[i]=p[0];}};
     const auto job=analysis.Submit(recipe,model);ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(5)),std::future_status::ready);
-    analysis.Cancel();release.set_value();EXPECT_EQ(analysis.Poll().preview,previous);
+    analysis.Cancel();release.set_value();EXPECT_FALSE(analysis.Poll().preview);
     for(int i=0;i<5000;++i) {auto state=jobs->GetJob(job);if(state && state->status==JobStatus::Cancelled)break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
     ASSERT_EQ(jobs->GetJob(job)->status,JobStatus::Cancelled);EXPECT_EQ(undo->GetUndoDepth(),0);
 }
@@ -212,4 +212,39 @@ TEST_F(PlotGapAnalysisJobs, AcceptGraphBandsAnnotationOneUndoAndSaveLoad) {
     EXPECT_TRUE(std::holds_alternative<pl::Graph>(doc.project->object(graph).data));
     int savedBands=0;for(auto id:doc.project->children(layer))if(std::get<pl::Plot>(doc.project->object(id).data).kind==pl::plot::SeriesKind::ErrorBand)++savedBands;
     EXPECT_EQ(savedBands,2);
+}
+
+
+TEST_F(PlotGapAnalysisJobs, GSFIX1FailedFitClearsPreviousModelAndRejectsAccept) {
+    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);
+    recipe.settings.maxIterations=0;
+    recipe.settings.operation=pl::ScientificOperation::ExponentialFit;
+    recipe.settings.parameters.clear();
+    analysis.Submit(recipe);EXPECT_FALSE(analysis.Status().preview);
+    ASSERT_EQ(analysis.Wait().stage,AnalysisStage::Failed);
+    EXPECT_EQ(analysis.Status().error,pl::AnalysisError::Nonconvergence);
+    EXPECT_FALSE(analysis.Status().preview);EXPECT_FALSE(analysis.Status().message.empty());
+    EXPECT_NE(analysis.Status().message,"Analysis failed without diagnostic details.");
+    EXPECT_THROW(analysis.Accept(),std::invalid_argument);EXPECT_EQ(undo->GetUndoDepth(),0);
+    recipe.settings.operation=pl::ScientificOperation::LinearFit;recipe.settings.maxIterations=100;
+    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);
+    recipe.worksheet=doc.project->root();EXPECT_ANY_THROW(analysis.Submit(recipe));
+    EXPECT_FALSE(analysis.Status().preview);EXPECT_THROW(analysis.Accept(),std::invalid_argument);
+}
+TEST_F(PlotGapAnalysisJobs, GSFIX1FormulaFitAcceptSaveUndoRedo) {
+    doc.Execute(doc.project->setFormula(recipe.yColumn,"X*3+2"));doc.project->recompute().wait();undo->Clear();
+    recipe.settings.drawing.confidence=recipe.settings.drawing.prediction=true;
+    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);
+    const auto original=doc.project->objects().size();analysis.Accept();
+    pl::Id layer=0;for(const auto& [id,o]:doc.project->objects())if(std::holds_alternative<pl::Layer>(o->data))layer=id;
+    ASSERT_NE(layer,0);doc.graphViews[layer].viewport=plot::Bounds{0,3,-1,12};
+    const auto revision=doc.project->revision(),depth=undo->GetUndoDepth();
+    const auto file=std::filesystem::temp_directory_path()/("gsfix1-fit-"+std::to_string(doc.project->id())+".plotlab");
+    doc.Save(file);EXPECT_EQ(doc.project->revision(),revision);EXPECT_EQ(undo->GetUndoDepth(),depth);
+    const auto saved=pl::Project::load(file);std::filesystem::remove(file);
+    EXPECT_EQ(saved.autoRecompute(),doc.project->autoRecompute());
+    EXPECT_EQ(std::get<pl::Layer>(saved.object(layer).data).view.viewport,doc.graphViews.at(layer).viewport);
+    const auto result=undo->Undo();ASSERT_TRUE(result)<<result.Error().technicalDetails;
+    EXPECT_EQ(doc.project->objects().size(),original);ASSERT_TRUE(undo->Redo());
+    EXPECT_FALSE(std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations.empty());
 }

@@ -295,9 +295,9 @@ namespace SST::Prototypes::PlotLab
             sidecars.workflow.residualView=CapturePublicationView(workflow->panel.residualView);
         }
         std::erase_if(sidecars.workflow.acceptedRecipes,[&](const auto& item){return !snapshot->objects().contains(item.first);});
-        return [snapshot=std::move(snapshot),sidecars=std::move(sidecars)](const Path& target) {
+        return [snapshot=std::move(snapshot),sidecars=std::move(sidecars),automatic=project->autoRecompute()](const Path& target) {
             SaveProjectFiles(target.Native(),[&](const auto& staged) {
-                snapshot->stageSave(target.Native(),staged);
+                snapshot->stageSave(target.Native(),staged,automatic);
                 SaveWorkflowState(staged,sidecars.workflow);
                 auto imports=staged;imports+=".imports.json";SaveImportPresets(imports,sidecars.presets,&sidecars.ui,&sidecars.recipes);
                 return true;
@@ -306,21 +306,23 @@ namespace SST::Prototypes::PlotLab
     }
     void Document::Save(const std::filesystem::path &destination)
     {
-        StoreGraphViews(*project,graphViews);
         if(workflow)workflow->StoreState();
         std::erase_if(workflowState.acceptedRecipes,[&](const auto& item){return !project->objects().contains(item.first);});
-        for(const auto& [id,source]:scriptDrafts)if(project->objects().contains(id))SaveScript(project->object(id).name,source,id);
+        for(const auto& [id,source]:scriptDrafts)if(project->objects().contains(id) && std::get<pl::Script>(project->object(id).data).source!=source)SaveScript(project->object(id).name,source,id);
         scriptDrafts.clear();
         std::vector<pl::Object> updates;
-        for(const auto& [id,parameters]:scriptParameterDrafts)if(project->objects().contains(id)){auto object=project->object(id);std::get<pl::Script>(object.data).parameters=parameters;updates.push_back(std::move(object));}
+        for(const auto& [id,parameters]:scriptParameterDrafts)if(project->objects().contains(id) && std::get<pl::Script>(project->object(id).data).parameters!=parameters){auto object=project->object(id);std::get<pl::Script>(object.data).parameters=parameters;updates.push_back(std::move(object));}
         scriptParameterDrafts.clear();
-        auto root=project->object(project->root());auto& history=std::get<pl::Folder>(root.data).pythonHistory;
-        if(history!=pythonHistory){history=pythonHistory;updates.push_back(std::move(root));}
         if(!updates.empty())Execute(project->change("Save Python workspace",std::move(updates)));
+        // View and history persistence must not change revisions underneath existing undo commands.
+        auto snapshot=project->operationSnapshot();
+        StoreGraphViews(*snapshot,graphViews);
+        auto root=snapshot->object(snapshot->root());auto& history=std::get<pl::Folder>(root.data).pythonHistory;
+        if(history!=pythonHistory){history=pythonHistory;snapshot->change("Save Python history",{std::move(root)}).apply(*snapshot);}
         auto presets=destination;presets+=".imports.json";
         const bool saveImports=!importPresets.empty() || !importRecipes.empty() || importUi.open || std::filesystem::exists(presets);
         SaveProjectFiles(destination,[&](const auto& staged) {
-            project->stageSave(destination,staged);
+            snapshot->stageSave(destination,staged,project->autoRecompute());
             SaveWorkflowState(staged,workflowState);
             if(saveImports){auto imports=staged;imports+=".imports.json";SaveImportPresets(imports,importPresets,&importUi,&importRecipes);}
             return saveImports;

@@ -1235,3 +1235,34 @@ TEST_F(PlotLabApp, PL44NonColumnModesIgnoreFormerColorColumnAfterDeletion) {
     const auto before=plot::DefaultPlotDefaults();auto defaults=before;defaults.style=style;
     plot::SetDefaultPlotDefaults(defaults);EXPECT_EQ(plot::DefaultPlotDefaults().style.pointColors[0].mode,plot::PointColorMode::Increment);EXPECT_EQ(plot::DefaultPlotDefaults().style.pointColors[0].column,0u);plot::SetDefaultPlotDefaults(before);
 }
+
+
+TEST_F(PlotLabApp, GSFIX1SavePersistsPythonHistoryWithoutAddingUndoStep) {
+    const auto script=doc.SaveScript("Saved script","print(42)");doc.scriptDrafts[script]="print(42)";doc.scriptParameterDrafts[script]={};
+    doc.Rename(y,"Changed signal");doc.pythonHistory.push_back("project.by_id(1).set_values('42', mode='python')");
+    const auto depth=undo->GetUndoDepth(),revision=doc.project->revision();const auto file=Temp(".plotlab");
+    for(bool automatic:{false,true}) {
+        doc.project->setAutoRecompute(automatic);
+        doc.Save(file);EXPECT_EQ(undo->GetUndoDepth(),depth);EXPECT_EQ(doc.project->revision(),revision);
+        const auto saved=pl::Project::load(file);std::filesystem::remove(file);
+        EXPECT_EQ(saved.autoRecompute(),automatic);
+        EXPECT_EQ(std::get<pl::Folder>(saved.object(saved.root()).data).pythonHistory,doc.pythonHistory);
+        const auto recover=doc.RecoverySnapshot();doc.project->setAutoRecompute(!automatic);
+        recover(Path::FromResolved(file));const auto recovered=pl::Project::load(file);std::filesystem::remove(file);
+        EXPECT_EQ(recovered.autoRecompute(),automatic);EXPECT_EQ(doc.project->revision(),revision);
+        doc.project->setAutoRecompute(automatic);
+    }
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->object(y).name,"Y");
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(doc.project->object(y).name,"Changed signal");
+}
+#include <sst/plotlab/host/PlotTransferJobs.hpp>
+TEST(PlotTransferRegistration, GSFIX1RepeatedRegistrationStillSubmitsToSharedJobSystem) {
+    CommandRegistry commands;JobSystem jobs(nullptr,1);
+    ASSERT_NO_THROW(RegisterPlotTransferJobs(commands,jobs));
+    ASSERT_NO_THROW(RegisterPlotTransferJobs(commands,jobs));
+    struct TransferProbe final:IJob {void Execute(JobContext&) override {} std::string GetName() const override{return "Transfer registration probe";} std::string GetType() const override{return "plot.transfer.probe";}};
+    Ref<IJob> job=CreateRef<TransferProbe>();auto id=CreateRef<JobId>(0);
+    CommandContext context;context.Set("plot.transfer.job",job);context.Set("plot.transfer.id",id);
+    ASSERT_TRUE(commands.Execute(CommandID{"plot.transfer.submit"},std::move(context)));ASSERT_NE(*id,0);
+    jobs.Shutdown(false);ASSERT_TRUE(jobs.GetJob(*id));EXPECT_EQ(jobs.GetJob(*id)->status,JobStatus::Completed);
+}
