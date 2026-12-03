@@ -33,6 +33,14 @@ public:
     bool UsesPythonRuntime() const override {return true;}
     void Execute(JobContext& context) override {
         context.ThrowIfCancellationRequested();if(parentStop.stop_requested())throw JobCancelledException();context.SetStage("Writing publication/data file");
+        const auto destination=request.destination;
+        struct Staging {std::filesystem::path directory;~Staging(){if(!directory.empty()){std::error_code error;std::filesystem::remove_all(directory,error);}}} staging;
+        if(request.failIfExists) {
+            if(std::filesystem::exists(destination))throw std::invalid_argument("Batch destination appeared before writing; existing file preserved");
+            auto directory=destination;directory+=L".batch-writing";
+            if(!std::filesystem::create_directory(directory))throw std::runtime_error("Batch destination is already being written");
+            staging.directory=directory;request.destination=directory/destination.filename();
+        }
         if(request.graph) {
             PlotExportRequest graph;graph.snapshot=request.graph;graph.destination=request.destination;graph.format=request.format;graph.dpi=request.dpi;
             graph.options.format=request.format;graph.options.widthMm=request.graph->widthMm;graph.options.heightMm=request.graph->heightMm;graph.options.dpi=request.dpi;
@@ -40,6 +48,9 @@ public:
             ExportPlotsJson(context,std::span{&graph,1});
         }
         else ExportData(*request.data,request.destination,request.format,request.pythonRoot,[&]{return context.IsCancellationRequested() || parentStop.stop_requested();});
+        context.ThrowIfCancellationRequested();if(parentStop.stop_requested())throw JobCancelledException();
+        // Exclusive publication preserves a destination created while rendering or encoding.
+        if(request.failIfExists)std::filesystem::create_hard_link(request.destination,destination);
         request.graph.reset();request.data.reset();context.SetProgress(1,1);
     }
 };
@@ -58,6 +69,13 @@ pl::Id NewGraph(const pl::Project& project,const std::set<pl::Id>& before) {
 std::set<pl::Id> GraphIds(const pl::Project& p) {
     std::set<pl::Id> ids;for(const auto& [id,o]:p.objects())if(std::holds_alternative<pl::Graph>(o->data))ids.insert(id);return ids;
 }
+}
+BatchPlotPreview PreviewBatchPlot(const pl::Project& source,const pl::BatchPlotPlan& plan,std::size_t index) {
+    auto project=std::shared_ptr<pl::Project>(source.operationSnapshot().release());
+    const auto ids=GraphIds(*project);
+    pl::applyBatchPlotItem(*project,project->root(),plan,index).apply(*project);
+    const auto graph=NewGraph(*project,ids);
+    return {std::move(project),graph};
 }
 PlotWorkflow::PlotWorkflow(Document& d,Ref<JobSystem> pool):analysis(d,pool),panel(analysis),doc(d),jobs(std::move(pool)) {
     panel.SetRecipe(doc.workflowState.recipe);panel.open=doc.workflowState.analysisOpen;
@@ -101,35 +119,51 @@ void PlotWorkflow::StartBatch(pl::BatchPlotPlan plan,std::string format,std::fil
     if(Threading::IsMainThread())PlotRaster::Start();
     if(status.running)throw std::invalid_argument("A template batch is already running");
     if(!plan.valid() || plan.items.empty())throw std::invalid_argument("Resolve every template mapping and output collision before Run");
+    if(plan.sourceProject && (plan.sourceProject!=doc.project->id() || plan.sourceRevision!=doc.project->revision()))throw std::invalid_argument("Template source changed; preflight again");
     for(const auto& item:plan.items) {
         if(!pl::mapGraphTemplate(*doc.project,item.worksheet,*plan.graphTemplate,item.mapping.columns).valid())throw std::invalid_argument("Template source changed; preflight again");
         if(!item.destination.empty() && std::filesystem::exists(item.destination))throw std::invalid_argument("Batch destination appeared after preflight; choose another output");
     }
     batch=std::move(plan);batchFormat=std::move(format);batchPythonRoot=std::move(pythonRoot);owner=doc.project;revision=doc.project->revision();status={};status.running=true;
+    for(const auto& item:batch.items)status.items.push_back({item.worksheet,0,item.graphName,{},item.destination});
 }
 const BatchPlotStatus& PlotWorkflow::PollBatch() {
     if(!status.running)return status;
     if(status.job) {
         auto job=jobs->GetJob(status.job);if(job && (job->status==JobStatus::Queued || job->status==JobStatus::Running))return status;
-        if(!job || job->status!=JobStatus::Completed)status.errors.push_back(job?job->errorMessage:"Export job disappeared");
+        auto& item=status.items.at(status.next-1);
+        if(job && job->status==JobStatus::Completed)item.stage=BatchItemStage::Completed;
+        else {
+            item.stage=job && job->status==JobStatus::Cancelled?BatchItemStage::Cancelled:BatchItemStage::Failed;
+            item.message=job?(job->errorMessage.empty()?"Export cancelled or failed":job->errorMessage):"Export job disappeared";
+            if(item.stage==BatchItemStage::Failed)status.errors.push_back(item.message);
+        }
         status.job=0;
     }
-    if(status.cancelled || status.next==batch.items.size()) {status.running=false;return status;}
-    if(owner.lock()!=doc.project || revision!=doc.project->revision()) {status.errors.push_back("Project changed; preflight the remaining batch again");status.running=false;return status;}
-    const auto index=status.next++;
+    if(status.cancelled || status.next==batch.items.size()) {
+        for(std::size_t i=status.next;i<status.items.size();++i)status.items[i].stage=BatchItemStage::Cancelled;
+        status.running=false;return status;
+    }
+    if(owner.lock()!=doc.project || revision!=doc.project->revision()) {
+        const std::string message="Project changed; preflight the remaining batch again";
+        status.errors.push_back(message);
+        for(std::size_t i=status.next;i<status.items.size();++i){status.items[i].stage=BatchItemStage::Failed;status.items[i].message=message;}
+        status.running=false;return status;
+    }
+    const auto index=status.next++;auto& result=status.items.at(index);result.stage=BatchItemStage::Creating;
     try {
         if(!batch.items[index].destination.empty() && std::filesystem::exists(batch.items[index].destination))throw std::invalid_argument("Batch destination already exists");
         auto ids=GraphIds(*doc.project);doc.Execute(pl::applyBatchPlotItem(*doc.project,doc.project->root(),batch,index));
-        revision=doc.project->revision();auto graph=NewGraph(*doc.project,ids);status.graphs.push_back(graph);
+        revision=doc.project->revision();auto graph=NewGraph(*doc.project,ids);status.graphs.push_back(graph);result.graph=graph;
         const auto& item=batch.items[index];
         if(!item.destination.empty()) {
-            ExportRequest r;r.graph=doc.SnapshotGraph(graph);r.destination=item.destination;r.format=batchFormat;r.pythonRoot=batchPythonRoot;status.job=Export(std::move(r));
-        }
-    } catch(const std::exception& e) {status.errors.push_back(e.what());}
+            ExportRequest r;r.graph=doc.SnapshotGraph(graph);r.destination=item.destination;r.format=batchFormat;r.pythonRoot=batchPythonRoot;r.failIfExists=true;status.job=Export(std::move(r));result.stage=BatchItemStage::Exporting;
+        } else result.stage=BatchItemStage::Completed;
+    } catch(const std::exception& e) {result.stage=BatchItemStage::Failed;result.message=e.what();status.errors.push_back(result.message);}
     return status;
 }
 const BatchPlotStatus& PlotWorkflow::WaitBatch() {while(PollBatch().running){if(Threading::IsMainThread())PlotRaster::Pump();if(status.job && doc.ActiveJobContext())(void)doc.ActiveJobContext()->WaitForJob(status.job);else std::this_thread::sleep_for(std::chrono::milliseconds(1));}return status;}
-void PlotWorkflow::CancelBatch() {status.cancelled=true;if(status.job)(void)jobs->RequestCancel(status.job);}
+void PlotWorkflow::CancelBatch() {if(!status.running)return;status.cancelled=true;if(status.job)(void)jobs->RequestCancel(status.job);}
 class MapPreviewJob final:public IJob {
 public:
     std::shared_ptr<pl::Project> project;

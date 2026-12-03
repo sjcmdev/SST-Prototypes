@@ -3,6 +3,8 @@
 #include "PlotLabWorkspace.hpp"
 #include <gtest/gtest.h>
 #include <fstream>
+#include <atomic>
+#include "Core/JobSystem/JobContext.hpp"
 #include <thread>
 #include <imgui_internal.h>
 #include <implot.h>
@@ -148,4 +150,69 @@ TEST(PlotWorkflow, AnalysisPreviewKeepsHeldRangeEasesAfterReleaseAndPreservesMan
     const auto manual=*w.panel.previewView.viewport;EXPECT_NE(manual.minX,initial.minX);
     for(auto& p:r.settings.parameters)p.start=100;submit();for(int i=0;i<4;++i)frame();
     EXPECT_EQ(*w.panel.previewView.viewport,manual);jobs->Shutdown(true);
+}
+
+TEST(PlotWorkflow, BatchPreviewDimensionsStatusCancellationAndStaleSource) {
+    auto bus=CreateRef<EventBus>();auto jobs=CreateRef<JobSystem>(bus,1);Document doc(CreateRef<CommandRegistry>(),CreateRef<UndoStack>(),bus,jobs);
+    doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Batch",pl::CsvImporter{}.read("X,Y\n0,1\n1,2\n2,3\n")));
+    const auto sheet=doc.project->children(doc.project->children(doc.project->root()).front()).front();const auto columns=doc.project->children(sheet);
+    const auto graph=doc.PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line,0,columns[0]);auto t=std::make_shared<const pl::GraphTemplate>(pl::captureGraphTemplate(*doc.project,graph));
+    pl::BatchPlotPlan plan{t,{{sheet,"First",{},pl::mapGraphTemplate(*doc.project,sheet,*t)},{sheet,"Second",{},pl::mapGraphTemplate(*doc.project,sheet,*t)}}};plan.sizeMm=std::array<double,2>{125,75};
+    auto source=doc.project;const auto revision=source->revision(),count=source->objects().size();const auto undo=doc.undo->GetUndoDepth();const auto values=std::get<pl::Column>(source->object(columns[1]).data).values;
+    auto preview=PreviewBatchPlot(*source,plan,0);EXPECT_NE(preview.project.get(),source.get());EXPECT_EQ(source->revision(),revision);EXPECT_EQ(source->objects().size(),count);EXPECT_EQ(doc.undo->GetUndoDepth(),undo);
+    const auto snapshot=PublicationSnapshot(*preview.project,preview.graph);EXPECT_DOUBLE_EQ(snapshot->widthMm,125);EXPECT_DOUBLE_EQ(snapshot->heightMm,75);
+    auto& w=doc.Workflow();w.StartBatch(plan,"svg",{});const auto& first=w.PollBatch();ASSERT_EQ(first.items.size(),2);EXPECT_EQ(first.items[0].stage,BatchItemStage::Completed);EXPECT_EQ(first.items[1].stage,BatchItemStage::Pending);
+    w.CancelBatch();const auto& cancelled=w.WaitBatch();EXPECT_EQ(cancelled.items[0].stage,BatchItemStage::Completed);EXPECT_EQ(cancelled.items[1].stage,BatchItemStage::Cancelled);EXPECT_EQ(cancelled.graphs.size(),1);
+    EXPECT_EQ(std::get<pl::Column>(source->object(columns[1]).data).values,values);EXPECT_EQ(doc.undo->GetUndoDepth(),undo+1);
+    w.StartBatch(plan,"svg",{});w.PollBatch();doc.SetValues(columns[1],std::vector<double>{1,2,4});const auto& stale=w.WaitBatch();EXPECT_EQ(stale.items[0].stage,BatchItemStage::Completed);EXPECT_EQ(stale.items[1].stage,BatchItemStage::Failed);EXPECT_FALSE(stale.items[1].message.empty());
+    plan.sourceProject=source->id();plan.sourceRevision=source->revision();doc.SetValues(columns[1],std::vector<double>{1,2,5});EXPECT_THROW(w.StartBatch(plan,"svg",{}),std::invalid_argument);
+    jobs->Shutdown(true);
+}
+TEST(PlotWorkflow, BatchDestinationAppearingAfterPreflightPreservesExistingFileAndCompletedGraphs) {
+    auto bus=CreateRef<EventBus>();auto jobs=CreateRef<JobSystem>(bus,1);Document doc(CreateRef<CommandRegistry>(),CreateRef<UndoStack>(),bus,jobs);
+    doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Batch",pl::CsvImporter{}.read("X,Y\n0,1\n1,2\n")));
+    const auto sheet=doc.project->children(doc.project->children(doc.project->root()).front()).front();const auto columns=doc.project->children(sheet);
+    const auto graph=doc.PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line,0,columns[0]);auto t=std::make_shared<const pl::GraphTemplate>(pl::captureGraphTemplate(*doc.project,graph));
+    const auto file=std::filesystem::temp_directory_path()/"plbatchui2-late.svg";std::filesystem::remove(file);
+    pl::BatchPlotPlan plan{t,{{sheet,"First",{},pl::mapGraphTemplate(*doc.project,sheet,*t)},{sheet,"Second",file,pl::mapGraphTemplate(*doc.project,sheet,*t)}}};auto& w=doc.Workflow();
+    {std::ofstream out(file);out<<"owner data";}EXPECT_THROW(w.StartBatch(plan,"svg",{}),std::invalid_argument);std::filesystem::remove(file);
+    w.StartBatch(plan,"svg",{});w.PollBatch();{std::ofstream out(file);out<<"owner data";}const auto& status=w.WaitBatch();
+    EXPECT_EQ(status.items[0].stage,BatchItemStage::Completed);EXPECT_EQ(status.items[1].stage,BatchItemStage::Failed);EXPECT_EQ(status.graphs.size(),1);
+    std::ifstream in(file);std::string value;std::getline(in,value);EXPECT_EQ(value,"owner data");in.close();std::filesystem::remove(file);jobs->Shutdown(true);
+}
+
+TEST(PlotWorkflow, QueuedExportRechecksDestinationAndCancellationRetainsCreatedGraph) {
+    class BlockWorker final:public IJob {
+    public:
+        std::atomic<bool> started=false,release=false;
+        std::string GetName() const override{return "Hold batch worker";}
+        std::string GetType() const override{return "plotlab.test.block";}
+        void Execute(JobContext&) override{started=true;while(!release)std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    };
+    auto bus=CreateRef<EventBus>();auto jobs=CreateRef<JobSystem>(bus,1);Document doc(CreateRef<CommandRegistry>(),CreateRef<UndoStack>(),bus,jobs);
+    doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Batch",pl::CsvImporter{}.read("X,Y\n0,1\n1,2\n")));
+    const auto sheet=doc.project->children(doc.project->children(doc.project->root()).front()).front();const auto columns=doc.project->children(sheet);
+    const auto graph=doc.PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line,0,columns[0]);const auto file=std::filesystem::temp_directory_path()/"plbatchui2-worker.svg";std::filesystem::remove(file);
+    auto hold=CreateRef<BlockWorker>();jobs->Submit(hold);while(!hold->started)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ExportRequest request;request.graph=doc.SnapshotGraph(graph);request.destination=file;request.format="svg";request.failIfExists=true;
+    auto& w=doc.Workflow();auto job=w.Export(request);{std::ofstream out(file);out<<"late owner data";}hold->release=true;try {w.WaitExport(job);FAIL()<<"Late destination must fail";}catch(const std::runtime_error& e){EXPECT_NE(std::string(e.what()).find("Batch destination appeared"),std::string::npos);}
+    std::ifstream in(file);std::string value;std::getline(in,value);EXPECT_EQ(value,"late owner data");in.close();std::filesystem::remove(file);
+    hold=CreateRef<BlockWorker>();jobs->Submit(hold);while(!hold->started)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    auto t=std::make_shared<const pl::GraphTemplate>(pl::captureGraphTemplate(*doc.project,graph));pl::BatchPlotPlan plan{t,{{sheet,"Cancelled export",file,pl::mapGraphTemplate(*doc.project,sheet,*t)},{sheet,"Unstarted",{},pl::mapGraphTemplate(*doc.project,sheet,*t)}}};
+    w.StartBatch(plan,"svg",{});w.PollBatch();w.CancelBatch();hold->release=true;const auto& status=w.WaitBatch();
+    EXPECT_EQ(status.graphs.size(),1);EXPECT_EQ(status.items[0].stage,BatchItemStage::Cancelled);EXPECT_EQ(status.items[1].stage,BatchItemStage::Cancelled);EXPECT_FALSE(std::filesystem::exists(file));
+    jobs->Shutdown(true);
+}
+
+TEST(PlotWorkflow, CapturedBatchPanelRendersLabelsAndDistinctIds) {
+    ImGui::CreateContext();ImPlot::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1600,1200};io.DeltaTime=.05f;io.BackendFlags|=ImGuiBackendFlags_RendererHasTextures;io.ConfigDebugHighlightIdConflicts=true;
+    auto bus=CreateRef<EventBus>();auto jobs=CreateRef<JobSystem>(bus,1);auto doc=CreateRef<Document>(CreateRef<CommandRegistry>(),CreateRef<UndoStack>(),bus,jobs);
+    doc->Execute(pl::importTable(*doc->project,doc->project->root(),"Batch",pl::CsvImporter{}.read("X,Y\n0,1\n1,2\n")));
+    const auto sheet=doc->project->children(doc->project->children(doc->project->root()).front()).front();const auto columns=doc->project->children(sheet);
+    const auto graph=doc->PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line,0,columns[0]);auto session=CreateRef<Session>(doc,jobs,std::filesystem::path{});session->selected=graph;PlotWorkflowPanel panel(*session);panel.OpenTemplates();
+    auto frame=[&]{ImGui::NewFrame();ImGui::SetNextWindowPos({20,20},ImGuiCond_Always);panel.Render();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);};
+    frame();frame();auto* window=ImGui::FindWindowByName("Graph templates / batch");ASSERT_NE(window,nullptr);const auto height=window->ContentSize.y;
+    const auto origin=window->DC.CursorStartPos;io.AddMousePosEvent(origin.x+30,origin.y+ImGui::GetFrameHeight()*.5f);frame();io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();
+    frame();EXPECT_GT(window->ContentSize.y,height+100);EXPECT_EQ(doc->project->children(sheet),columns);
+    jobs->Shutdown(true);ImPlot::DestroyContext();ImGui::DestroyContext();
 }
