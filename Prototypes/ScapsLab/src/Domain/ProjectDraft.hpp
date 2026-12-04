@@ -40,6 +40,12 @@ inline bool Requires2D(const DeviceClassification& c){return c.type=="mosfet_nmo
 inline constexpr const char* DeviceTemplates[]={"npn","pnp","MOS capacitor","pn","pin","Schottky","PV cell"};
 std::string SuggestedDeviceType(const scaps_core::DeviceProject&);
 void ValidateClassification(const DeviceClassification&);
+struct ParameterGap {
+    std::string layerId,path;
+    bool accepted=false;
+    double acceptedValue=0;
+    bool operator==(const ParameterGap&) const = default;
+};
 struct ProjectDraft {
     DeviceClassification classification;
     scaps_core::DeviceProject project;
@@ -49,6 +55,7 @@ struct ProjectDraft {
     std::set<std::string> profileFields; // explicit scalars; profile root marks a replacement with authoritative presence
     std::vector<std::string> importWarnings; // transient diagnostics; never written into the project
     std::vector<Assets::Use> assetUses;
+    std::vector<ParameterGap> parameterGaps;
 };
 std::shared_ptr<const ProjectDraft> MakeDeviceTemplate(const std::string&);
 using ProjectValue = std::variant<std::monostate,bool,std::int64_t,double,std::string,
@@ -62,6 +69,7 @@ using ProjectValue = std::variant<std::monostate,bool,std::int64_t,double,std::s
 [[nodiscard]] std::shared_ptr<const ProjectDraft> PatchDraft(const ProjectDraft&,const nlohmann::json& patch,const nlohmann::json& pointerSet=nlohmann::json::array());
 nlohmann::json IlluminationDocument(const scaps_core::Illumination&);
 void ValidateDraft(const ProjectDraft&);
+[[nodiscard]] std::map<std::string,ProjectValue> ProjectValues(const scaps_core::DeviceProject&);
 [[nodiscard]] ProjectValue ProjectField(const scaps_core::DeviceProject&,const std::string& path);
 void SetProjectField(scaps_core::DeviceProject&,const std::string& path,const ProjectValue&);
 [[nodiscard]] std::map<std::string,double> ProjectNumbers(const scaps_core::DeviceProject&,bool includeTableCells=true);

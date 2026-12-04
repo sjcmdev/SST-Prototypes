@@ -188,6 +188,7 @@ public:
         RenderGraphExportDialog(w.commands,w.jobs,false);
         w.interacting=ImGui::IsAnyItemActive();w.dragging=std::exchange(w.dragSeen,false); // dragSeen: a slider was held last frame
         ScapsLab::Library::DrawDropChoice(w);
+        ScapsLab::Library::DrawDevicePicker(w);
         if(ImGui::GetFrameCount()<3)return; // apply after Core's deferred window settings
         if(std::getenv("SCAPSLAB_PERF")) { // frame-time log: avg/max over 2 s windows
             static double sum=0,mx=0;static int n=0;static auto last=std::chrono::steady_clock::now();

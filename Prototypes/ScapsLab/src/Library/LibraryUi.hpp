@@ -52,6 +52,8 @@ private:
 struct AssetDrag {char library[129]{},item[129]{};std::uint32_t version=0;};
 void DropTarget(Workflow&,const Target&);
 void DrawDropChoice(Workflow&);
+void DrawDevicePicker(Workflow&);
+void DrawDeviceUpdates(Workflow&);
 std::optional<bool> EditorCanStep(const Session&,bool undo);
 std::optional<Result<void>> EditorStep(Session&,bool undo);
 }

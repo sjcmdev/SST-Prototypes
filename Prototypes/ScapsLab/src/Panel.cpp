@@ -874,7 +874,11 @@ void DrawParameterBoundsPreferences(Workflow& w) {
     }
 }
 static bool NumberControl(const char *label,double &native,const char *key,double scale,const void* address,bool showUnit=false) {
-    BeginRow(label);const bool changed=DrawBoundValue("##number",native,key,scale,address,label,showUnit);EndRow();return changed;
+    std::string caption=label;ParameterGap* gap=nullptr;
+    if(numericDraft && address){const auto path=ProjectFieldPath(numericDraft->project,address);for(auto& g:numericDraft->parameterGaps){const auto layer=std::find_if(numericDraft->layers.begin(),numericDraft->layers.end(),[&](const auto& l){return l.id==g.layerId;});if(layer!=numericDraft->layers.end() && path=="layers["+std::to_string(layer-numericDraft->layers.begin())+"]."+g.path){gap=&g;if(!g.accepted)caption+=" (missing)";break;}}}
+    caption+="###"+std::string(label);
+    BeginRow(caption.c_str());const bool changed=DrawBoundValue("##number",native,key,scale,address,label,showUnit);EndRow();
+    if(changed && gap){gap->accepted=true;gap->acceptedValue=native;}return changed;
 }
 template<class T> requires std::is_arithmetic_v<T>
 static bool Number(const char* label,T& native,const char* key,double scale=1,bool showUnit=false) {double value=double(native);const bool changed=NumberControl(label,value,key,scale,&native,showUnit);if(changed)native=static_cast<T>(value);return changed;}
@@ -1104,6 +1108,7 @@ void Panel::RenderContent() {
          ImGui::SameLine();ImGui::TextDisabled("(?)");if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",it->second);
          if(view==5 && !w->status.empty()){ImGui::SameLine();ImGui::TextDisabled("| %s",w->status.c_str());}}}
     if(view==4 || (view!=5 && w->response.is_object() && !w->response.value("ok",true))) ImGui::TextWrapped("%s",w->status.c_str());
+    if(view==4 && !w->Current().draft->parameterGaps.empty() && ImGui::CollapsingHeader("Literature parameters",ImGuiTreeNodeFlags_DefaultOpen))for(const auto& gap:w->Current().draft->parameterGaps){if(gap.accepted)ImGui::TextWrapped("%s.%s: owner accepted %.6g %s",gap.layerId.c_str(),gap.path.c_str(),gap.acceptedValue,Library::NativeUnit(gap.path).c_str());else ImGui::TextColored({1,.65f,.2f,1},"%s.%s: missing",gap.layerId.c_str(),gap.path.c_str());}
     if(view==5 || view==10 || view==22) {} else ImGui::Separator();
     if(w->Current().Document().contains("scaps_native")) for(const auto &warning:w->Current().Document().at("scaps_native").value("warnings",Json::array())) ImGui::TextWrapped("SCAPS import warning: %s",warning.get<std::string>().c_str());
     if(!pinLayer.empty() && w->project.active_device!=pinDevice) { // extra "Layer: <name>" window of a device that is not active
@@ -1169,6 +1174,9 @@ void Panel::RenderContent() {
             if(pinLayer.empty()) {ImGui::SameLine();if(ImGui::Button("Open in new window")) OpenLayerWindow(w,w->project.active_device,id);if(ImGui::IsItemHovered())ImGui::SetTooltip("Edit this layer in a separate window, side by side with other layers");}
             ImGui::TextDisabled("Stable ID: %s",id.c_str());
             Library::DropTarget(*w,{id,-1,false,false,w->project.active_device});
+            for(auto& gap:draft.parameterGaps)if(gap.layerId==id){ImGui::PushID(gap.path.c_str());const auto path="layers["+std::to_string(selected)+"]."+gap.path;
+                if(!gap.accepted){ImGui::TextColored({1,.65f,.2f,1},"%s: missing",gap.path.c_str());ImGui::SameLine();if(ImGui::SmallButton("Accept current default")){gap.accepted=true;gap.acceptedValue=ProjectParameter(draft.project,path);changed=true;++gesture;}}
+                else ImGui::TextDisabled("%s: accepted %.6g %s",gap.path.c_str(),gap.acceptedValue,Library::NativeUnit(path).c_str());ImGui::PopID();}
             {   // Defects / interface shortcuts: edit through the Defects and Interfaces panels.
                 static std::string picked;const bool last=selected+1>=int(layers.size());
                 if(ImGui::Button("Add defect")){w->pendingDefect=AddDraftDefect(draft,selected,false);w->pendingSheet=false;w->Current().selectedInterface=-1;w->focusPanel=11;picked=draft.layers[selected].defects.back().id;changed=true;++gesture;}
@@ -2199,10 +2207,13 @@ void Panel::Devices() {
     if(w->inputContexts)w->inputContexts->SetActive("scapslab.tree.focused",TreeKeyboardFocused());
     // Project tree: Project > Devices > device > (Layers, Interfaces, Contacts, Illumination, Results). One line per item.
     ImGui::BeginDisabled(w->Busy());
-    if(ImGui::Button(ICON_FA_PLUS " New device")) Do(Cmd::AddDevice::With());w->tutorialOverlay.Item("scapslab.Project","new");ImGui::SameLine();
+    if(ImGui::Button(ICON_FA_PLUS " New device")) w->openDevicePicker=true;w->tutorialOverlay.Item("scapslab.Project","new");ImGui::SameLine();
     if(ImGui::Button(ICON_FA_FILE_IMPORT " Import device")) {try {if(const auto path=OpenFileDialog({"Device YAML","yaml,yml"})) Do(Cmd::AddDevice::With({{"path",path->Utf8()}}));}catch(const std::exception &e){w->status=e.what();}}
     if(ImGui::IsItemHovered()) ImGui::SetTooltip("Import a device YAML (or use File / Import SCAPS .def). Unsupported items are reported as warnings.");
+    if(ImGui::Button("Save device to library"))w->openSaveDevice=true;
     ImGui::EndDisabled();
+    Library::DrawDeviceUpdates(*w);
+    if(std::any_of(w->Current().draft->parameterGaps.begin(),w->Current().draft->parameterGaps.end(),[](const auto& g){return !g.accepted;}))ImGui::TextColored({1,.65f,.2f,1},"Incomplete device: missing parameters (Layers)");
     ImGui::BeginChild("Tree status",{0,ImGui::GetFrameHeightWithSpacing()});
     if(w->Busy()) {
         const auto job=w->jobs->GetJob(w->ActiveJob());
@@ -2232,15 +2243,15 @@ void Panel::Devices() {
         if(ImGui::MenuItem("Paste",nullptr,false,bool(clipboardDraft)))PasteTreeRecord();
         if(ImGui::MenuItem("Duplicate",nullptr,false,kind!=TreeKind::Contact)){CopyTreeRecord();PasteTreeRecord();}
         if(ImGui::MenuItem("Delete",nullptr,false,kind!=TreeKind::Contact))DeleteTreeRecord();
-        if(ImGui::MenuItem("Add device"))Do(Cmd::AddDevice::With());
-                    if(ImGui::BeginMenu("Add device from template")){for(const auto* name:DeviceTemplates)if(ImGui::MenuItem(name))Do(Cmd::AddDevice::With({{"template",name}}));ImGui::EndMenu();}
+        if(ImGui::MenuItem("Add device"))w->openDevicePicker=true;
+
         if(ImGui::MenuItem("Add layer"))Do(Cmd::EditLayer::With({{"action","add"}}));
         if(kind==TreeKind::Contact)HelpMarker("Two terminal contacts are required; Copy/Paste edits the existing contact.");
     };
     const auto groupMenu=[&](const char* id){
         if(ImGui::BeginPopupContextItem(id)) {
-            if(ImGui::MenuItem("Add device"))Do(Cmd::AddDevice::With());
-                    if(ImGui::BeginMenu("Add device from template")){for(const auto* name:DeviceTemplates)if(ImGui::MenuItem(name))Do(Cmd::AddDevice::With({{"template",name}}));ImGui::EndMenu();}
+            if(ImGui::MenuItem("Add device"))w->openDevicePicker=true;
+
             if(ImGui::MenuItem("Add layer"))Do(Cmd::EditLayer::With({{"action","add"}}));
             if(ImGui::MenuItem("Paste",nullptr,false,bool(clipboardDraft)))PasteTreeRecord();
             ImGui::EndPopup();
@@ -2261,8 +2272,8 @@ void Panel::Devices() {
         if(ImGui::BeginPopupContextItem("project-menu")) {
             if(ImGui::MenuItem("Create device group"))addGroup("");
             if(ImGui::MenuItem("Rename project...")) {renameKind=TreeKind::None;renameId="";std::snprintf(renameBuf,sizeof(renameBuf),"%s",w->project.name.c_str());ImGui::CloseCurrentPopup();openRename=true;}
-            if(ImGui::MenuItem("Add device"))Do(Cmd::AddDevice::With());
-                    if(ImGui::BeginMenu("Add device from template")){for(const auto* name:DeviceTemplates)if(ImGui::MenuItem(name))Do(Cmd::AddDevice::With({{"template",name}}));ImGui::EndMenu();}
+            if(ImGui::MenuItem("Add device"))w->openDevicePicker=true;
+
             if(ImGui::MenuItem("Paste",nullptr,false,bool(clipboardDraft)))PasteTreeRecord();
             if(ImGui::MenuItem("Save")) w->fileAction="save";
             if(ImGui::MenuItem("Open...")) w->fileAction="open";
@@ -2317,8 +2328,8 @@ void Panel::Devices() {
                     if(ImGui::MenuItem("Paste",nullptr,false,bool(clipboardDraft)))PasteTreeRecord();
                     if(ImGui::MenuItem(w->project.compare_set.contains(d.id)?"Hide":"Show"))Do(Cmd::UpdateDevice::With({{"device_id",d.id},{"compare",!w->project.compare_set.contains(d.id)}}));
                     if(ImGui::BeginMenu("Set type...")){for(const auto* type:DeviceTypes)if(ImGui::MenuItem(type,nullptr,d.draft->classification.type==type)){auto draft=CreateRef<ProjectDraft>(*d.draft);draft->classification.type=type;Do(Cmd::EditDocument::Make(std::move(draft)));}ImGui::EndMenu();}
-                    if(ImGui::MenuItem("Add device"))Do(Cmd::AddDevice::With());
-                    if(ImGui::BeginMenu("Add device from template")){for(const auto* name:DeviceTemplates)if(ImGui::MenuItem(name))Do(Cmd::AddDevice::With({{"template",name}}));ImGui::EndMenu();}
+                    if(ImGui::MenuItem("Add device"))w->openDevicePicker=true;
+
                     if(ImGui::MenuItem("Duplicate")) Do(Cmd::DuplicateDevice::With({{"device_id",d.id}}));
                     if(ImGui::MenuItem("Delete",nullptr,false,devices.size()>1)) Do(Cmd::RemoveDevice::With({{"device_id",d.id}}));
                     ImGui::Separator();

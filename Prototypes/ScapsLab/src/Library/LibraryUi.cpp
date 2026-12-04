@@ -23,6 +23,9 @@ public:
 };
 Editor::~Editor(){for(auto& [payload,entry]:computed)if(auto jobs=entry.jobs.lock())(void)jobs->RequestCancel(entry.id);}
 const Preview& Editor::PreviewFor(Workflow& w,const std::shared_ptr<const Payload>& payload,const Preview& fallback) {
+    if(const auto* l=std::get_if<Layer>(payload.get());l && !l->missingParameters.empty())return fallback;
+    if(const auto* m=std::get_if<Material>(payload.get());m && !m->missingParameters.empty())return fallback;
+    if(const auto* d=std::get_if<Device>(payload.get());d && d->snapshot && std::any_of(d->snapshot->parameterGaps.begin(),d->snapshot->parameterGaps.end(),[](const auto& g){return !g.accepted;}))return fallback;
     if(!std::holds_alternative<Layer>(*payload) && !std::holds_alternative<Device>(*payload) && !std::holds_alternative<Material>(*payload))return fallback;
     auto found=computed.find(payload);
     if(found==computed.end()) {
@@ -139,7 +142,7 @@ void Editor::Inspector(Workflow& w,EditBuffer& b,const std::string& library) {
         for(auto& [path,value]:b.numbers){
             if(path.find("][")!=path.npos || path.find(".coordinate[")!=path.npos || path.find(".value[")!=path.npos)continue;
             const auto key=ParameterBoundsKey(path);const auto bounds=BoundsTable();const auto found=bounds->find(key);if(found==bounds->end())continue;
-            ImGui::PushID(path.c_str());const auto label=LabelPath(path)+" ["+found->second.displayUnit+"]";widgets::BeginLabelledRow(label.c_str());
+            ImGui::PushID(path.c_str());const auto* layer=std::get_if<Layer>(b.value.payload.get());const auto* material=std::get_if<Material>(b.value.payload.get());const auto* missing=layer?&layer->missingParameters:material?&material->missingParameters:nullptr;bool absent=missing && path.starts_with("layers[0].") && std::find(missing->begin(),missing->end(),path.substr(10))!=missing->end();if(const auto* device=std::get_if<Device>(b.value.payload.get());device && device->snapshot)for(const auto& gap:device->snapshot->parameterGaps)if(!gap.accepted){const auto& ids=device->snapshot->layers;const auto it=std::find_if(ids.begin(),ids.end(),[&](const auto& l){return l.id==gap.layerId;});if(it!=ids.end() && path=="layers["+std::to_string(it-ids.begin())+"]."+gap.path)absent=true;}const auto label=LabelPath(path)+" ["+found->second.displayUnit+"]"+(absent?" (missing)":"");widgets::BeginLabelledRow(label.c_str());
             double edited=value;const double displayScale=found->second.displayScale*ParameterToSI(key);
             if(DrawBoundValue("##asset-number",edited,key,displayScale,nullptr,label.c_str())){if(!carrier)carrier=b.carrier;SetProjectParameter(*carrier,path,edited);value=edited;numeric=true;}
             if(ImGui::IsItemHovered()){std::string citation=b.value.metadata.provenance.source=="paper"?"Not individually cited in this item; default/unspecified values must be verified.":b.value.metadata.provenance.citation+" "+b.value.metadata.provenance.locator;for(const auto& range:b.value.metadata.parameters)if(range.path==path){citation=range.citation;break;}ImGui::SetTooltip("%s\n%s\nCtrl+click: exact value",path.c_str(),citation.c_str());}
@@ -270,7 +273,7 @@ void Editor::Draw(Workflow& w) try {
             if(Button("Keep current copy",!busy && !w.Busy(),"Detach this linked use while preserving its current parameters and provenance link-back")){auto draft=std::make_shared<ProjectDraft>(*w.Current().draft);for(auto& link:draft->assetUses)if(link.target==use.target)link.policy=Assets::UsePolicy::Copy;(void)w.Exec(Cmd::EditDocument::Make(std::move(draft)));}ImGui::PopID();
         }
     }
-    if(updates && Button("Apply available asset updates",!busy && !w.Busy(),"Explicitly refresh copied link-backs and linked assets on the current device; device undo restores the previous values")){Request r;r.action=Action::Refresh;Send(w,std::move(r));}
+    if(updates)DrawDeviceUpdates(w);
     const bool narrow=ImGui::GetContentRegionAvail().x<650;
     if(ImGui::BeginTable("Library browser",narrow?1:3,ImGuiTableFlags_Resizable|ImGuiTableFlags_BordersInnerV)) {
         ImGui::TableSetupColumn("Libraries / folders",narrow?ImGuiTableColumnFlags_WidthStretch:ImGuiTableColumnFlags_WidthFixed,155);

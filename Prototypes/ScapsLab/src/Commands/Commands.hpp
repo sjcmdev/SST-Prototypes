@@ -259,7 +259,7 @@ struct SetDeviceGroups:Req<SetDeviceGroups> {
     Out Execute(ILabStore& s)const{s.SetDeviceGroupsTyped(args.contains("groups")?ReadDeviceGroups(args.at("groups")):groups,gesture);return {};}
 };
 #define SL_DEVICE(T, ...) struct T : Req<T> {static constexpr Info info{__VA_ARGS__}; Out Execute(ILabStore &s) const;}
-SL_DEVICE(AddDevice, "device_add", "New device", "Add a device (from a file when path is given)", "", "", false, true);
+SL_DEVICE(AddDevice, "device_add", "New device", "Add a device (from a file when path is given)", "", "", true, false);
 struct DuplicateDevice:Req<DuplicateDevice> {
     static constexpr Info info{"device_duplicate","Duplicate device","Copy a device","","",true};
     Ref<const DeviceState> source;

@@ -457,6 +457,7 @@ public:
     void TutorialRequest(const Json &request) override;
     void UpdateTutorial();
     std::string openRequest, fileAction, newTemplate;
+    bool openDevicePicker=false,openSaveDevice=false;
     std::string recoveryPath;
     std::chrono::steady_clock::time_point autosavedAt=std::chrono::steady_clock::now();
     void Changed();

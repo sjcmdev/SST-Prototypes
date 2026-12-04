@@ -5,7 +5,7 @@
 #include <set>
 
 namespace SST::ScapsLab::Library {
-enum class Action { Inspect, CreateLibrary, Mount, PreviewImport, CommitImport, Create, Revise, Derive, SetLocked, Save, Export, Apply, Refresh, WhereUsed, Undo, Redo };
+enum class Action { Compare, SaveDevice, NewDevice, ComposeDevice, Inspect, CreateLibrary, Mount, PreviewImport, CommitImport, Create, Revise, Derive, SetLocked, Save, Export, Apply, Refresh, WhereUsed, Undo, Redo };
 struct Request {
     Action action=Action::Inspect;
     std::string libraryId="user",itemId,sourceLibraryId,newId,kind="material",profileTarget="Na_m3";
@@ -15,6 +15,8 @@ struct Request {
     std::shared_ptr<const Payload> payload;
     std::uint32_t version=0,expectedVersion=0;
     Target target;
+    std::vector<Assets::Reference> layers;
+    scaps_core::ProjectContact leftContact,rightContact;
     Assets::UsePolicy policy=Assets::UsePolicy::Copy;
     bool locked=false,readOnly=false;
 };
@@ -38,11 +40,14 @@ struct Session {
     std::shared_ptr<Task> task;
     JobId job=0;
     bool cancellable=false;
+    bool createdDevice=false;
     UndoStack undo;
+    std::unique_ptr<ICommand> completedEdit;
     std::set<std::string> dirty;
     std::string message,errorCode;
     std::vector<Assets::Usage> whereUsed;
     RevisionRef selected;
+    std::vector<Difference> comparison;
     std::shared_ptr<const ProjectDraft> editBase;
     std::vector<DeviceUpdate> updates;
     std::weak_ptr<EditBuffer> activeEditor;

@@ -4,10 +4,15 @@
 #include <scaps_core/api.hpp>
 #include <scaps_core/../../src/parallel.hpp>
 #include <type_traits>
+#include <cstdio>
 
 namespace SST::ScapsLab::Library {
 using namespace scaps_core;
 const char* Kind(const Payload& p) {static constexpr const char* names[]={"material","defect","profile","interface","contact","illumination","optical","layer","device"};return names[p.index()];}
+std::shared_ptr<const ProjectDraft> ResolveDevice(const Device& value) {
+    auto out=std::make_shared<ProjectDraft>(*(value.snapshot?value.snapshot:DraftFromProject(value.value)));
+    out->project=value.value;out->classification=value.classification;ValidateDraft(*out);return out;
+}
 Catalog Empty(std::string id,std::string name,Assets::Scope scope) {Catalog out{ValidatePayload};Assets::Require(Assets::ValidId(id),"Invalid library ID");out.id=std::move(id);out.name=std::move(name);out.scope=scope;return out;}
 namespace {
 void Put(ProjectLayer& l,const Material& m) {
@@ -56,11 +61,14 @@ Payload FromCarrier(const std::string& kind,const DeviceProject& p,const Payload
     if(kind=="contact"){Contact c{p.left_contact};if(extras)if(const auto* old=std::get_if<Contact>(extras))c.reflectance=old->reflectance;return c;}
     if(kind=="illumination")return Illumination{p.illumination};
     if(kind=="optical"){Optical o{l.absorption};if(extras)if(const auto* old=std::get_if<Optical>(extras))o.refractiveIndex=old->refractiveIndex;return o;}
-    if(kind=="layer")return Layer{l};if(kind=="device")return Device{p,extras && std::holds_alternative<Device>(*extras)?std::get<Device>(*extras).classification:DeviceClassification{}};
+    if(kind=="layer"){Layer value{l};if(extras)if(const auto* old=std::get_if<Layer>(extras))value.missingParameters=old->missingParameters;return value;}
+    if(kind=="device"){Device value{p};if(extras)if(const auto* old=std::get_if<Device>(extras)){value.classification=old->classification;if(old->snapshot && old->snapshot->layers.size()==p.layers.size()){auto snapshot=std::make_shared<ProjectDraft>(*old->snapshot);snapshot->project=p;value.snapshot=std::move(snapshot);}}return value;}
     throw Assets::Error(Assets::ErrorCode::Unsupported,"Unknown asset kind: "+kind);
 }
 void ValidatePayload(const Payload& v) {
-    if(const auto* d=std::get_if<Device>(&v))ValidateClassification(d->classification);
+    if(const auto* d=std::get_if<Device>(&v)){(void)ResolveDevice(*d);}
+    const auto validateMissing=[](const auto& fields){std::set<std::string> seen;for(const auto& path:fields){Assets::Require(std::find(std::begin(RequiredLayerParameters),std::end(RequiredLayerParameters),path)!=std::end(RequiredLayerParameters) && seen.insert(path).second,"Invalid or duplicate missing parameter: "+path);}};
+    if(const auto* l=std::get_if<Layer>(&v))validateMissing(l->missingParameters);if(const auto* m=std::get_if<Material>(&v))validateMissing(m->missingParameters);
     // Existing typed bounds and physics validation are the source of truth.
     const auto draft=DraftFromProject(Carrier(v));const auto& p=draft->project;
     for(const auto& l:p.layers) {
@@ -106,7 +114,7 @@ std::shared_ptr<const ProjectDraft> Apply(const ProjectDraft& original,const Rev
         else if constexpr(std::is_same_v<T,Illumination>){p.illumination=value.value;destination="illumination";}
         else if constexpr(std::is_same_v<T,Optical>){Assets::Require(value.absorption.model!="none" || value.refractiveIndex.empty(),"n,k data is retained for inspection; supply alpha(lambda) to apply it to this solver");p.layers[index].absorption=value.absorption;}
         else if constexpr(std::is_same_v<T,Layer>){p.layers[index]=value.value;out->layers[index].name=value.value.name;out->layers[index].defects.clear();for(std::size_t k=0;k<value.value.defects.size();++k)out->layers[index].defects.push_back({out->layers[index].id+"-asset-defect-"+std::to_string(k+1),value.value.defects[k].label});if(p.layers[index].grading)for(const auto* key:{"composition","Eg_eV","chi_eV","eps_r","Nc_ref_m3","Nv_ref_m3","mu_n_m2_V_s","mu_p_m2_V_s","Nd_m3","Na_m3","vth_n_ref_m_s","vth_p_ref_m_s"})if(const auto& g=GradingProfile(*p.layers[index].grading,key);g)ResetProfileFields(*out,*g);}
-        else if constexpr(std::is_same_v<T,Device>){out=std::make_shared<ProjectDraft>(*DraftFromProject(value.value));out->classification=value.classification;destination="device";}
+        else if constexpr(std::is_same_v<T,Device>){out=std::make_shared<ProjectDraft>(*ResolveDevice(value));for(auto& use:out->assetUses)use.policy=Assets::UsePolicy::Copy;out->classification=value.classification;destination="device";}
     },*r.payload);
     if(needsLayer && target.composition){Assets::Require(std::isfinite(*target.composition) && *target.composition>=0 && *target.composition<=1,"Composition must be in [0,1]");auto& layer=p.layers[index];if(!layer.grading)layer.grading.emplace();scaps_core::Profile composition;composition.left=*target.composition;layer.grading->composition=composition;ResetProfileFields(*out,*layer.grading->composition);}
     if(needsLayer)RequireComposition(p.layers[index],validity);
@@ -115,9 +123,34 @@ std::shared_ptr<const ProjectDraft> Apply(const ProjectDraft& original,const Rev
         const auto& oldDefects=original.layers[std::min(index,original.layers.size()-1)].defects;
         std::erase_if(out->assetUses,[&](const auto& use){return use.target.starts_with(prefix) || std::any_of(oldDefects.begin(),oldDefects.end(),[&](const auto& id){return use.target=="defect:"+id.id;});});
     }
+    if(needsLayer) {
+        const auto& id=out->layers[index].id;
+        if(const auto* value=std::get_if<Layer>(r.payload.get())) {
+            std::erase_if(out->parameterGaps,[&](const auto& g){return g.layerId==id;});
+            for(const auto& path:value->missingParameters)out->parameterGaps.push_back({id,path});
+        }
+        if(const auto* value=std::get_if<Material>(r.payload.get())) {
+            std::erase_if(out->parameterGaps,[&](const auto& g){return g.layerId==id && g.path!="thickness_m";});
+            for(const auto& path:value->missingParameters)out->parameterGaps.push_back({id,path});
+        }
+    }
     Assets::Use use{{libraryId,r.meta.id,r.version},policy,destination};
     std::erase_if(out->assetUses,[&](const auto& old){return old.target==destination;});out->assetUses.push_back(std::move(use));
     ValidateDraft(*out);return out;
+}
+std::shared_ptr<const ProjectDraft> Compose(const State& state,const std::vector<Assets::Reference>& layers,const std::string& name,const ProjectContact& left,const ProjectContact& right) {
+    Assets::Require(!layers.empty() && layers.size()<=100,"Choose 1..100 layers");
+    auto project=make_default_device_project();project.case_id=name.empty()?"Composed device":name;project.layers.resize(1);project.interface_defects.clear();project.metastable_transitions.clear();project.left_contact=left;project.right_contact=right;
+    auto out=DraftFromProject(std::move(project));
+    for(std::size_t i=0;i<layers.size();++i) {
+        const auto& ref=layers[i];const auto library=state.libraries.find(ref.libraryId);
+        if(library==state.libraries.end())throw Assets::Error(Assets::ErrorCode::Missing,"Unknown library: "+ref.libraryId);
+        const auto item=library->second.catalog.Find(ref.itemId,ref.version);
+        Assets::Require(std::holds_alternative<Layer>(*item->payload),"Compose requires Layer items");
+        Target target;target.layerId=out->layers.front().id;target.appendLayer=i>0;
+        out=Apply(*out,*item,ref.libraryId,target,Assets::UsePolicy::Copy);
+    }
+    return out;
 }
 std::vector<Assets::Usage> Usages(const std::string& project,const std::vector<std::pair<std::string,std::shared_ptr<const ProjectDraft>>>& devices) {
     std::vector<Assets::Usage> out;for(const auto& [id,d]:devices)if(d)for(const auto& use:d->assetUses)out.push_back({project,id,d->project.case_id,use});return out;
@@ -128,6 +161,15 @@ std::vector<Difference> Compare(const Payload& a,const Payload& b) {
     for(const auto& [path,value]:after)if(path.starts_with(prefix)){const auto old=before.find(path);if(old!=before.end() && old->second!=value)out.push_back({path,NativeUnit(path),old->second,value});}
     const auto text=[&](const std::string& path,const std::string& x,const std::string& y){if(x!=y)out.push_back({path,"1",0,0,x,y});};
     const auto number=[&](const char* path,const char* unit,double x,double y){if(x!=y)out.push_back({path,unit,x,y});};
+    const auto joined=[](const auto& values){std::string out;for(const auto& value:values){if(!out.empty())out+=", ";out+=value;}return out;};
+    const auto gaps=[&](const Payload& p){std::vector<std::string> values;if(const auto* l=std::get_if<Layer>(&p))values=l->missingParameters;if(const auto* m=std::get_if<Material>(&p))values=m->missingParameters;if(const auto* d=std::get_if<Device>(&p);d && d->snapshot)for(const auto& g:d->snapshot->parameterGaps)values.push_back(g.layerId+"."+g.path+(g.accepted?": owner accepted":": missing"));return joined(values);};
+    text("parameter_completeness",gaps(a),gaps(b));
+    if(const auto* x=std::get_if<Device>(&a)) {
+        const auto& y=std::get<Device>(b);text("device_type",x->classification.type,y.classification.type);text("device_tags",joined(x->classification.tags),joined(y.classification.tags));
+        const auto old=ProjectValues(x->value),next=ProjectValues(y.value);std::set<std::string> paths;for(const auto& [path,v]:old)paths.insert(path);for(const auto& [path,v]:next)paths.insert(path);
+        const auto label=[](const ProjectValue& v){return std::visit([](const auto& value)->std::string{using T=std::decay_t<decltype(value)>;if constexpr(std::is_same_v<T,std::string>)return value;else if constexpr(std::is_same_v<T,std::monostate>)return "missing";else if constexpr(std::is_same_v<T,bool>)return value?"true":"false";else if constexpr(std::is_enum_v<T>)return std::to_string(static_cast<int>(value));else if constexpr(std::is_same_v<T,double>){char number[64];std::snprintf(number,sizeof(number),"%.17g",value);return number;}else return std::to_string(value);},v);};
+        for(const auto& path:paths){if(before.contains(path) && after.contains(path))continue;const auto first=old.find(path),last=next.find(path);if(first==old.end() || last==next.end() || first->second!=last->second)text(path,first==old.end()?"missing":label(first->second),last==next.end()?"missing":label(last->second));}
+    }
     if(const auto* x=std::get_if<Profile>(&a)){const auto& y=std::get<Profile>(b);text("profile.target",x->target,y.target);text("profile.law",grading_law_name(x->value.law),grading_law_name(y.value.law));if(x->value.coordinate!=y.value.coordinate || x->value.value!=y.value.value)text("profile.table","reference samples","changed samples");}
     if(const auto* x=std::get_if<Defect>(&a)){const auto& y=std::get<Defect>(b);text("defect.distribution",x->value.energy_distribution,y.value.energy_distribution);text("defect.charge_type",to_string(x->value.charge_type),to_string(y.value.charge_type));text("defect.energy_reference",to_string(x->value.energy_reference),to_string(y.value.energy_reference));}
     if(const auto* x=std::get_if<Optical>(&a)){const auto& y=std::get<Optical>(b);text("absorption.model",x->absorption.model,y.absorption.model);if(x->absorption.table_nm_m1!=y.absorption.table_nm_m1)text("absorption.table_nm_m1","reference samples","changed samples");if(x->refractiveIndex!=y.refractiveIndex)text("refractive_index","reference n,k","changed n,k");}
@@ -158,6 +200,9 @@ std::string NativeUnit(const std::string& path) {
     const auto bounds=BoundsTable();const auto found=bounds->find(key);return found==bounds->end()?"1":found->second.unit;
 }
 void ValidateLinks(const ProjectDraft& draft,const State& state) {
+    std::string missing;
+    for(const auto& g:draft.parameterGaps)if(!g.accepted){if(!missing.empty())missing+=", ";missing+=g.layerId+"."+g.path;}
+    if(!missing.empty())throw Assets::Error(Assets::ErrorCode::Missing,"Incomplete device; missing parameters: "+missing+". Enter values or explicitly accept the displayed defaults in Layers.");
     for(const auto& use:draft.assetUses)if(use.policy==Assets::UsePolicy::Linked) {
         const auto library=state.libraries.find(use.source.libraryId);
         if(library==state.libraries.end())throw Assets::Error(Assets::ErrorCode::Missing,"Linked library is unavailable: "+use.source.libraryId);

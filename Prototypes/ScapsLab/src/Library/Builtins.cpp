@@ -2,6 +2,24 @@
 
 namespace SST::ScapsLab {const scaps_core::OpticalTable& AM15SpectrumValues();}
 namespace SST::ScapsLab::Library {
+namespace {
+std::shared_ptr<const ProjectDraft> LegacyDeviceTemplate(const std::string& name) {
+    if(std::none_of(std::begin(DeviceTemplates),std::end(DeviceTemplates),[&](const char* t){return name==t;}))throw std::invalid_argument("Unknown device template: "+name);
+    auto project=scaps_core::make_default_device_project();project.case_id=name;project.interface_defects.clear();
+    const auto silicon=project.layers.front();project.layers.clear();
+    const std::string sequence=name=="npn"?"npn":name=="pnp"?"pnp":name=="pin"?"pin":name=="MOS capacitor" || name=="Schottky"?"p":"pn";
+    for(char kind:sequence){auto layer=silicon;layer.name=std::string(1,kind)+"-Si";layer.thickness_m=1e-6;layer.Nd_m3=kind=='n'?1e22:0;layer.Na_m3=kind=='p'?1e22:0;layer.defects.clear();project.layers.push_back(std::move(layer));}
+    if(name=="MOS capacitor"){
+        auto oxide=silicon;oxide.name="SiO2";oxide.thickness_m=10e-9;oxide.Na_m3=oxide.Nd_m3=0;oxide.defects.clear();
+        oxide.material.Eg_eV=9;oxide.material.chi_eV=.95;oxide.material.eps_r=3.9;project.layers.insert(project.layers.begin(),std::move(oxide));
+    }
+    project.illumination.enabled=name=="PV cell";
+    if(name=="Schottky" || name=="MOS capacitor"){project.left_contact.flat_band=false;project.left_contact.phi_m_eV=4.5;}
+    auto out=std::make_shared<ProjectDraft>(*DraftFromProject(std::move(project)));
+    out->classification.type=name=="npn"?"bjt_npn":name=="pnp"?"bjt_pnp":name=="MOS capacitor"?"mis_mos_capacitor":name=="Schottky"?"schottky_diode":name=="PV cell"?"pv_cell":"pn_diode";
+    ValidateDraft(*out);return out;
+}
+}
 std::shared_ptr<const State> Builtins() {
     static const auto state=[] {
         auto out=std::make_shared<State>();Catalog catalog;catalog.id="sst-examples";catalog.name="SST examples";
@@ -32,6 +50,11 @@ std::shared_ptr<const State> Builtins() {
         add("am15-example","AM1.5G — bundled spectrum",std::move(light),"Illumination","Prototypes/ScapsLab/src/AM15.inc","bundled AM1.5G sample table; wavelength nm, spectral irradiance W m^-2 nm^-1");
         Optical optical;optical.absorption.model="file";optical.absorption.table_nm_m1={{300,1e6},{600,5e5},{1200,1e2}};
         add("alpha-demo","Absorption table example",optical,"Optical","Prototypes/ScapsLab/examples/profiles/absorption.abs","illustrative preview table, not literature data");
+        unsigned templateId=0;
+        for(const auto* name:DeviceTemplates) {
+            auto d=LegacyDeviceTemplate(name);
+            add("device-template-"+std::to_string(++templateId),name,Device{d->project,d->classification,d},"Devices","ScapsLab built-in templates","Original MakeDeviceTemplate values, 2026-12-04");
+        }
         catalog.scope=Assets::Scope::Builtin;catalog.readOnly=true;out->libraries.emplace("sst-examples",Mounted{std::move(catalog),{}});
         auto user=Empty("user","User library");out->libraries.emplace("user",Mounted{std::move(user),{}});
         auto project=Empty("project","Project library",Assets::Scope::Project);out->libraries.emplace("project",Mounted{std::move(project),{}});

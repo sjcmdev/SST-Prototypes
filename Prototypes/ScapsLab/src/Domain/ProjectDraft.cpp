@@ -1,4 +1,5 @@
 #include "Domain/ProjectDraft.hpp"
+#include "Library/Library.hpp"
 #include "Domain/BatchDraft.hpp"
 #include "Domain/ParameterBounds.hpp"
 #include <cmath>
@@ -33,20 +34,10 @@ nlohmann::json DeviceGroupsJson(const DeviceGroups& groups) {
     return {{"folders",folders},{"membership",groups.membership}};
 }
 std::shared_ptr<const ProjectDraft> MakeDeviceTemplate(const std::string& name) {
-    if(std::none_of(std::begin(DeviceTemplates),std::end(DeviceTemplates),[&](const char* t){return name==t;}))throw std::invalid_argument("Unknown device template: "+name);
-    auto project=scaps_core::make_default_device_project();project.case_id=name;project.interface_defects.clear();
-    const auto silicon=project.layers.front();project.layers.clear();
-    const std::string sequence=name=="npn"?"npn":name=="pnp"?"pnp":name=="pin"?"pin":name=="MOS capacitor" || name=="Schottky"?"p":"pn";
-    for(char kind:sequence){auto layer=silicon;layer.name=std::string(1,kind)+"-Si";layer.thickness_m=1e-6;layer.Nd_m3=kind=='n'?1e22:0;layer.Na_m3=kind=='p'?1e22:0;layer.defects.clear();project.layers.push_back(std::move(layer));}
-    if(name=="MOS capacitor"){
-        auto oxide=silicon;oxide.name="SiO2";oxide.thickness_m=10e-9;oxide.Na_m3=oxide.Nd_m3=0;oxide.defects.clear();
-        oxide.material.Eg_eV=9;oxide.material.chi_eV=.95;oxide.material.eps_r=3.9;project.layers.insert(project.layers.begin(),std::move(oxide));
-    }
-    project.illumination.enabled=name=="PV cell";
-    if(name=="Schottky" || name=="MOS capacitor"){project.left_contact.flat_band=false;project.left_contact.phi_m_eV=4.5;}
-    auto out=std::make_shared<ProjectDraft>(*DraftFromProject(std::move(project)));
-    out->classification.type=name=="npn"?"bjt_npn":name=="pnp"?"bjt_pnp":name=="MOS capacitor"?"mis_mos_capacitor":name=="Schottky"?"schottky_diode":name=="PV cell"?"pv_cell":"pn_diode";
-    ValidateDraft(*out);return out;
+    const auto& catalog=Library::Builtins()->libraries.at("sst-examples").catalog;
+    for(const auto& [id,history]:catalog.Items())if(history.back()->meta.name==name && std::holds_alternative<Library::Device>(*history.back()->payload))
+        return Library::Apply(*DraftFromProject(scaps_core::make_default_device_project()),*history.front(),catalog.id,{});
+    throw std::invalid_argument("Unknown device template: "+name);
 }
 void ValidateClassification(const DeviceClassification& c) {
     if(!c.type.empty() && std::none_of(std::begin(DeviceTypes),std::end(DeviceTypes),[&](const char* t){return c.type==t;}))throw std::invalid_argument("Unknown device type: "+c.type);
@@ -478,6 +469,10 @@ Json Canonical(const ProjectDraft& d) {
     Json out=Json::object();
     if(!d.classification.type.empty())out["device_type"]=d.classification.type;
     if(!d.classification.tags.empty())out["device_tags"]=d.classification.tags;
+    if(!d.parameterGaps.empty()) {
+        out["parameter_gaps"]=Json::array();
+        for(const auto& g:d.parameterGaps)out["parameter_gaps"].push_back({{"layer_id",g.layerId},{"path",g.path},{"accepted",g.accepted},{"accepted_value",g.acceptedValue}});
+    }
     if(!d.assetUses.empty()) {
         out["asset_uses"]=Json::array();
         for(const auto& use:d.assetUses)out["asset_uses"].push_back({{"library_id",use.source.libraryId},{"item_id",use.source.itemId},{"version",use.source.version},{"policy",use.policy==Assets::UsePolicy::Linked?"linked":"copy"},{"target",use.target}});
@@ -651,6 +646,7 @@ std::shared_ptr<const ProjectDraft> DraftFromDocument(const nlohmann::json& docu
         const auto policy=item.at("policy").get<std::string>();Assets::Require(policy=="copy" || policy=="linked","Unknown asset use policy");
         d->assetUses.push_back({{item.at("library_id").get<std::string>(),item.at("item_id").get<std::string>(),item.at("version").get<std::uint32_t>()},policy=="linked"?Assets::UsePolicy::Linked:Assets::UsePolicy::Copy,item.at("target").get<std::string>()});
     }
+    if(document.contains("parameter_gaps"))for(const auto& g:document.at("parameter_gaps"))d->parameterGaps.push_back({g.at("layer_id").get<std::string>(),g.at("path").get<std::string>(),g.value("accepted",false),g.value("accepted_value",0.)});
     const auto canonical=Canonical(*d);
     d->extensions=Extensions(document,canonical);
     d->file=std::make_shared<DraftFileData>(DraftFileData{document,canonical});
@@ -702,6 +698,11 @@ void ValidateDraft(const ProjectDraft& d) {
         Assets::Require(Assets::ValidId(use.source.libraryId) && Assets::ValidId(use.source.itemId) && use.source.version>0 && !use.target.empty(),"Invalid asset link-back");
         Assets::Require(assetTargets.insert(use.target).second,"Duplicate asset target: "+use.target);
     }
+    for(const auto& g:d.parameterGaps) {
+        const auto layer=std::find_if(d.layers.begin(),d.layers.end(),[&](const auto& l){return l.id==g.layerId;});
+        Assets::Require(layer!=d.layers.end() && std::isfinite(g.acceptedValue),"Invalid missing-parameter record");
+        (void)ProjectParameter(p,"layers["+std::to_string(layer-d.layers.begin())+"]."+g.path);
+    }
     const auto table=BoundsTable();
     BoundFields(d,[&](const std::string& path,const std::string& key,const auto& value){
         using T=std::decay_t<decltype(value)>;
@@ -732,6 +733,13 @@ void ValidateDraft(const ProjectDraft& d) {
     const auto& v=p.voltage;
     if(!std::isfinite(v.start_V) || !std::isfinite(v.stop_V) || !std::isfinite(v.step_V) || v.step_V==0 || (v.stop_V-v.start_V)*v.step_V<0 || std::abs((v.stop_V-v.start_V)/v.step_V)>10000)throw std::invalid_argument("Invalid voltage sweep (maximum 10001 points)");
     (void)scaps_core::make_device_from_project(p);
+}
+std::map<std::string,ProjectValue> ProjectValues(const scaps_core::DeviceProject& project) {
+    std::map<std::string,ProjectValue> values;
+    Fields(project,[&](const std::string& path,const auto& value){using T=std::decay_t<decltype(value)>;
+        if constexpr(std::is_integral_v<T> && !std::is_same_v<T,bool>)values[path]=static_cast<std::int64_t>(value);
+        else if constexpr(std::is_arithmetic_v<T> || std::is_enum_v<T> || std::is_same_v<T,std::string>)values[path]=value;
+    });return values;
 }
 ProjectValue ProjectField(const scaps_core::DeviceProject& project,const std::string& path) {
     ProjectValue value;bool found=false;
@@ -793,6 +801,7 @@ DraftDelta CompareDrafts(const ProjectDraft& before,const ProjectDraft& after) {
     });
     if(before.profileFields!=after.profileFields)result.changes.push_back({[a=before.profileFields,b=after.profileFields](ProjectDraft& d,bool f){d.profileFields=f?b:a;},sizeof(DraftChange)});
     if(before.classification!=after.classification)result.changes.push_back({[a=before.classification,b=after.classification](ProjectDraft& d,bool f){d.classification=f?b:a;},sizeof(DraftChange)});
+    if(before.parameterGaps!=after.parameterGaps)result.changes.push_back({[a=before.parameterGaps,b=after.parameterGaps](ProjectDraft& d,bool f){d.parameterGaps=f?b:a;},sizeof(DraftChange)+(before.parameterGaps.size()+after.parameterGaps.size())*sizeof(ParameterGap)});
     if(before.assetUses!=after.assetUses)result.changes.push_back({[a=before.assetUses,b=after.assetUses](ProjectDraft& d,bool f){d.assetUses=f?b:a;},sizeof(DraftChange)+(before.assetUses.size()+after.assetUses.size())*sizeof(Assets::Use)});
     if(before.file!=after.file)result.changes.push_back({[a=before.file,b=after.file](ProjectDraft& d,bool f){d.file=f?b:a;},sizeof(DraftChange)});
     if(before.extensions!=after.extensions)result.changes.push_back({[a=before.extensions,b=after.extensions](ProjectDraft& d,bool f){d.extensions=f?b:a;},sizeof(DraftChange)});
@@ -830,12 +839,13 @@ void EditLayer(ProjectDraft& draft,const std::string& action,const std::string& 
         identity.id="layer-"+std::to_string(n);identity.name=l.name="New layer";
         for(auto& d:identity.defects)d.id=identity.id+"-"+d.id;
         layers.push_back(std::move(l));ids.push_back(std::move(identity));
+        const auto gaps=draft.parameterGaps;for(auto gap:gaps)if(gap.layerId==previous.back().id){gap.layerId=ids.back().id;draft.parameterGaps.push_back(std::move(gap));}
         const auto prefix="/layers/"+std::to_string(previous.size()-1)+"/",replacement="/layers/"+std::to_string(previous.size())+"/";auto annotations=draft.extensions;for(const auto& [path,value]:annotations)if(path.starts_with(prefix))draft.extensions[replacement+path.substr(prefix.size())]=value;
         const auto fields=draft.profileFields;for(const auto& path:fields)if(path.starts_with(prefix))draft.profileFields.insert(replacement+path.substr(prefix.size()));
     }else {
         const auto it=std::find_if(ids.begin(),ids.end(),[&](const auto& i){return i.id==id;});
         if(it==ids.end())throw std::invalid_argument("Unknown layer_id");const auto at=it-ids.begin();
-        if(action=="remove"){if(layers.size()==1)throw std::invalid_argument("Cannot remove last layer");layers.erase(layers.begin()+at);ids.erase(it);}
+        if(action=="remove"){if(layers.size()==1)throw std::invalid_argument("Cannot remove last layer");layers.erase(layers.begin()+at);ids.erase(it);std::erase_if(draft.parameterGaps,[&](const auto& g){return g.layerId==id;});}
         else if(action=="move"){if(index<0 || index>=int(layers.size()))throw std::invalid_argument("Invalid layer index");auto l=std::move(layers[at]);auto identity=std::move(ids[at]);layers.erase(layers.begin()+at);ids.erase(ids.begin()+at);layers.insert(layers.begin()+index,std::move(l));ids.insert(ids.begin()+index,std::move(identity));}
         else throw std::invalid_argument("Unknown layer action");
         ReindexExtensions(draft,previous,interfaces);

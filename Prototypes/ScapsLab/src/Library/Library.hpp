@@ -12,6 +12,7 @@ struct BandgapTemperature {double Eg0_eV=1.17,alpha_eV_K=4.73e-4,beta_K=636;};
 struct EffectiveMass {double electronRatio=1,holeRatio=1;};
 struct Material {
     scaps_core::MaterialParams values;
+    std::vector<std::string> missingParameters;
     double Nd_m3=0,Na_m3=0,radiative_cm3_s=0,auger_n_cm6_s=0,auger_p_cm6_s=0;
     scaps_core::AbsorptionModel absorption;
     std::optional<BandgapTemperature> bandgapTemperature;
@@ -23,12 +24,14 @@ struct Interface {std::vector<scaps_core::ProjectInterfaceDefect> defects;bool r
 struct Contact {scaps_core::ProjectContact value;std::optional<double> reflectance;};
 struct Illumination {scaps_core::ProjectIllumination value;};
 struct Optical {scaps_core::AbsorptionModel absorption;std::vector<std::array<double,3>> refractiveIndex;};
-struct Layer {scaps_core::ProjectLayer value;};
-struct Device {scaps_core::DeviceProject value;DeviceClassification classification;};
+struct Layer {scaps_core::ProjectLayer value;std::vector<std::string> missingParameters;};
+struct Device {scaps_core::DeviceProject value;DeviceClassification classification;std::shared_ptr<const ProjectDraft> snapshot;};
+std::shared_ptr<const ProjectDraft> ResolveDevice(const Device&);
 using Payload=std::variant<Material,Defect,Profile,Interface,Contact,Illumination,Optical,Layer,Device>;
 using Catalog=Assets::Library<Payload>;
 using Revision=Assets::Revision<Payload>;
 using RevisionRef=std::shared_ptr<const Revision>;
+inline constexpr const char* RequiredLayerParameters[]={"thickness_m","material.T_ref_K","material.Eg_eV","material.chi_eV","material.eps_r","material.Nc_ref_m3","material.Nv_ref_m3","material.mu_n_m2_V_s","material.mu_p_m2_V_s","material.vth_n_ref_m_s","material.vth_p_ref_m_s","doping.Nd_m3","doping.Na_m3","recombination.radiative_cm3_s","recombination.auger_n_cm6_s","recombination.auger_p_cm6_s"};
 const char* Kind(const Payload&);
 void ValidatePayload(const Payload&);
 void ValidateRevision(const Revision&);
@@ -39,6 +42,7 @@ Payload FromCarrier(const std::string& kind,const scaps_core::DeviceProject&,con
 struct Target {std::string layerId;int interfaceAfter=-1;bool rightContact=false;bool appendLayer=false;std::string deviceId,defectId;std::optional<double> composition;};
 std::shared_ptr<const ProjectDraft> Apply(const ProjectDraft&,const Revision&,const std::string& libraryId,const Target&,Assets::UsePolicy=Assets::UsePolicy::Copy);
 std::vector<Assets::Usage> Usages(const std::string& project,const std::vector<std::pair<std::string,std::shared_ptr<const ProjectDraft>>>& devices);
+std::shared_ptr<const ProjectDraft> Compose(const State&,const std::vector<Assets::Reference>&,const std::string&,const scaps_core::ProjectContact&,const scaps_core::ProjectContact&);
 bool UpdateAvailable(const Assets::Use&,const Catalog&);
 struct Difference {std::string path,unit;double before=0,after=0;std::string beforeText,afterText;};
 std::vector<Difference> Compare(const Payload&,const Payload&);

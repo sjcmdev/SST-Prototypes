@@ -35,6 +35,7 @@ public:
     std::vector<std::pair<std::string,std::shared_ptr<const ProjectDraft>>> devices;
     std::vector<DeviceUpdate> updates;
     RevisionRef selected;
+    std::vector<Difference> comparison;
     std::string device,message,errorCode;
     bool mutated=false,saved=false,wroteFile=false;
     std::string GetName() const override {return "Asset library";}
@@ -42,7 +43,26 @@ public:
     void Execute(JobContext& ctx) override try {
         ctx.ThrowIfCancellationRequested();ctx.SetStage("Asset library");const auto& r=*request;
         auto next=std::make_shared<State>(*before);
-        if(r.action==Action::Inspect){const auto& c=Get(*next,r.libraryId).catalog;if(!r.itemId.empty())selected=c.Find(r.itemId,r.version);message="Library inspected";}
+        if(r.action==Action::Compare) {
+            auto refs=r.layers;if(refs.empty())refs.push_back({r.libraryId,r.itemId,r.version});
+            for(const auto& ref:refs){const auto& c=Get(*next,ref.libraryId).catalog;const auto before=c.Find(ref.itemId,ref.version),latest=c.Find(ref.itemId);for(auto delta:Compare(*before->payload,*latest->payload)){delta.path=ref.libraryId+"/"+ref.itemId+"/"+delta.path;comparison.push_back(std::move(delta));}}message="Revision comparison ready";
+        }
+        else if(r.action==Action::SaveDevice) {
+            Assets::Require(bool(input),"No current device");auto& c=Get(*next,r.libraryId).catalog;auto meta=r.metadata;
+            Assets::Require(!meta.name.empty(),"Device name is required");RevisionRef previous;
+            for(const auto& [id,h]:c.Items())if(h.back()->meta.name==meta.name && std::holds_alternative<Device>(*h.back()->payload)){Assets::Require(!previous,"Ambiguous device name; rename the library items");previous=h.back();}
+            if(previous){auto preserved=previous->meta;preserved.name=meta.name;preserved.tags=meta.tags;preserved.description=meta.description;meta=std::move(preserved);}
+            else if(meta.id.empty()){unsigned n=1;do{meta.id="device-"+std::to_string(n++);}while(c.Items().contains(meta.id));}
+            meta.changeNote=previous?"Saved current device as a new revision":"Saved current device";
+            auto payload=std::make_shared<const Payload>(Device{input->project,input->classification,input});ValidateRevision({meta,1,payload});
+            selected=previous?c.Revise(meta,payload,previous->version):c.Create(meta,payload);mutated=true;message="Device saved to library";
+        }
+        else if(r.action==Action::NewDevice) {
+            const auto item=Get(*next,r.libraryId).catalog.Find(r.itemId,r.version);
+            Assets::Require(std::holds_alternative<Device>(*item->payload),"Choose a Device item");auto named=std::make_shared<ProjectDraft>(*Apply(*(input?input:DraftFromProject(scaps_core::make_default_device_project())),*item,r.libraryId,{},Assets::UsePolicy::Copy));named->project.case_id=item->meta.name;edited=std::move(named);message="Device created from library";
+        }
+        else if(r.action==Action::ComposeDevice){edited=Compose(*next,r.layers,r.metadata.name,r.leftContact,r.rightContact);message="Device composed from layers";}
+        else if(r.action==Action::Inspect){const auto& c=Get(*next,r.libraryId).catalog;if(!r.itemId.empty())selected=c.Find(r.itemId,r.version);message="Library inspected";}
         else if(r.action==Action::CreateLibrary){Assets::Require(Assets::ValidId(r.libraryId),"Invalid library ID");Assets::Require(r.scope!=Assets::Scope::Builtin,"Built-in scope is reserved for shipped content");if(next->libraries.contains(r.libraryId))throw Assets::Error(Assets::ErrorCode::Conflict,"Library already exists");next->libraries.emplace(r.libraryId,Mounted{Empty(r.libraryId,r.metadata.name,r.scope),{}});mutated=true;}
         else if(r.action==Action::Mount){
             std::vector<std::filesystem::path> files;
@@ -90,10 +110,12 @@ std::pair<std::string,std::shared_ptr<const ProjectDraft>> Session::Poll(JobSyst
     if(*status!=JobStatus::Completed && !(done->wroteFile && done->after)){errorCode=*status==JobStatus::Cancelled?"cancelled":"operation_failed";message=*status==JobStatus::Cancelled?"Asset operation cancelled":snapshot?snapshot->errorMessage:"Asset operation failed";return {};}
     if(!errorCode.empty())return {};
     if(done->after)state=done->after;if(done->previewOut)preview=done->previewOut;if(done->selected)selected=done->selected;
+    if(done->request->action==Action::Compare)comparison=std::move(done->comparison);
     if(done->request->action==Action::WhereUsed)whereUsed=std::move(done->used);
     if(done->request->action==Action::CommitImport)preview.reset();
-    if(done->mutated){dirty.insert(done->request->libraryId);undo.SetLimits(100,8u<<20);(void)undo.PushExecuted(std::make_unique<CatalogEdit>(*this,done->before,state,done->request->libraryId));}
+    if(done->mutated){dirty.insert(done->request->libraryId);undo.SetLimits(100,8u<<20);auto edit=std::make_unique<CatalogEdit>(*this,done->before,state,done->request->libraryId);if(done->request->action==Action::SaveDevice)completedEdit=std::move(edit);else (void)undo.PushExecuted(std::move(edit));}
     if(done->saved)dirty.erase(done->request->libraryId);
+    createdDevice=done->request->action==Action::NewDevice || done->request->action==Action::ComposeDevice;
     updates=std::move(done->updates);
     editBase=std::move(done->input);return {std::move(done->device),std::move(done->edited)};
 }

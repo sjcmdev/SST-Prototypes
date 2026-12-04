@@ -39,6 +39,13 @@ class Session:
     def library(self, action='inspect', **request):
         """Typed asset operations through the same Core command/job path as the GUI.
 
+        save_device(metadata={"name": ..., "tags": [...], "description": ...})
+        captures the current device; the same name creates a revision.
+        new_device(library_id=..., item_id=..., version=...) copies a Device.
+        compose_device(layers=[{"library_id": ..., "item_id": ..., "version": ...}],
+                       left_contact={...}, right_contact={...}) copies ordered Layers.
+        Contacts use phi_m_eV, Sn_m_s, Sp_m_s and flat_band; ".inf" means infinite velocity.
+        Each mutation is one Undo (execute with operation="undo").
         Payload fields use device_project v1 units. include_data=True returns a
         selected payload; default inspection returns lightweight metadata only.
         """

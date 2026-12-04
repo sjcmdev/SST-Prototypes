@@ -102,7 +102,8 @@ public:
             if(!meta || !w.commands->SetMenu(id,*path?path:meta.Value().menuPath,meta.Value().shortcut,std::move(enabled))) throw std::runtime_error("Cannot configure menu");
         };
         menu("scapslab.file.new","File/New",[&w]{w.newTemplate.clear();w.fileAction="new";},"Ctrl+N, Ctrl+P",idle);
-        menu("scapslab.device.new","File/New device",[&w]{(void)w.Exec(Cmd::AddDevice::With());},"Ctrl+N, Ctrl+F",idle);
+        menu("scapslab.device.new","File/New device",[&w]{w.openDevicePicker=true;},"Ctrl+N, Ctrl+F",idle);
+        menu("scapslab.device.save_template","File/Save device to library",[&w]{w.openSaveDevice=true;},"",idle);
         menu("scapslab.tree.new_group","Edit/New device group",[&w]{w.focusView=0;w.createDeviceGroup=true;},"Ctrl+N, Ctrl+D",idle);
         menu("scapslab.file.save_all","File/Save all",[&w]{w.fileAction="save";},"Ctrl+Alt+S",idle);
         menu("scapslab.tree.focus","View/Focus project tree",[&w]{w.focusView=0;},"Ctrl+Shift+E");

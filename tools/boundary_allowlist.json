@@ -9800,6 +9800,114 @@
       "sha256": "057be08d636609e4d51d3fc75bb4e71df0e0cc17044571f0587b2e8c6e438612",
       "count": 2,
       "reason": "Python formula binding edge: extract the Python exception message without a traceback for the native editor; no C++ data transport."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Io.hpp",
+      "rule": "text-yaml",
+      "line": 15,
+      "code": "inline nlohmann::json FromYaml(const YAML::Node &n) {",
+      "sha256": "6e2f2aa682e0de0580ede52f9641d75cfa27de60735d2f4ba2a69ca458e00748",
+      "count": 1,
+      "reason": "Project/library disk file codec; shared YAML helpers moved from Workflow. Runtime payloads remain typed."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Io.hpp",
+      "rule": "text-yaml",
+      "line": 27,
+      "code": "inline YAML::Node ToYaml(const nlohmann::json &j) {",
+      "sha256": "05baa0ee57fe413cad9fb0b980e43424b62cfdfd940ae6184d129e42830c7368",
+      "count": 1,
+      "reason": "Project/library disk file codec; shared YAML helpers moved from Workflow. Runtime payloads remain typed."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Io.hpp",
+      "rule": "text-yaml",
+      "line": 28,
+      "code": "if (j.is_object()) { YAML::Node n(YAML::NodeType::Map); for (auto it=j.begin();it!=j.end();++it) n[it.key()]=ToYaml(it.value()); return n; }",
+      "sha256": "2d9f4e69142f334331842548c4bec1039d62c02528d0414a8fc174ff17be9449",
+      "count": 1,
+      "reason": "Project/library disk file codec; shared YAML helpers moved from Workflow. Runtime payloads remain typed."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Io.hpp",
+      "rule": "text-yaml",
+      "line": 29,
+      "code": "if (j.is_array()) { YAML::Node n(YAML::NodeType::Sequence); for (const auto &v:j) n.push_back(ToYaml(v)); return n; }",
+      "sha256": "1653f7e0bdfed27ecc58f46d33f81dfa540937358e84aa1ddbd8950634b94ebc",
+      "count": 1,
+      "reason": "Project/library disk file codec; shared YAML helpers moved from Workflow. Runtime payloads remain typed."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Io.hpp",
+      "rule": "text-yaml",
+      "line": 30,
+      "code": "if (j.is_null()) return YAML::Node(YAML::NodeType::Null);",
+      "sha256": "3ca2f64a2b9f3a4ce7b9abd0b6286f82c28d310e55e889d2534e0809bb43b627",
+      "count": 1,
+      "reason": "Project/library disk file codec; shared YAML helpers moved from Workflow. Runtime payloads remain typed."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Io.hpp",
+      "rule": "text-yaml",
+      "line": 31,
+      "code": "if (j.is_string()) { const auto s=j.get<std::string>(); YAML::Node n(s);",
+      "sha256": "cb24e7ad77a6d1d42b07f93724d20209873a8d88ebb7fae64cd29b863681bb9b",
+      "count": 1,
+      "reason": "Project/library disk file codec; shared YAML helpers moved from Workflow. Runtime payloads remain typed."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Io.hpp",
+      "rule": "text-yaml",
+      "line": 33,
+      "code": "if(j.is_boolean())return YAML::Node(j.get<bool>());",
+      "sha256": "7ab3539ddf895e589b1112b63308399570b2e8c50492ce0d2ffbb469c6ef7ca7",
+      "count": 1,
+      "reason": "Project/library disk file codec; shared YAML helpers moved from Workflow. Runtime payloads remain typed."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Io.hpp",
+      "rule": "text-yaml",
+      "line": 34,
+      "code": "if(j.is_number_integer())return YAML::Node(j.get<std::int64_t>());",
+      "sha256": "12f089d454994376746b7221c5a74e56d4d4d0a63706d27c9ff35633eba5ed62",
+      "count": 1,
+      "reason": "Project/library disk file codec; shared YAML helpers moved from Workflow. Runtime payloads remain typed."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Io.hpp",
+      "rule": "text-yaml",
+      "line": 35,
+      "code": "if(j.is_number_unsigned())return YAML::Node(j.get<std::uint64_t>());",
+      "sha256": "806ce8ba7acecfe053415d2aab84e7fd968ee86799b4dcd82a4baa2939107d36",
+      "count": 1,
+      "reason": "Project/library disk file codec; shared YAML helpers moved from Workflow. Runtime payloads remain typed."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Io.hpp",
+      "rule": "text-yaml",
+      "line": 36,
+      "code": "YAML::Node n(j.get<double>());n.SetTag(\"tag:yaml.org,2002:float\");return n;",
+      "sha256": "685060eb67157460c8e189daa6227b80bf8a81e087efaa0b19359a68cf79e850",
+      "count": 1,
+      "reason": "Project/library disk file codec; shared YAML helpers moved from Workflow. Runtime payloads remain typed."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Io.hpp",
+      "rule": "text-number",
+      "line": 23,
+      "code": "try { std::size_t used; const auto v=std::stoll(s,&used); if(used==s.size()) return v; } catch (...) {}",
+      "sha256": "87938bb60e43d4c635d718264171eedfa11f1791dde366b2ea66b80143df89e2",
+      "count": 1,
+      "reason": "Project/library disk file codec; shared YAML helpers moved from Workflow. Runtime payloads remain typed."
+    },
+    {
+      "file": "Prototypes/ScapsLab/src/Io.hpp",
+      "rule": "text-number",
+      "line": 24,
+      "code": "try { std::size_t used; const double v=std::stod(s,&used); if (used==s.size() && std::isfinite(v)) return v; } catch (...) {}",
+      "sha256": "5b837a5f781e2277e013edc84d5df19bca486f388b5488e0e17d3cfa284a4f2c",
+      "count": 1,
+      "reason": "Project/library disk file codec; shared YAML helpers moved from Workflow. Runtime payloads remain typed."
     }
   ],
   "scan": [

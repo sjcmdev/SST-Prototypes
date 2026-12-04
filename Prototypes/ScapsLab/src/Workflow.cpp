@@ -38,29 +38,8 @@
 #include <exception>
 namespace SST::ScapsLab {
 namespace {
-Json FromYaml(const YAML::Node &n) {
-    if (n.IsNull()) return nullptr;
-    if (n.IsSequence()) { auto a=Json::array(); for (const auto &v:n) a.push_back(FromYaml(v)); return a; }
-    if (n.IsMap()) { auto o=Json::object(); for (const auto &v:n) o[v.first.as<std::string>()]=FromYaml(v.second); return o; }
-    const auto s=n.Scalar();
-    if (n.Tag()=="!" || n.Tag()=="tag:yaml.org,2002:str") return s;
-    if (s=="true") return true;
-    if (s=="false") return false;
-    try { std::size_t used; const auto v=std::stoll(s,&used); if(used==s.size()) return v; } catch (...) {}
-    try { std::size_t used; const double v=std::stod(s,&used); if (used==s.size() && std::isfinite(v)) return v; } catch (...) {}
-    return s;
-}
-YAML::Node ToYaml(const Json &j) {
-    if (j.is_object()) { YAML::Node n(YAML::NodeType::Map); for (auto it=j.begin();it!=j.end();++it) n[it.key()]=ToYaml(it.value()); return n; }
-    if (j.is_array()) { YAML::Node n(YAML::NodeType::Sequence); for (const auto &v:j) n.push_back(ToYaml(v)); return n; }
-    if (j.is_null()) return YAML::Node(YAML::NodeType::Null);
-    if (j.is_string()) { const auto s=j.get<std::string>(); YAML::Node n(s);
-        if (s!=".inf" && s!="-.inf" && s!=".nan") n.SetTag("tag:yaml.org,2002:str"); return n; }
-    if(j.is_boolean())return YAML::Node(j.get<bool>());
-    if(j.is_number_integer())return YAML::Node(j.get<std::int64_t>());
-    if(j.is_number_unsigned())return YAML::Node(j.get<std::uint64_t>());
-    YAML::Node n(j.get<double>());n.SetTag("tag:yaml.org,2002:float");return n;
-}
+using Io::FromYaml;
+using Io::ToYaml;
 std::string Text(const Json &j) { YAML::Emitter e; e.SetDoublePrecision(17); e << ToYaml(j); if (!e.good()) throw std::runtime_error(e.GetLastError()); return e.c_str(); }
 void SaveText(const std::filesystem::path &p,const std::string &text) {
     std::string error; if (!Io::Save(p,text,error)) throw std::runtime_error(error);
@@ -1354,7 +1333,7 @@ void Workflow::StartOperation(const Json &r,const std::string &id,Ref<const Proj
             return;
         }
     }
-    if(operation=="run" || operation=="band" || operation=="cv" || operation=="cf" || operation=="qe" || operation=="dlcp" || operation=="single_shot" || operation=="run_batch" || operation=="quick_sweep")Library::ValidateLinks(*Device(id).draft,*library.state);
+    if(operation=="run" || operation=="band" || operation=="cv" || operation=="cf" || operation=="qe" || operation=="dlcp" || operation=="single_shot" || operation=="run_batch" || operation=="quick_sweep" || operation=="dlts" || operation=="laplace_dlts" || operation=="capture_dlts" || operation=="optical_dlts")Library::ValidateLinks(*Device(id).draft,*library.state);
     auto &d=Device(id);auto &L=LaneOf(id);if(L.active) throw std::invalid_argument("A job is still active on this device");L.pending=CreateRef<Operation>(d.draft,r);auto &pending=L.pending;pending->jsonResponse=!lightResponse;const std::string op0=r.at("operation");if(op0=="edit"){pending->draft=edit?std::move(edit):ReadDraftEdit(d.draft.get(),r);pending->request.erase("document");pending->request.erase("patch");pending->request.erase("pointer_set");}if(op0=="export_dlcp")pending->dlcpInput=dlcp?std::move(dlcp):d.acResults.get("dlcp");else if(op0=="export_ac" && r.contains("kind") && r.at("kind").is_string())pending->acInput=d.acResults.get(r.at("kind").get<std::string>());if(op0.find("batch")!=std::string::npos || op0.starts_with("export_") || op0=="send_to_plotlab")pending->batchInput=d.batchResult.typed();pending->batch=batch?std::move(batch):r.contains("spec")?ReadBatchDraft(r.at("spec")):d.batch;pending->recorder=recorder?std::move(recorder):r.contains("columns")?ReadRecorderDraft(r.at("columns")):d.recorder;
     const std::string op=r.at("operation");
     if(!detailRun.empty()){pending->draft=std::move(edit);pending->detailRun=std::move(detailRun);}
@@ -1995,7 +1974,9 @@ void Workflow::FinishOperation(Lane &L) {
     if(snapshot->status==JobStatus::Completed && !dropped) {
         if(op=="project_new" || op=="project_load" || op=="load") {
             SetWorkspace(pending->workspace,true,&pending->loaded,&pending->loadedDrafts);for(auto &device:project.devices) device->undo.Clear();projectUndo.Clear();projectDirty=false;preferProjectUndo=false;
-            library.state=pending->assetState?pending->assetState:Library::Builtins();library.browser=pending->assetBrowser;library.dirty.clear();library.undo.Clear();library.preview.reset();library.selected.reset();
+            auto catalogs=std::make_shared<Library::State>(*(pending->assetState?pending->assetState:Library::Builtins()));
+            if(op=="project_new")for(const auto& [id,mounted]:library.state->libraries)if(mounted.catalog.scope==Assets::Scope::User || mounted.catalog.scope==Assets::Scope::Shared)catalogs->libraries.insert_or_assign(id,mounted);
+            library.state=std::move(catalogs);library.browser=pending->assetBrowser;library.dirty.clear();library.undo.Clear();library.preview.reset();library.selected.reset();
             library.drafts=pending->assetDrafts?pending->assetDrafts:std::make_shared<const Library::DraftMap>();
             ++epoch;path=op=="project_new"?std::string{}:pending->request.at("path").get<std::string>();
             if(op!="project_new" && std::filesystem::path(path).extension()!=".scapslab") {path=std::filesystem::path(path).replace_extension(".scapslab").string();projectDirty=true;}

@@ -540,3 +540,22 @@ assert profile_session.execute({'operation':'redo'})['ok']
 report = profile_session.tutorial_start('load-grading-profile', mode='verify')
 assert report['ok'], report
 print('slprof1 Python command/job profiles, preview, Undo/Redo and tutorial verify PASS', flush=True)
+
+
+library_session = scapslab.Session(ui_document)
+metadata = dict(name='Headless device template', tags=['headless-template'], description='Owner snapshot')
+saved = library_session.library('save_device', library_id='project', metadata=metadata)
+assert saved['ok'] and saved['selected']['kind'] == 'device', saved
+item_id = saved['selected']['id']
+created = library_session.library('new_device', library_id='project', item_id=item_id, version=1)
+assert created['ok'], created
+revised = library_session.library('save_device', library_id='project', metadata=metadata)
+assert revised['ok'] and revised['selected']['id'] == item_id and revised['selected']['version'] == 2, revised
+compared = library_session.library('compare', library_id='project', item_id=item_id, version=1)
+assert compared['ok'] and 'comparison' in compared, compared
+composed = library_session.library('compose_device',
+    layers=[dict(library_id='sst-examples', item_id='si-layer', version=1)] * 3,
+    left_contact=dict(flat_band=False, phi_m_eV=4.8, Sn_m_s='.inf'))
+assert composed['ok'], composed
+assert library_session.execute(dict(operation='undo'))['ok']
+print('sldev1 Python save/revision/new/compare/compose/Undo PASS', flush=True)

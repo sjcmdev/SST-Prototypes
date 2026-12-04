@@ -42,7 +42,9 @@ Assets::Metadata ReadMeta(const Node& n) {
 }
 Node RevisionNode(const Revision& revision) {
     auto n=MetaNode(revision.meta);n["version"]=revision.version;const auto& payload=*revision.payload;n["kind"]=Kind(payload);n["data"]=scaps_core::device_project_to_node(Carrier(payload));
-    if(const auto* d=std::get_if<Device>(&payload)){if(!d->classification.type.empty())n["device_type"]=d->classification.type;if(!d->classification.tags.empty())n["device_tags"]=d->classification.tags;}
+    if(const auto* d=std::get_if<Device>(&payload)){if(d->snapshot)n["data"]=Io::ToYaml(DraftDocument(*ResolveDevice(*d)));if(!d->classification.type.empty())n["device_type"]=d->classification.type;if(!d->classification.tags.empty())n["device_tags"]=d->classification.tags;}
+    if(const auto* l=std::get_if<Layer>(&payload))n["missing_parameters"]=l->missingParameters;
+    if(const auto* m=std::get_if<Material>(&payload))n["missing_parameters"]=m->missingParameters;
     if(const auto* p=std::get_if<Profile>(&payload))n["profile_target"]=p->target;
     if(const auto* p=std::get_if<Interface>(&payload))if(p->referenceReviewRequired)n["interface_reference_review_required"]=true;
     if(const auto* m=std::get_if<Material>(&payload)) {
@@ -59,7 +61,19 @@ RevisionRef ReadRevision(const Node& n,int schema,const std::filesystem::path& d
     if(kind=="interface" && data["interface_defects"])for(auto d:data["interface_defects"]){const auto reference=d["energy_reference"];if(reference){const auto text=reference.as<std::string>();if(text=="relative_to_Ec" || text=="relative_to_Ev"){d["energy_reference"]=text=="relative_to_Ec"?4:3;review=true;r.meta.description+=" Interface reference uses SCAPS code "+std::string(text=="relative_to_Ec"?"4 (lower conduction edge)":"3 (higher valence edge)")+"; derive and confirm this convention before use.";}}if(Get<std::string>(d,"density_convention")=="total")d["density_convention"]="integrated_sheet";}
     auto p=scaps_core::device_project_from_node(data,dir);
     auto payload=FromCarrier(kind,p,nullptr,Get<std::string>(n,"profile_target","Na_m3"));
-    if(auto* d=std::get_if<Device>(&payload)){d->classification.type=Get<std::string>(n,"device_type");if(n["device_tags"])d->classification.tags=n["device_tags"].as<std::vector<std::string>>();}
+    if(auto* d=std::get_if<Device>(&payload)){d->snapshot=DraftFromDocument(Io::FromYaml(data));d->value=d->snapshot->project;d->classification=d->snapshot->classification;d->classification.type=Get<std::string>(n,"device_type",d->classification.type);if(n["device_tags"])d->classification.tags=n["device_tags"].as<std::vector<std::string>>();}
+    std::vector<std::string>* missing=nullptr;
+    if(auto* layer=std::get_if<Layer>(&payload))missing=&layer->missingParameters;
+    if(auto* material=std::get_if<Material>(&payload))missing=&material->missingParameters;
+    if(missing) {
+        if(n["missing_parameters"]) *missing=n["missing_parameters"].as<std::vector<std::string>>();
+        if(r.meta.provenance.source=="paper" || std::find(r.meta.tags.begin(),r.meta.tags.end(),"partial-sourced-payload")!=r.meta.tags.end())for(const auto* path:RequiredLayerParameters) {
+            if(kind=="material" && std::string_view(path)=="thickness_m")continue;
+            const auto present=[&]{Node value=YAML::Clone(data["layers"][0]);std::string key=path;std::size_t start=0;
+                do{const auto dot=key.find('.',start);const auto part=key.substr(start,dot==key.npos?key.npos:dot-start);if(!value.IsMap() || !value[part])return false;value.reset(value[part]);if(dot==key.npos)return true;start=dot+1;}while(true);};
+            if(!present() && std::find(missing->begin(),missing->end(),path)==missing->end())missing->push_back(path);
+        }
+    }
     if(auto* interface=std::get_if<Interface>(&payload))interface->referenceReviewRequired=review;
     if(auto* m=std::get_if<Material>(&payload)){
         if(const auto a=n["bandgap_temperature"]){Assets::Require(Get<std::string>(a,"model")=="varshni","Unsupported temperature law");m->bandgapTemperature=BandgapTemperature{a["Eg0_eV"].as<double>(),a["alpha_eV_K"].as<double>(),a["beta_K"].as<double>()};}

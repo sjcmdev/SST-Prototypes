@@ -6,7 +6,7 @@ void Workflow::LibraryTyped(std::shared_ptr<const Library::Request> request) {
     if(ReplacingProject())throw Assets::Error(Assets::ErrorCode::Conflict,"Wait for the project to finish loading");
     std::vector<std::pair<std::string,std::shared_ptr<const ProjectDraft>>> devices;
     for(const auto& d:project.devices)devices.emplace_back(d->id,d->draft);
-    const bool applying=request->action==Library::Action::Apply || request->action==Library::Action::Refresh;
+    const bool applying=request->action==Library::Action::SaveDevice || request->action==Library::Action::Apply || request->action==Library::Action::Refresh || request->action==Library::Action::NewDevice || request->action==Library::Action::ComposeDevice;
     if(applying && EditDraft())throw Assets::Error(Assets::ErrorCode::Conflict,"Wait for the pending device edit");
     const auto device=request->target.deviceId.empty()?project.active_device:request->target.deviceId;RequireDevice(device);
     if(applying && DeviceRunning(device))throw Assets::Error(Assets::ErrorCode::Conflict,"Wait for the destination device operation");
@@ -25,11 +25,13 @@ void Workflow::RefreshLinkedAssets() {
 void Workflow::PollLibrary() {
     const bool running=library.Busy();auto [device,draft]=library.Poll(*jobs);if(!running || library.Busy())return;
     status=library.message;
+    if(library.completedEdit && projectUndo.PushExecuted(std::move(library.completedEdit)))preferProjectUndo=true;
     if(!library.errorCode.empty()) {response={{"ok",false},{"error",{{"code",library.errorCode},{"message",library.message}}}};return;}
     if(draft) {
         if(!HasDevice(device) || DeviceRunning(device) || Device(device).draft!=library.editBase){library.errorCode="conflict";library.message="Destination changed while applying the asset; apply it again";status=library.message;response={{"ok",false},{"error",{{"code",library.errorCode},{"message",library.message}}}};return;}
         // The normal edit job owns validation, document events and the delta undo step.
-        StartOperation({{"operation","edit"}},device,std::move(draft));
+        if(library.createdDevice)DeviceOp({{"operation","device_add"}},std::move(draft));
+        else StartOperation({{"operation","edit"}},device,std::move(draft));
     }else response={{"ok",true},{"error",nullptr}};
     for(const auto& update:library.updates) {
         if(HasDevice(update.device) && !DeviceRunning(update.device) && Device(update.device).draft==update.before)StartOperation({{"operation","edit"}},update.device,update.after);

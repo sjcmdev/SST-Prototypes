@@ -5,6 +5,8 @@
 #include "Core/App/Application.hpp"
 #include "Core/Presentation/EditorLayer.hpp"
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
+#include "Core/Events/EditorUiEvents.hpp"
+#include "Core/App/UiConfig.hpp"
 #include "Panel.hpp"
 #include "PlotUi.hpp"
 #include "Vendor/ImGuiNotify/win32Example/fonts/IconsFontAwesome6.h"
@@ -68,6 +70,16 @@ struct Fixture {
     void Shot(ImGuiTestContext* ctx) {Show(ctx,4);Click(ctx,"Single shot");Idle(ctx);IM_CHECK(!w->Current().runs->empty());}
     Ref<const sst::plotlab::GraphSnapshot> Capture(ImGuiTestContext* ctx,const char* title) {auto& s=w->plotSession;s.exportSnapshot.reset();s.activePlot=title;s.activePlotPanel=0;s.exportRequested=true;Wait(ctx,[&]{return bool(s.exportSnapshot);},10);return s.exportSnapshot;}
     void Band(ImGuiTestContext* ctx) {Exec(ctx,Cmd::RecalculateLive::Make(ActionKind::Band));}
+    void Default(ImGuiTestContext* ctx,bool light) {
+        surface=false;auto windows=app.GetEditorLayer().GetWindows();IM_CHECK(bool(windows->LoadLayout(layout)));
+        for(auto& panel:windows->Windows())if(panel->GetTitle()=="Project")panel->SetVisible(true);
+        windows->BuildDefaultDockZones();if(light)ImGui::StyleColorsLight();else app.GetEventBusRef()->PublishNew<EditorUiEvents::AppearancePreviewRequested>(AppearanceConfig{});
+        ctx->Yield(8);bool foundProject=false;for(auto& panel:windows->Windows())if(panel->GetTitle()=="Project"){foundProject=true;auto* nativeWindow=ImGui::FindWindowByName(panel->ImGuiName().c_str());IM_CHECK(nativeWindow!=nullptr);if(nativeWindow){ctx->WindowFocus(nativeWindow->ID);ctx->SetRef(nativeWindow->ID);}}IM_CHECK(foundProject);ctx->Yield(3);
+    }
+    void Popup(ImGuiTestContext* ctx,const char* name){ctx->Yield(4);auto* popup=ImGui::FindWindowByName(name);IM_CHECK(popup && popup->Active);if(popup)ctx->SetRef(popup->ID);}
+    void Input(ImGuiTestContext* ctx,const char* label,const char* value){const auto seed=ctx->GetRef().ID;ctx->ItemInputValue(ImHashStr(label,0,seed),value);ctx->Yield(3);}
+    void PickerCombo(ImGuiTestContext* ctx,const char* label,const char* value){const auto id=ImHashStr("##value",0,ImHashStr(label,0,ctx->GetRef().ID));ctx->ItemClick(id);ctx->Yield(3);IM_CHECK(!GImGui->OpenPopupStack.empty());if(!GImGui->OpenPopupStack.empty() && GImGui->OpenPopupStack.back().Window)ctx->ItemClick(GImGui->OpenPopupStack.back().Window->GetID(value));ctx->Yield(3);}
+    void Screenshot(ImGuiTestContext* ctx,const char* id,bool light){ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"%s-%s.png",id,light?"light":"dark");IM_CHECK(ctx->CaptureScreenshot());}
     void Draw() {if(!surface || !page)return;ImGui::SetNextWindowPos({15,45},ImGuiCond_Always);ImGui::SetNextWindowSize({width,700},ImGuiCond_Always);ImGui::Begin("SL test surface",nullptr,ImGuiWindowFlags_NoDocking|ImGuiWindowFlags_NoSavedSettings);ImGui::LogToBuffer();page->RenderContent();text=GImGui->LogBuffer.c_str();ImGui::LogFinish();ImGui::End();
         if(secondary){ImGui::SetNextWindowPos({650,45},ImGuiCond_Always);ImGui::SetNextWindowSize({700,700},ImGuiCond_Always);ImGui::Begin("SL live plot",nullptr,ImGuiWindowFlags_NoDocking|ImGuiWindowFlags_NoSavedSettings);secondary->RenderContent();ImGui::End();}
     }
@@ -83,6 +95,23 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto* test=IM_REGISTER_TEST(engine,"ScapsLab",name);test->GuiFunc=[f](ImGuiTestContext*){f->Draw();};
         test->TestFunc=[f,body](ImGuiTestContext* ctx){ctx->Yield(10);if(!f->layoutReady){f->layout=f->app.GetEditorLayer().GetWindows()->CaptureLayout();f->layoutReady=true;}f->Reset(ctx);if(!ctx->IsError())body(ctx,*f);f->surface=false;std::ofstream(std::string(ctx->Test->Name)+"-ui.txt")<<f->text;};
     };
+    add("DEV-01_SaveDevice",[](auto* ctx,auto& f){for(bool light:{false,true}){
+        f.Default(ctx,light);Click(ctx,"Save device to library");f.Popup(ctx,"Save device to library###device-save");f.Input(ctx,"Name","Owner CIGS draft");f.Input(ctx,"Tags (comma separated)","CIGS, owner");f.Input(ctx,"Description","Reusable owner stack");f.Screenshot(ctx,"DEV-01-save",light);Click(ctx,"Save device");f.Idle(ctx);IM_CHECK(f.w->library.errorCode.empty());const auto first=f.w->library.selected;IM_CHECK(first && first->meta.name=="Owner CIGS draft");if(!first)return;
+        IM_CHECK_EQ(first->meta.tags.size(),2u);f.Default(ctx,light);Click(ctx,"Save device to library");f.Popup(ctx,"Save device to library###device-save");f.Input(ctx,"Name","Owner CIGS draft");Click(ctx,"Save device");f.Idle(ctx);IM_CHECK_EQ(f.w->library.selected->version,first->version+1);IM_CHECK(f.w->library.selected->meta.tags==first->meta.tags);f.Exec(ctx,Cmd::Undo{});IM_CHECK_EQ(f.w->library.state->libraries.at("user").catalog.Find(first->meta.id)->version,first->version);f.Exec(ctx,Cmd::Redo{});
+    }});
+    add("DEV-02_NewAndTagFilter",[](auto* ctx,auto& f){for(bool light:{false,true}){
+        Library::Request save;save.action=Library::Action::SaveDevice;save.metadata.name="Tagged device";save.metadata.tags={"CIGS-owner"};f.Exec(ctx,Cmd::LibraryOperation::Make(save));const auto source=f.w->Current().draft;const auto count=f.w->project.devices.size();
+        f.Default(ctx,light);Click(ctx,ICON_FA_PLUS " New device");f.Popup(ctx,"New device###device-picker");f.PickerCombo(ctx,"Source","Device templates");f.Input(ctx,"Search","Tagged device");f.PickerCombo(ctx,"Tag","CIGS-owner");
+        ImGuiTestItemList items;ctx->GatherItems(&items,ctx->GetRef());ImGuiID entry=0;for(auto& item:items)if(std::string_view(item.DebugLabel).starts_with("Tagged device  ["))entry=item.ID;IM_CHECK_NE(entry,0u);if(entry)ctx->ItemClick(entry);ctx->Yield(3);f.Screenshot(ctx,"DEV-02-filter",light);Click(ctx,"Create device");f.Idle(ctx);IM_CHECK_EQ(f.w->project.devices.size(),count+1);IM_CHECK(ProjectNumbers(f.w->Current().draft->project)==ProjectNumbers(source->project));IM_CHECK(!f.w->Current().draft->assetUses.empty());f.Exec(ctx,Cmd::Undo{});IM_CHECK_EQ(f.w->project.devices.size(),count);f.Exec(ctx,Cmd::Redo{});
+    }});
+    add("DEV-03_ComposeThreeLayers",[](auto* ctx,auto& f){for(bool light:{false,true}){
+        f.Default(ctx,light);const auto count=f.w->project.devices.size();Click(ctx,ICON_FA_PLUS " New device");f.Popup(ctx,"New device###device-picker");f.PickerCombo(ctx,"Source","Compose from layers");f.Input(ctx,"Search","Silicon layer template");f.PickerCombo(ctx,"Tag","layer");
+        ImGuiTestItemList items;ctx->GatherItems(&items,ctx->GetRef());ImGuiID entry=0;for(auto& item:items)if(std::string_view(item.DebugLabel).starts_with("Silicon layer template  ["))entry=item.ID;IM_CHECK_NE(entry,0u);if(entry)ctx->ItemClick(entry);ctx->Yield(3);for(int i=0;i<3;++i)Click(ctx,"Add layer");f.Screenshot(ctx,"DEV-03-compose",light);Click(ctx,"Create device");f.Idle(ctx);IM_CHECK_EQ(f.w->project.devices.size(),count+1);IM_CHECK_EQ(f.w->Current().draft->layers.size(),3u);IM_CHECK_EQ(f.w->Current().draft->assetUses.size(),3u);IM_CHECK(f.w->Current().draft->layers[0].id!=f.w->Current().draft->layers[1].id);f.Exec(ctx,Cmd::Undo{});IM_CHECK_EQ(f.w->project.devices.size(),count);f.Exec(ctx,Cmd::Redo{});
+    }});
+    add("DEV-04_ReopenWithoutLibrary",[](auto* ctx,auto& f){for(bool light:{false,true}){
+        f.Default(ctx,light);auto state=std::make_shared<Library::State>(*f.w->library.state);auto catalog=Library::Empty("offline-source","Offline source");Assets::Metadata meta;meta.id="device";meta.name="Offline device";const auto d=f.w->Current().draft;catalog.Create(meta,std::make_shared<const Library::Payload>(Library::Device{d->project,d->classification,d}));state->libraries.emplace(catalog.id,Library::Mounted{catalog,{}});f.w->library.state=state;
+        Library::Request r;r.action=Library::Action::NewDevice;r.libraryId="offline-source";r.itemId="device";f.Exec(ctx,Cmd::LibraryOperation::Make(r));const auto expected=ProjectNumbers(f.w->Current().draft->project);state=std::make_shared<Library::State>(*f.w->library.state);state->libraries.erase("offline-source");f.w->library.state=state;const auto file=(std::filesystem::current_path()/(light?"offline-light.scapslab":"offline-dark.scapslab")).string();f.Exec(ctx,Cmd::SaveProject::Make(file,false));f.Exec(ctx,Cmd::LoadProject::Make(file));IM_CHECK(!f.w->library.state->libraries.contains("offline-source"));IM_CHECK(ProjectNumbers(f.w->Current().draft->project)==expected);IM_CHECK_EQ(f.w->Current().draft->assetUses.back().source.libraryId,"offline-source");f.Default(ctx,light);f.Screenshot(ctx,"DEV-04-offline",light);
+    }});
     add("SL_01_DefaultLayout",[](auto* ctx,auto& f){
         auto windows=f.app.GetEditorLayer().GetWindows();windows->BuildDefaultDockZones();ctx->Yield(10);int docked=0;
         for(auto& p:windows->Windows())if(p->IsVisible())if(auto* n=ImGui::FindWindowByName(p->ImGuiName().c_str())){IM_CHECK(n->Viewport==ImGui::GetMainViewport());docked+=n->DockNode!=nullptr;}

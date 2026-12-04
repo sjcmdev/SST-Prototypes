@@ -40,7 +40,7 @@ TEST(ScapsLabExamples,EveryExampleOpensAndComputes) {
 TEST(ScapsLabExamples,GenerateTeachingExamples) {
     const char *out=std::getenv("SCAPSLAB_GEN_EXAMPLES");if(!out) GTEST_SKIP();
     const std::filesystem::path dir=out;
-    const std::string core="D:/SJCM/01_SemiconductorStudio/scaps_core-wt/ui/";
+    const std::string core="D:/SJCM/01_SemiconductorStudio/scaps_core-wt/integ/";
     struct Spec {std::string file,project,name,description,def;Json patch;};
     const std::vector<Spec> specs{
         {"09-cigs-cds-zno-am15.scapslab","CIGS / CdS / ZnO solar cell (AM1.5G)","CIGS solar cell",
