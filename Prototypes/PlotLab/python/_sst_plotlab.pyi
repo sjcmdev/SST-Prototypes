@@ -1,5 +1,6 @@
 """Typed scientific status edge of the embedded PlotLab module."""
 from typing import Any, Literal, TypedDict
+from sst_plotlab.worksheet import Object
 
 class AnalysisStatus:
     @property
@@ -39,6 +40,7 @@ class BatchPlotOptions(TypedDict, total=False):
     preflight_only: bool
 
 class WorksheetSession:
+    def object_command(self, action: Literal["visibility", "move", "kind", "group", "remove", "rename", "add_layer"], objects: list[Object], layer: Object | None = None, before: Object | None = None, visible: bool = True, kind: str = "", group: str | None = None, name: str = "") -> dict[str, Any]: ...
     def template_batch_preview(self, template_file: str, worksheet_id: int, bindings: dict[str, int] = ..., options: dict[str, float] = ...) -> dict[str, Any]: ...
     def template_batch(self, template_file: str, inputs: list[dict[str, Any]], format: str = "png", wait: bool = True, options: BatchPlotOptions = ...) -> dict[str, Any]: ...
     def group_command(self, layer_id: int, request: dict[str, Any]) -> dict[str, Any]: ...

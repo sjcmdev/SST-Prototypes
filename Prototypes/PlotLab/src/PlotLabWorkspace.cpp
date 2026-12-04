@@ -58,7 +58,8 @@ namespace SST::Prototypes::PlotLab
     namespace
     {
         struct MenuCommand { const char* action; const char* name; const char* category; const char* shortcut = ""; };
-        const MenuCommand menuCommands[] = {
+        const std::vector<MenuCommand> menuCommands = [] {
+        std::vector<MenuCommand> commands = {
             {"new", "New Project", "File", "Ctrl+N"}, {"open", "Open...", "File", "Ctrl+O"},
             {"save", "Save", "File", "Ctrl+S"}, {"save_as", "Save As...", "File", "Ctrl+Shift+S"},
             {"copy_page", "Copy Page", "File"}, {"import", "Import...", "File"}, {"reimport", "Re-import...", "File", "Ctrl+4"}, {"export", "Export...", "File"},
@@ -66,20 +67,9 @@ namespace SST::Prototypes::PlotLab
             {"undo", "Undo", "Edit", "Ctrl+Z"}, {"redo", "Redo", "Edit", "Ctrl+Y"},
             {"copy_format", "Copy Format", "Edit", "Ctrl+Shift+C"}, {"paste_format", "Paste Format (all)", "Edit", "Ctrl+Shift+V"},
             {"cut", "Cut", "Edit", "Ctrl+X"}, {"copy", "Copy", "Edit", "Ctrl+C"}, {"paste", "Paste", "Edit", "Ctrl+V"}, {"clear", "Delete", "Edit", "Delete"},
-            {"explorer", "Project Explorer", "View"},
+            {"explorer", "Project Explorer", "View"}, {"object_manager", "Object Manager", "View"}, {"plot_toolbar", "2D Graphs Toolbar", "View"},
             {"python_console", "Python Console", "View"}, {"python_script", "Python Script", "View"}, {"python_history", "History as Python", "View"},
-            {"line", "Line", "Plot"}, {"scatter", "Scatter", "Plot"}, {"line_symbol", "Line + Symbol", "Plot"}, {"column", "Column", "Plot"},
-            {"chart.9", "Horizontal bar", "Plot"},
-            {"chart.10", "Stacked column", "Plot"},
-            {"chart.11", "100% column", "Plot"},
-            {"chart.12", "Stacked bar", "Plot"},
-            {"chart.13", "100% bar", "Plot"},
-            {"chart.14", "Histogram", "Plot"},
-            {"chart.15", "Box", "Plot"},
-            {"chart.16", "Filled area", "Plot"},
-            {"chart.17", "Waterfall", "Plot"},
-            {"chart.18", "Error band", "Plot"},
-            {"map", "Heatmap / 3D gallery...", "Plot"}, {"templates", "Graph templates / batch...", "Graph"},
+            {"add_layer", "Add Layer", "Graph"}, {"map", "Heatmap / 3D gallery...", "Plot"}, {"templates", "Graph templates / batch...", "Graph"},
             {"map_settings", "Map / contour settings...", "Graph"},
             {"layers", "Layers / inset...", "Graph"}, {"uncertainty", "Series / errors...", "Graph"},
             {"analysis", "Fit model / scientific analysis...", "Analysis"},
@@ -98,6 +88,10 @@ namespace SST::Prototypes::PlotLab
             {"rename", "Rename", "Project", "F2"}, {"delete_object", "Delete...", "Project"}, {"activate", "Show / Activate", "Project", "Enter"},
             {"help", "PlotLab Help", "Help"}, {"about", "About PlotLab", "Help"}
         };
+        auto at=std::find_if(commands.begin(),commands.end(),[](const auto& command){return std::string_view(command.action)=="map";});
+        for(const auto& type:plot::PlotTypeCommands)at=commands.insert(at,{type.action,plot::SeriesNames[static_cast<unsigned>(type.kind)],"Plot"})+1;
+        return commands;
+        }();
         class MenuAction final : public ICommand {
             WeakRef<Session> state; CommandID id; Path path;
         public:
@@ -485,6 +479,8 @@ namespace SST::Prototypes::PlotLab
             if (Exists(p, id, 4))
                 Graph(id);
         }
+        ObjectManager();
+        PlotToolbar();
         Dialogs();
         if(!state->workflowPanel)state->workflowPanel=CreateRef<PlotWorkflowPanel>(*state);
         state->workflowPanel->Render();
@@ -505,11 +501,21 @@ namespace SST::Prototypes::PlotLab
         auto* node = ImGui::DockBuilderGetNode(viewport->ID);
         if (layoutReady) return;
         layoutReady = true;
+        auto workspace=state->document->windows.lock();
+        if(workspace && workspace->HasDockZones()) {
+            explorerDock=workspace->ZoneNode(DockZone::Left);contentDock=WindowWorkspace::MainDockId;
+            objectDock=workspace->ZoneNode(DockZone::Right);plotToolbarDock=workspace->ZoneNode(DockZone::Bottom);return;
+        }
         // A stale imgui.ini can hold a split dockspace without a central node: rebuild instead of dereferencing null.
         auto* central = node && node->IsSplitNode() ? ImGui::DockBuilderGetCentralNode(viewport->ID) : nullptr;
-        if (!resetLayoutRequested && central && node->ChildNodes[0]) {
-            explorerDock = node->ChildNodes[0]->ID;
-            contentDock = central->ID;
+        bool savedLayout=state->document->projectSessionRestored;
+        if(workspace)for(const auto& window:workspace->Windows())if(window->GetType().starts_with("hosted."))
+            savedLayout|=ImGui::FindWindowSettingsByID(ImHashStr(window->ImGuiName().c_str()))!=nullptr;
+        if (!resetLayoutRequested && ((node && (central || !node->Windows.empty())) || savedLayout)) {
+            explorerDock = node?(node->IsSplitNode()?node->ChildNodes[0]->ID:node->ID):0;
+            contentDock = central?central->ID:node?node->ID:0;
+            objectDock=plotToolbarDock=0;
+            if(workspace)for(const auto& window:workspace->Windows()) {if(window->GetType()=="hosted.Object Manager")objectDock=window->GetState().dockId;if(window->GetType()=="hosted.2D Graphs Toolbar")plotToolbarDock=window->GetState().dockId;} 
             return;
         }
         SetVisible(true);
@@ -518,6 +524,10 @@ namespace SST::Prototypes::PlotLab
         ImGui::DockBuilderSetNodePos(viewport->ID, viewport->WorkPos);
         ImGui::DockBuilderSetNodeSize(viewport->ID, viewport->WorkSize);
         ImGui::DockBuilderSplitNode(viewport->ID, ImGuiDir_Left, .22f, &explorerDock, &contentDock);
+        ImGuiID main=contentDock;
+        ImGui::DockBuilderSplitNode(main,ImGuiDir_Down,.105f,&plotToolbarDock,&main);
+        ImGui::DockBuilderSplitNode(main,ImGuiDir_Right,.26f,&objectDock,&contentDock);
+        objectManagerOpen=plotToolbarOpen=true;
         ImGui::DockBuilderFinish(viewport->ID);
         layoutRebuilt = true;
         resetLayoutRequested = false;
@@ -557,6 +567,8 @@ namespace SST::Prototypes::PlotLab
     }
     bool WorkspacePanel::ActionEnabled(const std::string& action) const {
         const auto& p = *state->document->project;
+        for(const auto& type:plot::PlotTypeCommands)if(action==type.action)return PlotTypeDisabledReason(type.kind)==nullptr;
+        if(action=="add_layer")return Exists(p,state->selected,4) && !std::get<pl::Graph>(p.object(state->selected).data).layoutLocked;
         if (action == "undo") return state->document->undo->GetUndoDepth() > 0;
         if (action == "redo") return state->document->undo->GetRedoDepth() > 0;
         if (action == "analysis" || action == "global_fit" || action == "extrapolate" || action == "multi_peak") return CurrentSheet()!=0 || (Exists(p,state->selected,4) && !p.children(pl::activeLayer(p,state->selected)).empty());
@@ -580,6 +592,80 @@ namespace SST::Prototypes::PlotLab
         std::sort(files.begin(),files.end());
         for(const auto& file:files) if(ImGui::MenuItem(Path(file.stem()).Utf8().c_str())) Attempt([&]{state->File(FileAction::Open,Path(file));});
         if(files.empty()) ImGui::TextDisabled("No installed examples found.");
+    }
+    const char* WorkspacePanel::PlotTypeDisabledReason(plot::SeriesKind kind) const {
+        const auto& p=*state->document->project;
+        if(const auto sheet=CurrentSheet()) {
+            const auto view=sheetViews.find(sheet);
+            if(view==sheetViews.end() || view->second.columns.empty())return "Select numeric worksheet columns first.";
+            bool hasY=false,hasError=false;
+            for(auto id:view->second.columns) {
+                if(!Exists(p,id,3))return "Select columns from the active worksheet first.";
+                const auto& column=std::get<pl::Column>(p.object(id).data);if(column.values.index()!=0)continue;
+                hasError|=column.role==pl::Role::YError;
+                hasY|=column.role!=pl::Role::X && column.role!=pl::Role::YError && column.role!=pl::Role::XError && column.role!=pl::Role::Label && column.role!=pl::Role::Disregard;
+            }
+            if(!hasY)return "Select a numeric Y column (or an undesignated numeric column) first.";
+            if(kind==plot::SeriesKind::ErrorBand && !hasError)return "Select a Y error column with the Y data for an error band.";
+            if(plot::IsChart(kind) && kind!=plot::SeriesKind::ErrorBand && hasError)return "Use line, scatter, column or error band with uncertainty columns.";
+            return nullptr;
+        }
+        if(!Exists(p,state->selected,4))return "Activate a worksheet or graph first.";
+        const auto layer=pl::activeLayer(p,state->selected);const auto editor=state->plotEditors.find(layer);
+        if(editor==state->plotEditors.end() || editor->second.selected.empty())return "Select a curve in the graph or Object Manager first.";
+        for(const auto& key:editor->second.selected) {
+            const auto id=std::stoull(key);
+            if(!Exists(p,id,6) || p.object(id).parent!=layer)return "Select a curve in the active layer first.";
+            const auto& curve=std::get<pl::Plot>(p.object(id).data);
+            if(plot::IsChart(kind) && kind!=plot::SeriesKind::ErrorBand && (curve.xError || curve.yError || curve.xErrorPlus || curve.yErrorPlus))return "This curve has uncertainty; choose line, scatter, column or error band.";
+            if(kind==plot::SeriesKind::ErrorBand && !curve.yError)return "Error band requires a Y error column.";
+        }
+        return nullptr;
+    }
+    void WorkspacePanel::PlotToolbar() {
+        ImGui::SetNextWindowSize({860,72},ImGuiCond_FirstUseEver);
+        windows.Render("2D Graphs Toolbar",plotToolbarOpen,ImGuiWindowFlags_HorizontalScrollbar,[&] {
+            bool first=true;
+            for(const auto& type:plot::PlotTypeCommands) {
+                if(!first)ImGui::SameLine();first=false;
+                if(plot::PlotTypeButton(type,PlotTypeDisabledReason(type.kind)))Attempt([&] {
+                    const auto result=state->document->commands->Execute(CommandID{"plotlab.ui."+std::string(type.action)});
+                    if(!result)throw std::runtime_error(result.Error().technicalDetails);
+                });
+            }
+            ImGui::SameLine();ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);ImGui::SameLine();
+            const bool enabled=ActionEnabled("add_layer");ImGui::BeginDisabled(!enabled);
+            if(ImGui::Button(ICON_FA_LAYER_GROUP "##add-layer"))Attempt([&]{RunAction("add_layer");});
+            ImGui::EndDisabled();
+            if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s",enabled?"Add Layer (Right Y, linked X)":"Add Layer - activate an unlocked graph first.");
+            ImGui::SameLine();const bool maps=ActionEnabled("map");ImGui::BeginDisabled(!maps);
+            if(ImGui::Button(ICON_FA_CUBE "##gallery"))Attempt([&]{RunAction("map");});ImGui::EndDisabled();
+            if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s",maps?"Heatmap / 3D gallery":"Heatmap / 3D gallery - activate a worksheet to select measured X, Y and Z columns.");
+        },false,plotToolbarDock,layoutRebuilt,PanelKind::Tool,DockZone::Bottom);
+    }
+    void WorkspacePanel::ObjectManager() {
+        auto& doc=*state->document;auto& p=*doc.project;
+        if(Exists(p,state->selected,4))objectGraph=state->selected;
+        if(!Exists(p,objectGraph,4))objectGraph=0;
+        ImGui::SetNextWindowPos({ImGui::GetMainViewport()->WorkPos.x+ImGui::GetMainViewport()->WorkSize.x-290,ImGui::GetMainViewport()->WorkPos.y},ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize({285,430},ImGuiCond_FirstUseEver);
+        windows.Render("Object Manager",objectManagerOpen,0,[&] {
+            if(!objectGraph){ImGui::TextDisabled("Activate a graph to manage its layers and curves.");return;}
+            const auto layer=pl::activeLayer(p,objectGraph);auto& editor=state->plotEditors[layer];
+            editor.layer=layer;editor.layerId=layer;editor.context=pl::describePlotDetails(p,layer);
+            if(!editor.details && !editor.selected.empty() && editor.objectGroup.empty()) {editor.detailsLevel=2;editor.detailsNode=std::stoull(editor.selected.front());}
+            plot::RenderPlotObjectTree(editor);
+            if(editor.layer!=layer && Exists(p,editor.layer,5)) {
+                auto& target=state->plotEditors[editor.layer];
+                target.selected=editor.selected;target.layer=editor.layer;target.detailsLevel=editor.detailsLevel;target.detailsNode=editor.detailsNode;
+                target.objectGroup=editor.objectGroup;target.details=editor.details;target.detailsTargetExplicit=editor.detailsTargetExplicit;
+                target.frameGesture.selected=editor.frameGesture.selected;editor.frameGesture.selected=false;
+                editor.selected.clear();editor.details=false;
+            }
+            ApplyPlotEdits(objectGraph,layer);
+            if(ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))state->selected=objectGraph;
+            if(!editor.error.empty())ImGui::TextWrapped("%s",editor.error.c_str());
+        },false,objectDock,layoutRebuilt,PanelKind::Tool,DockZone::Right);
     }
     void WorkspacePanel::RenderToolbar() {
         auto* viewport=ImGui::GetMainViewport();
@@ -619,7 +705,8 @@ namespace SST::Prototypes::PlotLab
                 const auto meta = registry->GetMeta(CommandID{"plotlab.ui." + std::string(item.action)});
                 if (!meta || meta->category != category || std::string_view(item.action)=="copy_page") continue;
                 const bool enabled = ActionEnabled(item.action);
-                if (ImGui::MenuItem(meta->name.c_str(), meta->description.c_str(), false, enabled)) Attempt([&] {
+                const bool checked=std::string_view(item.action)=="object_manager"?objectManagerOpen:std::string_view(item.action)=="plot_toolbar"?plotToolbarOpen:false;
+                if (ImGui::MenuItem(meta->name.c_str(), meta->description.c_str(), checked, enabled)) Attempt([&] {
                     const auto result = registry->Execute(meta->id); if (!result) throw std::runtime_error(result.Error().technicalDetails);
                 });
                 if (!enabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Activate a worksheet or graph and select the data for this action.");
@@ -675,12 +762,15 @@ namespace SST::Prototypes::PlotLab
         if (!ActionEnabled(action)) throw std::invalid_argument("Activate a worksheet or graph first.");
         const auto sheet = CurrentSheet();
         const auto graph = Exists(p, state->selected, 4) ? state->selected : 0;
-        if(action=="copy_page") { OpenGraphExport(WorkspaceExportSource(state,graph),true); }
-        else if(action.starts_with("chart.")) {
-            unsigned kind=0;const auto text=std::string_view(action).substr(6);const auto parsed=std::from_chars(text.data(),text.data()+text.size(),kind);
-            if(parsed.ec!=std::errc{} || parsed.ptr!=text.data()+text.size() || kind<9 || kind>18)throw std::invalid_argument("Unknown plot type");
-            PlotSelection(sheet,static_cast<plot::SeriesKind>(kind));
+        const auto type=std::find_if(std::begin(plot::PlotTypeCommands),std::end(plot::PlotTypeCommands),[&](const auto& type){return action==type.action;});
+        if(type!=std::end(plot::PlotTypeCommands)) {
+            if(sheet)PlotSelection(sheet,type->kind);
+            else {const auto layer=pl::activeLayer(p,graph);auto& editor=state->plotEditors[layer];plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Kind;edit.series=editor.selected;edit.seriesKind=type->kind;doc.EditPlot(layer,edit);}
         }
+        else if(action=="object_manager")objectManagerOpen=!objectManagerOpen;
+        else if(action=="plot_toolbar")plotToolbarOpen=!plotToolbarOpen;
+        else if(action=="add_layer")doc.Execute(pl::createOverlayLayer(p,graph,doc.NextName(5,"Layer",graph),&state->views));
+        else if(action=="copy_page") { OpenGraphExport(WorkspaceExportSource(state,graph),true); }
         else if (action == "new") state->File(FileAction::New);
         else if (action == "open") state->File(FileAction::Open, path);
         else if (action == "save" || action == "save_as") state->Save(action == "save_as");
@@ -721,7 +811,7 @@ namespace SST::Prototypes::PlotLab
             const auto& selection = sheetViews[sheet];
             if (selection.row && p.selection().worksheet != sheet) throw std::invalid_argument("Selection belongs to another worksheet.");
             doc.ClearCells(sheet, {selection.columns.begin(), selection.columns.end()}, selection.row ? p.selection().rows : std::vector<pl::Id>{});
-        } else if (action == "line" || action == "scatter" || action == "line_symbol" || action == "column") PlotSelection(sheet, action == "line" ? plot::SeriesKind::Line : action == "scatter" ? plot::SeriesKind::Scatter : action == "column" ? plot::SeriesKind::Column : plot::SeriesKind::LineScatter);
+        }
         else if (action.starts_with("set_")) {
             const auto designation = action == "set_none" ? pl::Role::None : action == "set_x" ? pl::Role::X : action == "set_y" ? pl::Role::Y : action == "set_z" ? pl::Role::Z : action == "set_yerr" ? pl::Role::YError : action == "set_xerr" ? pl::Role::XError : action == "set_label" ? pl::Role::Label : pl::Role::Disregard;
             std::vector<pl::Object> updates;
@@ -1630,7 +1720,7 @@ namespace SST::Prototypes::PlotLab
         if(ImGui::BeginPopup("Layers / inset")) {
             if(sst::ui::widgets::BeginCombo("Active layer",p.object(active).name.c_str())){for(auto key:p.children(id))if(ImGui::Selectable((p.object(key).name+"###layer"+std::to_string(key)).c_str(),key==active))Attempt([&]{auto l=std::get<pl::Layer>(p.object(key).data);l.active=true;doc.Execute(pl::editLayer(p,key,std::move(l)));});sst::ui::widgets::EndCombo();}
             for(auto key:p.children(active)){ImGui::PushID(static_cast<int>(key));auto e=p.series(key);const auto c=e.style.color[3]<0?plot::ScientificColor(static_cast<std::size_t>(key)):e.style.color;ImGui::ColorButton("##style",{c[0],c[1],c[2],c[3]},ImGuiColorEditFlags_NoTooltip,{18,18});if(ImGui::IsItemHovered())ImGui::SetTooltip("Group: %s; %s; %s",e.group.c_str(),plot::SeriesNames[static_cast<int>(e.kind)],e.independentStyle?"own style":"group style");ImGui::SameLine();if(ImGui::Selectable(p.object(key).name.c_str(),std::find(editor.selected.begin(),editor.selected.end(),std::to_string(key))!=editor.selected.end()))editor.Select(std::to_string(key),ImGui::GetIO().KeyCtrl);ImGui::PopID();}
-            if(ImGui::Button("Add layer"))Attempt([&]{pl::Layer l;l.spec.autoFit=plot::AutoFit::Once;doc.Execute(pl::createLayer(p,id,doc.NextName(5,"Layer",id),std::move(l)));});
+            if(ImGui::Button("Add layer"))Attempt([&]{doc.Execute(pl::createOverlayLayer(p,id,doc.NextName(5,"Layer",id),&state->views));});
             ImGui::SameLine();if(ImGui::Button("Create inset"))Attempt([&]{
                 const auto& parent=std::get<pl::Layer>(p.object(active).data);
                 auto data=plot::PlotFrame(parent.spec.legend);
@@ -1863,13 +1953,20 @@ namespace SST::Prototypes::PlotLab
             for (const auto& edit : pending) Attempt([&] {
                 auto saved = p.object(layer); std::get<pl::Layer>(saved.data).view = view;
                 p.change("Graph viewport", {std::move(saved)}).apply(p);
-                const auto result = ExecutePlotEdit(*doc.commands, doc.project, layer, edit, [owner=std::weak_ptr<Session>(state), id, layer, viewId] {
-                    if (auto session=owner.lock()) {
-                        session->views[viewId] = std::get<pl::Layer>(session->document->project->object(layer).data).view;
-                        session->views[viewId].visibility.clear();
+                doc.EditPlot(edit.sourceLayer?edit.sourceLayer:layer,edit,[owner=WeakRef<Session>(state),project=WeakRef<pl::Project>(doc.project),layer,target=edit.targetLayer,series=edit.series,moving=edit.kind==plot::PlotEditKind::Place || edit.kind==plot::PlotEditKind::Transfer] {
+                    if(auto session=owner.lock();session && session->document->project==project.lock()) {
+                        for(auto key:{layer,target})if(Exists(*session->document->project,key,5)) {
+                            session->views[key]=std::get<pl::Layer>(session->document->project->object(key).data).view;
+                            session->views[key].visibility.clear();
+                            if(moving)session->plotEditors[key].selected.clear();
+                        }
+                        if(moving)for(const auto& key:series) {
+                            const auto id=std::stoull(key);if(!Exists(*session->document->project,id,6))continue;
+                            const auto parent=session->document->project->object(id).parent;
+                            auto& editor=session->plotEditors[parent];editor.Select(key,true);editor.layer=parent;
+                        }
                     }
                 });
-                if (!result) { editor.error = result.Error().technicalDetails; throw std::runtime_error(editor.error); }
             });
     }
     void WorkspacePanel::GraphLayer(pl::Id id,pl::Id layer,const plot::PreviewMetrics& metrics) {
@@ -1931,8 +2028,7 @@ namespace SST::Prototypes::PlotLab
         auto& view=savedView->second;if(insertedView && view.viewport)view.fitted=true;
         if(!view.frame && !spec.manualFrame && !spec.legend.outside && spec.legend.position<plot::LegendPosition::OutsideRight)
             spec.manualFrame=std::array<float,4>{.12f,.13f,.80f,.78f};
-            if(editor.details) editor.context=pl::describePlotDetails(p,layer);
-            else editor.context.graph=0;
+            if(editor.details)editor.context=pl::describePlotDetails(p,layer);else editor.context.graph=0;
             const auto& page=std::get<pl::Graph>(p.object(id).data);
             editor.context.page={page.widthMm,page.heightMm,page.background};
             editor.undo=[history=doc.undo] {(void)history->Undo();};
@@ -2072,6 +2168,7 @@ namespace SST::Prototypes::PlotLab
                     [&]
                     {
                         const auto series = entryPlots[view.picked->series-fillEntryCount];
+                        editor.Select(std::to_string(series),false);editor.detailsLevel=2;editor.detailsNode=series;
                         const auto &source = std::get<pl::Plot>(p.object(series).data);
                         doc.SelectRow(source.worksheet, view.picked->point, 2, ImGui::GetIO().KeyShift, series);
                         state->sheets.insert(source.worksheet);

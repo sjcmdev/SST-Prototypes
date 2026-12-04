@@ -6,7 +6,9 @@
 #include "Presentation/Panels/HostedEditorWindow.hpp"
 #include <functional>
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <map>
+#include <optional>
 
 namespace SST
 {
@@ -41,7 +43,7 @@ namespace SST
         }
         ~HostedWindows() { for (auto &[key, entry] : m_Windows) entry.window->SetVisible(false); }
         bool Render(const std::string &name, bool &open, int flags, const std::function<void()> &content, bool auxiliary = false,
-                    std::uint32_t defaultDock = 0, bool resetDock = false, PanelKind kind = PanelKind::Tool)
+                    std::uint32_t defaultDock = 0, bool resetDock = false, PanelKind kind = PanelKind::Tool, std::optional<DockZone> home = {})
         {
             auto &editor = Application::Get().GetEditorLayer();
             const auto suffix = name.rfind("###");
@@ -50,6 +52,7 @@ namespace SST
             if (!window)
             {
                 auto candidate = CreateRef<HostedEditorWindow>(name, m_PreserveIdentity, auxiliary || (flags & ImGuiWindowFlags_NoSavedSettings));
+                if(home)candidate->m_Capabilities.home=*home;
                 if (defaultDock) { auto initial = candidate->GetState(); initial.dockId = defaultDock; candidate->ApplyState(initial); }
                 for (auto &saved : editor.GetWindows()->Windows())
                     if (auto hosted = std::dynamic_pointer_cast<HostedEditorWindow>(saved);
@@ -76,10 +79,14 @@ namespace SST
             if (editor.FindPanel(window->GetId()).expired())
                 editor.RegisterWindow(window, window->GetId()); // Undo may have removed a host's child entries.
             entry.used = true;
+            if(home)window->m_Capabilities.home=*home;
             window->m_Capabilities.kind = kind;
             if (defaultDock) window->m_DefaultState.dockId = defaultDock;
             if (resetDock) { auto current = window->GetState(); current.dockId = defaultDock; current.mode = current.restoreMode = WindowMode::Normal; current.pinned = false; current.visible = open; window->ApplyState(current); }
             window->SetLegacyName(name);
+            if(defaultDock && (resetDock || (home && !ImGui::FindWindowByName(window->ImGuiName().c_str()) &&
+                !ImGui::FindWindowSettingsByID(ImHashStr(window->ImGuiName().c_str())) && !ImGui::FindWindowSettingsByID(ImHashStr(window->GetTitle().c_str())))))
+                ImGui::DockBuilderDockWindow(window->ImGuiName().c_str(),defaultDock);
             const bool wasOpen = open;
             const bool rendered = window->Render(content, flags);
             if (open != wasOpen) window->SetVisible(open);

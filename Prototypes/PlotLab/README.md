@@ -355,3 +355,37 @@ Peak detection accepts one constant baseline anchor `{x_x_units: 0, y_y_units: b
 `s.export_figure(graph_id, path, format, dpi=300, width_mm=None, height_mm=None, background_rgb=(1,1,1))` supports PNG/JPEG/SVG/PDF, explicit physical size and an opaque JPEG background. `s.export_data(request)` supports CSV/TSV/DAT with explicit `worksheet_id`, `column_ids`, `row_indices`, `destination`, `format`, `mask_policy="preserve"|"missing"|"omit_rows"`, `missing_policy="empty"|"nan"`. Both return `{ok, result}` or `{ok: False, error: {type, message}}`.
 
 Keep `.plotlab`, `.plotlab.imports.json` and `.plotlab.analysis.json` together. The analysis sidecar restores the editor recipe/views and immutable accepted recipes (`s.analysis_recipes`); older projects without it use closed/default editor state. Unsupported or malformed editor state is rejected before replacing the current document. Saves stage a complete generation; interrupted commits finish before the next open/save. Recovery copies include these sidecars, current graph views, custom fonts and Python drafts.
+
+
+## Object Manager and 2D Graphs Toolbar
+
+The default layout places Object Manager on the right and the plot-type toolbar at
+the bottom. View toggles either window; Core saves their size, dock, and visibility.
+Existing saved layouts are retained. Window > Reset layout restores the default.
+
+Object Manager and Plot Details share the same graph/layer/group/curve tree.
+Click selects the plotted curve (Ctrl/Shift extend selection); plot/legend selection
+also appears in the tree. The right-hand checkboxes change visibility. Drag a curve
+onto another curve to insert before it, or onto a layer/group to append there.
+Curve identity, source columns and colour survive reordering. Double-click opens
+Plot Details for that node. Right-click exposes visibility, plot type, grouping,
+ordering, transfer and removal. Each document edit has one Undo step.
+
+The bottom icons and Plot menu execute the same registered type command. With a
+worksheet active they plot the selected numeric columns; with a graph active they
+change selected curves. Hover a disabled icon for the missing-selection reason.
+Add Layer uses the active graph; the gallery opens the existing X/Y/Z workflow.
+
+Python uses the same typed operations through Document::Execute, including script
+publication and Undo. The graph object facade is a separate task; existing Object
+references can already be passed with named arguments:
+
+```python
+project.edit_plot(action="visibility", objects=[curve], visible=False)
+project.edit_plot(action="move", objects=[curve], layer=other_layer, before=peer)
+project.edit_plot(action="kind", objects=[curve], kind="scatter")
+project.edit_plot(action="add_layer", objects=[graph], name="Comparison")
+```
+
+These methods return JSON-compatible results. Invalid objects, foreign documents,
+stale targets and incompatible data raise `PlotEditError` with a stable `.code`.

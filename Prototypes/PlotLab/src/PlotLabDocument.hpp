@@ -3,6 +3,7 @@
 #include "Core/EventSystem/BusEventSystem/EventBus.hpp"
 #include "Core/Undo/UndoStack.hpp"
 #include <sst/plotlab/Extensions.hpp>
+#include <sst/ui/Plot/EditorModel.hpp>
 #include "ImportWorkflow.hpp"
 #include "Core/JobSystem/JobSystemTypes.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
@@ -36,24 +37,31 @@ namespace SST::Prototypes::PlotLab
     class EngineCommand final : public ICommand
     {
       public:
-        EngineCommand(Ref<pl::Project> project, pl::Operation operation)
-            : project(std::move(project)), operation(std::move(operation))
+        EngineCommand(Ref<pl::Project> project, pl::Operation operation, std::uint64_t gesture = 0, pl::Id layer = 0, bool undoable = true, std::function<void()> changed = {})
+            : project(std::move(project)), operations{std::move(operation)}, gesture(gesture), layer(layer), undoable(undoable), changed(std::move(changed))
         {
         }
         Result<void> Execute(CommandContext &) override;
         Result<void> Undo(CommandContext &) override;
         std::string Description() const override
         {
-            return operation.name();
+            return operations.front().name();
         }
         bool IsUndoable() const noexcept override
         {
-            return true;
+            return undoable;
         }
+        bool CanMerge(const ICommand&) const noexcept override;
+        Result<void> Merge(std::unique_ptr<ICommand>) override;
+        std::size_t ByteSize() const noexcept override;
 
       private:
         Ref<pl::Project> project;
-        pl::Operation operation;
+        std::vector<pl::Operation> operations;
+        std::uint64_t gesture;
+        pl::Id layer;
+        bool undoable;
+        std::function<void()> changed;
     };
     enum class DataState { Idle, Running, Completed };
     enum class WorksheetError { Validation, Conflict };
@@ -99,7 +107,8 @@ namespace SST::Prototypes::PlotLab
         Document(Ref<CommandRegistry>, Ref<UndoStack>, Ref<EventBus>, Ref<JobSystem> jobs = {});
         ~Document() override;
         void changed(const pl::Event &) noexcept override;
-        void Execute(pl::Operation);
+        void Execute(pl::Operation, std::uint64_t gesture = 0, pl::Id layer = 0, bool undoable = true, std::function<void()> changed = {});
+        void EditPlot(pl::Id layer, const plot::PlotEdit&, std::function<void()> changed = {});
         void WorksheetCommand(pl::WorksheetEdit);
         DataResult WorksheetCommand(pl::DataRequest, bool wait = true);
         DataResult DataStatus();

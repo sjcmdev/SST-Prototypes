@@ -1266,3 +1266,89 @@ TEST(PlotTransferRegistration, GSFIX1RepeatedRegistrationStillSubmitsToSharedJob
     ASSERT_TRUE(commands.Execute(CommandID{"plot.transfer.submit"},std::move(context)));ASSERT_NE(*id,0);
     jobs.Shutdown(false);ASSERT_TRUE(jobs.GetJob(*id));EXPECT_EQ(jobs.GetJob(*id)->status,JobStatus::Completed);
 }
+
+
+TEST_F(PlotLabApp, OBJ01OrderingAndTransferPreserveIdentityColourAndSingleUndo) {
+    const auto layer=pl::activeLayer(*doc.project,graph),first=doc.project->children(layer).front();
+    const auto second=doc.AddSeries(graph,sheet,x,y);
+    pl::GroupRules rules;rules.index=pl::GroupIndex::Position;rules.colors={{1,0,0,1},{0,0,1,1}};
+    plot::PlotEdit group;group.kind=plot::PlotEditKind::Group;group.series={std::to_string(first),std::to_string(second)};group.text="Measurements";doc.EditPlot(layer,group);
+    doc.Execute(pl::setGroupRules(*doc.project,layer,"Measurements",rules));
+    const auto a=doc.project->series(first).style.color,b=doc.project->series(second).style.color;
+    const auto before=undo->GetUndoDepth();plot::PlotEdit move;move.kind=plot::PlotEditKind::Place;move.series={std::to_string(second)};move.beforeSeries=first;
+    doc.EditPlot(layer,move);EXPECT_EQ(undo->GetUndoDepth(),before+1);EXPECT_EQ(doc.project->children(layer),(std::vector<pl::Id>{second,first}));
+    EXPECT_EQ(doc.project->series(first).style.color,a);EXPECT_EQ(doc.project->series(second).style.color,b);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->children(layer),(std::vector<pl::Id>{first,second}));
+    ASSERT_TRUE(undo->Redo());
+    doc.Execute(pl::createLayer(*doc.project,graph,"Second layer",{}));const auto target=doc.project->children(graph).back();
+    move.targetLayer=target;move.beforeSeries=0;const auto depth=undo->GetUndoDepth();doc.EditPlot(layer,move);
+    EXPECT_EQ(undo->GetUndoDepth(),depth+1);EXPECT_EQ(doc.project->object(second).parent,target);EXPECT_EQ(doc.project->series(second).style.color,b);
+    EXPECT_EQ(std::get<pl::Plot>(doc.project->object(second).data).y,y);
+    const auto file=Temp("obj01.plotlab");doc.Save(file);const auto loaded=pl::Project::load(file);
+    EXPECT_EQ(loaded.object(second).parent,target);EXPECT_EQ(loaded.series(second).style.color,b);std::filesystem::remove(file);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->children(layer),(std::vector<pl::Id>{second,first}));EXPECT_EQ(doc.project->series(second).style.color,b);
+}
+TEST_F(PlotLabApp, OBJ02InvalidDropIsAtomicAndVisibilityIsOneOperation) {
+    const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();
+    const auto other=doc.AddGraph(doc.project->root(),sheet,x,y),foreign=pl::activeLayer(*doc.project,other);
+    const auto revision=doc.project->revision(),depth=undo->GetUndoDepth();
+    plot::PlotEdit move;move.kind=plot::PlotEditKind::Place;move.series={std::to_string(curve)};move.targetLayer=foreign;
+    EXPECT_THROW(doc.EditPlot(layer,move),std::invalid_argument);EXPECT_EQ(doc.project->revision(),revision);EXPECT_EQ(undo->GetUndoDepth(),depth);
+    move.targetLayer=layer;move.beforeSeries=doc.project->children(foreign).front();EXPECT_THROW(doc.EditPlot(layer,move),std::invalid_argument);
+    move.beforeSeries=0;move.series.push_back(std::to_string(curve));EXPECT_THROW(doc.EditPlot(layer,move),std::invalid_argument);
+    plot::PlotEdit hide;hide.kind=plot::PlotEditKind::Visibility;hide.series={std::to_string(curve)};hide.visible=false;doc.EditPlot(layer,hide);
+    EXPECT_EQ(undo->GetUndoDepth(),depth+1);EXPECT_FALSE(std::get<pl::Plot>(doc.project->object(curve).data).visible);
+    ASSERT_TRUE(undo->Undo());EXPECT_TRUE(std::get<pl::Plot>(doc.project->object(curve).data).visible);
+}
+TEST_F(PlotLabApp, OBJ03DocumentGesturesMergeAndUndoAllEdits) {
+    const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();
+    const auto before=std::get<pl::Plot>(doc.project->object(curve).data).style;
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Style;edit.series={std::to_string(curve)};edit.style=before;edit.gesture=145;
+    int notified=0;edit.style.lineWidthPt=2;doc.EditPlot(layer,edit,[&]{++notified;});edit.style.lineWidthPt=3;doc.EditPlot(layer,edit,[&]{++notified;});
+    EXPECT_EQ(undo->GetUndoDepth(),1u);ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<pl::Plot>(doc.project->object(curve).data).style,before);
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(std::get<pl::Plot>(doc.project->object(curve).data).style.lineWidthPt,3);EXPECT_EQ(notified,4);
+}
+TEST_F(PlotLabApp, OBJ04NamedObjectsReplayFromEmbeddedScriptAndUndoTogether) {
+#if DS_PYTHON_CAPI_AVAILABLE
+    ASSERT_TRUE(TestPython().Start());InstallWorksheetPython();doc.TrustPython();
+    const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();
+    const auto second=doc.AddSeries(graph,sheet,x,y);const auto before=undo->GetUndoDepth();
+    PythonRequest request;request.worksheet=sheet;request.source=
+        "g=project.by_id("+std::to_string(graph)+")\n"
+        "c=project.by_id("+std::to_string(curve)+")\n"
+        "other=project.by_id("+std::to_string(second)+")\n"
+        "new=project.edit_plot(action='add_layer', objects=[g], name='Script layer')\n"
+        "target=project.by_id(new['object_id'])\n"
+        "project.edit_plot(action='move', objects=[c], layer=target)\n"
+        "project.edit_plot(action='kind', objects=[c], kind='scatter')\n"
+        "project.edit_plot(action='visibility', objects=[c], visible=False)\n"
+        "from sst_plotlab.worksheet import PlotEditError\n"
+        "try:\n project.edit_plot(action='visibility', objects=[c.id], visible=True)\n"
+        "except PlotEditError as error:\n assert error.code=='plot.object.project'\n"
+        "else:\n raise AssertionError('numeric ID accepted as object')\n"
+        "from sst_plotlab import WorksheetSession\n"
+        "assert WorksheetSession(active=True).edit_plot("+std::to_string(layer)+", {'action':'visibility','series_ids':[other.id], 'visible':False})['ok']\n";
+    const auto result=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(result.ok)<<result.error;
+    EXPECT_EQ(undo->GetUndoDepth(),before+1);EXPECT_NE(doc.project->object(curve).parent,layer);
+    EXPECT_EQ(std::get<pl::Plot>(doc.project->object(curve).data).kind,plot::SeriesKind::Scatter);
+    EXPECT_FALSE(std::get<pl::Plot>(doc.project->object(curve).data).visible);EXPECT_FALSE(std::get<pl::Plot>(doc.project->object(second).data).visible);
+    const auto overlay=doc.project->object(curve).parent;EXPECT_LE(pl::resolveLayerView(*doc.project,overlay).viewport->minX,1);EXPECT_GE(pl::resolveLayerView(*doc.project,overlay).viewport->maxX,3);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->object(curve).parent,layer);EXPECT_EQ(doc.project->children(graph).size(),1u);
+    EXPECT_TRUE(std::get<pl::Plot>(doc.project->object(second).data).visible);
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(doc.project->children(graph).size(),2u);
+#endif
+}
+
+TEST_F(PlotLabApp, OBJ05TransferRejectsIncompatibleLayersAndSeparatedFillPeerAtomically) {
+    const auto layer=pl::activeLayer(*doc.project,graph),a=doc.project->children(layer).front(),b=doc.AddSeries(graph,sheet,x,y);
+    doc.Execute(pl::createLayer(*doc.project,graph,"Overlay",{}));const auto target=doc.project->children(graph).back();
+    plot::PlotEdit style;style.kind=plot::PlotEditKind::Style;style.series={std::to_string(a)};style.style=std::get<pl::Plot>(doc.project->object(a).data).style;style.style.fillUnderCurve=true;style.style.fillToSeries=std::to_string(b);doc.EditPlot(layer,style);
+    plot::PlotEdit move;move.kind=plot::PlotEditKind::Place;move.series={std::to_string(a)};move.targetLayer=target;
+    auto revision=doc.project->revision();EXPECT_THROW(doc.EditPlot(layer,move),std::invalid_argument);EXPECT_EQ(doc.project->revision(),revision);
+    move.series.push_back(std::to_string(b));ASSERT_NO_THROW(doc.EditPlot(layer,move));ASSERT_TRUE(undo->Undo());
+    const auto c=doc.project->reserveId();pl::Plot spatial{sheet,x,y};spatial.z=y;spatial.kind=plot::SeriesKind::Scatter3D;
+    doc.Execute(doc.project->change("3D fixture",{{c,target,"3D curve",0,spatial}}));revision=doc.project->revision();
+    EXPECT_THROW(doc.EditPlot(layer,move),std::invalid_argument);EXPECT_EQ(doc.project->revision(),revision);
+    plot::PlotEdit kind;kind.kind=plot::PlotEditKind::Kind;kind.series={std::to_string(a)};kind.seriesKind=plot::SeriesKind::Scatter3D;
+    EXPECT_THROW(doc.EditPlot(layer,kind),std::invalid_argument);EXPECT_EQ(doc.project->revision(),revision);
+}

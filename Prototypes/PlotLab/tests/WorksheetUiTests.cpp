@@ -621,7 +621,7 @@ TEST_F(WorksheetUi, DefaultAndResetLayoutSplitExplorerLeftAndContentInsideMainVi
     const auto docks = frame(); frame();
     auto* explorer = ImGui::DockBuilderGetNode(docks.first); auto* content = ImGui::DockBuilderGetNode(docks.second);
     ASSERT_NE(explorer, nullptr); ASSERT_NE(content, nullptr);
-    EXPECT_LT(explorer->Pos.x, content->Pos.x); EXPECT_EQ(explorer->ParentNode, content->ParentNode);
+    EXPECT_LT(explorer->Pos.x, content->Pos.x); EXPECT_EQ(ImGui::DockNodeGetRootNode(explorer),ImGui::DockNodeGetRootNode(content));
     EXPECT_LT(explorer->Size.x, content->Size.x);
     panel.ResetLayout(); const auto reset = frame(); frame();
     EXPECT_NE(reset.first, 0u); EXPECT_NE(reset.second, 0u);

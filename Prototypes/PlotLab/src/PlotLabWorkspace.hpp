@@ -104,7 +104,12 @@ namespace SST::Prototypes::PlotLab
         friend struct WorkspaceTestAccess;
         HostedWindows windows;
         bool layoutReady = false, layoutRebuilt = false, resetLayoutRequested = false;
-        ImGuiID explorerDock = 0, contentDock = 0;
+        ImGuiID explorerDock = 0, contentDock = 0, objectDock = 0, plotToolbarDock = 0;
+        bool objectManagerOpen = true, plotToolbarOpen = true;
+        pl::Id objectGraph = 0;
+        void ObjectManager();
+        void PlotToolbar();
+        const char* PlotTypeDisabledReason(plot::SeriesKind) const;
         void PrepareLayout();
         void Activate(pl::Id);
         void ProcessCommands();

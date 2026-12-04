@@ -7,6 +7,7 @@
 #include "PlotLabWorkspace.hpp"
 #include "PlotWorkflow.hpp"
 #include <sst/plotlab/GraphSnapshot.hpp>
+#include <sst/ui/Theme/ScientificPlotPreset.hpp>
 #include <implot.h>
 #include <implot_internal.h>
 #include <imgui_te_engine.h>
@@ -31,6 +32,7 @@ struct WorkspaceTestAccess {
     static Ref<Session> State(WorkspacePanel& panel) { return panel.state; }
     static void Select(WorkspacePanel& panel,pl::Id sheet,pl::Id column) { panel.SelectColumn(sheet,column,false,false); }
     static ImGuiID Dock(WorkspacePanel& panel) {return panel.contentDock;}
+    static void PreserveLayout(WorkspacePanel& panel) {panel.layoutReady=false;panel.resetLayoutRequested=false;}
     static pl::Id Metadata(WorkspacePanel& panel) {return panel.metadata;}
     static int FormulaMode(const WorkspacePanel& panel) {return panel.formulaMode;}
     static void CellSelect(WorkspacePanel& panel,pl::Id sheet,pl::Id column,pl::Id row,bool extend=false) {panel.SelectCell(sheet,column,row,extend);}
@@ -151,6 +153,22 @@ auto Effects(Fixture& f) {
         plot::GetFormatClipboard(),std::string(ImGui::GetClipboardText()),GuiTests::FileDialogRequests()};
 }
 
+void ObjectCapture(ImGuiTestContext* ctx,const char* name) {
+    ctx->Sleep(.1f);ctx->Yield(3);ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,name,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+}
+ImGuiID ObjectItem(pl::Id layer,pl::Id curve,const char* label,const char* group=nullptr) {
+    auto* window=UiWindow("Object Manager");if(!window)return 0;
+    auto key=ImHashStr("##object-tree",0,window->ID);key=ImHashStr("##graph-node",0,key);
+    if(!layer && !curve && std::string_view(label)=="##graph-node")return key;
+    if(layer){key=ImHashStr(std::to_string(layer).c_str(),0,key);key=ImHashStr("##layer-node",0,key);}
+    if(!curve && std::string_view(label)=="##layer-node")return key;
+    if(group){key=ImHashStr(group,0,key);key=ImHashStr("##group",0,key);if(std::string_view(label)=="##group")return key;}
+    if(curve)key=ImHashStr(std::to_string(curve).c_str(),0,key);
+    return ImHashStr(label,0,key);
+}
+ImGuiID PlotTypeItem(const char* action) {
+    auto* window=UiWindow("2D Graphs Toolbar");return window?ImHashStr("##plot-type",0,ImHashStr(action,0,window->ID)):0;
+}
 void Register(ImGuiTestEngine* engine,Application& app) {
     auto f=std::make_shared<Fixture>();
     for(const auto& item:app.GetEditorLayer().PanelsForTesting())
@@ -267,6 +285,111 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(f->session->graphs.contains(f->graph));
         IM_CHECK(f->session->sheets.contains(f->sheet));
         IM_CHECK_GT(f->session->document->project->objects().size(),1u);
+    });
+    add("OBJ-01_VisibilityAndUndo",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);ctx->Yield(5);auto& doc=*f->session->document;
+        const auto layer=pl::activeLayer(*doc.project,f->graph),curve=doc.project->children(layer).front();
+        ObjectCapture(ctx,"OBJ-01-before.png");const auto depth=doc.undo->GetUndoDepth();
+        ctx->ItemClick(ObjectItem(layer,curve,"##visible"));ctx->Yield(4);
+        IM_CHECK(!std::get<pl::Plot>(doc.project->object(curve).data).visible);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        ObjectCapture(ctx,"OBJ-01-after.png");ctx->MenuClick("//##MainMenuBar/Edit/Undo");ctx->Yield(4);
+        IM_CHECK(std::get<pl::Plot>(doc.project->object(curve).data).visible);
+        ctx->ItemClick(ObjectItem(layer,0,"##visible"));ctx->Yield(3);IM_CHECK(!std::get<pl::Plot>(doc.project->object(curve).data).visible);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);
+    });
+    add("OBJ-02_DragReorderPreservesColour",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph),a=doc.project->children(layer).front();
+        const auto b=doc.AddSeries(f->graph,f->sheet,f->columns[0],f->columns[1]);doc.Rename(b,"Second curve");
+        auto ca=doc.project->series(a).style.color,cb=doc.project->series(b).style.color;if(ca[3]<0)ca=plot::ScientificColor(0);if(cb[3]<0)cb=plot::ScientificColor(1);
+        FocusGraph(ctx,*f);ctx->Yield(5);ObjectCapture(ctx,"OBJ-02-before.png");const auto depth=doc.undo->GetUndoDepth();
+        const auto source=ctx->ItemInfo(ObjectItem(layer,b,"##curve")).RectFull.GetCenter(),target=ctx->ItemInfo(ObjectItem(layer,a,"##curve")).RectFull.GetCenter();
+        ctx->MouseMoveToPos(source);ctx->MouseDown();ctx->MouseMoveToPos({source.x+12,source.y});ctx->Yield(2);ctx->MouseMoveToPos(target);ctx->Yield(2);ctx->MouseUp();ctx->Yield(5);
+        IM_CHECK_EQ(doc.project->children(layer).front(),b);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        IM_CHECK(doc.project->series(a).style.color==ca);IM_CHECK(doc.project->series(b).style.color==cb);
+        ObjectCapture(ctx,"OBJ-02-after.png");IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK_EQ(doc.project->children(layer).front(),a);
+    });
+    add("OBJ-03_DragBetweenLayers",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph),curve=doc.project->children(layer).front();
+        doc.Execute(pl::createOverlayLayer(*doc.project,f->graph,"Layer2",&f->session->views));const auto targetLayer=doc.project->children(f->graph).back();
+        auto color=doc.project->series(curve).style.color;if(color[3]<0)color=plot::ScientificColor(0);FocusGraph(ctx,*f);ctx->Yield(5);ObjectCapture(ctx,"OBJ-03-before.png");const auto depth=doc.undo->GetUndoDepth();
+        const auto source=ctx->ItemInfo(ObjectItem(layer,curve,"##curve")).RectFull.GetCenter(),target=ctx->ItemInfo(ObjectItem(targetLayer,0,"##layer-node")).RectFull.GetCenter();
+        ctx->MouseMoveToPos(source);ctx->MouseDown();ctx->MouseMoveToPos({source.x+12,source.y});ctx->Yield(2);ctx->MouseMoveToPos(target);ctx->Yield(2);ctx->MouseUp();ctx->Yield(5);
+        IM_CHECK_EQ(doc.project->object(curve).parent,targetLayer);IM_CHECK_EQ(pl::activeLayer(*doc.project,f->graph),targetLayer);IM_CHECK(f->session->plotEditors[targetLayer].selected==std::vector<std::string>{std::to_string(curve)});IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);IM_CHECK(doc.project->series(curve).style.color==color);
+        ObjectCapture(ctx,"OBJ-03-after.png");IM_CHECK(doc.undo->Undo());ctx->Yield(4);IM_CHECK_EQ(doc.project->object(curve).parent,layer);IM_CHECK(f->session->plotEditors[layer].selected==std::vector<std::string>{std::to_string(curve)});
+    });
+    add("OBJ-04_SelectionBothWaysAndDetails",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph),curve=doc.project->children(layer).front();
+        auto& editor=f->session->plotEditors[layer];ObjectCapture(ctx,"OBJ-04-before.png");ctx->ItemClick(ObjectItem(layer,curve,"##curve"));ctx->Yield(3);
+        IM_CHECK(editor.selected==std::vector<std::string>{std::to_string(curve)});
+        editor.selected.clear();FocusGraph(ctx,*f);ctx->Yield(3);IM_CHECK(editor.legendRect.has_value());
+        const auto r=*editor.legendRect;ctx->MouseMoveToPos({(r[0]+r[2])*.5f,(r[1]+r[3])*.5f});ctx->MouseClick();ctx->Yield(4);
+        IM_CHECK(editor.selected==std::vector<std::string>{std::to_string(curve)});IM_CHECK_EQ(editor.detailsNode,curve);
+        ctx->ItemClick(ObjectItem(layer,curve,"##curve"));ctx->MouseDoubleClick();ctx->Yield(5);
+        IM_CHECK(editor.details);IM_CHECK_EQ(editor.detailsLevel,2);IM_CHECK_EQ(editor.detailsNode,curve);
+        ObjectCapture(ctx,"OBJ-04-after.png");ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);
+        ctx->WindowFocus(UiWindow("Object Manager")->ID);ctx->KeyPress(ImGuiKey_F2);ctx->Yield(3);IM_CHECK(editor.details);ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);
+        ctx->ItemDoubleClick(ObjectItem(layer,0,"##layer-node"));ctx->Yield(5);IM_CHECK(editor.details);IM_CHECK_EQ(editor.detailsLevel,1);IM_CHECK_EQ(editor.detailsNode,layer);IM_CHECK(editor.frameGesture.selected);ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);
+        ctx->ItemDoubleClick(ObjectItem(0,0,"##graph-node"));ctx->Yield(5);IM_CHECK(editor.details);IM_CHECK_EQ(editor.detailsLevel,0);IM_CHECK_EQ(editor.detailsNode,f->graph);ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);
+    });
+    add("OBJ-05_WorksheetToolbarAndGraphType",true,[f](ImGuiTestContext* ctx) {
+        FocusSheet(ctx,*f);ctx->Yield(4);
+        IM_CHECK(ctx->ItemInfo(PlotTypeItem("chart.18")).ItemFlags & ImGuiItemFlags_Disabled);
+        WorkspaceTestAccess::Select(*f->panel,f->sheet,f->columns[0]);ctx->Yield(3);IM_CHECK(ctx->ItemInfo(PlotTypeItem("line")).ItemFlags & ImGuiItemFlags_Disabled);
+        WorkspaceTestAccess::Select(*f->panel,f->sheet,f->columns[1]);ctx->Yield(3);IM_CHECK(!(ctx->ItemInfo(PlotTypeItem("scatter")).ItemFlags & ImGuiItemFlags_Disabled));
+        ObjectCapture(ctx,"OBJ-05-before.png");const auto count=f->session->graphs.size();auto& doc=*f->session->document;const auto depth=doc.undo->GetUndoDepth();
+        ctx->ItemClick(PlotTypeItem("scatter"));ctx->Yield(6);IM_CHECK_EQ(f->session->graphs.size(),count+1);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        pl::Id graph=0;for(auto id:f->session->graphs)if(id!=f->graph)graph=id;IM_CHECK_NE(graph,0u);
+        const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();IM_CHECK(std::get<pl::Plot>(doc.project->object(curve).data).kind==plot::SeriesKind::Scatter);
+        f->session->selected=graph;f->session->activate=graph;ctx->Yield(5);ctx->ItemClick(ObjectItem(layer,curve,"##curve","Worksheet selection"));ctx->Yield(3);
+        const auto before=doc.undo->GetUndoDepth();ctx->ItemClick(PlotTypeItem("line"));ctx->Yield(5);
+        IM_CHECK(std::get<pl::Plot>(doc.project->object(curve).data).kind==plot::SeriesKind::Line);IM_CHECK(std::get<pl::Plot>(doc.project->object(curve).data).style.marker==plot::Marker::None);IM_CHECK_EQ(doc.undo->GetUndoDepth(),before+1);
+        ObjectCapture(ctx,"OBJ-05-after.png");IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(std::get<pl::Plot>(doc.project->object(curve).data).kind==plot::SeriesKind::Scatter);
+    });
+    add("OBJ-06_ViewPersistenceAndThemes",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);ctx->Yield(4);ObjectCapture(ctx,"OBJ-06-dark-before.png");auto workspace=Application::Get().GetEditorLayer().GetWindows();
+        auto* manager=UiWindow("Object Manager");auto* toolbar=UiWindow("2D Graphs Toolbar");IM_CHECK(manager && toolbar);IM_CHECK_NE(manager->DockId,0u);IM_CHECK_NE(toolbar->DockId,0u);
+        const auto dock=manager->DockId;const auto size=manager->Size;
+        ctx->MenuClick("//##MainMenuBar/View/Object Manager");ctx->Yield(4);IM_CHECK(!UiWindow("Object Manager"));
+        ctx->MenuClick("//##MainMenuBar/View/2D Graphs Toolbar");ctx->Yield(4);IM_CHECK(!UiWindow("2D Graphs Toolbar"));
+        const auto saved=workspace->CaptureLayout();IM_CHECK(workspace->LoadLayout(saved));ctx->Yield(3);
+        ctx->MenuClick("//##MainMenuBar/View/Object Manager");ctx->MenuClick("//##MainMenuBar/View/2D Graphs Toolbar");ctx->Yield(5);
+        manager=UiWindow("Object Manager");IM_CHECK(manager!=nullptr);IM_CHECK_EQ(manager->DockId,dock);IM_CHECK_LT(std::abs(manager->Size.x-size.x),2.f);
+        ObjectCapture(ctx,"OBJ-06-dark-after.png");
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(5);ObjectCapture(ctx,"OBJ-06-light-before.png");
+        auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph),curve=doc.project->children(layer).front();
+        ctx->ItemClick(ObjectItem(layer,curve,"##visible"));ctx->Yield(4);IM_CHECK(!std::get<pl::Plot>(doc.project->object(curve).data).visible);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(4);ObjectCapture(ctx,"OBJ-06-light-after.png");ImGui::GetStyle()=style;
+    });
+    add("OBJ-07_GroupsContextAndUndo",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph),a=doc.project->children(layer).front();const auto b=doc.AddSeries(f->graph,f->sheet,f->columns[0],f->columns[1]);
+        doc.Rename(b,"Second curve");FocusGraph(ctx,*f);ctx->Yield(4);ObjectCapture(ctx,"OBJ-07-before.png");
+        ctx->ItemClick(ObjectItem(layer,a,"##curve"));ctx->KeyDown(ImGuiMod_Ctrl);ctx->ItemClick(ObjectItem(layer,b,"##curve"));ctx->KeyUp(ImGuiMod_Ctrl);ctx->Yield(3);
+        IM_CHECK_EQ(f->session->plotEditors[layer].selected.size(),2u);const auto depth=doc.undo->GetUndoDepth();
+        ctx->ItemClick(ObjectItem(layer,b,"##curve"),ImGuiMouseButton_Right);ctx->Yield(3);ctx->ItemClick(Item(ctx,"Group"));ctx->Yield(4);
+        const auto group=std::get<pl::Plot>(doc.project->object(a).data).group;IM_CHECK(!group.empty());IM_CHECK_EQ(std::get<pl::Plot>(doc.project->object(b).data).group,group);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        ctx->ItemClick(ObjectItem(layer,0,"##visible",group.c_str()));ctx->Yield(3);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+2);
+        IM_CHECK(!std::get<pl::Plot>(doc.project->object(a).data).visible && !std::get<pl::Plot>(doc.project->object(b).data).visible);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);
+        ctx->ItemClick(ObjectItem(layer,0,"##group",group.c_str()),ImGuiMouseButton_Right);ctx->Yield(3);ctx->ItemClick(Item(ctx,"Ungroup"));ctx->Yield(4);
+        IM_CHECK(std::get<pl::Plot>(doc.project->object(a).data).group.empty());IM_CHECK(std::get<pl::Plot>(doc.project->object(b).data).group.empty());
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);ObjectCapture(ctx,"OBJ-07-after.png");
+        ctx->ItemDoubleClick(ObjectItem(layer,0,"##group",group.c_str()));ctx->Yield(5);auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.details);IM_CHECK_EQ(editor.objectGroup,group);
+        ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);
+    });
+    add("OBJ-08_AddLayerAndPreserveSavedLayout",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& doc=*f->session->document;ObjectCapture(ctx,"OBJ-08-before.png");const auto depth=doc.undo->GetUndoDepth();
+        ctx->ItemClick(Item(ctx,ICON_FA_LAYER_GROUP "##add-layer"));ctx->Yield(4);IM_CHECK_EQ(doc.project->children(f->graph).size(),2u);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        const auto added=pl::activeLayer(*doc.project,f->graph);const auto& overlay=std::get<pl::Layer>(doc.project->object(added).data);IM_CHECK(overlay.spec.right.has_value());IM_CHECK(!overlay.spec.x.visible && !overlay.spec.y.visible);IM_CHECK_NE(overlay.sharedX,0u);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(4);IM_CHECK_EQ(doc.project->children(f->graph).size(),1u);
+        auto workspace=Application::Get().GetEditorLayer().GetWindows();Ref<EditorWindow> manager;
+        for(const auto& window:workspace->Windows())if(window->GetType()=="hosted.Object Manager")manager=window;
+        IM_CHECK(manager!=nullptr);IM_CHECK(manager->Capabilities().home==DockZone::Right);
+        IM_CHECK(workspace->Execute({WindowAction::Float,manager->GetId()}));ctx->Yield(4);
+        auto state=manager->GetState();state.x=990;state.y=110;state.width=320;state.height=420;manager->ApplyState(state);ctx->Yield(4);
+        const auto saved=workspace->CaptureLayout();IM_CHECK(workspace->LoadLayout(saved));ctx->Yield(4);
+        WorkspaceTestAccess::PreserveLayout(*f->panel);ctx->Yield(4);
+        IM_CHECK_EQ(manager->GetState().dockId,0u);IM_CHECK_EQ(manager->GetState().width,320);IM_CHECK_EQ(manager->GetState().height,420);
+        ObjectCapture(ctx,"OBJ-08-after.png");
     });
     add("PL_16_FileExamplesLoad",false,[f](ImGuiTestContext* ctx) {
         ctx->MenuClick("//##MainMenuBar/File/Examples/diode-iv-log");

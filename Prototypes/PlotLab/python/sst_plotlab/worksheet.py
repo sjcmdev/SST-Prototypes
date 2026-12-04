@@ -25,6 +25,13 @@ def run_result(result):
                      line=result.line, row=result.row, error_code=result.error_code)
 
 
+class PlotEditError(ValueError):
+    """Rejected document operation, with a stable machine-readable code."""
+    def __init__(self, message):
+        self.code = message.partition(":")[0] if message.startswith("plot.") else "plot.object.invalid"
+        super().__init__(message)
+
+
 class LookupError(KeyError):
     code = "lookup"
 
@@ -94,6 +101,21 @@ class Project:
 
     def undo(self):
         self._native.undo()
+
+    def edit_plot(self, *, action, objects, layer=None, before=None, visible=True,
+                  kind="", group=None, name=""):
+        """Edit graph objects through the recorded document command path.
+
+        objects contains existing Object references, never numeric IDs. move inserts
+        before a curve, or appends to layer; group=None retains membership, "" ungroups.
+        Every call is one undo step; project.run batches calls into one script step.
+        """
+        try:
+            return self._native.object_command(action=action, objects=list(objects), layer=layer,
+                                              before=before, visible=visible, kind=kind,
+                                              group=group, name=name)
+        except (ValueError, TypeError, RuntimeError, IndexError) as error:
+            raise PlotEditError(str(error)) from error
 
     def prepare_import(self, paths, *, profile, destination="per_file_sheets", sheet=None):
         """Validate all sources and preview affected cells; changes no document data."""

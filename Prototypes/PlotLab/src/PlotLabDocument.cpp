@@ -4,6 +4,7 @@
 #include "PlotWorkflow.hpp"
 #include "ProjectFiles.hpp"
 #include <sst/plotlab/AnalysisPublication.hpp>
+#include <sst/plotlab/host/PlotEditing.hpp>
 #include <sst/plotlab/edges/CommandJson.hpp>
 #include "Core/IO/TextFileIO.hpp"
 #include "Core/JobSystem/JobContext.hpp"
@@ -111,7 +112,8 @@ namespace SST::Prototypes::PlotLab
     {
         try
         {
-            operation.apply(*project);
+            for(auto& operation:operations)operation.apply(*project);
+            if(changed)changed();
             return {};
         }
         catch (const std::exception &e)
@@ -123,13 +125,26 @@ namespace SST::Prototypes::PlotLab
     {
         try
         {
-            operation.undo(*project);
+            for(auto i=operations.rbegin();i!=operations.rend();++i)i->undo(*project);
+            if(changed)changed();
             return {};
         }
         catch (const std::exception &e)
         {
             return Error(e);
         }
+    }
+    bool EngineCommand::CanMerge(const ICommand& other) const noexcept {
+        const auto* next=dynamic_cast<const EngineCommand*>(&other);
+        return gesture && next && project==next->project && layer==next->layer && gesture==next->gesture;
+    }
+    Result<void> EngineCommand::Merge(std::unique_ptr<ICommand> other) {
+        auto& next=static_cast<EngineCommand&>(*other);
+        for(auto& operation:next.operations)operations.push_back(std::move(operation));
+        return {};
+    }
+    std::size_t EngineCommand::ByteSize() const noexcept {
+        std::size_t bytes=sizeof(*this);for(const auto& operation:operations)bytes+=operation.storedBytes();return bytes;
     }
     Document::Document(Ref<CommandRegistry> registry, Ref<UndoStack> history, Ref<EventBus> events, Ref<JobSystem> jobs)
         : commands(std::move(registry)), undo(std::move(history)), bus(std::move(events)), dataJobs(std::move(jobs))
@@ -145,7 +160,10 @@ namespace SST::Prototypes::PlotLab
                     auto *op = context.TryGet<pl::Operation>("operation");
                     if (!p || !op)
                         return {};
-                    return CreateUnique<EngineCommand>(*p, *op);
+                    const auto* gesture=context.TryGet<std::uint64_t>("gesture");const auto* layer=context.TryGet<pl::Id>("layer");
+                    const auto* undoable=context.TryGet<bool>("undoable");
+                    const auto* changed=context.TryGet<std::function<void()>>("changed");
+                    return CreateUnique<EngineCommand>(*p, *op,gesture?*gesture:0,layer?*layer:0,undoable?*undoable:true,changed?*changed:std::function<void()>{});
                 });
             if (!registered)
                 throw std::runtime_error(registered.Error().technicalDetails);
@@ -216,16 +234,24 @@ namespace SST::Prototypes::PlotLab
         InstallPythonEvaluator();
         undo->MarkClean();
     }
-    void Document::Execute(pl::Operation operation)
+    void Document::Execute(pl::Operation operation, std::uint64_t gesture, pl::Id layer, bool undoable, std::function<void()> changed)
     {
         const auto recorded=recordedOperations?std::optional<pl::Operation>(operation):std::nullopt;
         CommandContext context;
         context.Set("project", project);
+        context.Set("gesture",gesture);context.Set("layer",layer);context.Set("undoable",undoable);
+        context.Set("changed",std::move(changed));
         context.Set("operation", std::move(operation));
         auto result = commands->Execute(CommandID{"plotlab.edit"}, std::move(context));
         if (!result)
             throw std::runtime_error(result.Error().technicalDetails);
         if(recorded)recordedOperations->push_back(*recorded);
+    }
+    void Document::EditPlot(pl::Id layer,const plot::PlotEdit& edit,std::function<void()> changed) {
+        const auto result=ExecutePlotEdit(*commands,project,layer,edit,{},[&](pl::Operation operation){
+            Execute(std::move(operation),edit.gesture,layer,edit.kind!=plot::PlotEditKind::SelectLayer,changed);
+        });
+        if(!result)throw std::invalid_argument(result.Error().technicalDetails);
     }
     void Document::New()
     {
@@ -813,10 +839,60 @@ NB_MODULE(_sst_plotlab, module)
                 return SST::PlotEditingPython::Response(Json{{"ok",false},{"error",{{"code",code},{"message",message}}}});
             }
         },nanobind::arg("layer_id"),nanobind::arg("request"))
+        .def("object_command", [](Document& doc,const std::string& action,nanobind::list objects,nanobind::object layerObject,nanobind::object beforeObject,bool visible,const std::string& kind,nanobind::object group,const std::string& name) {
+            namespace nb=nanobind;
+            const auto identity=[&](nb::handle object)->pl::Id {
+                if(!nb::hasattr(object,"id") || !nb::hasattr(object,"_project") || nb::cast<Document*>(object.attr("_project").attr("_native"))!=&doc)
+                    throw std::invalid_argument("plot.object.project: use an object from this document");
+                const auto id=nb::cast<pl::Id>(object.attr("id"));(void)doc.project->object(id);return id;
+            };
+            if(nanobind::len(objects)==0)throw std::invalid_argument("plot.target: select at least one object");
+            std::vector<pl::Id> ids;for(auto object:objects)ids.push_back(identity(object));
+            plot::PlotEdit edit;pl::Id layer=0;pl::Id created=0;
+            const auto& first=doc.project->object(ids.front());
+            if(action=="add_layer") {
+                if(ids.size()!=1 || !std::holds_alternative<pl::Graph>(first.data))throw std::invalid_argument("plot.target: add_layer requires one graph");
+                const auto before=doc.project->children(first.id);
+                doc.Execute(pl::createOverlayLayer(*doc.project,first.id,name.empty()?doc.NextName(5,"Layer",first.id):name,&doc.graphViews));
+                for(auto id:doc.project->children(first.id))if(std::find(before.begin(),before.end(),id)==before.end())created=id;
+            } else if(action=="visibility") {
+                std::vector<pl::Id> curves;std::function<void(pl::Id)> collect=[&](pl::Id id) {
+                    const auto& object=doc.project->object(id);
+                    if(std::holds_alternative<pl::Plot>(object.data)){curves.push_back(id);return;}
+                    if(!std::holds_alternative<pl::Graph>(object.data) && !std::holds_alternative<pl::Layer>(object.data))throw std::invalid_argument("plot.target: expected graph, layer or curve");
+                    for(auto child:doc.project->children(id))collect(child);
+                };
+                for(auto id:ids)collect(id);std::sort(curves.begin(),curves.end());curves.erase(std::unique(curves.begin(),curves.end()),curves.end());
+                edit.kind=plot::PlotEditKind::Details;
+                for(auto id:curves) {
+                    const auto& object=doc.project->object(id);const auto& curve=std::get<pl::Plot>(object.data);
+                    const auto current=plot::PlotAppearance{curve.kind,curve.style,curve.visible,object.name,curve.legendNameOverridden};auto after=current;after.visible=visible;
+                    edit.details.push_back({id,current,after});if(!layer)layer=object.parent;
+                }
+                if(layer)doc.EditPlot(layer,edit);
+            } else {
+                (void)std::get<pl::Plot>(first.data);layer=first.parent;
+                for(auto id:ids){if(doc.project->object(id).parent!=layer || !std::holds_alternative<pl::Plot>(doc.project->object(id).data))throw std::invalid_argument("plot.target: curves must belong to one layer");edit.series.push_back(std::to_string(id));}
+                if(action=="move") {
+                    edit.kind=plot::PlotEditKind::Place;edit.targetLayer=layerObject.is_none()?layer:identity(layerObject);
+                    edit.beforeSeries=beforeObject.is_none()?0:identity(beforeObject);
+                    if(!group.is_none())edit.targetGroup=nb::cast<std::string>(group);
+                } else if(action=="kind") {
+                    const auto type=std::find_if(std::begin(plot::PlotTypeCommands),std::end(plot::PlotTypeCommands),[&](const auto& type){return kind==type.action || kind==plot::SeriesNames[static_cast<unsigned>(type.kind)];});
+                    if(type==std::end(plot::PlotTypeCommands))throw std::invalid_argument("plot.kind: unknown 2D plot type");
+                    edit.kind=plot::PlotEditKind::Kind;edit.seriesKind=type->kind;
+                } else if(action=="group") {edit.kind=plot::PlotEditKind::Group;edit.text=group.is_none()?"":nb::cast<std::string>(group);}
+                else if(action=="remove")edit.kind=plot::PlotEditKind::Remove;
+                else if(action=="rename"){edit.kind=plot::PlotEditKind::Rename;edit.text=name;}
+                else throw std::invalid_argument("plot.action: expected visibility, move, kind, group, remove, rename or add_layer");
+                doc.EditPlot(layer,edit);
+            }
+            nb::dict result;result["ok"]=true;result["object_id"]=created;return result;
+        },nanobind::arg("action"),nanobind::arg("objects"),nanobind::arg("layer")=nanobind::none(),nanobind::arg("before")=nanobind::none(),nanobind::arg("visible")=true,nanobind::arg("kind")="",nanobind::arg("group")=nanobind::none(),nanobind::arg("name")="")
         .def("plot_edit", [](Document& doc, pl::Id layer, nanobind::dict request) {
             auto edit=SST::PlotEditingPython::Decode(SST::PlotEditingPython::Request(request),*doc.project,layer);
-            auto result=SST::ExecutePlotEdit(*doc.commands,doc.project,layer,edit);
-            return SST::PlotEditingPython::Response(result ? nlohmann::json{{"ok",true},{"error",nullptr}} : nlohmann::json{{"ok",false},{"error",{{"code",result.Error().code},{"message",result.Error().technicalDetails}}}});
+            try {doc.EditPlot(layer,edit);return SST::PlotEditingPython::Response(nlohmann::json{{"ok",true},{"error",nullptr}});}
+            catch(const std::exception& e){return SST::PlotEditingPython::Response(nlohmann::json{{"ok",false},{"error",{{"code","plot.edit.invalid"},{"message",e.what()}}}});}
         });
 }
 namespace {
