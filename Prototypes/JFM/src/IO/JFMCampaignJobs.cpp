@@ -13,6 +13,14 @@
 namespace SST::Prototypes::JFM {
 namespace {
 std::mutex campaignCommitMutex;
+bool ValidCampaignBackend(const JFMRunInput& input) {
+    const auto& s=input.settings;const auto& info=input.characteristic.info;
+    if(s.useCpuWithGpu)return false;
+    if(!s.preferGpu)return true;
+    const auto record=info.metadata.find(JFMCampaignGpuValidationKey);
+    return s.fitMethod=="lm" && info.prefit && (info.prefit->modelId=="SD-RsRsh" || info.prefit->modelId=="SD-RsRsh-alpha-Rsh2")
+        && record!=info.metadata.end() && record->second==JFMCampaignGpuValidationRecord;
+}
 std::uint64_t CampaignDiskBytes(const Path& directory) {
     std::uint64_t bytes=0;
     if(std::filesystem::exists(directory.Native()))for(const auto& file:std::filesystem::recursive_directory_iterator(directory.Native()))
@@ -59,6 +67,7 @@ public:
         };
         const auto directory=outputRoot/Path(run->campaignId)/Path(runId)/Path("attempt-0001");
         Update([&](auto& r){r.checkpointDirectory=directory;});
+        const std::string expectedBackend=run->input->settings.preferGpu?"cuda":"cpu";
         bool journalReady=false;
         try {
             context.ThrowIfCancellationRequested();
@@ -108,18 +117,20 @@ public:
                     Update([&](auto& r){r.prefit=CreateRef<const JFMPrefitState>(prefit);r.pointFit=CreateRef<const JFMFitState>(point);});
                 }
             }
+            if(point.backend!=expectedBackend)
+                throw std::runtime_error("Campaign point fit backend differs from the frozen backend; CPU fallback is not a GPU campaign result.");
             record.info.prefit=prefit;
             run=store->FindAnalysisRun(project,runId);
             // Only exact populations are reused; N, seed, build and execution identity must all match.
             if(run->chunks.empty() && run->input->output==JFMCampaignOutput::ParameterSamples) {
                 for(const auto& candidate:store->GetProjectSnapshot(project).analysisRuns) {
                     if(candidate->id==runId || candidate->status!=JFMRunStatus::Completed || !candidate->input || !candidate->prefit || !candidate->pointFit
-                        || candidate->campaignId!=run->campaignId || candidate->cacheGeneration!=run->cacheGeneration
+                        || candidate->campaignId!=run->campaignId || candidate->cacheGeneration!=run->cacheGeneration || candidate->summary.backend!=expectedBackend
                         || *candidate->prefit!=prefit || candidate->pointFit->parameters!=point.parameters || candidate->pointFit->backend!=point.backend
                         || !JFMSamePopulationInput(*run->input,*candidate->input))continue;
                     bool valid=true;std::uint64_t next=0;
                     const auto chunks=candidate->chunks.empty()?std::vector<JFMChunkRecord>{candidate->chunk}:candidate->chunks;
-                    for(const auto& c:chunks){auto loaded=ReadJFMCampaignChunk(c);if(!loaded || c.firstSampleId!=next || c.backend!="cpu"){valid=false;break;}next+=c.count;}
+                    for(const auto& c:chunks){auto loaded=ReadJFMCampaignChunk(c);if(!loaded || c.firstSampleId!=next || c.backend!=expectedBackend){valid=false;break;}next+=c.count;}
                     if(!valid || next!=run->input->settings.monteCarloSamples)continue;
                     std::scoped_lock commitLock(campaignCommitMutex);
                     const auto used=CampaignDiskBytes(directory.parent_path().parent_path());
@@ -144,13 +155,14 @@ public:
             recovered.summary.sampleCount=recovered.summary.acceptedCount=recovered.summary.convergedCount=0;
             recovered.summary.totalMilliseconds=0;recovered.chunk={};
             for(const auto& c:run->chunks) {
-                if(c.backend!="cpu" || c.firstSampleId!=static_cast<std::uint64_t>(recovered.durable) || c.count>static_cast<std::uint64_t>(run->input->settings.monteCarloSamples-recovered.durable))break;
+                if(c.backend!=expectedBackend || c.firstSampleId!=static_cast<std::uint64_t>(recovered.durable) || c.count>static_cast<std::uint64_t>(run->input->settings.monteCarloSamples-recovered.durable))break;
                 auto loaded=ReadJFMCampaignChunk(c);if(!loaded)break;
                 recovered.chunks.push_back(c);recovered.durable+=static_cast<int>(c.count);
                 for(const auto& sample:loaded->samples){recovered.summary.acceptedCount+=sample.accepted;recovered.summary.convergedCount+=sample.solverConverged;}
             }
             if(recovered.chunks.size()==run->chunks.size())recovered.summary.totalMilliseconds=run->summary.totalMilliseconds;
             recovered.attempted=recovered.durable;recovered.summary.sampleCount=recovered.durable;
+            if(recovered.durable)recovered.summary.backend=expectedBackend;
             if(!recovered.chunks.empty() && recovered.input->output==JFMCampaignOutput::ParameterSamples)recovered.chunk=recovered.chunks.front();
             recovered.status=JFMRunStatus::Sampling;
             auto saved=SaveJFMCampaignRun(store->GetProjectSnapshot(project),recovered,directory);if(!saved)throw OperationException(saved.Error());
@@ -170,6 +182,8 @@ public:
                     [&](JobId id){return context.WaitForJob(id);},context.GetWorkerCount(),context.GetStopToken());
                 auto mc=RunJFMMonteCarloChunk(record,prefit,point,run->input->settings,first,count,&work);
                 if(!mc)throw OperationException(mc.Error());work.ThrowIfCancellationRequested();
+                if(mc->state.backend!=expectedBackend || std::any_of(mc->result.samples.begin(),mc->result.samples.end(),[&](const auto& s){return s.usedGpu!=run->input->settings.preferGpu;}))
+                    throw std::runtime_error("Campaign chunk did not complete entirely on its frozen backend; CPU fallback is not a GPU campaign result.");
                 Stage(context,JFMRunStatus::Saving);
                 std::scoped_lock commitLock(campaignCommitMutex);
                 const auto campaignDirectory=directory.parent_path().parent_path();
@@ -278,11 +292,16 @@ public:
                 const auto run=store->FindAnalysisRun(p,id);
                 if(!run || !run->input
                     || !std::any_of(resumeProject.campaigns.begin(),resumeProject.campaigns.end(),[&](const auto& c){
-                        return c->definition.id==run->campaignId && c->definition.type!=JFMCampaignType::KnownTruthClosure && c->definition.backend==JFMCampaignBackend::CpuFp64;}) || run->input->buildIdentity!=JFMCampaignBuildIdentity()
+                        return c->definition.id==run->campaignId && c->definition.type!=JFMCampaignType::KnownTruthClosure
+                            && c->definition.backend==(run->input->settings.preferGpu?JFMCampaignBackend::GpuFp64:JFMCampaignBackend::CpuFp64);}) || run->input->buildIdentity!=JFMCampaignBuildIdentity()
                     || run->input->solverPolicy!=JFMCampaignPointPolicy || run->input->rngContract!=JFMCampaignRngContract
-                    || run->input->settings.preferGpu || run->input->settings.saveSamples || !run->input->characteristic.data
+                    || !ValidCampaignBackend(*run->input) || run->input->settings.saveSamples || !run->input->characteristic.data
                     || (run->status!=JFMRunStatus::Interrupted && run->status!=JFMRunStatus::Cancelled && run->status!=JFMRunStatus::Failed))
-                    return invalid("Resume requires a stopped CPU FP64 Attempt with matching frozen input/build/RNG/solver identity.");
+                    return invalid("Resume requires a stopped FP64 Attempt with matching frozen backend/input/build/RNG/solver identity.");
+                if(run->input->settings.preferGpu) {
+                    std::string message;
+                    if(!JFMGpuAvailable(&message))return invalid("Campaign GPU FP64 is unavailable: "+message);
+                }
             }
             for(const auto& id:ids) {
                 if(!store->ResumeAnalysisRun(p,id))return invalid("Attempt is already running.");
@@ -303,12 +322,17 @@ public:
             out.campaignId=request->campaignId;return {};
         }
         if((*found)->definition.type==JFMCampaignType::KnownTruthClosure) return invalid("KnownTruthClosure execution requires C3.");
-        if((*found)->definition.backend!=JFMCampaignBackend::CpuFp64)return invalid("GPU FP64 campaign execution requires matching validation; freeze a CPU FP64 campaign.");
+        const bool gpu=(*found)->definition.backend==JFMCampaignBackend::GpuFp64;
+        if(!gpu && (*found)->definition.backend!=JFMCampaignBackend::CpuFp64)return invalid("Unsupported campaign backend.");
+        if(gpu) {
+            std::string message;
+            if(!JFMGpuAvailable(&message))return invalid("Campaign GPU FP64 is unavailable: "+message);
+        }
         for(const auto& cell:(*found)->cells) {
-            if(!cell.input || !cell.input->characteristic.data) return invalid("Frozen input sidecar is missing; restore it before submitting.");
+            if(!cell.input || !cell.input->characteristic.data || !cell.input->characteristic.info.prefit) return invalid("Frozen input data or prefit policy is missing; restore it before submitting.");
             if(cell.input->solverPolicy!=JFMCampaignPointPolicy || cell.input->rngContract!=JFMCampaignRngContract
-                || cell.input->settings.preferGpu || cell.input->settings.saveSamples)
-                return invalid("Freeze a new CPU FP64 campaign from this curve set to rerun its historical execution recipe.");
+                || cell.input->settings.preferGpu!=gpu || !ValidCampaignBackend(*cell.input) || cell.input->settings.saveSamples)
+                return invalid("Freeze a new FP64 campaign from this curve set with a validated backend to rerun its historical execution recipe.");
             if(cell.input->buildIdentity!=JFMCampaignBuildIdentity()) return invalid("Frozen plan belongs to another executable build. Create a new campaign revision; exact resume cannot cross builds.");
         }
         for(const auto& id:request->cellIds)

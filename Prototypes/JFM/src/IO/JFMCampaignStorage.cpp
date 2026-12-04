@@ -84,6 +84,10 @@ Result<JFMMonteCarloResult> ReadJFMCampaignChunk(const JFMChunkRecord& chunk) {
         auto loaded=ReadJFMMonteCarloHdf5(chunk.artifact);if(!loaded)return loaded.Error();
         if(loaded->samples.size()!=chunk.count || loaded->firstSampleId.value_or(0)!=chunk.firstSampleId)
             throw std::runtime_error("Campaign chunk global range differs from its manifest.");
+        // Legacy standalone MC locators have neither a global range nor backend metadata.
+        if((loaded->firstSampleId || !chunk.backend.empty()) && ((chunk.backend!="cpu" && chunk.backend!="cuda")
+            || std::any_of(loaded->samples.begin(),loaded->samples.end(),[&](const auto& s){return s.usedGpu!=(chunk.backend=="cuda");})))
+            throw std::runtime_error("Campaign chunk sample backend differs from its manifest.");
         return std::move(*loaded);
     }catch(const std::exception& e){return MakeOperationError(ErrorCategory::IO,e.what(),"JFM campaign","jfm.campaign.chunk");}
 }
@@ -98,7 +102,7 @@ Result<Ref<const JFMMonteCarloResult>> ReadJFMCampaignSamples(const JFMRunRecord
         std::uint64_t next=0;
         for(auto& c:chunks) {
             if(!artifact.Empty())c.artifact=chunks.size()==1?artifact:artifact.parent_path()/c.artifact.filename();
-            if(!c.committed || !c.count || c.firstSampleId!=next || c.contentHash.empty()
+            if((run.input && c.backend!=(run.input->settings.preferGpu?"cuda":"cpu")) || !c.committed || !c.count || c.firstSampleId!=next || c.contentHash.empty()
                 || JFMCampaignArtifactHash(c.artifact)!=c.contentHash)
                 throw std::runtime_error("Run has a missing, partial or corrupt sample range; latest is never substituted.");
             next+=c.count;key+=c.contentHash;

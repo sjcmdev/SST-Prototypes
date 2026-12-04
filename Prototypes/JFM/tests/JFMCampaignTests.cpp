@@ -30,6 +30,11 @@
 
 namespace SST::Prototypes::JFM {
 namespace {
+struct InvalidGpuChunkPlan {
+    std::string previous;
+    InvalidGpuChunkPlan() {if(const auto* value=std::getenv("JFM_GPU_MC_CHUNK_SIZE"))previous=value;_putenv_s("JFM_GPU_MC_CHUNK_SIZE","0");}
+    ~InvalidGpuChunkPlan() {_putenv_s("JFM_GPU_MC_CHUNK_SIZE",previous.c_str());}
+};
 JFMCharacteristicRecord Curve() {
     JFMCharacteristicRecord c;c.info.id=1;c.info.name="campaign fixture";c.info.temperatureK=300;
     c.info.columns={{"Voltage","V","voltage"},{"Current","A","current"}};
@@ -291,6 +296,8 @@ TEST(JFMX_CMP_C2, PythonBoundaryUsesCoreQueueAndMatchesTypedCpuSamples) {
     }
     {auto invalid=request;invalid["curve_ids"]={1.5};EXPECT_FALSE(RunJFMCampaignRequest(invalid).at("ok"));}
     const auto created=RunJFMCampaignRequest(request);ASSERT_TRUE(created.at("ok"))<<created.dump();
+    auto gpuRequest=request;gpuRequest["backend"]="gpu_fp64";
+    EXPECT_TRUE(RunJFMCampaignRequest(gpuRequest).at("ok"));
     const auto project=created.at("project_id");const auto campaign=created.at("campaign_id");
     const auto queued=RunJFMCampaignRequest({{"operation","submit"},{"project_id",project},{"campaign_id",campaign}});ASSERT_TRUE(queued.at("ok"))<<queued.dump();
     const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(30);nlohmann::json status;
@@ -327,7 +334,16 @@ void SameSamples(const JFMMonteCarloResult& a,const JFMMonteCarloResult& b) {
 }
 }
 TEST(JFMX_CMP_C2, ChunkSizesOneSevenAllAreBitIdenticalIncludingStartAndDiagnostics) {
+    for(bool gpu:{false,true}) {
+    ASSERT_TRUE(!gpu || JFMGpuAvailable());
+    for(const auto* model:{"SD-RsRsh","SD-RsRsh-alpha-Rsh2"}) {
     auto c=Curve();auto settings=Definition().settings;settings.preferGpu=false;settings.useCpuWithGpu=false;
+    c.info.prefit->modelId=model;c.info.prefit->parameters["alpha"]={1.2,{},"manual",{}};c.info.prefit->parameters["Rsh2"]={1e7,{},"manual",{}};
+    std::unordered_map<std::string,double> values;for(const auto& [name,p]:c.info.prefit->parameters)values[name]=p.value;
+    auto data=CreateRef<JFMCharacteristicData>(*c.data);
+    for(std::size_t i=0;i<data->voltage.size();++i)data->current[i]=EvaluateJFMCurrent(model,data->voltage[i],300,values);
+    c.data=data;
+    settings.preferGpu=gpu;
     settings.saveSamples=false;settings.monteCarloSamples=23;settings.monteCarloStartPerturbationPercent=5;
     auto point=RunJFMSimplexFit(c,settings);ASSERT_TRUE(point);
     auto all=RunJFMMonteCarlo(c,*c.info.prefit,point->state,settings);ASSERT_TRUE(all);
@@ -345,6 +361,8 @@ TEST(JFMX_CMP_C2, ChunkSizesOneSevenAllAreBitIdenticalIncludingStartAndDiagnosti
     }
     EXPECT_FALSE(RunJFMMonteCarloChunk(c,*c.info.prefit,point->state,settings,22,2));
     EXPECT_FALSE(RunJFMMonteCarloChunk(c,*c.info.prefit,point->state,settings,UINT64_MAX,1));
+    }
+    }
 }
 TEST(JFMX_CMP_C2, FullPopulationKeyMissesEveryScientificOrExecutionChange) {
     auto planned=PlanJFMCampaign(Definition(),{Curve()});ASSERT_TRUE(planned);const auto& a=*planned->cells[0].input;
@@ -354,15 +372,17 @@ TEST(JFMX_CMP_C2, FullPopulationKeyMissesEveryScientificOrExecutionChange) {
         [](auto& b){b.settings.monteCarloMaxIterations++;},[](auto& b){b.settings.monteCarloStartPerturbationPercent++;},
         [](auto& b){b.settings.monteCarloNoisePercent++;},[](auto& b){b.settings.sigmaAbsolute=1e-12;},
         [](auto& b){b.buildIdentity+="other";},[](auto& b){b.modelRevision+="other";},[](auto& b){b.rngContract+="other";},
-        [](auto& b){b.solverPolicy+="other";},[](auto& b){b.settings.preferGpu=true;},
+        [](auto& b){b.solverPolicy+="other";},[](auto& b){b.settings.preferGpu=true;},[](auto& b){b.settings.useCpuWithGpu=true;},
         [](auto& b){b.characteristic.info.temperatureK=301;},[](auto& b){b.settings.parameters["Rs"]={0,10,false};},
         [](auto& b){auto d=CreateRef<JFMCharacteristicData>(*b.characteristic.data);d->current[0]+=1;b.characteristic.data=d;},
         [](auto& b){b.characteristic.info.prefit->fitRange.upperVoltage=.5;},[](auto& b){b.characteristic.info.columns.back().unit="A/cm2";}}) {
-        auto b=a;change(b);EXPECT_FALSE(JFMSamePopulationInput(a,b));
+        auto b=a;change(b);EXPECT_FALSE(JFMSamePopulationInput(a,b));EXPECT_FALSE(JFMSamePopulationInput(b,a));
     }
 }
 TEST(JFMX_CMP_C2, ExactCacheReusesProducerAndPurgePreservesHistory) {
-    Harness h;auto d=Definition();d.seeds={42};d.chunkSize=7;d.sampleCounts={23};auto c=h.Create(d);ASSERT_TRUE(c);
+    for(bool gpu:{false,true}) {
+    ASSERT_TRUE(!gpu || JFMGpuAvailable());
+    Harness h;auto d=Definition();d.backend=gpu?JFMCampaignBackend::GpuFp64:JFMCampaignBackend::CpuFp64;d.seeds={42};d.chunkSize=7;d.sampleCounts={23};auto c=h.Create(d);ASSERT_TRUE(c);
     const auto first=h.Submit(*c);ASSERT_TRUE(h.Wait(first[0]));auto producer=h.store->FindAnalysisRun(h.project,first[0]);
     ASSERT_EQ(producer->status,JFMRunStatus::Completed)<<producer->error;ASSERT_EQ(producer->chunks.size(),4);
     const auto second=h.Submit(*c);ASSERT_TRUE(h.Wait(second[0]));auto cached=h.store->FindAnalysisRun(h.project,second[0]);
@@ -371,6 +391,39 @@ TEST(JFMX_CMP_C2, ExactCacheReusesProducerAndPurgePreservesHistory) {
     JFMCampaignRequest purge;purge.operation=JFMCampaignOperation::PurgeCache;purge.campaignId=c->definition.id;h.Call(purge);
     EXPECT_TRUE(ReadJFMCampaignSamples(*producer));
     const auto third=h.Submit(*c);ASSERT_TRUE(h.Wait(third[0]));EXPECT_TRUE(h.store->FindAnalysisRun(h.project,third[0])->reusedPopulationRunId.empty());
+    EXPECT_EQ(producer->summary.backend,gpu?"cuda":"cpu");
+    for(const auto& chunk:producer->chunks)EXPECT_EQ(chunk.backend,gpu?"cuda":"cpu");
+    auto wrongChunk=producer->chunks.front();wrongChunk.backend=gpu?"cpu":"cuda";EXPECT_FALSE(ReadJFMCampaignChunk(wrongChunk));
+    wrongChunk.backend.clear();EXPECT_FALSE(ReadJFMCampaignChunk(wrongChunk));
+    auto wrongBackend=*producer;auto input=CreateRef<JFMRunInput>(*producer->input);input->settings.preferGpu=!gpu;wrongBackend.input=input;
+    EXPECT_FALSE(ReadJFMCampaignSamples(wrongBackend));
+    }
+}
+TEST(JFMX_CMP_C2, OppositeBackendCannotReusePointOrPopulationInEitherDirection) {
+    ASSERT_TRUE(JFMGpuAvailable());
+    for(bool gpu:{false,true}) {
+        Harness h;auto d=Definition();d.seeds={42};d.chunkSize=7;
+        d.backend=gpu?JFMCampaignBackend::CpuFp64:JFMCampaignBackend::GpuFp64;
+        auto source=h.Create(d);ASSERT_TRUE(source);auto ids=h.Submit(*source);ASSERT_TRUE(h.Wait(ids[0]));
+        auto producer=h.store->FindAnalysisRun(h.project,ids[0]);ASSERT_EQ(producer->status,JFMRunStatus::Completed)<<producer->error;
+        d.backend=gpu?JFMCampaignBackend::GpuFp64:JFMCampaignBackend::CpuFp64;
+        auto target=h.Create(d);ASSERT_TRUE(target);
+        // Put a real opposite-backend producer in the target cache scope to exercise its key.
+        auto snapshot=h.store->GetProjectSnapshot(h.project);auto candidate=CreateRef<JFMRunRecord>(*producer);
+        candidate->campaignId=target->definition.id;snapshot.analysisRuns={candidate};
+        h.store->ReplaceProject(std::move(snapshot),{});h.project=h.store->GetActiveProjectHandle();
+        ids=h.Submit(*target);ASSERT_TRUE(h.Wait(ids[0]));auto run=h.store->FindAnalysisRun(h.project,ids[0]);
+        ASSERT_EQ(run->status,JFMRunStatus::Completed)<<run->error;
+        EXPECT_TRUE(run->reusedPointRunId.empty());EXPECT_TRUE(run->reusedPopulationRunId.empty());
+        EXPECT_EQ(run->summary.backend,gpu?"cuda":"cpu");
+    }
+}
+TEST(JFMX_CMP_C2, GpuFallbackFailsBeforeCommittingAnyChunk) {
+    ASSERT_TRUE(JFMGpuAvailable());InvalidGpuChunkPlan invalidPlan;
+    Harness h;auto d=Definition();d.backend=JFMCampaignBackend::GpuFp64;d.seeds={42};d.chunkSize=7;
+    auto c=h.Create(d);ASSERT_TRUE(c);auto ids=h.Submit(*c);ASSERT_TRUE(h.Wait(ids[0]));auto run=h.store->FindAnalysisRun(h.project,ids[0]);
+    ASSERT_EQ(run->status,JFMRunStatus::Failed);EXPECT_EQ(run->durable,0);EXPECT_TRUE(run->chunks.empty());
+    ASSERT_TRUE(run->pointFit);EXPECT_EQ(run->pointFit->backend,"cuda");EXPECT_NE(run->error.find("CPU fallback"),std::string::npos);
 }
 TEST(JFMX_CMP_C2, CacheCannotBypassCampaignDiskBudget) {
     Harness h;auto d=Definition();d.seeds={42};auto c=h.Create(d);ASSERT_TRUE(c);auto ids=h.Submit(*c);ASSERT_TRUE(h.Wait(ids[0]));
@@ -398,8 +451,10 @@ TEST(JFMX_CMP_C2, CorruptChunkIsDetectedRecomputedAndNotUsedByCache) {
     EXPECT_EQ(resumed->chunks[0].contentHash,run->chunks[0].contentHash);EXPECT_EQ(resumed->attemptId,run->attemptId);
 }
 TEST(JFMX_CMP_C2, CancelKeepsCommitsAndResumeUsesSameAttempt) {
+    for(bool gpu:{false,true}) {
+    ASSERT_TRUE(!gpu || JFMGpuAvailable());
     for(bool explicitCancel:{true,false}) {
-    Harness h;auto d=Definition();d.seeds={42};d.sampleCounts={512};d.chunkSize=7;auto c=h.Create(d);ASSERT_TRUE(c);
+    Harness h;auto d=Definition();d.backend=gpu?JFMCampaignBackend::GpuFp64:JFMCampaignBackend::CpuFp64;d.seeds={42};d.sampleCounts={512};d.chunkSize=7;auto c=h.Create(d);ASSERT_TRUE(c);
     auto ids=h.Submit(*c);Ref<const JFMRunRecord> live;const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(30);
     do {live=h.store->FindAnalysisRun(h.project,ids[0]);if(live->durable>=7)break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}while(std::chrono::steady_clock::now()<until);
     ASSERT_GE(live->durable,7);ASSERT_LT(live->durable,512);
@@ -407,10 +462,19 @@ TEST(JFMX_CMP_C2, CancelKeepsCommitsAndResumeUsesSameAttempt) {
     else ASSERT_TRUE(h.jobs->RequestCancel(live->jobId));
     ASSERT_TRUE(h.Wait(ids[0]));
     auto stopped=h.store->FindAnalysisRun(h.project,ids[0]);ASSERT_EQ(stopped->status,explicitCancel?JFMRunStatus::Cancelled:JFMRunStatus::Interrupted);EXPECT_GE(stopped->durable,7);
-    const auto hash=stopped->chunks[0].contentHash;h.Resume(ids);ASSERT_TRUE(h.Wait(ids[0]));auto resumed=h.store->FindAnalysisRun(h.project,ids[0]);
+    const auto hash=stopped->chunks[0].contentHash;
+    if(gpu && explicitCancel) {
+        InvalidGpuChunkPlan invalidPlan;h.Resume(ids);ASSERT_TRUE(h.Wait(ids[0]));auto failed=h.store->FindAnalysisRun(h.project,ids[0]);
+        EXPECT_EQ(failed->status,JFMRunStatus::Failed);EXPECT_EQ(failed->durable,stopped->durable);EXPECT_EQ(failed->chunks.size(),stopped->chunks.size());
+        EXPECT_EQ(failed->chunks[0].contentHash,hash);EXPECT_NE(failed->error.find("CPU fallback"),std::string::npos);
+    }
+    h.Resume(ids);ASSERT_TRUE(h.Wait(ids[0]));auto resumed=h.store->FindAnalysisRun(h.project,ids[0]);
     ASSERT_EQ(resumed->status,JFMRunStatus::Completed)<<resumed->error;EXPECT_EQ(resumed->attemptId,stopped->attemptId);EXPECT_EQ(resumed->chunks[0].contentHash,hash);
     auto samples=ReadJFMCampaignSamples(*resumed);ASSERT_TRUE(samples);
     auto settings=resumed->input->settings;auto uninterrupted=RunJFMMonteCarlo(resumed->input->characteristic,*resumed->prefit,*resumed->pointFit,settings);ASSERT_TRUE(uninterrupted);SameSamples(**samples,uninterrupted->result);
+    EXPECT_EQ(resumed->summary.backend,gpu?"cuda":"cpu");
+    for(const auto& chunk:resumed->chunks)EXPECT_EQ(chunk.backend,gpu?"cuda":"cpu");
+    }
     }
 }
 TEST(JFMX_CMP_C2, ReopenDiscoversCommittedRunsMissingFromSavedProjectIndex) {
@@ -513,5 +577,32 @@ TEST(JFMX_CMP_C2, KillMidCellReloadStaleProjectAndResumeBitIdentically) {
     EXPECT_EQ(resumed->attemptId,interrupted->attemptId);
     auto loaded=ReadJFMCampaignSamples(*resumed);ASSERT_TRUE(loaded);
     auto all=RunJFMMonteCarlo(resumed->input->characteristic,*resumed->prefit,*resumed->pointFit,resumed->input->settings);ASSERT_TRUE(all);SameSamples(**loaded,all->result);
+}
+}
+
+namespace SST::Prototypes::JFM {
+TEST(JFMCampaignTests, GpuFp64ValidationIsFrozenAndSurvivesManifestRoundtrip) {
+    auto curve=Curve();curve.info.metadata[JFMCampaignGpuValidationKey]="untrusted imported annotation";
+    auto d=Definition();d.backend=JFMCampaignBackend::GpuFp64;
+    auto plan=PlanJFMCampaign(d,{curve});ASSERT_TRUE(plan);
+    const auto& input=*plan->cells.front().input;
+    EXPECT_TRUE(input.settings.preferGpu);EXPECT_FALSE(input.settings.useCpuWithGpu);
+    EXPECT_EQ(input.characteristic.info.metadata.at(JFMCampaignGpuValidationKey),JFMCampaignGpuValidationRecord);
+    auto store=CreateRef<JFMWorkspaceStore>();const auto p=store->CreateTransientProject("GPU validation record");
+    ASSERT_TRUE(store->AddCampaign(p,CreateRef<const JFMCampaign>(*plan)));
+    auto run=CreateRef<JFMRunRecord>();run->id="gpu-validation-run";run->cellId=plan->cells.front().id;
+    run->campaignId=plan->definition.id;run->input=plan->cells.front().input;
+    ASSERT_TRUE(store->AppendAnalysisRun(p,run));
+    const auto yaml=JFMProjectYamlSerializer::Serialize(store->GetProjectSnapshot(p));ASSERT_TRUE(yaml);
+    const auto restored=JFMProjectYamlSerializer::Deserialize(*yaml);ASSERT_TRUE(restored);
+    ASSERT_EQ(restored->analysisRuns.size(),1);
+    EXPECT_EQ(restored->analysisRuns.front()->input->characteristic.info.metadata.at(JFMCampaignGpuValidationKey),JFMCampaignGpuValidationRecord);
+    d.backend=JFMCampaignBackend::CpuFp64;plan=PlanJFMCampaign(d,{curve});ASSERT_TRUE(plan);
+    EXPECT_FALSE(plan->cells.front().input->settings.preferGpu);
+    EXPECT_FALSE(plan->cells.front().input->characteristic.info.metadata.contains(JFMCampaignGpuValidationKey));
+    d.backend=JFMCampaignBackend::GpuFp64;d.models={{"SD-RsRsh-alpha-Rsh2",{}}};EXPECT_TRUE(PlanJFMCampaign(d,{curve}));
+    d.models={{"SD-RsRsh-alpha-Rsh2-I_ph",{}}};EXPECT_FALSE(PlanJFMCampaign(d,{curve}));
+    d.models={{"SD-Rs",{}}};EXPECT_FALSE(PlanJFMCampaign(d,{curve}));
+    d.models={{"SD-RsRsh",{}}};d.settings.fitMethod="nm";EXPECT_FALSE(PlanJFMCampaign(d,{curve}));
 }
 }

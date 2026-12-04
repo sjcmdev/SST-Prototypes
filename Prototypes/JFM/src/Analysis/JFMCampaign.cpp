@@ -73,8 +73,10 @@ Result<JFMCampaign> PlanJFMCampaign(JFMCampaignDefinition d,const std::vector<JF
     };
     if(d.type==JFMCampaignType::KnownTruthClosure)
         return invalid("KnownTruthClosure is reserved for C3: truth fixture revision, outer K, confirmation family and fresh measurement pipeline are required.");
-    if(d.backend!=JFMCampaignBackend::CpuFp64)
-        return invalid("Campaign GPU FP64 requires matching validation; select CPU FP64. FP32 is experimental and unavailable here.");
+    if(d.backend!=JFMCampaignBackend::CpuFp64 && d.backend!=JFMCampaignBackend::GpuFp64)
+        return invalid("Unsupported campaign backend; FP32 remains experimental.");
+    if(d.backend==JFMCampaignBackend::GpuFp64 && d.settings.fitMethod!="lm")
+        return invalid("Campaign GPU FP64 matching validation covers LM only; select CPU FP64 for NM.");
     if(d.curves.empty() || d.models.empty() || d.noisePercent.empty() || d.sampleCounts.empty() || d.seeds.empty())
         return invalid("Campaign matrix requires curves, models, noise_percent, sample_counts and seeds.");
     if(d.chunkSize<1 || d.chunkSize>1048576 || d.diskBudgetBytes<1)
@@ -114,6 +116,8 @@ Result<JFMCampaign> PlanJFMCampaign(JFMCampaignDefinition d,const std::vector<JF
             for(double value:*values) if(!std::isfinite(value)) return invalid("Non-finite current.");
         for(auto& model:plan.definition.models) {
             if(JFMModelParameterNames(model.modelId).empty()) return invalid("Unknown model: "+model.modelId);
+            if(plan.definition.backend==JFMCampaignBackend::GpuFp64 && model.modelId!="SD-RsRsh" && model.modelId!="SD-RsRsh-alpha-Rsh2")
+                return invalid("Campaign GPU FP64 matching validation covers SD-RsRsh and SD-RsRsh-alpha-Rsh2; select CPU FP64 for "+model.modelId+".");
             const std::string revision="builtin-Drobiazg31-32/"+model.modelId+"/"+std::string(GetBuildInfo().sourceSha256);
             if(!model.revision.empty() && model.revision!=revision) return invalid("Model revision is unavailable in this build.");
             model.revision=revision;
@@ -128,7 +132,9 @@ Result<JFMCampaign> PlanJFMCampaign(JFMCampaignDefinition d,const std::vector<JF
                 }
                 info.prefit->modelId=model.modelId; info.prefit->autoModelSelection=false;
                 input->modelRevision=revision; input->buildIdentity=JFMCampaignBuildIdentity(); input->output=plan.definition.output;
-                input->settings=plan.definition.settings; input->settings.preferGpu=false; input->settings.useCpuWithGpu=false;
+                input->settings=plan.definition.settings; input->settings.preferGpu=plan.definition.backend==JFMCampaignBackend::GpuFp64; input->settings.useCpuWithGpu=false;
+                info.metadata.erase(JFMCampaignGpuValidationKey);
+                if(input->settings.preferGpu)info.metadata[JFMCampaignGpuValidationKey]=JFMCampaignGpuValidationRecord;
                 input->settings.monteCarloNoisePercent=noise; input->settings.monteCarloSamples=n; input->settings.monteCarloSeed=seed;
                 // Persistence is performed by the campaign job; never allocate repeated noisy curves.
                 input->settings.saveSamples=false; input->settings.savedSampleLimit=0;

@@ -3,6 +3,8 @@
 #include "Domain/JFMTypes.hpp"
 
 namespace SST::Prototypes::JFM {
+inline constexpr const char* JFMCampaignGpuValidationKey="jfm_campaign_gpu_fp64_validation";
+inline constexpr const char* JFMCampaignGpuValidationRecord="mrgcamp2/HZB8-N25000-C2-RNGv2/sha256:b9745c2978bfba83fb63109ce15991cb4dd253f48ff0e610ff21a09a1359b9c1";
 std::string NewJFMCampaignId(const char* prefix);
 std::string JFMCampaignUtcNow();
 const std::string& JFMCampaignBuildIdentity();

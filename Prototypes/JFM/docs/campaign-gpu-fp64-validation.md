@@ -1,0 +1,11 @@
+# Campaign GPU FP64 matching validation
+
+Record: `mrgcamp2/HZB8-N25000-C2-RNGv2/sha256:b9745c2978bfba83fb63109ce15991cb4dd253f48ff0e610ff21a09a1359b9c1`.
+
+2026-12-04, merged C2 + GPU execution path, MSVC Release /fp:strict, CUDA FP64 --fmad=false, RTX 4060, CPU24 reference. Eight paired product campaign cells passed: HZB181/267/306 K SD-RsRsh-alpha-Rsh2 and HZB330 K SD-RsRsh, noise0.5/5%, N25000, seed20261204, RNGv2. Fresh prefit -> point2500 -> MC1500 -> seven durable chunks of at most4096 -> atomic HDF5/SHA256/manifest. Every parameter passed abs(delta median)<=0.1 CPU sample sd and two-sided KS p>=0.01 for finite and accepted populations; IDs/RNG and accepted/finite masks matched. This extends the earlier jfmgpu1b 64-cell evidence to the merged execution path; it does not claim closure or uncertainty calibration.
+
+Native C2 tests cover bit-identical GPU chunks1/7/all for 4p/6p, exact population cache, cancel/Core cancellation and same-Attempt resume. The frozen backend participates in both point and population keys. Every new or recovered/cache chunk verifies its backend and sample usedGpu flags. A forced GPU planner failure is rejected before committing a CPU result, including after resume with an existing durable prefix. Unavailable CUDA is rejected at Submit and Resume.
+
+CPU remains the default. GPU is selectable for LM and these two model families; other models (including7p), NM and FP32 remain unavailable in campaigns. Frozen input metadata `jfm_campaign_gpu_fp64_validation` carries this record into each Run manifest. Old frozen execution recipes require a new campaign revision; exact resume does not cross executable build identities. Solver kernels, Drobiazg31–32, LM425, RNGv2 and project schema are unchanged.
+
+Evidence: `tools/agents/runs/mrgcamp2/validation-record.json`, `matching-results.json`, `matching-parameters.csv`, `protocol.md`, `targeted/tests.xml`, final owner gate and `mrgcamp2-report.md`. The SHA256 identifies the record; receipts retain input/binary/artifact hashes and measured submit-to-terminal times. Timings are single observations on a shared machine, without a speedup claim. Evidence describes the tested envelope, without a guarantee of inference quality for arbitrary settings/data.

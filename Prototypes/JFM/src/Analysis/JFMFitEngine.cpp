@@ -514,9 +514,9 @@ namespace SST::Prototypes::JFM
         monteCarloSolverSettings.preferGpu = false;
 		monteCarloSolverSettings.fitReducedChiSquaredTolerance = -1.0;
 
-		if (firstSampleId && (settings.preferGpu || *firstSampleId > INT32_MAX
+		if (firstSampleId && (*firstSampleId > INT32_MAX
             || settings.monteCarloSamples < 1 || static_cast<std::uint64_t>(settings.monteCarloSamples) > std::uint64_t{INT32_MAX}+1-*firstSampleId))
-            return MakeError("Invalid CPU FP64 chunk range; RNG v2 uses nonnegative 31-bit sample IDs.");
+            return MakeError("Invalid FP64 chunk range; RNG v2 uses nonnegative 31-bit sample IDs.");
         JFMMonteCarloComputation output;
         output.result.firstSampleId = firstSampleId;
 		output.state.modelId = fit.modelId;
@@ -647,7 +647,7 @@ namespace SST::Prototypes::JFM
                 for(int offset=0;offset<calibrationSamples;offset+=calibration.n_samples) {
                     if (context) context->ThrowIfCancellationRequested();
                     calibration.n_samples=std::min(chunkSize,calibrationSamples-offset);
-                    calibration.sample_offset=offset;
+                    calibration.sample_offset=static_cast<int>(firstSampleId.value_or(0))+offset;
                     const auto calibrationOutput=gpuRunMonteCarlo(calibration);
                     if (context) context->ThrowIfCancellationRequested();
                     if(!calibrationOutput.success || calibrationOutput.results.empty()) {
@@ -710,7 +710,7 @@ namespace SST::Prototypes::JFM
                             context->ThrowIfCancellationRequested();
                             request.n_samples=count; request.noisy_samples=static_cast<int>(std::min<std::size_t>(count,
                                 retainedCurves>static_cast<std::size_t>(begin) ? retainedCurves-begin : 0));
-                            request.sample_offset=begin;
+                            request.sample_offset=static_cast<int>(firstSampleId.value_or(0))+begin;
                             const auto started=std::chrono::steady_clock::now();
                             auto gpu=gpuRunMonteCarlo(request);
                             context->ThrowIfCancellationRequested();
@@ -755,7 +755,7 @@ namespace SST::Prototypes::JFM
             request.n_samples=std::min(chunkSize,settings.monteCarloSamples-offset);
             request.noisy_samples=static_cast<int>(std::min(static_cast<std::size_t>(request.n_samples),
                 retainedCurves > static_cast<std::size_t>(offset) ? retainedCurves-offset : 0));
-            request.sample_offset=offset;
+            request.sample_offset=static_cast<int>(firstSampleId.value_or(0))+offset;
             GpuMonteCarloOutput gpu = gpuRunMonteCarlo(request);
             if (context) context->ThrowIfCancellationRequested();
 			if (!gpu.success)

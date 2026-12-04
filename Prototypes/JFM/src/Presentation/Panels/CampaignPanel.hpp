@@ -22,6 +22,7 @@ private:
     std::array<bool,10> m_Models{false,false,false,true,false,false,false,false,false,false};
     bool m_SummaryOnly=false,m_NoiseSensitivity=false;
     int m_ChunkSize=256,m_DiskBudgetMiB=1024;
+    int m_Backend=0;
     char m_Name[128]="Campaign";
     std::string m_Status;
 };
