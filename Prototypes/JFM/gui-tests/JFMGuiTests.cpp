@@ -279,7 +279,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             const float share=largest/raw->InnerRect.GetArea();
             ctx->LogInfo("%s: data area %.1f%% (%g px), window %g x %g",name.c_str(),share*100,largest,raw->Size.x,raw->Size.y);
             ctx->LogInfo("publication page offset %.3f %.3f, size %.3f %.3f",page.Min.x-raw->Pos.x,page.Min.y-raw->Pos.y,page.GetWidth(),page.GetHeight());
-            if(testNumber==2 && !baseline) {IM_CHECK_GE(share,.30f);IM_CHECK(!doc->Snapshot()->spec.legend.visible);}
+            if(testNumber==2 && !baseline) {IM_CHECK_GE(share,.36f);IM_CHECK(!doc->Snapshot()->spec.legend.visible);}
             else {
                 // Sample real axis/tick/title pixels outside the data rectangle, excluding toolbar and Curves column.
                 const auto bg=ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
@@ -313,7 +313,15 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             if(testNumber==2 && !baseline) {
                 const auto toggle=Item(ctx,"###Figure legend");IM_CHECK_NE(toggle,0u);
                 ctx->ItemCheck(toggle);ctx->Yield(3);IM_CHECK(doc->Snapshot()->spec.legend.visible);
+                const auto snapshot=doc->Snapshot();IM_CHECK(snapshot->legendLayout.has_value());IM_CHECK(snapshot->frame.has_value());
+                if(snapshot->legendLayout && snapshot->frame)
+                    IM_CHECK_GE(snapshot->legendLayout->boxPt[0],((*snapshot->frame)[0]+(*snapshot->frame)[2])*snapshot->widthMm*72/25.4-.1);
+                ctx->CaptureReset();ctx->CaptureArgs->InCaptureRect=raw->Rect();
+                ctx->CaptureArgs->InOutputImageBuf=&captured;const bool legendOk=ctx->CaptureScreenshot();ctx->CaptureArgs->InOutputImageBuf=nullptr;
+                IM_CHECK(legendOk);if(legendOk)IM_CHECK(captured.SaveFile((light?"JFMX-FIX2-legend-light.png":"JFMX-FIX2-legend-dark.png")));
                 ctx->ItemUncheck(toggle);ctx->Yield(3);IM_CHECK(!doc->Snapshot()->spec.legend.visible);
+                const auto restored=doc->Snapshot();IM_CHECK(restored->frame.has_value());
+                if(restored->frame) {IM_CHECK_EQ((*restored->frame)[2],.82f);IM_CHECK_EQ((*restored->frame)[3],.78f);}
             }
         }
         ImGui::GetStyle()=savedStyle;

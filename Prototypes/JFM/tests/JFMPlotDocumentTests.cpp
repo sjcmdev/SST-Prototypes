@@ -26,6 +26,32 @@ namespace SST::Prototypes::JFM
 {
     namespace pl = sst::plotlab;
     namespace plot = sst::ui::plot;
+    TEST(JFMPlotDocumentTests, HostedFrameReservesOutsideLegendAndPreservesSavedAndManualFrames) {
+        const std::array<float,4> wide{.12f,.16f,.82f,.78f}, manual{.2f,.25f,.6f,.5f};
+        const auto owner=CreateRef<JFMPlotDocument>();auto& doc=*owner;
+        doc.view.viewport=plot::Bounds{0,1,0,1};
+        plot::PlotSpec spec;spec.legend.visible=false;doc.SetSpec(spec);
+        ASSERT_TRUE(doc.view.frame);EXPECT_EQ(*doc.view.frame,wide);
+        const auto legend=[&](bool visible) {
+            plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Legend;
+            edit.legend=std::get<pl::Layer>(doc.project.object(doc.layer).data).spec.legend;
+            edit.legend.visible=visible;edit.legend.outside=true;
+            doc.editor.pending.push_back(edit);doc.ApplyEdits();
+        };
+        legend(true);EXPECT_FALSE(doc.view.frame);
+        legend(false);ASSERT_TRUE(doc.view.frame);EXPECT_EQ(*doc.view.frame,wide);
+        auto legacy=doc.project.operationSnapshot();
+        auto object=legacy->object(doc.layer);auto& stored=std::get<pl::Layer>(object.data).view;
+        stored=doc.view;stored.frame.reset();
+        legacy->change("Legacy automatic frame",{object}).apply(*legacy);
+        JFMPlotDocument loaded;loaded.RestoreProject(std::move(*legacy));loaded.SetSpec(spec);loaded.BeginFrame();
+        EXPECT_FALSE(loaded.view.frame);
+        EXPECT_EQ(loaded.Snapshot()->frame,(std::optional<std::array<float,4>>{{.16f,.20f,.70f,.66f}}));
+        plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Frame;edit.frame=manual;
+        doc.editor.pending.push_back(edit);doc.ApplyEdits();legend(true);doc.BeginFrame();
+        ASSERT_TRUE(doc.view.frame);EXPECT_EQ(*doc.view.frame,manual);
+        auto saved=doc.Clone();saved->BeginFrame();EXPECT_EQ(saved->view.frame,doc.view.frame);
+    }
     TEST(JFMPlotDocumentTests, SharedRasterPainterRetainsSubpixelScatterMarkers) {
         auto* gui=ImGui::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={800,600};io.DeltaTime=1.f/60;
         unsigned char* pixels;int width,height;io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
