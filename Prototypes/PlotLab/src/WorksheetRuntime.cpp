@@ -1,4 +1,6 @@
 #include "WorksheetPython.hpp"
+#include "ImportMetadataPython.hpp"
+#include "Core/IO/ImportSources.hpp"
 #include <sst/plotlab/host/PlotRaster.hpp>
 #include "Core/Threading/ThreadAffinity.hpp"
 #include "Core/JobSystem/JobContext.hpp"
@@ -11,6 +13,7 @@
 #if DS_PYTHON_CAPI_AVAILABLE
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/pair.h>
@@ -81,7 +84,7 @@ nb::dict ImportTable(const pl::Table& table,std::size_t limit=0,const std::share
         std::visit([&](const auto& v){for(std::size_t row=0;row<std::min(limit,v.size());++row){using T=typename std::decay_t<decltype(v)>::value_type;if constexpr(std::is_same_v<T,double>){if(std::isfinite(v[row]))values.append(v[row]);else values.append(nb::none());}else values.append(v[row]);}},column.values);
         item["values"]=values;columns.append(item);
     }
-    d["columns"]=columns;d["source"]=table.source;return d;
+    d["columns"]=columns;d["source"]=table.source;d["metadata"]=MetadataPython(table.metadata);return d;
 }
 nb::dict MoveImportTable(pl::Table& table) {
     nb::dict d;nb::list columns;
@@ -95,7 +98,7 @@ pl::Table ImportTableFrom(const nb::dict& d) {
     return table;
 }
 nb::dict ImportRecipeDict(const pl::ImportRecipe& r) {
-    nb::dict d;d["name"]=r.name;d["version"]=r.version;d["reference"]=r.reference;d["preamble_lines"]=r.preambleLines;d["timeout_s"]=r.timeoutSeconds;
+    nb::dict d;WriteImportMetadataRecipe(d,r);d["name"]=r.name;d["version"]=r.version;d["reference"]=r.reference;d["preamble_lines"]=r.preambleLines;d["timeout_s"]=r.timeoutSeconds;
     d["delimiter"]=r.options.delimiter?std::string(1,r.options.delimiter):"";d["decimal"]=r.options.decimal?std::string(1,r.options.decimal):"";
     d["header"]=static_cast<int>(r.options.header);d["units_row"]=static_cast<int>(r.options.units);d["extra"]=r.options.extra;
     nb::list mapping;for(const auto& m:r.mapping){nb::dict c;c["source"]=m.sourceName;c["name"]=m.outputName;c["units"]=m.units;c["role"]=static_cast<int>(m.role);c["required"]=m.required;c["numeric"]=m.numeric;mapping.append(c);}d["mapping"]=mapping;
@@ -103,8 +106,8 @@ nb::dict ImportRecipeDict(const pl::ImportRecipe& r) {
     return d;
 }
 pl::ImportRecipe ImportRecipeFrom(const nb::dict& d) {
-    ImportKeys(d,{"name","version","reference","preamble_lines","timeout_s","delimiter","decimal","header","units_row","extra","mapping","hooks"});
-    pl::ImportRecipe r;r.name=ImportField<std::string>(d,"name","Import");r.version=ImportField<std::string>(d,"version","1");r.reference=ImportField<std::string>(d,"reference","");
+    ImportKeys(d,{"name","version","reference","preamble_lines","timeout_s","delimiter","decimal","header","units_row","extra","mapping","hooks","schema_version","index_base","encoding","variables","resolutions"});
+    pl::ImportRecipe r;ReadImportMetadataRecipe(d,r);r.name=ImportField<std::string>(d,"name","Import");r.version=ImportField<std::string>(d,"version","1");r.reference=ImportField<std::string>(d,"reference","");
     r.preambleLines=ImportField<std::size_t>(d,"preamble_lines",0);r.timeoutSeconds=ImportField<double>(d,"timeout_s",5);
     auto separator=[&](const char* key){auto s=ImportField<std::string>(d,key,"");if(s.size()>1)throw std::invalid_argument("Separator must be one character or empty for Detect");return s.empty()?char{0}:s.front();};
     r.options.delimiter=separator("delimiter");r.options.decimal=separator("decimal");
@@ -136,10 +139,20 @@ nb::object RunImportHook(const pl::ImportRecipe& recipe,pl::ImportStage stage,nb
     std::function<bool()> cancelled=context.work.cancelled?context.work.cancelled:[] {return false;};
     return nb::module_::import_("sst_plotlab.importing").attr("run_hook")(hook.source,pl::importStageNames[static_cast<unsigned>(stage)],args,c,hook.numbers,hook.strings,recipe.timeoutSeconds,cancelled);
 }
+nb::dict ImportDiffDict(const pl::ImportDiff& diff) {
+    nb::dict d;d["unchanged"]=diff.unchanged;d["schema_changed"]=diff.schemaChanged;d["grid_changed"]=diff.gridChanged;d["local_edits"]=diff.localEdits;d["metadata_changed"]=diff.metadataChanged;d["can_apply"]=diff.canApply;
+    d["added_rows"]=diff.addedRows;d["removed_rows"]=diff.removedRows;d["added_columns"]=diff.addedColumns;d["removed_columns"]=diff.removedColumns;d["changed_rows"]=diff.changedRows;d["changed_columns"]=diff.changedColumns;d["changed_cells"]=diff.changedCells;d["local_columns"]=diff.localColumns;d["dependent_formulas"]=diff.dependentFormulas;
+    d["metadata_before"]=MetadataPython(diff.metadataBefore);d["metadata_after"]=MetadataPython(diff.metadataAfter);
+    d["first_row"]=diff.firstRow;d["row_count"]=diff.rowCount;d["first_column"]=diff.firstColumn;d["column_count"]=diff.columnCount;d["notes"]=diff.notes;
+    nb::list cells;for(const auto& c:diff.cells){nb::dict v;v["row"]=c.row;v["column"]=c.column;
+        auto value=[](const std::optional<pl::CellValue>& cell)->nb::object {if(!cell)return nb::none();return std::visit([](const auto& n)->nb::object {if constexpr(std::is_same_v<std::decay_t<decltype(n)>,double>){if(!std::isfinite(n))return nb::none();}return nb::cast(n);},*cell);};
+        v["before"]=value(c.before);v["after"]=value(c.after);cells.append(v);}
+    d["cells"]=cells;return d;
+}
 nb::dict ImportResponse(std::shared_ptr<const ImportResult> result) {
     nb::dict d;d["ok"]=true;
     if(!result){d["state"]="idle";return d;}
-    d["job_id"]=result->job;d["running"]=result->running;d["cancelled"]=result->cancelled;d["total"]=result->total;
+    d["job_id"]=result->job;d["running"]=result->running;d["cancelled"]=result->cancelled;d["total"]=result->total;d["validated"]=result->validated;
     nb::list items;
     for(const auto& item:result->items) {
         nb::dict v;nb::list diagnostics,stages;
@@ -151,9 +164,10 @@ nb::dict ImportResponse(std::shared_ptr<const ImportResult> result) {
             v["row_count"]=p.table?std::visit([](const auto& values){return values.size();},p.table->columns.front().values):0;
             for(const auto& e:p.diagnostics)diagnostic(e);
             for(auto s:p.executedHooks)stages.append(pl::importStageNames[static_cast<unsigned>(s)]);
-            v["ready"]=p.ready() && item.diagnostics.empty();
+            v["fully_validated"]=p.fullyValidated;v["metadata"]=MetadataPython(p.parsedPreview.metadata);v["source_id"]=pl::importFingerprint(p.path);v["ready"]=p.ready() && item.diagnostics.empty();
         }
         v["workbook_id"]=item.workbook;v["worksheet_id"]=item.worksheet;v["reused"]=item.reused;v["diagnostics"]=diagnostics;v["executed_hooks"]=stages;items.append(v);
+        if(item.diff)v["diff"]=ImportDiffDict(*item.diff);
     }
     d["items"]=items;return d;
 }
@@ -162,6 +176,10 @@ nb::dict Info(const Objects& objects,pl::Id id) {
     const auto& o=*objects.at(id);
     nb::dict result;result["id"]=o.id;result["parent"]=o.parent;result["name"]=o.name;result["type"]=o.data.index();
     result["long_name"]=o.longName;
+    if(const auto* sheet=std::get_if<pl::Worksheet>(&o.data)) {
+        result["import_metadata"]=MetadataPython(sheet->importMetadata);result["analysis_outdated"]=sheet->analysisOutdated;nb::list links;
+        for(const auto& l:sheet->importLinks){nb::dict d;d["id"]=l.id;d["path"]=l.path;d["original_path"]=l.originalPath;d["fingerprint"]=l.fingerprint;d["profile_fingerprint"]=l.recipeFingerprint;d["block_id"]=l.block;d["first_row"]=l.firstRow;d["row_count"]=l.rowCount;d["metadata"]=MetadataPython(l.metadata);nb::list columns;for(const auto& c:l.columns)columns.append(c.id);d["columns"]=columns;links.append(d);}result["import_sources"]=links;
+    }
     if(const auto* script=std::get_if<pl::Script>(&o.data)){result["source"]=script->source;result["parameters"]=script->parameters;}
     if(const auto* c=std::get_if<pl::Column>(&o.data)) {
         result["long_name"]=c->longName;result["units"]=c->units;result["comments"]=c->comments;
@@ -213,7 +231,7 @@ pl::ImportHooks PythonImportHooks(const pl::ImportRecipe& recipe) {
         name=nb::cast<std::string>(value["name"]);column=ImportColumnFrom(value);
     };
     hooks.postImport=[r](pl::Table& table,const pl::ImportHookContext& c) {
-        nb::gil_scoped_acquire gil;Runtime();table=ImportTableFrom(nb::cast<nb::dict>(RunImportHook(*r,pl::ImportStage::PostImport,nb::make_tuple(MoveImportTable(table)),c)));
+        auto metadata=std::move(table.metadata);nb::gil_scoped_acquire gil;Runtime();table=ImportTableFrom(nb::cast<nb::dict>(RunImportHook(*r,pl::ImportStage::PostImport,nb::make_tuple(MoveImportTable(table)),c)));table.metadata=std::move(metadata);
     };
     hooks.validation=[r](const pl::Table& table,const pl::ImportHookContext& c) {
         nb::gil_scoped_acquire gil;Runtime();(void)RunImportHook(*r,pl::ImportStage::Validation,nb::make_tuple(ImportTable(table,0,c.tableOwner)),c);
@@ -495,6 +513,35 @@ namespace PythonBinding {
 bool TrustedFile(const std::filesystem::path& path) {if(!PythonInterpreter::IsRuntimeInitialized())return false;nb::gil_scoped_acquire gil;return nb::cast<bool>(Runtime().attr("is_trusted")(PathString(path)));}
 void RememberTrustedFile(const std::filesystem::path& path) {nb::gil_scoped_acquire gil;Runtime().attr("remember_trust")(PathString(path));}
 void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
+    cls.def("collect_import_sources",[](Document&,const std::vector<std::string>& paths,bool recursive){
+        std::vector<Path> inputs;for(const auto& path:paths)inputs.emplace_back(std::filesystem::u8path(path));nb::list sources;
+        for(const auto& entry:CollectMeasurementSources(inputs,recursive)) {
+            nb::dict source;source["path"]=entry.source.path.Utf8();source["source_id"]=pl::importFingerprint(entry.source.path.Utf8());source["label"]=ImportSourceLabel(entry.source);source["error"]=entry.error?nb::cast(entry.error->technicalDetails):nb::none();sources.append(source);
+        }nb::dict result;result["ok"]=true;result["sources"]=sources;return result;
+    });
+    module.def("hzb_import_profile",[]{return ImportRecipeDict(pl::hzbImportRecipe());});
+    cls.def("import_prepare",[](Document& d,const std::vector<std::string>& paths,nb::dict recipe,const std::string& destination,pl::Id worksheet) {
+        try{ImportRequest r;r.recipe=ImportRecipeFrom(recipe);r.validate=true;r.placement.worksheet=worksheet;
+            if(destination=="per_file_sheets")r.placement.mode=pl::ImportDestination::PerFileSheets;
+            else if(destination=="append_columns")r.placement.mode=pl::ImportDestination::AppendColumns;
+            else if(destination=="append_rows")r.placement.mode=pl::ImportDestination::AppendRows;
+            else throw std::invalid_argument("Unknown import destination");
+            for(const auto& p:paths)r.paths.push_back(std::filesystem::u8path(p));d.ImportCommand(std::move(r));return ImportResponse(d.WaitImport());
+        }catch(const std::exception& e){return ImportFailure(e);}
+    },nb::arg("paths"),nb::arg("recipe"),nb::arg("destination")="per_file_sheets",nb::arg("worksheet")=0);
+    cls.def("import_refresh",[](Document& d,pl::Id worksheet,pl::Id source,const std::optional<std::string>& path) {
+        try{std::optional<std::filesystem::path> file;if(path)file=std::filesystem::u8path(*path);d.RefreshImport(worksheet,source,file);return ImportResponse(d.WaitImport());}catch(const std::exception& e){return ImportFailure(e);}
+    },nb::arg("worksheet"),nb::arg("source"),nb::arg("path")=nb::none());
+    cls.def("import_apply",[](Document& d,bool replaceLocal,bool acceptGrid,bool asNew) {
+        try{d.CommitImport(d.PollImport(),replaceLocal,acceptGrid,asNew);return ImportResponse(d.WaitImport());}catch(const std::exception& e){return ImportFailure(e);}
+    },nb::arg("replace_local")=false,nb::arg("accept_grid")=false,nb::arg("as_new")=false);
+    cls.def("import_relink",[](Document& d,pl::Id worksheet,pl::Id source,const std::string& path) {
+        try{d.RelinkImport(worksheet,source,std::filesystem::u8path(path));nb::dict r;r["ok"]=true;return r;}catch(const std::exception& e){return ImportFailure(e);}
+    },nb::arg("worksheet"),nb::arg("source"),nb::arg("path"));
+    cls.def("import_validate",[](Document& d,const std::vector<std::string>& paths,nb::dict recipe,bool wait) {
+        try{ImportRequest r;r.recipe=ImportRecipeFrom(recipe);r.validate=true;for(const auto& p:paths)r.paths.push_back(std::filesystem::u8path(p));d.ImportCommand(std::move(r));return ImportResponse(wait?d.WaitImport():d.PollImport());}catch(const std::exception& e){return ImportFailure(e);}
+    },nb::arg("paths"),nb::arg("recipe"),nb::arg("wait")=true);
+    cls.def_prop_ro("import_presets",[](Document& d){nb::dict result;for(const auto& [name,recipe]:d.importPresets)result[nb::str(name.c_str())]=ImportRecipeDict(recipe);return result;});
     cls.def_prop_ro("import_recipes",[](Document& d){nb::dict result;for(const auto& [fingerprint,recipe]:d.ImportRecipeHistory())result[nb::str(fingerprint.c_str())]=ImportRecipeDict(*recipe);return result;});
     cls.def("import_preview",[](Document& d,const std::vector<std::string>& paths,nb::dict recipe,bool wait) {
             try {ImportRequest r;r.recipe=ImportRecipeFrom(recipe);for(const auto& p:paths)r.paths.push_back(std::filesystem::u8path(p));d.ImportCommand(std::move(r));return ImportResponse(wait?d.WaitImport():d.PollImport());}

@@ -139,6 +139,9 @@ void AnalysisController::Cancel() {
 }
 const AnalysisStatus& AnalysisController::Poll() {
     if(!work) {
+        if(status.stage==AnalysisStage::Accepted && std::any_of(status.outputWorksheets.begin(),status.outputWorksheets.end(),[&](auto id){return document.project->objects().contains(id) && std::get<pl::Worksheet>(document.project->object(id).data).analysisOutdated;})) {
+            status.stage=AnalysisStage::Stale;status.error=pl::AnalysisError::Stale;status.message="Source changed; recalculate analysis";
+        }
         if(status.stage==AnalysisStage::PreviewReady && (base.lock()!=document.project || resultRevision!=document.project->revision())) {
             status.stage=AnalysisStage::Stale;status.error=pl::AnalysisError::Stale;status.message="Source changed; recalculate analysis";
         }

@@ -85,6 +85,7 @@ TEST_F(PlotGapAnalysisJobs, GlobalFitUsesSameCommandJobAndAtomicAcceptWithFullRe
     EXPECT_DOUBLE_EQ(result->items[0].result->parameters[1],result->items[1].result->parameters[1]);EXPECT_NEAR(result->items[1].result->parameters[0],4,1e-4);EXPECT_EQ(result->snapshotNumericCopiedBytes,0);
     analysis.Accept();EXPECT_EQ(undo->GetUndoDepth(),1);ASSERT_EQ(doc.workflowState.acceptedRecipes.size(),3);
     for(const auto& [book,saved]:doc.workflowState.acceptedRecipes)EXPECT_EQ(*saved,recipe);
+    for(auto id:analysis.Status().outputWorksheets){const auto& inputs=std::get<pl::Worksheet>(doc.project->object(id).data).analysisInputs;EXPECT_NE(std::find(inputs.begin(),inputs.end(),recipe.yColumn),inputs.end());EXPECT_NE(std::find(inputs.begin(),inputs.end(),second),inputs.end());}
     const auto outputs=analysis.Status().outputWorksheets;ASSERT_TRUE(undo->Undo());for(auto sheet:outputs)EXPECT_FALSE(doc.project->objects().contains(sheet));ASSERT_TRUE(undo->Redo());for(auto sheet:outputs)EXPECT_TRUE(doc.project->objects().contains(sheet));
     recipe.settings.includeCurves=false;analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady);for(const auto& item:analysis.Status().preview->items)EXPECT_TRUE(item.result->values.empty());
 }

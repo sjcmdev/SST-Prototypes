@@ -169,7 +169,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     auto add=[&](const char* name,bool sample,ImFuncPtr(ImGuiTestTestFunc) body) {
         auto* test=IM_REGISTER_TEST(engine,"PlotLab",name);
         test->TestFunc=[f,sample,body,name](ImGuiTestContext* ctx) {
-            try { f->Reset(sample);ctx->Yield(6);if(sample){FocusSheet(ctx,*f);ctx->Yield(2);}body(ctx);if(std::string_view(name).size()==5 && !ctx->IsError()){ctx->Yield(2);ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"%s.png",name);IM_CHECK(ctx->CaptureScreenshot());} }
+            try { f->Reset(sample);ctx->Yield(6);if(sample){FocusSheet(ctx,*f);ctx->Yield(2);}body(ctx);if((std::string_view(name).size()==5 || std::string_view(name).starts_with("IMP-")) && !ctx->IsError()){ctx->Yield(2);ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"%s.png",name);IM_CHECK(ctx->CaptureScreenshot());} }
             catch(const std::exception& e) {ctx->LogError("Unhandled test/app exception: %s",e.what());IM_CHECK(false);}
             catch(...) {ctx->LogError("Unhandled nonstandard test/app exception");IM_CHECK(false);}
         };
@@ -751,6 +751,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
 
     add("PL_07_SixteenFilesImportWithMetadata",false,[f](ImGuiTestContext* ctx) {
+        pl::MetadataRule temperature;temperature.id="filename.T";temperature.field="temperature";temperature.units="K";temperature.token=1;temperature.prefix="T";temperature.suffix="K";temperature.numeric=true;
+        f->session->document->importUi.recipe.variables={temperature};
         std::filesystem::create_directories("import-fixture");std::vector<Path> paths;
         for(int i=0;i<16;++i) {
             const auto path=std::filesystem::absolute("import-fixture/HZB_T"+std::to_string(300+i)+"K.csv");
@@ -760,12 +762,121 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto& doc=*f->session->document;ctx->Yield(30);doc.WaitImport();ctx->Yield(3);
         ctx->ItemClick(Item(ctx,"Use displayed column names / roles"));
         ctx->Yield(30);doc.WaitImport();ctx->Yield(3);
-        const auto accept=Item(ctx,"Import accepted items");IM_CHECK_NE(accept,0u);ctx->ItemClick(accept);ctx->Yield(2);doc.WaitImport();ctx->Yield(3);
+        const auto accept=Item(ctx,"Import selected files");IM_CHECK_NE(accept,0u);ctx->ItemClick(accept);ctx->Yield(2);doc.WaitImport();ctx->Yield(3);
         int sheets=0,withTemperature=0;
         for(const auto& [id,object]:doc.project->objects())if(const auto* sheet=std::get_if<pl::Worksheet>(&object->data)) {
-            ++sheets;for(const auto& parameter:sheet->parameters)if(parameter.name=="T")++withTemperature;
+            ++sheets;for(const auto& field:sheet->importMetadata)if(field.name=="temperature" && field.value)++withTemperature;
         }
         IM_CHECK_EQ(sheets,16);IM_CHECK_EQ(withTemperature,16);
+    });
+    add("IMP-01",false,[f](ImGuiTestContext* ctx) {
+        const auto folder=std::filesystem::path(std::getenv("SST_JFM_GUI_HZB")?std::getenv("SST_JFM_GUI_HZB"):"D:/SJCM/01_SemiconductorStudio/tools/ui-test/testdata/jfm/HZB");
+        std::vector<Path> paths;for(const auto& entry:std::filesystem::directory_iterator(folder))if(entry.path().extension()==".dat")paths.emplace_back(entry.path());
+        GuiTests::SetFileDialogAnswers(std::move(paths));ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(20);
+        Choose(ctx,Item(ctx,"###Preset"),"HZB IV(T) [built-in; raw Unknown units]");ctx->Yield(30);
+        auto& doc=*f->session->document;auto preview=doc.WaitImport();ctx->Yield(3);
+        IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK_EQ(preview->items.size(),16u);
+        for(const auto& item:preview->items){IM_CHECK(item.plan && item.plan->ready());IM_CHECK_EQ(item.plan->parsedPreview.metadata.size(),3u);}
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("IMP-02",false,[f](ImGuiTestContext* ctx) {
+        const auto folder=std::filesystem::path(std::getenv("SST_JFM_GUI_HZB")?std::getenv("SST_JFM_GUI_HZB"):"D:/SJCM/01_SemiconductorStudio/tools/ui-test/testdata/jfm/HZB");
+        f->session->document->importUi.recipe=pl::hzbImportRecipe();
+        GuiTests::SetFileDialogAnswers({Path(folder/"ivd_HZB25_T181_L0.dat")});ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(30);
+        auto& doc=*f->session->document;doc.WaitImport();ctx->Yield(3);ctx->ItemClick(Item(ctx,"Validate All"));ctx->Yield(3);doc.WaitImport();ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,"Import selected files"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(3);
+        IM_CHECK_EQ(result->items.size(),1u);IM_CHECK_NE(result->items[0].worksheet,0u);IM_CHECK_EQ(doc.undo->GetUndoDepth(),1u);
+        IM_CHECK(doc.undo->Undo());IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK(doc.undo->Redo());
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("IMP-03",false,[f](ImGuiTestContext* ctx) {
+        const auto folder=std::filesystem::path(std::getenv("SST_JFM_GUI_HZB")?std::getenv("SST_JFM_GUI_HZB"):"D:/SJCM/01_SemiconductorStudio/tools/ui-test/testdata/jfm/HZB");
+        f->session->document->importUi.recipe=pl::hzbImportRecipe();
+        FilesDroppedEvent drop({Path(folder)});WorkspaceLayer layer(f->session,false);layer.OnEvent(drop);ctx->Yield(30);
+        auto preview=f->session->document->WaitImport();ctx->Yield(3);IM_CHECK_EQ(preview->items.size(),16u);IM_CHECK_EQ(f->session->document->project->objects().size(),1u);
+        const auto rule=Item(ctx,"rule");IM_CHECK_NE(rule,0u);ctx->ItemClick(rule);ctx->Yield(3);
+        const auto confirm=Item(ctx,"###Confirm matching candidates");IM_CHECK_NE(confirm,0u);ctx->ItemClick(confirm);ctx->Yield(30);
+        auto updated=f->session->document->WaitImport();ctx->Yield(3);
+        IM_CHECK_EQ(updated->items.front().plan->parsedPreview.metadata.front().status,pl::MetadataStatus::Confirmed);
+        IM_CHECK_EQ(f->session->document->project->objects().size(),1u);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("IMP-04",false,[f](ImGuiTestContext* ctx) {
+        const auto folder=std::filesystem::path(std::getenv("SST_JFM_GUI_HZB")?std::getenv("SST_JFM_GUI_HZB"):"D:/SJCM/01_SemiconductorStudio/tools/ui-test/testdata/jfm/HZB");
+        f->session->document->importUi.focused=15;
+        GuiTests::SetFileDialogAnswers({Path(folder/"ivd_HZB25_T181_L0.dat")});ctx->MenuClick("//##MainMenuBar/File/Open...");ctx->Yield(30);
+        IM_CHECK(f->session->importPanel!=nullptr);IM_CHECK_EQ(f->session->document->importUi.focused,0);IM_CHECK_EQ(f->session->document->project->objects().size(),1u);
+    });
+    add("IMP-05",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto recipe=pl::hzbImportRecipe();recipe.preambleLines=1;
+        auto header=recipe.variables[1];header.source=pl::MetadataSource::HeaderKey;header.id="header.T";header.key="T";header.prefix="";header.token=0;recipe.variables.push_back(header);doc.importUi.recipe=recipe;
+        const auto source=std::filesystem::absolute("import-conflict/ivd_HZB25_T181_L0.dat");std::filesystem::create_directories(source.parent_path());
+        {std::ofstream out(source,std::ios::binary);out<<"\xef\xbb\xbfT=190\n1\t2\t3\n2\t3\t4\n";}
+        GuiTests::SetFileDialogAnswers({Path(source)});ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(30);
+        auto conflict=doc.WaitImport();ctx->Yield(3);IM_CHECK(!conflict->items.front().plan->ready());
+        IM_CHECK_EQ(conflict->items.front().plan->parsedPreview.metadata[1].candidates.size(),2u);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"IMP-05-conflict.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        const auto candidate=Item(ctx,"Use candidate");IM_CHECK_NE(candidate,0u);ctx->ItemClick(candidate);ctx->Yield(30);
+        auto resolved=doc.WaitImport();ctx->Yield(3);IM_CHECK(resolved->items.front().plan->ready());
+        const auto& temperature=resolved->items.front().plan->table->metadata[1];IM_CHECK_EQ(temperature.status,pl::MetadataStatus::Confirmed);IM_CHECK_EQ(std::get<double>(*temperature.value),181.);
+        IM_CHECK(!temperature.resolution.empty());IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK_EQ(doc.undo->GetUndoDepth(),0u);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("IMP-06",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto source=std::filesystem::absolute("plimp2-refresh.csv");
+        {std::ofstream out(source);out<<"X,Y\n[V],[A]\n1,2\n3,4\n";}
+        pl::ImportRecipe recipe;recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};doc.importUi.recipe=recipe;
+        ImportRequest request;request.paths={source};request.recipe=recipe;request.validate=true;doc.ImportCommand(request);doc.CommitImport(doc.WaitImport());auto imported=doc.WaitImport();const auto sheet=imported->items[0].worksheet;const auto columns=doc.project->children(sheet);const auto depth=doc.undo->GetUndoDepth();
+        {std::ofstream out(source);out<<"X,Y\n[V],[A]\n1,20\n3,40\n";}
+        f->session->importPanel=CreateRef<ImportPanel>(*f->session);f->session->importPanel->Open({source});ctx->Yield(30);doc.WaitImport();ctx->Yield(3);
+        const auto label=doc.project->object(sheet).name+" / plimp2-refresh.csv (rows 1-2)";Choose(ctx,Item(ctx,"###Re-import source"),label.c_str());ctx->Yield(30);auto diff=doc.WaitImport();ctx->Yield(3);
+        IM_CHECK(diff->items[0].diff.has_value());IM_CHECK_EQ(diff->items[0].diff->changedCells,2u);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"IMP-06-diff.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        ctx->ItemClick(Item(ctx,"Apply Refresh"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(3);IM_CHECK(result->items[0].diagnostics.empty());IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);IM_CHECK(doc.project->children(sheet)==columns);
+        ctx->ItemClick(Item(ctx,"Refresh Preview"));ctx->Yield(30);diff=doc.WaitImport();ctx->Yield(3);IM_CHECK(diff->items[0].diff->unchanged);
+        ctx->ItemClick(Item(ctx,"Apply Refresh"));ctx->Yield(3);doc.WaitImport();ctx->Yield(3);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("IMP-07",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto source=std::filesystem::absolute("plimp2-schema.csv");
+        {std::ofstream out(source);out<<"X,Y\n[V],[A]\n1,2\n3,4\n";}
+        pl::ImportRecipe recipe;recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};doc.importUi.recipe=recipe;ImportRequest request;request.recipe=recipe;request.paths={source};request.validate=true;doc.ImportCommand(request);doc.CommitImport(doc.WaitImport());auto sheet=doc.WaitImport()->items[0].worksheet;
+        {std::ofstream out(source);out<<"X,Y,Z\n[V],[A],[A]\n1,2,7\n3,4,8\n";}
+        f->session->importPanel=CreateRef<ImportPanel>(*f->session);f->session->importPanel->Open({source});ctx->Yield(30);doc.WaitImport();ctx->Yield(3);
+        const auto label=doc.project->object(sheet).name+" / plimp2-schema.csv (rows 1-2)";Choose(ctx,Item(ctx,"###Re-import source"),label.c_str());ctx->Yield(30);auto diff=doc.WaitImport();ctx->Yield(3);IM_CHECK(diff->items[0].diff->schemaChanged);IM_CHECK(!diff->items[0].diff->canApply);
+        ctx->ItemClick(Item(ctx,"Import as New"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(3);IM_CHECK_NE(result->items[0].worksheet,sheet);IM_CHECK_EQ(doc.project->children(sheet).size(),2u);IM_CHECK_EQ(doc.project->children(result->items[0].worksheet).size(),3u);
+    });
+    add("IMP-08",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto folder=std::filesystem::path(std::getenv("SST_JFM_GUI_HZB")?std::getenv("SST_JFM_GUI_HZB"):"D:/SJCM/01_SemiconductorStudio/tools/ui-test/testdata/jfm/HZB");doc.importUi.recipe=pl::hzbImportRecipe();
+        f->session->importPanel=CreateRef<ImportPanel>(*f->session);f->session->importPanel->Open({folder});ctx->Yield(30);doc.WaitImport();ctx->Yield(3);
+        Choose(ctx,Item(ctx,"###Destination"),"One sheet - Append Columns");ctx->Yield(30);doc.WaitImport();ctx->Yield(3);ctx->ItemClick(Item(ctx,"Validate All"));ctx->Yield(3);auto preview=doc.WaitImport();ctx->Yield(3);IM_CHECK(preview->validated);IM_CHECK_EQ(preview->items.size(),16u);IM_CHECK_EQ(preview->items[0].diff->columnCount,48u);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"IMP-08-preview.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        ctx->ItemClick(Item(ctx,"Import selected files"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(3);auto sheet=result->items[0].worksheet;IM_CHECK_NE(sheet,0u);const auto columns=doc.project->children(sheet);IM_CHECK_EQ(columns.size(),48u);IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(sheet).data).importLinks.size(),16u);
+        for(std::size_t n=0;n<16;++n)for(std::size_t c=0;c<3;++c)IM_CHECK(std::get<pl::Column>(doc.project->object(columns[n*3+c]).data).values==preview->items[n].plan->table->columns[c].values);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),1u);IM_CHECK(doc.undo->Undo());IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK(doc.undo->Redo());
+        ctx->ItemClick(Item(ctx,"Cancel"));f->session->selected=sheet;f->session->RefreshWindows();ctx->Yield(4);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("IMP-09",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto a=std::filesystem::absolute("plimp2-row-a.csv"),b=std::filesystem::absolute("plimp2-row-b.csv");
+        {std::ofstream out(a);out<<"X,Y\n[V],[A]\n1,2\n3,4\n";}{std::ofstream out(b);out<<"X,Y\n[V],[A]\n1,7\n0,8\n";}
+        pl::ImportRecipe recipe;recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};doc.importUi.recipe=recipe;ImportRequest request;request.paths={a};request.recipe=recipe;request.validate=true;doc.ImportCommand(request);doc.CommitImport(doc.WaitImport());auto sheet=doc.WaitImport()->items[0].worksheet;
+        f->session->importPanel=CreateRef<ImportPanel>(*f->session);f->session->importPanel->Open({b});ctx->Yield(30);doc.WaitImport();ctx->Yield(3);Choose(ctx,Item(ctx,"###Destination"),"One sheet - Append Rows");ctx->Yield(30);doc.WaitImport();ctx->Yield(3);
+        const auto target=doc.project->object(doc.project->object(sheet).parent).name+" / "+doc.project->object(sheet).name;Choose(ctx,Item(ctx,"###Target worksheet"),target.c_str());ctx->Yield(30);doc.WaitImport();ctx->Yield(3);ctx->ItemClick(Item(ctx,"Validate All"));ctx->Yield(3);auto preview=doc.WaitImport();ctx->Yield(3);IM_CHECK(preview->validated);IM_CHECK_EQ(preview->items[0].diff->firstRow,2u);
+        ctx->ItemClick(Item(ctx,"Import selected files"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(3);IM_CHECK_EQ(result->items[0].worksheet,sheet);auto columns=doc.project->children(sheet);IM_CHECK((std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(columns[0]).data).values)==std::vector<double>{1,3,1,0}));IM_CHECK_EQ(doc.undo->GetUndoDepth(),2u);
+    });
+    add("IMP-10",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto a=std::filesystem::absolute("plimp2-old.csv"),b=std::filesystem::absolute("plimp2-located.csv");
+        for(const auto& path:{a,b}){std::ofstream out(path);out<<"X,Y\n[V],[A]\n1,2\n3,4\n";}
+        pl::ImportRecipe recipe;recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};doc.importUi.recipe=recipe;ImportRequest request;request.paths={a};request.recipe=recipe;request.validate=true;doc.ImportCommand(request);doc.CommitImport(doc.WaitImport());auto sheet=doc.WaitImport()->items[0].worksheet;
+        f->session->Show(sheet);ctx->MenuClick("//##MainMenuBar/File/Re-import...");ctx->Yield(30);doc.WaitImport();ctx->Yield(3);
+        std::filesystem::remove(a);GuiTests::SetFileDialogAnswers({Path(b)});ctx->ItemClick(Item(ctx,"Relink Source..."));ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(3);IM_CHECK(preview->validated);IM_CHECK(preview->items[0].diff->unchanged);const auto& links=std::get<pl::Worksheet>(doc.project->object(sheet).data).importLinks;IM_CHECK(std::filesystem::u8path(links[0].path)==b);IM_CHECK_EQ(doc.undo->GetUndoDepth(),2u);IM_CHECK(doc.undo->Undo());IM_CHECK(std::filesystem::u8path(std::get<pl::Worksheet>(doc.project->object(sheet).data).importLinks[0].path)==a);
+    });
+    add("IMP-11",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto source=std::filesystem::absolute("plimp2-local.csv");{std::ofstream out(source);out<<"X,Y\n[V],[A]\n1,2\n3,4\n";}
+        pl::ImportRecipe recipe;recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};doc.importUi.recipe=recipe;ImportRequest request;request.paths={source};request.recipe=recipe;request.validate=true;doc.ImportCommand(request);doc.CommitImport(doc.WaitImport());auto sheet=doc.WaitImport()->items[0].worksheet;auto columns=doc.project->children(sheet);doc.Execute(doc.project->setCells(columns[1],0,std::vector<double>{9}));
+        {std::ofstream out(source);out<<"X,Y\n[V],[A]\n1,20\n3,40\n";}
+        f->session->importPanel=CreateRef<ImportPanel>(*f->session);f->session->importPanel->Open({source});ctx->Yield(30);doc.WaitImport();ctx->Yield(3);const auto label=doc.project->object(sheet).name+" / plimp2-local.csv (rows 1-2)";Choose(ctx,Item(ctx,"###Re-import source"),label.c_str());ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(3);IM_CHECK(preview->items[0].diff->localEdits);const auto depth=doc.undo->GetUndoDepth();
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"IMP-11-local.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        ctx->ItemClick(Item(ctx,"###Replace imported data after review"));ctx->ItemClick(Item(ctx,"Apply Refresh"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(3);IM_CHECK(result->items[0].diagnostics.empty());IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        {std::ofstream out(source);out<<"X,Y\n[V],[A]\n10,20\n30,40\n";}ctx->ItemClick(Item(ctx,"Refresh Preview"));ctx->Yield(30);preview=doc.WaitImport();ctx->Yield(3);IM_CHECK(preview->items[0].diff->gridChanged);ctx->ItemClick(Item(ctx,"###Accept grid invalidation"));ctx->ItemClick(Item(ctx,"Apply Refresh"));ctx->Yield(3);result=doc.WaitImport();ctx->Yield(3);IM_CHECK(result->items[0].diagnostics.empty());IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+2);
     });
     add("PL_04_FilterKeepsSourceValues",true,[f](ImGuiTestContext* ctx) {
         const auto before=Values(*f,0);ctx->MenuClick("//##MainMenuBar/Worksheet/Sort Worksheet...");

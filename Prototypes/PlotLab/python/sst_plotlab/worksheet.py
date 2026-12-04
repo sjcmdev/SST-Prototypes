@@ -95,6 +95,16 @@ class Project:
     def undo(self):
         self._native.undo()
 
+    def prepare_import(self, paths, *, profile, destination="per_file_sheets", sheet=None):
+        """Validate all sources and preview affected cells; changes no document data."""
+        if sheet is not None and (not isinstance(sheet, Sheet) or sheet._project._native is not self._native):
+            raise ValueError("sheet must belong to this project")
+        return self._native.import_prepare([str(p) for p in paths], profile, destination, sheet.id if sheet else 0)
+
+    def apply_import(self, *, replace_local=False, accept_grid=False, as_new=False):
+        """Apply the reviewed preview in one recorded operation; unchanged data is a no-op."""
+        return self._native.import_apply(replace_local=replace_local, accept_grid=accept_grid, as_new=as_new)
+
     def redo(self):
         self._native.redo()
 
@@ -287,7 +297,30 @@ class Book(Object):
         return getattr(self.sheets, name)
 
 
+class ImportSource:
+    def __init__(self, sheet, source_id):
+        self.sheet, self.id = sheet, source_id
+
+    @property
+    def info(self):
+        return next(source for source in self.sheet._info["import_sources"] if source["id"] == self.id)
+
+    def refresh(self, *, path=None):
+        """Refresh Preview / Re-import diff using the saved profile; no publication."""
+        return self.sheet._project._native.import_refresh(worksheet=self.sheet.id, source=self.id,
+                                                         path=None if path is None else str(path))
+
+    def relink(self, *, path):
+        """Record a new source path only after proving identical file bytes."""
+        return self.sheet._project._native.import_relink(worksheet=self.sheet.id, source=self.id, path=str(path))
+
+
 class Sheet(Object):
+    @property
+    def import_sources(self):
+        """Stable source objects; each owns a column group or row segment."""
+        return [ImportSource(self, source["id"]) for source in self._info.get("import_sources", [])]
+
     def __dir__(self):
         return sorted(set(super().__dir__()) | {
             identifier(name) for col in self.columns for name in (col.name, col.long_name) if name

@@ -31,8 +31,8 @@ TEST(PlotGapIntegration, ImportPanelKeepsNativeImGuiIdsUnique) {
     doc->importUi.open=true;doc->importUi.recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};
     doc->importUi.paths={std::filesystem::temp_directory_path()/"one.dat",std::filesystem::temp_directory_path()/"two.dat"};
     auto session=CreateRef<Session>(doc,nullptr,std::filesystem::path{});ImportPanel panel(*session);
-    for(int frame=0;frame<3;++frame){ImGui::NewFrame();panel.Render();panel.Render();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);EXPECT_EQ(ImGui::FindWindowByName("Import data")->BeginCount,1);}
-    EXPECT_NE(ImGui::FindWindowByName("Import data"),nullptr);EXPECT_FALSE(doc->PollImport());
+    for(int frame=0;frame<3;++frame){ImGui::NewFrame();panel.Render();panel.Render();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);EXPECT_EQ(ImGui::FindWindowByName("Import Measurements")->BeginCount,1);}
+    EXPECT_NE(ImGui::FindWindowByName("Import Measurements"),nullptr);EXPECT_FALSE(doc->PollImport());
     const auto file=std::filesystem::temp_directory_path()/"plotimpl-c-wide.csv";
     {std::ofstream out(file);for(int c=0;c<1000;++c)out<<(c?",":"")<<"C"<<c;out<<'\n';for(int c=0;c<1000;++c)out<<(c?",":"")<<1;out<<'\n';}
     panel.Open({file});

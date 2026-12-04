@@ -37,21 +37,27 @@ assert len(session.books) == 0
 assert preview['items'][0]['executed_hooks'] == ['pre_parse', 'column', 'post_import', 'validation', 'naming']
 assert preview['items'][0]['transformed']['columns'][1]['values'] == [.0023, None], preview
 json.dumps(preview, allow_nan=False)
+rejected = session.import_commit()
+assert not any(item['worksheet_id'] for item in rejected['items'])
+assert len(session.books) == 0
+# Explicitly unselect the bad file; a selected batch is all-or-nothing.
+paths = paths[:2]
+preview = session.import_preview(paths, recipe)
 committed = session.import_commit()
 assert committed['items'][0]['worksheet_id'] and committed['items'][1]['worksheet_id']
-assert not committed['items'][2]['worksheet_id']
-assert len(session.books) == 2
-assert session._session.undo_depth == 2
+assert len(session.books) == 1
+assert session._session.undo_depth == 1
 first_id = committed['items'][0]['worksheet_id']
 sheet = session.project.by_id(first_id)
 assert sheet.columns[1][0] == .0023
 session._session.undo()
-assert len(session.books) == 1
+assert len(session.books) == 0
 session._session.redo()
-assert len(session.books) == 2
+assert len(session.books) == 1
 session.import_preview(paths, recipe)
 retry = session.import_commit()
-assert retry['items'][0]['worksheet_id'] == first_id and retry['items'][0]['reused']
+assert retry['items'][0]['worksheet_id'] != first_id
+assert session.project.by_id(first_id).columns[1][0] == .0023
 assert session._session.undo_depth == 2
 changed = copy.deepcopy(recipe)
 changed['hooks']['column']['numbers']['scale'] = .01
@@ -59,7 +65,7 @@ untrusted = session.import_preview(paths, changed)
 assert untrusted['items'][0]['diagnostics'][0]['code'] == 'trust'
 session.trust_import_recipe(changed)
 collision = session.import_preview(paths, changed)
-assert collision['items'][0]['diagnostics'][0]['code'] == 'collision', collision
+assert collision['items'][0]['ready'], collision
 preset_file = root / 'IV.plotimport.json'
 session.save_import_presets(preset_file, {'IV': recipe})
 other = WorksheetSession()
@@ -82,7 +88,7 @@ assert bundle['presets']['IV']['hooks']['column']['numbers']['scale'] == .01
 assert bundle['recipes'][original_fingerprint]['hooks']['column']['numbers']['scale'] == .001
 draft = copy.deepcopy(bundle['presets']['IV'])
 draft['hooks']['pre_parse']['source'] = 'raise RuntimeError("must not execute on reopen")'
-ui = dict(recipe=draft, paths=[str(root / 'source.dat')], open=True)
+ui = dict(recipe=draft, paths=[str(root / 'source.dat')], open=True, excluded=[], recursive=False, focused=0)
 save_presets(sidecar, bundle['presets'], ui, bundle['recipes'])
 reopened = WorksheetSession()
 reopened._session.open(str(project_file))
@@ -149,8 +155,8 @@ counter_result = counter_session.import_commit()
 counter_sheet = counter_session.project.by_id(counter_result['items'][0]['worksheet_id'])
 accepted_value = counter_sheet.columns[1][0]
 changed_preview = counter_session.import_preview([nonrepeatable_file], nonrepeatable)
-assert changed_preview['items'][0]['diagnostics'][0]['code'] == 'collision', changed_preview
-assert counter_session.import_commit()['items'][0]['worksheet_id'] == 0
+assert changed_preview['items'][0]['ready'], changed_preview
+assert counter_session.import_commit()['items'][0]['worksheet_id'] != counter_sheet.id
 assert counter_sheet.columns[1][0] == accepted_value
 empty_recipe = dict(script_recipe, name='Empty output', hooks={'column': dict(source='''def hook(column, context, settings):
  if column['name'] == 'Y': column['values'] = []
@@ -172,7 +178,10 @@ semantic_plan = semantic.import_preview([dlcp_file, as_file], dlcp_recipe)
 assert semantic_plan['items'][0]['ready'] and not semantic_plan['items'][1]['ready'], semantic_plan
 assert semantic_plan['items'][1]['diagnostics'][0]['code'] == 'schema'
 semantic_result = semantic.import_commit()
-assert semantic_result['items'][0]['worksheet_id'] and semantic_result['items'][1]['worksheet_id'] == 0
+assert not any(item['worksheet_id'] for item in semantic_result['items'])
+assert len(semantic.books) == 0
+semantic.import_preview([dlcp_file], dlcp_recipe)
+assert semantic.import_commit()['items'][0]['worksheet_id']
 assert len(semantic.books) == 1
 if os.environ.get('PLOTIMPL_C_RUN'):
     evidence = Path(os.environ['PLOTIMPL_C_RUN'])
@@ -207,7 +216,7 @@ if os.environ.get('PLOTIMPL_C_RUN'):
     mixed = raw.import_preview([fixtures / 'C002-header.dat', fixtures / 'AS.dat'], iv_recipe)
     assert mixed['items'][0]['ready'] and not mixed['items'][1]['ready'], mixed
     committed = raw.import_commit()
-    assert committed['items'][0]['worksheet_id'] and not committed['items'][1]['worksheet_id']
+    assert not any(item['worksheet_id'] for item in committed['items'])
     assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in fixtures.iterdir() if p.is_file()} == fingerprints
     (evidence / 'tmpl2-import-evidence.json').write_text(json.dumps(dict(fixture_sha256=fingerprints, status='passed',
         cases=['decimal comma / tab', '2 to 3 optional columns', '2-line preamble', '17-line preamble', 'IV vs AS schema mismatch', 'preview equals published full numeric columns']), indent=2))

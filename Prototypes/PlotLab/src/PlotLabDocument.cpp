@@ -3,6 +3,7 @@
 #include "WorksheetPython.hpp"
 #include "PlotWorkflow.hpp"
 #include "ProjectFiles.hpp"
+#include <sst/plotlab/AnalysisPublication.hpp>
 #include <sst/plotlab/edges/CommandJson.hpp>
 #include "Core/IO/TextFileIO.hpp"
 #include "Core/JobSystem/JobContext.hpp"
@@ -248,6 +249,14 @@ namespace SST::Prototypes::PlotLab
         workflowState=std::move(sidecars->workflow);
         path = source;
         importPresets=std::move(sidecars->presets);importRecipes=std::move(sidecars->recipes);importUi=std::move(sidecars->ui);
+        std::vector<std::pair<pl::Id,std::shared_ptr<const pl::ImportRecipe>>> legacyImports;
+        for(const auto& [id,o]:project->objects())if(const auto* sheet=std::get_if<pl::Worksheet>(&o->data);sheet && sheet->importLinks.empty() && sheet->source.contains("recipe_fingerprint") && sheet->source.contains("path") && sheet->source.contains("fingerprint")) {
+            if(auto saved=importRecipes.find(sheet->source.at("recipe_fingerprint"));saved!=importRecipes.end())legacyImports.emplace_back(id,saved->second);
+        }
+        for(const auto& [sheet,recipe]:legacyImports)Execute(pl::migrateImportLink(*project,sheet,*recipe));
+        auto analysisMigration=pl::migrateAnalysisInputs(*project,workflowState.acceptedRecipes);const bool migratedAnalysis=!analysisMigration.empty();
+        if(migratedAnalysis)Execute(std::move(analysisMigration));
+        if(!legacyImports.empty() || migratedAnalysis)undo->Clear();
         pythonTrusted=!HasPython();
 #if DS_PYTHON_CAPI_AVAILABLE
         if(HasPython() && !source.empty()) {

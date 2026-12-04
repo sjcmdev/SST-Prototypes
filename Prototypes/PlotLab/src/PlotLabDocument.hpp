@@ -104,7 +104,9 @@ namespace SST::Prototypes::PlotLab
         DataResult WorksheetCommand(pl::DataRequest, bool wait = true);
         DataResult DataStatus();
         JobId ImportCommand(ImportRequest);
-        JobId CommitImport(std::shared_ptr<const ImportResult>);
+        JobId CommitImport(std::shared_ptr<const ImportResult>, bool replaceLocal = false, bool acceptGrid = false, bool asNew = false);
+        JobId RefreshImport(pl::Id worksheet, pl::Id source, std::optional<std::filesystem::path> path = {});
+        void RelinkImport(pl::Id worksheet, pl::Id source, const std::filesystem::path&);
         std::shared_ptr<const ImportResult> PollImport();
         std::shared_ptr<const ImportResult> WaitImport();
         void CancelImport();

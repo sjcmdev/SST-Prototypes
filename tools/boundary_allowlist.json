@@ -9093,7 +9093,91 @@
                   {"file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp", "rule": "text-style-codec", "line": 453, "code": "if (characteristic.plotColor) node[\"metadata\"][\"plot_color\"] = WritePlotColour(*characteristic.plotColor);", "sha256": "d29ccc114a10d5efe8048310b13eed3ca444d3bcf5f87982452ca33c4cf25573", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
                   {"file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp", "rule": "text-style-codec", "line": 512, "code": "characteristic.plotColor = ReadPlotColour(it->second);", "sha256": "54554c23689295bea369b00efd13edd7a6abc7a1c90a584f7cdf08766bf1446f", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
                   {"file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp", "rule": "text-style-codec", "line": 557, "code": "if (info.plotColor) metadata[\"plot_color\"] = SST::WritePlotColour(*info.plotColor);", "sha256": "d5a075a3d47440241ee0a046767b7e0b21f7e39ab4307a1dfcee1c942c7153f6", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
-                  {"file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp", "rule": "text-style-codec", "line": 563, "code": "info.plotColor = SST::ReadPlotColour(it->second);", "sha256": "7794862796b6085403f90babedfd76f997064eb15130984693d89963b357f520", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."}
+                  {"file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp", "rule": "text-style-codec", "line": 563, "code": "info.plotColor = SST::ReadPlotColour(it->second);", "sha256": "7794862796b6085403f90babedfd76f997064eb15130984693d89963b357f520", "reason": "Legacy plot colour/style conversion at project/config file codec or Python binding edge; no runtime module transport."},
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 100,
+                      "code": "nb::dict d;WriteImportMetadataRecipe(d,r);d[\"name\"]=r.name;d[\"version\"]=r.version;d[\"reference\"]=r.reference;d[\"preamble_lines\"]=r.preambleLines;d[\"timeout_s\"]=r.timeoutSeconds;",
+                      "sha256": "2addb485f070f727dd57c147b851db370c8e04c2419f58b4db75ed72bd2745f2",
+                      "count": 1,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 219,
+                      "code": "auto metadata=std::move(table.metadata);nb::gil_scoped_acquire gil;Runtime();table=ImportTableFrom(nb::cast<nb::dict>(RunImportHook(*r,pl::ImportStage::PostImport,nb::make_tuple(MoveImportTable(table)),c)));table.metadata=std::move(metadata);",
+                      "sha256": "396e2bad0d46ecb902c0597f8697795c33244148e5e1ad2f25ea757a6069c13c",
+                      "count": 4,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 502,
+                      "code": "std::vector<Path> inputs;for(const auto& path:paths)inputs.emplace_back(std::filesystem::u8path(path));nb::list sources;",
+                      "sha256": "157161810272b92bd97471608c8ae2900e35159bd88b4d98a5e1d8a0359e0088",
+                      "count": 1,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 504,
+                      "code": "nb::dict source;source[\"path\"]=entry.source.path.Utf8();source[\"source_id\"]=pl::importFingerprint(entry.source.path.Utf8());source[\"label\"]=ImportSourceLabel(entry.source);source[\"error\"]=entry.error?nb::cast(entry.error->technicalDetails):nb::none();sources.append(source);",
+                      "sha256": "851ddf9d15d1277aa69271cc65e0d074ed9f51684b7465b8358f98172758abdd",
+                      "count": 3,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 505,
+                      "code": "}nb::dict result;result[\"ok\"]=true;result[\"sources\"]=sources;return result;",
+                      "sha256": "100ab7c9eb97b481cc12a4529e3f043852e9cf6addf39b645c12f5b571760edf",
+                      "count": 1,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 508,
+                      "code": "cls.def(\"import_validate\",[](Document& d,const std::vector<std::string>& paths,nb::dict recipe,bool wait) {",
+                      "sha256": "0f5a04df605402f724e4efc631e2e881b575389e703bdd059ee1080d3a6777c7",
+                      "count": 1,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 510,
+                      "code": "},nb::arg(\"paths\"),nb::arg(\"recipe\"),nb::arg(\"wait\")=true);",
+                      "sha256": "3b82a36ae73ad6da7061d6ddfb937f025e6466145bdfbe1359a2679d00411df3",
+                      "count": 3,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {
+                      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+                      "rule": "python",
+                      "line": 511,
+                      "code": "cls.def_prop_ro(\"import_presets\",[](Document& d){nb::dict result;for(const auto& [name,recipe]:d.importPresets)result[nb::str(name.c_str())]=ImportRecipeDict(recipe);return result;});",
+                      "sha256": "f16a832debd9171a7a38cd0c4e1f624819fb2bc2450ac38540d05a0188b8a7ad",
+                      "count": 2,
+                      "reason": "Python binding edge: typed import profiles, source collection and validation convert to/from nanobind dictionaries only at the Python boundary; the native Core command/job workflow exchanges typed C++ objects."
+                  },
+                  {"file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp", "rule": "python", "line": 142, "code": "nb::dict ImportDiffDict(const pl::ImportDiff& diff) {", "sha256": "2704b22b559e30ebb876f2834aa6557abaa25ac38cde182148817b95d2b0eb72", "count": 1, "reason": "Python binding edge: named import prepare/refresh/apply/relink and JSON-compatible diff/source metadata; typed Engine operations run through Document::Execute. No C++ module serialization."},
+                  {"file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp", "rule": "python", "line": 143, "code": "nb::dict d;d[\"unchanged\"]=diff.unchanged;d[\"schema_changed\"]=diff.schemaChanged;d[\"grid_changed\"]=diff.gridChanged;d[\"local_edits\"]=diff.localEdits;d[\"metadata_changed\"]=diff.metadataChanged;d[\"can_apply\"]=diff.canApply;", "sha256": "8583d57378e3903572ea16853cbd97c93196d3afb545b071d113ea924f8b467b", "count": 1, "reason": "Python binding edge: named import prepare/refresh/apply/relink and JSON-compatible diff/source metadata; typed Engine operations run through Document::Execute. No C++ module serialization."},
+                  {"file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp", "rule": "python", "line": 146, "code": "nb::list cells;for(const auto& c:diff.cells){nb::dict v;v[\"row\"]=c.row;v[\"column\"]=c.column;", "sha256": "1f06e31c9a6df7dce3a2d719059220e725ece25bd95994cef3f0fd7581dbdf62", "count": 2, "reason": "Python binding edge: named import prepare/refresh/apply/relink and JSON-compatible diff/source metadata; typed Engine operations run through Document::Execute. No C++ module serialization."},
+                  {"file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp", "rule": "python", "line": 147, "code": "auto value=[](const std::optional<pl::CellValue>& cell)->nb::object {if(!cell)return nb::none();return std::visit([](const auto& n)->nb::object {if constexpr(std::is_same_v<std::decay_t<decltype(n)>,double>){if(!std::isfinite(n))return nb::none();}return nb::cast(n);},*cell);};", "sha256": "cc8c0507d70024a7588ecde923b2ea9a3d85354ab725b774eda438458a582fc0", "count": 5, "reason": "Python binding edge: named import prepare/refresh/apply/relink and JSON-compatible diff/source metadata; typed Engine operations run through Document::Execute. No C++ module serialization."},
+                  {"file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp", "rule": "python", "line": 179, "code": "result[\"import_metadata\"]=MetadataPython(sheet->importMetadata);result[\"analysis_outdated\"]=sheet->analysisOutdated;nb::list links;", "sha256": "f5a67c0191a74f75b4149dd582d5973e9c0a5d5ad408dea84e7113fbd3036e14", "count": 1, "reason": "Python binding edge: named import prepare/refresh/apply/relink and JSON-compatible diff/source metadata; typed Engine operations run through Document::Execute. No C++ module serialization."},
+                  {"file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp", "rule": "python", "line": 180, "code": "for(const auto& l:sheet->importLinks){nb::dict d;d[\"id\"]=l.id;d[\"path\"]=l.path;d[\"original_path\"]=l.originalPath;d[\"fingerprint\"]=l.fingerprint;d[\"profile_fingerprint\"]=l.recipeFingerprint;d[\"block_id\"]=l.block;d[\"first_row\"]=l.firstRow;d[\"row_count\"]=l.rowCount;d[\"metadata\"]=MetadataPython(l.metadata);nb::list columns;for(const auto& c:l.columns)columns.append(c.id);d[\"columns\"]=columns;links.append(d);}result[\"import_sources\"]=links;", "sha256": "f98dfb2ef1d93d3734a067b76c23a62d73cb136cd0d49eb44ad21bfc644110f6", "count": 2, "reason": "Python binding edge: named import prepare/refresh/apply/relink and JSON-compatible diff/source metadata; typed Engine operations run through Document::Execute. No C++ module serialization."},
+                  {"file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp", "rule": "python", "line": 522, "code": "cls.def(\"import_prepare\",[](Document& d,const std::vector<std::string>& paths,nb::dict recipe,const std::string& destination,pl::Id worksheet) {", "sha256": "728c16d5390d9877e74b73bfb07803bbbf0c898e61b0eb14a36afdac55e64e19", "count": 1, "reason": "Python binding edge: named import prepare/refresh/apply/relink and JSON-compatible diff/source metadata; typed Engine operations run through Document::Execute. No C++ module serialization."},
+                  {"file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp", "rule": "python", "line": 530, "code": "},nb::arg(\"paths\"),nb::arg(\"recipe\"),nb::arg(\"destination\")=\"per_file_sheets\",nb::arg(\"worksheet\")=0);", "sha256": "bcdc5ad58c8b15899b5004d039e0cbe0116e998deabf9c57c617b03c6fa7cc7d", "count": 4, "reason": "Python binding edge: named import prepare/refresh/apply/relink and JSON-compatible diff/source metadata; typed Engine operations run through Document::Execute. No C++ module serialization."},
+                  {"file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp", "rule": "python", "line": 533, "code": "},nb::arg(\"worksheet\"),nb::arg(\"source\"),nb::arg(\"path\")=nb::none());", "sha256": "dbea2df464cd8ecffaad2846b8079c7a351a2e7d979ec2ce72f8e1b094a9cf6a", "count": 4, "reason": "Python binding edge: named import prepare/refresh/apply/relink and JSON-compatible diff/source metadata; typed Engine operations run through Document::Execute. No C++ module serialization."},
+                  {"file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp", "rule": "python", "line": 536, "code": "},nb::arg(\"replace_local\")=false,nb::arg(\"accept_grid\")=false,nb::arg(\"as_new\")=false);", "sha256": "acebe3d42b20df66d81fdc003d02161011eafa5a7fa0edcdf788ad7aeda4f62a", "count": 3, "reason": "Python binding edge: named import prepare/refresh/apply/relink and JSON-compatible diff/source metadata; typed Engine operations run through Document::Execute. No C++ module serialization."},
+                  {"file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp", "rule": "python", "line": 538, "code": "try{d.RelinkImport(worksheet,source,std::filesystem::u8path(path));nb::dict r;r[\"ok\"]=true;return r;}catch(const std::exception& e){return ImportFailure(e);}", "sha256": "b3f2df402511a9be8f978a204bec8cb075e2b3fc0d1cca12a8aa2fb8f5803fc7", "count": 1, "reason": "Python binding edge: named import prepare/refresh/apply/relink and JSON-compatible diff/source metadata; typed Engine operations run through Document::Execute. No C++ module serialization."},
+                  {"file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp", "rule": "python", "line": 539, "code": "},nb::arg(\"worksheet\"),nb::arg(\"source\"),nb::arg(\"path\"));", "sha256": "cd47ff59a9ceb46c7b5398d7cc04ca0800d163850bbef56b229658182a9af055", "count": 3, "reason": "Python binding edge: named import prepare/refresh/apply/relink and JSON-compatible diff/source metadata; typed Engine operations run through Document::Execute. No C++ module serialization."}
               ],
     "known-debt":  [
                   {

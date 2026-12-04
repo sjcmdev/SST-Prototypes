@@ -17,6 +17,7 @@
 #include "Core/Threading/ThreadAffinity.hpp"
 #include "Core/Presentation/EditorLayer.hpp"
 #include <future>
+#include <fstream>
 #include "../../../Vendor/GLAD/generated/include/glad/gl.h"
 #define GLFW_INCLUDE_NONE
 #include "../../../Vendor/GLFW/include/GLFW/glfw3.h"
@@ -27,6 +28,7 @@ using namespace SST;
 using namespace SST::Prototypes::PlotLab;
 namespace SST::Prototypes::PlotLab {
 struct WorkspaceTestAccess {
+    static const auto& ImportView(const ImportPanel& panel){return panel.plotView;}
     static void OriginFormula(WorkspacePanel& panel,const std::string& value){panel.formulaMode=0;panel.formula=value;}
     static const auto& CellText(const WorkspacePanel& panel){return panel.cellText;}
     static void ColumnAction(WorkspacePanel& panel,pl::Id sheet,sst::ui::worksheet::ColumnMenuResult action){panel.ColumnAction(sheet,action);}
@@ -1155,3 +1157,34 @@ TEST_F(WorksheetUi, GSFIX1PythonSetValuesGrowthUndoBeforeAndAfterSave) {
     std::filesystem::remove(file);
 }
 
+TEST_F(WorksheetUi, SharedImportWizardPreviewLeavesProjectAndIdsUnchanged) {
+    ImGui::GetIO().DisplaySize=ImVec2(1366,768);
+    auto& ui=doc->importUi;ui.recipe=pl::hzbImportRecipe();
+    const auto root=std::filesystem::path(std::getenv("SST_JFM_GUI_HZB")?std::getenv("SST_JFM_GUI_HZB"):"D:/SJCM/01_SemiconductorStudio/tools/ui-test/testdata/jfm/HZB");
+    session->importPanel=CreateRef<ImportPanel>(*session);session->importPanel->Open({root});
+    const auto count=doc->project->objects().size(),depth=undo->GetUndoDepth();
+    for(int i=0;i<30;++i){ImGui::NewFrame();session->importPanel->Render();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);}
+    auto result=doc->WaitImport();ASSERT_TRUE(result);ASSERT_EQ(result->items.size(),16u);
+    for(int i=0;i<3;++i){ImGui::NewFrame();session->importPanel->Render();ImGui::Render();EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);}
+    const auto* window=ImGui::FindWindowByName("Import Measurements");ASSERT_NE(window,nullptr);
+    const auto* viewport=ImGui::GetMainViewport();
+    EXPECT_GE(window->Pos.x,viewport->WorkPos.x);EXPECT_GE(window->Pos.y,viewport->WorkPos.y);
+    EXPECT_LE(window->Pos.x+window->Size.x,viewport->WorkPos.x+viewport->WorkSize.x);EXPECT_LE(window->Pos.y+window->Size.y,viewport->WorkPos.y+viewport->WorkSize.y);
+    EXPECT_EQ(doc->project->objects().size(),count);EXPECT_EQ(undo->GetUndoDepth(),depth);
+}
+
+TEST_F(WorksheetUi, SharedImportPreviewRescalesWhenImmutableTableChanges) {
+    const auto source=std::filesystem::temp_directory_path()/("plimp1-preview-"+std::to_string(doc->project->id())+".dat");
+    doc->importUi.recipe=pl::hzbImportRecipe();doc->importUi.recipe.variables.clear();
+    doc->importUi.focused=15;
+    session->importPanel=CreateRef<ImportPanel>(*session);
+    const auto objects=doc->project->objects().size(),depth=undo->GetUndoDepth();
+    auto preview=[&]{session->importPanel->Open({source});for(int i=0;i<30;++i){ImGui::NewFrame();session->importPanel->Render();ImGui::Render();}doc->WaitImport();for(int i=0;i<3;++i){ImGui::NewFrame();session->importPanel->Render();ImGui::Render();}};
+    {std::ofstream out(source);out<<"0\t1\t2\n1\t2\t3\n";}preview();
+    const auto& before=WorkspaceTestAccess::ImportView(*session->importPanel);ASSERT_TRUE(before.viewport);EXPECT_LT(before.viewport->maxX,10);
+    ASSERT_EQ(before.chartSources.size(),2u);EXPECT_TRUE(std::all_of(before.chartSources.begin(),before.chartSources.end(),[](const auto& entry){return entry.style.color[3]>=0;}));
+    {std::ofstream out(source);out<<"1000\t1\t2\n2000\t2\t3\n";}preview();
+    const auto& after=WorkspaceTestAccess::ImportView(*session->importPanel);ASSERT_TRUE(after.viewport);EXPECT_GE(after.viewport->maxX,2000);
+    EXPECT_EQ(doc->project->objects().size(),objects);EXPECT_EQ(undo->GetUndoDepth(),depth);EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    std::filesystem::remove(source);
+}
