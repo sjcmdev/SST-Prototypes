@@ -13,6 +13,7 @@
 #include "Presentation/JFMFitMonteCarloWidgets.hpp"
 #include "Presentation/JFMPlotWidgets.hpp"
 #include "IO/JFMNativeDat.hpp"
+#include "IO/JFMImportPaths.hpp"
 #include "IO/JFMCampaignJobs.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMProjectYamlSerializer.hpp"
@@ -763,6 +764,19 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         Wait(ctx,[&]{auto p=JFMPlotSessionTestAccess::Preview(*f->import);return p && !p->items.empty() && !p->items[0].characteristics.empty() && p->items[0].characteristics[0].info.temperatureK==290.;});
         preview=JFMPlotSessionTestAccess::Preview(*f->import);IM_CHECK(!preview->items[0].characteristics[0].info.importMetadata[0].resolution.empty());
         ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-21-resolved.png");IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("IMP-22",[](ImGuiTestContext* ctx) {
+        const Path source{std::filesystem::current_path()/"profile_315.dat"};std::string error;
+        IM_CHECK(TextFileIO::Save(source,"0,1;1,5\n0,2;2,5\n",error));
+        JFMImportOptions options;options.parser="dat_python";options.measurementProfile=sst::plotlab::ImportRecipe{};
+        options.measurementProfile->options.delimiter=';';options.measurementProfile->options.decimal=',';
+        sst::plotlab::MetadataRule rule;rule.id="temperature";rule.field="temperature_K";rule.token=1;rule.units="K";rule.numeric=true;rule.confirm=true;
+        options.measurementProfile->variables.push_back(rule);
+        JFMPythonImportBridge bridge(ResolveJFMPythonRoot(ApplicationConfig{}));
+        auto result=bridge.ImportFiles({source},options,{});IM_CHECK(result.HasValue());if(!result)return;
+        IM_CHECK_EQ(result->characteristics.size(),1u);const auto& curve=result->characteristics.front();
+        IM_CHECK(std::abs(curve.data.voltage.front()-.1)<1e-12);IM_CHECK(std::abs(curve.data.current.front()-1.5)<1e-12);
+        IM_CHECK(curve.info.temperatureK==315.);IM_CHECK(!curve.info.qc.hasMissingTemperature);IM_CHECK(curve.info.temperatureSource!="missing");
     });
     add("JFM_14_ImportLabelsUseLeftColumn",[f](ImGuiTestContext* ctx) {
         GuiTests::SetFileDialogAnswers({Path::FromResolved(HzbDirectory()/"ivd_HZB25_T181_L0.dat")});ctx->MenuClick("//##MainMenuBar/File/Import/Files...");ctx->Yield(8);if(ctx->IsError())return;

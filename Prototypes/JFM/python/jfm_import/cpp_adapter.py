@@ -21,6 +21,7 @@ def import_file(path: str | Path, options: dict[str, Any] | None = None) -> dict
     return {
         "parser": result.get("parser", parser_name),
         "warnings": list(result.get("warnings", [])),
+        "characteristic_headers": ["\n".join(curve.get("header_lines", [])) for curve in result.get("curves", [])],
         "characteristics": [
             _to_cpp_characteristic(source, str(result.get("parser", parser_name)), curve, index)
             for index, curve in enumerate(result.get("curves", []))

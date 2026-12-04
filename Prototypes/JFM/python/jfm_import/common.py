@@ -280,6 +280,7 @@ def make_curve(
             "v_stop": float(voltage[-1]) if voltage.size else None,
             "n_points": int(data.shape[0]),
         },
+        "header_lines": header_lines,
         "metadata": metadata,
         "warnings": all_warnings,
     }

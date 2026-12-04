@@ -40,6 +40,16 @@ def test_manifest_auto_profile_and_legacy_base_directory():
                        {'profile': 'auto', 'base_dir': str(source.parent)})
 
 
+def test_manifest_observer_captures_exact_bytes_of_every_external_source():
+    source = FIX / 'data_Cd/data_Cd.json'
+    captured = []
+    result = import_preview(source.read_bytes().decode('utf-8'), str(source), ',',
+                            {'profile': 'propho_json', 'base_dir': str(FIX)},
+                            source_observer=lambda path, content: captured.append((path, content)))
+    assert len(captured) == sum(len(s['measurements']) for s in result['samples'])
+    assert all(content.encode('utf-8') == Path(path).read_bytes() for path, content in captured)
+
+
 def test_pfs_i1():
     updates = []
     result = import_preview(text('data_Cd/data_Cd.json'), str(FIX / 'data_Cd/data_Cd.json'), ',',

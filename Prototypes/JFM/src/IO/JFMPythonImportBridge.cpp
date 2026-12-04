@@ -21,11 +21,6 @@
 
 namespace SST::Prototypes::JFM
 {
-    StructuredError unsupportedMeasurementProfile() {
-        return {ErrorCategory::Validation,Severity::Error,"Shared metadata profile is unsupported by this parser",
-            "Shared measurement profiles currently require the native DAT adapter.",
-            "Use the existing script/SCAPS parser without a shared profile, or import DAT with the native adapter.","JFMImport","import.unsupported_profile"};
-    }
 	StructuredError makePythonBridgeError(std::string message, std::string details)
 	{
 		return StructuredError{
@@ -94,6 +89,11 @@ namespace SST::Prototypes::JFM
 
 	nb::dict makeImportOptionsDict(const JFMImportOptions &options)
 	{
+        auto delimiter=options.delimiter,decimal=options.decimalSeparator;
+        if(options.measurementProfile) {
+            if(delimiter.empty() && options.measurementProfile->options.delimiter)delimiter=std::string(1,options.measurementProfile->options.delimiter);
+            if(decimal=="auto" && options.measurementProfile->options.decimal)decimal=std::string(1,options.measurementProfile->options.decimal);
+        }
 		nb::dict dict;
 		dict["parser"] = nb::str(options.parser.c_str());
 		dict["name_pattern"] = nb::str(options.namePattern.c_str());
@@ -111,13 +111,13 @@ namespace SST::Prototypes::JFM
 			customVariables.append(item);
 		}
 		dict["custom_variables"] = customVariables;
-		dict["decimal_separator"] = nb::str(options.decimalSeparator.c_str());
+		dict["decimal_separator"] = nb::str(decimal.c_str());
 		dict["temperature_extraction"] = nb::str(options.temperatureExtraction.c_str());
 		dict["custom_script_path"] = nb::str(options.customScriptPath.c_str());
-		if (options.delimiter.empty())
+		if (delimiter.empty())
 			dict["delimiter"] = nb::none();
 		else
-			dict["delimiter"] = nb::str(options.delimiter.c_str());
+			dict["delimiter"] = nb::str(delimiter.c_str());
 		return dict;
 	}
 
@@ -132,6 +132,11 @@ namespace SST::Prototypes::JFM
 
 		JFMImportBatchResult batch;
 		const std::size_t total = paths.size();
+        if(options.measurementProfile) {
+            const auto& profile=*options.measurementProfile;
+            if(profile.encoding!="UTF-8" || sst::plotlab::hasImportHooks(profile) || !profile.mapping.empty() || profile.preambleLines || !profile.options.extra.empty() || profile.options.header!=sst::plotlab::RowMode::Detect || profile.options.units!=sst::plotlab::RowMode::Detect)
+                throw std::invalid_argument("Unsupported measurement profile layout/hooks for the scripted adapter; metadata rules are supported.");
+        }
 		nb::dict importOptions = makeImportOptionsDict(options);
 		if (sampleOnly) importOptions["preview_bytes"] = 256 * 1024;
 		for (std::size_t index = 0; index < paths.size(); ++index)
@@ -170,11 +175,16 @@ namespace SST::Prototypes::JFM
 			if (!characteristics)
 				return makeImportFileError(path, pythonRoot, parser, "Python adapter returned no characteristics list.");
 
+            const auto headers=asList(dictItem(result,"characteristic_headers"));
+            std::size_t recordIndex=0;
 			for (nb::handle characteristic : *characteristics)
 			{
 				try
 				{
 					JFMCharacteristic imported = nb::cast<JFMCharacteristic>(characteristic);
+                    const auto header=headers && recordIndex<headers->size()?pyString((*headers)[recordIndex]):std::string{};
+                    ++recordIndex;
+                    ApplyJFMImportMetadata(imported.info,path,header,options,sampleOnly);
 					imported.info.importOptions = options;
 					if (imported.info.importOptions.parser == "auto")
 						imported.info.importOptions.parser = parserName;
@@ -205,7 +215,6 @@ namespace SST::Prototypes::JFM
 	Result<JFMImportBatchResult> JFMPythonImportBridge::PreviewFile(const Path &path, const JFMImportOptions &options)
 	{
 		if (CanImportNativeDat({path}, options)) return ImportNativeDat({path}, options, {}, true);
-        if(options.measurementProfile && *options.measurementProfile!=sst::plotlab::ImportRecipe{})return unsupportedMeasurementProfile();
 		if (options.parser == "custom") {
 			JFMImportBatchResult result;
 			result.warnings.push_back("Custom scripts run only during full staging; raw sample shown without executing arbitrary file reads.");
@@ -240,7 +249,6 @@ namespace SST::Prototypes::JFM
             return StructuredError{ErrorCategory::IO, Severity::Error, "Source file missing", path.Utf8(),
                 "Restore the source file at this path or reimport the curve from its new location.", "JFMImport", "jfm.import.source_missing"};
         if (CanImportNativeDat(paths, options)) return ImportNativeDat(paths, options, progressCallback);
-        if(options.measurementProfile && *options.measurementProfile!=sst::plotlab::ImportRecipe{})return unsupportedMeasurementProfile();
 #if DS_PYTHON_CAPI_AVAILABLE
 
 		if (m_PythonRoot.Empty() || !FileSystem::Exists(m_PythonRoot.Native()))

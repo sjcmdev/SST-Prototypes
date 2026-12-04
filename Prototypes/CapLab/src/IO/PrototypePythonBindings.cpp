@@ -31,6 +31,23 @@
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
 namespace {
+SST::Prototypes::CapLab::Json SourceDiffJson(const SST::Prototypes::CapLab::ImportSourceDiff& d,const SST::Prototypes::CapLab::Project& before,const SST::Prototypes::CapLab::Project& after) {
+    using namespace SST::Prototypes::CapLab;
+    if(!d.source.empty())return {{"measurement_id",d.measurementId},{"source",d.source},{"provenance_only",true}};
+    Json cells=Json::array();
+    auto value=[](const auto& v)->Json{if(!v)return nullptr;return std::visit([](const auto& n)->Json{return n;},*v);};
+    for(const auto& cell:d.changes.cells)cells.push_back({{"column",d.names.at(cell.column)},{"unit",d.units.at(cell.column)},{"row_index",cell.row},{"before",value(cell.before)},{"after",value(cell.after)}});
+    return {{"measurement_id",d.measurementId},{"old_rows",d.oldRows},{"new_rows",d.newRows},{"changed_cells",d.changes.changedCells},
+        {"cell_changes",cells},{"cell_changes_truncated",d.changes.changedCells>cells.size()},{"grid_changed",d.changes.gridChanged},
+        {"unchanged",d.changes.unchanged},{"local_edits",d.changes.localEdits},{"schema_changed",d.changes.schemaChanged},{"can_apply",d.changes.canApply},
+        {"old_sha256",d.oldSha256},{"new_sha256",d.newSha256},{"old_metadata",SourceMetadata(before,d.measurementId)},{"new_metadata",SourceMetadata(after,d.measurementId)}};
+}
+SST::Prototypes::CapLab::ImportSourceDiff SourceDiffFromJson(const SST::Prototypes::CapLab::Json& j) {
+    using namespace SST::Prototypes::CapLab;ImportSourceDiff d;d.measurementId=j.at("measurement_id");d.source=j.value("source",std::string{});
+    d.oldRows=j.value("old_rows",std::size_t{});d.newRows=j.value("new_rows",std::size_t{});d.changes.changedCells=j.value("changed_cells",std::size_t{});
+    d.changes.gridChanged=j.value("grid_changed",false);d.changes.localEdits=j.value("local_edits",false);d.changes.unchanged=j.value("unchanged",false);
+    d.changes.schemaChanged=j.value("schema_changed",false);d.changes.canApply=j.value("can_apply",true);return d;
+}
 nanobind::dict WalterSpectrumPython(sst::physics::WalterSpectrum result) {
     namespace nb=nanobind;
     auto array=[](std::vector<double> values) {
@@ -302,9 +319,15 @@ NB_MODULE(sst_caplab, module)
                 if (operation=="accept_source") {
                     const auto &draft=r.at("draft");
                     if (ProjectJson(state.Document().project)!=draft.at("base_project")) throw std::runtime_error("Stale source diff");
-                    state.sourceDraft=ProjectFromJson(draft.at("project")); state.sourceDiff=draft.at("diff");
-                    if(state.sourceDiff.contains("import_preview")) {state.sourceImported=ImportDataFromJson(state.sourceDiff.at("import_preview"));state.sourceDiff.erase("import_preview");}
+                    state.sourceDraft=ProjectFromJson(draft.at("project")); state.sourceDiff=SourceDiffFromJson(draft.at("diff"));
+                    if(draft.at("diff").contains("import_preview"))state.sourceImported=ImportDataFromJson(draft.at("diff").at("import_preview"));
+                    state.sourceReplaceLocal=r.value("replace_local",false);state.sourceAcceptGrid=r.value("accept_grid",false);
                     state.sourceRelink=draft.at("provenance_only"); state.sourceRevision=state.Document().revision;
+                    if(!state.sourceRelink) {
+                        auto checked=state.EditSnapshot();
+                        state.sourceDiff=ReplaceMeasurement(checked,state.sourceDiff.measurementId,state.sourceImported.value());
+                        state.sourceDraft=std::move(checked);
+                    }
                     const auto result=commands->Execute(CommandID{"caplab.accept_source"});
                     if (!result) return Json{{"ok",false},{"project",Json::parse(project)},{"error",{{"code",result.Error().code},{"message",result.Error().technicalDetails}}}}.dump();
                 } else {
@@ -330,7 +353,7 @@ NB_MODULE(sst_caplab, module)
                     if (!state.sourceDraft) return Json{{"ok",false},{"project",Json::parse(project)},
                         {"error",SST::PythonBoundary::LegacyJobError(jobs->GetJob(id),"caplab.source",state.status)}}.dump();
                     response["source_draft"]={{"base_project",ProjectJson(state.Document().project)},{"project",ProjectJson(*state.sourceDraft)},
-                        {"diff",state.sourceDiff},{"provenance_only",state.sourceRelink}};
+                        {"diff",SourceDiffJson(state.sourceDiff,state.Document().project,*state.sourceDraft)},{"provenance_only",state.sourceRelink}};
                     if(state.sourceImported)response["source_draft"]["diff"]["import_preview"]=ImportDataJson(*state.sourceImported);
                 }
             } else if (operation=="export" || operation=="save" || operation=="save_as" || operation=="open" || operation=="import" || operation=="preview") {
@@ -688,7 +711,11 @@ namespace SST::Prototypes::CapLab
             const std::function<void(double)> progress = [&](double v) { context.SetProgress(float(v),1); };
             // nanobind must be initialized before converting std::function callbacks.
             const auto parser=nb::module_::import_("caplab");
-            nb::dict result=nb::cast<nb::dict>(parser.attr("preview_data")(text,source.Utf8(),std::string(1,decimal),cancel,progress,PythonValue(options),provenanceOnly));
+            std::vector<pl::ImportFileFingerprint> files;
+            const std::function<void(const std::string&,const std::string&)> observe=[&](const std::string& path,const std::string& bytes){
+                context.ThrowIfCancellationRequested();files.push_back({path,pl::importFingerprint(bytes)});
+            };
+            nb::dict result=nb::cast<nb::dict>(parser.attr("preview_data")(text,source.Utf8(),std::string(1,decimal),cancel,progress,PythonValue(options),provenanceOnly,observe));
             auto measurement=[](nb::handle value) {
                 auto dict=nb::dict(nb::borrow<nb::dict>(value)); ImportedMeasurement m;
                 for(auto column:nb::borrow<nb::iterable>(dict["columns"])) {
@@ -707,6 +734,7 @@ namespace SST::Prototypes::CapLab
                 result.attr("pop")("samples");imported.metadata=AnalysisValue(result);
             } else if(provenanceOnly) imported.metadata=AnalysisValue(result);
             else imported.measurement=measurement(result);
+            imported.constituentFiles=std::move(files);
             return imported;
         }
         catch (const nb::python_error &e)

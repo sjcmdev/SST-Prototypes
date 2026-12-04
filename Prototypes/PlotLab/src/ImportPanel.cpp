@@ -81,9 +81,8 @@ void ImportPanel::Render() {
     ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x+viewport->WorkSize.x*.5f,viewport->WorkPos.y+viewport->WorkSize.y*.5f),ImGuiCond_FirstUseEver,ImVec2(.5f,.5f));
     if(!ImGui::Begin("Import Measurements",&open)){ImGui::End();if(!open){doc.CancelImport();refresh=false;doc.importUi.open=false;doc.importPresetsDirty=true;}return;}
     ImGui::PushID(this);
-    if(!ImGui::BeginTable("wizard-columns",2,ImGuiTableFlags_Resizable)){ImGui::PopID();ImGui::End();return;}
-    ImGui::TableSetupColumn("Files and settings",ImGuiTableColumnFlags_WidthFixed,540);ImGui::TableSetupColumn("Live preview");
-    ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::BeginChild("settings",ImVec2(0,ImGui::GetContentRegionAvail().y),false);
+    MeasurementImportPanel panel;
+    if(!panel.Begin()){ImGui::PopID();ImGui::End();return;}
     try {
         if(ImGui::CollapsingHeader("Linked sources",ImGuiTreeNodeFlags_DefaultOpen)) {
             if(widgets::BeginCombo("Re-import source",refreshSheet?doc.project->object(refreshSheet).name.c_str():"Select saved source",0,"Refresh previews a diff using the saved profile; Apply is manual.")) {
@@ -110,11 +109,6 @@ void ImportPanel::Render() {
                 for(const auto& [id,o]:doc.project->objects())if(std::holds_alternative<pl::Worksheet>(o->data)){ImGui::PushID(std::to_string(id).c_str());if(ImGui::Selectable((doc.project->object(o->parent).name+" / "+o->name).c_str(),placement.worksheet==id)){placement.worksheet=id;Changed();}ImGui::PopID();}widgets::EndCombo();
             }
         }
-        auto checkPresetName=[&] {
-            if(recipe.name.find_first_not_of(" \t\r\n")==std::string::npos)throw std::invalid_argument("Preset name cannot be empty");
-            if(recipe.name==pl::hzbImportRecipe().name)throw std::invalid_argument("Built-in profiles are immutable; use a new name with Save As");
-            if(selectedPreset!=recipe.name && doc.importPresets.contains(recipe.name))throw std::invalid_argument("Preset name already exists; select it to update, or choose a different name");
-        };
         const char* destinations[]={"one sheet per file","one sheet / append columns","one sheet / append rows"};
         ImGui::Text("%zu selected / %zu files | %s",paths.size()-excluded.size(),paths.size(),refreshSheet?"Re-import selected source":destinations[static_cast<int>(placement.mode)]);
         if(!paths.empty() && ImGui::BeginTable("inputs",4,ImGuiTableFlags_Borders|ImGuiTableFlags_Resizable|ImGuiTableFlags_ScrollX|ImGuiTableFlags_ScrollY,ImVec2(0,std::min(185.f,(ImGui::GetFrameHeight()+2*ImGui::GetStyle().CellPadding.y)*static_cast<float>(paths.size()+1)+ImGui::GetStyle().ScrollbarSize+2)))) {
@@ -136,14 +130,7 @@ void ImportPanel::Render() {
         if(ImGui::Button("Add files...")){auto selected=OpenFilesDialog({"Delimited data","csv,tsv,txt,dat"});std::vector<std::filesystem::path> sources;for(const auto& path:selected)sources.push_back(path.Native());AddSources(std::move(sources));if(!selected.empty())Changed();}
         ImGui::SameLine();if(ImGui::Button("Add folder...")){auto selected=PickFoldersDialog(false);std::vector<std::filesystem::path> sources;for(const auto& path:selected)sources.push_back(path.Native());AddSources(std::move(sources));if(!selected.empty())Changed();}
         if(widgets::Checkbox("Recursive folders",&recursive,"Applies when adding a folder. Directory symlinks are not followed.")){doc.importUi.recursive=recursive;doc.importPresetsDirty=true;}
-        if(widgets::BeginCombo("Preset",recipe.name.c_str(),0,"Named dialect, mapping and five hook stages; selecting does not grant trust.")) {
-            if(ImGui::Selectable("Generic Delimited")){recipe={};selectedPreset.clear();Changed();}
-            if(ImGui::Selectable("HZB IV(T) [built-in; raw Unknown units]")){recipe=pl::hzbImportRecipe();selectedPreset.clear();Changed();}
-            int presetIndex=0;for(const auto& [name,preset]:doc.importPresets){ImGui::PushID(presetIndex++);if(ImGui::Selectable(name.c_str(),name==recipe.name)){recipe=preset;selectedPreset=name;Changed();}ImGui::PopID();}
-            widgets::EndCombo();
-        }
-        if(widgets::Text("Preset name",&recipe.name,0,"Name used to select and store this recipe."))Changed();
-        if(widgets::Text("Recipe version",&recipe.version,0,"Change version when the scientific meaning changes."))Changed();
+        if(RenderImportProfiles(recipe,doc.importPresets,selectedPreset,message))Changed();
         if(!doc.ImportRecipeHistory().empty() && ImGui::CollapsingHeader("Accepted recipe history")) {
             const auto selectedFingerprint=pl::importRecipeFingerprint(recipe);
             for(const auto& [fingerprint,accepted]:doc.ImportRecipeHistory()){ImGui::PushID(fingerprint.c_str());
@@ -151,10 +138,6 @@ void ImportPanel::Render() {
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("%s\nSelect to inspect/reuse; loading does not grant Python trust.",fingerprint.c_str());ImGui::PopID();
             }
         }
-        if(ImGui::Button("Save As profile")){checkPresetName();doc.importPresets[recipe.name]=recipe;selectedPreset=recipe.name;doc.importPresetsDirty=true;message="Preset stored; Save project or Save presets file to persist.";}
-        ImGui::SameLine();if(ImGui::Button("Duplicate preset")) {auto base=recipe.name+" copy";auto candidate=base;for(unsigned i=2;doc.importPresets.contains(candidate);++i)candidate=base+" "+std::to_string(i);recipe.name=candidate;selectedPreset=candidate;doc.importPresets[candidate]=recipe;doc.importPresetsDirty=true;Changed();}
-        ImGui::SameLine();if(ImGui::Button("Save presets..."))if(auto path=SaveFileDialog({"Import presets","json"},"presets.plotimport.json")){checkPresetName();auto presets=doc.importPresets;presets[recipe.name]=recipe;SaveImportPresets(path->Native(),presets);doc.importPresets=std::move(presets);selectedPreset=recipe.name;doc.importPresetsDirty=true;message="Preset file saved.";}
-        ImGui::SameLine();if(ImGui::Button("Load presets..."))if(auto path=OpenFileDialog({"Import presets","json"})){auto loaded=LoadImportPresets(path->Native());for(auto& [name,preset]:loaded)doc.importPresets[name]=std::move(preset);doc.importPresetsDirty=true;message="Definitions loaded. Select a preset; hook trust must be granted explicitly.";}
         if(widgets::Text("Encoding",&recipe.encoding,0,"Supported: UTF-8. Other encodings are rejected explicitly."))Changed();
         if(RenderImportFormat(recipe))Changed();
         if(lastPreview && !lastPreview->items.empty() && lastPreview->items.front().plan && ImGui::Button("Use displayed column names / roles")) {
@@ -194,7 +177,7 @@ void ImportPanel::Render() {
             if(pl::hasImportHooks(recipe) && !doc.ImportRecipeTrusted(recipe) && ImGui::Button("Trust this recipe's Python hooks")){doc.TrustImportRecipe(recipe);Changed();}
         }
     } catch(const std::exception& e){message=e.what();}
-    ImGui::EndChild();ImGui::TableNextColumn();ImGui::BeginChild("preview",ImVec2(0,ImGui::GetContentRegionAvail().y),false);
+    panel.Preview();
     try {
         const auto current=doc.PollImport();const bool busy=current && current->running;
         ImGui::Text("%s | %zu / %zu inputs | %s",busy?(committing?"Importing":"Previewing"):"Idle",current?current->items.size():0,current?current->total:0,stale?"Preview stale; last result retained":"Preview current");
@@ -231,7 +214,7 @@ void ImportPanel::Render() {
                 }ImGui::EndTable();
             }
         }
-        if(ImGui::Button("Cancel")){doc.CancelImport();open=false;refresh=false;}
+
         if(lastPreview)for(std::size_t i=0;i<lastPreview->items.size();++i){const auto& item=lastPreview->items[i];if(!item.plan)continue;const auto& p=*item.plan;if(focused<0 || static_cast<std::size_t>(focused)>=paths.size() || std::filesystem::u8path(p.path)!=paths[focused])continue;ImGui::PushID(static_cast<int>(i));
             auto path=std::filesystem::u8path(p.path);auto relative=path.lexically_relative(doc.path.empty()?std::filesystem::current_path():doc.path.parent_path());
             if(ImGui::TreeNodeEx((utf8(relative.empty()?path.filename():relative)+" -> "+p.outputName).c_str(),ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -262,7 +245,10 @@ void ImportPanel::Render() {
         if(committing && summary)for(const auto& item:summary->items){if(item.worksheet)ImGui::Text("Worksheet %llu%s",static_cast<unsigned long long>(item.worksheet),item.reused?" (existing result)":"");for(const auto& e:item.diagnostics)ImGui::TextWrapped("%s: %s",pl::importErrorNames[static_cast<unsigned>(e.code)],e.message.c_str());}
         if(!message.empty())ImGui::TextWrapped("%s",message.c_str());
     } catch(const std::exception& e){message=e.what();ImGui::TextWrapped("%s",message.c_str());}
-    ImGui::EndChild();ImGui::EndTable();ImGui::PopID();ImGui::End();
+    panel.Footer();
+    if(ImGui::Button("Cancel")){doc.CancelImport();open=false;refresh=false;}
+    if(ImportRefreshShortcut()){Preview(true);stale=true;}
+    ImGui::PopID();ImGui::End();
     if(!open){doc.CancelImport();refresh=false;doc.importUi.open=false;doc.importPresetsDirty=true;}
 }
 }

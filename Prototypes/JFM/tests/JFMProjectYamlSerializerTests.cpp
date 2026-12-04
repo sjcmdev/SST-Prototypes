@@ -229,9 +229,11 @@ characteristics:
 
 TEST(JFMProjectYamlSerializer, OwnerReviewProjectKeepsIdsOptionsAndMetadataAfterReopen) {
     using namespace SST;using namespace SST::Prototypes::JFM;
-    const char* filename=std::getenv("SST_REVIEW_JFM_PROJECT");if(!filename)GTEST_SKIP()<<"Set SST_REVIEW_JFM_PROJECT";
-    std::ifstream input(std::filesystem::u8path(filename));ASSERT_TRUE(input);const std::string text((std::istreambuf_iterator<char>(input)),{});
+    const auto filename=std::filesystem::path(__FILE__).parent_path()/"fixtures"/"review-import.jfm.yaml";
+    std::ifstream input(filename);ASSERT_TRUE(input)<<filename;const std::string text((std::istreambuf_iterator<char>(input)),{});
     auto before=JFMProjectYamlSerializer::Deserialize(text);ASSERT_TRUE(before)<<before.Error().technicalDetails;
+    ASSERT_EQ(before->characteristics.size(),1u);EXPECT_EQ(before->characteristics[0].id,17u);
+    EXPECT_EQ(before->characteristics[0].temperatureK,181.);EXPECT_EQ(before->characteristics[0].metadata.at("arbitrary_user_key"),"preserved");
     auto saved=JFMProjectYamlSerializer::Serialize(*before);ASSERT_TRUE(saved)<<saved.Error().technicalDetails;
     auto after=JFMProjectYamlSerializer::Deserialize(*saved);ASSERT_TRUE(after)<<after.Error().technicalDetails;
     ASSERT_EQ(before->characteristics.size(),after->characteristics.size());EXPECT_FALSE(before->characteristics.empty());

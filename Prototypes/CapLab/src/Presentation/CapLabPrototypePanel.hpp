@@ -56,7 +56,8 @@ private:
     pl::Id detailsSample=0, moveTarget=0;
     std::string sampleName, sampleMaterial, sampleNotes;
     std::map<std::string,Json> previousPreviewOptions;
-    std::string savedFormat;
+    std::string savedFormat,selectedImportProfile,profileMessage;
+    std::map<std::string,pl::ImportRecipe> importProfiles;
     char formatName[129]="", sampleRule[256]="", treatmentRule[256]="", temperatureRule[256]="", frequencyRule[256]="", biasRule[256]="";
     char variableRules[2048]="[]", variableDelimiter[32]="_";
     bool useMetadataCandidates=false;

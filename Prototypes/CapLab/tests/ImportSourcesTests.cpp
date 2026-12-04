@@ -243,3 +243,15 @@ TEST(SharedMeasurementImport, ArbitraryFieldKeysHaveUniqueImGuiIds) {
     }
     ImGui::DestroyContext(gui);
 }
+
+namespace SST::Prototypes::CapLab {
+TEST_F(ImportSourcesTest, SharedProfileFilesRoundTripAndRejectDuplicates) {
+    auto recipe=sst::plotlab::hzbImportRecipe();recipe.name="Shared user profile";
+    const auto path=root.Join("user.plotimport.json");
+    SaveMeasurementImportProfiles(path,{{recipe.name,recipe}});
+    const auto loaded=LoadMeasurementImportProfiles(path);ASSERT_EQ(loaded.size(),1u);EXPECT_EQ(loaded.at(recipe.name),recipe);
+    std::string error;ASSERT_TRUE(TextFileIO::Save(path,"{\"format\":\"sst.plotlab.imports\",\"version\":1,\"version\":1,\"presets\":{}}",error));
+    EXPECT_THROW(LoadMeasurementImportProfiles(path),std::invalid_argument);
+}
+
+}

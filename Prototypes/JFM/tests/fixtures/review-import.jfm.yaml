@@ -1,0 +1,26 @@
+schema_version: 5
+project:
+  id: review-import
+  name: Review import compatibility
+  metadata: {operator: "007"}
+characteristics:
+  - id: 17
+    name: HZB T181
+    parser: dat
+    source_path: data/ivd_HZB25_T181_L0.dat
+    source_record_key: curve-0
+    temperature_K: 181
+    temperature_source: filename
+    metadata: {sample: HZB25, arbitrary_user_key: preserved}
+    import:
+      parser: dat
+      delimiter: "\t"
+      decimal_separator: "."
+      temperature_extraction: filename
+      name_pattern: "{stem}"
+      custom_variables:
+        - {name: sample, source: stem, token_index: 1, substring_start: 0, substring_length: -1}
+series:
+  - id: review-series
+    name: HZB
+    characteristics: [17]

@@ -1,4 +1,4 @@
-#include <sst/plotlab/edges/ImportRecipeJson.hpp>
+﻿#include <sst/plotlab/edges/ImportRecipeJson.hpp>
 #include "Core/dspch.hpp"
 #include "Core/ScientificRuntime/Python/OperationErrorJson.hpp"
 
@@ -492,13 +492,13 @@ NB_MODULE(sst_jfm, module)
         detected["series"]=series;return detected;
     },nb::arg("path"));
     module.def("import_series",[](const std::string& path,const std::string& layout,bool split,
-                                  const std::unordered_map<std::string,double>& temperatures,nb::object profile) {
+                                  const std::unordered_map<std::string,double>& temperatures,nb::object profile,const std::string& parser,const std::string& scriptPath) {
         auto bus=SST::CreateRef<SST::EventBus>();std::vector<JFMCharacteristicRecord> records;std::string failure;
         auto completed=bus->Subscribe<ImportCompleted>([&](const auto& event){
             records.insert(records.end(),event.characteristics.begin(),event.characteristics.end());
         });
         auto failed=bus->Subscribe<ImportFailed>([&](const auto& event){failure=event.error;});
-        JFMImportOptions options;options.seriesLayout=layout;options.splitForwardReverse=split;
+        JFMImportOptions options;options.seriesLayout=layout;options.splitForwardReverse=split;options.parser=parser;options.customScriptPath=scriptPath;
         if(!profile.is_none())options.measurementProfile=sst::plotlab::edges::importRecipeFromJson(nlohmann::json::parse(nb::cast<std::string>(nb::module_::import_("json").attr("dumps")(profile,nb::arg("allow_nan")=false))));
         for(const auto& [key,t]:temperatures) options.seriesTemperaturesK[path+"|"+key]=t;
         auto jobs=FitJobs();auto commands=FitCommands();auto id=SST::CreateRef<SST::JobId>(0);
@@ -511,7 +511,7 @@ NB_MODULE(sst_jfm, module)
             if(!registered) throw std::runtime_error(registered.Error().technicalDetails);
         }
         SST::CommandContext context;context.Set("jobs",jobs.get());context.Set("job_id",id);
-        SST::Ref<SST::IJob> job=SST::CreateRef<JFMImportJob>(bus,std::vector<SST::Path>{SST::Path{path}},SST::Path{},options);
+        SST::Ref<SST::IJob> job=SST::CreateRef<JFMImportJob>(bus,std::vector<SST::Path>{SST::Path{path}},ResolveJFMPythonRoot(SST::ApplicationConfig{}),options);
         context.Set("job",job);
         {
             nb::gil_scoped_release release;
@@ -534,7 +534,7 @@ NB_MODULE(sst_jfm, module)
         }
         result["series"]=series;return result;
     },nb::arg("path"),nb::arg("layout")="auto",nb::arg("split_forward_reverse")=true,
-      nb::arg("temperatures_K")=std::unordered_map<std::string,double>{},nb::arg("profile")=nb::none());
+      nb::arg("temperatures_K")=std::unordered_map<std::string,double>{},nb::arg("profile")=nb::none(),nb::arg("parser")="auto",nb::arg("script_path")="");
     module.def("refresh", [](std::optional<std::vector<CharacteristicId>> selection,bool force) {
         SST::CommandContext context;
         if (selection) context.Set("characteristic_ids",std::move(*selection));
@@ -809,3 +809,4 @@ SST::PlotExportRequest MakeJFMPlotExportRequest(std::shared_ptr<const sst::plotl
     return SST::MakePlotExportRequest(std::move(snapshot),path,format,dpi,size);
 }
 }
+

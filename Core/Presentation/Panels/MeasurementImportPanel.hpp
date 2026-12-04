@@ -3,9 +3,50 @@
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
 #include <algorithm>
+#include "Core/Platform/NativeFileDialog.hpp"
+#include "Core/IO/ImportProfiles.hpp"
 
 namespace SST {
-// Shared wizard components; adapters own destinations and Core command/job publication.
+// App adapters provide domain controls; scrolling and actions stay in one place.
+class MeasurementImportPanel {
+public:
+    bool Begin() {
+        if(!ImGui::BeginTable("wizard-columns",2,ImGuiTableFlags_Resizable))return false;
+        ImGui::TableSetupColumn("Files and settings",ImGuiTableColumnFlags_WidthStretch,1);
+        ImGui::TableSetupColumn("Live preview",ImGuiTableColumnFlags_WidthStretch,1.15f);
+        ImGui::TableNextRow();ImGui::TableNextColumn();
+        ImGui::BeginChild("settings",ImVec2(0,std::max(80.f,ImGui::GetContentRegionAvail().y-ImGui::GetFrameHeightWithSpacing())),false);
+        return true;
+    }
+    void Preview() {ImGui::EndChild();ImGui::TableNextColumn();ImGui::BeginChild("preview",ImVec2(0,std::max(80.f,ImGui::GetContentRegionAvail().y-ImGui::GetFrameHeightWithSpacing())),false);}
+    void Footer() {ImGui::EndChild();ImGui::EndTable();}
+};
+inline bool ImportRefreshShortcut() {
+    return ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F5,false);
+}
+inline bool RenderImportProfiles(sst::plotlab::ImportRecipe& recipe,std::map<std::string,sst::plotlab::ImportRecipe>& presets,std::string& selected,std::string& message,const char* label="Preset",const char* hzbLabel="HZB IV(T) [built-in; raw Unknown units]") {
+    namespace widgets=sst::ui::widgets;namespace pl=sst::plotlab;bool changed=false;
+    if(widgets::BeginCombo(label,recipe.name.c_str(),0,"Shared measurement profile. Instrument parsers remain selected below.")) {
+        if(ImGui::Selectable("Generic Delimited")){recipe={};selected.clear();changed=true;}
+        if(ImGui::Selectable(hzbLabel)){recipe=pl::hzbImportRecipe();selected.clear();changed=true;}
+        int n=0;for(const auto& [name,preset]:presets){ImGui::PushID(n++);if(ImGui::Selectable(name.c_str(),name==recipe.name)){recipe=preset;selected=name;changed=true;}ImGui::PopID();}
+        widgets::EndCombo();
+    }
+    changed|=widgets::Text("Preset name",&recipe.name);changed|=widgets::Text("Recipe version",&recipe.version);
+    auto store=[&] {
+        if(recipe.name.find_first_not_of(" \t\r\n")==std::string::npos)throw std::invalid_argument("Preset name cannot be empty");
+        if(recipe.name==pl::hzbImportRecipe().name)throw std::invalid_argument("Built-in profiles are immutable; use a new name with Save As");
+        if(selected!=recipe.name && presets.contains(recipe.name))throw std::invalid_argument("Preset name already exists; choose a different name");
+        presets[recipe.name]=recipe;selected=recipe.name;changed=true;
+    };
+    try {
+        if(ImGui::Button("Save As profile"))store();
+        ImGui::SameLine();if(ImGui::Button("Duplicate preset")){auto base=recipe.name+" copy",name=base;for(unsigned i=2;presets.contains(name);++i)name=base+" "+std::to_string(i);recipe.name=name;selected.clear();store();}
+        if(ImGui::Button("Save presets..."))if(auto path=SaveFileDialog({"Import presets","json"},"presets.plotimport.json")){store();SaveMeasurementImportProfiles(*path,presets);message="Preset file saved.";}
+        ImGui::SameLine();if(ImGui::Button("Load presets..."))if(auto path=OpenFileDialog({"Import presets","json"})){auto loaded=LoadMeasurementImportProfiles(*path);for(auto& [name,preset]:loaded)presets[name]=std::move(preset);changed=true;message="Definitions loaded. Select a preset; loading does not grant hook trust.";}
+    }catch(const std::exception& e){message=e.what();}
+    return changed;
+}
 inline bool RenderImportFormat(sst::plotlab::ImportRecipe& recipe) {
     namespace widgets=sst::ui::widgets;namespace pl=sst::plotlab;
     const char separators[]={0,',',';','\t',' ','|'},decimals[]={0,'.',','};int delimiter=0,decimal=0,header=static_cast<int>(recipe.options.header),units=static_cast<int>(recipe.options.units);

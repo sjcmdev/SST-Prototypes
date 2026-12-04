@@ -171,6 +171,8 @@ namespace SST::Prototypes::JFM
 		bool m_RangeUndoGroupOpen = false;
 		sst::ui::plot::RangeSelectorState m_RangeInteraction;
 		std::optional<sst::plotlab::ImportRecipe> m_MeasurementProfile;
+        std::map<std::string,sst::plotlab::ImportRecipe> m_ImportProfiles;
+        std::string m_SelectedImportProfile,m_ProfileMessage;
 		int m_Parser = 0;
 		int m_DecimalSeparator = 0;
 		int m_TemperatureExtraction = 0;

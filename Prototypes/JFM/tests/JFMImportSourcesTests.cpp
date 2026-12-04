@@ -149,3 +149,16 @@ TEST(JFMNativeDat, SharedHzbPresetImportsSixteenFilesWithTheirTemperatures) {
     std::sort(temperatures.begin(),temperatures.end());
     EXPECT_EQ(temperatures,(std::vector<double>{181,191,201,209,217,227,237,247,257,267,277,286,296,306,321,330}));
 }
+
+TEST(JFMImportMetadata, SharedTemperatureClearsTheParsersMissingTemperatureState) {
+    using namespace SST;using namespace SST::Prototypes::JFM;
+    JFMCharacteristicInfo info;info.sourceRecordKey="0";info.temperatureSource="missing";
+    info.qc.hasMissingTemperature=true;info.qc.warnings={"temperature_missing"};
+    JFMImportOptions options;options.measurementProfile=sst::plotlab::ImportRecipe{};
+    sst::plotlab::MetadataRule rule;rule.id="temperature";rule.field="temperature_K";
+    rule.source=sst::plotlab::MetadataSource::HeaderKey;rule.key="temperature";rule.delimiter="";rule.units="K";rule.numeric=true;rule.confirm=true;
+    options.measurementProfile->variables.push_back(rule);
+    ApplyJFMImportMetadata(info,Path{"sample.dat"},"temperature = 315",options,false);
+    EXPECT_EQ(info.temperatureK,315.);EXPECT_FALSE(info.qc.hasMissingTemperature);EXPECT_TRUE(info.qc.warnings.empty());
+    EXPECT_TRUE(info.temperatureSource.starts_with("profile_"));EXPECT_EQ(info.metadata.at("temperature_source"),info.temperatureSource);
+}

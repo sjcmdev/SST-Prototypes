@@ -1,6 +1,7 @@
 #pragma once
 #include "Domain/CapLabBundleImport.hpp"
 #include "Domain/CapLabAnalysis.hpp"
+#include "Storage/ImportDiff.hpp"
 namespace SST::Prototypes::CapLab {
 inline Json SourceMetadata(const Project &p, pl::Id id) {
     (void)AnalysisMeasurement(p,id);
@@ -45,7 +46,7 @@ inline ImportData ReviewedImport(ImportData preview, bool confirmed) {
     if(preview.bundle)for(auto& sample:preview.samples)for(auto& m:sample.measurements)record(m);else record(preview.measurement);
     return preview;
 }
-inline Json ReplaceMeasurement(Project &p, pl::Id id, const ImportData &preview) {
+inline ImportSourceDiff ReplaceMeasurement(Project &p, pl::Id id, const ImportData &preview) {
     if (preview.samples.size()!=1 || !preview.metadata.at("historical").empty())
         throw std::runtime_error("Re-import requires one source sample, without historical results.");
     auto old=AnalysisMeasurement(p,id);
@@ -66,13 +67,28 @@ inline Json ReplaceMeasurement(Project &p, pl::Id id, const ImportData &preview)
     if (block>=items.size()) throw std::runtime_error("Source block no longer exists.");
     const auto &imported=items.at(block);
     const auto &m=imported.metadata;
+    ImportSourceDiff diff;diff.measurementId=id;diff.oldRows=old.columns.at(0)->size();diff.newRows=imported.columns.at(0)->size();
+    diff.oldSha256=origin.at("sha256");diff.newSha256=m.at("sha256");diff.names=m.at("names").get<std::vector<std::string>>();diff.units=m.at("units").get<std::vector<std::string>>();
     if (m.at("kind")!=old.metadata.at("kind") || m.at("variant")!=old.metadata.at("variant") || m.at("names")!=old.metadata.at("names") || m.at("units")!=old.metadata.at("units"))
-        throw std::runtime_error("Re-import changed measurement schema; import as a new measurement instead.");
+        {diff.changes.schemaChanged=true;diff.changes.canApply=false;diff.changes.notes.push_back("Schema changed; import as a new measurement.");return diff;}
+    const auto& baseline=p.sources.at(id).importColumns;
+    for(std::size_t c=0;c<old.columns.size();++c) {
+        if(c<baseline.size() && *baseline[c]!=*old.columns[c]){diff.changes.localEdits=true;++diff.changes.localColumns;}
+        for(std::size_t r=0;r<std::max(old.columns[c]->size(),imported.columns[c]->size());++r) {
+            const auto before=r<old.columns[c]->size()?std::optional<pl::CellValue>{old.columns[c]->at(r)}:std::nullopt;
+            const auto after=r<imported.columns[c]->size()?std::optional<pl::CellValue>{imported.columns[c]->at(r)}:std::nullopt;
+            if(before!=after){++diff.changes.changedCells;if(diff.changes.cells.size()<32)diff.changes.cells.push_back({r,c,before,after});}
+        }
+    }
+    for(const auto* key:{"temperature_K","frequency_Hz","bias_V"})if(origin.value(key,Json(nullptr))!=m.value(key,Json(nullptr)))diff.changes.metadataChanged=true;
+    if(!m.value("metadata_conflicts",Json::array()).empty())diff.changes.metadataChanged=true;
+    diff.changes.unchanged=diff.oldSha256==diff.newSha256 && !diff.changes.changedCells && !diff.changes.metadataChanged && !diff.changes.localEdits;
+    if(diff.changes.unchanged)return diff;
     auto table=MeasurementTable(imported);
     auto object=p.engine->object(id);
     auto &sheet=std::get<pl::Worksheet>(object.data);sheet.importMetadata=imported.metadataFields;
-    const auto originalRows=sheet.rows;
     const bool gridChanged=old.metadata.at("source_rows")!=m.at("source_rows") || *old.columns.at(0)!=*imported.columns.at(0);
+    diff.changes.gridChanged=gridChanged;
     if (gridChanged) {
         sheet.rows.clear();
         for (std::size_t i=0;i<m.at("source_rows").size();++i) sheet.rows.push_back(p.engine->reserveId());
@@ -86,26 +102,15 @@ inline Json ReplaceMeasurement(Project &p, pl::Id id, const ImportData &preview)
     }
     p.sources[id]=WorksheetSource{};
     p.sources[id].provenance=std::make_shared<const Json>(meta);
+    p.sources[id].importColumns=imported.columns;
     if(preview.recipe!=pl::ImportRecipe{})p.sources[id].measurementProfile=preview.recipe;
     sheet.source=table.source;
     std::vector<pl::Id> columns;
     for (const auto &item:p.measurements) if (item.at("id")==id) columns=item.at("columns").get<std::vector<pl::Id>>();
     if (columns.empty()) columns=legacyColumns;
     std::vector<pl::Object> objects{std::move(object)};
-    std::size_t changed=0;
-    Json cells=Json::array();
     for (std::size_t i=0;i<columns.size();++i) {
         auto column=p.engine->object(columns[i]);
-        for (std::size_t r=0;r<std::max(old.columns.at(i)->size(),imported.columns.at(i)->size());++r) {
-            const auto before=r<old.columns.at(i)->size() ? Json(old.columns.at(i)->at(r)) : Json(nullptr);
-            const auto after=r<imported.columns.at(i)->size() ? Json(imported.columns.at(i)->at(r)) : Json(nullptr);
-            if (before!=after) {
-                ++changed;
-                // shortcut: preview lists 100 cells; add paging if larger interactive diffs are needed.
-                if (cells.size()<100) cells.push_back({{"column",table.names[i]},{"unit",m.at("units").at(i)},
-                    {"row_index",r},{"before",before},{"after",after}});
-            }
-        }
         column.name=table.names[i]; column.data=table.columns[i]; objects.push_back(std::move(column));
     }
     auto label=[](const Json &source, const Json &temperature) {
@@ -142,10 +147,7 @@ inline Json ReplaceMeasurement(Project &p, pl::Id id, const ImportData &preview)
         unresolve(p.historical);
     }
     RefreshAnalyses(p); Validate(p);
-    return {{"measurement_id",id},{"old_rows",originalRows.size()},{"new_rows",m.at("source_rows").size()},
-        {"changed_cells",changed},{"cell_changes",cells},{"cell_changes_truncated",changed>cells.size()},
-        {"grid_changed",gridChanged},{"old_sha256",origin.at("sha256")},{"new_sha256",m.at("sha256")},
-        {"old_metadata",origin},{"new_metadata",meta}};
+    return diff;
 }
 inline void RelinkSource(Project &p, pl::Id id, const ImportData &imported) {
     const auto& preview=imported.metadata;

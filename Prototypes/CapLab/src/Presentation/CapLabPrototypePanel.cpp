@@ -13,7 +13,10 @@
 #include <cstdio>
 namespace SST::Prototypes::CapLab {
 void CapLabPrototypePanel::RenderImport() {
-    if(ImGui::CollapsingHeader("Shared metadata"))RenderImportVariableRules(state->measurementProfile);
+    MeasurementImportPanel panel;if(!panel.Begin())return;
+    if(RenderImportProfiles(state->measurementProfile,importProfiles,selectedImportProfile,profileMessage))state->ClearPreview();
+    if(!profileMessage.empty())ImGui::TextWrapped("%s",profileMessage.c_str());
+    RenderImportVariableRules(state->measurementProfile);
     auto &formats=state->Document().project.importProfiles;
     if (!savedFormat.empty() && !formats.contains(savedFormat)) savedFormat.clear();
     if (sst::ui::widgets::BeginCombo("Saved format",savedFormat.empty() ? "Custom controls" : savedFormat.c_str())) {
@@ -186,13 +189,6 @@ void CapLabPrototypePanel::RenderImport() {
             group.at("bias_V").dump().c_str(),group.at("sources").size());
         ImGui::TreePop();
     }
-    if(ImGui::Button("Validate All")) {state->importOptions=options;state->validateImport=true;state->Start(Operation::Preview,{},state->previewInputs,state->previewRecursive);}
-    ImGui::SameLine();
-    const bool ready=state->preview && state->preview->fullyValidated && !state->activeJob && state->preview->recipe==state->measurementProfile && state->importOptions==options;
-    ImGui::BeginDisabled(!ready);
-    if(ImGui::Button("Confirm import") || (ready && sst::ui::widgets::DialogAcceptShortcut()))confirmImport();
-    ImGui::EndDisabled();
-    if(!ready && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Validate All with the current settings before importing.");
     sst::ui::widgets::Checkbox("Confirm metadata conflicts",&state->metadataConfirmed);
     ImGui::TextUnformatted("Ctrl/Shift + click selects several sources. Confirm imports the selected sources as one Undo step.");
     if (ImGui::Button("Save project")) (void)commands->Execute(CommandID{"project.save"});
@@ -206,28 +202,26 @@ void CapLabPrototypePanel::RenderImport() {
     if (ImGui::Button("Preview re-import")) (void)commands->Execute(CommandID{"caplab.reimport"});
     ImGui::SameLine(); if (ImGui::Button("Relink moved source...")) (void)commands->Execute(CommandID{"caplab.relink"});
     ImGui::EndDisabled();
+    panel.Preview();
     if (state->sourceDraft) {
+        sst::ui::widgets::Checkbox("Confirm metadata conflicts##source-diff",&state->sourceMetadataConfirmed);
         const auto &diff=state->sourceDiff;
-        if (state->sourceRelink) ImGui::TextWrapped("Provenance only: %s",diff.at("source").get<std::string>().c_str());
+        if(state->sourceRelink)ImGui::TextWrapped("Provenance only: %s",diff.source.c_str());
         else {
-            ImGui::Text("Rows: %zu -> %zu; changed cells: %zu",diff.at("old_rows").get<std::size_t>(),diff.at("new_rows").get<std::size_t>(),diff.at("changed_cells").get<std::size_t>());
-            ImGui::TextUnformatted(diff.at("grid_changed").get<bool>() ? "Grid changed: defect points require reassignment." : "Measurement and column IDs retained.");
-            if (diff.contains("cell_changes") && ImGui::TreeNode("Changed values (first 100)")) {
-                for (const auto &cell:diff.at("cell_changes")) ImGui::Text("%s [%s], row %zu: %s -> %s",
-                    cell.at("column").get<std::string>().c_str(),cell.at("unit").get<std::string>().c_str(),
-                    cell.at("row_index").get<std::size_t>()+1,cell.at("before").dump().c_str(),cell.at("after").dump().c_str());
-                ImGui::TreePop();
+            ImGui::Text("%s | rows %zu -> %zu | changed cells %zu",diff.changes.unchanged?"Same content - no-op":"Review changes",diff.oldRows,diff.newRows,diff.changes.changedCells);
+            for(const auto& note:diff.changes.notes)ImGui::TextWrapped("%s",note.c_str());
+            if(diff.changes.localEdits)sst::ui::widgets::Checkbox("Replace imported data after review",&state->sourceReplaceLocal);
+            if(diff.changes.gridChanged)sst::ui::widgets::Checkbox("Accept grid invalidation",&state->sourceAcceptGrid,"Clear row references. Undo restores them.");
+            for(const auto& cell:diff.changes.cells) {
+                ImGui::Text("%s [%s], row %zu",diff.names.at(cell.column).c_str(),diff.units.at(cell.column).c_str(),cell.row+1);
+                auto value=[](const auto& v){if(v)std::visit([](const auto& n){if constexpr(std::is_same_v<std::decay_t<decltype(n)>,double>)ImGui::Text("%.10g",n);else ImGui::TextUnformatted(n.c_str());},*v);else ImGui::TextUnformatted("--");};
+                ImGui::SameLine();value(cell.before);ImGui::SameLine();ImGui::TextUnformatted("->");ImGui::SameLine();value(cell.after);
             }
-            if (ImGui::TreeNode("Metadata diff")) {
-                ImGui::TextWrapped("Before: %s",diff.at("old_metadata").dump().c_str());
-                ImGui::TextWrapped("After: %s",diff.at("new_metadata").dump().c_str()); ImGui::TreePop();
+            if(state->sourceImported && ImGui::Button("Import as New")) {
+                state->sourcePreviews.clear();state->preview=state->sourceImported;state->previewRevision=doc.revision;
+                state->metadataConfirmed=state->sourceMetadataConfirmed;confirmImport();state->sourceDraft.reset();
             }
         }
-        sst::ui::widgets::Checkbox("Confirm metadata conflicts##source-diff",&state->sourceMetadataConfirmed);
-        ImGui::BeginDisabled(state->sourceRevision!=doc.revision || state->activeJob!=0);
-        if (ImGui::Button("Accept source diff (Undo)")) (void)commands->Execute(CommandID{"caplab.accept_source"});
-        ImGui::EndDisabled(); ImGui::SameLine();
-        if (ImGui::Button("Discard source diff")) {state->sourceDraft.reset(); state->sourceDiff=nullptr;}
     }
     auto renderDetails = [&] {
     if (state->preview) {
@@ -272,10 +266,10 @@ void CapLabPrototypePanel::RenderImport() {
             ImGui::EndChild();
             if (!preview.at("historical").empty()) ImGui::TextUnformatted("Saved ProPho fits, results and selections will be imported as historical.");
             ImGui::TextWrapped("To correct metadata, mapping or units, change import fields and read preview again. Filename values are suggestions only.");
-            auto previousOptions=state->importOptions;
+            auto previousOptions=state->importOptions,comparisonOptions=options;
             if (selectedProfile!=11 && !previousOptions.contains("exclude_rows")) previousOptions["exclude_rows"]=Json::array();
-            if (selectedProfile!=11 && !options.contains("exclude_rows")) options["exclude_rows"]=Json::array();
-            const bool settingsChanged = previousOptions != options || preview.value("decimal",std::string(1,state->decimal)) != std::string(1,state->decimal);
+            if (selectedProfile!=11 && !comparisonOptions.contains("exclude_rows")) comparisonOptions["exclude_rows"]=Json::array();
+            const bool settingsChanged = previousOptions != comparisonOptions || preview.value("decimal",std::string(1,state->decimal)) != std::string(1,state->decimal);
             if (ImGui::Button("Refresh preview with current fields")) {
                 const Path source{preview.at("source").get<std::string>()};
                 state->importOptions = options; state->Start(Operation::Preview,{},state->previewInputs.empty() ? std::vector<Path>{source} : state->previewInputs,state->previewRecursive);
@@ -328,6 +322,24 @@ void CapLabPrototypePanel::RenderImport() {
             renderDetails();
         });
     }
+    panel.Footer();
+    if(state->sourceDraft) {
+        const auto& changes=state->sourceDiff.changes;
+        ImGui::BeginDisabled(state->sourceRevision!=doc.revision || state->activeJob!=0 || (!state->sourceRelink && (!changes.canApply || (changes.localEdits && !state->sourceReplaceLocal) || (changes.gridChanged && !state->sourceAcceptGrid))));
+        if (ImGui::Button("Accept source diff (Undo)")) (void)commands->Execute(CommandID{"caplab.accept_source"});
+        ImGui::EndDisabled(); ImGui::SameLine();
+        if (ImGui::Button("Discard source diff")) {state->sourceDraft.reset(); state->sourceDiff={};}
+    } else {
+    if(ImGui::Button("Validate All")) {state->importOptions=options;state->validateImport=true;state->Start(Operation::Preview,{},state->previewInputs,state->previewRecursive);}
+    ImGui::SameLine();
+    const bool ready=state->preview && state->preview->fullyValidated && !state->activeJob && state->preview->recipe==state->measurementProfile && state->importOptions==options;
+    ImGui::BeginDisabled(!ready);
+    if(ImGui::Button("Confirm import") || (ready && sst::ui::widgets::DialogAcceptShortcut()))confirmImport();
+    ImGui::EndDisabled();
+    if(!ready && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Validate All with the current settings before importing.");
+    if(ImportRefreshShortcut()){state->importOptions=options;state->validateImport=true;state->Start(Operation::Preview,{},state->previewInputs,state->previewRecursive);}
+    }
+
 }
 void CapLabPrototypePanel::RenderExport() {
     const auto& project=state->Document().project;

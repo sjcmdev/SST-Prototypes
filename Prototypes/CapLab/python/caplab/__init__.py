@@ -11,14 +11,14 @@ def parse_lab_as(text, source="", decimal=".", cancelled=lambda: False, progress
     return result
 
 
-def preview_data(text, source, decimal, cancelled=lambda: False, progress=lambda value: None, options=None, provenance_only=False):
+def preview_data(text, source, decimal, cancelled=lambda: False, progress=lambda value: None, options=None, provenance_only=False, source_observer=None):
     """Binding edge: dictionaries are converted directly to typed C++ import buffers."""
     if cancelled():
         raise RuntimeError('Import cancelled')
     if provenance_only:
         return _source_provenance(text, source, '')
     if options:
-        return import_preview(text, source, decimal, options, cancelled, progress)
+        return import_preview(text, source, decimal, options, cancelled, progress, source_observer)
     return parse_lab_as(text, source, decimal, cancelled, progress)
 
 

@@ -10,6 +10,7 @@
 #include "Domain/CapLabAnalysis.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "IO/LabASImporter.hpp"
+#include "Storage/ImportDiff.hpp"
 #include <sst/plotlab/GraphSnapshot.hpp>
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 namespace SST::Prototypes::CapLab
@@ -28,6 +29,7 @@ namespace SST::Prototypes::CapLab
         Project input;
         Path path;
         Json preview;
+        ImportSourceDiff sourceDiff;
         std::optional<ImportData> imported;
         std::vector<Path> sources;
         bool recursive = false, sampleOnly = true;
@@ -74,7 +76,8 @@ namespace SST::Prototypes::CapLab
         bool metadataConfirmed=false;
         bool sourceMetadataConfirmed=false;
         std::optional<Project> sourceDraft;
-        Json sourceDiff;
+        ImportSourceDiff sourceDiff;
+        bool sourceReplaceLocal=false,sourceAcceptGrid=false;
         std::optional<ImportData> sourceImported;
         std::uint64_t sourceRevision=0;
         bool sourceRelink=false;

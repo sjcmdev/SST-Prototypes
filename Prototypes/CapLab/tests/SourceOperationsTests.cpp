@@ -120,3 +120,28 @@ TEST(CapLabSources, NamedProfileUsesEngineOptionsAndUndo) {
     ASSERT_TRUE(undo->Redo()); EXPECT_EQ(state.Document().project.importProfiles.size(),1);
 }
 }
+
+namespace SST::Prototypes::CapLab {
+TEST(CapLabSources, SameContentIsNoOpAndLocalEditsRequireExplicitReplacement) {
+    auto jobs=CreateRef<JobSystem>(nullptr,1);auto bus=CreateRef<EventBus>();auto undo=CreateRef<UndoStack>();auto commands=CreateRef<CommandRegistry>();
+    CapLabWorkflow state(jobs,bus,undo);RegisterCommands(commands,bus,state);state.Document().project=FixtureProject();
+    auto& p=state.Document().project;const auto id=p.sweeps[0].id;
+    ReplaceMeasurement(p,id,SourcePreview());
+    const auto revision=state.Document().revision,engineRevision=p.engine->revision();
+    auto draft=state.EditSnapshot();state.sourceDiff=ReplaceMeasurement(draft,id,SourcePreview());
+    EXPECT_TRUE(state.sourceDiff.changes.unchanged);state.sourceDraft=std::move(draft);state.sourceRevision=revision;state.sourceImported=SourcePreview();
+    ASSERT_TRUE(commands->Execute(CommandID{"caplab.accept_source"}));EXPECT_EQ(state.Document().revision,revision);EXPECT_EQ(p.engine->revision(),engineRevision);EXPECT_FALSE(undo->CanUndo());
+    const auto column=p.measurements[0].at("columns")[1].get<pl::Id>();
+    p.engine->setCells(column,0,std::vector<double>{3e-9}).apply(*p.engine);
+    draft=state.EditSnapshot();state.sourceDiff=ReplaceMeasurement(draft,id,SourcePreview());EXPECT_TRUE(state.sourceDiff.changes.localEdits);
+    state.sourceDraft=std::move(draft);state.sourceRevision=state.Document().revision;state.sourceImported=SourcePreview();
+    EXPECT_FALSE(commands->Execute(CommandID{"caplab.accept_source"}));
+    state.sourceReplaceLocal=true;ASSERT_TRUE(commands->Execute(CommandID{"caplab.accept_source"}));
+    ASSERT_TRUE(undo->Undo());EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(std::get<pl::Column>(state.Document().project.engine->object(column).data).values)[0],3e-9);
+}
+TEST(CapLabSources, SchemaChangeReturnsReviewAndLeavesDraftUntouched) {
+    auto p=FixtureProject();const auto before=Serialize(p);auto imported=SourcePreview();imported["samples"][0]["measurements"][0]["names"][1]="different";
+    const auto diff=ReplaceMeasurement(p,p.sweeps[0].id,imported);EXPECT_TRUE(diff.changes.schemaChanged);EXPECT_FALSE(diff.changes.canApply);EXPECT_EQ(Serialize(p),before);
+}
+
+}

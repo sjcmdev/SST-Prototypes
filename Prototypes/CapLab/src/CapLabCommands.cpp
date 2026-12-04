@@ -66,7 +66,7 @@ public:
     Result<void> Execute(CommandContext &) override {
         if (state.activeJob && !state.jobs->RequestCancel(state.activeJob))
             return StructuredError{ErrorCategory::Validation,Severity::Error,"Nothing to cancel","The job has already stopped.","Review or discard its draft.","CapLab","caplab.not_running"};
-        state.analysisDraft.reset(); state.sourceDraft.reset(); state.sourceDiff=nullptr; return {};
+        state.analysisDraft.reset(); state.sourceDraft.reset(); state.sourceDiff={}; return {};
     }
     std::string Description() const override {return "Cancel CapLab operation/discard draft";}
 private:
@@ -273,7 +273,7 @@ public:
             auto append = [&](const ImportData &preview, std::optional<double> temperature) {
                 if(preview.recipe!=state.measurementProfile)throw std::runtime_error("Metadata profile changed; validate again.");
                 if(!preview.fullyValidated) throw std::runtime_error("Sample only; run Validate All before importing.");
-                if(!preview.path.empty()) {pl::ImportPlan source;source.path=preview.path;source.fingerprint=preview.fingerprint;if(!pl::importSourceUnchanged(source))throw std::runtime_error("Source changed since Validate All; validate again.");}
+                if(!preview.path.empty()) {pl::ImportPlan source;source.path=preview.path;source.fingerprint=preview.fingerprint;source.constituentFiles=preview.constituentFiles;if(!pl::importSourceUnchanged(source))throw std::runtime_error("Source changed since Validate All; validate again.");}
                 const auto accepted=ReviewedImport(preview,state.metadataConfirmed);
                 std::set<pl::Id> original;
                 for (const auto &s:draft.samples) original.insert(s.id);
@@ -347,12 +347,19 @@ public:
                 after=std::move(draft);
             } else {
                 if (!state.sourceDraft || state.sourceRevision!=state.Document().revision) throw std::runtime_error("Stale source diff; refresh preview.");
+                if(!state.sourceRelink) {
+                    const auto& diff=state.sourceDiff.changes;
+                    if(!diff.canApply)throw std::runtime_error("Schema changed; import as new.");
+                    if(diff.localEdits && !state.sourceReplaceLocal)throw std::runtime_error("Local edits require explicit Replace after review.");
+                    if(diff.gridChanged && !state.sourceAcceptGrid)throw std::runtime_error("Grid changed; explicitly accept invalidation after review.");
+                    if(diff.unchanged){state.sourceDraft.reset();state.status="Same content - no-op.";return {};}
+                }
                 after=*state.sourceDraft;
                 if (!state.sourceRelink) {
                     const auto& prepared=state.sourceImported.value();
-                    if(!prepared.path.empty()){pl::ImportPlan source;source.path=prepared.path;source.fingerprint=prepared.fingerprint;if(!pl::importSourceUnchanged(source))throw std::runtime_error("Source changed since diff; refresh again.");}
+                    if(!prepared.path.empty()){pl::ImportPlan source;source.path=prepared.path;source.fingerprint=prepared.fingerprint;source.constituentFiles=prepared.constituentFiles;if(!pl::importSourceUnchanged(source))throw std::runtime_error("Source changed since diff; refresh again.");}
                     const auto accepted=ReviewedImport(prepared,state.sourceMetadataConfirmed);
-                    const auto id=state.sourceDiff.at("measurement_id").get<pl::Id>();
+                    const auto id=state.sourceDiff.measurementId;
                     if(accepted.recipe!=pl::ImportRecipe{})after.sources[id].measurementProfile=accepted.recipe;
                     const auto origin=SourceMetadata(after,id);const auto block=origin.value("block_index",std::size_t{0});
                     auto object=after.engine->object(id);std::get<pl::Worksheet>(object.data).importMetadata=accepted.samples.at(0).measurements.at(block).metadataFields;
@@ -363,7 +370,7 @@ public:
             inputChange=!profile && !state.sourceRelink;
             changed=true; state.Document().project=after; state.Changed(inputChange);
             if (profile) ++state.profileRevision;
-            if (!profile) {state.sourceDraft.reset(); state.sourceDiff=nullptr;}
+            if (!profile) {state.sourceDraft.reset(); state.sourceDiff={};}
             Compact();
             return {};
         } catch (const std::exception &e) {

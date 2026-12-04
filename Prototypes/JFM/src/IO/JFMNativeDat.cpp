@@ -25,6 +25,51 @@ std::optional<double> Temperature(std::string value) {
     return kelvin;
 }
 }
+void ApplyJFMImportMetadata(JFMCharacteristicInfo& pi,const Path& path,const std::string& header,const JFMImportOptions& options,bool sampleOnly,bool useParsedTemperature,bool includeHeaderTemperature) {
+    namespace pl = sst::plotlab;
+    auto recipe = options.measurementProfile.value_or(pl::ImportRecipe{});
+    auto unresolvedRecipe = recipe; unresolvedRecipe.resolutions.clear();
+    pi.importMetadata = pl::extractImportMetadata(header, path.Utf8(), unresolvedRecipe);
+    auto field = std::find_if(pi.importMetadata.begin(),pi.importMetadata.end(),[](const auto& f){return f.name=="temperature" || f.name=="temperature_K";});
+    if (field == pi.importMetadata.end() && options.temperatureExtraction != "off" && useParsedTemperature) {
+        pi.importMetadata.push_back({"temperature_K","K"}); field=std::prev(pi.importMetadata.end());
+        if (pi.temperatureK) field->candidates.push_back({*pi.temperatureK,"jfm.temperature",pi.temperatureSource,pi.temperatureSource=="filename"?pl::MetadataSource::FileStem:pi.temperatureSource=="path"?pl::MetadataSource::ParentFolder:pl::MetadataSource::HeaderKey});
+    }
+    if (field != pi.importMetadata.end() && options.temperatureExtraction != "off") {
+        if(auto t=Temperature(path.filename().Utf8());t && std::none_of(field->candidates.begin(),field->candidates.end(),[&](const auto& c){return c.source==pl::MetadataSource::FileStem && c.value==pl::MetadataValue{*t};}))field->candidates.push_back({*t,"jfm.filename_temperature","filename",pl::MetadataSource::FileStem});
+        if (auto t=includeHeaderTemperature?Temperature(header):std::optional<double>{}) field->candidates.push_back({*t,"jfm.header_temperature","header",pl::MetadataSource::HeaderKey});
+    }
+    if(field!=pi.importMetadata.end())if(auto t=options.seriesTemperaturesK.find(path.Utf8()+"|"+pi.sourceRecordKey);t!=options.seriesTemperaturesK.end()) {
+        std::erase_if(recipe.resolutions,[&](const auto& v){return v.path==path.Utf8() && v.field==field->name;});
+        recipe.resolutions.push_back({path.Utf8(),field->name,{},"Manual series temperature",pl::MetadataValue{t->second}});
+    }
+    pi.importMetadata = pl::resolveImportMetadata(std::move(pi.importMetadata),path.Utf8(),recipe);
+    if(!sampleOnly)for(const auto& rule:recipe.variables)if(rule.required) {
+        const auto f=std::find_if(pi.importMetadata.begin(),pi.importMetadata.end(),[&](const auto& field){return field.name==rule.field;});
+        if(f==pi.importMetadata.end() || f->status==pl::MetadataStatus::Missing)throw std::runtime_error("Required metadata missing: "+rule.field);
+    }
+    for (const auto& f:pi.importMetadata) {
+        if (f.status == pl::MetadataStatus::Conflict && !sampleOnly) throw std::runtime_error("Metadata conflict: " + f.name + "; choose a candidate in Import Measurements.");
+        if ((f.name=="temperature" || f.name=="temperature_K") && f.value && std::holds_alternative<double>(*f.value)) {
+            if(!f.units.empty() && f.units!="K")throw std::invalid_argument("Temperature metadata requires K; explicit unit conversion belongs in the source parser.");
+            const double t=std::get<double>(*f.value);
+            if (!std::isfinite(t) || t<=0) throw std::invalid_argument("Temperature must be positive in K.");
+            const bool changed=!pi.temperatureK || *pi.temperatureK!=t;
+            pi.temperatureK=t;
+            if(!f.resolution.empty())pi.temperatureSource="reviewed";
+            else if(changed)pi.temperatureSource=f.status==pl::MetadataStatus::Confirmed?"profile_confirmed":"profile_extracted";
+        }
+    }
+    if(auto t=options.seriesTemperaturesK.find(path.Utf8()+"|"+pi.sourceRecordKey);t!=options.seriesTemperaturesK.end()) {
+        if(!std::isfinite(t->second) || t->second<=0) throw std::invalid_argument("Manual temperature must be positive in K.");
+        pi.temperatureK=t->second;pi.temperatureSource="manual";
+    }
+    pi.qc.hasMissingTemperature=!pi.temperatureK;
+    std::erase(pi.qc.warnings,"temperature_missing");
+    if(!pi.temperatureK)pi.qc.warnings.push_back("temperature_missing");
+    else pi.metadata["T"]=pi.metadata["temperature_K"]=std::to_string(*pi.temperatureK);
+    pi.metadata["temperature_source"]=pi.temperatureSource;
+}
 bool CanImportNativeDat(const std::vector<Path>& paths, const JFMImportOptions& options) {
     if (options.parser != "auto" && options.parser != "dat") return false;
     // Custom naming/variable rules remain with the scripted parser until a shared typed metadata evaluator exists.
@@ -218,47 +263,9 @@ Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, con
         }
         for(auto& part:series) {
             auto& pi=part.info;
-            namespace pl = sst::plotlab;
-            auto recipe = options.measurementProfile.value_or(pl::ImportRecipe{});
-            auto unresolvedRecipe = recipe; unresolvedRecipe.resolutions.clear();
-            pi.importMetadata = pl::extractImportMetadata(header, path.Utf8(), unresolvedRecipe);
-            auto field = std::find_if(pi.importMetadata.begin(),pi.importMetadata.end(),[](const auto& f){return f.name=="temperature" || f.name=="temperature_K";});
-            if (field == pi.importMetadata.end() && options.temperatureExtraction != "off" && (series.size()==1 || pi.temperatureSource=="filename" || pi.temperatureSource=="path")) {
-                pi.importMetadata.push_back({"temperature_K","K"}); field=std::prev(pi.importMetadata.end());
-                if (pi.temperatureK) field->candidates.push_back({*pi.temperatureK,"jfm.temperature",pi.temperatureSource,pi.temperatureSource=="filename"?pl::MetadataSource::FileStem:pi.temperatureSource=="path"?pl::MetadataSource::ParentFolder:pl::MetadataSource::HeaderKey});
-            }
-            if (field != pi.importMetadata.end() && options.temperatureExtraction != "off") {
-                if(auto t=Temperature(path.filename().Utf8());t && std::none_of(field->candidates.begin(),field->candidates.end(),[&](const auto& c){return c.source==pl::MetadataSource::FileStem && c.value==pl::MetadataValue{*t};}))field->candidates.push_back({*t,"jfm.filename_temperature","filename",pl::MetadataSource::FileStem});
-                if (auto t=block==0?Temperature(header):std::optional<double>{}) field->candidates.push_back({*t,"jfm.header_temperature","header",pl::MetadataSource::HeaderKey});
-            }
             if(series.size()==1)pi.sourceRecordKey="0";
-            if(field!=pi.importMetadata.end())if(auto t=options.seriesTemperaturesK.find(path.Utf8()+"|"+pi.sourceRecordKey);t!=options.seriesTemperaturesK.end()) {
-                std::erase_if(recipe.resolutions,[&](const auto& v){return v.path==path.Utf8() && v.field==field->name;});
-                recipe.resolutions.push_back({path.Utf8(),field->name,{},"Manual series temperature",pl::MetadataValue{t->second}});
-            }
-            pi.importMetadata = pl::resolveImportMetadata(std::move(pi.importMetadata),path.Utf8(),recipe);
-            if(!sampleOnly)for(const auto& rule:recipe.variables)if(rule.required) {
-                const auto f=std::find_if(pi.importMetadata.begin(),pi.importMetadata.end(),[&](const auto& field){return field.name==rule.field;});
-                if(f==pi.importMetadata.end() || f->status==pl::MetadataStatus::Missing)throw std::runtime_error("Required metadata missing: "+rule.field);
-            }
-            for (const auto& f:pi.importMetadata) {
-                if (f.status == pl::MetadataStatus::Conflict && !sampleOnly) throw std::runtime_error("Metadata conflict: " + f.name + "; choose a candidate in Import Measurements.");
-                if ((f.name=="temperature" || f.name=="temperature_K") && f.value && std::holds_alternative<double>(*f.value)) {
-                    if(!f.units.empty() && f.units!="K")throw std::invalid_argument("Temperature metadata requires K; explicit unit conversion belongs in the source parser.");
-                    const double t=std::get<double>(*f.value);
-                    if (!std::isfinite(t) || t<=0) throw std::invalid_argument("Temperature must be positive in K.");
-                    pi.temperatureK=t;
-                    if(!f.resolution.empty())pi.temperatureSource="reviewed";
-                }
-            }
-            if(series.size()==1) pi.sourceRecordKey="0";
-            if(auto t=options.seriesTemperaturesK.find(path.Utf8()+"|"+pi.sourceRecordKey);t!=options.seriesTemperaturesK.end()) {
-                if(!std::isfinite(t->second) || t->second<=0) throw std::invalid_argument("Manual temperature must be positive in K.");
-                pi.temperatureK=t->second;pi.temperatureSource="manual";
-            }
+            ApplyJFMImportMetadata(pi,path,header,options,sampleOnly,series.size()==1 || pi.temperatureSource=="filename" || pi.temperatureSource=="path",block==0);
             if(series.size()>1) pi.name+=" · "+pi.metadata["series_label"];
-            if(pi.temperatureK) pi.metadata["T"]=pi.metadata["temperature_K"]=std::to_string(*pi.temperatureK);
-            pi.qc.hasMissingTemperature=!pi.temperatureK;if(!pi.temperatureK) pi.qc.warnings.push_back("temperature_missing");
             batch.warnings.insert(batch.warnings.end(),pi.qc.warnings.begin(),pi.qc.warnings.end());
             batch.characteristics.push_back(std::move(part));
         }

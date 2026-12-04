@@ -289,6 +289,9 @@ namespace SST::Prototypes::JFM
 			if (ImGui::BeginTabItem("Import", nullptr, importFlags))
 			{
 				m_SelectImportTab = false;
+		MeasurementImportPanel panel;
+        const bool panelVisible=panel.Begin();
+        if(panelVisible) {
 		ImGui::Text("Files: %d", static_cast<int>(m_Request.paths.size()));
 		if (!m_Request.paths.empty())
 			ImGui::TextWrapped("%s", m_Request.paths.front().Utf8().c_str());
@@ -347,24 +350,10 @@ namespace SST::Prototypes::JFM
 			}
 		}
 
-		if (ImGui::BeginTable("##jfm_import_options_layout", 2, ImGuiTableFlags_SizingStretchProp))
-		{
-			ImGui::TableSetupColumn("Options", ImGuiTableColumnFlags_WidthStretch, 0.46f);
-			ImGui::TableSetupColumn("Variables", ImGuiTableColumnFlags_WidthStretch, 0.54f);
-			ImGui::TableNextRow();
-			ImGui::TableSetColumnIndex(0);
-            if (sst::ui::widgets::BeginCombo("Measurement profile",m_MeasurementProfile?m_MeasurementProfile->name.c_str():"JFM legacy DAT / scripts")) {
-                if(ImGui::Selectable("JFM legacy DAT / scripts",!m_MeasurementProfile)) m_MeasurementProfile=sst::plotlab::ImportRecipe{};
-                if(ImGui::Selectable("HZB IV(T) [raw Unknown units]")) {m_MeasurementProfile=sst::plotlab::hzbImportRecipe();m_SeriesLayout=1;}
-                sst::ui::widgets::EndCombo();
-            }
-            if(m_MeasurementProfile) {
-                RenderImportVariableRules(*m_MeasurementProfile);
-                if(const auto* item=previewItem(selectedPreviewPath());item && !item->characteristics.empty()) {
-                    sst::plotlab::ImportPlan plan;plan.path=item->path.Utf8();plan.parsedPreview.metadata=item->characteristics.front().info.importMetadata;
-                    RenderImportMetadata(plan,*m_MeasurementProfile);
-                }
-            }
+        if(!m_MeasurementProfile)m_MeasurementProfile=sst::plotlab::ImportRecipe{};
+        if(RenderImportProfiles(*m_MeasurementProfile,m_ImportProfiles,m_SelectedImportProfile,m_ProfileMessage,"Measurement profile","HZB IV(T) [raw Unknown units]") && m_MeasurementProfile->reference=="builtin:hzb-ivt-v1")m_SeriesLayout=1;
+        if(!m_ProfileMessage.empty())ImGui::TextWrapped("%s",m_ProfileMessage.c_str());
+        RenderImportVariableRules(*m_MeasurementProfile);
 			sst::ui::widgets::Combo("Parser", &m_Parser, ParserOptions, IM_ARRAYSIZE(ParserOptions));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("auto/dat: native numeric .dat reader. Custom naming rules and dat_python use bundled Python.");
 			sst::ui::widgets::Text("Name pattern", m_NamePattern.data(), m_NamePattern.size());
@@ -400,10 +389,6 @@ namespace SST::Prototypes::JFM
 				}
 			}
 
-			ImGui::TableSetColumnIndex(1);
-			renderVariablePreviewTable();
-			ImGui::EndTable();
-		}
 		const auto currentPreviewOptions = buildOptions();
 		if (!m_LastPreviewOptions || currentPreviewOptions != *m_LastPreviewOptions)
 		{
@@ -429,6 +414,15 @@ namespace SST::Prototypes::JFM
 			ImGui::TextDisabled("Select target series before staging.");
 		else if (m_ImportSubmitted)
 			ImGui::TextDisabled("Preparing data...");
+        panel.Preview();
+        if(const auto* item=previewItem(selectedPreviewPath());item && !item->characteristics.empty()) {
+            sst::plotlab::ImportPlan plan;plan.path=item->path.Utf8();plan.parsedPreview.metadata=item->characteristics.front().info.importMetadata;
+            if(RenderImportMetadata(plan,*m_MeasurementProfile))requestPreview();
+        }
+        renderVariablePreviewTable();
+        panel.Footer();
+        }
+        if(ImportRefreshShortcut())requestPreview();
 		if (ImGui::Button("Cancel"))
 		{
 			m_Open = false;

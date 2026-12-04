@@ -24,7 +24,7 @@ namespace SST::Prototypes::CapLab
             if (!TextFileIO::Load(path,text,error)) throw std::runtime_error(error);
             const auto origin=ReadLabAS(text,path,decimal,context,Json::object(),true);
             auto draft=std::move(input); RelinkSource(draft,measurementId,origin);
-            preview={{"measurement_id",measurementId},{"source",path.Utf8()},{"provenance_only",true}};
+            sourceDiff.measurementId=measurementId;sourceDiff.source=path.Utf8();
             context.ThrowIfCancellationRequested(); opened=std::move(draft); context.SetProgress(1,1); return;
         }
         if (operation == Operation::Open || operation == Operation::Preview || operation == Operation::OpenOrImport || operation==Operation::Reimport)
@@ -78,7 +78,7 @@ namespace SST::Prototypes::CapLab
                 if (operation==Operation::Reimport) {
                     if (sourcePreviews.size()!=1 || !sourcePreviews[0].value) throw std::runtime_error("Source preview failed: "+(sourcePreviews[0].error ? sourcePreviews[0].error->technicalDetails : std::string{}));
                     auto draft=std::move(input);
-                    preview=ReplaceMeasurement(draft,measurementId,*imported);
+                    sourceDiff=ReplaceMeasurement(draft,measurementId,*imported);
                     opened=std::move(draft);
                 }
             }
@@ -234,6 +234,8 @@ namespace SST::Prototypes::CapLab
             if (operation == Operation::Close) { (void)RequestClose(); return; }
             auto &document = Document();
             if (operation==Operation::Reimport || operation==Operation::Relink) {
+                if(auto workspace=windows.lock())for(const auto& panel:workspace->Windows())if(panel->GetType()=="caplab.import")
+                    (void)workspace->Apply({WindowAction::Activate,panel->GetId()});
                 const auto meta=SourceMetadata(document.project,sourceMeasurement);
                 measurementProfile=document.project.sources.at(sourceMeasurement).measurementProfile.value_or(pl::ImportRecipe{});
                 if (target.Empty()) {
@@ -246,8 +248,8 @@ namespace SST::Prototypes::CapLab
                 auto options=meta.value("parser_options",Json::object()); options["profile"]=meta.at("profile");
                 if (!meta.contains("parser_options") && meta.contains("temperature_K") && !meta.at("temperature_K").is_null()) options["temperature_K"]=meta.at("temperature_K");
                 importOptions=std::move(options); decimal=meta.value("decimal",std::string("."))[0];
-                sourceDraft.reset(); sourceDiff=nullptr;
-                sourceMetadataConfirmed=false;
+                sourceDraft.reset(); sourceDiff={};
+                sourceMetadataConfirmed=false;sourceReplaceLocal=sourceAcceptGrid=false;
             }
             const bool saveAs = operation == Operation::SaveAs;
             if (saveAs) operation = Operation::Save;
@@ -417,8 +419,8 @@ namespace SST::Prototypes::CapLab
                 (pending->analysisOptions.value("preview",false) && document.selectionRevision!=pendingSelectionRevision) ||
                 (pending->operation==Operation::Preview && !previewGeneration.IsCurrent(pendingGeneration))) status = "Stale revision: result discarded.";
             else if (pending->operation==Operation::Reimport || pending->operation==Operation::Relink) {
-                sourceDraft=std::move(pending->opened); sourceDiff=pending->preview; sourceImported=std::move(pending->imported);
-                sourceRevision=pendingRevision; sourceRelink=pending->operation==Operation::Relink; sourceMetadataConfirmed=false;
+                sourceDraft=std::move(pending->opened); sourceDiff=pending->sourceDiff; sourceImported=std::move(pending->imported);
+                sourceRevision=pendingRevision; sourceRelink=pending->operation==Operation::Relink; sourceMetadataConfirmed=false;sourceReplaceLocal=sourceAcceptGrid=false;
                 status="Source diff ready; review and confirm.";
             }
             else if (pending->operation == Operation::Analyze || pending->operation == Operation::Plot)
@@ -486,7 +488,7 @@ namespace SST::Prototypes::CapLab
 {
     void CapLabWorkflow::ResetProjectUI()
     {
-        sourceDraft.reset(); sourceDiff=nullptr; sourceMeasurement=0;
+        sourceDraft.reset(); sourceDiff={}; sourceMeasurement=0;
         ClearPreview(); graphViews.clear(); exportGraphs.clear(); importTargetSample=0;
         analysisDraft.reset(); pendingCandidate = nullptr;
         analysisOptions = Json::object(); view = {}; failure.reset(); status = "Ready.";

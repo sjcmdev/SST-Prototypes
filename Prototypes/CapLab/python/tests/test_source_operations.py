@@ -126,7 +126,9 @@ def test_changed_grid_disables_approved_defect_points(tmp_path):
     source.write_text(source.read_text(encoding='utf-8').replace('100 3e-9', '200 3e-9'), encoding='utf-8')
     draft = run(p, 'reimport', measurement_id=mid)['source_draft']
     assert draft['diff']['grid_changed']
-    updated = run(p, 'accept_source', draft=draft)['project']
+    refused = execute(p, dict(operation='accept_source', draft=draft))
+    assert not refused['ok'] and refused['project'] == p
+    updated = run(p, 'accept_source', draft=draft, accept_grid=True)['project']
     point = updated['defects'][0]['points'][0]
     assert point['measurement_id'] is None and point['row_id'] is None and not point['enabled']
     assert point['previous_measurement_id'] == mid

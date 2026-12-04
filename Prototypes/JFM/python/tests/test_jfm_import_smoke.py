@@ -327,12 +327,28 @@ def test_unsupported_shared_mapping_is_not_silently_ignored(tmp_path):
     assert not result["ok"] and "Unsupported measurement profile" in result["error"]
 
 
-def test_shared_profile_with_scripted_parser_is_explicitly_rejected(tmp_path):
+def test_shared_profile_with_scripted_parser_rejects_unsupported_column_mapping(tmp_path):
     native = pytest.importorskip("sst_jfm")
     path = tmp_path / "sample.iv"
     path.write_text("source placeholder")
     result = native.import_series(path=str(path), profile=native.hzb_import_profile())
-    assert not result["ok"] and "native DAT adapter" in result["error"]
+    assert not result["ok"] and "Unsupported measurement profile" in result["error"]
+
+
+def test_shared_rules_with_scaps_and_scripted_dat(tmp_path):
+    native = pytest.importorskip("sst_jfm")
+    profile = dict(schema_version=2, index_base=0, name="Shared parser metadata", variables=[
+        dict(id="user.tag", field="arbitrary_user_key", delimiter="", numeric=False, confirm=True)])
+    for source, parser in [(REPO / "Prototypes/JFM/example-data/scaps-batch-file.iv", "scaps_iv"),
+                           (tmp_path / "sample_T300.dat", "dat_python")]:
+        if parser == "dat_python":
+            source.write_text("0 1\n1 2\n")
+        result = native.import_series(path=str(source), parser=parser, profile=profile)
+        assert result["ok"], result
+        assert result["series"]
+        for series in result["series"]:
+            tag = next(f for f in series["metadata"] if f["name"] == "arbitrary_user_key")
+            assert tag["value"] == source.stem
 
 
 def test_shared_temperature_unit_mismatch_is_rejected(tmp_path):

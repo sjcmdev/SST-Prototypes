@@ -29,6 +29,7 @@ struct ImportData {
     ImportedMeasurement measurement;
     bool bundle = false, fullyValidated = true;
     std::string path, fingerprint;
+    std::vector<sst::plotlab::ImportFileFingerprint> constituentFiles;
     sst::plotlab::ImportRecipe recipe;
 };
 // File/Python compatibility codecs. Production parsers construct ImportData at the binding edge.
@@ -45,7 +46,8 @@ inline ImportedMeasurement ImportMeasurementFromJson(nlohmann::json value) {
 inline ImportData ImportDataFromJson(nlohmann::json value) {
     ImportData result;
     if(value.contains("shared_profile")){result.recipe=sst::plotlab::edges::importRecipeFromJson(value.at("shared_profile"));value.erase("shared_profile");}
-    if(value.contains("prepared_source")){const auto& source=value.at("prepared_source");result.path=source.at("path");result.fingerprint=source.at("fingerprint");value.erase("prepared_source");}
+    if(value.contains("prepared_source")){const auto& source=value.at("prepared_source");result.path=source.at("path");result.fingerprint=source.at("fingerprint");
+        for(const auto& file:source.value("files",nlohmann::json::array()))result.constituentFiles.push_back({file.at("path"),file.at("fingerprint")});value.erase("prepared_source");}
     result.bundle=value.contains("samples");
     if(result.bundle) {
         for(auto& s:value.at("samples")) {
@@ -70,7 +72,10 @@ inline nlohmann::json ImportMeasurementJson(const ImportedMeasurement& value) {
 inline nlohmann::json ImportDataJson(const ImportData& value) {
     auto result=value.bundle?value.metadata:ImportMeasurementJson(value.measurement);
     if(value.recipe!=sst::plotlab::ImportRecipe{})result["shared_profile"]=sst::plotlab::edges::importRecipeJson(value.recipe);
-    if(!value.path.empty())result["prepared_source"]={{"path",value.path},{"fingerprint",value.fingerprint}};
+    if(!value.path.empty()) {
+        result["prepared_source"]={{"path",value.path},{"fingerprint",value.fingerprint}};
+        for(const auto& file:value.constituentFiles)result["prepared_source"]["files"].push_back({{"path",file.path},{"fingerprint",file.fingerprint}});
+    }
     if(!value.bundle)return result;
     result["samples"]=nlohmann::json::array();
     for(const auto& s:value.samples) {
