@@ -16,7 +16,8 @@ end
 workspace "SSTPrototypes"
     architecture "x86_64"
     filter "system:windows"
-        defines { "SPDLOG_WCHAR_FILENAMES" }
+        -- ON_DEMAND: without it Tracy keeps every event in memory until a profiler connects (4 MB per thread, ~10 GB per test run).
+        defines { "SPDLOG_WCHAR_FILENAMES", "TRACY_ON_DEMAND" }
     filter {}
     startproject (readActivePrototypeName())
     location "build/generated/%{_ACTION}"
