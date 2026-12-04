@@ -481,7 +481,7 @@ namespace SST::Prototypes::JFM
 		for (std::size_t point=0;point<points;++point) {
             const auto noise=result.noiseRecipeVersion==1 ?
                 lm::legacyNormal(*result.noiseSeed+sample*0xD1B54A32D192ED03ULL,static_cast<int>(point)) :
-                lm::normal(*result.noiseSeed,static_cast<int>(sample),static_cast<int>(point));
+                lm::normal(*result.noiseSeed,static_cast<int>(result.firstSampleId.value_or(0)+sample),static_cast<int>(point));
 			curve[point]=result.idealCurrent[point]+noise*result.noiseAmplitude[point];
         }
 		return curve;
@@ -499,7 +499,7 @@ namespace SST::Prototypes::JFM
 		const JFMCharacteristicRecord &characteristic,
 		const JFMPrefitState &prefit,
 		const JFMFitState &fit,
-		const JFMFitMonteCarloSettings &settings, JobContext* context)
+		const JFMFitMonteCarloSettings &settings, JobContext* context, std::optional<std::uint64_t> firstSampleId)
 	{
         if (context) context->ThrowIfCancellationRequested();
 		if (characteristic.data == nullptr || !characteristic.info.temperatureK)
@@ -514,7 +514,11 @@ namespace SST::Prototypes::JFM
         monteCarloSolverSettings.preferGpu = false;
 		monteCarloSolverSettings.fitReducedChiSquaredTolerance = -1.0;
 
-		JFMMonteCarloComputation output;
+		if (firstSampleId && (settings.preferGpu || *firstSampleId > INT32_MAX
+            || settings.monteCarloSamples < 1 || static_cast<std::uint64_t>(settings.monteCarloSamples) > std::uint64_t{INT32_MAX}+1-*firstSampleId))
+            return MakeError("Invalid CPU FP64 chunk range; RNG v2 uses nonnegative 31-bit sample IDs.");
+        JFMMonteCarloComputation output;
+        output.result.firstSampleId = firstSampleId;
 		output.state.modelId = fit.modelId;
 		output.state.sampleCount = settings.monteCarloSamples;
 		output.state.noisePercent = settings.monteCarloNoisePercent;
@@ -577,11 +581,11 @@ namespace SST::Prototypes::JFM
 			for (std::size_t point = 0; point < output.result.idealCurrent.size(); ++point)
 			{
 				const double noiseAmplitude = source.objective.objective == JfmObjective::LogLegacy ? output.result.idealCurrent[point]*factor : output.result.currentSigma[point];
-				noisyData.current[point] = output.result.idealCurrent[point] + lm::normal(settings.monteCarloSeed, run, static_cast<int>(point)) * noiseAmplitude;
+				noisyData.current[point] = output.result.idealCurrent[point] + lm::normal(settings.monteCarloSeed, static_cast<int>(firstSampleId.value_or(0)+run), static_cast<int>(point)) * noiseAmplitude;
 				if (static_cast<std::size_t>(run)<retainedCurves) output.result.noisyCurrent[static_cast<std::size_t>(run)*output.result.voltage.size()+point] = noisyData.current[point];
 			}
 			ParameterArray start = prefitValues;
-            const SolverOutput solved = Solve(*model, noisyData, *characteristic.info.temperatureK, start, fitValues, freeMask, monteCarloSolverSettings, settings.monteCarloMaxIterations, settings.monteCarloSeed, run, settings.monteCarloStartPerturbationPercent);
+            const SolverOutput solved = Solve(*model, noisyData, *characteristic.info.temperatureK, start, fitValues, freeMask, monteCarloSolverSettings, settings.monteCarloMaxIterations, settings.monteCarloSeed, static_cast<int>(firstSampleId.value_or(0)+run), settings.monteCarloStartPerturbationPercent);
 			const double finalChiSquared = FinalMonteCarloChiSquared(*model, output.result.voltage, output.result.idealCurrent, *characteristic.info.temperatureK, solved.parameters, settings.monteCarloNoisePercent, noisyData);
 			JFMMonteCarloSample sample;
 			for (std::string_view name : model->parameters)
@@ -788,4 +792,13 @@ namespace SST::Prototypes::JFM
         finishSamples();
 		return output;
 	}
+Result<JFMMonteCarloComputation> RunJFMMonteCarloChunk(const JFMCharacteristicRecord& characteristic,
+        const JFMPrefitState& prefit, const JFMFitState& fit, const JFMFitMonteCarloSettings& settings,
+        std::uint64_t firstSampleId, int count, JobContext* context) {
+        if (settings.monteCarloSamples < 1 || count < 1 || firstSampleId > static_cast<std::uint64_t>(std::max(0,settings.monteCarloSamples))
+            || static_cast<std::uint64_t>(count) > static_cast<std::uint64_t>(settings.monteCarloSamples)-firstSampleId)
+            return MakeError("Chunk is outside the requested population.");
+        auto chunk=settings;chunk.monteCarloSamples=count;
+        return RunJFMMonteCarlo(characteristic,prefit,fit,chunk,context,firstSampleId);
+    }
 } // namespace SST::Prototypes::JFM

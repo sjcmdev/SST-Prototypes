@@ -14,6 +14,7 @@
 #include "IO/IOLayer.hpp"
 #include "IO/JFMExportRawTsvJob.hpp"
 #include "IO/JFMFitJobs.hpp"
+#include "IO/JFMCampaignJobs.hpp"
 #include "IO/JFMImportJob.hpp"
 #include "IO/JFMImportPreviewJob.hpp"
 #include "IO/JFMProjectJobs.hpp"
@@ -633,6 +634,10 @@ namespace SST::Prototypes::JFM
 			if (state->settings != nullptr)
 				state->store->EnsureDefaultScripts(state->settings->GetDefaultScriptsDirectory());
 			state->store->SetStatusMessage(project, "Project loaded; raw data materialization queued.");
+            if(auto commands=state->commandRegistry.lock()) {
+                auto resumed=ResumeInterruptedJFMCampaignRuns(*commands,state->store,project);
+                if(!resumed)state->store->SetStatusMessage(project,"Campaign resume: "+resumed.Error().technicalDetails);
+            }
 		}
 		if (state->settings != nullptr)
 			state->settings->AddRecentProject(event.path);
@@ -653,6 +658,10 @@ namespace SST::Prototypes::JFM
 			state->store->SetLastImportWarnings(project, event.warnings);
 			const std::string suffix = event.warnings.empty() ? std::string{} : " with warnings";
 			state->store->SetStatusMessage(project, "Project bundle loaded" + suffix + ".");
+            if(auto commands=state->commandRegistry.lock()) {
+                auto resumed=ResumeInterruptedJFMCampaignRuns(*commands,state->store,project);
+                if(!resumed)state->store->SetStatusMessage(project,"Campaign resume: "+resumed.Error().technicalDetails);
+            }
 		}
 		if (state->settings != nullptr)
 			state->settings->AddRecentProject(event.path);

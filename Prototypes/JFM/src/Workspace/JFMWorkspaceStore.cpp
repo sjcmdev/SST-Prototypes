@@ -2309,6 +2309,32 @@ Ref<const JFMRunRecord> JFMWorkspaceStore::FindAnalysisRun(ProjectHandle handle,
     for(const auto& run:document->get().project.analysisRuns)if(run->id==id)return run;
     return {};
 }
+bool JFMWorkspaceStore::BeginAnalysisRun(ProjectHandle handle,const std::string& id,std::uint64_t generation) {
+    std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);if(!document)return false;
+    for(auto& run:document->get().project.analysisRuns)if(run->id==id) {
+        if(run->status!=JFMRunStatus::Queued || run->executionGeneration!=generation)return false;
+        auto next=CreateRef<JFMRunRecord>(*run);next->status=JFMRunStatus::Prefitting;
+        run=std::move(next);bumpRevisionLocked(document->get());return true;
+    }
+    return false;
+}
+bool JFMWorkspaceStore::ResumeAnalysisRun(ProjectHandle handle,const std::string& id) {
+    std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);if(!document)return false;
+    for(auto& run:document->get().project.analysisRuns)if(run->id==id) {
+        if(run->status!=JFMRunStatus::Interrupted && run->status!=JFMRunStatus::Cancelled && run->status!=JFMRunStatus::Failed)return false;
+        auto next=CreateRef<JFMRunRecord>(*run);next->status=JFMRunStatus::Queued;next->cancelRequested=false;
+        next->finishedUtc.clear();next->error.clear();next->running=0;++next->executionGeneration;run=std::move(next);bumpRevisionLocked(document->get());return true;
+    }
+    return false;
+}
+bool JFMWorkspaceStore::PurgeCampaignCache(ProjectHandle handle,const std::string& id) {
+    std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);if(!document)return false;
+    for(auto& campaign:document->get().project.campaigns)if(campaign->definition.id==id) {
+        auto next=CreateRef<JFMCampaign>(*campaign);++next->definition.cacheGeneration;
+        campaign=std::move(next);bumpRevisionLocked(document->get());return true;
+    }
+    return false;
+}
 bool JFMWorkspaceStore::UpdateAnalysisRun(ProjectHandle handle,const std::string& id,const std::function<void(JFMRunRecord&)>& update) {
     std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);if(!document)return false;
     for(auto& run:document->get().project.analysisRuns)if(run->id==id) {

@@ -5,6 +5,7 @@
 #include "IO/JFMCampaignJobs.hpp"
 #include "IO/JFMFitJobs.hpp"
 #include <cmath>
+#include <bit>
 #include "IO/JFMProjectBundleSerializer.hpp"
 #include "IO/JFMProjectYamlSerializer.hpp"
 #include "IO/JFMProjectJobs.hpp"
@@ -20,6 +21,12 @@
 #include <thread>
 #include <filesystem>
 #include <fstream>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include "Core/IO/TextFileIO.hpp"
+#include <sst/hdf5/storage.hpp>
 
 namespace SST::Prototypes::JFM {
 namespace {
@@ -44,7 +51,7 @@ struct Harness {
     Ref<JobSystem> jobs=CreateRef<JobSystem>(Ref<EventBus>{},2);
     ProjectHandle project=store->CreateTransientProject("campaign tests");
     Path root=Path::FromResolved(std::filesystem::temp_directory_path()/NewJFMCampaignId("jfm-campaign-test"));
-    Harness(){auto ids=store->AddCharacteristicRecords(project,{Curve()});EXPECT_EQ(ids.size(),1);RegisterJFMCampaignCommand(*commands,jobs,store,{},root);}
+    Harness(Path output={}){if(!output.Empty())root=std::move(output);auto ids=store->AddCharacteristicRecords(project,{Curve()});EXPECT_EQ(ids.size(),1);RegisterJFMCampaignCommand(*commands,jobs,store,{},root);}
     Ref<JFMCampaignResponse> Call(JFMCampaignRequest request) {
         request.project=project;auto out=CreateRef<JFMCampaignResponse>();CommandContext context;
         context.Set("request",std::move(request));context.Set("response",out);auto result=commands->Execute(CommandID{JFMCampaignCommandId},std::move(context));
@@ -54,6 +61,7 @@ struct Harness {
     std::vector<std::string> Submit(const JFMCampaign& c,std::vector<std::string> cells={}){
         JFMCampaignRequest r;r.operation=JFMCampaignOperation::Submit;r.campaignId=c.definition.id;r.cellIds=std::move(cells);return Call(std::move(r))->runIds;
     }
+    void Resume(const std::vector<std::string>& ids) {JFMCampaignRequest r;r.operation=JFMCampaignOperation::Resume;r.runIds=ids;Call(std::move(r));}
     bool Wait(const std::string& id) {
         const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(30);
         while(std::chrono::steady_clock::now()<until){if(auto r=store->FindAnalysisRun(project,id);r && JFMRunFinished(r->status))return true;std::this_thread::sleep_for(std::chrono::milliseconds(2));}return false;
@@ -133,8 +141,8 @@ TEST(JFMCampaignTests, SummaryOnlyIsExplicitAndRetainsNoPopulation) {
     Harness h;auto d=Definition();d.output=JFMCampaignOutput::SummaryOnly;d.seeds={42};auto c=h.Create(d);ASSERT_TRUE(c);
     auto ids=h.Submit(*c);ASSERT_TRUE(h.Wait(ids[0]));auto run=h.store->FindAnalysisRun(h.project,ids[0]);
     ASSERT_EQ(run->status,JFMRunStatus::Completed)<<run->error;EXPECT_FALSE(run->result);EXPECT_FALSE(run->chunk.committed);
-    EXPECT_EQ(run->summary.sampleCount,8);EXPECT_EQ(run->summary.sampleSaveStatus,"summary_only");
-    EXPECT_TRUE(std::filesystem::is_regular_file((h.root/Path(run->id)/Path("attempt-0001/manifest.yaml")).Native()));
+    EXPECT_EQ(run->summary.sampleCount,8);EXPECT_EQ(run->summary.sampleSaveStatus,"summary_only");EXPECT_TRUE(run->chunks.empty());
+    EXPECT_TRUE(std::filesystem::is_regular_file((run->checkpointDirectory/Path("manifest.yaml")).Native()));
 }
 TEST(JFMCampaignTests, InteractiveLatestKeepsPreviousRunAndSharedSamples) {
     Harness h;auto bus=CreateRef<EventBus>();
@@ -205,7 +213,7 @@ TEST(JFMCampaignTests, CancelActiveCellKeepsItsOwnIdentityAndPartialCount) {
     ASSERT_TRUE(live);ASSERT_EQ(live->status,JFMRunStatus::Sampling)<<live->error;
     JFMCampaignRequest request;request.operation=JFMCampaignOperation::Cancel;request.runIds=ids;h.Call(request);
     ASSERT_TRUE(h.Wait(ids[0]));auto stopped=h.store->FindAnalysisRun(h.project,ids[0]);EXPECT_EQ(stopped->status,JFMRunStatus::Cancelled);
-    EXPECT_EQ(stopped->attemptId,live->attemptId);EXPECT_LT(stopped->attempted,16384);EXPECT_FALSE(stopped->chunk.committed);
+    EXPECT_EQ(stopped->attemptId,live->attemptId);EXPECT_LT(stopped->attempted,16384);EXPECT_EQ(stopped->running,0);EXPECT_LE(stopped->durable,stopped->attempted);
 }
 TEST(JFMCampaignTests, DiskFailureIsNotCompletedAndKeepsError) {
     Harness h;std::filesystem::create_directories(h.root.Native().parent_path());
@@ -266,13 +274,13 @@ TEST(JFMCampaignTests, ProjectFileJobsRoundTripHistoryAndRelativeSidecar) {
     invalid["campaigns"][0]["cells"][0]["input"]["characteristic"].remove("prefit");
     EXPECT_FALSE(JFMProjectYamlSerializer::FromNode(invalid));
 }
-TEST(JFMCampaignTests, PythonBoundaryUsesCoreQueueAndMatchesTypedCpuSamples) {
+TEST(JFMX_CMP_C2, PythonBoundaryUsesCoreQueueAndMatchesTypedCpuSamples) {
     const auto c=Curve();const auto d=Definition();
     ConfigureJFMFitServices({},{});
     ConfigureJFMCampaignServices(CreateRef<JFMWorkspaceStore>(),{},Path::FromResolved(std::filesystem::temp_directory_path()/NewJFMCampaignId("python-campaign")));
     nlohmann::json initial=nlohmann::json::object();for(const auto& [name,p]:c.info.prefit->parameters)initial[name]=p.value;
     nlohmann::json request={{"operation","create"},{"curves",{{{"voltage_V",c.data->voltage},{"current_A",c.data->current},{"temperature_K",300},
-        {"initial_parameters",initial},{"fit_range_V",{.02,.65}}}}},{"models",{"SD-RsRsh"}},{"noise_percent",{1}},{"sample_counts",{8}},{"seeds",{42}},
+        {"initial_parameters",initial},{"fit_range_V",{.02,.65}}}}},{"chunk_size",7},{"models",{"SD-RsRsh"}},{"noise_percent",{1}},{"sample_counts",{8}},{"seeds",{42}},
         {"objective_mode","signed_sigma"},{"fit_max_iterations",30},{"mc_max_iterations",30},{"start_perturbation_percent",0}};
     for(const auto& seed:nlohmann::json::array({-1,std::uint64_t{4294967296},1.5})) {
         auto invalid=request;invalid["seeds"]=nlohmann::json::array({seed});EXPECT_FALSE(RunJFMCampaignRequest(invalid).at("ok"));
@@ -298,5 +306,212 @@ TEST(JFMCampaignTests, PythonBoundaryUsesCoreQueueAndMatchesTypedCpuSamples) {
     ASSERT_EQ(result.at("samples").size(),mc->result.samples.size());
     for(std::size_t i=0;i<mc->result.samples.size();++i)EXPECT_EQ(result.at("samples")[i].at("parameters").get<std::vector<double>>(),mc->result.samples[i].parameters);
     auto invalid=RunJFMCampaignRequest({{"operation","cancel"},{"project_id",project},{"run_ids",{"absent"}}});EXPECT_FALSE(invalid.at("ok"));
+}
+
+namespace {
+void SameSamples(const JFMMonteCarloResult& a,const JFMMonteCarloResult& b) {
+    ASSERT_EQ(a.samples.size(),b.samples.size());
+    EXPECT_EQ(a.voltage,b.voltage);EXPECT_EQ(a.noiseAmplitude,b.noiseAmplitude);
+    for(std::size_t i=0;i<a.samples.size();++i) {
+        const auto& x=a.samples[i];const auto& y=b.samples[i];
+        ASSERT_EQ(x.parameters.size(),y.parameters.size());
+        for(std::size_t p=0;p<x.parameters.size();++p)EXPECT_EQ(std::bit_cast<std::uint64_t>(x.parameters[p]),std::bit_cast<std::uint64_t>(y.parameters[p]))<<i;
+        EXPECT_EQ(std::bit_cast<std::uint64_t>(x.chiSquared),std::bit_cast<std::uint64_t>(y.chiSquared))<<i;
+        EXPECT_EQ(std::bit_cast<std::uint64_t>(x.objectiveChiSquared),std::bit_cast<std::uint64_t>(y.objectiveChiSquared))<<i;EXPECT_EQ(std::bit_cast<std::uint64_t>(x.reducedChiSquared),std::bit_cast<std::uint64_t>(y.reducedChiSquared))<<i;
+        EXPECT_EQ(x.iterations,y.iterations);EXPECT_EQ(x.accepted,y.accepted);EXPECT_EQ(x.solverConverged,y.solverConverged);
+        EXPECT_EQ(x.converged,y.converged);EXPECT_EQ(x.usedGpu,y.usedGpu);EXPECT_EQ(x.flatDirections,y.flatDirections);EXPECT_EQ(x.lmStatus,y.lmStatus);EXPECT_EQ(x.stopReason,y.stopReason);
+        EXPECT_EQ(x.linearPoints,y.linearPoints);EXPECT_EQ(x.logPoints,y.logPoints);EXPECT_EQ(x.fitMethod,y.fitMethod);
+        auto noisyA=JFMMonteCarloNoisyCurve(a,i),noisyB=JFMMonteCarloNoisyCurve(b,i);ASSERT_EQ(noisyA.size(),noisyB.size());
+        for(std::size_t p=0;p<noisyA.size();++p)EXPECT_EQ(std::bit_cast<std::uint64_t>(noisyA[p]),std::bit_cast<std::uint64_t>(noisyB[p]));
+    }
+}
+}
+TEST(JFMX_CMP_C2, ChunkSizesOneSevenAllAreBitIdenticalIncludingStartAndDiagnostics) {
+    auto c=Curve();auto settings=Definition().settings;settings.preferGpu=false;settings.useCpuWithGpu=false;
+    settings.saveSamples=false;settings.monteCarloSamples=23;settings.monteCarloStartPerturbationPercent=5;
+    auto point=RunJFMSimplexFit(c,settings);ASSERT_TRUE(point);
+    auto all=RunJFMMonteCarlo(c,*c.info.prefit,point->state,settings);ASSERT_TRUE(all);
+    for(int count:{1,7,23}) {
+        JFMMonteCarloResult combined;
+        for(int first=0;first<23;first+=count) {
+            auto part=RunJFMMonteCarloChunk(c,*c.info.prefit,point->state,settings,first,std::min(count,23-first));ASSERT_TRUE(part);
+            EXPECT_EQ(part->result.firstSampleId,first);
+            for(int i=0;i<part->result.samples.size();++i)
+                EXPECT_EQ(JFMMonteCarloNoisyCurve(part->result,i),JFMMonteCarloNoisyCurve(all->result,first+i));
+            if(combined.samples.empty())combined=std::move(part->result);
+            else combined.samples.insert(combined.samples.end(),std::make_move_iterator(part->result.samples.begin()),std::make_move_iterator(part->result.samples.end()));
+        }
+        SameSamples(combined,all->result);
+    }
+    EXPECT_FALSE(RunJFMMonteCarloChunk(c,*c.info.prefit,point->state,settings,22,2));
+    EXPECT_FALSE(RunJFMMonteCarloChunk(c,*c.info.prefit,point->state,settings,UINT64_MAX,1));
+}
+TEST(JFMX_CMP_C2, FullPopulationKeyMissesEveryScientificOrExecutionChange) {
+    auto planned=PlanJFMCampaign(Definition(),{Curve()});ASSERT_TRUE(planned);const auto& a=*planned->cells[0].input;
+    EXPECT_TRUE(JFMSamePopulationInput(a,a));
+    for(const auto& change:std::vector<std::function<void(JFMRunInput&)>>{
+        [](auto& b){b.settings.monteCarloSamples++;},[](auto& b){b.settings.monteCarloSeed++;},
+        [](auto& b){b.settings.monteCarloMaxIterations++;},[](auto& b){b.settings.monteCarloStartPerturbationPercent++;},
+        [](auto& b){b.settings.monteCarloNoisePercent++;},[](auto& b){b.settings.sigmaAbsolute=1e-12;},
+        [](auto& b){b.buildIdentity+="other";},[](auto& b){b.modelRevision+="other";},[](auto& b){b.rngContract+="other";},
+        [](auto& b){b.solverPolicy+="other";},[](auto& b){b.settings.preferGpu=true;},
+        [](auto& b){b.characteristic.info.temperatureK=301;},[](auto& b){b.settings.parameters["Rs"]={0,10,false};},
+        [](auto& b){auto d=CreateRef<JFMCharacteristicData>(*b.characteristic.data);d->current[0]+=1;b.characteristic.data=d;},
+        [](auto& b){b.characteristic.info.prefit->fitRange.upperVoltage=.5;},[](auto& b){b.characteristic.info.columns.back().unit="A/cm2";}}) {
+        auto b=a;change(b);EXPECT_FALSE(JFMSamePopulationInput(a,b));
+    }
+}
+TEST(JFMX_CMP_C2, ExactCacheReusesProducerAndPurgePreservesHistory) {
+    Harness h;auto d=Definition();d.seeds={42};d.chunkSize=7;d.sampleCounts={23};auto c=h.Create(d);ASSERT_TRUE(c);
+    const auto first=h.Submit(*c);ASSERT_TRUE(h.Wait(first[0]));auto producer=h.store->FindAnalysisRun(h.project,first[0]);
+    ASSERT_EQ(producer->status,JFMRunStatus::Completed)<<producer->error;ASSERT_EQ(producer->chunks.size(),4);
+    const auto second=h.Submit(*c);ASSERT_TRUE(h.Wait(second[0]));auto cached=h.store->FindAnalysisRun(h.project,second[0]);
+    EXPECT_EQ(cached->reusedPopulationRunId,producer->id);EXPECT_EQ(cached->durable,23);
+    auto a=ReadJFMCampaignSamples(*producer),b=ReadJFMCampaignSamples(*cached);ASSERT_TRUE(a);ASSERT_TRUE(b);SameSamples(**a,**b);
+    JFMCampaignRequest purge;purge.operation=JFMCampaignOperation::PurgeCache;purge.campaignId=c->definition.id;h.Call(purge);
+    EXPECT_TRUE(ReadJFMCampaignSamples(*producer));
+    const auto third=h.Submit(*c);ASSERT_TRUE(h.Wait(third[0]));EXPECT_TRUE(h.store->FindAnalysisRun(h.project,third[0])->reusedPopulationRunId.empty());
+}
+TEST(JFMX_CMP_C2, CacheCannotBypassCampaignDiskBudget) {
+    Harness h;auto d=Definition();d.seeds={42};auto c=h.Create(d);ASSERT_TRUE(c);auto ids=h.Submit(*c);ASSERT_TRUE(h.Wait(ids[0]));
+    auto project=h.store->GetProjectSnapshot(h.project);auto limited=CreateRef<JFMCampaign>(*project.campaigns[0]);limited->definition.diskBudgetBytes=1;project.campaigns[0]=limited;
+    h.store->ReplaceProject(project,{});h.project=h.store->GetActiveProjectHandle();
+    auto next=h.Submit(*limited);ASSERT_TRUE(h.Wait(next[0]));auto run=h.store->FindAnalysisRun(h.project,next[0]);
+    EXPECT_EQ(run->status,JFMRunStatus::Failed);EXPECT_NE(run->error.find("budget"),std::string::npos);EXPECT_TRUE(run->reusedPopulationRunId.empty());
+    EXPECT_TRUE(ReadJFMCampaignSamples(*h.store->FindAnalysisRun(h.project,ids[0])));
+}
+TEST(JFMX_CMP_C2, CorruptChunkIsDetectedRecomputedAndNotUsedByCache) {
+    Harness h;auto d=Definition();d.seeds={42};d.chunkSize=7;d.sampleCounts={23};auto c=h.Create(d);ASSERT_TRUE(c);
+    auto ids=h.Submit(*c);ASSERT_TRUE(h.Wait(ids[0]));auto run=h.store->FindAnalysisRun(h.project,ids[0]);
+    auto baseline=ReadJFMCampaignSamples(*run);ASSERT_TRUE(baseline);ASSERT_EQ(run->chunks.size(),4);
+    {std::ofstream corrupt(run->chunks[1].artifact.Native(),std::ios::trunc);corrupt<<"partial";}
+    EXPECT_FALSE(ReadJFMCampaignSamples(*run));
+    const auto freshIds=h.Submit(*c);ASSERT_TRUE(h.Wait(freshIds[0]));auto fresh=h.store->FindAnalysisRun(h.project,freshIds[0]);
+    ASSERT_EQ(fresh->status,JFMRunStatus::Completed)<<fresh->error;EXPECT_TRUE(fresh->reusedPopulationRunId.empty());
+    auto freshSamples=ReadJFMCampaignSamples(*fresh);ASSERT_TRUE(freshSamples);SameSamples(**baseline,**freshSamples);
+    auto interrupted=CreateRef<JFMRunRecord>(*run);interrupted->status=JFMRunStatus::Interrupted;
+    interrupted->checkpointDirectory={}; // Force recovery from the project's chunk map, including the corrupt range.
+    auto project=h.store->GetProjectSnapshot(h.project);project.analysisRuns={interrupted};
+    h.store->ReplaceProject(project,{});h.project=h.store->GetActiveProjectHandle();
+    h.Resume(ids);ASSERT_TRUE(h.Wait(ids[0]));auto resumed=h.store->FindAnalysisRun(h.project,ids[0]);
+    ASSERT_EQ(resumed->status,JFMRunStatus::Completed)<<resumed->error;auto loaded=ReadJFMCampaignSamples(*resumed);ASSERT_TRUE(loaded);SameSamples(**baseline,**loaded);
+    EXPECT_EQ(resumed->chunks[0].contentHash,run->chunks[0].contentHash);EXPECT_EQ(resumed->attemptId,run->attemptId);
+}
+TEST(JFMX_CMP_C2, CancelKeepsCommitsAndResumeUsesSameAttempt) {
+    for(bool explicitCancel:{true,false}) {
+    Harness h;auto d=Definition();d.seeds={42};d.sampleCounts={512};d.chunkSize=7;auto c=h.Create(d);ASSERT_TRUE(c);
+    auto ids=h.Submit(*c);Ref<const JFMRunRecord> live;const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+    do {live=h.store->FindAnalysisRun(h.project,ids[0]);if(live->durable>=7)break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}while(std::chrono::steady_clock::now()<until);
+    ASSERT_GE(live->durable,7);ASSERT_LT(live->durable,512);
+    if(explicitCancel){JFMCampaignRequest cancel;cancel.operation=JFMCampaignOperation::Cancel;cancel.runIds=ids;h.Call(cancel);}
+    else ASSERT_TRUE(h.jobs->RequestCancel(live->jobId));
+    ASSERT_TRUE(h.Wait(ids[0]));
+    auto stopped=h.store->FindAnalysisRun(h.project,ids[0]);ASSERT_EQ(stopped->status,explicitCancel?JFMRunStatus::Cancelled:JFMRunStatus::Interrupted);EXPECT_GE(stopped->durable,7);
+    const auto hash=stopped->chunks[0].contentHash;h.Resume(ids);ASSERT_TRUE(h.Wait(ids[0]));auto resumed=h.store->FindAnalysisRun(h.project,ids[0]);
+    ASSERT_EQ(resumed->status,JFMRunStatus::Completed)<<resumed->error;EXPECT_EQ(resumed->attemptId,stopped->attemptId);EXPECT_EQ(resumed->chunks[0].contentHash,hash);
+    auto samples=ReadJFMCampaignSamples(*resumed);ASSERT_TRUE(samples);
+    auto settings=resumed->input->settings;auto uninterrupted=RunJFMMonteCarlo(resumed->input->characteristic,*resumed->prefit,*resumed->pointFit,settings);ASSERT_TRUE(uninterrupted);SameSamples(**samples,uninterrupted->result);
+    }
+}
+TEST(JFMX_CMP_C2, ReopenDiscoversCommittedRunsMissingFromSavedProjectIndex) {
+    Harness h;auto d=Definition();d.seeds={42};d.chunkSize=7;d.sampleCounts={23};auto c=h.Create(d);ASSERT_TRUE(c);
+    auto project=h.store->GetProjectSnapshot(h.project);ASSERT_TRUE(project.analysisRuns.empty());
+    const auto ids=h.Submit(*c);ASSERT_TRUE(h.Wait(ids[0]));auto run=h.store->FindAnalysisRun(h.project,ids[0]);
+    ASSERT_EQ(run->status,JFMRunStatus::Completed)<<run->error;
+    ASSERT_TRUE(RecoverJFMCampaignHistory(project,h.root));ASSERT_EQ(project.analysisRuns.size(),1);
+    EXPECT_EQ(project.analysisRuns[0]->id,ids[0]);EXPECT_EQ(project.analysisRuns[0]->durable,23);
+    ASSERT_TRUE(RecoverJFMCampaignHistory(project,h.root));EXPECT_EQ(project.analysisRuns.size(),1);
+    auto samples=ReadJFMCampaignSamples(*project.analysisRuns[0]);ASSERT_TRUE(samples);EXPECT_EQ((*samples)->samples.size(),23);
+    auto alien=project;alien.id+="alien";alien.analysisRuns.clear();ASSERT_TRUE(RecoverJFMCampaignHistory(alien,h.root));EXPECT_TRUE(alien.analysisRuns.empty());
+}
+TEST(JFMX_CMP_C2, MultiChunkProjectAndPortableBundleKeepExactSamples) {
+    Harness h;auto d=Definition();d.seeds={42};d.chunkSize=7;d.sampleCounts={23};auto c=h.Create(d);ASSERT_TRUE(c);
+    auto ids=h.Submit(*c);ASSERT_TRUE(h.Wait(ids[0]));auto run=h.store->FindAnalysisRun(h.project,ids[0]);
+    auto before=ReadJFMCampaignSamples(*run);ASSERT_TRUE(before);
+    const auto directory=h.root/Path("multi-bundle");auto snapshot=h.store->CaptureProjectBundle(h.project);ASSERT_TRUE(snapshot);
+    auto saved=JFMProjectBundleSerializer::Save(directory,*snapshot);ASSERT_TRUE(saved)<<saved.Error().technicalDetails;
+    auto moved=h.root/Path("moved-multi-bundle");std::filesystem::copy(directory.Native(),moved.Native(),std::filesystem::copy_options::recursive);
+    auto loaded=JFMProjectBundleSerializer::Load(moved);ASSERT_TRUE(loaded)<<loaded.Error().technicalDetails;
+    auto restored=loaded->snapshot.project.analysisRuns[0];ASSERT_EQ(restored->chunks.size(),4);EXPECT_EQ(restored->chunkSize,7);
+    EXPECT_EQ(restored->durable,23);EXPECT_EQ(restored->status,JFMRunStatus::Completed);auto after=ReadJFMCampaignSamples(*restored);ASSERT_TRUE(after);SameSamples(**before,**after);
+    for(const auto& chunk:restored->chunks) {
+        EXPECT_NE(chunk.artifact.Utf8().find("moved-multi-bundle"),std::string::npos);
+        auto ids=sst::hdf5::readIntegers(chunk.artifact.Native(),"/sample_ids");
+        EXPECT_EQ(ids.values.front(),chunk.firstSampleId);EXPECT_EQ(ids.values.size(),chunk.count);
+    }
+}
+TEST(JFMX_CMP_C2, UntrustedJournalCannotOverwriteAnUnrelatedDirectory) {
+    Harness h;auto d=Definition();d.seeds={42};auto c=h.Create(d);ASSERT_TRUE(c);
+    auto run=CreateRef<JFMRunRecord>();run->id=NewJFMCampaignId("run");run->attemptId=run->id+"/attempt-0001";
+    run->campaignId=c->definition.id;run->cellId=c->cells[0].id;run->input=c->cells[0].input;run->status=JFMRunStatus::Interrupted;
+    run->checkpointDirectory=h.root/Path("unrelated");std::string error;const std::string sentinel="owner manifest stays unchanged";
+    ASSERT_TRUE(TextFileIO::Save(run->checkpointDirectory/Path("manifest.yaml"),sentinel,error));
+    ASSERT_TRUE(h.store->AppendAnalysisRun(h.project,run));h.Resume({run->id});ASSERT_TRUE(h.Wait(run->id));
+    EXPECT_EQ(h.store->FindAnalysisRun(h.project,run->id)->status,JFMRunStatus::Failed);
+    std::string actual;ASSERT_TRUE(TextFileIO::Load(run->checkpointDirectory/Path("manifest.yaml"),actual,error));EXPECT_EQ(actual,sentinel);
+}
+TEST(JFMX_CMP_C2, InvalidArtifactIdsAreRejectedAtTheProjectFileEdge) {
+    Harness h;auto c=h.Create();ASSERT_TRUE(c);auto project=h.store->GetProjectSnapshot(h.project);
+    ASSERT_TRUE(SaveJFMCampaignFiles(project,h.root,Path("safe-data")));
+    auto run=CreateRef<JFMRunRecord>();run->id="../outside";run->campaignId=c->definition.id;run->cellId=c->cells[0].id;
+    run->input=project.campaigns[0]->cells[0].input;run->status=JFMRunStatus::Interrupted;project.analysisRuns.push_back(run);
+    EXPECT_FALSE(LoadJFMCampaignFiles(project,h.root));
+}
+TEST(JFMX_CMP_C2, ProjectSaveRepairsPartialSidecarCopyAtomically) {
+    Harness h;auto d=Definition();d.seeds={42};d.chunkSize=7;auto c=h.Create(d);ASSERT_TRUE(c);
+    auto ids=h.Submit(*c);ASSERT_TRUE(h.Wait(ids[0]));auto snapshot=h.store->GetProjectSnapshot(h.project);
+    ASSERT_TRUE(SaveJFMCampaignFiles(snapshot,h.root,Path("repair-data")));
+    const auto target=h.root/snapshot.analysisRuns[0]->chunks[0].artifact;
+    std::filesystem::remove(target.Native());{std::ofstream partial(target.Native());partial<<"incomplete copy";}
+    auto retry=h.store->GetProjectSnapshot(h.project);ASSERT_TRUE(SaveJFMCampaignFiles(retry,h.root,Path("repair-data")));
+    EXPECT_EQ(JFMCampaignArtifactHash(target),retry.analysisRuns[0]->chunks[0].contentHash);
+    auto yaml=JFMProjectYamlSerializer::Serialize(retry);ASSERT_TRUE(yaml);auto restored=JFMProjectYamlSerializer::Deserialize(*yaml);ASSERT_TRUE(restored);
+    ASSERT_TRUE(LoadJFMCampaignFiles(*restored,h.root));auto samples=ReadJFMCampaignSamples(*restored->analysisRuns[0]);ASSERT_TRUE(samples);EXPECT_EQ((*samples)->samples.size(),8);
+}
+TEST(JFMX_CMP_C2, DiskBudgetStopsBeforeLosingCommittedPrefix) {
+    Harness h;auto d=Definition();d.seeds={42};d.diskBudgetBytes=1;d.chunkSize=1;auto c=h.Create(d);ASSERT_TRUE(c);
+    auto ids=h.Submit(*c);ASSERT_TRUE(h.Wait(ids[0]));auto run=h.store->FindAnalysisRun(h.project,ids[0]);
+    EXPECT_EQ(run->status,JFMRunStatus::Failed);EXPECT_EQ(run->durable,0);EXPECT_NE(run->error.find("budget"),std::string::npos);
+}
+TEST(JFMCampaignC2CrashWorker, Worker) {
+    const auto env=std::getenv("SST_JFM_C2_CRASH_ROOT");if(!env)return;
+    Harness h(Path(env)/Path("work"));ASSERT_TRUE(h.jobs->PauseAllJobs());auto d=Definition();d.seeds={42};d.chunkSize=7;d.sampleCounts={4096};
+    auto c=h.Create(d);ASSERT_TRUE(c);auto ids=h.Submit(*c);
+    auto project=h.store->GetProjectSnapshot(h.project);auto saved=SaveJFMCampaignFiles(project,Path(env),Path("saved-data"));ASSERT_TRUE(saved);
+    auto yaml=JFMProjectYamlSerializer::Serialize(project);ASSERT_TRUE(yaml);std::string error;
+    ASSERT_TRUE(TextFileIO::Save(Path(env)/Path("project.yaml"),*yaml,error));ASSERT_TRUE(h.jobs->ResumeAllJobs());
+    EXPECT_TRUE(h.Wait(ids[0]));
+}
+TEST(JFMX_CMP_C2, KillMidCellReloadStaleProjectAndResumeBitIdentically) {
+    const auto root=Path::FromResolved(std::filesystem::temp_directory_path()/NewJFMCampaignId("jfm-c2-kill"));
+    std::filesystem::create_directories(root.Native());wchar_t exe[32768]{};ASSERT_GT(GetModuleFileNameW(nullptr,exe,32768),0);
+    std::wstring command=L"\""+std::wstring(exe)+L"\" --gtest_filter=JFMCampaignC2CrashWorker.Worker";
+    STARTUPINFOW startup{};startup.cb=sizeof(startup);PROCESS_INFORMATION process{};
+    ASSERT_TRUE(SetEnvironmentVariableW(L"SST_JFM_C2_CRASH_ROOT",root.Native().c_str()));
+    const bool started=CreateProcessW(nullptr,command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&process);
+    SetEnvironmentVariableW(L"SST_JFM_C2_CRASH_ROOT",nullptr);ASSERT_TRUE(started);
+    struct Cleanup {PROCESS_INFORMATION p;~Cleanup(){TerminateProcess(p.hProcess,9);WaitForSingleObject(p.hProcess,30000);CloseHandle(p.hProcess);CloseHandle(p.hThread);}} cleanup{process};
+    std::optional<JFMProject> snapshot;Ref<const JFMRunRecord> live;
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(60);
+    do {
+        std::string text,error;
+        if(TextFileIO::Load(root/Path("project.yaml"),text,error)) {
+            auto read=JFMProjectYamlSerializer::Deserialize(text);
+            if(read && LoadJFMCampaignFiles(*read,root) && !read->analysisRuns.empty()) {
+                live=read->analysisRuns.front();if(live->durable>=7 && live->durable<4096){snapshot=std::move(*read);break;}
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }while(std::chrono::steady_clock::now()<until);
+    ASSERT_TRUE(TerminateProcess(process.hProcess,9));ASSERT_EQ(WaitForSingleObject(process.hProcess,30000),WAIT_OBJECT_0);
+    ASSERT_TRUE(snapshot);ASSERT_TRUE(LoadJFMCampaignFiles(*snapshot,root));
+    Harness h;h.store->ReplaceProject(std::move(*snapshot),{});h.project=h.store->GetActiveProjectHandle();
+    auto interrupted=h.store->GetProjectSnapshot(h.project).analysisRuns[0];ASSERT_EQ(interrupted->status,JFMRunStatus::Interrupted);
+    ASSERT_GE(interrupted->durable,7);const auto firstHash=interrupted->chunks[0].contentHash;
+    ASSERT_TRUE(ResumeInterruptedJFMCampaignRuns(*h.commands,h.store,h.project));ASSERT_TRUE(h.Wait(interrupted->id));auto resumed=h.store->FindAnalysisRun(h.project,interrupted->id);
+    ASSERT_EQ(resumed->status,JFMRunStatus::Completed)<<resumed->error;EXPECT_EQ(resumed->chunks[0].contentHash,firstHash);
+    EXPECT_EQ(resumed->attemptId,interrupted->attemptId);
+    auto loaded=ReadJFMCampaignSamples(*resumed);ASSERT_TRUE(loaded);
+    auto all=RunJFMMonteCarlo(resumed->input->characteristic,*resumed->prefit,*resumed->pointFit,resumed->input->settings);ASSERT_TRUE(all);SameSamples(**loaded,all->result);
 }
 }

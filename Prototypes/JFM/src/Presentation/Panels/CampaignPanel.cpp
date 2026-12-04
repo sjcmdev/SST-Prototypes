@@ -48,6 +48,15 @@ void CampaignPanel::RenderContent() {
         ImGui::SameLine();if(ImGui::SmallButton("Remove seed") && m_Seeds.size()>1)m_Seeds.pop_back();
         row("Backend");ImGui::TextUnformatted("CPU FP64 (GPU requires matching validation)");
         row("Output preset");ImGui::TextUnformatted("Summary only");ImGui::SameLine();ImGui::Checkbox("##summary-only",&m_SummaryOnly);
+        ImGui::SameLine();
+        if(ImGui::TreeNode("##storage-options","Storage: %d draws / %d MiB",m_ChunkSize,m_DiskBudgetMiB)) {
+            if(ImGui::BeginTable("##storage-settings",2)) {
+                row("Chunk [draws]");ImGui::DragInt("##chunk-size",&m_ChunkSize,1,1,1048576,"%d",ImGuiSliderFlags_AlwaysClamp);
+                row("Disk budget [MiB]");ImGui::DragInt("##disk-budget",&m_DiskBudgetMiB,1,1,1048576,"%d",ImGuiSliderFlags_AlwaysClamp);
+                ImGui::EndTable();
+            }
+            ImGui::TreePop();
+        }
         row("Curve/T set");ImGui::Text("%zu selected",m_Store->GetSelectedCharacteristicIds().size());
         ImGui::EndTable();
     }
@@ -55,6 +64,7 @@ void CampaignPanel::RenderContent() {
         JFMCampaignRequest r;r.project=project;r.operation=operation;
         auto& d=r.definition;d.name=m_Name;d.curves=m_Store->GetSelectedCharacteristicIds();d.settings=m_Settings->GetSnapshot().fitMonteCarlo;
         d.type=m_NoiseSensitivity?JFMCampaignType::NoiseSensitivity:JFMCampaignType::MeasurementBootstrap;
+        d.chunkSize=m_ChunkSize;d.diskBudgetBytes=static_cast<std::uint64_t>(m_DiskBudgetMiB)*1024*1024;
         d.output=m_SummaryOnly?JFMCampaignOutput::SummaryOnly:JFMCampaignOutput::ParameterSamples;
         const auto& models=PrefitModels;
         for(int i=0;i<static_cast<int>(models.size());++i)if(m_Models[i])d.models.push_back({models[i],{}});
@@ -83,7 +93,7 @@ void CampaignPanel::RenderContent() {
         const bool frozen=std::any_of(snapshot.campaigns.begin(),snapshot.campaigns.end(),[&](const auto& c){return c->definition.id==m_Preview->definition.id;});
         std::uint64_t draws=0,bytes=0;
         for(const auto& c:m_Preview->cells){draws+=c.input->settings.monteCarloSamples;bytes+=c.input->settings.monteCarloSamples*(JFMModelParameterNames(c.input->characteristic.info.prefit->modelId).size()+15)*sizeof(double);}
-        ImGui::Text("%zu cells | %llu new draws | C1: no prefix reuse",m_Preview->cells.size(),static_cast<unsigned long long>(draws));
+        ImGui::Text("%zu cells | %llu requested draws | exact population cache",m_Preview->cells.size(),static_cast<unsigned long long>(draws));
         ImGui::Text("%zu point fits before reuse | sample table <= %.2f MiB uncompressed",m_Preview->cells.size(),double(bytes)/(1024*1024));
         if(ImGui::Button("Select all cells"))for(const auto& c:m_Preview->cells)m_SelectedCells.insert(c.id);
         ImGui::SameLine();if(ImGui::Button("Clear cells"))m_SelectedCells.clear();
@@ -93,6 +103,13 @@ void CampaignPanel::RenderContent() {
             r.cellIds.assign(m_SelectedCells.begin(),m_SelectedCells.end());
             if(auto out=Execute(std::move(r)))m_Status="Queued "+std::to_string(out->runIds.size())+" new Runs.";
         }ImGui::EndDisabled();
+        ImGui::BeginDisabled(!frozen);
+        if(ImGui::Button("Purge cache")) {
+            JFMCampaignRequest r;r.operation=JFMCampaignOperation::PurgeCache;r.project=project;r.campaignId=m_Preview->definition.id;
+            if(Execute(std::move(r)))m_Status="Reuse cache cleared; unreferenced chunks removed. Run history is retained.";
+        }
+        ImGui::EndDisabled();
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Stops reuse of previous populations and removes orphan chunks. Referenced Run artifacts are retained.");
         if(ImGui::BeginTable("##campaign-matrix",7,ImGuiTableFlags_Borders|ImGuiTableFlags_RowBg|ImGuiTableFlags_ScrollY|ImGuiTableFlags_ScrollX|ImGuiTableFlags_Resizable|ImGuiTableFlags_SizingFixedFit,ImVec2(0,200))) {
             for(const auto* col:{"Curve","Selected","Model","T [K]","Noise [%]","N","Seed"})ImGui::TableSetupColumn(col);
             ImGui::TableHeadersRow();
@@ -114,7 +131,12 @@ void CampaignPanel::RenderContent() {
     ImGui::BeginDisabled(m_SelectedRuns.empty());
     if(ImGui::Button("Cancel selected Runs")) {
         JFMCampaignRequest r;r.operation=JFMCampaignOperation::Cancel;r.project=project;r.runIds.assign(m_SelectedRuns.begin(),m_SelectedRuns.end());
-        if(Execute(std::move(r)))m_Status="Cancellation requested; committed cells are retained.";
+        if(Execute(std::move(r)))m_Status="Cancellation requested; committed chunks are retained.";
+    }ImGui::EndDisabled();
+    ImGui::SameLine();ImGui::BeginDisabled(m_SelectedRuns.empty());
+    if(ImGui::Button("Resume selected Runs")) {
+        JFMCampaignRequest r;r.operation=JFMCampaignOperation::Resume;r.project=project;r.runIds.assign(m_SelectedRuns.begin(),m_SelectedRuns.end());
+        if(Execute(std::move(r)))m_Status="Resuming verified committed chunks in the same Attempt.";
     }ImGui::EndDisabled();
     if(ImGui::BeginTable("##campaign-runs",6,ImGuiTableFlags_Borders|ImGuiTableFlags_RowBg|ImGuiTableFlags_ScrollY|ImGuiTableFlags_ScrollX|ImGuiTableFlags_Resizable|ImGuiTableFlags_SizingFixedFit,ImVec2(0,220))) {
         for(const auto* col:{"Run / model","Selected","State","Attempted / N","Durable","Point fit"})ImGui::TableSetupColumn(col);
@@ -124,7 +146,8 @@ void CampaignPanel::RenderContent() {
             ImGui::Text("%s / %s / %.3f %%",r.input->characteristic.info.name.c_str(),r.input->characteristic.info.prefit->modelId.c_str(),r.input->settings.monteCarloNoisePercent);
             if(ImGui::IsItemHovered())ImGui::SetTooltip("Run: %s\nAttempt: %s\nWork: %s\nModel: %s\nNoise: %.3f %%\n%s\n%s",r.id.c_str(),r.attemptId.c_str(),r.workId.c_str(),r.input->characteristic.info.prefit->modelId.c_str(),r.input->settings.monteCarloNoisePercent,r.error.c_str(),r.summary.sampleSaveError.c_str());
             ImGui::TextUnformatted(r.id.c_str());
-            ImGui::BeginDisabled(!r.result && !r.chunk.committed && r.status!=JFMRunStatus::Completed);
+            // Completed populations keep a document's Run binding immutable during resume.
+            ImGui::BeginDisabled(r.status!=JFMRunStatus::Completed);
             if(ImGui::SmallButton("Open result documents")) {
                 for(const auto& window:Application::Get().GetEditorLayer().GetWindows()->Windows())
                     if(auto plots=std::dynamic_pointer_cast<MonteCarloScatterPanel>(window);plots && plots->GetTitle()=="Monte Carlo") {
@@ -136,11 +159,12 @@ void CampaignPanel::RenderContent() {
             if(ImGui::Checkbox("##selected",&selected)){if(selected)m_SelectedRuns.insert(r.id);else m_SelectedRuns.erase(r.id);}
             ImGui::TableNextColumn();ImGui::TextUnformatted(JFMRunStatusName(r.status));
             ImGui::TableNextColumn();
-            const float sampled=r.input->settings.monteCarloSamples?float(r.attempted)/r.input->settings.monteCarloSamples:0.f;
-            ImGui::ProgressBar(r.status==JFMRunStatus::Completed?1.f:r.status==JFMRunStatus::Saving?.95f:.9f*sampled);
+            const float pending=JFMRunFinished(r.status)?0.f:float((std::max)(0,r.attempted-r.durable));
+            const float progress=r.input->settings.monteCarloSamples?(float(r.durable)+.5f*pending)/r.input->settings.monteCarloSamples:0.f;
+            ImGui::ProgressBar(r.status==JFMRunStatus::Completed?1.f:std::clamp(progress,0.f,.99f));
             ImGui::Text("%d / %d",r.attempted,r.input->settings.monteCarloSamples);
-            ImGui::TableNextColumn();ImGui::Text("%d",r.durable);
-            ImGui::TableNextColumn();ImGui::TextUnformatted(r.reusedPointRunId.empty()?"computed":"reused");ImGui::PopID();
+            ImGui::TableNextColumn();ImGui::Text("%d committed | %d running",r.durable,r.running);
+            ImGui::TableNextColumn();ImGui::TextUnformatted(!r.reusedPopulationRunId.empty()?"population cached":r.reusedPointRunId.empty()?"computed":"point reused");ImGui::PopID();
         }ImGui::EndTable();
     }
     ImGui::TextWrapped("%s",m_Status.c_str());

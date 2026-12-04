@@ -9,6 +9,30 @@
                   {
                       "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
                       "rule": "text-yaml",
+                      "line": 604,
+                      "code": "YAML::Node chunkNode(const JFMChunkRecord& c) {",
+                      "sha256": "dcb6728b2a6df73a364a20b6d32422285aa1ca6f50dc0ae7cf170b99d9557b48",
+                      "reason": "C2 disk manifest edge: typed chunk coverage, SHA256 and HDF5 references saved/read only at the project/checkpoint file boundary."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule": "text-yaml",
+                      "line": 605,
+                      "code": "YAML::Node n;n[\"work_id\"]=c.workId;n[\"first_sample_id\"]=c.firstSampleId;n[\"count\"]=c.count;",
+                      "sha256": "dcfd8948bd630d02cb048856db281d8523e0580bd348e4e3d822ab9b11ef292e",
+                      "reason": "C2 disk manifest edge: typed chunk coverage, SHA256 and HDF5 references saved/read only at the project/checkpoint file boundary."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule": "text-yaml",
+                      "line": 608,
+                      "code": "JFMChunkRecord readChunk(const YAML::Node& n) {",
+                      "sha256": "7a6dcf77819b23ab16bdce3f2f85b9bfcf71202c297c93897fe05fadc124531b",
+                      "reason": "C2 disk manifest edge: typed chunk coverage, SHA256 and HDF5 references saved/read only at the project/checkpoint file boundary."
+                  },
+                  {
+                      "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+                      "rule": "text-yaml",
                       "line": 551,
                       "code": "YAML::Node campaignInputNode(const JFMRunInput& input) {",
                       "sha256": "94ead7546692c11e692c3fa4b390355ec721c8a1e386181fb71b0d71237dd69b",

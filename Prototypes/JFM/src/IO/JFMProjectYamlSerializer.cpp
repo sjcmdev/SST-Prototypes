@@ -577,6 +577,7 @@ namespace SST::Prototypes::JFM
         n["id"]=d.id;n["name"]=d.name;n["revision"]=d.revision;n["type"]=static_cast<int>(d.type);
         n["curves"]=d.curves;n["noise_percent"]=d.noisePercent;n["sample_counts"]=d.sampleCounts;n["seeds"]=d.seeds;
         n["settings"]=refreshSettingsNode(d.settings);n["backend"]=static_cast<int>(d.backend);n["output"]=static_cast<int>(d.output);
+        n["chunk_size"]=d.chunkSize;n["disk_budget_bytes"]=d.diskBudgetBytes;n["cache_generation"]=d.cacheGeneration;
         n["truth_fixture_revision"]=d.truthFixtureRevision;n["confirmation_family"]=d.confirmationFamily;n["outer_measurements"]=d.outerMeasurements;
         for(const auto& model:d.models) {YAML::Node m;m["id"]=model.modelId;m["revision"]=model.revision;n["models"].push_back(m);}
         for(const auto& cell:campaign.cells) {YAML::Node c;c["id"]=cell.id;c["input"]=campaignInputNode(*cell.input);n["cells"].push_back(c);}
@@ -593,9 +594,22 @@ namespace SST::Prototypes::JFM
         const auto settings=readRefreshSettings(n["settings"]);if(!settings)throw std::runtime_error("Missing campaign settings.");d.settings=*settings;
         d.truthFixtureRevision=readOr<std::string>(n,"truth_fixture_revision",{});d.confirmationFamily=readOr<std::string>(n,"confirmation_family",{});
         d.outerMeasurements=readOr<std::uint64_t>(n,"outer_measurements",0);
+        d.chunkSize=readOr<int>(n,"chunk_size",256);d.diskBudgetBytes=readOr<std::uint64_t>(n,"disk_budget_bytes",1024ULL*1024*1024);
+        d.cacheGeneration=readOr<std::uint64_t>(n,"cache_generation",0);
+        if(d.chunkSize<1 || d.chunkSize>1048576 || !d.diskBudgetBytes)throw std::runtime_error("Invalid campaign storage limits.");
         for(const auto& m:n["models"])d.models.push_back({m["id"].as<std::string>(),m["revision"].as<std::string>()});
         for(const auto& c:n["cells"])campaign->cells.push_back({c["id"].as<std::string>(),readCampaignInput(c["input"])});
         return campaign;
+    }
+    YAML::Node chunkNode(const JFMChunkRecord& c) {
+        YAML::Node n;n["work_id"]=c.workId;n["first_sample_id"]=c.firstSampleId;n["count"]=c.count;
+        n["artifact"]=c.artifact.Utf8();n["committed"]=c.committed;n["backend"]=c.backend;n["content_hash"]=c.contentHash;return n;
+    }
+    JFMChunkRecord readChunk(const YAML::Node& n) {
+        JFMChunkRecord c;c.workId=readOr<std::string>(n,"work_id",{});
+        c.firstSampleId=readOr<std::uint64_t>(n,"first_sample_id",0);c.count=readOr<std::uint64_t>(n,"count",0);
+        c.artifact=Path(readOr<std::string>(n,"artifact",{}));c.committed=readOr<bool>(n,"committed",false);
+        c.backend=readOr<std::string>(n,"backend",{});c.contentHash=readOr<std::string>(n,"content_hash",{});return c;
     }
     YAML::Node analysisRunNode(const JFMRunRecord& r) {
         YAML::Node n;n["id"]=r.id;n["attempt_id"]=r.attemptId;n["campaign_id"]=r.campaignId;n["cell_id"]=r.cellId;n["work_id"]=r.workId;
@@ -604,9 +618,11 @@ namespace SST::Prototypes::JFM
         if(r.prefit)n["prefit"]=prefitStateNode(*r.prefit);
         if(r.pointFit)n["point_fit"]=fitStateNode(*r.pointFit);
         n["summary"]=monteCarloStateNode(r.summary);
-        n["chunk"]["work_id"]=r.chunk.workId;n["chunk"]["first_sample_id"]=r.chunk.firstSampleId;
-        n["chunk"]["count"]=r.chunk.count;n["chunk"]["artifact"]=r.chunk.artifact.Utf8();
-        n["chunk"]["committed"]=r.chunk.committed;n["chunk"]["backend"]=r.chunk.backend;n["chunk"]["content_hash"]=r.chunk.contentHash;
+        n["chunk"]=chunkNode(r.chunk);
+        for(const auto& c:r.chunks)n["chunks"].push_back(chunkNode(c));
+        n["live_checkpoint_directory"]=r.liveCheckpointDirectory.Utf8();n["checkpoint_directory"]=r.checkpointDirectory.Utf8();n["chunk_size"]=r.chunkSize;
+        n["disk_budget_bytes"]=r.diskBudgetBytes;n["cache_generation"]=r.cacheGeneration;
+        n["reused_population_run_id"]=r.reusedPopulationRunId;
         return n;
     }
     Ref<const JFMRunRecord> readAnalysisRun(const YAML::Node& n,const JFMProject& project) {
@@ -615,16 +631,20 @@ namespace SST::Prototypes::JFM
         r->createdUtc=n["created_utc"].as<std::string>();r->finishedUtc=n["finished_utc"].as<std::string>();
         const int status=n["status"].as<int>();if(status<0 || status>static_cast<int>(JFMRunStatus::Interrupted))throw std::runtime_error("Invalid Run state.");
         r->status=static_cast<JFMRunStatus>(status);
-        if(!JFMRunFinished(r->status)) {r->status=JFMRunStatus::Interrupted;r->error="Execution interrupted; C1 rerun creates a new Attempt. Chunk resume requires C2.";}
+        if(!JFMRunFinished(r->status)) {r->status=JFMRunStatus::Interrupted;r->error="Execution interrupted; resume verifies committed chunks before continuing this Attempt.";}
         else r->error=readOr<std::string>(n,"error",{});
         r->attempted=n["attempted"].as<int>();r->durable=n["durable"].as<int>();r->reusedPointRunId=readOr<std::string>(n,"reused_point_run_id",{});
         if(auto prefit=readPrefitState(n["prefit"]))r->prefit=CreateRef<const JFMPrefitState>(std::move(*prefit));
         if(auto fit=readFitState(n["point_fit"]))r->pointFit=CreateRef<const JFMFitState>(std::move(*fit));
         if(auto summary=readMonteCarloState(n["summary"]))r->summary=std::move(*summary);
-        const auto chunk=n["chunk"];r->chunk.workId=readOr<std::string>(chunk,"work_id",{});
-        r->chunk.firstSampleId=readOr<std::uint64_t>(chunk,"first_sample_id",0);r->chunk.count=readOr<std::uint64_t>(chunk,"count",0);
-        r->chunk.artifact=Path(readOr<std::string>(chunk,"artifact",{}));r->chunk.committed=readOr<bool>(chunk,"committed",false);
-        r->chunk.backend=readOr<std::string>(chunk,"backend",{});r->chunk.contentHash=readOr<std::string>(chunk,"content_hash",{});
+        r->chunk=readChunk(n["chunk"]);
+        for(const auto& c:n["chunks"])r->chunks.push_back(readChunk(c));
+        r->checkpointDirectory=Path(readOr<std::string>(n,"checkpoint_directory",{}));
+        r->liveCheckpointDirectory=Path(readOr<std::string>(n,"live_checkpoint_directory",{}));
+        r->chunkSize=readOr<int>(n,"chunk_size",256);r->diskBudgetBytes=readOr<std::uint64_t>(n,"disk_budget_bytes",1024ULL*1024*1024);
+        r->cacheGeneration=readOr<std::uint64_t>(n,"cache_generation",0);
+        r->reusedPopulationRunId=readOr<std::string>(n,"reused_population_run_id",{});
+        if(r->chunkSize<1 || r->chunkSize>1048576 || !r->diskBudgetBytes)throw std::runtime_error("Invalid Run storage limits.");
         for(const auto& c:project.campaigns)if(c->definition.id==r->campaignId)
             for(const auto& cell:c->cells)if(cell.id==r->cellId)r->input=cell.input;
         if(!r->input)throw std::runtime_error("Run references an absent campaign cell.");

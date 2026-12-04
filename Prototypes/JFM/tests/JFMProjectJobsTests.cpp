@@ -1085,7 +1085,7 @@ assert timed_fit(bad)["error"]["code"] == "jfm.fit.validation"
 curve=dict(voltage_V=q["voltage_V"],current_A=q["current_A"],temperature_K=300.,model_id="SD-0",
            initial_parameters=dict(I0=1e-10,A=1.5),fit_range_V=[.1,.68])
 plan=sst_jfm.campaign(dict(operation="create",curves=[curve],models=["SD-0","SD-Rs"],noise_percent=[1.,2.],
-                        sample_counts=[4],seeds=[42],fit_max_iterations=30,mc_max_iterations=30))
+                        sample_counts=[4],seeds=[42],chunk_size=1,fit_max_iterations=30,mc_max_iterations=30))
 assert plan["ok"] and len(plan["cells"])==4, plan
 queued=sst_jfm.campaign(dict(operation="submit",project_id=plan["project_id"],campaign_id=plan["campaign_id"]))
 assert queued["ok"] and len(set(queued["run_ids"]))==4, queued
@@ -1099,6 +1099,22 @@ assert all(r["status"]=="completed" and r["durable"]==4 for r in state["runs"]),
 result=sst_jfm.campaign(dict(operation="results",project_id=plan["project_id"],run_id=queued["run_ids"][0],include_samples=True))
 assert result["ok"] and len(result["samples"])==4, result
 json.dumps(result,allow_nan=False)
+# JFMX-CMP-C2-Python: real nanobind dict calls verify multi-chunk persistence and exact cache.
+assert all(r["committed_chunks"]==4 and r["running"]==0 for r in state["runs"]), state
+cached=sst_jfm.campaign(dict(operation="submit",project_id=plan["project_id"],campaign_id=plan["campaign_id"],cell_ids=[plan["cells"][0]["cell_id"]]))
+assert cached["ok"], cached
+end=time.monotonic()+30
+while True:
+    state=sst_jfm.campaign(dict(operation="status",project_id=plan["project_id"]))
+    hit=next(r for r in state["runs"] if r["run_id"]==cached["run_ids"][0])
+    if hit["status"] in ("completed","failed"): break
+    assert time.monotonic()<end, state
+    time.sleep(.005)
+assert hit["status"]=="completed" and hit["reused_population_run_id"]==queued["run_ids"][0], hit
+copy=sst_jfm.campaign(dict(operation="results",project_id=plan["project_id"],run_id=hit["run_id"],include_samples=True))
+assert copy["samples"]==result["samples"], copy
+assert sst_jfm.campaign(dict(operation="purge_cache",project_id=plan["project_id"],campaign_id=plan["campaign_id"]))["ok"]
+assert not sst_jfm.campaign(dict(operation="resume",project_id=plan["project_id"],run_ids=[hit["run_id"]]))["ok"]
 
 )PY");
         EXPECT_EQ(status,0);

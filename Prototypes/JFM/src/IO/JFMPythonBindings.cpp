@@ -124,11 +124,14 @@ nlohmann::json RunJFMCampaignRequest(const nlohmann::json& request) {
             }
         }
         if(!store->CaptureProjectState(project))throw std::invalid_argument("Unknown project_id.");
-        if(operation=="create" || operation=="preview" || operation=="submit" || operation=="cancel") {
+        if(operation=="create" || operation=="preview" || operation=="submit" || operation=="cancel" || operation=="resume" || operation=="purge_cache") {
             JFMCampaignRequest typed;typed.project=project;
             if(operation=="create" || operation=="preview") {
                 typed.operation=operation=="create"?JFMCampaignOperation::Create:JFMCampaignOperation::Preview;
-                auto& d=typed.definition;d.name=request.value("name",std::string("Campaign"));
+                auto& d=typed.definition;
+                if(request.contains("chunk_size"))d.chunkSize=static_cast<int>(CampaignInteger(request.at("chunk_size"),1,1048576,"chunk_size"));
+                if(request.contains("disk_budget_bytes"))d.diskBudgetBytes=CampaignInteger(request.at("disk_budget_bytes"),1,UINT64_MAX,"disk_budget_bytes");
+                d.name=request.value("name",std::string("Campaign"));
                 const auto type=request.value("type",std::string("measurement_bootstrap"));
                 if(type=="measurement_bootstrap")d.type=JFMCampaignType::MeasurementBootstrap;
                 else if(type=="noise_sensitivity")d.type=JFMCampaignType::NoiseSensitivity;
@@ -164,7 +167,9 @@ nlohmann::json RunJFMCampaignRequest(const nlohmann::json& request) {
                     s.parameters[name]={b.at("minimum").get<double>(),b.at("maximum").get<double>(),b.value("free",true)};
             } else if(operation=="submit") {
                 typed.operation=JFMCampaignOperation::Submit;typed.campaignId=request.at("campaign_id");typed.cellIds=request.value("cell_ids",std::vector<std::string>{});
-            } else {typed.operation=JFMCampaignOperation::Cancel;typed.runIds=request.at("run_ids").get<std::vector<std::string>>();}
+            } else if(operation=="purge_cache") {
+                typed.operation=JFMCampaignOperation::PurgeCache;typed.campaignId=request.at("campaign_id");
+            } else {typed.operation=operation=="resume"?JFMCampaignOperation::Resume:JFMCampaignOperation::Cancel;typed.runIds=operation=="resume"?request.value("run_ids",std::vector<std::string>{}):request.at("run_ids").get<std::vector<std::string>>();}
             auto response=CreateRef<JFMCampaignResponse>();CommandContext context;context.Set("request",std::move(typed));context.Set("response",response);
             auto executed=commands->Execute(CommandID{JFMCampaignCommandId},std::move(context));
             if(!executed)return PythonBoundary::Failure(executed.Error());
@@ -188,7 +193,7 @@ nlohmann::json RunJFMCampaignRequest(const nlohmann::json& request) {
             for(const auto& r:snapshot.analysisRuns) {
                 if(request.contains("campaign_id") && request.at("campaign_id")!=r->campaignId)continue;
                 result["runs"].push_back({{"run_id",r->id},{"attempt_id",r->attemptId},{"work_id",r->workId},{"campaign_id",r->campaignId},{"cell_id",r->cellId},
-                    {"status",JFMRunStatusName(r->status)},{"attempted",r->attempted},{"durable",r->durable},{"requested",r->input->settings.monteCarloSamples},
+                    {"status",JFMRunStatusName(r->status)},{"attempted",r->attempted},{"durable",r->durable},{"running",r->running},{"committed_chunks",r->chunks.empty()?(r->chunk.committed?1:0):r->chunks.size()},{"reused_population_run_id",r->reusedPopulationRunId},{"requested",r->input->settings.monteCarloSamples},
                     {"job_id",r->jobId},{"backend",r->summary.backend},{"error",r->error},{"reused_point_run_id",r->reusedPointRunId},
                     {"sample_save_status",r->summary.sampleSaveStatus},{"sample_save_error",r->summary.sampleSaveError}});
             }

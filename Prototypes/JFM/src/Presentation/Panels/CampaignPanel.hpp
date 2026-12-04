@@ -21,6 +21,7 @@ private:
     std::vector<int> m_Counts{512},m_Seeds{42};
     std::array<bool,10> m_Models{false,false,false,true,false,false,false,false,false,false};
     bool m_SummaryOnly=false,m_NoiseSensitivity=false;
+    int m_ChunkSize=256,m_DiskBudgetMiB=1024;
     char m_Name[128]="Campaign";
     std::string m_Status;
 };

@@ -60,6 +60,13 @@ bool JFMSamePointInput(const JFMRunInput& a,const JFMRunInput& b) {
         && s.monteCarloNoisePercent==t.monteCarloNoisePercent && s.parameters==t.parameters
         && s.preferGpu==t.preferGpu && s.useCpuWithGpu==t.useCpuWithGpu;
 }
+bool JFMSamePopulationInput(const JFMRunInput& a,const JFMRunInput& b) {
+    const auto& s=a.settings;const auto& t=b.settings;
+    return JFMSamePointInput(a,b) && a.output==b.output
+        && s.monteCarloSamples==t.monteCarloSamples && s.monteCarloSeed==t.monteCarloSeed
+        && s.monteCarloMaxIterations==t.monteCarloMaxIterations
+        && s.monteCarloStartPerturbationPercent==t.monteCarloStartPerturbationPercent;
+}
 Result<JFMCampaign> PlanJFMCampaign(JFMCampaignDefinition d,const std::vector<JFMCharacteristicRecord>& curves) {
     const auto invalid=[](const std::string& reason)->Result<JFMCampaign> {
         return MakeOperationError(ErrorCategory::Validation,reason,"JFM campaign","jfm.campaign.validation");
@@ -70,6 +77,8 @@ Result<JFMCampaign> PlanJFMCampaign(JFMCampaignDefinition d,const std::vector<JF
         return invalid("Campaign GPU FP64 requires matching validation; select CPU FP64. FP32 is experimental and unavailable here.");
     if(d.curves.empty() || d.models.empty() || d.noisePercent.empty() || d.sampleCounts.empty() || d.seeds.empty())
         return invalid("Campaign matrix requires curves, models, noise_percent, sample_counts and seeds.");
+    if(d.chunkSize<1 || d.chunkSize>1048576 || d.diskBudgetBytes<1)
+        return invalid("Invalid chunk_size or disk_budget_bytes.");
     const auto& s=d.settings;
     if((s.fitMethod!="lm" && s.fitMethod!="nm") || s.fitMaxIterations<1 || s.monteCarloMaxIterations<1
         || !std::isfinite(s.sigmaAbsolute) || s.sigmaAbsolute<0 || !std::isfinite(s.objectiveSwitchK) || s.objectiveSwitchK<=0

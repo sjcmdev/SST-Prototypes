@@ -96,6 +96,9 @@ namespace SST::Prototypes::JFM
         bool AddCampaign(ProjectHandle handle, Ref<const JFMCampaign> campaign);
         bool AppendAnalysisRun(ProjectHandle handle, Ref<const JFMRunRecord> run);
         Ref<const JFMRunRecord> FindAnalysisRun(ProjectHandle handle, const std::string& id) const;
+        bool BeginAnalysisRun(ProjectHandle handle, const std::string& id, std::uint64_t generation);
+        bool ResumeAnalysisRun(ProjectHandle handle, const std::string& id);
+        bool PurgeCampaignCache(ProjectHandle handle, const std::string& campaignId);
         bool UpdateAnalysisRun(ProjectHandle handle, const std::string& id, const std::function<void(JFMRunRecord&)>& update);
 
 		JFMGroup AddGroup(std::string name, std::string parentId = {});

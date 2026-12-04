@@ -11,6 +11,7 @@ bool JFMRunFinished(JFMRunStatus status);
 std::string JFMCampaignCurrentUnit(const JFMCharacteristicRecord& curve);
 // Exact typed comparison: noise also changes the point objective in the legacy engine.
 bool JFMSamePointInput(const JFMRunInput& a, const JFMRunInput& b);
+bool JFMSamePopulationInput(const JFMRunInput& a, const JFMRunInput& b);
 Result<JFMCampaign> PlanJFMCampaign(JFMCampaignDefinition definition,
     const std::vector<JFMCharacteristicRecord>& curves);
 }

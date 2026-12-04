@@ -238,6 +238,7 @@ namespace SST::Prototypes::JFM
 		std::vector<double> noisyCurrent;
 		// Persisted recipe reproduces all sample IDs without storing repeated noisy curves.
 		std::optional<std::uint64_t> noiseSeed;
+		std::optional<std::uint64_t> firstSampleId; // Present only in campaign chunk schema jfm.mc.3.
 		int noiseRecipeVersion = 2; // HDF5 without a version uses the historical v1 recipe.
 		std::vector<double> noiseAmplitude;
 	};
@@ -449,6 +450,9 @@ namespace SST::Prototypes::JFM
         JFMFitMonteCarloSettings settings;
         JFMCampaignBackend backend = JFMCampaignBackend::CpuFp64;
         JFMCampaignOutput output = JFMCampaignOutput::ParameterSamples;
+        int chunkSize = 256;
+        std::uint64_t diskBudgetBytes = 1024ULL*1024*1024;
+        std::uint64_t cacheGeneration = 0;
         // C3: outer measurements require truth fixtures and a declared confirmation family.
         std::string truthFixtureRevision, confirmationFamily;
         std::uint64_t outerMeasurements = 0;
@@ -470,7 +474,7 @@ namespace SST::Prototypes::JFM
         JFMCampaignDefinition definition;
         std::vector<JFMCampaignCell> cells;
     };
-    // C1 commits one complete population. C2 may split this into disjoint global-ID ranges.
+    // Immutable global-ID ranges; the legacy single chunk remains readable.
     struct JFMChunkRecord {
         std::string workId;
         std::uint64_t firstSampleId = 0, count = 0;
@@ -484,7 +488,7 @@ namespace SST::Prototypes::JFM
         std::string createdUtc, finishedUtc;
         Ref<const JFMRunInput> input;
         JFMRunStatus status = JFMRunStatus::Queued;
-        std::uint64_t jobId = 0;
+        std::uint64_t jobId = 0, executionGeneration = 0;
         int attempted = 0, durable = 0;
         bool cancelRequested = false;
         std::string error, reusedPointRunId;
@@ -492,7 +496,12 @@ namespace SST::Prototypes::JFM
         Ref<const JFMFitState> pointFit;
         JFMMonteCarloState summary;
         Ref<const JFMMonteCarloResult> result;
-        JFMChunkRecord chunk;
+        JFMChunkRecord chunk; // Legacy artifact / first chunk for view location.
+        std::vector<JFMChunkRecord> chunks;
+        Path checkpointDirectory, liveCheckpointDirectory;
+        int chunkSize = 256, running = 0;
+        std::uint64_t diskBudgetBytes = 1024ULL*1024*1024, cacheGeneration = 0;
+        std::string reusedPopulationRunId;
     };
 
 	struct JFMProject

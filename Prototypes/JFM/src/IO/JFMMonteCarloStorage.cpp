@@ -32,13 +32,20 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
             || (result.noiseRecipeVersion!=1 && result.noiseRecipeVersion!=2)
             || result.noisyCurrent.size() % points != 0 || result.noisyCurrent.size()/points > result.samples.size())
             throw std::runtime_error("Inconsistent MC sample dimensions.");
-        sst::hdf5::Attributes attributes{{"schema", result.noiseSeed && result.noiseRecipeVersion==2 ? "jfm.mc.2" : "jfm.mc.1"}, {"parameter_count", std::to_string(parameters)},
+        sst::hdf5::Attributes attributes{{"schema", result.firstSampleId ? "jfm.mc.3" : result.noiseSeed && result.noiseRecipeVersion==2 ? "jfm.mc.2" : "jfm.mc.1"}, {"parameter_count", std::to_string(parameters)},
             {"free_parameter_count", std::to_string(result.freeParameterCount)}, {"confidence_available", result.confidenceAvailable ? "1" : "0"},
             {"noise_seed", result.noiseSeed ? std::to_string(*result.noiseSeed) : ""},
             {"noise_recipe_version", std::to_string(result.noiseRecipeVersion)},
             {"has_sigma", result.currentSigma.empty() ? "0" : "1"}, {"has_noise", result.noisyCurrent.empty() ? "0" : "1"}};
+        if(result.firstSampleId) {
+            if(result.noiseRecipeVersion!=2 || !result.noiseSeed || *result.firstSampleId>INT32_MAX
+                || result.samples.size()>std::uint64_t{INT32_MAX}+1-*result.firstSampleId)
+                throw std::runtime_error("Invalid campaign chunk RNG range.");
+            attributes["first_sample_id"]=std::to_string(*result.firstSampleId);
+        }
         for (std::size_t i=0; i<parameters; ++i) attributes["parameter_"+std::to_string(i)] = result.parameterNames[i];
         std::vector<double> values;
+        std::vector<std::int64_t> ids, diagnostics;
         values.reserve(result.samples.size()*(parameters+SampleFields));
         std::map<std::string, int> reasons, methods;
         auto dictionary = [&](const std::string& value, std::map<std::string,int>& entries, const char* prefix) {
@@ -51,13 +58,22 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
             const auto& s=result.samples[id];
             if (s.parameters.size()!=parameters) throw std::runtime_error("Inconsistent MC parameter count.");
             values.insert(values.end(),s.parameters.begin(),s.parameters.end());
-            values.insert(values.end(), {static_cast<double>(id), s.chiSquared, s.reducedChiSquared, static_cast<double>(s.iterations),
+            values.insert(values.end(), {static_cast<double>(result.firstSampleId.value_or(0)+id), s.chiSquared, s.reducedChiSquared, static_cast<double>(s.iterations),
                 double(s.converged), double(s.accepted), double(s.solverConverged), dictionary(s.stopReason,reasons,"reason_"),
                 dictionary(s.fitMethod,methods,"method_"), double(s.flatDirections), double(s.lmStatus), s.objectiveChiSquared,
                 double(s.linearPoints), double(s.logPoints), double(s.usedGpu)});
+            if(result.firstSampleId) {
+                ids.push_back(static_cast<std::int64_t>(*result.firstSampleId+id));
+                diagnostics.insert(diagnostics.end(),{s.iterations,s.converged,s.accepted,s.solverConverged,
+                    reasons.at(s.stopReason),methods.at(s.fitMethod),s.flatDirections,s.lmStatus,s.linearPoints,s.logPoints,s.usedGpu});
+            }
         }
         std::vector<sst::hdf5::Dataset> datasets;
         datasets.push_back({"/samples", {result.samples.size(),parameters+SampleFields}, values, "per parameter; fit input units", {}, {}, 0});
+        if(result.firstSampleId) {
+            datasets.push_back({"/sample_ids",{ids.size()},{},"global sample ID",{},{},0,ids});
+            datasets.push_back({"/diagnostics",{ids.size(),11},{},"integer status/counters/dictionary IDs",{},{},0,diagnostics});
+        }
         auto add = [&](const char* id, const std::vector<double>& data, const char* units) {
             if (!data.empty()) datasets.push_back({id, {data.size()}, data, units, {}, {}, 0});
         };
@@ -79,7 +95,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
     try {
         auto table=sst::hdf5::read(file.Native(),"/samples");
         const auto& a=table.fileAttributes;
-        if (a.at("schema")!="jfm.mc.1" && a.at("schema")!="jfm.mc.2") throw std::runtime_error("Unsupported MC sample schema.");
+        if (a.at("schema")!="jfm.mc.1" && a.at("schema")!="jfm.mc.2" && a.at("schema")!="jfm.mc.3") throw std::runtime_error("Unsupported MC sample schema.");
         const auto parameters=std::stoull(a.at("parameter_count"));
         if (!parameters || parameters>8 || table.shape.size()!=2 || table.shape[1]!=parameters+SampleFields
             || table.shape[0]>64*1024*1024/sizeof(JFMMonteCarloSample)) throw std::runtime_error("Invalid MC table dimensions.");
@@ -89,7 +105,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
         result.confidenceAvailable=a.at("confidence_available")=="1";
         const auto recipe=a.find("noise_recipe_version");
         if ((recipe!=a.end() && recipe->second!="1" && recipe->second!="2")
-            || (a.at("schema")=="jfm.mc.2" && (recipe==a.end() || recipe->second!="2")))
+            || ((a.at("schema")=="jfm.mc.2" || a.at("schema")=="jfm.mc.3") && (recipe==a.end() || recipe->second!="2")))
             throw std::runtime_error("Unsupported MC noise recipe.");
         result.noiseRecipeVersion=recipe==a.end() || recipe->second=="1" ? 1 : 2;
         for (std::size_t i=0;i<parameters;++i) result.parameterNames.push_back(a.at("parameter_"+std::to_string(i)));
@@ -102,11 +118,28 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
         if (!points || result.idealCurrent.size()!=points || (!result.currentSigma.empty() && result.currentSigma.size()!=points)
             || (result.noiseSeed && result.noiseAmplitude.size()!=points) || result.noisyCurrent.size()%points!=0
             || result.noisyCurrent.size()/points>table.shape[0]) throw std::runtime_error("Invalid MC curve dimensions.");
+        std::vector<std::int64_t> ids, diagnostics;
+        if(a.at("schema")=="jfm.mc.3") {
+            result.firstSampleId=std::stoull(a.at("first_sample_id"));
+            if(!result.noiseSeed || *result.firstSampleId>INT32_MAX || table.shape[0]>std::uint64_t{INT32_MAX}+1-*result.firstSampleId)
+                throw std::runtime_error("Invalid campaign sample range.");
+            auto idData=sst::hdf5::readIntegers(file.Native(),"/sample_ids");
+            auto statusData=sst::hdf5::readIntegers(file.Native(),"/diagnostics");
+            if(idData.shape!=sst::hdf5::Shape{table.shape[0]} || statusData.shape!=sst::hdf5::Shape{table.shape[0],11})
+                throw std::runtime_error("Invalid campaign integer dataset dimensions.");
+            ids=std::move(idData.values);diagnostics=std::move(statusData.values);
+        }
         result.samples.reserve(table.shape[0]);
         for (std::size_t id=0;id<table.shape[0];++id) {
             const auto begin=table.values.begin()+id*(parameters+SampleFields);
             const double* v=&*begin+parameters;
-            if (Integer(v[0])!=id) throw std::runtime_error("Invalid MC sample ID.");
+            if (Integer(v[0])!=result.firstSampleId.value_or(0)+id) throw std::runtime_error("Invalid MC sample ID.");
+            if(result.firstSampleId) {
+                if(ids[id]!=*result.firstSampleId+id)throw std::runtime_error("Invalid global sample ID.");
+                std::size_t column=0;
+                for(int field:{3,4,5,6,7,8,9,10,12,13,14})
+                    if(diagnostics[id*11+column++]!=Integer(v[field]))throw std::runtime_error("Campaign diagnostics differ from sample table.");
+            }
             JFMMonteCarloSample s;
             s.parameters.assign(begin,begin+parameters); s.chiSquared=v[1]; s.reducedChiSquared=v[2]; s.iterations=Integer(v[3]);
             s.converged=Integer(v[4])!=0; s.accepted=Integer(v[5])!=0; s.solverConverged=Integer(v[6])!=0;
@@ -137,7 +170,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
 			{
 				if (checkpoint) checkpoint();
                 const JFMMonteCarloSample &sample = result.samples[index];
-				parameters << index;
+				parameters << result.firstSampleId.value_or(0)+index;
 				for (double value : sample.parameters)
 					parameters << '\t' << value;
 				parameters << '\t' << sample.chiSquared << '\t' << sample.reducedChiSquared << '\t' << sample.iterations << '\t' << (sample.solverConverged ? 1 : 0) << '\t' << (sample.accepted ? 1 : 0) << '\t' << (sample.solverConverged ? 1 : 0) << '\t' << sample.stopReason << '\t' << (result.confidenceAvailable ? 1 : 0) << '\t' << sample.fitMethod << '\t' << (sample.flatDirections ? 1 : 0) << '\t' << sample.lmStatus << '\t' << sample.objectiveChiSquared << '\t' << sample.linearPoints << '\t' << sample.logPoints << '\n';
@@ -163,7 +196,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
 					const double ideal = point < result.idealCurrent.size() ? result.idealCurrent[point] : 0.0;
 					const double sigma = point < result.currentSigma.size() ? result.currentSigma[point] : std::abs(ideal * factor);
 					const double noisy = curve[point];
-					noise << sample << '\t' << result.voltage[point] << '\t' << ideal << '\t' << noisy << '\t' << noisy - ideal << '\t' << sigma << '\n';
+					noise << result.firstSampleId.value_or(0)+sample << '\t' << result.voltage[point] << '\t' << ideal << '\t' << noisy << '\t' << noisy - ideal << '\t' << sigma << '\n';
                     if(noise.tellp()>=64*1024 && !flush(stream,noise))return false;
 				}
 			}
