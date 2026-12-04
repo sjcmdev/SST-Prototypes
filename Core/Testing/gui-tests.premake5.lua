@@ -51,6 +51,11 @@ end
 -- Keep /MP bounded even when building directly with MSBuild.
 for _, prj in ipairs(premake.api.scope.workspace.projects) do
     project(prj.name)
+    if (prj.name:match("Tests$") and not prj.name:match("GuiTests$")) or prj.name=="ScapsLabHeadless" then
+        files { _SST_ROOT .. "/Core/Testing/GuiTestHarness.cpp", _SST_ROOT .. "/Core/Platform/NativeFileDialog.cpp" }
+        includedirs { _SST_ROOT .. "/Vendor/GLFW/include", _SST_ROOT .. "/Vendor/GLAD/generated/include", _SST_ROOT .. "/Vendor/nativefiledialog-extended/src/include" }
+        links { "Core", "ImGuiTestEngine", "GLFW", "GLAD", "opengl32", "nfd" }
+    end
     location (_SST_ROOT .. "/build/gui-tests/generated/%{_ACTION}/" .. prj.name)
     targetdir (_SST_ROOT .. "/build/gui-tests/bin/%{cfg.buildcfg}/%{prj.name}")
     objdir (_SST_ROOT .. "/build/gui-tests/obj/%{cfg.buildcfg}/%{prj.name}")

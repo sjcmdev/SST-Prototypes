@@ -12,8 +12,10 @@
 
 namespace SST::Prototypes::JFM {
 CampaignPanel::CampaignPanel(Ref<JFMWorkspaceStore> store,Ref<JFMUserSettingsStore> settings,WeakRef<CommandRegistry> commands)
-    :EditorWindow("jfm.campaigns","Campaigns",false,{.kind=PanelKind::Tool,.home=DockZone::Right}),
-      m_Store(std::move(store)),m_Settings(std::move(settings)),m_Commands(std::move(commands)){}
+    :EditorWindow("jfm.campaigns","Campaigns",false,{.kind=PanelKind::Tool,.home=DockZone::Float}),
+      m_Store(std::move(store)),m_Settings(std::move(settings)),m_Commands(std::move(commands)) {
+    auto state=GetState();state.width=1000;state.height=700;ApplyState(state);
+}
 Ref<JFMCampaignResponse> CampaignPanel::Execute(JFMCampaignRequest request) {
     auto commands=m_Commands.lock();if(!commands)return {};
     auto out=CreateRef<JFMCampaignResponse>();CommandContext context;
@@ -33,7 +35,10 @@ void CampaignPanel::RenderContent() {
         row("Type");ImGui::TextUnformatted("Noise sensitivity");ImGui::SameLine();ImGui::Checkbox("##noise-sensitivity",&m_NoiseSensitivity);
         row("Models");
         const auto& models=PrefitModels;
-        for(int i=0;i<static_cast<int>(models.size());++i){ImGui::PushID(i);ImGui::TextUnformatted(models[i]);ImGui::SameLine();ImGui::Checkbox("##model",&m_Models[i]);ImGui::PopID();}
+        if(ImGui::BeginTable("##campaign-models",2,ImGuiTableFlags_SizingStretchSame)) {
+            for(int i=0;i<static_cast<int>(models.size());++i){ImGui::TableNextColumn();ImGui::PushID(i);ImGui::TextUnformatted(models[i]);ImGui::SameLine();ImGui::Checkbox("##model",&m_Models[i]);ImGui::PopID();}
+            ImGui::EndTable();
+        }
         row("Noise [%]");
         for(std::size_t i=0;i<m_Noise.size();++i){ImGui::PushID(static_cast<int>(i));ImGui::DragFloat("##noise",&m_Noise[i],.1f,0.f,100.f,"%.3f %%",ImGuiSliderFlags_AlwaysClamp);ImGui::PopID();}
         if(ImGui::SmallButton("Add noise"))m_Noise.push_back(m_Noise.back()+1);
@@ -141,7 +146,9 @@ void CampaignPanel::RenderContent() {
     const float available=ImGui::GetContentRegionAvail().y;
     const float historyHeight=available>=2.f*ImGui::GetFrameHeightWithSpacing()?std::min(220.f,available-ImGui::GetTextLineHeightWithSpacing()):220.f;
     if(ImGui::BeginTable("##campaign-runs",6,ImGuiTableFlags_Borders|ImGuiTableFlags_RowBg|ImGuiTableFlags_ScrollY|ImGuiTableFlags_ScrollX|ImGuiTableFlags_Resizable|ImGuiTableFlags_SizingFixedFit,ImVec2(0,historyHeight))) {
-        for(const auto* col:{"Run / model","Selected","State","Attempted / N","Durable","Point fit"})ImGui::TableSetupColumn(col);
+        const char* columns[]={"Run / model","Selected","State","Attempted / N","Durable","Point fit"};
+        const float widths[]={430,60,95,115,135,110};
+        for(int i=0;i<6;++i)ImGui::TableSetupColumn(columns[i],ImGuiTableColumnFlags_WidthFixed,widths[i]);
         ImGui::TableHeadersRow();
         for(auto it=snapshot.analysisRuns.rbegin();it!=snapshot.analysisRuns.rend();++it) {
             const auto& r=**it;ImGui::PushID(r.id.c_str());ImGui::TableNextRow();ImGui::TableNextColumn();
@@ -165,8 +172,8 @@ void CampaignPanel::RenderContent() {
             const float progress=r.input->settings.monteCarloSamples?(float(r.durable)+.5f*pending)/r.input->settings.monteCarloSamples:0.f;
             ImGui::ProgressBar(r.status==JFMRunStatus::Completed?1.f:std::clamp(progress,0.f,.99f));
             ImGui::Text("%d / %d",r.attempted,r.input->settings.monteCarloSamples);
-            ImGui::TableNextColumn();ImGui::Text("%d committed | %d running",r.durable,r.running);
-            ImGui::TableNextColumn();ImGui::TextUnformatted(!r.reusedPopulationRunId.empty()?"population cached":r.reusedPointRunId.empty()?"computed":"point reused");ImGui::PopID();
+            ImGui::TableNextColumn();ImGui::Text("%d committed",r.durable);ImGui::Text("%d running",r.running);
+            ImGui::TableNextColumn();ImGui::TextWrapped("%s",!r.reusedPopulationRunId.empty()?"population cached":r.reusedPointRunId.empty()?"computed":"point reused");ImGui::PopID();
         }ImGui::EndTable();
     }
     ImGui::TextWrapped("%s",m_Status.c_str());

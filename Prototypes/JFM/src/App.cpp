@@ -164,7 +164,7 @@ namespace SST
             const float dpi = monitors.empty() ? vp->DpiScale : monitors[0].DpiScale;
             const bool laptop = UseLaptopWorkspace(work.x / dpi, work.y / dpi);
             auto addLaptop = [&] { windows->RegisterBuiltinWorkspace("Laptop", {}, panelIds.rawPlot, WindowAction::Tabbed, {false,false,false}); };
-            auto addWide = [&] { windows->RegisterBuiltinWorkspace("Wide", {}, panelIds.rawPlot); };
+            auto addWide = [&] { windows->RegisterBuiltinWorkspace("Wide", {}, panelIds.rawPlot, WindowAction::Tabbed); };
             if (laptop) { addLaptop(); addWide(); } else { addWide(); addLaptop(); }
             windows->RegisterBuiltinWorkspace("Fitting", {panelIds.rawPlot,panelIds.details,panelIds.arrhenius}, panelIds.control);
             if (windows->ActiveWorkspace().empty()) windows->BuildDefaultDockZones();

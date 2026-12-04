@@ -15,6 +15,7 @@
 #include "IO/JFMCampaignJobs.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMProjectYamlSerializer.hpp"
+#include "IO/JFMPlotExport.hpp"
 #include "Analysis/JFMFitEngine.hpp"
 #include "Analysis/JFMCampaign.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
@@ -24,10 +25,14 @@
 #include <implot.h>
 #include <implot_internal.h>
 #include <GLFW/glfw3.h>
+#include <sst/plotlab/host/PlotExport.hpp>
 #include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <thread>
+#include <cmath>
+#include <atomic>
+#include <future>
 
 namespace SST { void SetupApplication(Application&); }
 namespace SST::Prototypes::JFM {
@@ -247,6 +252,150 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto record=f->store->GetSelectedCharacteristicRecord();IM_CHECK(record.has_value());
         if(record) {IM_CHECK(record->data!=nullptr);IM_CHECK_GT(record->data->voltage.size(),100u);}
     },false);
+    for(int testNumber : {1,2}) add(testNumber==1?"JFMX-FIX1_ThemeContrast":"JFMX-FIX2_DataArea",[f,testNumber](ImGuiTestContext* ctx) {
+        const auto savedStyle=ImGui::GetStyle();
+        const bool baseline=std::getenv("SST_JFM_FIX_BASELINE")!=nullptr;
+        for(bool light:{false,true}) {
+            if(light)ImGui::StyleColorsLight();else ImGui::StyleColorsDark();
+            f->Reset(Hzb());ctx->Yield(4);
+            f->store->SetSelectedCharacteristics(f->project,f->ids,f->ids.front());
+            f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");ctx->Yield(6);
+            Ref<JFMPlotDocument> doc;
+            for(const auto& candidate:JFMPlotSessionTestAccess::Documents(*f->raw))if(candidate->Snapshot()->series.size()==16)doc=candidate;
+            IM_CHECK(doc!=nullptr);if(!doc)break;
+            auto* raw=Window(("###jfm_raw_plot_window_"+std::to_string(doc->project.id())).c_str());
+            IM_CHECK(raw!=nullptr);if(!raw)break;
+            ctx->WindowFocus(raw->ID);ctx->SetRef(raw->ID);ctx->Yield(3);
+            auto* plots=ImPlot::GetCurrentContext();ImRect data,page;float largest=0;
+            for(int i=0;i<plots->Plots.GetBufSize();++i) {
+                const auto* p=plots->Plots.GetByIndex(i);
+                if(raw->InnerRect.Contains(p->PlotRect) && p->PlotRect.GetArea()>largest){data=p->PlotRect;page=p->FrameRect;largest=data.GetArea();}
+            }
+            ImGuiCaptureImageBuf captured;ctx->CaptureReset();ctx->CaptureArgs->InCaptureRect=raw->Rect();
+            ctx->CaptureArgs->InOutputImageBuf=&captured;const bool ok=ctx->CaptureScreenshot();ctx->CaptureArgs->InOutputImageBuf=nullptr;
+            IM_CHECK(ok);if(!ok)break;
+            const std::string name="JFMX-FIX"+std::to_string(testNumber)+(light?"-light.png":"-dark.png");
+            IM_CHECK(captured.SaveFile(name.c_str()));
+            const float share=largest/raw->InnerRect.GetArea();
+            ctx->LogInfo("%s: data area %.1f%% (%g px), window %g x %g",name.c_str(),share*100,largest,raw->Size.x,raw->Size.y);
+            ctx->LogInfo("publication page offset %.3f %.3f, size %.3f %.3f",page.Min.x-raw->Pos.x,page.Min.y-raw->Pos.y,page.GetWidth(),page.GetHeight());
+            if(testNumber==2 && !baseline) {IM_CHECK_GE(share,.30f);IM_CHECK(!doc->Snapshot()->spec.legend.visible);}
+            else {
+                // Sample real axis/tick/title pixels outside the data rectangle, excluding toolbar and Curves column.
+                const auto bg=ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+                const auto lum=[](double v){return v<=.04045?v/12.92:std::pow((v+.055)/1.055,2.4);};
+                const auto luminance=[&](double r,double g,double b){return .2126*lum(r)+.7152*lum(g)+.0722*lum(b);};
+                const double background=luminance(bg.x,bg.y,bg.z);int horizontal=0,vertical=0,axes=0,title=0;
+                for(int y=0;y<captured.Height;++y)for(int x=0;x<captured.Width;++x) {
+                    const float px=raw->Pos.x+x,py=raw->Pos.y+y;
+                    const bool hx=px>=data.Min.x && px<=data.Max.x && py>data.Max.y && py<data.Max.y+65;
+                    const bool vy=px<data.Min.x && px>data.Min.x-85 && py>=data.Min.y && py<=data.Max.y;
+                    const bool border=(std::abs(px-data.Min.x)<2 && py>=data.Min.y && py<=data.Max.y) || (std::abs(py-data.Max.y)<2 && px>=data.Min.x && px<=data.Max.x);
+                    const bool heading=px>=data.Min.x && px<=data.Max.x && py>=data.Min.y-40 && py<data.Min.y;
+                    if(!hx && !vy && !border && !heading)continue;
+                    const auto p=captured.Data[y*captured.Width+x];const double l=luminance((p&255)/255.,((p>>8)&255)/255.,((p>>16)&255)/255.);
+                    const double contrast=(std::max(l,background)+.05)/(std::min(l,background)+.05);
+                    if(contrast>=4.5){horizontal+=hx;vertical+=vy;axes+=border;title+=heading;}
+                }
+                ctx->LogInfo("contrast >= 4.5: horizontal %d pixels, vertical %d pixels, axes %d pixels, title %d pixels",horizontal,vertical,axes,title);
+                if(!baseline){IM_CHECK_GT(horizontal,100);IM_CHECK_GT(vertical,100);IM_CHECK_GT(axes,100);IM_CHECK_GT(title,20);}
+                if(!baseline) {
+                    const auto snapshot=doc->Snapshot();
+                    IM_CHECK(snapshot->pageBackground==doc->view.renderedPageBackground);
+                    const std::string file=light?"JFMX-FIX1-export-light.png":"JFMX-FIX1-export-dark.png";
+                    const auto exported=ExportJFMPlot(snapshot,(std::filesystem::current_path()/file).string(),"png",doc->preview.metrics.Dpi());
+                    IM_CHECK(exported.HasValue());if(!exported)return;
+                    Wait(ctx,[&]{const auto job=JFMPlotExportStatus(*exported);return job && (job->status==JobStatus::Completed || job->status==JobStatus::Failed);});
+                    IM_CHECK_EQ(int(JFMPlotExportStatus(*exported)->status),int(JobStatus::Completed));
+                    IM_CHECK(std::filesystem::file_size(file)>1000);
+                }
+            }
+            if(testNumber==2 && !baseline) {
+                const auto toggle=Item(ctx,"###Figure legend");IM_CHECK_NE(toggle,0u);
+                ctx->ItemCheck(toggle);ctx->Yield(3);IM_CHECK(doc->Snapshot()->spec.legend.visible);
+                ctx->ItemUncheck(toggle);ctx->Yield(3);IM_CHECK(!doc->Snapshot()->spec.legend.visible);
+            }
+        }
+        ImGui::GetStyle()=savedStyle;
+    });
+    add("JFMX-FIX3_RunDocuments",[f](ImGuiTestContext* ctx) {
+        f->Select(247);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx,false,true);if(ctx->IsError())return;
+        const auto result=f->store->GetMonteCarloResult(f->RefId());
+        f->Show(ctx,"Monte Carlo");Click(ctx,"Open result documents");ctx->Yield(6);
+        for(const auto& entry:f->app.GetEditorLayer().PanelsForTesting())if(auto panel=std::dynamic_pointer_cast<MonteCarloScatterPanel>(entry.panel);panel && JFMPlotSessionTestAccess::RunResult(*panel)==result) {
+            const int kind=JFMPlotSessionTestAccess::RunKind(*panel);const std::string prefix=kind==0?"Curves":kind==1?"Scatter":"Summary";
+            IM_CHECK(panel->GetTitle().starts_with(prefix+" / Run "));
+            IM_CHECK(panel->GetState().longName.find(JFMPlotSessionTestAccess::RunId(*panel))!=std::string::npos);
+            auto* w=ImGui::FindWindowByName(panel->ImGuiName().c_str());IM_CHECK(w!=nullptr);if(!w)continue;
+            ctx->WindowFocus(w->ID);ctx->Yield(6);
+            IM_CHECK_GE(w->InnerRect.GetHeight(),430.f);
+            ctx->CaptureReset();ctx->CaptureArgs->InCaptureRect=w->Rect();ImGuiCaptureImageBuf captured;
+            ctx->CaptureArgs->InOutputImageBuf=&captured;const bool ok=ctx->CaptureScreenshot();ctx->CaptureArgs->InOutputImageBuf=nullptr;
+            IM_CHECK(ok);if(ok)IM_CHECK(captured.SaveFile(("JFMX-FIX3-"+prefix+".png").c_str()));
+            if(kind==0)IM_CHECK(!JFMPlotSessionTestAccess::RunDocument(*panel)->Snapshot()->spec.legend.visible);
+            if(kind==1 && ok) {
+                int points=0;
+                for(int y=200;y<captured.Height-30;++y)for(int x=20;x<int(captured.Width*.6f);++x) {
+                    const auto pixel=captured.Data[y*captured.Width+x];const int r=pixel&255,g=(pixel>>8)&255,b=(pixel>>16)&255;
+                    if(std::max({r,g,b})-std::min({r,g,b})>25 && std::max({r,g,b})>80)++points;
+                }
+                ctx->LogInfo("scatter data pixels: %d",points);IM_CHECK_GT(points,5);
+            }
+        }
+    });
+    add("JFMX-FIX4_CampaignLayout",[f](ImGuiTestContext* ctx) {
+        f->Select(247);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx,false,true);if(ctx->IsError())return;
+        Ref<EditorWindow> panel;
+        for(const auto& entry:f->app.GetEditorLayer().PanelsForTesting())if(auto p=std::dynamic_pointer_cast<EditorWindow>(entry.panel);p && p->GetTitle()=="Campaigns")panel=p;
+        IM_CHECK(panel!=nullptr);if(!panel)return;
+        ctx->MenuClick("//##MainMenuBar/View/Campaigns");ctx->Yield(6);
+        auto* w=ImGui::FindWindowByName(panel->ImGuiName().c_str());IM_CHECK(w!=nullptr);if(!w)return;
+        ctx->WindowFocus(w->ID);ctx->Yield(3);IM_CHECK_GE(w->Size.x,760.f);
+        ctx->CaptureReset();ctx->CaptureArgs->InCaptureRect=w->Rect();ImGuiCaptureImageBuf captured;
+        ctx->CaptureArgs->InOutputImageBuf=&captured;const bool ok=ctx->CaptureScreenshot();ctx->CaptureArgs->InOutputImageBuf=nullptr;
+        IM_CHECK(ok);if(ok)IM_CHECK(captured.SaveFile("JFMX-FIX4-Campaigns.png"));
+        auto state=panel->GetState();state.width=815;state.height=640;panel->ApplyState(state);ctx->Yield(4);
+        auto workspace=f->app.GetEditorLayer().GetWindows();const auto layout=workspace->CaptureLayout();
+        IM_CHECK(workspace->LoadLayout(layout).HasValue());ctx->Yield(4);
+        IM_CHECK_EQ(panel->GetState().width,815.f);
+    });
+    add("JFMX-FIX5_CancelRunningCell",[f](ImGuiTestContext* ctx) {
+        auto commands=f->app.GetEditorLayer().GetServices().commandRegistry.lock();IM_CHECK(commands!=nullptr);if(!commands)return;
+        const auto call=[&](JFMCampaignRequest r) {
+            r.project=f->project;auto response=CreateRef<JFMCampaignResponse>();CommandContext context;
+            context.Set("request",std::move(r));context.Set("response",response);
+            const auto outcome=commands->Execute(CommandID{JFMCampaignCommandId},std::move(context));
+            if(!outcome)throw std::runtime_error(outcome.Error().technicalDetails);return response;
+        };
+        struct Barrier {std::atomic<bool> reached=false;std::promise<void> release;std::shared_future<void> ready=release.get_future().share();};
+        auto barrier=std::make_shared<Barrier>();
+        struct Cleanup {std::shared_ptr<Barrier> b;bool released=false;~Cleanup(){SetJFMCampaignRunningTestHook({});if(!released)b->release.set_value();}} cleanup{barrier};
+        SetJFMCampaignRunningTestHook([barrier](const JFMRunRecord& run) {
+            if(run.input->settings.monteCarloSeed==42 && run.durable==7) {barrier->reached=true;barrier->ready.wait_for(std::chrono::seconds(90));}
+        });
+        f->Select(330);JFMCampaignRequest create;auto& d=create.definition;
+        d.curves={f->id};d.models={{"SD-0",{}}};d.noisePercent={1};d.sampleCounts={28};d.seeds={42,43};d.chunkSize=7;
+        d.settings=f->settings->GetSnapshot().fitMonteCarlo;d.settings.fitMaxIterations=30;d.settings.monteCarloMaxIterations=30;
+        d.output=JFMCampaignOutput::ParameterSamples;
+        const auto plan=call(std::move(create));IM_CHECK(plan->plan!=nullptr);if(!plan->plan)return;
+        JFMCampaignRequest submit;submit.operation=JFMCampaignOperation::Submit;submit.campaignId=plan->campaignId;
+        const auto submitted=call(std::move(submit));IM_CHECK_EQ(submitted->runIds.size(),2u);if(submitted->runIds.size()!=2)return;
+        Wait(ctx,[&]{return barrier->reached.load();});if(ctx->IsError())return;
+        const auto first=submitted->runIds[0],other=submitted->runIds[1];const auto running=f->store->FindAnalysisRun(f->project,first);
+        IM_CHECK_EQ(int(running->status),int(JFMRunStatus::Sampling));IM_CHECK_EQ(running->durable,7);
+        const auto jobs=f->app.GetJobSystemHandle().lock();IM_CHECK_EQ(int(jobs->GetJob(running->jobId)->status),int(JobStatus::Running));
+        Wait(ctx,[&]{return f->store->FindAnalysisRun(f->project,other)->status==JFMRunStatus::Completed;});
+        JFMCampaignRequest cancel;cancel.operation=JFMCampaignOperation::Cancel;cancel.runIds={first};call(std::move(cancel));
+        SetJFMCampaignRunningTestHook({});barrier->release.set_value();cleanup.released=true;
+        Wait(ctx,[&]{return JFMRunFinished(f->store->FindAnalysisRun(f->project,first)->status);});
+        const auto stopped=f->store->FindAnalysisRun(f->project,first);IM_CHECK_EQ(int(stopped->status),int(JFMRunStatus::Cancelled));
+        IM_CHECK_EQ(stopped->durable,7);IM_CHECK_EQ(stopped->chunks.size(),1u);IM_CHECK(ReadJFMCampaignChunk(stopped->chunks.front()).HasValue());
+        JFMCampaignRequest resume;resume.operation=JFMCampaignOperation::Resume;resume.runIds={first};call(std::move(resume));
+        Wait(ctx,[&]{return JFMRunFinished(f->store->FindAnalysisRun(f->project,first)->status);});
+        const auto resumed=f->store->FindAnalysisRun(f->project,first);IM_CHECK_EQ(int(resumed->status),int(JFMRunStatus::Completed));
+        IM_CHECK_EQ(resumed->durable,28);IM_CHECK_EQ(resumed->attemptId,stopped->attemptId);IM_CHECK_EQ(resumed->chunks.front().contentHash,stopped->chunks.front().contentHash);
+        IM_CHECK_EQ(int(f->store->FindAnalysisRun(f->project,other)->status),int(JFMRunStatus::Completed));
+    });
     add("JFMX-LEG1_EmbeddedColumn",[f](ImGuiTestContext* ctx) {
         f->store->SetSelectedCharacteristics(f->project,f->ids,f->ids.front());
         f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");ctx->Yield(5);

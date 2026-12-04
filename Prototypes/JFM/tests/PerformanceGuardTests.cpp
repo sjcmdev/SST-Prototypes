@@ -37,7 +37,7 @@ TEST(PerformanceGuard, MonteCarlo512FrameBudget_F32) {
         const auto source=ActiveGraphExportSource();
         ASSERT_TRUE(source.snapshot);
         const auto snapshot=CaptureGraphExport(source,sst::ui::plot::ExportOptions{});
-        EXPECT_EQ(snapshot->series.size(),513u);
+        EXPECT_EQ(snapshot->series.size(),1025u);
         EXPECT_EQ(snapshot->series.front().x.size(),1000u);
     }
     ResetGraphExportUi();

@@ -139,9 +139,10 @@ namespace SST::Prototypes::JFM
             std::vector<double> absolute;
             if(options.semiLog) {absolute.assign(y,y+n);for(auto& value:absolute)value=std::abs(value);y=absolute.data();}
             doc.SetSeries({label,{x.data(),y,n},sst::ui::plot::SeriesKind::Line,sst::ui::plot::FromImPlotStyle(style)},options.semiLog);
-        },256,&cache);
+        },0,&cache);
         const auto units=JFMMeasurementUnits(&info);
         sst::ui::plot::PlotSpec spec;spec.x.label="Voltage";spec.x.unit=units[0];spec.y.label="Current";spec.y.unit=units[1];
+        spec.legend.visible=false;
         spec.y.scale=options.semiLog?sst::ui::plot::AxisScale::Log10:sst::ui::plot::AxisScale::Linear;
         doc.EndFrame(spec);
     }
@@ -255,9 +256,6 @@ namespace SST::Prototypes::JFM
 			if (sampleCount == 0)
 				continue;
 			options.iteration = std::clamp(options.iteration, 0, static_cast<int>(sampleCount - 1));
-            const auto previewCount=std::min(sampleCount,std::size_t{256});
-            if (!options.singleIteration && previewCount<sampleCount)
-                ImGui::TextDisabled("Preview: %zu / %zu evenly spaced samples. Use Single iteration to inspect any sample.",previewCount,sampleCount);
 			if (options.singleIteration)
 			{
 				ImGui::SetNextItemWidth(-1.0f);
@@ -284,7 +282,7 @@ namespace SST::Prototypes::JFM
                 const auto iteration=options.singleIteration?options.iteration:-1;
                 if(cache.result.lock()!=result || cache.model!=model || cache.temperatureK!=*record->info.temperatureK || cache.iteration!=iteration)
                     cache={result,model,*record->info.temperatureK,iteration};
-                VisitCurves(*result,record->info,options,previous,PlotCurrent,256,&cache);
+                VisitCurves(*result,record->info,options,previous,PlotCurrent,0,&cache);
                 const auto document=ExportDocument(ref.project);
                 auto source=EngineGraphExportSource(document->engine,document->graph);
                 source.clearView=[owner=WeakRef<int>(m_Lifetime),this] {
@@ -292,7 +290,7 @@ namespace SST::Prototypes::JFM
                     (void)ClearProjectViewSettings();
                 };
                 const auto data=[result,info=record->info,options](std::array<double,2> size) {
-                    return JFMMonteCarloCurvesSnapshot(*result,info,options,size,256);
+                    return JFMMonteCarloCurvesSnapshot(*result,info,options,size,0);
                 };
                 NativeGraphContext(title.c_str(),view,std::move(source),data);
 				EndNativeGraphScene(view);

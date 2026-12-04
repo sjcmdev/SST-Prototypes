@@ -11,6 +11,12 @@
 #include <ctime>
 
 namespace SST::Prototypes::JFM {
+#ifdef SST_GUI_TESTS
+namespace { std::mutex testHookMutex;std::function<void(const JFMRunRecord&)> runningTestHook; }
+void SetJFMCampaignRunningTestHook(std::function<void(const JFMRunRecord&)> hook) {
+    std::scoped_lock lock(testHookMutex);runningTestHook=std::move(hook);
+}
+#endif
 namespace {
 std::mutex campaignCommitMutex;
 bool ValidCampaignBackend(const JFMRunInput& input) {
@@ -173,6 +179,11 @@ public:
                 if(run->durable==run->input->settings.monteCarloSamples)break;
                 const int first=run->durable,count=std::min(run->chunkSize,run->input->settings.monteCarloSamples-first);
                 Stage(context,JFMRunStatus::Sampling);Update([&](auto& r){r.running=count;});
+#ifdef SST_GUI_TESTS
+                std::function<void(const JFMRunRecord&)> hook;
+                {std::scoped_lock lock(testHookMutex);hook=runningTestHook;}
+                if(hook)hook(*store->FindAnalysisRun(project,runId));
+#endif
                 JobContext work([&](float done,float total){
                     const int sampled=total>0?static_cast<int>(count*done/total):0;
                     context.SetProgress(float(first+sampled),float(run->input->settings.monteCarloSamples)+1);

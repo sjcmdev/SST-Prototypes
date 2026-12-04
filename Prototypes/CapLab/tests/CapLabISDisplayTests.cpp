@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <imgui_internal.h>
 #include "Presentation/CircuitDisplay.hpp"
 #include "Presentation/CapLabISPlot.hpp"
 #include <limits>
@@ -119,7 +120,11 @@ TEST(CapLabISDisplay, SharedInteractiveEditorKeepsNyquistScaleAndFillsContentAtU
             const auto actual=SST::Prototypes::CapLab::RenderISPlot("Nyquist shared",spec,&series,1,state,preview.size,&editor,preview.metrics);
             EXPECT_NEAR(actual.xPixelsPerOhm,actual.yPixelsPerOhm,actual.xPixelsPerOhm*.01) << "scale " << scale << " frame " << frame;
             const auto* plot=ImPlot::GetPlot("Nyquist shared"); ASSERT_NE(plot,nullptr);
-            EXPECT_GE(plot->FrameRect.GetWidth(),available.x*.9f); EXPECT_GE(plot->FrameRect.GetHeight(),available.y*.9f);
+            float curvesWidth=0;
+            for(const auto* window:GImGui->Windows)
+                if(window->Active && window->ParentWindow==ImGui::GetCurrentWindow() && std::string_view(window->Name).find("##plot-curves-column")!=std::string_view::npos)curvesWidth=window->Size.x;
+            EXPECT_GT(curvesWidth,0);
+            EXPECT_GE(plot->FrameRect.GetWidth()+curvesWidth,available.x*.9f); EXPECT_GE(plot->FrameRect.GetHeight(),available.y*.9f);
             ImGui::End(); ImGui::Render();
         }
     }

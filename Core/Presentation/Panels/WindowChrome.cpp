@@ -291,6 +291,7 @@ namespace SST
             (GImGui->ActiveId == 0 || GImGui->ActiveId == window->TabId);
         const bool titleHovered = title.Contains(ImGui::GetMousePos()) &&
             (dockTabHovered || ImGui::GetHoveredID() == window->TabId || ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows));
+        if(titleHovered && !m_State.longName.empty())ImGui::SetTooltip("%s",m_State.longName.c_str());
         // Overlapping tabs otherwise require a hover frame before a fast move-and-click.
         if (dockTabHovered && titleHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
             if (auto *bar = window->DockNode->TabBar)

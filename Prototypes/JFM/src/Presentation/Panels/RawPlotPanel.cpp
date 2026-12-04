@@ -767,20 +767,22 @@ namespace SST::Prototypes::JFM
 
 			int scale = static_cast<int>(area.scale);
 			ImGui::SameLine();
-			ImGui::RadioButton("Linear", &scale, static_cast<int>(PlotScale::Linear));
+			ImGui::TextUnformatted("Linear");ImGui::SameLine();
+			ImGui::RadioButton("##linear", &scale, static_cast<int>(PlotScale::Linear));
 			ImGui::SameLine();
-			ImGui::RadioButton("Semi-log", &scale, static_cast<int>(PlotScale::SemiLog));
+			ImGui::TextUnformatted("Semi-log");ImGui::SameLine();
+			ImGui::RadioButton("##semi-log", &scale, static_cast<int>(PlotScale::SemiLog));
 			area.scale = static_cast<PlotScale>(scale);
-			ImGui::SameLine();
-			sst::ui::widgets::Checkbox("Auto fit", &area.autoFit);
-            sst::ui::widgets::Checkbox("Show only active",&area.showOnlyActive);
-			ImGui::SameLine();
-			ImGui::SetNextItemWidth(140.0f);
-			sst::ui::widgets::Float("Scroll out", &area.fitPadding, .01f, 0.0f, 0.5f, "%.2f");
-			ImGui::SameLine();
-			sst::ui::widgets::Checkbox("Figure legend", &area.showLegend);
-			ImGui::SameLine();
-			sst::ui::widgets::Checkbox("Curves / Legend", &area.document->view.curvesColumn);
+            if(ImGui::BeginTable("##plot-options",5,ImGuiTableFlags_SizingStretchSame)) {
+                const float labelWidth=sst::ui::widgets::LabelColumnWidth();sst::ui::widgets::LabelColumnWidth()=125;
+                ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Auto fit", &area.autoFit);
+                ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Show only active",&area.showOnlyActive);
+                ImGui::TableNextColumn();sst::ui::widgets::Float("Scroll out", &area.fitPadding, .01f, 0.0f, 0.5f, "%.2f");
+                ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Figure legend", &area.showLegend);
+                ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Curves / Legend", &area.document->view.curvesColumn);
+                sst::ui::widgets::LabelColumnWidth()=labelWidth;
+                ImGui::EndTable();
+            }
 
 
 			if (area.showOnlyActive && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive())

@@ -6,6 +6,10 @@
 
 namespace SST { class CommandRegistry; class JobSystem; }
 namespace SST::Prototypes::JFM {
+#ifdef SST_GUI_TESTS
+// Test barrier at a real running chunk boundary, before taking the storage commit lock.
+void SetJFMCampaignRunningTestHook(std::function<void(const JFMRunRecord&)> hook);
+#endif
 inline constexpr const char* JFMCampaignCommandId="jfm.campaign";
 enum class JFMCampaignOperation { Preview, Create, Submit, Cancel, Resume, PurgeCache };
 struct JFMCampaignRequest {

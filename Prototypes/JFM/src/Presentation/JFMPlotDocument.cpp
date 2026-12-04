@@ -29,7 +29,7 @@ namespace plot=sst::ui::plot;
                 plot::SeriesKind::Scatter, style, options.showSigmaClasses[group] && !x[group].empty()});
         }
         plot::PlotSpec spec; spec.x.label = xLabel; spec.y.label = yLabel;
-        spec.legend.outside = true;spec.padding=options.zoomOut;
+        spec.legend.visible = false;spec.legend.outside = true;spec.padding=options.zoomOut;
         doc.EndFrame(spec);
         auto padded = [&](double lo, double hi) {
             // Physical values can be far below one ampere; never impose an absolute span.

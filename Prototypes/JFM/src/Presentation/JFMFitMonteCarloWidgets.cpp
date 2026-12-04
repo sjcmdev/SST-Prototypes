@@ -326,7 +326,8 @@ namespace SST::Prototypes::JFM
 			options.hasAxisLimits = true;
 			sst::ui::plot::PlotSpec figureSpec;
 			figureSpec.x.label = xLabel;
-			figureSpec.y.label = yLabel;
+            figureSpec.y.label = yLabel;
+            figureSpec.legend.visible = false;
             figureSpec.legend.outside = true;
 			EndPlotDocument(document, figureSpec, "##Covariance");
 		}

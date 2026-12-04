@@ -724,9 +724,13 @@ namespace SST::Prototypes::JFM
         run.characteristic=ref.characteristic;run.name=info.name;run.modelId=mc.modelId;
         run.temperatureK=info.temperatureK;run.columns=info.columns;run.sampleCount=result?int(result->samples.size()):mc.sampleCount;run.result=std::move(result);
         for(int kind=0;kind<3;++kind) {
-            auto panel=CreateRef<MonteCarloScatterPanel>(m_Store,m_Settings,m_EventBus,run.name+" / "+run.runId+" / "+(kind==0?"Curves":kind==1?"Scatter":"Summary"),true);
+            const std::string kindName=kind==0?"Curves":kind==1?"Scatter":"Summary";
+            const auto separator=run.runId.rfind('-');
+            const auto shortRun=separator==std::string::npos?run.runId:run.runId.substr(separator+1);
+            auto panel=CreateRef<MonteCarloScatterPanel>(m_Store,m_Settings,m_EventBus,kindName+" / Run "+shortRun+" / "+run.name,true);
             panel->m_RunView=run;panel->m_RunView->kind=kind;panel->m_RunView->document=CreateRef<JFMPlotDocument>();
-            auto state=panel->GetState();state.dockId=GetState().dockId;panel->ApplyState(state);
+            auto state=panel->GetState();state.longName=kindName+" / "+run.runId+" / "+run.name;
+            state.dockId=GetState().dockId;state.width=1000;state.height=700;panel->ApplyState(state);
             Application::Get().GetEditorLayer().RegisterWindow(panel);
         }
     }
@@ -771,9 +775,15 @@ namespace SST::Prototypes::JFM
         if(run.kind==0) {
             JFMPlotExportControls(*run.document);
             namespace w=sst::ui::widgets;
-            w::Checkbox("Ideal",&run.curves.showIdeal);w::Checkbox("Noisy",&run.curves.showNoisy);w::Checkbox("Fitted",&run.curves.showFitted);
-            w::Checkbox("Show rejected (dimmed)",&run.curves.showRejected);
-            w::Checkbox("Semi-log",&run.curves.semiLog);w::Checkbox("Single iteration",&run.curves.singleIteration);
+            if(ImGui::BeginTable("##curve-options",3,ImGuiTableFlags_SizingStretchSame)) {
+                ImGui::TableNextColumn();w::Checkbox("Ideal",&run.curves.showIdeal);
+                ImGui::TableNextColumn();w::Checkbox("Noisy",&run.curves.showNoisy);
+                ImGui::TableNextColumn();w::Checkbox("Fitted",&run.curves.showFitted);
+                ImGui::TableNextColumn();w::Checkbox("Show rejected (dimmed)",&run.curves.showRejected);
+                ImGui::TableNextColumn();w::Checkbox("Semi-log",&run.curves.semiLog);
+                ImGui::TableNextColumn();w::Checkbox("Single iteration",&run.curves.singleIteration);
+                ImGui::EndTable();
+            }
             if(run.curves.singleIteration)w::Int("Iteration",&run.curves.iteration,1,0,std::max(0,run.sampleCount-1));
             PopulateJFMMonteCarloCurves(*run.document,run.result,info,run.curves,m_RunCurveCache);
             (void)RenderStoredPlotDocument(*run.document);

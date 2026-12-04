@@ -7,6 +7,7 @@
 #include "Core/EventSystem/BusEventSystem/EventBus.hpp"
 #include "Core/Notifications/NotificationEvents.hpp"
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
+#include <sst/ui/Plot/SceneGeometry.hpp>
 #include "Presentation/JFMPlotWidgets.hpp"
 #include "Presentation/JFMProjectSessionLayer.hpp"
 #include "IO/JFMPlotExport.hpp"
@@ -25,6 +26,42 @@ namespace SST::Prototypes::JFM
 {
     namespace pl = sst::plotlab;
     namespace plot = sst::ui::plot;
+    TEST(JFMPlotDocumentTests, SharedRasterPainterRetainsSubpixelScatterMarkers) {
+        auto* gui=ImGui::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={800,600};io.DeltaTime=1.f/60;
+        unsigned char* pixels;int width,height;io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+        ImGui::NewFrame();ImGui::Begin("Subpixel scatter");auto* draw=ImGui::GetWindowDrawList();
+        const auto before=draw->VtxBuffer.Size;
+        PlotGeometry::ImPlotCanvas canvas{*draw,{0,0},13,ImGui::GetFont(),1};
+        canvas.Circle(100,100,.3,{1,0,0,1},{1,0,0,1});
+        EXPECT_GT(draw->VtxBuffer.Size,before);
+        EXPECT_GT((draw->VtxBuffer.back().col>>24)&255,0u);
+        ImGui::End();ImGui::Render();ImGui::DestroyContext(gui);
+    }
+    TEST(JFMPlotDocumentTests, SharedSceneAutomaticForegroundAndExplicitAxisColourSurviveExport) {
+        for(const auto background:{plot::Color{.06f,.06f,.06f,1},plot::Color{.94f,.94f,.94f,1}}) {
+            plot::PlotScene scene;scene.pageBackground=background;scene.title="Plot title";
+            scene.spec.x.label="Voltage";scene.spec.y.label="Current";
+            scene.xTicks={{0,"0",true},{1,"1",true}};scene.yTicks=scene.xTicks;
+            const plot::Color explicitColour{.8f,.2f,.4f,1};scene.spec.x.lineColor=explicitColour;
+            const auto geometry=PlotGeometry::Build(scene,800,600,96,nullptr,true,PlotGeometry::Axes);
+            int captions=0,explicitLines=0;
+            for(const auto& primitive:geometry.primitives) {
+                if(primitive.kind==PlotGeometry::Kind::Text){++captions;EXPECT_EQ(primitive.color,plot::AutomaticForeground(background));}
+                if(primitive.kind==PlotGeometry::Kind::Line && primitive.color==explicitColour)++explicitLines;
+            }
+            EXPECT_GE(captions,7);EXPECT_GT(explicitLines,0);
+        }
+    }
+    TEST(JFMPlotDocumentTests, RunCurvesKeepEverySampleBeyondTheFormerPreviewLimit) {
+        auto result=CreateRef<JFMMonteCarloResult>();result->parameterNames={"I0","A","Rs","Rsh"};
+        result->voltage={0,.1,.2};result->idealCurrent={0,1e-8,2e-8};result->noiseSeed=42;result->noiseAmplitude.assign(3,0.);
+        result->samples.resize(300,{{1e-10,1.5,2.,1e6},0,0,1,true});
+        JFMCharacteristicInfo info;info.temperatureK=300.;JFMPlotDocument doc;JFMMonteCarloCurveCache cache;
+        PopulateJFMMonteCarloCurves(doc,result,info,{},cache);
+        EXPECT_EQ(doc.project.children(doc.layer).size(),601u);
+        EXPECT_EQ(cache.fitted.size(),300u);EXPECT_EQ(cache.noisy.size(),300u);
+        EXPECT_FALSE(std::get<pl::Layer>(doc.project.object(doc.layer).data).spec.legend.visible);
+    }
     TEST(JFMPlotDocumentTests, StoredPlotRendersWithoutMonteCarloPayloadAndSavesCurrentView)
     {
         auto *gui=ImGui::CreateContext();auto *context=ImPlot::CreateContext();
@@ -291,7 +328,7 @@ namespace SST::Prototypes::JFM
         ImPlot::DestroyContext(plot); ImGui::DestroyContext(gui);
     }
 
-    TEST(JFMPlotDocumentTests, LargeMonteCarloCurvesUseBoundedPreview)
+    TEST(JFMPlotDocumentTests, LargeMonteCarloCurvesRenderEverySample)
     {
         auto store = CreateRef<JFMWorkspaceStore>(); auto bus = CreateRef<EventBus>();
         const auto project = store->GetActiveProjectHandle();
@@ -325,13 +362,14 @@ namespace SST::Prototypes::JFM
                 milliseconds[frame] = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
             }
             ASSERT_EQ(plot->Plots.GetBufSize(),1);
-            EXPECT_EQ(plot->Plots.GetByIndex(0)->Items.GetItemCount(),513);
+            EXPECT_GE(plot->Plots.GetByIndex(0)->Items.GetItemCount(),60000);
             EXPECT_EQ(store->GetMonteCarloResult(ref),shared);
             EXPECT_EQ(shared->samples.size(),30000);
             std::printf("MC_CURVES N=30000 frame_ms=%.3f,%.3f,%.3f items=%d vertices=%d\n",
                 milliseconds[0],milliseconds[1],milliseconds[2],plot->Plots.GetByIndex(0)->Items.GetItemCount(),ImGui::GetDrawData()->TotalVtxCount);
             std::sort(std::begin(milliseconds),std::end(milliseconds));
-            EXPECT_LT(milliseconds[1],200.0);
+            // All 60,000 series replace the former 256-sample preview; the 512-draw frame guard stays at 350 ms.
+            EXPECT_LT(milliseconds[1],1000.0);
         }
         ImPlot::DestroyContext(plot); ImGui::DestroyContext(gui);
     }
