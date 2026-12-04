@@ -46,14 +46,14 @@ void CampaignPanel::RenderContent() {
         for(std::size_t i=0;i<m_Seeds.size();++i){ImGui::PushID(static_cast<int>(i));ImGui::DragInt("##seed",&m_Seeds[i],1,0,INT_MAX,"%d",ImGuiSliderFlags_AlwaysClamp);ImGui::PopID();}
         if(ImGui::SmallButton("Add seed"))m_Seeds.push_back(m_Seeds.back()<INT_MAX?m_Seeds.back()+1:0);
         ImGui::SameLine();if(ImGui::SmallButton("Remove seed") && m_Seeds.size()>1)m_Seeds.pop_back();
-        row("Backend");ImGui::TextUnformatted("CPU FP64 (GPU requires matching validation)");
+        row("Backend");ImGui::Combo("##campaign-backend",&m_Backend,"CPU FP64\0GPU FP64 (validated LM 4p/6p)\0");
         row("Output preset");ImGui::TextUnformatted("Summary only");ImGui::SameLine();ImGui::Checkbox("##summary-only",&m_SummaryOnly);
         row("Curve/T set");ImGui::Text("%zu selected",m_Store->GetSelectedCharacteristicIds().size());
         ImGui::EndTable();
     }
     const auto build=[&](JFMCampaignOperation operation){
         JFMCampaignRequest r;r.project=project;r.operation=operation;
-        auto& d=r.definition;d.name=m_Name;d.curves=m_Store->GetSelectedCharacteristicIds();d.settings=m_Settings->GetSnapshot().fitMonteCarlo;
+        auto& d=r.definition;d.backend=m_Backend==1?JFMCampaignBackend::GpuFp64:JFMCampaignBackend::CpuFp64;d.name=m_Name;d.curves=m_Store->GetSelectedCharacteristicIds();d.settings=m_Settings->GetSnapshot().fitMonteCarlo;
         d.type=m_NoiseSensitivity?JFMCampaignType::NoiseSensitivity:JFMCampaignType::MeasurementBootstrap;
         d.output=m_SummaryOnly?JFMCampaignOutput::SummaryOnly:JFMCampaignOutput::ParameterSamples;
         const auto& models=PrefitModels;
@@ -83,7 +83,7 @@ void CampaignPanel::RenderContent() {
         const bool frozen=std::any_of(snapshot.campaigns.begin(),snapshot.campaigns.end(),[&](const auto& c){return c->definition.id==m_Preview->definition.id;});
         std::uint64_t draws=0,bytes=0;
         for(const auto& c:m_Preview->cells){draws+=c.input->settings.monteCarloSamples;bytes+=c.input->settings.monteCarloSamples*(JFMModelParameterNames(c.input->characteristic.info.prefit->modelId).size()+15)*sizeof(double);}
-        ImGui::Text("%zu cells | %llu new draws | C1: no prefix reuse",m_Preview->cells.size(),static_cast<unsigned long long>(draws));
+        ImGui::Text("%s | %zu cells | %llu new draws | C1: no prefix reuse",m_Preview->definition.backend==JFMCampaignBackend::GpuFp64?"GPU FP64":"CPU FP64",m_Preview->cells.size(),static_cast<unsigned long long>(draws));
         ImGui::Text("%zu point fits before reuse | sample table <= %.2f MiB uncompressed",m_Preview->cells.size(),double(bytes)/(1024*1024));
         if(ImGui::Button("Select all cells"))for(const auto& c:m_Preview->cells)m_SelectedCells.insert(c.id);
         ImGui::SameLine();if(ImGui::Button("Clear cells"))m_SelectedCells.clear();
@@ -116,14 +116,16 @@ void CampaignPanel::RenderContent() {
         JFMCampaignRequest r;r.operation=JFMCampaignOperation::Cancel;r.project=project;r.runIds.assign(m_SelectedRuns.begin(),m_SelectedRuns.end());
         if(Execute(std::move(r)))m_Status="Cancellation requested; committed cells are retained.";
     }ImGui::EndDisabled();
-    if(ImGui::BeginTable("##campaign-runs",6,ImGuiTableFlags_Borders|ImGuiTableFlags_RowBg|ImGuiTableFlags_ScrollY|ImGuiTableFlags_ScrollX|ImGuiTableFlags_Resizable|ImGuiTableFlags_SizingFixedFit,ImVec2(0,220))) {
+    const float available=ImGui::GetContentRegionAvail().y;
+    const float historyHeight=available>=2.f*ImGui::GetFrameHeightWithSpacing()?std::min(220.f,available-ImGui::GetTextLineHeightWithSpacing()):220.f;
+    if(ImGui::BeginTable("##campaign-runs",6,ImGuiTableFlags_Borders|ImGuiTableFlags_RowBg|ImGuiTableFlags_ScrollY|ImGuiTableFlags_ScrollX|ImGuiTableFlags_Resizable|ImGuiTableFlags_SizingFixedFit,ImVec2(0,historyHeight))) {
         for(const auto* col:{"Run / model","Selected","State","Attempted / N","Durable","Point fit"})ImGui::TableSetupColumn(col);
         ImGui::TableHeadersRow();
         for(auto it=snapshot.analysisRuns.rbegin();it!=snapshot.analysisRuns.rend();++it) {
             const auto& r=**it;ImGui::PushID(r.id.c_str());ImGui::TableNextRow();ImGui::TableNextColumn();
             ImGui::Text("%s / %s / %.3f %%",r.input->characteristic.info.name.c_str(),r.input->characteristic.info.prefit->modelId.c_str(),r.input->settings.monteCarloNoisePercent);
             if(ImGui::IsItemHovered())ImGui::SetTooltip("Run: %s\nAttempt: %s\nWork: %s\nModel: %s\nNoise: %.3f %%\n%s\n%s",r.id.c_str(),r.attemptId.c_str(),r.workId.c_str(),r.input->characteristic.info.prefit->modelId.c_str(),r.input->settings.monteCarloNoisePercent,r.error.c_str(),r.summary.sampleSaveError.c_str());
-            ImGui::TextUnformatted(r.id.c_str());
+            ImGui::Text("%s [%s]",r.id.c_str(),r.input->settings.preferGpu?"GPU FP64":"CPU FP64");
             ImGui::BeginDisabled(!r.result && !r.chunk.committed && r.status!=JFMRunStatus::Completed);
             if(ImGui::SmallButton("Open result documents")) {
                 for(const auto& window:Application::Get().GetEditorLayer().GetWindows()->Windows())

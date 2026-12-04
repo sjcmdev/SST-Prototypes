@@ -283,6 +283,8 @@ TEST(JFMCampaignTests, PythonBoundaryUsesCoreQueueAndMatchesTypedCpuSamples) {
     }
     {auto invalid=request;invalid["curve_ids"]={1.5};EXPECT_FALSE(RunJFMCampaignRequest(invalid).at("ok"));}
     const auto created=RunJFMCampaignRequest(request);ASSERT_TRUE(created.at("ok"))<<created.dump();
+    auto gpuRequest=request;gpuRequest["backend"]="gpu_fp64";
+    EXPECT_TRUE(RunJFMCampaignRequest(gpuRequest).at("ok"));
     const auto project=created.at("project_id");const auto campaign=created.at("campaign_id");
     const auto queued=RunJFMCampaignRequest({{"operation","submit"},{"project_id",project},{"campaign_id",campaign}});ASSERT_TRUE(queued.at("ok"))<<queued.dump();
     const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(30);nlohmann::json status;
@@ -298,5 +300,32 @@ TEST(JFMCampaignTests, PythonBoundaryUsesCoreQueueAndMatchesTypedCpuSamples) {
     ASSERT_EQ(result.at("samples").size(),mc->result.samples.size());
     for(std::size_t i=0;i<mc->result.samples.size();++i)EXPECT_EQ(result.at("samples")[i].at("parameters").get<std::vector<double>>(),mc->result.samples[i].parameters);
     auto invalid=RunJFMCampaignRequest({{"operation","cancel"},{"project_id",project},{"run_ids",{"absent"}}});EXPECT_FALSE(invalid.at("ok"));
+}
+}
+
+namespace SST::Prototypes::JFM {
+TEST(JFMCampaignTests, GpuFp64ValidationIsFrozenAndSurvivesManifestRoundtrip) {
+    auto curve=Curve();curve.info.metadata[JFMCampaignGpuValidationKey]="untrusted imported annotation";
+    auto d=Definition();d.backend=JFMCampaignBackend::GpuFp64;
+    auto plan=PlanJFMCampaign(d,{curve});ASSERT_TRUE(plan);
+    const auto& input=*plan->cells.front().input;
+    EXPECT_TRUE(input.settings.preferGpu);EXPECT_FALSE(input.settings.useCpuWithGpu);
+    EXPECT_EQ(input.characteristic.info.metadata.at(JFMCampaignGpuValidationKey),JFMCampaignGpuValidationRecord);
+    auto store=CreateRef<JFMWorkspaceStore>();const auto p=store->CreateTransientProject("GPU validation record");
+    ASSERT_TRUE(store->AddCampaign(p,CreateRef<const JFMCampaign>(*plan)));
+    auto run=CreateRef<JFMRunRecord>();run->id="gpu-validation-run";run->cellId=plan->cells.front().id;
+    run->campaignId=plan->definition.id;run->input=plan->cells.front().input;
+    ASSERT_TRUE(store->AppendAnalysisRun(p,run));
+    const auto yaml=JFMProjectYamlSerializer::Serialize(store->GetProjectSnapshot(p));ASSERT_TRUE(yaml);
+    const auto restored=JFMProjectYamlSerializer::Deserialize(*yaml);ASSERT_TRUE(restored);
+    ASSERT_EQ(restored->analysisRuns.size(),1);
+    EXPECT_EQ(restored->analysisRuns.front()->input->characteristic.info.metadata.at(JFMCampaignGpuValidationKey),JFMCampaignGpuValidationRecord);
+    d.backend=JFMCampaignBackend::CpuFp64;plan=PlanJFMCampaign(d,{curve});ASSERT_TRUE(plan);
+    EXPECT_FALSE(plan->cells.front().input->settings.preferGpu);
+    EXPECT_FALSE(plan->cells.front().input->characteristic.info.metadata.contains(JFMCampaignGpuValidationKey));
+    d.backend=JFMCampaignBackend::GpuFp64;d.models={{"SD-RsRsh-alpha-Rsh2",{}}};EXPECT_TRUE(PlanJFMCampaign(d,{curve}));
+    d.models={{"SD-RsRsh-alpha-Rsh2-I_ph",{}}};EXPECT_FALSE(PlanJFMCampaign(d,{curve}));
+    d.models={{"SD-Rs",{}}};EXPECT_FALSE(PlanJFMCampaign(d,{curve}));
+    d.models={{"SD-RsRsh",{}}};d.settings.fitMethod="nm";EXPECT_FALSE(PlanJFMCampaign(d,{curve}));
 }
 }

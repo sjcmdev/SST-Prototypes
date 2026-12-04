@@ -87,6 +87,8 @@ public:
             Stage(context,JFMRunStatus::Sampling);
             auto mc=RunJFMMonteCarlo(record,prefit,point,run->input->settings,&work);
             if(!mc) throw OperationException(mc.Error());
+            if(run->input->settings.preferGpu && (mc->state.backend!="cuda" || std::any_of(mc->result.samples.begin(),mc->result.samples.end(),[](const auto& s){return !s.usedGpu;})))
+                throw std::runtime_error("Campaign GPU FP64 did not complete entirely on CUDA; CPU fallback is not a GPU campaign result.");
             work.ThrowIfCancellationRequested();
             auto samples=CreateRef<const JFMMonteCarloResult>(std::move(mc->result));
             Update([&](auto& r){r.summary=mc->state;r.result=samples;r.attempted=static_cast<int>(samples->samples.size());});
@@ -160,12 +162,25 @@ public:
         const auto found=std::find_if(project.campaigns.begin(),project.campaigns.end(),[&](const auto& c){return c->definition.id==request->campaignId;});
         if(found==project.campaigns.end()) return invalid("Unknown campaign_id.");
         if((*found)->definition.type==JFMCampaignType::KnownTruthClosure) return invalid("KnownTruthClosure execution requires C3.");
-        if((*found)->definition.backend!=JFMCampaignBackend::CpuFp64)return invalid("GPU FP64 campaign execution requires matching validation; freeze a CPU FP64 campaign.");
+        const bool gpu=(*found)->definition.backend==JFMCampaignBackend::GpuFp64;
+        if(!gpu && (*found)->definition.backend!=JFMCampaignBackend::CpuFp64)return invalid("Unsupported campaign backend.");
+        if(gpu) {
+            std::string message;
+            if(!JFMGpuAvailable(&message))return invalid("Campaign GPU FP64 is unavailable: "+message);
+        }
         for(const auto& cell:(*found)->cells) {
-            if(!cell.input || !cell.input->characteristic.data) return invalid("Frozen input sidecar is missing; restore it before submitting.");
+            if(!cell.input || !cell.input->characteristic.data || !cell.input->characteristic.info.prefit) return invalid("Frozen input data or prefit policy is missing; restore it before submitting.");
             if(cell.input->solverPolicy!=JFMCampaignPointPolicy || cell.input->rngContract!=JFMCampaignRngContract
-                || cell.input->settings.preferGpu || cell.input->settings.saveSamples)
-                return invalid("Freeze a new CPU FP64 campaign from this curve set to rerun its historical execution recipe.");
+                || cell.input->settings.preferGpu!=gpu || cell.input->settings.useCpuWithGpu || cell.input->settings.saveSamples)
+                return invalid("Freeze a new campaign from this curve set to rerun its historical execution recipe.");
+            if(gpu) {
+                const auto& metadata=cell.input->characteristic.info.metadata;
+                const auto validation=metadata.find(JFMCampaignGpuValidationKey);
+                const auto& model=cell.input->characteristic.info.prefit->modelId;
+                if(validation==metadata.end() || validation->second!=JFMCampaignGpuValidationRecord || cell.input->settings.fitMethod!="lm"
+                    || (model!="SD-RsRsh" && model!="SD-RsRsh-alpha-Rsh2"))
+                    return invalid("Freeze a new GPU FP64 campaign with the current matching validation record.");
+            }
             if(cell.input->buildIdentity!=JFMCampaignBuildIdentity()) return invalid("Frozen plan belongs to another executable build. Create a new campaign revision; cross-build resume requires C2.");
         }
         for(const auto& id:request->cellIds)
