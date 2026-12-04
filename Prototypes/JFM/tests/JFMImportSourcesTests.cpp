@@ -117,3 +117,35 @@ TEST(JFMNativeDat, TsvUsesTheNativeReaderAndPreservesScapsTemperature) {
     EXPECT_TRUE(imported->characteristics[0].data.currentDensity.empty());
     EXPECT_EQ(imported->characteristics[0].data.current,(std::vector<double>{-.03,-.029,-.028}));
 }
+
+TEST(JFMNativeDat, BoundedPreviewDoesNotReadMalformedTailAndReviewIsRecorded) {
+    using namespace SST;using namespace SST::Prototypes::JFM;
+    const Path path=Path::FromResolved(FileSystem::TempDirectoryPath()/"plimp3_T280.dat");
+    struct Cleanup {Path p;~Cleanup(){FileSystem::Remove(p.Native());}} cleanup{path};
+    std::string text="# T = 290 K\n",error;
+    for(int i=0;i<20000;++i)text+=std::to_string(i)+" 1\n";
+    text+="broken tail\n";ASSERT_TRUE(TextFileIO::Save(path,text,error));
+    JFMPythonImportBridge bridge(Path{});JFMImportOptions options;options.seriesLayout="single";
+    auto sample=bridge.PreviewFile(path,options);ASSERT_TRUE(sample)<<sample.Error().technicalDetails;
+    ASSERT_EQ(sample->characteristics.size(),1);EXPECT_EQ(sample->characteristics[0].data.voltage.size(),512);
+    EXPECT_EQ(sample->characteristics[0].info.importMetadata.front().status,sst::plotlab::MetadataStatus::Conflict);
+    EXPECT_FALSE(bridge.ImportFiles({path},options,{}));
+    ASSERT_TRUE(TextFileIO::Save(path,"# T = 290 K\n0 1\n1 2\n",error));
+    EXPECT_FALSE(bridge.ImportFiles({path},options,{}));
+    options.measurementProfile=sst::plotlab::ImportRecipe{};
+    options.measurementProfile->resolutions.push_back({path.Utf8(),"temperature_K","jfm.header_temperature/header","Reviewed instrument header",{}});
+    auto accepted=bridge.ImportFiles({path},options,{});ASSERT_TRUE(accepted)<<accepted.Error().technicalDetails;
+    EXPECT_EQ(accepted->characteristics[0].info.temperatureK,290);
+    EXPECT_EQ(accepted->characteristics[0].info.importMetadata.front().resolution,"Reviewed instrument header");
+}
+TEST(JFMNativeDat, SharedHzbPresetImportsSixteenFilesWithTheirTemperatures) {
+    using namespace SST;using namespace SST::Prototypes::JFM;
+    const char* directory=std::getenv("SST_JFM_GUI_HZB");if(!directory)GTEST_SKIP()<<"Set SST_JFM_GUI_HZB to the original HZB files";
+    std::vector<Path> paths;for(const auto& file:std::filesystem::directory_iterator(directory))if(file.path().extension()==".dat")paths.emplace_back(file.path());
+    JFMImportOptions options;options.measurementProfile=sst::plotlab::hzbImportRecipe();
+    auto result=ImportNativeDat(paths,options,{});ASSERT_TRUE(result)<<result.Error().technicalDetails;
+    ASSERT_EQ(result->characteristics.size(),16);
+    std::vector<double> temperatures;for(const auto& curve:result->characteristics){ASSERT_TRUE(curve.info.temperatureK);temperatures.push_back(*curve.info.temperatureK);EXPECT_EQ(curve.data.voltage.size(),301);EXPECT_EQ(curve.info.importMetadata.size(),3);}
+    std::sort(temperatures.begin(),temperatures.end());
+    EXPECT_EQ(temperatures,(std::vector<double>{181,191,201,209,217,227,237,247,257,267,277,286,296,306,321,330}));
+}

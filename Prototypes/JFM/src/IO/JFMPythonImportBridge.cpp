@@ -21,6 +21,11 @@
 
 namespace SST::Prototypes::JFM
 {
+    StructuredError unsupportedMeasurementProfile() {
+        return {ErrorCategory::Validation,Severity::Error,"Shared metadata profile is unsupported by this parser",
+            "Shared measurement profiles currently require the native DAT adapter.",
+            "Use the existing script/SCAPS parser without a shared profile, or import DAT with the native adapter.","JFMImport","import.unsupported_profile"};
+    }
 	StructuredError makePythonBridgeError(std::string message, std::string details)
 	{
 		return StructuredError{
@@ -120,7 +125,7 @@ namespace SST::Prototypes::JFM
 		const Path &pythonRoot,
 		const std::vector<Path> &paths,
 		const JFMImportOptions &options,
-		const JFMPythonImportBridge::ProgressCallback &progressCallback)
+		const JFMPythonImportBridge::ProgressCallback &progressCallback, bool sampleOnly = false)
 	{
 		if (!ConfigureJFMPythonPaths(pythonRoot))
 			return makePythonBridgeError("Python import failed.", "Could not append pythonRoot to sys.path: " + pythonRoot.Utf8());
@@ -128,6 +133,7 @@ namespace SST::Prototypes::JFM
 		JFMImportBatchResult batch;
 		const std::size_t total = paths.size();
 		nb::dict importOptions = makeImportOptionsDict(options);
+		if (sampleOnly) importOptions["preview_bytes"] = 256 * 1024;
 		for (std::size_t index = 0; index < paths.size(); ++index)
 		{
 			const Path &path = paths[index];
@@ -196,6 +202,26 @@ namespace SST::Prototypes::JFM
 	{
 	}
 
+	Result<JFMImportBatchResult> JFMPythonImportBridge::PreviewFile(const Path &path, const JFMImportOptions &options)
+	{
+		if (CanImportNativeDat({path}, options)) return ImportNativeDat({path}, options, {}, true);
+        if(options.measurementProfile && *options.measurementProfile!=sst::plotlab::ImportRecipe{})return unsupportedMeasurementProfile();
+		if (options.parser == "custom") {
+			JFMImportBatchResult result;
+			result.warnings.push_back("Custom scripts run only during full staging; raw sample shown without executing arbitrary file reads.");
+			return result;
+		}
+#if DS_PYTHON_CAPI_AVAILABLE
+		if (!PythonInterpreter::IsRuntimeInitialized()) return makePythonBridgeError("Python preview unavailable", "Embedded Python runtime is unavailable");
+		PythonGilAcquireScope gil;
+		if (!gil.IsActive()) return makePythonBridgeError("Python preview unavailable", "Unable to acquire Python GIL");
+		try { return importWithPython(m_PythonRoot, {path}, options, {}, true); }
+		catch (const std::exception &error) { return makePythonBridgeError("Python preview failed", error.what()); }
+#else
+		return makePythonBridgeError("Python preview unavailable", "Embedded Python is unavailable");
+#endif
+	}
+
 	bool JFMPythonImportBridge::IsAvailable()
 	{
 #if DS_PYTHON_CAPI_AVAILABLE
@@ -214,6 +240,7 @@ namespace SST::Prototypes::JFM
             return StructuredError{ErrorCategory::IO, Severity::Error, "Source file missing", path.Utf8(),
                 "Restore the source file at this path or reimport the curve from its new location.", "JFMImport", "jfm.import.source_missing"};
         if (CanImportNativeDat(paths, options)) return ImportNativeDat(paths, options, progressCallback);
+        if(options.measurementProfile && *options.measurementProfile!=sst::plotlab::ImportRecipe{})return unsupportedMeasurementProfile();
 #if DS_PYTHON_CAPI_AVAILABLE
 
 		if (m_PythonRoot.Empty() || !FileSystem::Exists(m_PythonRoot.Native()))

@@ -18,7 +18,7 @@ TEST(CapLabSources, ReplaceAndUndoKeepIdentityAndRejectStaleDiff) {
     const auto before=Json::parse(Serialize(state.Document().project));
     const auto id=state.Document().project.sweeps[0].id;
     auto draft=state.EditSnapshot(); state.sourceDiff=ReplaceMeasurement(draft,id,SourcePreview());
-    state.sourceDiff["import_preview"]=SourcePreview(); state.sourceDraft=draft; state.sourceRevision=state.Document().revision;
+    state.sourceImported=ImportDataFromJson(SourcePreview()); state.sourceDraft=draft; state.sourceRevision=state.Document().revision;
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.accept_source"}));
     ASSERT_EQ(state.Document().project.measurements.size(),1);
     EXPECT_EQ(state.Document().project.measurements[0].at("id"),id);
@@ -47,7 +47,8 @@ TEST(CapLabSources, RelinkKeepsTypedAnalysisSnapshotsFreshAndSharesValues) {
     AppendAnalysis(p,SimulateIS(measurement,circuit,{{"temperature_K",200.},{"bias_V",0.}},context));
     const auto aid=p.analyses[0].at("id").get<pl::Id>();
     const auto column=p.analysisInputs.at(aid)[0].columns[0];
-    RelinkSource(p,mid,{{"source","moved/cf_100K_7.dat"},{"sha256",SourceMetadata(p,mid).at("sha256")}});
+    ImportData moved;moved.metadata={{"source","moved/cf_100K_7.dat"},{"sha256",SourceMetadata(p,mid).at("sha256")}};
+    RelinkSource(p,mid,moved);
     RefreshAnalyses(p);
     EXPECT_EQ(p.analyses[0].at("status"),"valid");
     EXPECT_EQ(p.analysisInputs.at(aid)[0].metadata.at("source"),"moved/cf_100K_7.dat");
@@ -62,7 +63,7 @@ TEST(CapLabSources, ImportAndSourceDiffRequireSeparateMetadataConfirmation) {
     auto preview=SourcePreview();
     preview["samples"][0]["measurements"][0]["metadata_conflicts"]=Json::array({{{"field","temperature_K"},{"header",200},{"candidate",300}}});
     auto draft=state.EditSnapshot(); state.sourceDiff=ReplaceMeasurement(draft,draft.sweeps[0].id,preview);
-    state.sourceDiff["import_preview"]=preview; state.sourceDraft=draft; state.sourceRevision=state.Document().revision;
+    state.sourceImported=ImportDataFromJson(preview); state.sourceDraft=draft; state.sourceRevision=state.Document().revision;
     state.metadataConfirmed=true;
     EXPECT_FALSE(commands->Execute(CommandID{"caplab.accept_source"}));
     EXPECT_EQ(Serialize(state.Document().project),before);

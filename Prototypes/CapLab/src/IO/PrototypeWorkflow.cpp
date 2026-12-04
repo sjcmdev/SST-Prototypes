@@ -43,9 +43,10 @@ namespace SST::Prototypes::CapLab
                 const auto collected = CollectSources(sources, recursive, [&](const Path &source) {
                     return importer->recognizes(source.Utf8(), "");
                 });
-                sourcePreviews = PreviewSources<Json>(context, collected, [&](const ImportSource &source) -> Result<Json> {
+                sourcePreviews = PreviewSources<ImportData>(context, collected, [&](const ImportSource &source) -> Result<ImportData> {
                     std::string content, readError;
-                    if (!TextFileIO::Load(source.path, content, readError)) throw std::runtime_error(readError);
+                    if(sampleOnly && operation!=Operation::Reimport)content=ReadImportSample(source.path);
+                    else if (!TextFileIO::Load(source.path, content, readError)) throw std::runtime_error(readError);
                     auto parserOptions = importOptions;
                     if (parserOptions.empty()) {
                         auto extension = source.path.extension().Utf8();
@@ -54,24 +55,30 @@ namespace SST::Prototypes::CapLab
                         else if (extension == ".cf") parserOptions={{"profile","scaps_cf"}};
                         else if (extension == ".cv") parserOptions={{"profile","scaps_cv"}};
                     }
-                    auto value = importer->preview(content,source.path,decimal,parserOptions,context);
+                    const bool deferred=sampleOnly && operation!=Operation::Reimport && (parserOptions.value("profile",std::string{})=="propho_json" || source.path.extension().Utf8()==".json");
+                    ImportData value;
+                    if(deferred) {value.bundle=true;value.metadata={{"source",source.path.Utf8()},{"historical",Json::array()},{"raw_preview",content.substr(0,4096)}};}
+                    else value=importer->preview(content,source.path,decimal,parserOptions,context);
+                    value.recipe=measurementProfile;
+                    if(value.bundle)for(auto& sample:value.samples)for(auto& m:sample.measurements)PrepareImportMetadata(m,measurementProfile);
+                    else PrepareImportMetadata(value.measurement,measurementProfile);
+                    value.path=source.path.Utf8();value.fingerprint=pl::importFingerprint(content);
+                    value.fullyValidated=!deferred && content.size()==std::filesystem::file_size(source.path.Native());
                     // Validate before rendering metadata from an untrusted file.
-                    if (value.contains("samples")) { Project checked; BundleChange validation(checked,value); }
-                    else {
-                        const auto temperature=Optional(value.at("temperature_K"));
-                        ValidatePreview(value,temperature);
-                        if (!temperature) (void)Optional(value.at("suggested_temperature_K"));
+                    if (value.bundle && value.fullyValidated) { Project checked; BundleChange validation(checked,value); }
+                    else if(!value.bundle) {
+                        const auto temperature=Optional(value.measurement.metadata.at("temperature_K"));
+                        ValidatePreview(value.measurement,temperature);
+                        if (!temperature) (void)Optional(value.measurement.metadata.at("suggested_temperature_K"));
                     }
                     return value;
                 });
                 if (sourcePreviews.empty()) throw std::runtime_error("No supported CapLab data files were found.");
-                for (const auto &item : sourcePreviews) if (item.value) { preview=*item.value; break; }
+                for (const auto &item : sourcePreviews) if (item.value) { imported=*item.value; break; }
                 if (operation==Operation::Reimport) {
                     if (sourcePreviews.size()!=1 || !sourcePreviews[0].value) throw std::runtime_error("Source preview failed: "+(sourcePreviews[0].error ? sourcePreviews[0].error->technicalDetails : std::string{}));
                     auto draft=std::move(input);
-                    const auto imported=preview;
-                    preview=ReplaceMeasurement(draft,measurementId,imported);
-                    preview["import_preview"]=imported;
+                    preview=ReplaceMeasurement(draft,measurementId,*imported);
                     opened=std::move(draft);
                 }
             }
@@ -228,6 +235,7 @@ namespace SST::Prototypes::CapLab
             auto &document = Document();
             if (operation==Operation::Reimport || operation==Operation::Relink) {
                 const auto meta=SourceMetadata(document.project,sourceMeasurement);
+                measurementProfile=document.project.sources.at(sourceMeasurement).measurementProfile.value_or(pl::ImportRecipe{});
                 if (target.Empty()) {
                     if (operation==Operation::Relink) {
                         const auto selected=OpenFileDialog({"Moved measurement source","dat,txt,csv,cf,cv,json"});
@@ -282,6 +290,8 @@ namespace SST::Prototypes::CapLab
             job->plotView=plotView;
             job->analysisOptions = analysisOptions; job->analysisOptions["input_revision"] = document.revision;
             job->sources=std::move(sources); job->recursive=recursive;
+            job->measurementProfile=measurementProfile;
+            job->sampleOnly=!validateImport; validateImport=false;
             job->decimal = decimal; job->importOptions = importOptions; job->importer = labImporter;
             if (operation == Operation::Save) if (auto owner = windows.lock()) job->windowSession = owner->CaptureProjectSession();
             const auto extension=target.Native().extension();
@@ -331,7 +341,7 @@ namespace SST::Prototypes::CapLab
     }
     Json CapLabWorkflow::ImportGroups() const
     {
-        std::map<std::string,Json> groups;
+        std::vector<std::pair<Json,Json>> groups;
         for (const auto &source:sourcePreviews) if (source.value) {
             auto add=[&](const Json &m, std::size_t sample, std::size_t measurement) {
                 auto partitions=m.value("groups",Json::array());
@@ -340,18 +350,18 @@ namespace SST::Prototypes::CapLab
                 Json key{{"target_sample_id",importTargetSample},{"kind",m.value("kind",std::string("FrequencySweep"))},
                     {"variant",m.value("variant",std::string("Cp_Rp"))},{"temperature_K",part.value("temperature_K",m.value("temperature_K",Json(nullptr)))},
                     {"frequency_Hz",part.value("frequency_Hz",m.value("frequency_Hz",Json(nullptr)))},{"bias_V",part.value("bias_V",m.value("bias_V",Json(nullptr)))}};
-                const auto id=key.dump();
-                if (!groups.contains(id)) {key["sources"]=Json::array(); groups[id]=std::move(key);}
-                groups[id]["sources"].push_back({{"source_id",source.source.path.Utf8()},{"sample_index",sample},{"measurement_index",measurement},{"row_indices",part.value("rows",Json(nullptr))}});
+                auto group=std::find_if(groups.begin(),groups.end(),[&](const auto& item){return item.first==key;});
+                if(group==groups.end()) {auto value=key;value["sources"]=Json::array();groups.emplace_back(key,std::move(value));group=std::prev(groups.end());}
+                group->second["sources"].push_back({{"source_id",source.source.path.Utf8()},{"sample_index",sample},{"measurement_index",measurement},{"row_indices",part.value("rows",Json(nullptr))}});
                 }
             };
-            if (source.value->contains("samples")) {
-                const auto &samples=source.value->at("samples");
+            if (source.value->bundle) {
+                const auto &samples=source.value->samples;
                 for (std::size_t s=0;s<samples.size();++s) {
-                    const auto &measurements=samples[s].at("measurements");
-                    for (std::size_t m=0;m<measurements.size();++m) add(measurements[m],s,m);
+                    const auto &measurements=samples[s].measurements;
+                    for (std::size_t m=0;m<measurements.size();++m) add(measurements[m].metadata,s,m);
                 }
-            } else add(*source.value,0,0);
+            } else add(source.value->measurement.metadata,0,0);
         }
         Json result=Json::array(); for (const auto &[key,value]:groups) result.push_back(value); return result;
     }
@@ -363,7 +373,7 @@ namespace SST::Prototypes::CapLab
         previewSourceIndex=index; preview.reset(); temperature.reset();
         if (index<0 || index>=static_cast<int>(sourcePreviews.size())) return;
         preview=sourcePreviews[index].value;
-        if (preview && !preview->contains("samples")) {
+        if (preview && !preview->bundle) {
             temperature=sourceTemperatures.at(index);
         }
     }
@@ -407,7 +417,7 @@ namespace SST::Prototypes::CapLab
                 (pending->analysisOptions.value("preview",false) && document.selectionRevision!=pendingSelectionRevision) ||
                 (pending->operation==Operation::Preview && !previewGeneration.IsCurrent(pendingGeneration))) status = "Stale revision: result discarded.";
             else if (pending->operation==Operation::Reimport || pending->operation==Operation::Relink) {
-                sourceDraft=std::move(pending->opened); sourceDiff=pending->preview;
+                sourceDraft=std::move(pending->opened); sourceDiff=pending->preview; sourceImported=std::move(pending->imported);
                 sourceRevision=pendingRevision; sourceRelink=pending->operation==Operation::Relink; sourceMetadataConfirmed=false;
                 status="Source diff ready; review and confirm.";
             }
@@ -443,8 +453,8 @@ namespace SST::Prototypes::CapLab
                     if (sourcePreviews[i].value) {
                         selectedSources.push_back(i);
                         const auto &item=*sourcePreviews[i].value;
-                        if (!item.contains("samples")) {
-                            value=Optional(item.at("temperature_K"));
+                        if (!item.bundle) {
+                            value=Optional(item.measurement.metadata.at("temperature_K"));
                         }
                     }
                     sourceTemperatures.push_back(value);

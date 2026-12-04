@@ -103,6 +103,7 @@ protected:
                 bytes+=sizeof(source)+64+source.rows.capacity()*sizeof(std::size_t);
                 const auto peer=other.sources.find(id);
                 if(source.provenance && (peer==other.sources.end() || source.provenance!=peer->second.provenance))bytes+=JsonBytes(*source.provenance);
+                for(const auto& column:source.importColumns)if(peer==other.sources.end() || std::find(peer->second.importColumns.begin(),peer->second.importColumns.end(),column)==peer->second.importColumns.end())bytes+=column->capacity()*sizeof(double);
                 if(source.encoded && (peer==other.sources.end() || source.encoded!=peer->second.encoded))for(const auto &[key,value]:*source.encoded)bytes+=64+key.capacity()+value.capacity();
             }
             for(const auto &[name,profile]:p->importProfiles)bytes+=128+name.capacity()+JsonBytes(profile.options)+(profile.encodedOptions?profile.encodedOptions->capacity():0);
@@ -269,14 +270,17 @@ public:
                 if (options.contains("area_m2")) EditProjectTree(draft,{{"action","sample_metadata"},{"sample_id",target},{"area_m2",options.at("area_m2")}});
             }
             if (target) FindSample(draft,target);
-            auto append = [&](const Json &preview, std::optional<double> temperature) {
-                ConfirmMetadata(preview,state.metadataConfirmed);
+            auto append = [&](const ImportData &preview, std::optional<double> temperature) {
+                if(preview.recipe!=state.measurementProfile)throw std::runtime_error("Metadata profile changed; validate again.");
+                if(!preview.fullyValidated) throw std::runtime_error("Sample only; run Validate All before importing.");
+                if(!preview.path.empty()) {pl::ImportPlan source;source.path=preview.path;source.fingerprint=preview.fingerprint;if(!pl::importSourceUnchanged(source))throw std::runtime_error("Source changed since Validate All; validate again.");}
+                const auto accepted=ReviewedImport(preview,state.metadataConfirmed);
                 std::set<pl::Id> original;
                 for (const auto &s:draft.samples) original.insert(s.id);
-                if (preview.contains("samples")) { BundleChange change(draft,preview); }
-                else { ImportChange change(draft,preview,temperature,CFTemplate{}); }
+                if (preview.bundle) { BundleChange change(draft,accepted); }
+                else { ImportChange change(draft,accepted.measurement,temperature,CFTemplate{},accepted.recipe!=pl::ImportRecipe{}?std::optional<pl::ImportRecipe>{accepted.recipe}:std::nullopt); }
                 if (target) {
-                    if (preview.contains("samples") && !preview.value("historical",Json::array()).empty())
+                    if (preview.bundle && !preview.metadata.value("historical",Json::array()).empty())
                         throw std::runtime_error("Historical bundles retain their own samples; move measurements explicitly after import.");
                     std::vector<pl::Id> measurements;
                     for (const auto &m:draft.measurements) if (!original.contains(m.at("sample_id").get<pl::Id>())) measurements.push_back(m.at("id"));
@@ -295,7 +299,7 @@ public:
                     if (!item.value || item.error) throw std::runtime_error("Selected source has a preview error: "+item.source.path.Utf8());
                     append(*item.value,index==state.previewSourceIndex ? state.temperature :
                         index<static_cast<int>(state.sourceTemperatures.size()) ? state.sourceTemperatures[index] :
-                        item.value->contains("samples") ? std::nullopt : Optional(item.value->at("temperature_K")));
+                        item.value->bundle ? std::nullopt : Optional(item.value->measurement.metadata.at("temperature_K")));
                 }
             }
             Validate(draft); after=std::move(draft);
@@ -330,10 +334,11 @@ public:
                     const auto settings=state.importOptions;
                     if (!settings.is_object()) throw std::runtime_error("Parser options must be a JSON object.");
                     ImportProfile options; options.parser.decimal=state.decimal; options.options=settings;
+                    options.measurementProfile=state.measurementProfile;
                     draft.importProfiles[name]=std::move(options);
                 } else if (request->at("action")=="load") {
                     const auto &options=draft.importProfiles.at(name);
-                    state.importOptions=options.options; state.decimal=options.parser.decimal;
+                    state.importOptions=options.options; state.decimal=options.parser.decimal; state.measurementProfile=options.measurementProfile;
                     state.ClearPreview(); return {};
                 } else if (request->at("action")=="delete") {
                     if (!draft.importProfiles.erase(name)) throw std::runtime_error("Unknown format profile.");
@@ -342,8 +347,18 @@ public:
                 after=std::move(draft);
             } else {
                 if (!state.sourceDraft || state.sourceRevision!=state.Document().revision) throw std::runtime_error("Stale source diff; refresh preview.");
-                if (!state.sourceRelink) ConfirmMetadata(state.sourceDiff.at("import_preview"),state.sourceMetadataConfirmed);
-                after=*state.sourceDraft; Validate(after);
+                after=*state.sourceDraft;
+                if (!state.sourceRelink) {
+                    const auto& prepared=state.sourceImported.value();
+                    if(!prepared.path.empty()){pl::ImportPlan source;source.path=prepared.path;source.fingerprint=prepared.fingerprint;if(!pl::importSourceUnchanged(source))throw std::runtime_error("Source changed since diff; refresh again.");}
+                    const auto accepted=ReviewedImport(prepared,state.sourceMetadataConfirmed);
+                    const auto id=state.sourceDiff.at("measurement_id").get<pl::Id>();
+                    if(accepted.recipe!=pl::ImportRecipe{})after.sources[id].measurementProfile=accepted.recipe;
+                    const auto origin=SourceMetadata(after,id);const auto block=origin.value("block_index",std::size_t{0});
+                    auto object=after.engine->object(id);std::get<pl::Worksheet>(object.data).importMetadata=accepted.samples.at(0).measurements.at(block).metadataFields;
+                    after.engine->change("Record import metadata decision",{std::move(object)}).apply(*after.engine);
+                }
+                Validate(after);
             }
             inputChange=!profile && !state.sourceRelink;
             changed=true; state.Document().project=after; state.Changed(inputChange);

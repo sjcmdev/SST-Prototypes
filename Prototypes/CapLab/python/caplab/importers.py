@@ -88,8 +88,8 @@ def metadata(header, source, options):
     add_custom_variables(variables, SimpleNamespace(variable_delimiter=delimiter, custom_variables=rules))
     candidates = {}
     for field, pattern in options.get('metadata_rules', {}).items():
-        if field not in ('sample_name', 'treatment', 'temperature_K', 'frequency_Hz', 'bias_V'):
-            raise ValueError(f'Unknown metadata field: {field}')
+        if not isinstance(field, str) or not field:
+            raise ValueError('Metadata field name must be nonempty text')
         try:
             value = pattern.format_map(variables)
             candidates[field] = float(value.replace(',', '.')) if field.endswith(('_K', '_Hz', '_V')) else value

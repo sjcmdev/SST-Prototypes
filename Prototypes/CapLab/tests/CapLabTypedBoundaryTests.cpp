@@ -120,7 +120,7 @@ TEST(CapLabTypedBoundary, ExternalHighWaterDoesNotReplayUntrustedReservations) {
 TEST(CapLabTypedBoundary, PreviewReturnsDataWithoutSerializedTableMetadata) {
     struct Importer final : LabASImporter {
         bool invalid = false;
-        Json preview(std::string_view,const Path &,char,const Json &options,JobContext &) const override {
+        ImportData preview(std::string_view,const Path &,char,const Json &options,JobContext &) const override {
             EXPECT_TRUE(options.is_object());
             auto result=FixturePreview();
             if (invalid) result["columns"][0][0]=0;
@@ -133,8 +133,10 @@ TEST(CapLabTypedBoundary, PreviewReturnsDataWithoutSerializedTableMetadata) {
     ASSERT_NO_THROW(job.Execute(context));
     ASSERT_EQ(job.sourcePreviews.size(),1);
     ASSERT_TRUE(job.sourcePreviews[0].value);
-    EXPECT_EQ(job.preview,FixturePreview());
-    EXPECT_FALSE(job.preview.contains("preview_json"));
+    ASSERT_TRUE(job.imported);
+    auto response=ImportDataJson(*job.imported);response.erase("prepared_source");
+    EXPECT_EQ(response,FixturePreview());
+    EXPECT_FALSE(ImportDataJson(*job.imported).contains("preview_json"));
     importer->invalid=true;
     DocumentJob invalid(Operation::Preview,Project{},job.path); invalid.importer=importer;
     ASSERT_NO_THROW(invalid.Execute(context));

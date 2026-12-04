@@ -1,3 +1,4 @@
+#include "Core/Presentation/Panels/MeasurementImportPanel.hpp"
 #include "sst/plotlab/host/PlotEditing.hpp"
 #include "sst/plotlab/host/GraphExportUi.hpp"
 #include "Core/dspch.hpp"
@@ -12,6 +13,7 @@
 #include <cstdio>
 namespace SST::Prototypes::CapLab {
 void CapLabPrototypePanel::RenderImport() {
+    if(ImGui::CollapsingHeader("Shared metadata"))RenderImportVariableRules(state->measurementProfile);
     auto &formats=state->Document().project.importProfiles;
     if (!savedFormat.empty() && !formats.contains(savedFormat)) savedFormat.clear();
     if (sst::ui::widgets::BeginCombo("Saved format",savedFormat.empty() ? "Custom controls" : savedFormat.c_str())) {
@@ -184,6 +186,14 @@ void CapLabPrototypePanel::RenderImport() {
             group.at("bias_V").dump().c_str(),group.at("sources").size());
         ImGui::TreePop();
     }
+    if(ImGui::Button("Validate All")) {state->importOptions=options;state->validateImport=true;state->Start(Operation::Preview,{},state->previewInputs,state->previewRecursive);}
+    ImGui::SameLine();
+    const bool ready=state->preview && state->preview->fullyValidated && !state->activeJob && state->preview->recipe==state->measurementProfile && state->importOptions==options;
+    ImGui::BeginDisabled(!ready);
+    if(ImGui::Button("Confirm import") || (ready && sst::ui::widgets::DialogAcceptShortcut()))confirmImport();
+    ImGui::EndDisabled();
+    if(!ready && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Validate All with the current settings before importing.");
+    sst::ui::widgets::Checkbox("Confirm metadata conflicts",&state->metadataConfirmed);
     ImGui::TextUnformatted("Ctrl/Shift + click selects several sources. Confirm imports the selected sources as one Undo step.");
     if (ImGui::Button("Save project")) (void)commands->Execute(CommandID{"project.save"});
     if (sst::ui::widgets::BeginCombo("Source measurement",SelectionLabel(doc.project,state->sourceMeasurement,"Select measurement").c_str())) {
@@ -221,15 +231,24 @@ void CapLabPrototypePanel::RenderImport() {
     }
     auto renderDetails = [&] {
     if (state->preview) {
-        const auto &preview = *state->preview;
-        if (preview.contains("samples")) {
+        const auto &imported = *state->preview;
+        const auto &preview = imported.bundle?imported.metadata:imported.measurement.metadata;
+        if(!imported.bundle || (!imported.samples.empty() && !imported.samples.front().measurements.empty())) {
+            const auto& m=imported.bundle?imported.samples.front().measurements.front():imported.measurement;
+            pl::ImportPlan plan;plan.path=m.metadata.value("source",std::string{});plan.parsedPreview.metadata=m.metadataFields;
+            RenderImportMetadata(plan,state->measurementProfile);
+        }
+        if(!imported.fullyValidated) ImGui::TextWrapped("Sample only; Validate All reads the complete source and bundle before import.");
+        if (imported.bundle) {
             ImGui::SeparatorText("Import preview");
             ImGui::TextWrapped("%s",preview.at("source").get<std::string>().c_str());
             if (preview.contains("base_dir")) ImGui::TextWrapped("Base directory: %s",preview.at("base_dir").get<std::string>().c_str());
             if (ImGui::BeginChild("manifest-measurements", ImVec2(0, 300), ImGuiChildFlags_Borders)) {
-            for (const auto &sample : preview.at("samples")) {
-                ImGui::Text("%s; area=%s m2",sample.at("name").get<std::string>().c_str(),sample.at("area_m2").dump().c_str());
-                for (const auto &m : sample.at("measurements")) {
+            for (const auto &sample : imported.samples) {
+                ImGui::TextUnformatted(sample.metadata.at("name").get_ref<const std::string&>().c_str());
+                if(sample.metadata.at("area_m2").is_null())ImGui::TextUnformatted("Area: unknown");else ImGui::Text("Area: %.6g m2",sample.metadata.at("area_m2").get<double>());
+                for (const auto &measurement : sample.measurements) {
+                    const auto& m=measurement.metadata;
                     ImGui::PushID(&m);
                     ImGui::Text("%s / %s; %zu rows; T=%s K; f=%s Hz",m.at("kind").get<std::string>().c_str(),
                         m.at("variant").get<std::string>().c_str(),m.at("source_rows").size(),
@@ -262,8 +281,8 @@ void CapLabPrototypePanel::RenderImport() {
                 state->importOptions = options; state->Start(Operation::Preview,{},state->previewInputs.empty() ? std::vector<Path>{source} : state->previewInputs,state->previewRecursive);
             }
             ImGui::BeginDisabled(settingsChanged);
-            sst::ui::widgets::Checkbox("Confirm metadata conflicts",&state->metadataConfirmed);
-            if (ImGui::Button("Confirm import")) confirmImport();
+
+            
             ImGui::EndDisabled();
             ImGui::SameLine(); if (ImGui::Button("Discard preview")) state->ClearPreview();
         } else {
@@ -278,21 +297,21 @@ void CapLabPrototypePanel::RenderImport() {
         if (state->temperature) sst::ui::widgets::Double("Temperature (K)##legacy-preview", &*state->temperature, .01f, "%.6g");
         if (state->temperature && !preview.at("temperature_K").is_null() && *state->temperature != preview.at("temperature_K").get<double>())
             ImGui::TextWrapped("Temperature conflict: confirmation will override header T.");
-        const auto columns = preview.at("columns").get<std::vector<std::vector<double>>>();
-        ImGui::Text("%zu points; %zu columns", columns[0].size(), columns.size());
+        const auto& columns = imported.measurement.columns;
+        ImGui::Text("%zu points; %zu columns", columns[0]->size(), columns.size());
         if (ImGui::BeginTable("preview", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY, ImVec2(0, 150))) {
             for (auto name : {"Source row", "f (Hz)", "Cp (F)", "Rp (Ω)"}) ImGui::TableSetupColumn(name);
             ImGui::TableHeadersRow();
-            ImGuiListClipper clipper; clipper.Begin(static_cast<int>(columns[0].size()));
+            ImGuiListClipper clipper; clipper.Begin(static_cast<int>(columns[0]->size()));
             while (clipper.Step()) for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
                 ImGui::TableNextRow(); ImGui::TableNextColumn();
                 ImGui::Text("%zu", preview.at("source_rows").at(row).get<std::size_t>());
-                for (int c = 0; c < 3; ++c) { ImGui::TableNextColumn(); ImGui::Text("%.8g", columns[c][row]); }
+                for (int c = 0; c < 3; ++c) { ImGui::TableNextColumn(); ImGui::Text("%.8g", columns[c]->at(row)); }
             }
             ImGui::EndTable();
         }
-        sst::ui::widgets::Checkbox("Confirm metadata conflicts",&state->metadataConfirmed);
-        if (ImGui::Button("Confirm import")) confirmImport();
+
+        
         ImGui::SameLine(); if (ImGui::Button("Discard preview")) state->ClearPreview();
     }
     }

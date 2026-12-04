@@ -12,7 +12,7 @@ public:
         std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         return extension==".dat" || extension==".txt" || extension==".csv" || extension==".cf" || extension==".cv" || extension==".json";
     }
-    virtual Json preview(std::string_view text, const Path &source, char decimal, const Json &options, JobContext &context) const {
+    virtual ImportData preview(std::string_view text, const Path &source, char decimal, const Json &options, JobContext &context) const {
         return ReadLabAS(std::string(text),source,decimal,context,options);
     }
 };

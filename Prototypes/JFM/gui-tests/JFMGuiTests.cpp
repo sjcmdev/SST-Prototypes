@@ -1,3 +1,4 @@
+#include "Core/IO/TextFileIO.hpp"
 #include "Core/Testing/GuiTestHarness.hpp"
 #include "Core/Testing/GuiTestFileDialogs.hpp"
 #include "Core/App/Application.hpp"
@@ -40,6 +41,7 @@ namespace SST::Prototypes::JFM {
 struct JFMPlotSessionTestAccess {
     static void CloseImport(JFMImportDialogPanel& p) { p.m_Open=false;p.m_PreviewOpen=false; }
     static ProjectHandle Staging(JFMImportDialogPanel& p) { return p.m_StagingProject; }
+    static auto Preview(JFMImportDialogPanel& p) {return p.m_PreviewLoading?Ref<const JFMImportPreviewPayload>{}:p.m_PreviewPayload;}
     static auto Store(RawPlotPanel& p) { return p.m_Store; }
     static auto Settings(RawPlotPanel& p) { return p.m_Settings; }
     static auto LegacyPlot(RawPlotPanel& panel,ProjectHandle project,CharacteristicId id) {
@@ -734,6 +736,33 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         for(auto& panel:f->app.GetEditorLayer().GetWindows()->Windows())if(panel->ImGuiName()==name)(void)f->app.GetEditorLayer().GetWindows()->Apply({WindowAction::Float,panel->GetId()});
         ctx->Yield(4);Chrome(ctx,name.c_str(),0);ctx->Yield(4);
         IM_CHECK(Window(name.c_str())==nullptr);IM_CHECK(!f->raw->IsVisible());bool tree=false;for(auto& panel:f->app.GetEditorLayer().GetWindows()->Windows())if(panel->GetTitle()=="Project Tree")tree=panel->IsVisible();IM_CHECK(tree);
+    });
+    add("IMP-20",[f](ImGuiTestContext* ctx) {
+        std::vector<Path> paths;for(const auto& file:std::filesystem::directory_iterator(HzbDirectory()))if(file.path().extension()==".dat")paths.emplace_back(file.path());
+        GuiTests::SetFileDialogAnswers(paths);ctx->MenuClick("//##MainMenuBar/File/Import/Files...");ctx->Yield(10);
+        auto* dialog=Window("Import Data");IM_CHECK(dialog!=nullptr);if(!dialog)return;ctx->SetRef(dialog->ID);
+        Choose(ctx,"###Measurement profile","HZB IV(T) [raw Unknown units]");ctx->Yield(8);
+        ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-20-preview.png");IM_CHECK(ctx->CaptureScreenshot());
+        Click(ctx,"Data range & prefit");
+        Wait(ctx,[&]{auto project=JFMPlotSessionTestAccess::Staging(*f->import);return project!=InvalidProjectHandle && !f->store->IsImportRunning(project) && f->store->GetProjectSnapshot(project).characteristics.size()==16;});
+        const auto project=f->store->GetProjectSnapshot(JFMPlotSessionTestAccess::Staging(*f->import));
+        std::vector<double> temperatures;for(const auto& c:project.characteristics){IM_CHECK(c.temperatureK.has_value());if(c.temperatureK)temperatures.push_back(*c.temperatureK);}
+        std::sort(temperatures.begin(),temperatures.end());IM_CHECK_EQ(temperatures.front(),181.);IM_CHECK_EQ(temperatures.back(),330.);
+        ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-20-staging.png");IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("IMP-21",[f](ImGuiTestContext* ctx) {
+        const Path path=Path::FromResolved(std::filesystem::current_path()/"review_T280.dat");std::string error;
+        IM_CHECK(TextFileIO::Save(path,"# T = 290 K\n0 1\n1 2\n",error));
+        GuiTests::SetFileDialogAnswers({path});ctx->MenuClick("//##MainMenuBar/File/Import/Files...");ctx->Yield(8);
+        auto* dialog=Window("Import Data");IM_CHECK(dialog!=nullptr);if(!dialog)return;ctx->SetRef(dialog->ID);
+        Wait(ctx,[&]{auto p=JFMPlotSessionTestAccess::Preview(*f->import);return p && !p->items.empty() && !p->items[0].characteristics.empty();});
+        auto preview=JFMPlotSessionTestAccess::Preview(*f->import);IM_CHECK_EQ(preview->items[0].characteristics[0].info.importMetadata[0].status,sst::plotlab::MetadataStatus::Conflict);
+        ImGuiTestItemList items;ctx->GatherItems(&items,dialog->ID);ImGuiID header=0;
+        for(const auto& item:items)if(std::string_view(item.DebugLabel)=="Use candidate")header=item.ID;
+        IM_CHECK_NE(header,0u);ctx->ItemClick(header);ctx->Yield(4);
+        Wait(ctx,[&]{auto p=JFMPlotSessionTestAccess::Preview(*f->import);return p && !p->items.empty() && !p->items[0].characteristics.empty() && p->items[0].characteristics[0].info.temperatureK==290.;});
+        preview=JFMPlotSessionTestAccess::Preview(*f->import);IM_CHECK(!preview->items[0].characteristics[0].info.importMetadata[0].resolution.empty());
+        ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-21-resolved.png");IM_CHECK(ctx->CaptureScreenshot());
     });
     add("JFM_14_ImportLabelsUseLeftColumn",[f](ImGuiTestContext* ctx) {
         GuiTests::SetFileDialogAnswers({Path::FromResolved(HzbDirectory()/"ivd_HZB25_T181_L0.dat")});ctx->MenuClick("//##MainMenuBar/File/Import/Files...");ctx->Yield(8);if(ctx->IsError())return;

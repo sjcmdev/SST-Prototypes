@@ -21,6 +21,9 @@ public:
         layout.height = view == View::Plot ? 430.0f : 630.0f;
         ApplyState(layout);
     }
+#ifdef SST_GUI_TESTS
+    CapLabWorkflow* WorkflowForTesting() const { return state; }
+#endif
     bool IsDirty() const override { return view == View::Project && state->IsDirty(); }
     void RenderContent() override;
     void RenderAnalysis();

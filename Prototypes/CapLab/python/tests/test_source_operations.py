@@ -204,7 +204,7 @@ def test_reimport_conflicts_require_confirmation_at_acceptance(tmp_path):
     assert updated['measurements'][0]['metadata']['temperature_K'] == 300
 
 
-@pytest.mark.parametrize('options', [dict(metadata_rules={'bad': '{stem}'}), dict(metadata_rules={'bias_V': 'nan'}),
+@pytest.mark.parametrize('options', [dict(metadata_rules={'': '{stem}'}), dict(metadata_rules={'bias_V': 'nan'}),
     dict(metadata_rules={'temperature_K': '-1'}), dict(metadata_rules={'sample_name': '{missing}'}), dict(variable_delimiter=3)])
 def test_metadata_rule_validation(options):
     with pytest.raises(ValueError):

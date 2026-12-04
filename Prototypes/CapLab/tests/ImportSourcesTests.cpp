@@ -1,3 +1,4 @@
+#include "Core/Presentation/Panels/MeasurementImportPanel.hpp"
 #include <gtest/gtest.h>
 #include "Core/IO/ImportPreview.hpp"
 #include "Core/IO/TextFileIO.hpp"
@@ -141,7 +142,7 @@ namespace SST::Prototypes::CapLab
     {
     public:
         bool recognizes(std::string_view, std::string_view) const override {return true;}
-        Json preview(std::string_view,const Path &,char,const Json &,JobContext &) const override
+        ImportData preview(std::string_view,const Path &,char,const Json &,JobContext &) const override
         { return FixturePreview(); }
     };
 
@@ -225,4 +226,20 @@ namespace SST::Prototypes::CapLab
         EXPECT_DOUBLE_EQ(state.view.viewport->minY,bounds.minY);
         EXPECT_DOUBLE_EQ(state.view.viewport->maxY,bounds.maxY);
     }
+}
+
+TEST(SharedMeasurementImport, ArbitraryFieldKeysHaveUniqueImGuiIds) {
+    auto* gui=ImGui::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1200,1000};io.DeltaTime=1.f/60;io.ConfigDebugHighlightIdConflicts=true;
+    unsigned char* pixels;int width,height;io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+    sst::plotlab::ImportPlan plan;sst::plotlab::ImportRecipe recipe;
+    for(const auto* name:{"first###same","second###same"}) {
+        sst::plotlab::MetadataField field;field.name=name;field.status=sst::plotlab::MetadataStatus::Conflict;
+        field.candidates={{1.,"filename","file",sst::plotlab::MetadataSource::FileStem},{2.,"header","header",sst::plotlab::MetadataSource::HeaderKey}};
+        plan.parsedPreview.metadata.push_back(std::move(field));
+    }
+    for(int frame=0;frame<3;++frame) {
+        ImGui::NewFrame();ImGui::SetNextWindowSize({1100,900});ImGui::Begin("Arbitrary metadata keys");
+        SST::RenderImportMetadata(plan,recipe);ImGui::End();ImGui::Render();EXPECT_EQ(gui->DebugDrawIdConflictsCount,0);
+    }
+    ImGui::DestroyContext(gui);
 }

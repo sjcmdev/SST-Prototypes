@@ -156,14 +156,7 @@ void ImportPanel::Render() {
         ImGui::SameLine();if(ImGui::Button("Save presets..."))if(auto path=SaveFileDialog({"Import presets","json"},"presets.plotimport.json")){checkPresetName();auto presets=doc.importPresets;presets[recipe.name]=recipe;SaveImportPresets(path->Native(),presets);doc.importPresets=std::move(presets);selectedPreset=recipe.name;doc.importPresetsDirty=true;message="Preset file saved.";}
         ImGui::SameLine();if(ImGui::Button("Load presets..."))if(auto path=OpenFileDialog({"Import presets","json"})){auto loaded=LoadImportPresets(path->Native());for(auto& [name,preset]:loaded)doc.importPresets[name]=std::move(preset);doc.importPresetsDirty=true;message="Definitions loaded. Select a preset; hook trust must be granted explicitly.";}
         if(widgets::Text("Encoding",&recipe.encoding,0,"Supported: UTF-8. Other encodings are rejected explicitly."))Changed();
-        const char separators[]={0,',',';','\t',' ','|'},decimals[]={0,'.',','};int delimiter=0,decimal=0,header=static_cast<int>(recipe.options.header),units=static_cast<int>(recipe.options.units);
-        for(int i=0;i<6;++i)if(separators[i]==recipe.options.delimiter)delimiter=i;
-        for(int i=0;i<3;++i)if(decimals[i]==recipe.options.decimal)decimal=i;
-        bool changed=widgets::Combo("Delimiter",&delimiter,"Detect\0Comma\0Semicolon\0Tab\0Whitespace\0Pipe\0",-1,"Detected settings are shown in each parsed preview; override ambiguous dialects.");
-        changed|=widgets::Combo("Decimal",&decimal,"Detect\0Point\0Comma\0",-1,"Decimal comma requires a different delimiter, or quoted comma values.");
-        changed|=widgets::Combo("Header",&header,"Detect\0Present\0Absent\0");changed|=widgets::Combo("Units row",&units,"Detect\0Present\0Absent\0");
-        int preamble=static_cast<int>(recipe.preambleLines);changed|=widgets::Int("Preamble (lines)",&preamble,1,0,100000,"Physical lines removed after pre_parse. Ctrl+click for exact count.");
-        if(changed){recipe.options.delimiter=separators[delimiter];recipe.options.decimal=decimals[decimal];recipe.options.header=static_cast<pl::RowMode>(header);recipe.options.units=static_cast<pl::RowMode>(units);recipe.preambleLines=static_cast<std::size_t>(std::max(0,preamble));Changed();}
+        if(RenderImportFormat(recipe))Changed();
         if(lastPreview && !lastPreview->items.empty() && lastPreview->items.front().plan && ImGui::Button("Use displayed column names / roles")) {
             const auto& table=lastPreview->items.front().plan->parsedPreview;recipe.mapping.clear();
             for(std::size_t c=0;c<table.columns.size();++c)recipe.mapping.push_back({table.names[c],table.names[c],table.columns[c].units,table.columns[c].role,true,table.columns[c].values.index()==0});Changed();

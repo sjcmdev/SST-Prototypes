@@ -1,4 +1,5 @@
-﻿project "CapLab"
+﻿for _, app in ipairs(_OPTIONS["gui-tests"] and {"CapLab", "CapLabGuiTests"} or {"CapLab"}) do
+project(app)
     location (_SST_ROOT .. "/build/generated/%{_ACTION}/%{prj.name}")
     kind "ConsoleApp"
     language "C++"
@@ -68,6 +69,7 @@
 
     filter {}
 
+end
 project "CapLabTests"
     location (_SST_ROOT .. "/build/generated/%{_ACTION}/%{prj.name}")
     kind "ConsoleApp"
@@ -131,7 +133,7 @@ project "CapLabTests"
 
 
 -- Keep app/tests on the same embedding and CRT contract as Core.
-for _, target in ipairs { "CapLab", "CapLabTests" } do
+for _, target in ipairs(_OPTIONS["gui-tests"] and {"CapLab", "CapLabTests", "CapLabGuiTests"} or {"CapLab", "CapLabTests"}) do
     project(target)
     filter "system:windows"
         buildoptions { "/bigobj" }
@@ -193,7 +195,7 @@ local circuitRoot = os.getenv("SST_CIRCUITCORE_ROOT") or (_SST_ROOT .. "/../Circ
 local circuitUiRoot = os.getenv("SST_CIRCUIT_UI_ROOT") or (_SST_ROOT .. "/../SST-Experiments/CircuitCore-UI/src")
 if not os.isdir(circuitRoot) then circuitRoot = _SST_ROOT .. "/../../../CircuitCore" end
 if not os.isdir(circuitUiRoot) then circuitUiRoot = _SST_ROOT .. "/../../../SST-Experiments/CircuitCore-UI/src" end
-for _, target in ipairs { "CapLab", "CapLabTests" } do
+for _, target in ipairs(_OPTIONS["gui-tests"] and {"CapLab", "CapLabTests", "CapLabGuiTests"} or {"CapLab", "CapLabTests"}) do
     project(target)
     filter "system:windows"
         buildoptions { "/bigobj" }
@@ -206,3 +208,13 @@ for _, target in ipairs { "CapLab", "CapLabTests" } do
 end
 project "CapLabTests"
     includedirs { _SST_ROOT .. "/Vendor/ImGui", _SST_ROOT .. "/Vendor/implot" }
+
+if _OPTIONS["gui-tests"] then
+    project "CapLabGuiTests"
+        kind "ConsoleApp"
+        files { _SST_ROOT .. "/Prototypes/CapLab/gui-tests/**.cpp",
+            _SST_ROOT .. "/Core/Testing/GuiTestHarness.cpp", _SST_ROOT .. "/Core/Testing/GuiTestFileDialogs.cpp" }
+        includedirs { _SST_ROOT .. "/Vendor/ImGuiTestEngine" }
+        links { "ImGuiTestEngine", "GLFW", "GLAD", "opengl32" }
+        defines { "SST_CAPLAB_GUI_TEST_MAIN" }
+end

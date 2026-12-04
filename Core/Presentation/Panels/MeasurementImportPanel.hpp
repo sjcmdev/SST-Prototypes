@@ -6,6 +6,18 @@
 
 namespace SST {
 // Shared wizard components; adapters own destinations and Core command/job publication.
+inline bool RenderImportFormat(sst::plotlab::ImportRecipe& recipe) {
+    namespace widgets=sst::ui::widgets;namespace pl=sst::plotlab;
+    const char separators[]={0,',',';','\t',' ','|'},decimals[]={0,'.',','};int delimiter=0,decimal=0,header=static_cast<int>(recipe.options.header),units=static_cast<int>(recipe.options.units);
+    for(int i=0;i<6;++i)if(separators[i]==recipe.options.delimiter)delimiter=i;
+    for(int i=0;i<3;++i)if(decimals[i]==recipe.options.decimal)decimal=i;
+    bool changed=widgets::Combo("Delimiter",&delimiter,"Detect\0Comma\0Semicolon\0Tab\0Whitespace\0Pipe\0");
+    changed|=widgets::Combo("Decimal",&decimal,"Detect\0Point\0Comma\0");
+    changed|=widgets::Combo("Header",&header,"Detect\0Present\0Absent\0");changed|=widgets::Combo("Units row",&units,"Detect\0Present\0Absent\0");
+    int preamble=static_cast<int>(recipe.preambleLines);changed|=widgets::Int("Preamble (lines)",&preamble,1,0,100000,"Physical lines before data. Ctrl+click for exact count.");
+    if(changed){recipe.options.delimiter=separators[delimiter];recipe.options.decimal=decimals[decimal];recipe.options.header=static_cast<pl::RowMode>(header);recipe.options.units=static_cast<pl::RowMode>(units);recipe.preambleLines=static_cast<std::size_t>(std::max(0,preamble));}
+    return changed;
+}
 inline bool RenderImportVariableRules(sst::plotlab::ImportRecipe& recipe) {
     namespace widgets=sst::ui::widgets;namespace pl=sst::plotlab;
     bool changed=false;
@@ -38,8 +50,9 @@ inline bool RenderImportMetadata(const sst::plotlab::ImportPlan& plan,sst::plotl
     namespace pl=sst::plotlab;bool changed=false;
     if(ImGui::BeginTable("metadata",4,ImGuiTableFlags_Borders|ImGuiTableFlags_Resizable)) {
         for(const auto* name:{"Field / units","Value","State","Candidates / resolution"})ImGui::TableSetupColumn(name);ImGui::TableHeadersRow();
+        int fieldIndex=0;
         for(const auto& f:plan.parsedPreview.metadata) {
-            ImGui::PushID(f.name.c_str());ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::Text("%s [%s]",f.name.c_str(),f.units.empty()?"Unknown":f.units.c_str());
+            ImGui::PushID(fieldIndex++);ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::Text("%s [%s]",f.name.c_str(),f.units.empty()?"Unknown":f.units.c_str());
             ImGui::TableSetColumnIndex(1);if(f.value)std::visit([](const auto& v){if constexpr(std::is_same_v<std::decay_t<decltype(v)>,double>)ImGui::Text("%.12g",v);else ImGui::TextUnformatted(v.c_str());},*f.value);else ImGui::TextUnformatted("--");
             ImGui::TableSetColumnIndex(2);const char* states[]={"Extracted","Confirmed","Missing","Conflict"};ImGui::TextUnformatted(states[static_cast<unsigned>(f.status)]);
             ImGui::TableSetColumnIndex(3);

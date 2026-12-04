@@ -21,15 +21,13 @@ namespace SST::Prototypes::JFM::Detail
 
 	std::string ReadPreviewText(const Path &path)
 	{
-		std::ifstream input(path.Native());
-		if (!input)
-			return "Unable to open file for preview.";
-
-		std::ostringstream output;
-		std::string line;
-		for (std::size_t index = 0; index < PreviewLineLimit && std::getline(input, line); ++index)
-			output << line << '\n';
-		return output.str();
+        try {
+            auto text=ReadImportSample(path);std::size_t end=0;
+            for(std::size_t line=0;line<PreviewLineLimit && end<text.size();++line) {
+                auto newline=text.find('\n',end);end=newline==std::string::npos?text.size():newline+1;
+            }
+            text.resize(end);return text;
+        }catch(const std::exception& error){return error.what();}
 	}
 
 	std::vector<std::size_t> PreviewIndices(std::size_t count)
@@ -122,7 +120,7 @@ namespace SST::Prototypes::JFM
 			item.path = source.path;
 			Detail::SetRelativeLabels(item, source);
 			item.text = Detail::ReadPreviewText(item.path);
-			auto imported = bridge.ImportFiles({item.path}, m_Options, {});
+			auto imported = bridge.PreviewFile(item.path, m_Options);
 			if (!imported) return imported.Error();
 			for (JFMCharacteristic &characteristic : imported->characteristics)
 				item.characteristics.emplace_back(Detail::MakePreviewRecord(std::move(characteristic)));

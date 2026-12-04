@@ -5,8 +5,10 @@
 #include <set>
 #include <nlohmann/json.hpp>
 #include "Storage/AnalysisData.hpp"
+#include "Storage/ImportData.hpp"
 #include "Domain/CapLabCircuit.hpp"
 #include <sst/plotlab/Extensions.hpp>
+#include <sst/plotlab/edges/ImportRecipeJson.hpp>
 #include "Core/Utils/Memory.hpp"
 #include "Core/App/DocumentState.hpp"
 #include "Core/Undo/UndoStack.hpp"
@@ -27,6 +29,7 @@ namespace SST::Prototypes::CapLab
         pl::ImportOptions parser;
         Json options = Json::object();
         std::optional<std::string> encodedOptions;
+        pl::ImportRecipe measurementProfile;
     };
     struct WorksheetSource
     {
@@ -35,6 +38,8 @@ namespace SST::Prototypes::CapLab
         std::map<std::string,std::optional<double>> temperatures;
         std::map<std::string,std::uint64_t> integerTemperatures;
         std::shared_ptr<const Json> provenance;
+        std::vector<std::shared_ptr<const std::vector<double>>> importColumns;
+        std::optional<pl::ImportRecipe> measurementProfile;
         std::shared_ptr<const pl::Parameters> encoded;
     };
     struct Project
@@ -511,6 +516,7 @@ namespace SST::Prototypes::CapLab
         pl::ImportProfiles profiles;
         for (const auto &[name,profile]:value) {
             auto parser=profile.parser; parser.extra["options"]=profile.encodedOptions ? *profile.encodedOptions : profile.options.dump();
+            if(profile.measurementProfile!=pl::ImportRecipe{})parser.extra["measurement_profile"]=pl::edges::importRecipeJson(profile.measurementProfile).dump();
             profiles.emplace(name,std::move(parser));
         }
         return pl::importProfilesJson(profiles);
@@ -521,7 +527,8 @@ namespace SST::Prototypes::CapLab
         for (auto &[name,parser]:pl::importProfilesFromJson(text)) {
             const auto encoded=parser.extra.at("options");
             auto options=Json::parse(encoded); parser.extra.erase("options");
-            result.emplace(name,ImportProfile{std::move(parser),std::move(options),encoded});
+            pl::ImportRecipe recipe;if(parser.extra.contains("measurement_profile")){recipe=pl::edges::importRecipeFromJson(Json::parse(parser.extra.at("measurement_profile")));parser.extra.erase("measurement_profile");}
+            result.emplace(name,ImportProfile{std::move(parser),std::move(options),encoded,std::move(recipe)});
         }
         return result;
     }
@@ -532,10 +539,15 @@ namespace SST::Prototypes::CapLab
         if (const auto found=p.sources.find(id); found!=p.sources.end()) {
             const auto &source=found->second;
             auto encoded=[&](const std::string &key) {return source.encoded && source.encoded->contains(key);};
+            if(source.measurementProfile && !encoded("measurement_profile"))result["measurement_profile"]=pl::edges::importRecipeJson(*source.measurementProfile).dump();
             if (source.hasRows && !encoded("source_rows")) result["source_rows"]=Json(source.rows).dump();
             for (const auto &[key,value]:source.temperatures) if (!encoded(key))
                 result[key]=source.integerTemperatures.contains(key) ? Json(source.integerTemperatures.at(key)).dump() : Nullable(value).dump();
-            if (source.provenance && !encoded("provenance")) result["provenance"]=source.provenance->dump();
+            if (source.provenance && !encoded("provenance")) {
+                auto metadata=*source.provenance;
+                if(!source.importColumns.empty()) {ImportedMeasurement value;value.metadata=std::move(metadata);value.columns=source.importColumns;metadata=ImportMeasurementJson(value);}
+                result["provenance"]=metadata.dump();
+            }
             if (source.encoded) for (const auto &[key,value]:*source.encoded) result[key]=value;
         }
         return result;
@@ -570,9 +582,10 @@ namespace SST::Prototypes::CapLab
             auto &fields=object.at("source");
             WorksheetSource source;
             pl::Parameters encoded;
-            for (auto key:{"source_rows","temperature_K","temperature_header_K","temperature_filename_K","provenance"})
+            for (auto key:{"source_rows","temperature_K","temperature_header_K","temperature_filename_K","provenance","measurement_profile"})
                 if (fields.contains(key)) encoded[key]=fields.at(key).get<std::string>();
             if (!encoded.empty()) source.encoded=std::make_shared<const pl::Parameters>(std::move(encoded));
+            if(fields.contains("measurement_profile")){source.measurementProfile=pl::edges::importRecipeFromJson(Json::parse(fields.at("measurement_profile").get<std::string>()));fields.erase("measurement_profile");}
             if (fields.contains("source_rows")) {
                 source.rows=Json::parse(fields.at("source_rows").get<std::string>()).get<std::vector<std::size_t>>();
                 source.hasRows=true; fields.erase("source_rows");
@@ -581,7 +594,9 @@ namespace SST::Prototypes::CapLab
                 source.temperatures[key]=Optional(Json::parse(fields.at(key).get<std::string>())); fields.erase(key);
             }
             if (fields.contains("provenance")) {
-                source.provenance=std::make_shared<const Json>(Json::parse(fields.at("provenance").get<std::string>())); fields.erase("provenance");
+                auto metadata=Json::parse(fields.at("provenance").get<std::string>());
+                if(metadata.contains("columns")) {auto imported=ImportMeasurementFromJson(std::move(metadata));source.importColumns=std::move(imported.columns);metadata=std::move(imported.metadata);}
+                source.provenance=std::make_shared<const Json>(std::move(metadata)); fields.erase("provenance");
             }
             p.sources.emplace(object.at("id").get<pl::Id>(),std::move(source));
         }

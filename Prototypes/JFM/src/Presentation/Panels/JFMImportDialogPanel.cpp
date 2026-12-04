@@ -1,3 +1,4 @@
+#include "Core/Presentation/Panels/MeasurementImportPanel.hpp"
 #include "Core/dspch.hpp"
 #include "Core/Presentation/Panels/ImportSourceList.hpp"
 #include <sst/ui/Widgets/LabelledControls.hpp>
@@ -352,6 +353,18 @@ namespace SST::Prototypes::JFM
 			ImGui::TableSetupColumn("Variables", ImGuiTableColumnFlags_WidthStretch, 0.54f);
 			ImGui::TableNextRow();
 			ImGui::TableSetColumnIndex(0);
+            if (sst::ui::widgets::BeginCombo("Measurement profile",m_MeasurementProfile?m_MeasurementProfile->name.c_str():"JFM legacy DAT / scripts")) {
+                if(ImGui::Selectable("JFM legacy DAT / scripts",!m_MeasurementProfile)) m_MeasurementProfile=sst::plotlab::ImportRecipe{};
+                if(ImGui::Selectable("HZB IV(T) [raw Unknown units]")) {m_MeasurementProfile=sst::plotlab::hzbImportRecipe();m_SeriesLayout=1;}
+                sst::ui::widgets::EndCombo();
+            }
+            if(m_MeasurementProfile) {
+                RenderImportVariableRules(*m_MeasurementProfile);
+                if(const auto* item=previewItem(selectedPreviewPath());item && !item->characteristics.empty()) {
+                    sst::plotlab::ImportPlan plan;plan.path=item->path.Utf8();plan.parsedPreview.metadata=item->characteristics.front().info.importMetadata;
+                    RenderImportMetadata(plan,*m_MeasurementProfile);
+                }
+            }
 			sst::ui::widgets::Combo("Parser", &m_Parser, ParserOptions, IM_ARRAYSIZE(ParserOptions));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("auto/dat: native numeric .dat reader. Custom naming rules and dat_python use bundled Python.");
 			sst::ui::widgets::Text("Name pattern", m_NamePattern.data(), m_NamePattern.size());
@@ -391,10 +404,10 @@ namespace SST::Prototypes::JFM
 			renderVariablePreviewTable();
 			ImGui::EndTable();
 		}
-		const std::string currentPreviewOptionsKey = previewOptionsKey();
-		if (currentPreviewOptionsKey != m_LastPreviewOptionsKey)
+		const auto currentPreviewOptions = buildOptions();
+		if (!m_LastPreviewOptions || currentPreviewOptions != *m_LastPreviewOptions)
 		{
-			m_LastPreviewOptionsKey = currentPreviewOptionsKey;
+			m_LastPreviewOptions = currentPreviewOptions;
 			if (!m_ImportSubmitted) resetStaging();
 			requestPreview();
 		}
@@ -1508,7 +1521,7 @@ namespace SST::Prototypes::JFM
 		m_Request = std::move(request);
 		if (m_Request.project == InvalidProjectHandle && m_Store != nullptr)
 			m_Request.project = m_Store->GetActiveProjectHandle();
-		m_Parser = 0;
+		m_Parser = 0; m_MeasurementProfile=sst::plotlab::ImportRecipe{};
 		m_DecimalSeparator = 0;
 		m_TemperatureExtraction = 0; m_SeriesLayout=0; m_SplitForwardReverse=true; m_SeriesTemperaturesK.clear();
 		m_Delimiter.fill('\0');
@@ -1547,7 +1560,7 @@ namespace SST::Prototypes::JFM
 		std::snprintf(m_VariableDelimiter.data(), m_VariableDelimiter.size(), "%s", "_");
 		m_PreviewPayload.reset();
 		m_PreviewError.clear();
-		m_LastPreviewOptionsKey = previewOptionsKey();
+		m_LastPreviewOptions = buildOptions();
 		requestPreview();
 	}
 
@@ -1892,6 +1905,7 @@ namespace SST::Prototypes::JFM
 	{
 		JFMImportOptions options;
 		options.parser = ParserOptions[static_cast<std::size_t>(m_Parser)];
+        options.measurementProfile=m_MeasurementProfile;
 		options.namePattern = m_NamePattern.data();
 		options.shortNamePattern = m_ShortNamePattern.data();
 		options.variableDelimiter = m_VariableDelimiter.data();
@@ -1901,6 +1915,7 @@ namespace SST::Prototypes::JFM
 		options.temperatureExtraction = TemperatureOptions[static_cast<std::size_t>(m_TemperatureExtraction)];
         options.seriesLayout=LayoutOptions[m_SeriesLayout]; options.splitForwardReverse=m_SplitForwardReverse; options.seriesTemperaturesK=m_SeriesTemperaturesK;
 		options.customScriptPath = m_CustomScriptPath.data();
+
 		return options;
 	}
 
@@ -1971,20 +1986,4 @@ namespace SST::Prototypes::JFM
 		return item == m_PreviewPayload->items.end() ? nullptr : &*item;
 	}
 
-	std::string JFMImportDialogPanel::previewOptionsKey() const
-	{
-		const JFMImportOptions options = buildOptions();
-		std::ostringstream key;
-		key << options.parser << '\x1f'
-			<< options.namePattern << '\x1f'
-			<< options.shortNamePattern << '\x1f'
-			<< options.variableDelimiter << '\x1f'
-			<< options.delimiter << '\x1f'
-			<< options.decimalSeparator << '\x1f'
-			<< options.seriesLayout << options.splitForwardReverse << options.temperatureExtraction << '\x1f'
-			<< options.customScriptPath;
-		for (const JFMNameVariableRule &rule : options.customVariables)
-			key << '\x1e' << rule.name << '\x1f' << rule.source << '\x1f' << rule.tokenIndex << '\x1f' << rule.substringStart << '\x1f' << rule.substringLength;
-		return key.str();
-	}
 } // namespace SST::Prototypes::JFM

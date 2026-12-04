@@ -129,7 +129,6 @@ namespace SST::Prototypes::JFM
 		[[nodiscard]] Path selectedPreviewPath() const;
 		[[nodiscard]] std::vector<Path> selectedPreviewPaths() const;
 		[[nodiscard]] const JFMImportPreviewItem *previewItem(const Path &path) const;
-		[[nodiscard]] std::string previewOptionsKey() const;
 
 	private:
 		Ref<EventBus> m_EventBus;
@@ -171,6 +170,7 @@ namespace SST::Prototypes::JFM
 		bool m_RangeInitialized = false;
 		bool m_RangeUndoGroupOpen = false;
 		sst::ui::plot::RangeSelectorState m_RangeInteraction;
+		std::optional<sst::plotlab::ImportRecipe> m_MeasurementProfile;
 		int m_Parser = 0;
 		int m_DecimalSeparator = 0;
 		int m_TemperatureExtraction = 0;
@@ -182,7 +182,7 @@ namespace SST::Prototypes::JFM
 		PreviewGeneration m_PreviewGeneration;
 		bool m_PreviewLoading = false;
 		std::string m_PreviewError;
-		std::string m_LastPreviewOptionsKey;
+		std::optional<JFMImportOptions> m_LastPreviewOptions;
 		Ref<const JFMImportPreviewPayload> m_PreviewPayload;
 		std::vector<ImportCompleted> m_StagedImportBatches;
 		std::vector<StagedSeries> m_StagedSeries;

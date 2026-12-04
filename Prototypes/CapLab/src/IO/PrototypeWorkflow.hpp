@@ -28,9 +28,10 @@ namespace SST::Prototypes::CapLab
         Project input;
         Path path;
         Json preview;
+        std::optional<ImportData> imported;
         std::vector<Path> sources;
-        bool recursive = false;
-        std::vector<ImportPreviewItem<Json>> sourcePreviews;
+        bool recursive = false, sampleOnly = true;
+        std::vector<ImportPreviewItem<ImportData>> sourcePreviews;
         Json analysisOptions;
         std::optional<sst::ui::plot::PlotViewState> plotView;
         pl::Id measurementId=0;
@@ -38,6 +39,7 @@ namespace SST::Prototypes::CapLab
         std::optional<Project> opened;
         char decimal = '.';
         Json importOptions = Json::object();
+        pl::ImportRecipe measurementProfile;
         bool saveCommitted = false;
         std::optional<ProjectWindowSession> windowSession;
         GraphExportResult graphExport;
@@ -73,6 +75,7 @@ namespace SST::Prototypes::CapLab
         bool sourceMetadataConfirmed=false;
         std::optional<Project> sourceDraft;
         Json sourceDiff;
+        std::optional<ImportData> sourceImported;
         std::uint64_t sourceRevision=0;
         bool sourceRelink=false;
         std::uint64_t profileRevision=0;
@@ -104,12 +107,12 @@ namespace SST::Prototypes::CapLab
         std::optional<Project> analysisDraft;
         std::uint64_t analysisRevision = 0;
         Ref<CommandRegistry> commands;
-        std::optional<Json> preview;
-        std::vector<ImportPreviewItem<Json>> sourcePreviews;
+        std::optional<ImportData> preview;
+        std::vector<ImportPreviewItem<ImportData>> sourcePreviews;
         std::vector<int> selectedSources;
         std::vector<std::optional<double>> sourceTemperatures;
         int previewSourceIndex = -1;
-        bool recursiveImport = false;
+        bool recursiveImport = false, validateImport = false;
         std::vector<Path> previewInputs;
         bool previewRecursive = false;
         PreviewGeneration previewGeneration;
@@ -117,6 +120,7 @@ namespace SST::Prototypes::CapLab
         std::optional<double> temperature;
         char decimal = '.';
         Json importOptions = Json::object();
+        pl::ImportRecipe measurementProfile;
         sst::ui::plot::PlotViewState view;
         std::map<pl::Id, sst::ui::plot::PlotViewState> graphViews;
         std::vector<pl::Id> exportGraphs;

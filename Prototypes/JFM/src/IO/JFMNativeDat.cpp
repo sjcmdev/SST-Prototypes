@@ -1,6 +1,7 @@
 #include "Core/dspch.hpp"
 #include "IO/JFMNativeDat.hpp"
 #include "Core/IO/TextFileIO.hpp"
+#include "Core/IO/ImportPreview.hpp"
 #include <sst/plotlab/Extensions.hpp>
 #include <algorithm>
 #include <charconv>
@@ -36,11 +37,19 @@ bool CanImportNativeDat(const std::vector<Path>& paths, const JFMImportOptions& 
     });
 }
 Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, const JFMImportOptions& options,
-                                           const JFMPythonImportBridge::ProgressCallback& progress) {
+                                           const JFMPythonImportBridge::ProgressCallback& progress, bool sampleOnly) {
     JFMImportBatchResult batch;
     for (const auto& path : paths) try {
         std::string text, error;
-        if (!TextFileIO::Load(path, text, error)) throw std::runtime_error(error);
+        if(options.measurementProfile) {
+            const auto& profile=*options.measurementProfile;const bool hzb=profile.reference=="builtin:hzb-ivt-v1";
+            if(profile.encoding!="UTF-8" || sst::plotlab::hasImportHooks(profile) || profile.preambleLines || !profile.options.extra.empty() ||
+               (!hzb && (!profile.mapping.empty() || profile.options.header!=sst::plotlab::RowMode::Detect || profile.options.units!=sst::plotlab::RowMode::Detect)) ||
+               (hzb && (profile.mapping!=sst::plotlab::hzbImportRecipe().mapping || profile.options.header!=sst::plotlab::RowMode::Absent || profile.options.units!=sst::plotlab::RowMode::Absent)))
+                throw std::invalid_argument("Unsupported measurement profile layout/hooks for the JFM DAT adapter; use metadata rules or the HZB preset.");
+        }
+        if (sampleOnly) text = ReadImportSample(path);
+        else if (!TextFileIO::Load(path, text, error)) throw std::runtime_error(error);
         std::string numeric, header, columnHeader;
         std::vector<std::size_t> blocks;
         std::vector<std::optional<double>> blockTemperatures(1);
@@ -56,6 +65,7 @@ Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, con
             if ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.') {
                 if (separator) { ++block; blockTemperatures.push_back({}); separator = false; }
                 blocks.push_back(block); numeric += line + '\n';
+                if (sampleOnly && blocks.size() == 512) break;
             }
             else {
                 if (!blocks.empty() && blocks.back()==block) separator = true;
@@ -70,10 +80,11 @@ Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, con
             }
         }
         sst::plotlab::ImportOptions dialect;
+        if(options.measurementProfile){dialect.delimiter=options.measurementProfile->options.delimiter;dialect.decimal=options.measurementProfile->options.decimal;}
         if (!options.delimiter.empty()) {
             if (options.delimiter.size() != 1) throw std::invalid_argument("Delimiter must be one character.");
             dialect.delimiter = options.delimiter.front();
-        } else dialect.delimiter = numeric.find(';') != std::string::npos ? ';' : ' ';
+        } else if(!dialect.delimiter) dialect.delimiter = numeric.find(';') != std::string::npos ? ';' : ' ';
         if (options.decimalSeparator != "auto") {
             if (options.decimalSeparator != "." && options.decimalSeparator != ",") throw std::invalid_argument("Invalid decimal separator.");
             dialect.decimal = options.decimalSeparator.front();
@@ -126,7 +137,7 @@ Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, con
             if (n=="t" || n=="t_k" || n=="t_c" || n.find("temp")==0) tcol=c;
             if (n=="v" || n.find("voltage")==0 || (n.size()>1 && n[0]=='v' && std::isdigit(n[1]))) vcols.push_back(c);
         }
-        auto layout=options.seriesLayout;
+        auto layout=options.measurementProfile && options.measurementProfile->reference=="builtin:hzb-ivt-v1" ? std::string("single") : options.seriesLayout;
         if(layout=="auto") layout=tcol?"long":vcols.size()>1?"pairs":block>0?"blocks":table.columns.size()>2 && !densityRole?"wide":"sweeps";
         if(layout!="single" && layout!="sweeps" && layout!="wide" && layout!="blocks" && layout!="long" && layout!="pairs") throw std::invalid_argument("Unknown series layout.");
         if(layout=="long" && !tcol) throw std::invalid_argument("Long layout requires a T column.");
@@ -207,6 +218,39 @@ Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, con
         }
         for(auto& part:series) {
             auto& pi=part.info;
+            namespace pl = sst::plotlab;
+            auto recipe = options.measurementProfile.value_or(pl::ImportRecipe{});
+            auto unresolvedRecipe = recipe; unresolvedRecipe.resolutions.clear();
+            pi.importMetadata = pl::extractImportMetadata(header, path.Utf8(), unresolvedRecipe);
+            auto field = std::find_if(pi.importMetadata.begin(),pi.importMetadata.end(),[](const auto& f){return f.name=="temperature" || f.name=="temperature_K";});
+            if (field == pi.importMetadata.end() && options.temperatureExtraction != "off" && (series.size()==1 || pi.temperatureSource=="filename" || pi.temperatureSource=="path")) {
+                pi.importMetadata.push_back({"temperature_K","K"}); field=std::prev(pi.importMetadata.end());
+                if (pi.temperatureK) field->candidates.push_back({*pi.temperatureK,"jfm.temperature",pi.temperatureSource,pi.temperatureSource=="filename"?pl::MetadataSource::FileStem:pi.temperatureSource=="path"?pl::MetadataSource::ParentFolder:pl::MetadataSource::HeaderKey});
+            }
+            if (field != pi.importMetadata.end() && options.temperatureExtraction != "off") {
+                if(auto t=Temperature(path.filename().Utf8());t && std::none_of(field->candidates.begin(),field->candidates.end(),[&](const auto& c){return c.source==pl::MetadataSource::FileStem && c.value==pl::MetadataValue{*t};}))field->candidates.push_back({*t,"jfm.filename_temperature","filename",pl::MetadataSource::FileStem});
+                if (auto t=block==0?Temperature(header):std::optional<double>{}) field->candidates.push_back({*t,"jfm.header_temperature","header",pl::MetadataSource::HeaderKey});
+            }
+            if(series.size()==1)pi.sourceRecordKey="0";
+            if(field!=pi.importMetadata.end())if(auto t=options.seriesTemperaturesK.find(path.Utf8()+"|"+pi.sourceRecordKey);t!=options.seriesTemperaturesK.end()) {
+                std::erase_if(recipe.resolutions,[&](const auto& v){return v.path==path.Utf8() && v.field==field->name;});
+                recipe.resolutions.push_back({path.Utf8(),field->name,{},"Manual series temperature",pl::MetadataValue{t->second}});
+            }
+            pi.importMetadata = pl::resolveImportMetadata(std::move(pi.importMetadata),path.Utf8(),recipe);
+            if(!sampleOnly)for(const auto& rule:recipe.variables)if(rule.required) {
+                const auto f=std::find_if(pi.importMetadata.begin(),pi.importMetadata.end(),[&](const auto& field){return field.name==rule.field;});
+                if(f==pi.importMetadata.end() || f->status==pl::MetadataStatus::Missing)throw std::runtime_error("Required metadata missing: "+rule.field);
+            }
+            for (const auto& f:pi.importMetadata) {
+                if (f.status == pl::MetadataStatus::Conflict && !sampleOnly) throw std::runtime_error("Metadata conflict: " + f.name + "; choose a candidate in Import Measurements.");
+                if ((f.name=="temperature" || f.name=="temperature_K") && f.value && std::holds_alternative<double>(*f.value)) {
+                    if(!f.units.empty() && f.units!="K")throw std::invalid_argument("Temperature metadata requires K; explicit unit conversion belongs in the source parser.");
+                    const double t=std::get<double>(*f.value);
+                    if (!std::isfinite(t) || t<=0) throw std::invalid_argument("Temperature must be positive in K.");
+                    pi.temperatureK=t;
+                    if(!f.resolution.empty())pi.temperatureSource="reviewed";
+                }
+            }
             if(series.size()==1) pi.sourceRecordKey="0";
             if(auto t=options.seriesTemperaturesK.find(path.Utf8()+"|"+pi.sourceRecordKey);t!=options.seriesTemperaturesK.end()) {
                 if(!std::isfinite(t->second) || t->second<=0) throw std::invalid_argument("Manual temperature must be positive in K.");
@@ -222,7 +266,7 @@ Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, con
     } catch (const std::exception& error) {
         return StructuredError{ErrorCategory::IO, Severity::Error, "Could not import " + path.filename().Utf8(),
             path.Utf8() + ": " + error.what(), "Check the source path, numeric columns and delimiter; choose dat_python for scripted parsing.",
-            "JFMNativeDat", "jfm.import.dat"};
+            "JFMNativeDat", std::string_view(error.what()).starts_with("Metadata conflict:") ? "import.metadata_conflict" : "jfm.import.dat"};
     }
     return batch;
 }

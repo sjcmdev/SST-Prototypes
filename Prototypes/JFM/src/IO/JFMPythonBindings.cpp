@@ -1,3 +1,4 @@
+#include <sst/plotlab/edges/ImportRecipeJson.hpp>
 #include "Core/dspch.hpp"
 #include "Core/ScientificRuntime/Python/OperationErrorJson.hpp"
 
@@ -476,6 +477,7 @@ NB_MODULE(sst_jfm, module)
         .def_rw("series_layout",&JFMImportOptions::seriesLayout)
         .def_rw("split_forward_reverse",&JFMImportOptions::splitForwardReverse)
         .def_rw("series_temperatures_K",&JFMImportOptions::seriesTemperaturesK);
+    module.def("hzb_import_profile",[]{return nb::module_::import_("json").attr("loads")(sst::plotlab::edges::importRecipeJson(sst::plotlab::hzbImportRecipe()).dump());});
     module.def("detect_series",[](const std::string& path) {
         const auto result=ImportNativeDat({SST::Path{path}}, {}, {});
         if(!result) throw std::runtime_error(result.Error().technicalDetails);
@@ -490,13 +492,14 @@ NB_MODULE(sst_jfm, module)
         detected["series"]=series;return detected;
     },nb::arg("path"));
     module.def("import_series",[](const std::string& path,const std::string& layout,bool split,
-                                  const std::unordered_map<std::string,double>& temperatures) {
+                                  const std::unordered_map<std::string,double>& temperatures,nb::object profile) {
         auto bus=SST::CreateRef<SST::EventBus>();std::vector<JFMCharacteristicRecord> records;std::string failure;
         auto completed=bus->Subscribe<ImportCompleted>([&](const auto& event){
             records.insert(records.end(),event.characteristics.begin(),event.characteristics.end());
         });
         auto failed=bus->Subscribe<ImportFailed>([&](const auto& event){failure=event.error;});
         JFMImportOptions options;options.seriesLayout=layout;options.splitForwardReverse=split;
+        if(!profile.is_none())options.measurementProfile=sst::plotlab::edges::importRecipeFromJson(nlohmann::json::parse(nb::cast<std::string>(nb::module_::import_("json").attr("dumps")(profile,nb::arg("allow_nan")=false))));
         for(const auto& [key,t]:temperatures) options.seriesTemperaturesK[path+"|"+key]=t;
         auto jobs=FitJobs();auto commands=FitCommands();auto id=SST::CreateRef<SST::JobId>(0);
         const SST::CommandID command{"jfm.import.headless"};
@@ -526,11 +529,12 @@ NB_MODULE(sst_jfm, module)
         for(const auto& record:records) {
             nb::dict item;item["key"]=record.info.sourceRecordKey;item["name"]=record.info.name;
             item["temperature_K"]=nb::cast(record.info.temperatureK);item["temperature_source"]=record.info.temperatureSource;
-            item["voltage_V"]=record.data->voltage;item["current_A"]=record.data->current;series.append(item);
+            item["voltage_V"]=record.data->voltage;item["current_A"]=record.data->current;
+            item["metadata"]=nb::module_::import_("json").attr("loads")(sst::plotlab::edges::metadataJson(record.info.importMetadata).dump());series.append(item);
         }
         result["series"]=series;return result;
     },nb::arg("path"),nb::arg("layout")="auto",nb::arg("split_forward_reverse")=true,
-      nb::arg("temperatures_K")=std::unordered_map<std::string,double>{});
+      nb::arg("temperatures_K")=std::unordered_map<std::string,double>{},nb::arg("profile")=nb::none());
     module.def("refresh", [](std::optional<std::vector<CharacteristicId>> selection,bool force) {
         SST::CommandContext context;
         if (selection) context.Set("characteristic_ids",std::move(*selection));

@@ -223,6 +223,7 @@ void SetupApplication(Application &application) {
 }
 }
 
+#ifndef SST_CAPLAB_GUI_TEST_MAIN
 int main(int argc, char** argv) {
     // Keep the shared --open interface and accept the tester's positional path.
     std::vector<char*> arguments(argv,argv+argc+1);
@@ -230,3 +231,5 @@ int main(int argc, char** argv) {
     if (argc>1 && argv[1][0]!='-') arguments.insert(arguments.begin()+1,open);
     return SST::RunApplication(static_cast<int>(arguments.size()-1),arguments.data(),SST::SetupApplication);
 }
+
+#endif

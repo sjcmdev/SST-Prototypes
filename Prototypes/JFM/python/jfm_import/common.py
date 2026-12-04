@@ -19,6 +19,7 @@ class ParseOptions:
     column_roles: list[str] | None = None
     column_units: list[str | None] | None = None
     encoding: str = "utf-8"
+    preview_bytes: int = 0
     strict: bool = False
     name_pattern: str = "{stem}"
     short_name_pattern: str = ""
@@ -32,6 +33,21 @@ _TEMP_PATTERNS = [
     re.compile(r"(?P<temp>\d+(?:[.,]\d+)?)\s*K\b", re.IGNORECASE),
     re.compile(r"T(?:emp(?:erature)?)?\s*[_:= -]?\s*(?P<temp>\d+(?:[.,]\d+)?)", re.IGNORECASE),
 ]
+
+
+def read_source(source: Path, options: ParseOptions) -> str:
+    if not options.preview_bytes:
+        return source.read_text(encoding=options.encoding, errors="replace")
+    if not 0 < options.preview_bytes <= 256 * 1024:
+        raise ValueError("Invalid preview byte limit")
+    with source.open("rb") as stream:
+        raw = stream.read(options.preview_bytes + 1)
+    if len(raw) > options.preview_bytes:
+        raw = raw[:options.preview_bytes]
+        if b"\n" not in raw:
+            raise ValueError("Import preview line exceeds the sample byte limit")
+        raw = raw[:raw.rfind(b"\n") + 1]
+    return raw.decode(options.encoding, errors="replace")
 
 
 def normalize_options(options: ParseOptions | dict[str, Any] | None) -> ParseOptions:

@@ -2,28 +2,23 @@
 #include "Domain/CapLabImport.hpp"
 namespace SST::Prototypes::CapLab
 {
-    inline pl::Table MeasurementTable(const Json &m)
+    inline pl::Table MeasurementTable(const ImportedMeasurement &imported)
     {
+        const auto& m=imported.metadata;
         const auto names = m.at("names").get<std::vector<std::string>>();
         const auto units = m.at("units").get<std::vector<std::string>>();
-        std::vector<std::vector<double>> values;
-        for (const auto &column : m.at("columns"))
-        {
-            std::vector<double> v;
-            for (const auto &cell : column) v.push_back(cell.is_null() ? std::numeric_limits<double>::quiet_NaN() : cell.get<double>());
-            values.push_back(std::move(v));
-        }
+        const auto& values=imported.columns;
         const auto rows = m.at("source_rows").get<std::vector<std::size_t>>();
         if (names.empty() || names.size() != units.size() || names.size() != values.size() || rows.empty())
             throw std::runtime_error("Invalid import columns.");
-        pl::Table table;
+        pl::Table table;table.metadata=imported.metadataFields;
         table.names = names;
         table.source = {{"profile",m.at("profile").get<std::string>()}};
         for (std::size_t i = 0; i < values.size(); ++i)
         {
-            if (values[i].size() != rows.size()) throw std::runtime_error("Unequal import columns.");
+            if (values[i]->size() != rows.size()) throw std::runtime_error("Unequal import columns.");
             pl::Column c;
-            c.units = units[i]; c.longName = names[i]; c.values = values[i];
+            c.units = units[i]; c.longName = names[i]; c.values = *values[i];
             c.role = i == 0 ? pl::Role::X : i == 1 ? pl::Role::Y : pl::Role::None;
             table.columns.push_back(std::move(c));
         }
@@ -34,25 +29,29 @@ namespace SST::Prototypes::CapLab
     class BundleChange
     {
     public:
-        BundleChange(Project &p, const Json &preview) : target(p), before(p)
+        BundleChange(Project &p, const ImportData &preview) : target(p), before(p)
         {
             auto draft = CloneProject(p);
             std::vector<pl::Id> sampleIds;
             std::vector<std::map<std::string,std::vector<pl::Id>>> legacy;
-            for (const auto &s : preview.at("samples"))
+            for (const auto &s : preview.samples)
             {
+                const auto& sample=s.metadata;
                 const auto book = draft.engine->reserveId();
-                const auto name = s.at("name").get<std::string>();
+                const auto name = sample.at("name").get<std::string>();
                 auto bookChange = draft.engine->change("Import sample",{{book,draft.engine->root(),name,0,pl::Workbook{}}});
                 bookChange.apply(*draft.engine);
-                draft.samples.push_back({book,name,Optional(s.at("area_m2")),s.at("metadata")});
+                draft.samples.push_back({book,name,Optional(sample.at("area_m2")),sample.at("metadata")});
                 sampleIds.push_back(book); legacy.emplace_back();
-                for (const auto &m : s.at("measurements"))
+                for (const auto &imported : s.measurements)
                 {
-                    const auto table = MeasurementTable(m);
+                    const auto& m=imported.metadata;
+                    const auto table = MeasurementTable(imported);
                     const auto sheet = draft.engine->reserveId();
                     draft.sources[sheet].provenance=std::make_shared<const Json>(m);
-                    pl::Worksheet worksheet; worksheet.source = table.source;
+                    draft.sources[sheet].importColumns=imported.columns;
+                    if(preview.recipe!=pl::ImportRecipe{})draft.sources[sheet].measurementProfile=preview.recipe;
+                    pl::Worksheet worksheet; worksheet.source = table.source;worksheet.importMetadata=table.metadata;
                     for (std::size_t r = 0; r < m.at("source_rows").size(); ++r) worksheet.rows.push_back(draft.engine->reserveId());
                     const auto rowIds = worksheet.rows;
                     std::vector<pl::Object> objects{{sheet,book,m.at("kind").get<std::string>(),0,std::move(worksheet)}};
@@ -64,7 +63,7 @@ namespace SST::Prototypes::CapLab
                     }
                     auto op = draft.engine->change("Import measurement",std::move(objects)); op.apply(*draft.engine);
                     auto meta = m; meta.erase("columns");
-                    meta["normalization_area_m2"] = s.at("area_m2");
+                    meta["normalization_area_m2"] = sample.at("area_m2");
                     for (auto key : {"groups","sweep_segments"}) if (meta.contains(key)) for (auto &g : meta[key])
                     {
                         Json ids = Json::array();
@@ -82,7 +81,7 @@ namespace SST::Prototypes::CapLab
                     }
                 }
             }
-            for (auto h : preview.at("historical"))
+            for (auto h : preview.metadata.at("historical"))
             {
                 const auto si = h.at("sample_index").get<std::size_t>();
                 h["sample_id"] = sampleIds.at(si); h.erase("sample_index");
@@ -128,7 +127,7 @@ namespace SST::Prototypes::CapLab
                 if (data["walter"]["dist"].is_array()) for (auto &result : data["walter"]["dist"]) result["status"] = "historical";
                 draft.historical.push_back(std::move(h));
             }
-            auto origin = preview; origin.erase("samples"); origin.erase("historical");
+            auto origin = preview.metadata; origin.erase("historical");
             draft.imports.push_back(std::move(origin));
             Validate(draft);
             after = draft;

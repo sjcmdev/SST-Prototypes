@@ -282,3 +282,74 @@ def test_cpp_adapter_custom_script(monkeypatch, tmp_path: Path) -> None:
 
     assert result["parser"] == "custom"
     assert result["characteristics"][0].info.name == "custom_curve"
+
+
+def test_preview_bounds_file_read_before_parsing(tmp_path, monkeypatch):
+    source = tmp_path / "sample_T300.dat"
+    source.write_text("0 1\n" * 100000 + "broken tail\n")
+    read_text = Path.read_text
+
+    def reject_full_read(path, *args, **kwargs):
+        assert path != source, "A bounded preview must not read the entire source"
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", reject_full_read)
+    result = parse_dat(source, {"preview_bytes": 1024})
+    assert 0 < len(result["curves"][0]["data"]) <= 256
+
+
+def test_shared_hzb_profile_through_core_import_job(real_data_file):
+    native = pytest.importorskip("sst_jfm")
+    path = real_data_file("dat/ivd_HZB25_T181_L0.dat")
+    result = native.import_series(path=str(path), profile=native.hzb_import_profile())
+    assert result["ok"], result
+    assert len(result["series"]) == 1 and result["series"][0]["temperature_K"] == 181
+    assert {field["name"] for field in result["series"][0]["metadata"]} == {"sample_id", "temperature", "light_token"}
+
+
+def test_shared_metadata_decision_through_core_import_job(tmp_path):
+    native = pytest.importorskip("sst_jfm")
+    path = tmp_path / "sample_T280.dat"
+    path.write_text("# T = 290 K\n0 1\n1 2\n")
+    profile = dict(schema_version=2, index_base=0, name="Reviewed", variables=[], resolutions=[
+        dict(path=str(path), field="temperature_K", rule="jfm.header_temperature/header", reason="Header reviewed")])
+    result = native.import_series(path=str(path), profile=profile)
+    assert result["ok"], result
+    assert result["series"][0]["temperature_K"] == 290
+    assert result["series"][0]["metadata"][0]["resolution"] == "Header reviewed"
+
+
+def test_unsupported_shared_mapping_is_not_silently_ignored(tmp_path):
+    native = pytest.importorskip("sst_jfm")
+    path = tmp_path / "sample_T300.dat"
+    path.write_text("0 1\n1 2\n")
+    result = native.import_series(path=str(path), profile=dict(name="Unsupported mapping", mapping=[dict(source="C1", name="X")]))
+    assert not result["ok"] and "Unsupported measurement profile" in result["error"]
+
+
+def test_shared_profile_with_scripted_parser_is_explicitly_rejected(tmp_path):
+    native = pytest.importorskip("sst_jfm")
+    path = tmp_path / "sample.iv"
+    path.write_text("source placeholder")
+    result = native.import_series(path=str(path), profile=native.hzb_import_profile())
+    assert not result["ok"] and "native DAT adapter" in result["error"]
+
+
+def test_shared_temperature_unit_mismatch_is_rejected(tmp_path):
+    native = pytest.importorskip("sst_jfm")
+    path = tmp_path / "sample_280.dat"
+    path.write_text("0 1\n1 2\n")
+    profile = dict(schema_version=2, index_base=0, name="Wrong temperature unit", variables=[
+        dict(id="user.temperature", field="temperature_K", token=1, numeric=True, units="C", confirm=True)])
+    result = native.import_series(path=str(path), profile=profile)
+    assert not result["ok"] and "requires K" in result["error"]
+
+
+def test_confirmed_header_profile_still_requires_filename_conflict_review(tmp_path):
+    native = pytest.importorskip("sst_jfm")
+    path = tmp_path / "sample_T295.dat"
+    path.write_text("# T = 280 K\n0 1\n1 2\n")
+    profile = dict(schema_version=2, index_base=0, name="Header profile", variables=[
+        dict(id="user.header", field="temperature_K", source=2, key="# T", delimiter="", suffix=" K", numeric=True, units="K", confirm=True)])
+    result = native.import_series(path=str(path), profile=profile)
+    assert not result["ok"] and "Metadata conflict" in result["error"]

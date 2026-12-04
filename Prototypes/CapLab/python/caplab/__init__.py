@@ -11,16 +11,20 @@ def parse_lab_as(text, source="", decimal=".", cancelled=lambda: False, progress
     return result
 
 
-def preview_json(text, source, decimal, cancelled=lambda: False, progress=lambda value: None, options_json="", provenance_only=False):
+def preview_data(text, source, decimal, cancelled=lambda: False, progress=lambda value: None, options=None, provenance_only=False):
+    """Binding edge: dictionaries are converted directly to typed C++ import buffers."""
     if cancelled():
         raise RuntimeError('Import cancelled')
     if provenance_only:
-        result = _source_provenance(text, source, '')
-    elif options_json:
-        result = import_preview(text, source, decimal, json.loads(options_json), cancelled, progress)
-    else:
-        result = parse_lab_as(text, source, decimal, cancelled, progress)
-    return json.dumps(result, allow_nan=False)
+        return _source_provenance(text, source, '')
+    if options:
+        return import_preview(text, source, decimal, options, cancelled, progress)
+    return parse_lab_as(text, source, decimal, cancelled, progress)
+
+
+def preview_json(text, source, decimal, cancelled=lambda: False, progress=lambda value: None, options_json="", provenance_only=False):
+    return json.dumps(preview_data(text, source, decimal, cancelled, progress,
+                                  json.loads(options_json) if options_json else None, provenance_only), allow_nan=False)
 
 
 def project_from_preview(preview, temperature=None):

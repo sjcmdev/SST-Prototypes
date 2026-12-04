@@ -104,6 +104,7 @@ def _parser_name_for(path: Path) -> str:
 
 def _parse_options(options: dict[str, Any]) -> dict[str, Any]:
     allowed = {
+        "preview_bytes",
         "delimiter",
         "decimal_separator",
         "skip_rows",

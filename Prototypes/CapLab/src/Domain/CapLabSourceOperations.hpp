@@ -10,18 +10,43 @@ inline Json SourceMetadata(const Project &p, pl::Id id) {
     return {{"source",source.at("path")},{"sha256",source.at("sha256")},{"profile",source.at("profile")},
         {"decimal",source.at("decimal")},{"temperature_K",Nullable(fields.temperatures.at("temperature_K"))}};
 }
-inline void ConfirmMetadata(const Json &preview, bool confirmed) {
-    if (confirmed) return;
-    auto check=[](const Json &measurement) {
-        if (!measurement.value("metadata_conflicts",Json::array()).empty())
-            throw std::runtime_error("Confirm metadata conflicts before importing.");
+inline void ConfirmMetadata(const ImportData &preview, bool confirmed) {
+    auto check=[&](const ImportedMeasurement &m) {
+        for(const auto& f:m.metadataFields)if(f.status==pl::MetadataStatus::Conflict && !confirmed)throw std::runtime_error("Resolve metadata conflicts before importing.");
+        if(!confirmed)for(const auto& conflict:m.metadata.value("metadata_conflicts",Json::array())) {
+            auto field=std::find_if(m.metadataFields.begin(),m.metadataFields.end(),[&](const auto& f){return f.name==conflict.at("field").get<std::string>();});
+            if(field==m.metadataFields.end() || field->status!=pl::MetadataStatus::Confirmed)throw std::runtime_error("Confirm metadata conflicts before importing.");
+        }
+        for(const auto& rule:preview.recipe.variables)if(rule.required) {
+            const auto field=std::find_if(m.metadataFields.begin(),m.metadataFields.end(),[&](const auto& f){return f.name==rule.field;});
+            if(field==m.metadataFields.end() || field->status==pl::MetadataStatus::Missing)throw std::runtime_error("Required metadata missing: "+rule.field);
+        }
     };
-    if (preview.contains("samples")) {
-        for (const auto &s:preview.at("samples")) for (const auto &m:s.at("measurements")) check(m);
-    } else check(preview);
+    if(preview.bundle) {for(const auto& sample:preview.samples)for(const auto& m:sample.measurements)check(m);}
+    else check(preview.measurement);
 }
-inline Json ReplaceMeasurement(Project &p, pl::Id id, const Json &preview) {
-    if (preview.at("samples").size()!=1 || !preview.at("historical").empty())
+inline ImportData ReviewedImport(ImportData preview, bool confirmed) {
+    ConfirmMetadata(preview,confirmed);
+    auto record=[&](ImportedMeasurement& m) {
+        if(!confirmed)return;
+        for(const auto& conflict:m.metadata.value("metadata_conflicts",Json::array())) {
+            const auto key=conflict.at("field").get<std::string>();
+            auto field=std::find_if(m.metadataFields.begin(),m.metadataFields.end(),[&](const auto& f){return f.name==key;});
+            if(field==m.metadataFields.end()){m.metadataFields.push_back({key,{}});field=std::prev(m.metadataFields.end());}
+            if(m.metadata.contains(key) && !m.metadata.at(key).is_null()) {
+                const auto& value=m.metadata.at(key);field->value=value.is_number()?pl::MetadataValue{value.get<double>()}:pl::MetadataValue{value.get<std::string>()};
+                field->status=pl::MetadataStatus::Confirmed;field->resolution="Reviewed: use the parser's confirmed/header value";
+                const auto path=m.metadata.value("source",std::string{});
+                std::erase_if(preview.recipe.resolutions,[&](const auto& v){return v.path==path && v.field==key;});
+                preview.recipe.resolutions.push_back({path,key,{},field->resolution,field->value});
+            }
+        }
+    };
+    if(preview.bundle)for(auto& sample:preview.samples)for(auto& m:sample.measurements)record(m);else record(preview.measurement);
+    return preview;
+}
+inline Json ReplaceMeasurement(Project &p, pl::Id id, const ImportData &preview) {
+    if (preview.samples.size()!=1 || !preview.metadata.at("historical").empty())
         throw std::runtime_error("Re-import requires one source sample, without historical results.");
     auto old=AnalysisMeasurement(p,id);
     const auto origin=SourceMetadata(p,id);
@@ -36,17 +61,18 @@ inline Json ReplaceMeasurement(Project &p, pl::Id id, const Json &preview) {
             }
         }
     }
-    const auto &items=preview.at("samples").at(0).at("measurements");
+    const auto &items=preview.samples.at(0).measurements;
     const auto block=origin.value("block_index",std::size_t{0});
     if (block>=items.size()) throw std::runtime_error("Source block no longer exists.");
-    const auto &m=items.at(block);
+    const auto &imported=items.at(block);
+    const auto &m=imported.metadata;
     if (m.at("kind")!=old.metadata.at("kind") || m.at("variant")!=old.metadata.at("variant") || m.at("names")!=old.metadata.at("names") || m.at("units")!=old.metadata.at("units"))
         throw std::runtime_error("Re-import changed measurement schema; import as a new measurement instead.");
-    auto table=MeasurementTable(m);
+    auto table=MeasurementTable(imported);
     auto object=p.engine->object(id);
-    auto &sheet=std::get<pl::Worksheet>(object.data);
+    auto &sheet=std::get<pl::Worksheet>(object.data);sheet.importMetadata=imported.metadataFields;
     const auto originalRows=sheet.rows;
-    const bool gridChanged=old.metadata.at("source_rows")!=m.at("source_rows") || *old.columns.at(0)!=m.at("columns").at(0).get<std::vector<double>>();
+    const bool gridChanged=old.metadata.at("source_rows")!=m.at("source_rows") || *old.columns.at(0)!=*imported.columns.at(0);
     if (gridChanged) {
         sheet.rows.clear();
         for (std::size_t i=0;i<m.at("source_rows").size();++i) sheet.rows.push_back(p.engine->reserveId());
@@ -59,7 +85,9 @@ inline Json ReplaceMeasurement(Project &p, pl::Id id, const Json &preview) {
         group.erase("rows"); group["row_ids"]=std::move(rows);
     }
     p.sources[id]=WorksheetSource{};
-    p.sources[id].provenance=std::make_shared<const Json>(meta); sheet.source=table.source;
+    p.sources[id].provenance=std::make_shared<const Json>(meta);
+    if(preview.recipe!=pl::ImportRecipe{})p.sources[id].measurementProfile=preview.recipe;
+    sheet.source=table.source;
     std::vector<pl::Id> columns;
     for (const auto &item:p.measurements) if (item.at("id")==id) columns=item.at("columns").get<std::vector<pl::Id>>();
     if (columns.empty()) columns=legacyColumns;
@@ -68,9 +96,9 @@ inline Json ReplaceMeasurement(Project &p, pl::Id id, const Json &preview) {
     Json cells=Json::array();
     for (std::size_t i=0;i<columns.size();++i) {
         auto column=p.engine->object(columns[i]);
-        for (std::size_t r=0;r<std::max(old.columns.at(i)->size(),m.at("columns").at(i).size());++r) {
+        for (std::size_t r=0;r<std::max(old.columns.at(i)->size(),imported.columns.at(i)->size());++r) {
             const auto before=r<old.columns.at(i)->size() ? Json(old.columns.at(i)->at(r)) : Json(nullptr);
-            const auto after=r<m.at("columns").at(i).size() ? m.at("columns").at(i).at(r) : Json(nullptr);
+            const auto after=r<imported.columns.at(i)->size() ? Json(imported.columns.at(i)->at(r)) : Json(nullptr);
             if (before!=after) {
                 ++changed;
                 // shortcut: preview lists 100 cells; add paging if larger interactive diffs are needed.
@@ -119,7 +147,8 @@ inline Json ReplaceMeasurement(Project &p, pl::Id id, const Json &preview) {
         {"grid_changed",gridChanged},{"old_sha256",origin.at("sha256")},{"new_sha256",m.at("sha256")},
         {"old_metadata",origin},{"new_metadata",meta}};
 }
-inline void RelinkSource(Project &p, pl::Id id, const Json &preview) {
+inline void RelinkSource(Project &p, pl::Id id, const ImportData &imported) {
+    const auto& preview=imported.metadata;
     const auto origin=SourceMetadata(p,id);
     if (preview.at("sha256")!=origin.at("sha256")) throw std::runtime_error("Relink requires the same source hash; use re-import for changed data.");
     const auto old=origin.at("source"), replacement=preview.at("source");

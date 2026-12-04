@@ -5,6 +5,7 @@
 #include "Core/Utils/Path.hpp"
 
 #include <sst/ui/Plot/Model.hpp>
+#include <sst/plotlab/ImportWorkflow.hpp>
 
 #include <array>
 #include <cstdint>
@@ -84,6 +85,7 @@ namespace SST::Prototypes::JFM
 
 	struct JFMNameVariableRule
 	{
+		bool operator==(const JFMNameVariableRule&) const = default;
 		std::string name;
 		std::string source = "stem";
 		int tokenIndex = -1;
@@ -93,6 +95,7 @@ namespace SST::Prototypes::JFM
 
 	struct JFMImportOptions
 	{
+		bool operator==(const JFMImportOptions&) const = default;
 		std::string parser = "auto";
 		std::string namePattern = "{stem}";
 		std::string shortNamePattern;
@@ -105,6 +108,7 @@ namespace SST::Prototypes::JFM
 		bool splitForwardReverse = true;
 		std::unordered_map<std::string, double> seriesTemperaturesK;
 		std::string customScriptPath;
+		std::optional<sst::plotlab::ImportRecipe> measurementProfile;
 	};
 
 	struct JFMParameterEstimate
@@ -324,6 +328,7 @@ namespace SST::Prototypes::JFM
 		JFMSweepInfo sweep;
 		JFMQualityControl qc;
 		std::unordered_map<std::string, std::string> metadata;
+		std::vector<sst::plotlab::MetadataField> importMetadata;
 		std::optional<sst::ui::plot::Color> plotColor;
 		JFMImportOptions importOptions;
 		std::optional<JFMPrefitState> prefit;

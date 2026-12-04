@@ -1,3 +1,4 @@
+#include <sst/plotlab/edges/ImportRecipeJson.hpp>
 #include "Core/dspch.hpp"
 
 #include "IO/JFMProjectYamlSerializer.hpp"
@@ -110,6 +111,7 @@ namespace SST::Prototypes::JFM
         node["series_layout"] = options.seriesLayout; node["split_forward_reverse"] = options.splitForwardReverse;
         for (const auto& [key,t] : options.seriesTemperaturesK) node["series_temperatures_K"][key] = t;
 		node["custom_script_path"] = options.customScriptPath;
+        if(options.measurementProfile) node["measurement_profile_json"] = sst::plotlab::edges::importRecipeJson(*options.measurementProfile).dump();
 		YAML::Node variablesNode(YAML::NodeType::Sequence);
 		for (const JFMNameVariableRule &rule : options.customVariables)
 		{
@@ -147,6 +149,7 @@ namespace SST::Prototypes::JFM
         if (const auto temperatures = node["series_temperatures_K"]; temperatures && temperatures.IsMap())
             for (const auto& entry : temperatures) options.seriesTemperaturesK[entry.first.as<std::string>()] = entry.second.as<double>();
 		options.customScriptPath = readOr<std::string>(node, "custom_script_path", {});
+        if(node["measurement_profile_json"]) options.measurementProfile=sst::plotlab::edges::importRecipeFromJson(nlohmann::json::parse(node["measurement_profile_json"].as<std::string>()));
 		for (const YAML::Node &ruleNode : node["variables"])
 		{
 			options.customVariables.push_back(JFMNameVariableRule{
@@ -476,6 +479,7 @@ namespace SST::Prototypes::JFM
 		qcNode["missing_temperature"] = characteristic.qc.hasMissingTemperature;
 		qcNode["warnings"] = characteristic.qc.warnings;
 		node["qc"] = qcNode;
+        if(!characteristic.importMetadata.empty()) node["import_metadata_json"]=sst::plotlab::edges::metadataJson(characteristic.importMetadata).dump();
 		if (characteristic.prefit)
 		{
 			node["prefit"] = prefitStateNode(*characteristic.prefit);
@@ -511,6 +515,7 @@ namespace SST::Prototypes::JFM
 		characteristic.temperatureK = readOptionalDouble(characteristicNode, "temperature_K");
 		characteristic.temperatureSource = readOr<std::string>(characteristicNode, "temperature_source", "missing");
 		characteristic.metadata = readStringMap(characteristicNode["metadata"]);
+        if(characteristicNode["import_metadata_json"]) characteristic.importMetadata=sst::plotlab::edges::metadataFromJson(nlohmann::json::parse(characteristicNode["import_metadata_json"].as<std::string>()));
 		if (const auto it = characteristic.metadata.find("plot_color"); it != characteristic.metadata.end())
 		{
 			characteristic.plotColor = ReadPlotColour(it->second);
