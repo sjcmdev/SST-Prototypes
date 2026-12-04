@@ -95,8 +95,9 @@ public:
                 const auto file=directory/Path("samples.h5");
                 const auto saved=SaveJFMMonteCarloHdf5(file,*samples,[&]{work.ThrowIfCancellationRequested();});
                 if(!saved) throw OperationException(saved.Error());
+                const auto contentHash=JFMCampaignArtifactHash(file);
                 Update([&](auto& r){
-                    r.chunk={r.workId,0,samples->samples.size(),file,true,mc->state.backend};
+                    r.chunk={r.workId,0,samples->samples.size(),file,true,mc->state.backend,contentHash};
                     r.durable=static_cast<int>(samples->samples.size());r.summary.outputPath=directory;
                     r.summary.sampleSaveStatus="saved";r.summary.sampleStorageId=runId;
                     r.result.reset();

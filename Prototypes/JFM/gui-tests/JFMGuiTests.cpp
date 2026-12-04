@@ -12,6 +12,8 @@
 #include "Presentation/JFMFitMonteCarloWidgets.hpp"
 #include "Presentation/JFMPlotWidgets.hpp"
 #include "IO/JFMNativeDat.hpp"
+#include "IO/JFMCampaignJobs.hpp"
+#include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMProjectYamlSerializer.hpp"
 #include "Analysis/JFMFitEngine.hpp"
 #include "Analysis/JFMCampaign.hpp"
@@ -52,6 +54,7 @@ struct JFMPlotSessionTestAccess {
     }
     static auto RunResult(MonteCarloScatterPanel& p) {return p.m_RunView?p.m_RunView->result:Ref<const JFMMonteCarloResult>{};}
     static auto RunDocument(MonteCarloScatterPanel& p) {return p.m_RunView?p.m_RunView->document:Ref<JFMPlotDocument>{};}
+    static std::string RunId(MonteCarloScatterPanel& p) {return p.m_RunView?p.m_RunView->runId:std::string{};}
     static int RunKind(MonteCarloScatterPanel& p) {return p.m_RunView?p.m_RunView->kind:-1;}
     static std::size_t ScatterCount(MonteCarloScatterPanel& p) {
         std::size_t n=0; for(auto& g:p.m_Groups)n+=g.plots.size(); return n;
@@ -222,6 +225,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     if(!f->raw)throw std::runtime_error("Normal setup has no RawPlotPanel");
     f->initialLayout=app.GetEditorLayer().GetWindows()->CaptureLayout();
     f->store=JFMPlotSessionTestAccess::Store(*f->raw);f->settings=JFMPlotSessionTestAccess::Settings(*f->raw);
+    f->settings->SetDefaultProjectsDirectory(Path::FromResolved(std::filesystem::current_path()/"projects"));
+    f->settings->SetDefaultScriptsDirectory(Path::FromResolved(std::filesystem::current_path()/"scripts"));
     auto add=[&](const char* name,ImFuncPtr(ImGuiTestTestFunc) body,bool reset=true) {
         auto* test=IM_REGISTER_TEST(engine,"JFM",name);
         test->TestFunc=[f,body,reset](ImGuiTestContext* ctx) {
@@ -306,6 +311,43 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto decoded=workspace->ParseLayout(session);IM_CHECK(decoded.HasValue());if(!decoded)return;
         IM_CHECK(workspace->LoadLayout(decoded.Value()).HasValue());ctx->Yield(5);
         IM_CHECK(JFMPlotSessionTestAccess::RunResult(*curves)==result);
+    });
+    add("JFMX-CMP03_ExactRunDocumentsFromDisk",[f](ImGuiTestContext* ctx) {
+        f->Select(247);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx,false,true);if(ctx->IsError())return;
+        Wait(ctx,[&]{const auto p=f->store->GetProjectSnapshot();return !p.analysisRuns.empty() && p.analysisRuns.back()->status==JFMRunStatus::Completed;});
+        const auto latest=f->store->GetMonteCarloResult(f->RefId());IM_CHECK(latest!=nullptr);if(!latest)return;
+        auto run=CreateRef<JFMRunRecord>(*f->store->GetProjectSnapshot().analysisRuns.back());run->id=NewJFMCampaignId("run");
+        auto samples=*latest;samples.samples[0].parameters[0]*=1.01;
+        run->chunk.artifact=Path::FromResolved(std::filesystem::temp_directory_path()/(run->id+".h5"));
+        IM_CHECK(SaveJFMMonteCarloHdf5(run->chunk.artifact,samples).HasValue());
+        run->chunk.contentHash=JFMCampaignArtifactHash(run->chunk.artifact);run->result.reset();run->summary.sampleStorageId=run->id;
+        IM_CHECK(f->store->AppendAnalysisRun(f->project,run));
+        f->Show(ctx,"Campaigns");Click(ctx,"Open result documents");ctx->Yield(8);
+        Ref<const JFMMonteCarloResult> shared;int count=0;
+        Ref<MonteCarloScatterPanel> curves;
+        for(const auto& entry:f->app.GetEditorLayer().PanelsForTesting())if(auto panel=std::dynamic_pointer_cast<MonteCarloScatterPanel>(entry.panel);panel && JFMPlotSessionTestAccess::RunId(*panel)==run->id) {
+            ++count;if(JFMPlotSessionTestAccess::RunKind(*panel)==2)continue;
+            const auto result=JFMPlotSessionTestAccess::RunResult(*panel);IM_CHECK(result!=nullptr);IM_CHECK(result!=latest);
+            if(shared)IM_CHECK(shared==result);else shared=result;
+            if(JFMPlotSessionTestAccess::RunKind(*panel)==0)curves=panel;
+        }
+        IM_CHECK_EQ(count,3);IM_CHECK(curves!=nullptr);if(!curves || !shared)return;
+        IM_CHECK_EQ(shared->samples[0].parameters[0],samples.samples[0].parameters[0]);
+        const auto duplicate=std::dynamic_pointer_cast<MonteCarloScatterPanel>(curves->Duplicate().window);
+        IM_CHECK(JFMPlotSessionTestAccess::RunResult(*duplicate)==shared);
+        IM_CHECK(f->app.GetEditorLayer().GetWindows()->Execute({WindowAction::Float,curves->GetId()}).HasValue());ctx->Yield(4);
+        IM_CHECK_EQ(curves->GetState().dockId,0u);IM_CHECK(JFMPlotSessionTestAccess::RunResult(*curves)==shared);
+        const auto workspace=f->app.GetEditorLayer().GetWindows();const auto encoded=workspace->SaveLayout(workspace->CaptureLayout());
+        const auto decoded=workspace->ParseLayout(encoded);IM_CHECK(decoded.HasValue());if(decoded)IM_CHECK(workspace->LoadLayout(*decoded).HasValue());ctx->Yield(5);
+        IM_CHECK(JFMPlotSessionTestAccess::RunResult(*curves)==shared);IM_CHECK(f->store->GetMonteCarloResult(f->RefId())==latest);
+        auto summary=CreateRef<JFMRunRecord>(*run);summary->id=NewJFMCampaignId("summary");summary->chunk={};
+        auto input=CreateRef<JFMRunInput>(*summary->input);input->output=JFMCampaignOutput::SummaryOnly;summary->input=input;
+        IM_CHECK(f->store->AppendAnalysisRun(f->project,summary));f->Show(ctx,"Campaigns");Click(ctx,"Open result documents");ctx->Yield(6);
+        int summaryViews=0;
+        for(const auto& entry:f->app.GetEditorLayer().PanelsForTesting())if(auto panel=std::dynamic_pointer_cast<MonteCarloScatterPanel>(entry.panel);panel && JFMPlotSessionTestAccess::RunId(*panel)==summary->id) {
+            ++summaryViews;IM_CHECK(!JFMPlotSessionTestAccess::RunResult(*panel));
+        }
+        IM_CHECK_EQ(summaryViews,3);
     });
     add("JFMX-CMP01_MatrixFreeze",[f](ImGuiTestContext* ctx) {
         f->Select(330);f->Show(ctx,"Campaigns");
@@ -429,11 +471,16 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     add("JFM_04_CurveLegendAndRejectedSwitch",[f](ImGuiTestContext* ctx) {
         f->Select(247);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx,false,true);if(ctx->IsError())return;
         f->Show(ctx,"Monte Carlo");Click(ctx,"Open result documents");
+        const auto runId=f->store->GetMonteCarloState(f->RefId())->sampleStorageId;
+        for(const auto& entry:f->app.GetEditorLayer().PanelsForTesting())
+            if(auto panel=std::dynamic_pointer_cast<MonteCarloScatterPanel>(entry.panel);panel && JFMPlotSessionTestAccess::RunKind(*panel)==0 && JFMPlotSessionTestAccess::RunId(*panel)==runId)
+                f->Show(ctx,panel->GetTitle().c_str());
         // The label owns the ID scope; the checkbox itself keeps a hidden label.
         ctx->ItemCheck(Item(ctx,"###Show rejected (dimmed)"));ctx->Yield(3);
         bool ideal=false,noisy=false,fitted=false;
         for(const auto& entry:f->app.GetEditorLayer().PanelsForTesting())
-            if(auto panel=std::dynamic_pointer_cast<MonteCarloScatterPanel>(entry.panel);panel && JFMPlotSessionTestAccess::RunKind(*panel)==0)
+            if(auto panel=std::dynamic_pointer_cast<MonteCarloScatterPanel>(entry.panel);panel && JFMPlotSessionTestAccess::RunKind(*panel)==0 &&
+                JFMPlotSessionTestAccess::RunId(*panel)==f->store->GetMonteCarloState(f->RefId())->sampleStorageId)
                 if(const auto doc=JFMPlotSessionTestAccess::RunDocument(*panel))
                     for(const auto& legend:doc->Snapshot()->legendEntries) {
                         ideal|=legend.label=="Ideal";noisy|=legend.label=="Noisy";fitted|=legend.label=="Fitted";

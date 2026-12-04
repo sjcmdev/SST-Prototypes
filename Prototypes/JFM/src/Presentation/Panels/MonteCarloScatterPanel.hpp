@@ -30,29 +30,32 @@ namespace SST::Prototypes::JFM
 
 		[[nodiscard]] WindowDuplicate Duplicate() const override;
 		void RenderContent() override;
-        void OpenRunDocuments(JFMCharacteristicRef, const std::string& runId, const JFMCharacteristicInfo&,
-            Ref<const JFMMonteCarloResult>, const Path& artifact = {});
+        void OpenRunDocuments(ProjectHandle, const JFMRunRecord&);
 
 	private:
         struct RunView {
             std::string runId, storageId, sampleFile, name, modelId;
-            mutable std::string artifactChecksum;
+            std::string contentHash;
             ProjectHandle project=InvalidProjectHandle;
             CharacteristicId characteristic=InvalidCharacteristicId;
             std::optional<double> temperatureK;
             std::vector<JFMColumn> columns;
-            int kind=0, sampleCount=0;
+            int kind=0, sampleCount=0, acceptedCount=0;
+            bool summaryOnly=false;
             JFMMonteCarloCurveOptions curves;
             JFMMonteCarloScatterPlotOptions scatter;
             Ref<JFMPlotDocument> document=CreateRef<JFMPlotDocument>();
             Ref<const JFMMonteCarloResult> result;
             bool loadAttempted=false;
             std::string error;
-            NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(RunView, runId, storageId, sampleFile, artifactChecksum, name, modelId, characteristic, temperatureK, columns, kind, sampleCount, curves, scatter, document)
+            NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(RunView, runId, storageId, sampleFile, contentHash, name, modelId, characteristic, temperatureK, columns, kind, sampleCount, acceptedCount, summaryOnly, curves, scatter, document)
         };
         std::optional<RunView> m_RunView;
         JFMMonteCarloCurveCache m_RunCurveCache;
         void OpenRunDocuments(JFMCharacteristicRef);
+        void OpenRunDocuments(JFMCharacteristicRef, const std::string& runId, const JFMCharacteristicInfo&,
+            Ref<const JFMMonteCarloResult>, const Path& artifact = {}, const std::string& contentHash = {}, bool summaryOnly = false);
+        void LoadRunView(const Path& artifact = {});
         void RenderRunView();
         void RenderScatterContent();
         friend struct JFMPlotSessionTestAccess;

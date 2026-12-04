@@ -207,12 +207,9 @@ nlohmann::json RunJFMCampaignRequest(const nlohmann::json& request) {
             result["current_unit"]=unit;
             if(run->pointFit)for(const auto& [name,value]:run->pointFit->parameters)result["point_parameters"][quantityKey(name)]=value.value;
             if(request.value("include_samples",false)) {
-                auto samples=run->result;
-                if(!samples && run->chunk.committed) {
-                    auto loaded=ReadJFMMonteCarloHdf5(run->chunk.artifact);
-                    if(!loaded)return PythonBoundary::Failure(loaded.Error());
-                    samples=CreateRef<const JFMMonteCarloResult>(std::move(*loaded));
-                }
+                auto loaded=ReadJFMCampaignSamples(*run);
+                if(!loaded)return PythonBoundary::Failure(loaded.Error());
+                auto samples=*loaded;
                 if(!samples)throw std::invalid_argument("Samples unavailable for this Run/output preset.");
                 result["parameter_names"]=Json::array();for(const auto& name:samples->parameterNames)result["parameter_names"].push_back(quantityKey(name));
                 result["samples"]=Json::array();

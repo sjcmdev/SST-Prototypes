@@ -477,6 +477,7 @@ namespace SST::Prototypes::JFM
         Path artifact;
         bool committed = false;
         std::string backend;
+        std::string contentHash;
     };
     struct JFMRunRecord {
         std::string id, attemptId, campaignId, cellId, workId;

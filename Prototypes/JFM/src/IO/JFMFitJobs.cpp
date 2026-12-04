@@ -95,7 +95,7 @@ namespace SST::Prototypes::JFM
             r.finishedUtc=JFMCampaignUtcNow();
             r.summary.sampleSaveStatus=status;r.summary.sampleSaveError=error;r.error=error;
             if(status=="saved") {
-                r.chunk={r.workId,0,m_Result->samples.size(),m_Directory/Path("samples.h5"),true,r.summary.backend};
+                r.chunk={r.workId,0,m_Result->samples.size(),m_Directory/Path("samples.h5"),true,r.summary.backend,m_ContentHash};
                 r.durable=static_cast<int>(m_Result->samples.size());r.result.reset();r.status=JFMRunStatus::Completed;
             } else r.status=status=="cancelled"?JFMRunStatus::Cancelled:JFMRunStatus::Failed;
         });
@@ -132,11 +132,12 @@ namespace SST::Prototypes::JFM
             }
             if (!saved) throw OperationException(saved.Error());
             if(m_Store && !m_RunId.empty()) {
+                m_ContentHash=JFMCampaignArtifactHash(m_Directory/Path("samples.h5"));
                 auto archived=m_Store->FindAnalysisRun(m_Ref.project,m_RunId);
                 if(archived) {
                     auto complete=*archived;complete.status=JFMRunStatus::Completed;
                     complete.finishedUtc=JFMCampaignUtcNow();
-                    complete.chunk={complete.workId,0,m_Result->samples.size(),m_Directory/Path("samples.h5"),true,complete.summary.backend};
+                    complete.chunk={complete.workId,0,m_Result->samples.size(),m_Directory/Path("samples.h5"),true,complete.summary.backend,m_ContentHash};
                     complete.durable=static_cast<int>(m_Result->samples.size());complete.summary.sampleSaveStatus="saved";
                     complete.result.reset();
                     const auto manifest=SaveJFMCampaignRun(m_Store->GetProjectSnapshot(m_Ref.project),complete,m_Directory);

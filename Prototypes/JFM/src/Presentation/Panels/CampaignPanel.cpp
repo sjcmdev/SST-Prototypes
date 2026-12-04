@@ -1,4 +1,8 @@
 #include "Core/dspch.hpp"
+#include "Core/App/Application.hpp"
+#include "Core/Presentation/EditorLayer.hpp"
+#include "Presentation/Panels/WindowWorkspace.hpp"
+#include "Presentation/Panels/MonteCarloScatterPanel.hpp"
 #include "Presentation/Panels/CampaignPanel.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include <imgui.h>
@@ -120,6 +124,14 @@ void CampaignPanel::RenderContent() {
             ImGui::Text("%s / %s / %.3f %%",r.input->characteristic.info.name.c_str(),r.input->characteristic.info.prefit->modelId.c_str(),r.input->settings.monteCarloNoisePercent);
             if(ImGui::IsItemHovered())ImGui::SetTooltip("Run: %s\nAttempt: %s\nWork: %s\nModel: %s\nNoise: %.3f %%\n%s\n%s",r.id.c_str(),r.attemptId.c_str(),r.workId.c_str(),r.input->characteristic.info.prefit->modelId.c_str(),r.input->settings.monteCarloNoisePercent,r.error.c_str(),r.summary.sampleSaveError.c_str());
             ImGui::TextUnformatted(r.id.c_str());
+            ImGui::BeginDisabled(!r.result && !r.chunk.committed && r.status!=JFMRunStatus::Completed);
+            if(ImGui::SmallButton("Open result documents")) {
+                for(const auto& window:Application::Get().GetEditorLayer().GetWindows()->Windows())
+                    if(auto plots=std::dynamic_pointer_cast<MonteCarloScatterPanel>(window);plots && plots->GetTitle()=="Monte Carlo") {
+                        plots->OpenRunDocuments(project,r);break;
+                    }
+            }
+            ImGui::EndDisabled();
             ImGui::TableNextColumn();bool selected=m_SelectedRuns.contains(r.id);
             if(ImGui::Checkbox("##selected",&selected)){if(selected)m_SelectedRuns.insert(r.id);else m_SelectedRuns.erase(r.id);}
             ImGui::TableNextColumn();ImGui::TextUnformatted(JFMRunStatusName(r.status));

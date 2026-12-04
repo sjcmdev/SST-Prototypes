@@ -61,6 +61,25 @@ struct Harness {
     ~Harness(){jobs->Shutdown(true);}
 };
 }
+TEST(JFMCampaignTests, RunContentHashVerifiesExactArtifactAndSharesImmutableSamples) {
+    Harness h;std::filesystem::create_directories(h.root.Native());
+    const auto text=h.root/Path("hash.txt");{std::ofstream out(text.Native(),std::ios::binary);out<<"abc";}
+    EXPECT_EQ(JFMCampaignArtifactHash(text),"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    auto campaign=h.Create();ASSERT_TRUE(campaign);auto ids=h.Submit(*campaign);for(const auto& id:ids)ASSERT_TRUE(h.Wait(id));
+    const auto a=h.store->FindAnalysisRun(h.project,ids[0]),b=h.store->FindAnalysisRun(h.project,ids[1]);
+    ASSERT_TRUE(a->chunk.committed);EXPECT_EQ(a->chunk.contentHash,JFMCampaignArtifactHash(a->chunk.artifact));
+    const auto manifest=JFMProjectYamlSerializer::Serialize(h.store->GetProjectSnapshot(h.project));ASSERT_TRUE(manifest);
+    const auto restored=JFMProjectYamlSerializer::Deserialize(*manifest);ASSERT_TRUE(restored);
+    EXPECT_EQ(restored->analysisRuns.front()->chunk.contentHash,a->chunk.contentHash);
+    auto first=ReadJFMCampaignSamples(*a),second=ReadJFMCampaignSamples(*a);ASSERT_TRUE(first);ASSERT_TRUE(second);
+    EXPECT_EQ(*first,*second);EXPECT_FALSE(ReadJFMCampaignSamples(*a,b->chunk.artifact));
+    const auto located=h.root/Path("located.h5");std::filesystem::copy_file(a->chunk.artifact.Native(),located.Native());
+    std::filesystem::remove(a->chunk.artifact.Native());
+    EXPECT_FALSE(ReadJFMCampaignSamples(*a));auto recovered=ReadJFMCampaignSamples(*a,located);ASSERT_TRUE(recovered);EXPECT_EQ(*recovered,*first);
+    auto unverified=*a;unverified.chunk.contentHash.clear();EXPECT_FALSE(ReadJFMCampaignSamples(unverified,located));
+    {std::ofstream out(located.Native(),std::ios::binary|std::ios::app);out<<"changed";}
+    EXPECT_FALSE(ReadJFMCampaignSamples(*a,located));
+}
 TEST(JFMCampaignTests, MatrixFreezesInputsAndRejectsUnsupportedPlans) {
     auto c=Curve();c.info.prefit->manualLowerVoltage=.02;c.info.prefit->manualUpperVoltage=.65;
     auto d=Definition();d.models.push_back({"SD-Rs",{}});d.noisePercent={1,2};d.sampleCounts={4,8};

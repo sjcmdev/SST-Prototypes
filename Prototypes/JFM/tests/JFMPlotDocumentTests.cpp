@@ -527,6 +527,8 @@ TEST(JFMPlotDocumentTests, SharedDetailsTypeStyleAndPageSurviveDomainRefresh) {
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 #include "sst/plotlab/host/GraphExportUi.hpp"
 #include "IO/JFMProjectJobs.hpp"
+#include "IO/JFMCampaignJobs.hpp"
+#include "IO/JFMMonteCarloStorage.hpp"
 #include "Core/JobSystem/JobContext.hpp"
 
 namespace SST::Prototypes::JFM {
@@ -536,6 +538,8 @@ struct JFMPlotSessionTestAccess {
         run.project=panel.m_Store->GetActiveProjectHandle();run.name="Frozen";run.modelId="SD-RsRsh";run.temperatureK=300;run.columns={{"Voltage","V","voltage"},{"Density","mA/cm^2","current_density"}};run.sampleCount=int(result->samples.size());run.result=result;
         panel.m_RunView=std::move(run);
     }
+    static void Artifact(MonteCarloScatterPanel& panel,const Path& file,const std::string& hash) {panel.m_RunView->sampleFile=file.Utf8();panel.m_RunView->contentHash=hash;panel.m_RunView->result.reset();}
+    static void Load(MonteCarloScatterPanel& panel,const Path& file={}) {panel.LoadRunView(file);if(!file.Empty() && panel.m_RunView->result)panel.m_RunView->sampleFile=file.Utf8();}
     static auto RunResult(MonteCarloScatterPanel& panel) {return panel.m_RunView->result;}
     static auto RunDocument(MonteCarloScatterPanel& panel) {return panel.m_RunView->document;}
     static auto RunId(MonteCarloScatterPanel& panel) {return panel.m_RunView->runId;}
@@ -756,6 +760,21 @@ TEST(JFMPlotDocumentTests, JFMX_OVL_AddDeduplicatesAcrossGroupsAndUndoRestoresSo
     JFMPlotSessionTestAccess::Overlay(panel,ids);EXPECT_EQ(JFMPlotSessionTestAccess::CurveCount(panel),1u);
     JFMPlotSessionTestAccess::Overlay(panel,ids);EXPECT_EQ(JFMPlotSessionTestAccess::CurveCount(panel),1u);
     ASSERT_EQ(history->GetUndoDepth(),1u);ASSERT_TRUE(history->Undo());EXPECT_EQ(JFMPlotSessionTestAccess::CurveCount(panel),0u);EXPECT_FALSE(history->CanUndo());
+}
+TEST(JFMPlotDocumentTests, JFMX_MCW_LocatedRunReopensWithSameHashAndNeverUsesLatest) {
+    const auto store=CreateRef<JFMWorkspaceStore>();const auto bus=CreateRef<EventBus>();
+    auto result=CreateRef<JFMMonteCarloResult>();result->parameterNames={"A"};result->samples.resize(1);result->samples[0].parameters={1.5};
+    result->voltage={0,1};result->idealCurrent={0,1};
+    const auto folder=std::filesystem::temp_directory_path()/NewJFMCampaignId("view-artifact");std::filesystem::create_directories(folder);
+    const auto file=Path::FromResolved(folder/"samples.h5"),located=Path::FromResolved(folder/"located.h5");
+    ASSERT_TRUE(SaveJFMMonteCarloHdf5(file,*result));const auto hash=JFMCampaignArtifactHash(file);
+    MonteCarloScatterPanel panel(store,{},bus);JFMPlotSessionTestAccess::Run(panel,result);JFMPlotSessionTestAccess::Artifact(panel,file,hash);
+    std::filesystem::rename(file.Native(),located.Native());JFMPlotSessionTestAccess::Load(panel);EXPECT_FALSE(JFMPlotSessionTestAccess::RunResult(panel));
+    JFMPlotSessionTestAccess::Load(panel,located);ASSERT_TRUE(JFMPlotSessionTestAccess::RunResult(panel));
+    MonteCarloScatterPanel restored(store,{},bus);JFMPlotSessionTestAccess::Decode(restored,JFMPlotSessionTestAccess::Encode(panel));
+    JFMPlotSessionTestAccess::Load(restored);EXPECT_EQ(JFMPlotSessionTestAccess::RunId(restored),"run-A");
+    EXPECT_EQ(JFMPlotSessionTestAccess::RunResult(restored),JFMPlotSessionTestAccess::RunResult(panel));
+    std::filesystem::remove_all(folder);
 }
 TEST(JFMPlotDocumentTests, JFMX_MCW_DuplicateSharesSamplesAndSessionNeverSerializesThem) {
     const auto store=CreateRef<JFMWorkspaceStore>();const auto bus=CreateRef<EventBus>();

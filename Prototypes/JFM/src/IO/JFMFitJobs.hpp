@@ -97,7 +97,7 @@ namespace SST::Prototypes::JFM
         bool m_Tsv, m_Finished = false;
         double m_NoisePercent;
         Ref<JFMWorkspaceStore> m_Store;
-        std::string m_RunId;
+        std::string m_RunId, m_ContentHash;
     };
 
 	class JFMMonteCarloJob final : public IJob

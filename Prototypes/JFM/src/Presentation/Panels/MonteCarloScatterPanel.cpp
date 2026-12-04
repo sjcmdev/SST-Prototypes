@@ -2,7 +2,7 @@
 
 #include "Presentation/Panels/MonteCarloScatterPanel.hpp"
 #include "IO/JFMPlotExport.hpp"
-#include "IO/JFMMonteCarloStorage.hpp"
+#include "IO/JFMCampaignJobs.hpp"
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include "Presentation/JFMPlotWidgets.hpp"
 
@@ -26,24 +26,6 @@ namespace SST::Prototypes::JFM
 {
 	namespace
 	{
-        // shortcut: FNV checks legacy artifact identity; adopt campaign content hashes with the RunRecord merge.
-        std::string ArtifactChecksum(const std::string& path) {
-            std::ifstream input(std::filesystem::u8path(path),std::ios::binary);
-            if(!input)return {};
-            std::uint64_t hash=14695981039346656037ull;
-            std::array<char,65536> bytes;
-            while(input) {input.read(bytes.data(),bytes.size());for(std::streamsize i=0;i<input.gcount();++i){hash^=static_cast<unsigned char>(bytes[i]);hash*=1099511628211ull;}}
-            return input.eof()?"fnv1a64:"+std::to_string(hash):std::string{};
-        }
-        Ref<const JFMMonteCarloResult> LoadRunSamples(const std::string& file,const std::string& checksum,std::string& error) {
-            if(checksum.empty()) {error="No verified sample artifact was saved for this view.";return {};}
-            static std::map<std::pair<std::string,std::string>,WeakRef<const JFMMonteCarloResult>> cache;
-            auto& cached=cache[{file,checksum}];if(auto result=cached.lock())return result;
-            if(ArtifactChecksum(file)!=checksum) {error="Sample artifact is missing or differs from this Run.";return {};}
-            auto loaded=ReadJFMMonteCarloHdf5(Path(file));
-            if(!loaded) {error=loaded.Error().userMessage;return {};}
-            auto result=CreateRef<const JFMMonteCarloResult>(std::move(loaded.Value()));cached=result;return result;
-        }
 		constexpr NativeFileDialogFilter PngFilter{"PNG image", "png"};
 		constexpr NativeFileDialogFilter TsvFilter{"TSV data", "tsv"};
 
@@ -150,8 +132,6 @@ namespace SST::Prototypes::JFM
 	}
 
     std::any MonteCarloScatterPanel::CaptureViewState() const {
-        if(m_RunView && m_RunView->artifactChecksum.empty() && !m_RunView->sampleFile.empty())
-            m_RunView->artifactChecksum=ArtifactChecksum(m_RunView->sampleFile);
         ViewState state{m_Groups, {}, m_ActiveGroup, m_ActivePlot, m_RunView};
         if(state.run) {
             if(state.run->project!=m_Store->GetActiveProjectHandle())return ViewState{};
@@ -719,18 +699,30 @@ namespace SST::Prototypes::JFM
         const auto record=m_Store->FindCharacteristicRecord(ref);
         if(!result || !record || !record->info.monteCarlo)return;
         const auto& mc=*record->info.monteCarlo;
+        if(const auto run=m_Store->FindAnalysisRun(ref.project,mc.sampleStorageId)) {OpenRunDocuments(ref.project,*run);return;}
         OpenRunDocuments(ref,mc.sampleStorageId.empty()?"legacy-"+std::to_string(ref.characteristic):mc.sampleStorageId,record->info,result);
     }
+    void MonteCarloScatterPanel::OpenRunDocuments(ProjectHandle project,const JFMRunRecord& run) {
+        if(!run.input)return;
+        auto info=run.input->characteristic.info;info.monteCarlo=run.summary;
+        auto result=run.result;
+        if(!result && run.summary.sampleStorageId==run.id) {
+            const auto record=m_Store->FindCharacteristicRecord({project,info.id});
+            if(record && record->info.monteCarlo && record->info.monteCarlo->sampleStorageId==run.id)
+                result=m_Store->GetMonteCarloResult({project,info.id});
+        }
+        OpenRunDocuments({project,info.id},run.id,info,std::move(result),run.chunk.artifact,run.chunk.contentHash,run.input->output==JFMCampaignOutput::SummaryOnly);
+    }
     void MonteCarloScatterPanel::OpenRunDocuments(JFMCharacteristicRef ref,const std::string& runId,
-        const JFMCharacteristicInfo& info,Ref<const JFMMonteCarloResult> result,const Path& artifact) {
-        if(!result || !info.monteCarlo || runId.empty())return;
+        const JFMCharacteristicInfo& info,Ref<const JFMMonteCarloResult> result,const Path& artifact,const std::string& contentHash,bool summaryOnly) {
+        if(!info.monteCarlo || runId.empty())return;
         const auto& mc=*info.monteCarlo;
         RunView run;run.project=ref.project;run.storageId=mc.sampleStorageId;
         run.runId=runId;
         run.sampleFile=!artifact.Empty()?artifact.Utf8():mc.outputPath.Empty()?std::string{}:(mc.outputPath/Path("samples.h5")).Utf8();
-        run.artifactChecksum=ArtifactChecksum(run.sampleFile);
+        run.contentHash=contentHash;run.summaryOnly=summaryOnly;run.acceptedCount=mc.acceptedCount;
         run.characteristic=ref.characteristic;run.name=info.name;run.modelId=mc.modelId;
-        run.temperatureK=info.temperatureK;run.columns=info.columns;run.sampleCount=int(result->samples.size());run.result=std::move(result);
+        run.temperatureK=info.temperatureK;run.columns=info.columns;run.sampleCount=result?int(result->samples.size()):mc.sampleCount;run.result=std::move(result);
         for(int kind=0;kind<3;++kind) {
             auto panel=CreateRef<MonteCarloScatterPanel>(m_Store,m_Settings,m_EventBus,run.name+" / "+run.runId+" / "+(kind==0?"Curves":kind==1?"Scatter":"Summary"),true);
             panel->m_RunView=run;panel->m_RunView->kind=kind;panel->m_RunView->document=CreateRef<JFMPlotDocument>();
@@ -738,36 +730,44 @@ namespace SST::Prototypes::JFM
             Application::Get().GetEditorLayer().RegisterWindow(panel);
         }
     }
+    void MonteCarloScatterPanel::LoadRunView(const Path& artifact) {
+        auto& view=*m_RunView;view.loadAttempted=true;
+        JFMRunRecord saved;saved.id=view.runId;
+        saved.chunk={view.runId,0,static_cast<std::uint64_t>(view.sampleCount),Path(view.sampleFile),true,{},view.contentHash};
+        const auto manifest=m_Store->FindAnalysisRun(view.project,view.runId);
+        if(artifact.Empty()) {
+            const auto record=m_Store->FindCharacteristicRecord({view.project,view.characteristic});
+            if(record && record->info.monteCarlo && record->info.monteCarlo->sampleStorageId==view.runId)
+                if(auto result=m_Store->GetMonteCarloResult({view.project,view.characteristic})) {view.result=std::move(result);view.error.clear();return;}
+        }
+        const auto file=!artifact.Empty()?artifact:!view.sampleFile.empty()?Path(view.sampleFile):Path{};
+        auto loaded=ReadJFMCampaignSamples(manifest?*manifest:saved,manifest && manifest->result && artifact.Empty()?Path{}:file);
+        if(loaded) {view.result=*loaded;view.error.clear();if(manifest)view.contentHash=manifest->chunk.contentHash;}
+        else view.error=loaded.Error().userMessage;
+    }
     void MonteCarloScatterPanel::RenderRunView() {
         auto& run=*m_RunView;
-        if(!run.result && !run.loadAttempted) {
-            run.loadAttempted=true;
-            const auto ref=JFMCharacteristicRef{run.project,run.characteristic};
-            const auto record=m_Store->FindCharacteristicRecord(ref);
-            if(!run.storageId.empty() && record && record->info.monteCarlo && record->info.monteCarlo->sampleStorageId==run.storageId)
-                run.result=m_Store->GetMonteCarloResult(ref);
-            if(!run.result && !run.sampleFile.empty())run.result=LoadRunSamples(run.sampleFile,run.artifactChecksum,run.error);
-        }
+        if(run.kind!=2 && !run.summaryOnly && !run.result && !run.loadAttempted)LoadRunView();
         ImGui::Text("Run: %s | %s | %d samples",run.runId.c_str(),run.modelId.c_str(),run.sampleCount);
         if(ImGui::Button("Undock"))Request({WindowAction::Float,GetId()});
         ImGui::SameLine();if(ImGui::Button("Dock as tab"))Request({WindowAction::Dock,GetId(),{},{},WindowWorkspace::MainDockId});
         ImGui::SameLine();if(ImGui::Button("Duplicate view"))Request({WindowAction::Duplicate,GetId()});
+        if(run.kind==2) {
+            ImGui::Text("Finite accepted samples: %d / %d",run.acceptedCount,run.sampleCount);
+            ImGui::TextUnformatted("Interval calibration: unknown");return;
+        }
+        if(run.summaryOnly) {ImGui::TextUnformatted("Summary-only Run: samples were not retained.");return;}
         if(!run.result) {
             ImGui::TextWrapped("Samples unavailable for this Run. %s",run.error.c_str());
             if(ImGui::Button("Locate samples..."))if(auto path=OpenFileDialog({"MC samples","h5"})) {
-                auto result=LoadRunSamples(path->Utf8(),run.artifactChecksum,run.error);
-                if(result) {run.result=std::move(result);run.sampleFile=path->Utf8();run.error.clear();}
+                LoadRunView(*path);
+                if(run.result)run.sampleFile=path->Utf8();
             }
             (void)RenderStoredPlotDocument(*run.document);return;
         }
         JFMCharacteristicInfo info;info.id=run.characteristic;info.name=run.name;info.temperatureK=run.temperatureK;
         info.columns=run.columns;
         info.monteCarlo=JFMMonteCarloState{};info.monteCarlo->modelId=run.modelId;
-        if(run.kind==2) {
-            const auto accepted=std::count_if(run.result->samples.begin(),run.result->samples.end(),[](const auto& sample){return sample.accepted;});
-            ImGui::Text("Finite accepted samples: %zu / %zu",std::size_t(accepted),run.result->samples.size());
-            ImGui::TextUnformatted("Interval calibration: unknown");return;
-        }
         if(run.kind==0) {
             JFMPlotExportControls(*run.document);
             namespace w=sst::ui::widgets;

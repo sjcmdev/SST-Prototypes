@@ -6,6 +6,11 @@
 #include "IO/JFMProjectYamlSerializer.hpp"
 #include <sst/hdf5/Storage.hpp>
 #include <unordered_map>
+#ifdef _WIN32
+#include <windows.h>
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
+#endif
 
 namespace SST::Prototypes::JFM {
 namespace {
@@ -41,6 +46,49 @@ void CopyImmutable(const Path& source,const Path& target) {
     std::filesystem::rename(temporary,target.Native());
 }
 }
+std::string JFMCampaignArtifactHash(const Path& file) {
+#ifdef _WIN32
+    std::ifstream input(file.Native(),std::ios::binary);
+    if(!input)throw std::runtime_error("Sample artifact is missing or unreadable.");
+    struct Hash { BCRYPT_HASH_HANDLE handle=nullptr; ~Hash(){if(handle)BCryptDestroyHash(handle);} } hash;
+    if(BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE,&hash.handle,nullptr,0,nullptr,0,0)<0)
+        throw std::runtime_error("Cannot create sample SHA256 hash.");
+    std::array<unsigned char,65536> bytes;
+    while(input) {
+        input.read(reinterpret_cast<char*>(bytes.data()),bytes.size());
+        if(BCryptHashData(hash.handle,bytes.data(),static_cast<ULONG>(input.gcount()),0)<0)
+            throw std::runtime_error("Cannot hash sample artifact.");
+    }
+    if(!input.eof())throw std::runtime_error("Cannot read sample artifact.");
+    std::array<unsigned char,32> digest;
+    if(BCryptFinishHash(hash.handle,digest.data(),static_cast<ULONG>(digest.size()),0)<0)
+        throw std::runtime_error("Cannot finish sample SHA256 hash.");
+    std::string text="sha256:";
+    for(auto byte:digest){text+="0123456789abcdef"[byte>>4];text+="0123456789abcdef"[byte&15];}
+    return text;
+#else
+    throw std::runtime_error("Sample SHA256 verification requires the Windows build.");
+#endif
+}
+Result<Ref<const JFMMonteCarloResult>> ReadJFMCampaignSamples(const JFMRunRecord& run,const Path& artifact) {
+    try {
+        if(artifact.Empty() && run.result)return run.result;
+        if(!run.chunk.committed || run.chunk.contentHash.empty())
+            throw std::runtime_error("No verified sample artifact in this Run manifest. Restore the manifest or save the original Run first.");
+        const auto file=artifact.Empty()?run.chunk.artifact:artifact;
+        if(JFMCampaignArtifactHash(file)!=run.chunk.contentHash)
+            throw std::runtime_error("Sample artifact differs from this Run manifest; latest is never substituted.");
+        static std::mutex mutex;
+        static std::map<std::pair<std::string,std::string>,WeakRef<const JFMMonteCarloResult>> cache;
+        std::scoped_lock lock(mutex);
+        std::erase_if(cache,[](const auto& entry){return entry.second.expired();});
+        auto& cached=cache[{run.id,run.chunk.contentHash}];
+        if(auto result=cached.lock())return result;
+        auto loaded=ReadJFMMonteCarloHdf5(file);if(!loaded)return loaded.Error();
+        if(loaded->samples.size()!=run.chunk.count)throw std::runtime_error("Sample count differs from this Run manifest.");
+        Ref<const JFMMonteCarloResult> result=CreateRef<const JFMMonteCarloResult>(std::move(*loaded));cached=result;return result;
+    }catch(const std::exception& e){return MakeOperationError(ErrorCategory::IO,e.what(),"JFM campaign","jfm.campaign.samples");}
+}
 Result<void> SaveJFMCampaignFiles(JFMProject& project,const Path& root,const Path& sidecar) {
     try {
         std::unordered_map<std::string,Ref<const JFMRunInput>> inputs;
@@ -59,6 +107,7 @@ Result<void> SaveJFMCampaignFiles(JFMProject& project,const Path& root,const Pat
             CheckId(ptr->id);auto run=CreateRef<JFMRunRecord>(*ptr);
             if(!inputs.contains(run->cellId))throw std::runtime_error("Run has no frozen input.");
             run->input=inputs.at(run->cellId);
+            const auto expectedHash=run->chunk.contentHash;
             if(run->result && run->input->output==JFMCampaignOutput::ParameterSamples) {
                 const auto relative=sidecar/Path("runs")/Path(run->id)/Path("attempt-0001/samples.h5");
                 if(!std::filesystem::is_regular_file((root/relative).Native())) {
@@ -71,7 +120,11 @@ Result<void> SaveJFMCampaignFiles(JFMProject& project,const Path& root,const Pat
                 const auto relative=sidecar/Path("runs")/Path(run->id)/Path("attempt-0001/samples.h5");
                 CopyImmutable(ResolveArtifact(root,run->chunk.artifact),root/relative);run->chunk.artifact=relative;
             }
-            if(run->chunk.committed)run->summary.outputPath=run->chunk.artifact.parent_path();
+            if(run->chunk.committed) {
+                run->chunk.contentHash=JFMCampaignArtifactHash(root/run->chunk.artifact);
+                if(!expectedHash.empty() && expectedHash!=run->chunk.contentHash)throw std::runtime_error("Saved sample artifact differs from the Run manifest.");
+                run->summary.outputPath=run->chunk.artifact.parent_path();
+            }
             ptr=std::move(run);
         }
         return {};

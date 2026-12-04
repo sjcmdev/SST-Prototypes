@@ -606,7 +606,7 @@ namespace SST::Prototypes::JFM
         n["summary"]=monteCarloStateNode(r.summary);
         n["chunk"]["work_id"]=r.chunk.workId;n["chunk"]["first_sample_id"]=r.chunk.firstSampleId;
         n["chunk"]["count"]=r.chunk.count;n["chunk"]["artifact"]=r.chunk.artifact.Utf8();
-        n["chunk"]["committed"]=r.chunk.committed;n["chunk"]["backend"]=r.chunk.backend;
+        n["chunk"]["committed"]=r.chunk.committed;n["chunk"]["backend"]=r.chunk.backend;n["chunk"]["content_hash"]=r.chunk.contentHash;
         return n;
     }
     Ref<const JFMRunRecord> readAnalysisRun(const YAML::Node& n,const JFMProject& project) {
@@ -624,7 +624,7 @@ namespace SST::Prototypes::JFM
         const auto chunk=n["chunk"];r->chunk.workId=readOr<std::string>(chunk,"work_id",{});
         r->chunk.firstSampleId=readOr<std::uint64_t>(chunk,"first_sample_id",0);r->chunk.count=readOr<std::uint64_t>(chunk,"count",0);
         r->chunk.artifact=Path(readOr<std::string>(chunk,"artifact",{}));r->chunk.committed=readOr<bool>(chunk,"committed",false);
-        r->chunk.backend=readOr<std::string>(chunk,"backend",{});
+        r->chunk.backend=readOr<std::string>(chunk,"backend",{});r->chunk.contentHash=readOr<std::string>(chunk,"content_hash",{});
         for(const auto& c:project.campaigns)if(c->definition.id==r->campaignId)
             for(const auto& cell:c->cells)if(cell.id==r->cellId)r->input=cell.input;
         if(!r->input)throw std::runtime_error("Run references an absent campaign cell.");
