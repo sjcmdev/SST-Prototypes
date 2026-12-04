@@ -1,9 +1,19 @@
 ﻿"""Headless PlotLab Core commands, worksheet operations and publication export."""
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from .graphs import Graphs
+    from .worksheet import Project, Collection, Sheet, plot
+    project: Project
+    graphs: Graphs
+    books: Collection
+    sheets: Collection
+    sheet: Sheet
+
 def __getattr__(name):
     if name == "plot":
         from .worksheet import plot
         return plot
-    if name in {"project", "books", "sheets", "sheet"}:
+    if name in {"project", "books", "sheets", "sheet", "graphs"}:
         import _sst_plotlab
         from .worksheet import Project, current_project
         project = current_project.get() or Project(_sst_plotlab.active_document)
@@ -14,7 +24,11 @@ def __getattr__(name):
     raise AttributeError(name)
 
 
-__all__ = ["export_graph", "project", "books", "sheets", "sheet", "plot"]
+from .graphs import Graph, Layer, Curve, Axis, Legend
+from .worksheet import PlotLabError
+
+__all__ = ["export_graph", "project", "books", "sheets", "sheet", "graphs", "plot",
+           "Graph", "Layer", "Curve", "Axis", "Legend", "PlotLabError"]
 
 
 class WorksheetSession:
@@ -57,6 +71,10 @@ class WorksheetSession:
     @property
     def sheets(self):
         return self.project.sheets
+
+    @property
+    def graphs(self):
+        return self.project.graphs
 
     @property
     def sheet(self):

@@ -13,6 +13,7 @@ struct ExportRequest {
     std::string format;
     double dpi=300;
     bool failIfExists=false;
+    std::optional<plot::ExportOptions> options;
     std::array<double,3> background{1,1,1};
 };
 enum class BatchItemStage { Pending, Creating, Exporting, Completed, Failed, Cancelled };

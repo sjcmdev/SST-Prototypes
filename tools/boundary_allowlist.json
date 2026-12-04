@@ -9606,6 +9606,14 @@
             "code": "const auto bundle=json::parse(text,[&](int,json::parse_event_t event,json& value){",
             "sha256": "c1fb88b073b74cac6cf96e973483459426f8a8415db8c9e53931b187a4c5f35a",
             "reason": "Shared import preset file edge: typed recipes are serialized only for TextFileIO Save/Load, never for in-process transport."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/PlotPythonHistory.cpp",
+            "rule": "text-json",
+            "line": 15,
+            "code": "if(value.is_number())return value.dump();",
+            "sha256": "a0c1d6f71335768c1d44d96b770b813227f05e2518436a0e0e49874bea27f226",
+            "reason": "Python source export edge: numeric literal in History as Python; no serialized C++ data interchange."
         }
     ],
     "known-debt": [

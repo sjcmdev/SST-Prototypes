@@ -12,6 +12,9 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from .worksheet import Sheet, Column
 
 
 class AnalysisError(RuntimeError):
@@ -137,6 +140,38 @@ class AnalysisSession:
 
     def accept(self, job_id, *, folder_id=0):
         return _result(self._native.analysis_accept(job_id, folder_id))
+
+
+class Fit:
+    """Native fit preview; accept publishes editable result columns and curves."""
+    def __init__(self, sheet: Sheet, job_id: int):
+        self._sheet, self.id = sheet, job_id
+
+    def accept(self) -> list[Sheet]:
+        from .graphs import checked
+        project = self._sheet._project
+        result = checked(project._native.analysis_accept, self.id, 0)["result"]
+        return [project.by_id(id) for id in result.worksheet_ids]
+
+
+class SheetAnalysis:
+    def __init__(self, sheet: Sheet):
+        self._sheet = sheet
+
+    def fit(self, model: str, *, x: Column, y: Column) -> Fit:
+        from .graphs import checked
+        from .worksheet import PlotLabError
+        sheet = self._sheet
+        if any(c._project._native is not sheet._project._native or c._info["parent"] != sheet.id for c in (x, y)):
+            raise PlotLabError("Fit columns must belong to this worksheet", "plot.object.project")
+        native = sheet._project._native
+        request = dict(id=f"fit-{sheet.id}-{x.id}-{y.id}", version=1, worksheet_id=sheet.id,
+                       x_column_id=x.id, y_column_id=y.id, settings=dict(operation=model))
+        job = checked(native.analysis_submit, request)["result"]["job_id"]
+        status = checked(native.analysis_wait, job, False)["result"]
+        if status.stage != "preview_ready":
+            raise PlotLabError(status.message, status.error)
+        return Fit(sheet, job)
 
 
 def _validate_recipe(value):

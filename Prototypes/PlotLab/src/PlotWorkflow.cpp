@@ -45,6 +45,7 @@ public:
             PlotExportRequest graph;graph.snapshot=request.graph;graph.destination=request.destination;graph.format=request.format;graph.dpi=request.dpi;
             graph.options.format=request.format;graph.options.widthMm=request.graph->widthMm;graph.options.heightMm=request.graph->heightMm;graph.options.dpi=request.dpi;
             std::copy(request.background.begin(),request.background.end(),graph.options.background.begin());
+            if(request.options)graph.options=*request.options;
             ExportPlotsJson(context,std::span{&graph,1});
         }
         else ExportData(*request.data,request.destination,request.format,request.pythonRoot,[&]{return context.IsCancellationRequested() || parentStop.stop_requested();});

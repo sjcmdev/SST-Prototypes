@@ -9,6 +9,10 @@ import difflib
 from contextvars import ContextVar
 import keyword
 import re
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from .graphs import Graph, Graphs
+    from .analysis import SheetAnalysis
 import numpy as np
 from numpy.lib.mixins import NDArrayOperatorsMixin
 
@@ -25,11 +29,14 @@ def run_result(result):
                      line=result.line, row=result.row, error_code=result.error_code)
 
 
-class PlotEditError(ValueError):
+class PlotLabError(ValueError):
     """Rejected document operation, with a stable machine-readable code."""
-    def __init__(self, message):
-        self.code = message.partition(":")[0] if message.startswith("plot.") else "plot.object.invalid"
+    def __init__(self, message: str, code: str = "plot.object.invalid"):
+        self.code = message.partition(":")[0] if message.startswith("plot.") else code
         super().__init__(message)
+
+
+PlotEditError = PlotLabError  # Existing scripts keep their exception name.
 
 
 class LookupError(KeyError):
@@ -76,6 +83,15 @@ class Project:
     @property
     def scripts(self):
         return Collection(self, 7)
+
+    @property
+    def graphs(self) -> Graphs:
+        from .graphs import Graphs
+        return Graphs(self)
+
+    @property
+    def history(self) -> tuple[str, ...]:
+        return tuple(self._native.python_history)
 
     @property
     def sheet(self):
@@ -135,8 +151,9 @@ class Project:
         return self._wrap(id)
 
     def _wrap(self, id):
+        from .graphs import Graph, Layer, Curve
         kind = self._native.info(id)["type"]
-        return {1: Book, 2: Sheet, 3: Column, 7: Script}.get(kind, Object)(self, id)
+        return {1: Book, 2: Sheet, 3: Column, 4: Graph, 5: Layer, 6: Curve, 7: Script}.get(kind, Object)(self, id)
 
 
 class Object:
@@ -338,6 +355,11 @@ class ImportSource:
 
 
 class Sheet(Object):
+    @property
+    def analysis(self) -> SheetAnalysis:
+        from .analysis import SheetAnalysis
+        return SheetAnalysis(self)
+
     @property
     def import_sources(self):
         """Stable source objects; each owns a column group or row segment."""
@@ -559,19 +581,15 @@ class Row:
         self._set(getattr(self.sheet, name), value)
 
 
-def plot(x, y, *, kind="line+symbol"):
+def plot(x: Column | None, y: Column, *, kind: str = "line+symbol", y_error: Column | None = None) -> Graph:
     """Plot worksheet columns through the shared Core command and undo path."""
-    if not isinstance(x, Column) or not isinstance(y, Column) or x._project._native is not y._project._native:
-        raise ValueError("plot requires columns from the same project")
-    kinds = {"line": 0, "scatter": 1, "line+symbol": 2, "column": 8, "bar": 9,
-             "stacked-column": 10, "percent-column": 11, "stacked-bar": 12, "percent-bar": 13,
-             "histogram": 14, "box": 15, "area": 16, "waterfall": 17, "error-band": 18, "horizontal-step": 19, "vertical-step": 20, "spline": 21}
-    result = x._project._native.plot_columns(y._info["parent"], [y.id], kinds[kind], 0, x.id, 0)
-    if not result["ok"]:
-        raise ValueError(result["error"]["message"])
-    return Object(x._project, result["graph_id"])
+    if not isinstance(y, Column) or any(not isinstance(c, Column) or c._project._native is not y._project._native for c in (x, y_error) if c is not None):
+        raise PlotLabError("plot requires columns from the same project", "plot.object.project")
+    from .graphs import Graph, kind_index, checked
+    result = checked(y._project._native.plot_columns, y._info["parent"], [y.id], kind_index(kind), 0, x.id if x is not None else 0, y_error.id if y_error is not None else 0)
+    return Graph(y._project, result["graph_id"])
 
 
 def namespace(project):
-    return dict(project=project, books=project.books, sheets=project.sheets,
+    return dict(project=project, books=project.books, sheets=project.sheets, graphs=project.graphs,
                 sheet=project.sheet if len(project.sheets) else None, np=np, plot=plot)

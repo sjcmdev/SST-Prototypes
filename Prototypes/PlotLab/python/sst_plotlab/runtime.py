@@ -237,9 +237,21 @@ def _safe_object(expression, env):
         if isinstance(n, ast.Attribute):
             if n.attr.startswith("_"):
                 raise ValueError("Private completion")
-            return getattr(resolve(n.value), n.attr)
+            obj = resolve(n.value)
+            if isinstance(obj, type):
+                from typing import get_type_hints
+                member = getattr(obj, n.attr)
+                return get_type_hints(member.fget)["return"] if isinstance(member, property) else member
+            return getattr(obj, n.attr)
         if isinstance(n, ast.Subscript):
-            return resolve(n.value)[ast.literal_eval(n.slice)]
+            obj = resolve(n.value)
+            if isinstance(obj, type):
+                from .graphs import Graphs, Layers, Curves, Graph, Layer, Curve
+                return {Graphs: Graph, Layers: Layer, Curves: Curve}[obj]
+            return obj[ast.literal_eval(n.slice)]
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "plot":
+            from .graphs import Graph
+            return Graph
         raise ValueError("Completion never executes calls")
     return resolve(node)
 

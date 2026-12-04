@@ -1,5 +1,6 @@
 #include <sst/plotlab/edges/GroupRulesJson.hpp>
 #include "PlotLabDocument.hpp"
+#include "PlotPythonHistory.hpp"
 #include "WorksheetPython.hpp"
 #include "PlotWorkflow.hpp"
 #include "ProjectFiles.hpp"
@@ -236,7 +237,6 @@ namespace SST::Prototypes::PlotLab
     }
     void Document::Execute(pl::Operation operation, std::uint64_t gesture, pl::Id layer, bool undoable, std::function<void()> changed)
     {
-        const auto recorded=recordedOperations?std::optional<pl::Operation>(operation):std::nullopt;
         CommandContext context;
         context.Set("project", project);
         context.Set("gesture",gesture);context.Set("layer",layer);context.Set("undoable",undoable);
@@ -245,13 +245,15 @@ namespace SST::Prototypes::PlotLab
         auto result = commands->Execute(CommandID{"plotlab.edit"}, std::move(context));
         if (!result)
             throw std::runtime_error(result.Error().technicalDetails);
-        if(recorded)recordedOperations->push_back(*recorded);
     }
     void Document::EditPlot(pl::Id layer,const plot::PlotEdit& edit,std::function<void()> changed) {
+        const auto revision=project->revision();
+        const auto script=recordedOperations?std::string{}:PlotHistory(*project,layer,edit);
         const auto result=ExecutePlotEdit(*commands,project,layer,edit,{},[&](pl::Operation operation){
             Execute(std::move(operation),edit.gesture,layer,edit.kind!=plot::PlotEditKind::SelectLayer,changed);
         });
         if(!result)throw std::invalid_argument(result.Error().technicalDetails);
+        if(project->revision()!=revision && !script.empty())RecordPython(script);
     }
     void Document::New()
     {
@@ -410,8 +412,10 @@ namespace SST::Prototypes::PlotLab
     void Document::Rename(pl::Id id, std::string name)
     {
         auto object = project->object(id);
+        const bool plotObject=object.data.index()>=4 && object.data.index()<=6;
         object.name = std::move(name);
         Execute(project->change("Rename object", {std::move(object)}));
+        if(plotObject)RecordPython("project.by_id("+std::to_string(id)+").name = "+PythonString(project->object(id).name));
     }
     std::vector<pl::Id> Document::RemovalIds(pl::Id id) const
     {
@@ -446,7 +450,7 @@ namespace SST::Prototypes::PlotLab
     }
     void Document::Delete(pl::Id id)
     {
-        const auto& object=project->object(id);const auto line=std::holds_alternative<pl::Column>(object.data)?"del project.by_id("+std::to_string(object.parent)+")["+PythonString(object.name)+"]":"";
+        const auto& object=project->object(id);const auto line=std::holds_alternative<pl::Column>(object.data)?"del project.by_id("+std::to_string(object.parent)+")["+PythonString(object.name)+"]":object.data.index()>=4 && object.data.index()<=6?"project.by_id("+std::to_string(id)+").remove()":"";
         Execute(project->change("Delete objects and confirmed dependents", {}, RemovalIds(id)));
         if(!line.empty())RecordPython(line);
     }
@@ -555,6 +559,19 @@ namespace SST::Prototypes::PlotLab
         Execute(project->change("Add series", {{id, layer, project->object(y).name, 0, p}}));
         return id;
     }
+    pl::Id Document::AddLayer(pl::Id graph,std::string name,const std::map<pl::Id,plot::PlotViewState>* views) {
+        const auto before=project->children(graph);
+        Execute(pl::createOverlayLayer(*project,graph,name,views?views:&graphViews));
+        for(auto id:project->children(graph))if(std::find(before.begin(),before.end(),id)==before.end()) {
+            RecordPython("project.by_id("+std::to_string(graph)+").layers.new("+PythonString(name)+")");
+            return id;
+        }
+        throw std::logic_error("Add layer did not create a layer");
+    }
+    void Document::ArrangeLayers(pl::Id graph,unsigned columns,bool sharedX,bool sharedY) {
+        Execute(pl::arrangeLayers(*project,graph,columns,sharedX,sharedY));
+        RecordPython("project.by_id("+std::to_string(graph)+").arrange_layers("+std::to_string(columns)+", shared_x="+(sharedX?"True":"False")+", shared_y="+(sharedY?"True":"False")+")");
+    }
     pl::Id Document::PlotColumns(pl::Id sheet, const std::vector<pl::Id>& selected, plot::SeriesKind kind,
                                  pl::Id graph, pl::Id explicitX, pl::Id error)
     {
@@ -568,6 +585,7 @@ namespace SST::Prototypes::PlotLab
             if(role==pl::Role::YError && !error)error=column;
         }
         auto group = undo->ScopedGroup(graph ? "Add Plot to Layer" : "Plot selected columns");
+        bool historyHasGraph=graph!=0;
         bool added = false;
         try {
             for (auto column : columns) if (std::find(selected.begin(), selected.end(), column) != selected.end()) {
@@ -588,6 +606,8 @@ namespace SST::Prototypes::PlotLab
                 if(kind==plot::SeriesKind::Box)series.style.offsetX=static_cast<double>(p.children(layer).size()-1);
                 if(kind==plot::SeriesKind::Waterfall) {const auto& values=std::get<std::vector<double>>(c.values);double lo=0,hi=0;for(double value:values)if(std::isfinite(value)){lo=std::min(lo,value);hi=std::max(hi,value);}series.style.offsetY=(hi>lo?hi-lo:1)*.2*(p.children(layer).size()-1);}
                 Execute(p.change("Plot type", {std::move(o)})); added = true;
+                // Adding curves preserves the layer's edited axes and linked-axis units.
+                if(!addedSeries) {
                 auto settings=p.object(layer);auto& spec=std::get<pl::Layer>(settings.data).spec;
                 spec.x.unit=x?std::get<pl::Column>(p.object(x).data).units:"";spec.y.unit=c.units;
                 if(plot::IsHorizontalBar(kind)){spec.y.label=x?p.object(x).name:"Category";spec.x.label=p.object(column).name;std::swap(spec.x.unit,spec.y.unit);}
@@ -595,13 +615,18 @@ namespace SST::Prototypes::PlotLab
                 if(kind==plot::SeriesKind::Histogram){spec.x.label=p.object(column).name;spec.x.unit=c.units;spec.y.label="Count";spec.y.unit="";}
                 if(kind==plot::SeriesKind::Box){spec.x.label="Series";spec.x.unit="";}
                 Execute(p.change("Plot axes",{std::move(settings)}));
+                }
             }
             if (!added) throw std::invalid_argument("Select at least one numeric Y column first.");
             const auto result = group.Commit(); if (!result) throw std::runtime_error(result.Error().technicalDetails);
-            for(auto column:selected)if(std::get<pl::Column>(p.object(column).data).role!=pl::Role::X) {
+            for(auto column:columns)if(std::find(selected.begin(),selected.end(),column)!=selected.end()) {
+                const auto& c=std::get<pl::Column>(p.object(column).data);
+                if(c.values.index()!=0 || c.role==pl::Role::X || c.role==pl::Role::YError || c.role==pl::Role::XError || c.role==pl::Role::Label || c.role==pl::Role::Disregard)continue;
                 const auto x=explicitX?explicitX:p.pairedX(column);
                 const char* names[]={"line","scatter","line+symbol","error","surface","scatter3d","line3d","heatmap","column","bar","stacked-column","percent-column","stacked-bar","percent-bar","histogram","box","area","waterfall","error-band","horizontal-step","vertical-step","spline"};const char* name=names[static_cast<int>(kind)];
-                if(x)RecordPython("plot(project.by_id("+std::to_string(x)+"), project.by_id("+std::to_string(column)+"), kind='"+name+"')");
+                const auto object=[](pl::Id id){return id?"project.by_id("+std::to_string(id)+")":std::string("None");};
+                RecordPython((historyHasGraph?object(pl::activeLayer(p,graph))+".curves.add(":"plot(")+object(x)+", "+object(column)+", kind='"+name+"', y_error="+object(error)+")");
+                historyHasGraph=true;
             }
             return graph;
         } catch (...) { (void)group.Cancel(); throw; }
@@ -852,9 +877,7 @@ NB_MODULE(_sst_plotlab, module)
             const auto& first=doc.project->object(ids.front());
             if(action=="add_layer") {
                 if(ids.size()!=1 || !std::holds_alternative<pl::Graph>(first.data))throw std::invalid_argument("plot.target: add_layer requires one graph");
-                const auto before=doc.project->children(first.id);
-                doc.Execute(pl::createOverlayLayer(*doc.project,first.id,name.empty()?doc.NextName(5,"Layer",first.id):name,&doc.graphViews));
-                for(auto id:doc.project->children(first.id))if(std::find(before.begin(),before.end(),id)==before.end())created=id;
+                created=doc.AddLayer(first.id,name.empty()?doc.NextName(5,"Layer",first.id):name);
             } else if(action=="visibility") {
                 std::vector<pl::Id> curves;std::function<void(pl::Id)> collect=[&](pl::Id id) {
                     const auto& object=doc.project->object(id);
@@ -893,7 +916,33 @@ NB_MODULE(_sst_plotlab, module)
             auto edit=SST::PlotEditingPython::Decode(SST::PlotEditingPython::Request(request),*doc.project,layer);
             try {doc.EditPlot(layer,edit);return SST::PlotEditingPython::Response(nlohmann::json{{"ok",true},{"error",nullptr}});}
             catch(const std::exception& e){return SST::PlotEditingPython::Response(nlohmann::json{{"ok",false},{"error",{{"code","plot.edit.invalid"},{"message",e.what()}}}});}
-        });
+        })
+        .def_prop_ro("python_history", [](Document& doc){return doc.pythonHistory;})
+        .def("plot_format", [](Document& doc,pl::Id id){return SST::PlotEditingPython::Response(pl::edges::plotFormat(pl::getFormat(*doc.project,id)));})
+        .def_prop_ro("plot_operations", [](Document&) {
+            nanobind::list result;
+            for(const auto& item:PlotPythonOperations) {nanobind::dict row;row["operation"]=item.operation;row["gui"]=item.gui;row["python"]=item.python;row["ui_only"]=item.uiOnly;result.append(row);}
+            for(const auto& item:PlotPythonObjectOperations) {nanobind::dict row;row["operation"]=item.operation;row["gui"]=item.gui;row["python"]=item.python;row["ui_only"]=item.uiOnly;result.append(row);}
+            return result;
+        })
+        .def("plot_info", [](Document& doc, pl::Id id) {
+            using Json=nlohmann::json;
+            const auto& object=doc.project->object(id);Json result;
+            if(const auto* graph=std::get_if<pl::Graph>(&object.data))
+                result={{"width_mm",graph->widthMm},{"height_mm",graph->heightMm}};
+            else if(const auto* layer=std::get_if<pl::Layer>(&object.data)) {
+                const auto& s=layer->spec;
+                result["axes"]={{"bottom",plot::EncodeAxis(s.x)},{"left",plot::EncodeAxis(s.y)},
+                    {"top",plot::EncodeAxis(s.top.value_or(s.x))},{"right",plot::EncodeAxis(s.right.value_or(s.y))}};
+                const auto& legend=s.legend;
+                result["legend"]={{"visible",legend.visible},{"position",legend.position},{"text",legend.text}};
+            } else if(const auto* curve=std::get_if<pl::Plot>(&object.data)) {
+                const auto style=pl::resolveGroupStyle(*doc.project,id);
+                result={{"color",style.color},{"line_style",style.lineStyle},{"marker",style.marker},
+                    {"kind",curve->kind},{"visible",curve->visible}};
+            } else throw std::invalid_argument("plot.target: expected a graph, layer or curve");
+            return SST::PlotEditingPython::Response(result);
+        },nanobind::arg("object_id"));
 }
 namespace {
     const bool worksheetModuleRegistered = [] {

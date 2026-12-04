@@ -2,6 +2,9 @@
 #include "PlotLabExport.hpp"
 #include "WorksheetPython.hpp"
 #include "Core/Utils/Path.hpp"
+#include <sst/plotlab/host/GraphExportUi.hpp>
+#include <sst/ui/Plot/ExportOptionsJson.hpp>
+#include <sst/plotlab/host/PlotEditingPython.hpp>
 #if DS_PYTHON_CAPI_AVAILABLE
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
@@ -198,7 +201,7 @@ void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
         nb::dict result;result["job_id"]=id;return result;
     });},nb::arg("request"),nb::arg("model_callable")=nb::none(),nb::arg("preview")=false)
     .def("analysis_status",[](Document& d,JobId id,bool arrays){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);return AnalysisStatusObject(w.analysis.Poll(),arrays);});},nb::arg("job_id"),nb::arg("include_arrays")=false)
-    .def("analysis_wait",[](Document& d,JobId id){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);{nb::gil_scoped_release release;w.analysis.Wait();}const auto& s=w.analysis.Status();return AnalysisStatusObject(s,s.stage==AnalysisStage::PreviewReady || s.stage==AnalysisStage::Accepted);});})
+    .def("analysis_wait",[](Document& d,JobId id,bool arrays){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);{nb::gil_scoped_release release;w.analysis.Wait();}const auto& s=w.analysis.Status();return AnalysisStatusObject(s,arrays && (s.stage==AnalysisStage::PreviewReady || s.stage==AnalysisStage::Accepted));});},nb::arg("job_id"),nb::arg("include_arrays")=true)
     .def("analysis_cancel",[](Document& d,JobId id){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);w.analysis.Cancel();return AnalysisStatusObject(w.analysis.Status(),false);});})
     .def("analysis_accept",[](Document& d,JobId id,pl::Id folder){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);w.analysis.Accept(folder);return AnalysisStatusObject(w.analysis.Status(),false);});},nb::arg("job_id"),nb::arg("folder_id")=0)
     .def("create_map",[](Document& d,nb::dict request){return Respond([&]()->nb::object {nb::dict r;r["graph_id"]=d.Workflow().CreateMap(MapRequest(request));return r;});})
@@ -214,7 +217,7 @@ void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
         l.frame=Field<std::array<double,4>>(request,"frame_page_fraction",l.frame);l.sharedX=Field<pl::Id>(request,"shared_x_layer_id",l.sharedX);l.sharedY=Field<pl::Id>(request,"shared_y_layer_id",l.sharedY);l.active=Field<bool>(request,"active",l.active);
         d.Execute(pl::editLayer(*d.project,layer,std::move(l)));return nb::dict();
     });})
-    .def("arrange_layers",[](Document& d,pl::Id graph,unsigned columns,bool x,bool y){return Respond([&]()->nb::object {d.Execute(pl::arrangeLayers(*d.project,graph,columns,x,y));return nb::dict();});},nb::arg("graph_id"),nb::arg("columns"),nb::arg("shared_x")=false,nb::arg("shared_y")=false)
+    .def("arrange_layers",[](Document& d,pl::Id graph,unsigned columns,bool x,bool y){return Respond([&]()->nb::object {d.ArrangeLayers(graph,columns,x,y);return nb::dict();});},nb::arg("graph_id"),nb::arg("columns"),nb::arg("shared_x")=false,nb::arg("shared_y")=false)
     .def("import_image",[](Document& d,const std::string& file,nb::dict calibration){return Respond([&]()->nb::object {
         Keys(calibration,{"first_x_x_units","first_y_y_units","step_x_x_units","step_y_y_units","x_units","y_units","z_units"});
         pl::ImageGrid grid;grid.firstX=nb::cast<double>(calibration["first_x_x_units"]);grid.firstY=nb::cast<double>(calibration["first_y_y_units"]);grid.stepX=nb::cast<double>(calibration["step_x_x_units"]);grid.stepY=nb::cast<double>(calibration["step_y_y_units"]);grid.xUnit=nb::cast<std::string>(calibration["x_units"]);grid.yUnit=nb::cast<std::string>(calibration["y_units"]);grid.zUnit=nb::cast<std::string>(calibration["z_units"]);
@@ -253,6 +256,20 @@ void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
         ExportRequest r;r.data=pl::snapshotData(*d.project,s);r.destination=std::filesystem::u8path(nb::cast<std::string>(request["destination"]));r.format=nb::cast<std::string>(request["format"]);r.pythonRoot=SST_PLOTLAB_PYTHON_ROOT;
         auto& w=d.Workflow();auto id=w.Export(std::move(r));{nb::gil_scoped_release release;w.WaitExport(id);}nb::dict result;result["job_id"]=id;return result;
     });})
+    .def("export_graph",[](Document& d,pl::Id graph,const std::string& path,nb::dict settings,bool overwrite){return Respond([&]()->nb::object {
+        const auto options=plot::DecodeExportOptions(SST::PlotEditingPython::Request(settings));
+        auto source=EngineGraphExportSource(d.project,graph,[&](std::array<double,2> size){return d.SnapshotGraph(graph,size);});
+        const auto destination=std::filesystem::u8path(path);
+        if(source.validateDestination)source.validateDestination(destination);
+        auto suffix=destination.extension().string();std::transform(suffix.begin(),suffix.end(),suffix.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+        const auto format=options.format=="jpg"?"jpeg":options.format=="tif"?"tiff":options.format;
+        if(suffix==".jpg")suffix=".jpeg";if(suffix==".tif")suffix=".tiff";
+        if(suffix!="."+std::string(format))throw std::invalid_argument("Destination extension must match the graph image format");
+        ExportRequest r;r.graph=CaptureGraphExport(source,options);r.destination=destination;r.format=options.format;
+        r.dpi=options.dpi;r.options=options;r.failIfExists=!overwrite;
+        auto& w=d.Workflow();const auto job=w.Export(std::move(r));{nb::gil_scoped_release release;w.WaitExport(job);}
+        return nb::dict();
+    });},nb::arg("graph_id"),nb::arg("destination"),nb::arg("settings"),nb::arg("overwrite")=false)
     .def("export_figure",[](Document& d,pl::Id graph,const std::string& path,const std::string& format,double dpi,std::optional<double> width,std::optional<double> height,const std::vector<double>& background){return Respond([&]()->nb::object {
         if(width.has_value()!=height.has_value())throw std::invalid_argument("Provide both width_mm and height_mm");
         if(background.size()!=3 || std::any_of(background.begin(),background.end(),[](double v){return !std::isfinite(v) || v<0 || v>1;}))throw std::invalid_argument("Expected three finite background_rgb channels in [0,1]");

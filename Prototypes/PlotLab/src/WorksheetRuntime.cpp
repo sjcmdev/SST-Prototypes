@@ -287,7 +287,7 @@ public:
                 worker.importStop=context.GetStopToken();
                 worker.importContext=&context;
                 worker.InstallPythonEvaluator();
-                worker.recordedOperations=&operations;
+                worker.RecordOperations(operations);
                 std::function<bool()> cancelled=[&context]{return context.IsCancellationRequested();};
                 result.output=nb::cast<std::string>(runtime.attr("execute")(nb::cast(&worker,nb::rv_policy::reference),request.source,request.worksheet,request.timeoutSeconds,cancelled,request.parameters,request.consoleSession));
                 if(worker.importPresets!=importPresets)importPresetChanges=std::move(worker.importPresets);
@@ -304,6 +304,7 @@ public:
             } else {
                 Document evaluator(CreateRef<CommandRegistry>(),CreateRef<UndoStack>(),CreateRef<EventBus>());
                 evaluator.Open(snapshot,{});evaluator.pythonTrusted=true;evaluator.InstallPythonEvaluator();
+                evaluator.RecordOperations(operations);
                 const auto targets=request.columns.empty()?std::vector<pl::Id>{request.column}:request.columns;
                 for(auto target:targets) {
                 context.ThrowIfCancellationRequested();
@@ -317,13 +318,11 @@ public:
                 if(request.action==PythonAction::Formula) {
                     const auto rows=std::get<pl::Worksheet>(snapshot->object(request.worksheet).data).rows.size();
                     if(values.size()>rows) {
-                        evaluator.recordedOperations=&operations;
                         evaluator.GrowRows(request.worksheet,values.size());
                         result.output="Extended to "+std::to_string(values.size())+" rows (Undo).";
                     } else if(values.size()<rows) result.output=std::to_string(values.size())+" values; remaining rows: NaN.";
                     auto operation=snapshot->worksheetEdit(pl::SetColumnValues{target,formula,false});
-                    // Publication needs an unapplied copy on the model-owner thread.
-                    operations.push_back(operation);operation.apply(*snapshot);
+                    evaluator.Execute(std::move(operation));
                 }
                 }
             }
@@ -438,6 +437,7 @@ PythonResult Document::WaitPython(JobId job) {
 #if DS_PYTHON_CAPI_AVAILABLE
     std::optional<nb::gil_scoped_release> release;if(PythonInterpreter::IsRuntimeInitialized() && PyGILState_Check())release.emplace();
 #endif
+    if(auto parent=ActiveJobContext())(void)parent->WaitForJob(job);
     while(PollPython(job).running){if(Threading::IsMainThread())PlotRaster::Pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));}return PollPython(job);
 }
 void Document::CancelPython(JobId job) {

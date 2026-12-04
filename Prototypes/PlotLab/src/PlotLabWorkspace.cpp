@@ -769,7 +769,7 @@ namespace SST::Prototypes::PlotLab
         }
         else if(action=="object_manager")objectManagerOpen=!objectManagerOpen;
         else if(action=="plot_toolbar")plotToolbarOpen=!plotToolbarOpen;
-        else if(action=="add_layer")doc.Execute(pl::createOverlayLayer(p,graph,doc.NextName(5,"Layer",graph),&state->views));
+        else if(action=="add_layer")doc.AddLayer(graph,doc.NextName(5,"Layer",graph),&state->views);
         else if(action=="copy_page") { OpenGraphExport(WorkspaceExportSource(state,graph),true); }
         else if (action == "new") state->File(FileAction::New);
         else if (action == "open") state->File(FileAction::Open, path);
@@ -1720,7 +1720,7 @@ namespace SST::Prototypes::PlotLab
         if(ImGui::BeginPopup("Layers / inset")) {
             if(sst::ui::widgets::BeginCombo("Active layer",p.object(active).name.c_str())){for(auto key:p.children(id))if(ImGui::Selectable((p.object(key).name+"###layer"+std::to_string(key)).c_str(),key==active))Attempt([&]{auto l=std::get<pl::Layer>(p.object(key).data);l.active=true;doc.Execute(pl::editLayer(p,key,std::move(l)));});sst::ui::widgets::EndCombo();}
             for(auto key:p.children(active)){ImGui::PushID(static_cast<int>(key));auto e=p.series(key);const auto c=e.style.color[3]<0?plot::ScientificColor(static_cast<std::size_t>(key)):e.style.color;ImGui::ColorButton("##style",{c[0],c[1],c[2],c[3]},ImGuiColorEditFlags_NoTooltip,{18,18});if(ImGui::IsItemHovered())ImGui::SetTooltip("Group: %s; %s; %s",e.group.c_str(),plot::SeriesNames[static_cast<int>(e.kind)],e.independentStyle?"own style":"group style");ImGui::SameLine();if(ImGui::Selectable(p.object(key).name.c_str(),std::find(editor.selected.begin(),editor.selected.end(),std::to_string(key))!=editor.selected.end()))editor.Select(std::to_string(key),ImGui::GetIO().KeyCtrl);ImGui::PopID();}
-            if(ImGui::Button("Add layer"))Attempt([&]{doc.Execute(pl::createOverlayLayer(p,id,doc.NextName(5,"Layer",id),&state->views));});
+            if(ImGui::Button("Add layer"))Attempt([&]{doc.AddLayer(id,doc.NextName(5,"Layer",id),&state->views);});
             ImGui::SameLine();if(ImGui::Button("Create inset"))Attempt([&]{
                 const auto& parent=std::get<pl::Layer>(p.object(active).data);
                 auto data=plot::PlotFrame(parent.spec.legend);
@@ -1735,7 +1735,7 @@ namespace SST::Prototypes::PlotLab
             for(int k=0;k<4;++k)changed|=sst::ui::widgets::Double(labels[k],&l.frame[k],.01f);
             const auto link=[&](const char* label,pl::Id& source){if(sst::ui::widgets::BeginCombo(label,source?p.object(source).name.c_str():"Independent")){if(ImGui::Selectable("Independent",!source)){source=0;changed=true;}for(auto key:p.children(id))if(key!=active && ImGui::Selectable((p.object(key).name+"###layer"+std::to_string(key)).c_str(),key==source)){source=key;changed=true;}sst::ui::widgets::EndCombo();}};
             link("Share X range",l.sharedX);link("Share Y range",l.sharedY);if(changed)Attempt([&]{doc.Execute(pl::editLayer(p,active,std::move(l)));});
-            if(ImGui::Button("Arrange in grid"))Attempt([&]{doc.Execute(pl::arrangeLayers(p,id,p.children(id).size()>1?2:1,false,false));});
+            if(ImGui::Button("Arrange in grid"))Attempt([&]{doc.ArrangeLayers(id,p.children(id).size()>1?2:1,false,false);});
             ImGui::EndPopup();
         }
         if(toolbarAction=="uncertainty"){state->status="Choose uncertainty columns and series grouping.";ImGui::OpenPopup("Series / errors");}
