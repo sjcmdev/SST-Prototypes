@@ -7,7 +7,7 @@
 #include "Storage/AnalysisData.hpp"
 #include "Storage/ImportData.hpp"
 #include "IO/ImportHistoryJson.hpp"
-#include "Domain/CapLabCircuit.hpp"
+#include "IO/CircuitJson.hpp"
 #include <sst/plotlab/Extensions.hpp>
 #include <sst/plotlab/edges/ImportRecipeJson.hpp>
 #include "Core/Utils/Memory.hpp"
@@ -58,7 +58,9 @@ namespace SST::Prototypes::CapLab
         std::vector<Sample> samples;
         std::vector<FrequencySweep> sweeps;
         std::vector<MeasurementRecord> measurements;
-        Json historical = Json::array(), imports = Json::array(), analyses = Json::array(), defects = Json::array(), circuits = Json::array(), comparisons = Json::array();
+        Json historical = Json::array(), imports = Json::array(), analyses = Json::array(), defects = Json::array(), comparisons = Json::array();
+        std::vector<CircuitRecord> circuits;
+        std::map<pl::Id,AnalysisCircuitData> analysisCircuits;
         std::map<pl::Id,std::vector<AnalysisMeasurementData>> analysisInputs;
         pl::Id graph = 0;
         std::map<std::string,ImportProfile> importProfiles;
@@ -118,6 +120,12 @@ namespace SST::Prototypes::CapLab
         if (records.is_array()) {for(auto &r:records)ReadAnalysisInputs(p,r);return;}
         if (!records.is_object() || !records.contains("inputs") || (!records.contains("id") && !records.contains("graph_id"))) return;
         const auto id=records.at(records.contains("id")?"id":"graph_id").get<pl::Id>();
+        for(const auto* key:{"circuit","initial_circuit"})if(records.contains(key)) {
+            auto value=std::make_shared<const CircuitRecord>(CircuitRecordFromJson(records.at(key)));
+            auto& target=std::string_view(key)=="circuit" ? p.analysisCircuits[id].circuit : p.analysisCircuits[id].initial;
+            if(target && *target!=*value)throw std::runtime_error("Conflicting analysis circuit snapshots.");
+            target=std::move(value);records.erase(key);
+        }
         auto [stored,inserted]=p.analysisInputs.try_emplace(id);
         auto &inputs=stored->second;
         if(inserted)for(const auto &value:records.at("inputs")) {
@@ -149,6 +157,10 @@ namespace SST::Prototypes::CapLab
         if (records.is_array()) {for(auto &r:records)WriteAnalysisInputs(p,r);return;}
         if (!records.is_object() || !records.contains("inputs") || (!records.contains("id") && !records.contains("graph_id"))) return;
         const auto id=records.at(records.contains("id")?"id":"graph_id").get<pl::Id>();
+        if(const auto c=p.analysisCircuits.find(id);c!=p.analysisCircuits.end()) {
+            if(c->second.circuit)records["circuit"]=RecordFieldJson(*c->second.circuit);
+            if(c->second.initial)records["initial_circuit"]=RecordFieldJson(*c->second.initial);
+        }
         const auto stored=p.analysisInputs.find(id);
         if(stored!=p.analysisInputs.end()) {
             records["inputs"]=Json::array();for(const auto &m:stored->second)records["inputs"].push_back(MeasurementJson(m));
@@ -371,14 +383,13 @@ namespace SST::Prototypes::CapLab
             }
         }
         for (auto id : pointIds) if (defectIds.contains(id)) throw std::runtime_error("Conflicting defect/point ID.");
-        if (!p.circuits.is_array()) throw std::runtime_error("Expected circuits array");
         std::set<pl::Id> circuitIds;
         for (const auto &c : p.circuits) {
-            const auto id=c.at("id").get<pl::Id>();
+            const auto id=c.id;
             if (!id || !circuitIds.insert(id).second || p.engine->objects().contains(id) || historicalIds.contains(id) ||
-                defectIds.contains(id) || pointIds.contains(id) || !samples.contains(c.at("sample_id").get<pl::Id>()) ||
-                c.at("name").get<std::string>().empty()) throw std::runtime_error("Invalid circuit identity/sample");
-            (void)ReadCircuit(c.at("schematic"));
+                defectIds.contains(id) || pointIds.contains(id) || !samples.contains(c.sample_id) ||
+                c.name.empty()) throw std::runtime_error("Invalid circuit identity/sample");
+            (void)CircuitDocument(c.schematic);
         }
         std::set<pl::Id> analysisIds;
         for (const auto &a : p.analyses) {
@@ -429,6 +440,9 @@ namespace SST::Prototypes::CapLab
                 }
             }
             if (a.at("type")=="Circuit") {
+                const auto snapshot=p.analysisCircuits.find(id);
+                if(snapshot==p.analysisCircuits.end() || !snapshot->second.circuit ||
+                    (a.at("model")=="CircuitCore-AC-fit" && !snapshot->second.initial))throw std::runtime_error("Missing analysis circuit snapshot");
                 const auto n=a.at("frequency_Hz").size();
                 const auto grid=a.value("grid_source",std::string("measurement"));
                 const bool modelOnly=grid=="model";
@@ -446,8 +460,8 @@ namespace SST::Prototypes::CapLab
                         a.at("scale_Ohm").size()!=n || a.at("iterations").get<int>()<0 || a.at("invalid_evaluations").get<int>()<0)
                         throw std::runtime_error("Invalid IS fit metadata");
                     for (const auto &value : a.at("scale_Ohm")) if (value.is_null() || !Optional(value)) throw std::runtime_error("Invalid IS weighting scale");
-                    (void)ReadCircuit(a.at("initial_circuit").at("schematic"));
-                    if (a.at("initial_circuit").at("id")!=a.at("circuit").at("id")) throw std::runtime_error("Mismatched IS fit circuit");
+                    (void)CircuitDocument(p.analysisCircuits.at(id).initial->schematic);
+                    if (p.analysisCircuits.at(id).initial->id!=p.analysisCircuits.at(id).circuit->id) throw std::runtime_error("Mismatched IS fit circuit");
                     std::set<std::pair<std::string,std::string>> parameters;
                     bool hasFree=false;
                     for (const auto &v : a.at("parameters")) {
@@ -461,13 +475,13 @@ namespace SST::Prototypes::CapLab
                             (!free || !v.at("sigma").is_number() || !std::isfinite(v.at("sigma").get<double>()) || v.at("sigma").get<double>()<0))
                             throw std::runtime_error("Invalid IS parameter uncertainty");
                         bool found=false;
-                        for (const auto &e : a.at("circuit").at("schematic").at("elements")) if (e.at("name")==name) {
+                        for (const auto &e : p.analysisCircuits.at(id).circuit->schematic.elements) if (e.name==name) {
                             found=true;
-                            if (e.at(field)!=v.at("fitted")) throw std::runtime_error("IS fitted parameter differs from schematic");
-                            const auto unit=field=="value" ? e.at("value_unit") : field=="secondary" ? e.at("secondary_unit") : a.at("circuit").at("schematic").at("parameter_units").at(field);
+                            if (CircuitParameter(e,field)!=v.at("fitted")) throw std::runtime_error("IS fitted parameter differs from schematic");
+                            const auto unit=field=="value" ? e.value_unit : field=="secondary" ? e.secondary_unit : CircuitParameterUnits().at(field);
                             if (v.at("unit")!=unit) throw std::runtime_error("Invalid IS fit parameter unit");
-                            for (const auto &initial : a.at("initial_circuit").at("schematic").at("elements"))
-                                if (initial.at("name")==name && initial.at(field)!=v.at("start")) throw std::runtime_error("Invalid IS fit start");
+                            for (const auto &initial : p.analysisCircuits.at(id).initial->schematic.elements)
+                                if (initial.name==name && CircuitParameter(initial,field)!=v.at("start")) throw std::runtime_error("Invalid IS fit start");
                         }
                         if (!found) throw std::runtime_error("Missing IS fitted element");
                     }
@@ -486,7 +500,7 @@ namespace SST::Prototypes::CapLab
                 }
                 Optional(a.at("temperature_K"));
                 if (a.at("temperature_K").is_null() || !std::isfinite(a.at("bias_V").get<double>())) throw std::runtime_error("Invalid IS T/bias");
-                (void)ReadCircuit(a.at("circuit").at("schematic"));
+                (void)CircuitDocument(p.analysisCircuits.at(id).circuit->schematic);
                 for (const auto *key : {"measured_ReZ_Ohm","measured_ImZ_Ohm","model_ReZ_Ohm","model_ImZ_Ohm","residual_ReZ_Ohm","residual_ImZ_Ohm"}) {
                     const auto size=modelOnly && !std::string_view(key).starts_with("model_") ? 0 : n;
                     if (!a.at(key).is_array() || a.at(key).size()!=size) throw std::runtime_error("Unequal circuit columns");
@@ -599,7 +613,7 @@ namespace SST::Prototypes::CapLab
                 {"frequency",s.frequency},{"capacitance",s.capacitance},{"resistance",s.resistance},{"temperature_K",Nullable(s.temperature_K)}});
             sweeps.push_back(std::move(value));
         }
-        Json result{{"import_profiles",Json::parse(WriteImportProfiles(p.importProfiles))},{"circuits",p.circuits},{"schema_version",1},{"id",p.engine->id()},{"name",p.engine->name()},
+        Json result{{"import_profiles",Json::parse(WriteImportProfiles(p.importProfiles))},{"circuits",RecordFieldJson(p.circuits)},{"schema_version",1},{"id",p.engine->id()},{"name",p.engine->name()},
             {"samples",samples},{"sweeps",sweeps},{"graph",p.graph},{"measurements",RecordFieldJson(p.measurements)},{"historical",p.historical},{"imports",p.imports},{"analyses",p.analyses},{"defects",p.defects}};
         for(const auto& [key,value]:p.extensions)result.emplace(key,ImportExtensionJson(value));
         if (includeEngine) {
@@ -677,7 +691,7 @@ namespace SST::Prototypes::CapLab
         p.imports = j.value("imports",Json::array());
         p.analyses = j.value("analyses",Json::array());
         p.defects = j.value("defects",Json::array());
-        p.circuits = j.value("circuits",Json::array());
+        for(const auto& c:j.value("circuits",Json::array()))p.circuits.push_back(CircuitRecordFromJson(c));
         p.comparisons = j.value("comparisons",Json::array());
         ReadAnalysisInputs(p,p.analyses); ReadAnalysisInputs(p,p.comparisons);
         Validate(p);

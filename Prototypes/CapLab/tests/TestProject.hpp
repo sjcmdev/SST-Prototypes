@@ -1,4 +1,5 @@
 #pragma once
+#include "IO/AnalysisResultJson.hpp"
 #include "Domain/CapLabImport.hpp"
 #include "Domain/CapLabIS.hpp"
 #include "Domain/CapLabAnalysis.hpp"
@@ -25,7 +26,7 @@ inline Project FixtureProject() {
 }
 // JSON here is the frozen file-schema fixture adapter, not a production API.
 inline Json ResultFixtureJson(const AnalysisResult &result) {
-    auto out=result.record;out["inputs"]=Json::array();out["plots"]=Json::array();
+    auto out=AnalysisRecordJson(result);out["inputs"]=Json::array();out["plots"]=Json::array();
     for(const auto &m:result.inputs)out["inputs"].push_back(MeasurementJson(m));
     for(const auto &p:result.plots) {
         Json plot{{"name",p.name},{"x_label",p.xLabel},{"y_label",p.yLabel},{"log_x",p.logX},{"log_y",p.logY},{"equal_aspect",p.equalAspect},{"curves",Json::array()}};
@@ -40,7 +41,10 @@ inline Json ResultFixtureJson(const AnalysisResult &result) {
     return out;
 }
 inline AnalysisResult ResultFromFixture(const Json &j) {
-    AnalysisResult result;result.record=j;result.record.erase("inputs");result.record.erase("plots");
+    AnalysisResult result;result.record=j;
+    if(j.contains("circuit")) {result.circuitData.circuit=std::make_shared<const CircuitRecord>(CircuitRecordFromJson(j.at("circuit")));result.record.erase("circuit");}
+    if(j.contains("initial_circuit")) {result.circuitData.initial=std::make_shared<const CircuitRecord>(CircuitRecordFromJson(j.at("initial_circuit")));result.record.erase("initial_circuit");}
+result.record.erase("inputs");result.record.erase("plots");
     for(const auto &m:j.at("inputs"))result.inputs.push_back(MeasurementFromJson(m));
     for(const auto &p:j.at("plots")) {
         AnalysisPlotData plot;plot.name=p.at("name");plot.xLabel=p.at("x_label");plot.yLabel=p.at("y_label");
@@ -56,6 +60,15 @@ inline AnalysisResult ResultFromFixture(const Json &j) {
     }
     return result;
 }
+// Legacy interchange adapters; internal callers keep CircuitRecord.
+inline AnalysisResult SimulateIS(const AnalysisMeasurementData& m,const Json& c,const Json& s,JobContext& context,bool plots=true) {
+    return SimulateIS(m,CircuitRecordFromJson(c),s,context,plots);
+}
+inline AnalysisResult FitIS(const AnalysisMeasurementData& m,const Json& c,const Json& s,JobContext& context,const ISEvaluationObserver& observer={}) {
+    return FitIS(m,CircuitRecordFromJson(c),s,context,observer);
+}
+
+inline void EditCircuit(Project& p,const Json& j){EditCircuit(p,CircuitEditFromJson(j));}
 inline Json SimulateIS(const Json &m,const Json &c,const Json &settings,JobContext &context,bool plots=true) {
     return ResultFixtureJson(SimulateIS(MeasurementFromJson(m),c,settings,context,plots));
 }

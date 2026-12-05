@@ -55,7 +55,7 @@ TEST(CapLabSources, RelinkKeepsTypedAnalysisSnapshotsFreshAndSharesValues) {
     ReplaceMeasurement(p,mid,SourcePreview());
     const auto measurement=AnalysisMeasurement(p,mid);
     Json circuit{{"id",p.engine->reserveId()},{"sample_id",p.samples[0].id},{"name","R"},{"schematic",CircuitJson(ccui::importString("R0"))}};
-    p.circuits.push_back(circuit);JobContext context({},{},{},{},[]{return false;});
+    p.circuits.push_back(CircuitRecordFromJson(circuit));JobContext context({},{},{},{},[]{return false;});
     AppendAnalysis(p,SimulateIS(measurement,circuit,{{"temperature_K",200.},{"bias_V",0.}},context));
     const auto aid=p.analyses[0].at("id").get<pl::Id>();
     const auto column=p.analysisInputs.at(aid)[0].columns[0];

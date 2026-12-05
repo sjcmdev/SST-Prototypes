@@ -1,4 +1,4 @@
-#include "Domain/CapLabBundleImport.hpp"
+﻿#include "Domain/CapLabBundleImport.hpp"
 #include "Domain/CapLabSourceOperations.hpp"
 #include "CapLabCommands.hpp"
 #include "sst/plotlab/host/PlotEditing.hpp"
@@ -117,6 +117,12 @@ protected:
                 if(source.provenance && (peer==other.sources.end() || source.provenance!=peer->second.provenance))bytes+=RecordBytes(*source.provenance);
                 for(const auto& column:source.importColumns)if(peer==other.sources.end() || std::find(peer->second.importColumns.begin(),peer->second.importColumns.end(),column)==peer->second.importColumns.end())bytes+=column->capacity()*sizeof(double);
                 if(source.encoded && (peer==other.sources.end() || source.encoded!=peer->second.encoded))for(const auto &[key,value]:*source.encoded)bytes+=64+key.capacity()+value.capacity();
+            }
+            for(const auto& [id,data]:p->analysisCircuits) {
+                bytes+=sizeof(data)+64;
+                const auto peer=other.analysisCircuits.find(id);
+                if(data.circuit && (peer==other.analysisCircuits.end() || data.circuit!=peer->second.circuit))bytes+=RecordBytes(*data.circuit);
+                if(data.initial && (peer==other.analysisCircuits.end() || data.initial!=peer->second.initial))bytes+=RecordBytes(*data.initial);
             }
             for(const auto &[name,profile]:p->importProfiles)bytes+=128+name.capacity()+profile.options.storedBytes()+(profile.encodedOptions?profile.encodedOptions->capacity():0);
             for(const auto& record:p->importHistory)bytes+=sizeof(record)+record.path.capacity()+record.targetSampleName.capacity()+record.options.storedBytes();
@@ -251,10 +257,11 @@ public:
     Result<void> Execute(CommandContext &context) override {
         try {
             const auto *edit=context.TryGet<Json>("edit");
-            if (!edit) throw std::runtime_error("Missing defect edit.");
+            const auto* typed=context.TryGet<CircuitEdit>("circuit_edit");
+            if (!edit && !(circuit && typed)) throw std::runtime_error("Missing defect edit.");
             before=state.Document().project;
             auto draft=state.EditSnapshot();
-            if (measurement) DeleteMeasurement(draft,edit->at("measurement_id").get<pl::Id>()); else if (circuit) EditCircuit(draft,*edit); else EditDefect(draft,*edit); RefreshAnalyses(draft); after=std::move(draft);
+            if (measurement) DeleteMeasurement(draft,edit->at("measurement_id").get<pl::Id>()); else if (circuit) EditCircuit(draft,typed ? *typed : CircuitEditFromJson(*edit)); else EditDefect(draft,*edit); RefreshAnalyses(draft); after=std::move(draft);
             state.Document().project=after; state.Changed(); Compact(); return {};
         } catch (const std::exception &e) {
             state.status=e.what(); return StructuredError{ErrorCategory::Validation,Severity::Error,measurement ? "Measurement removal failed" : circuit ? "Circuit edit failed" : "Defect edit failed",e.what(),"Check input and sample.","CapLab",measurement ? "caplab.measurement" : circuit ? "caplab.circuit" : "caplab.defect"};

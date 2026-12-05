@@ -8,6 +8,7 @@
 #include "Domain/CapLabBundleImport.hpp"
 #include "Domain/CapLabSourceOperations.hpp"
 #include "Domain/CapLabAnalysis.hpp"
+#include "IO/AnalysisResultJson.hpp"
 #include "CapLabCommands.hpp"
 #include "Core/Threading/ThreadAffinity.hpp"
 #include "sst/plotlab/host/PlotExport.hpp"
@@ -535,8 +536,8 @@ NB_MODULE(sst_caplab, module)
         .def_prop_ro("model",[](const AnalysisResult& r){return r.record.at("model").get<std::string>();})
         .def_prop_ro("status",[](const AnalysisResult& r){return r.record.at("status").get<std::string>();})
         .def_ro("inputs",&AnalysisResult::inputs)
-        .def_prop_ro("values",[](const AnalysisResult& r){return BufferPythonValue(r.record);})
-        .def("as_dict",[](const AnalysisResult& r){return PythonValue(r.record);});
+        .def_prop_ro("values",[](const AnalysisResult& r){auto out=nb::cast<nb::dict>(BufferPythonValue(r.record));if(r.circuitData.circuit)out["circuit"]=Python::RecordPython(*r.circuitData.circuit);if(r.circuitData.initial)out["initial_circuit"]=Python::RecordPython(*r.circuitData.initial);return out;})
+        .def("as_dict",[](const AnalysisResult& r){return PythonValue(AnalysisRecordJson(r));});
     nb::class_<ImportedMeasurement>(module,"ImportedMeasurement")
         .def_prop_ro("metadata",[](const ImportedMeasurement& m){return Python::RecordPython(m.metadata);})
         .def_prop_ro("columns",[](const ImportedMeasurement& m){nb::list out;for(const auto& c:m.columns)out.append(Python::View(c));return out;});
@@ -583,7 +584,7 @@ NB_MODULE(sst_caplab, module)
         })
         .def("analysis",[](const PythonSession& s,pl::Id id){
             PythonSession::RequireMainThread();const auto& p=s.state.analysisDraft?*s.state.analysisDraft:s.state.Document().project;
-            for(const auto& record:p.analyses)if(record.at("id")==id) {AnalysisResult r;r.record=record;r.inputs=p.analysisInputs.at(id);return r;}
+            for(const auto& record:p.analyses)if(record.at("id")==id) {AnalysisResult r;r.record=record;r.inputs=p.analysisInputs.at(id);if(const auto c=p.analysisCircuits.find(id);c!=p.analysisCircuits.end())r.circuitData=c->second;return r;}
             throw std::invalid_argument("Missing analysis result");
         })
         .def_prop_ro("analysis_ids",[](const PythonSession& s){PythonSession::RequireMainThread();const auto& p=s.state.analysisDraft?*s.state.analysisDraft:s.state.Document().project;std::vector<pl::Id> ids;for(const auto& a:p.analyses)ids.push_back(a.at("id"));return ids;})

@@ -135,15 +135,16 @@ namespace SST::Prototypes::CapLab
             series.style.marker = sst::ui::plot::Marker::Circle; series.style.markerSizePt = 4;
             const auto &source = project.sources.at(sheet);
             std::string name = p.object(p.object(sheet).parent).name;
-            Json temperature = nullptr;
-            if (source.temperatures.contains("temperature_K")) temperature = Nullable(source.temperatures.at("temperature_K"));
+            std::optional<double> temperature;
+            bool integerTemperature=false;
+            if (source.temperatures.contains("temperature_K")) temperature = source.temperatures.at("temperature_K");
             if (source.provenance) {
                 const auto &metadata = *source.provenance;
                 const auto path = Path::FromResolved(std::filesystem::u8path(metadata.source).stem());
                 if (!path.Empty()) name = path.Utf8();
-                temperature = Nullable(metadata.temperature_K);if(metadata.temperature_K && metadata.integerFields.contains("temperature_K"))temperature=static_cast<std::int64_t>(*metadata.temperature_K);
+                temperature = metadata.temperature_K;integerTemperature=metadata.integerFields.contains("temperature_K");
             }
-            if (!temperature.is_null()) name += ", T = " + temperature.dump() + " K";
+            if (temperature) name += ", T = " + PhysicalText(temperature,integerTemperature) + " K";
             series.style.color=SampleTemperatureColor(p.object(sheet).parent,temperature);
             objects.push_back({p.reserveId(),layer,name,0,series});
             return p.change("C-f graph",std::move(objects));

@@ -121,7 +121,7 @@ inline void BuildCompareGraph(Project &p, const Json &request, const std::option
         curve.name=label+(source ? " / "+suffix : "");
         curve.temperature_K=Optional(temperature);
         if(temperature.is_number_integer())curve.integerTemperature=temperature.get<std::uint64_t>();
-        auto color=SampleTemperatureColor(sample,temperature);
+        auto color=SampleTemperatureColor(sample,Optional(temperature));
         const auto colors=request.value("source_colors",Json::object());
         if (!colors.is_object()) throw std::runtime_error("source_colors must map source IDs to RGBA arrays.");
         if (colors.contains(std::to_string(source ? source : id))) {

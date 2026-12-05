@@ -1,4 +1,4 @@
-#include "sst/plotlab/host/PlotEditing.hpp"
+﻿#include "sst/plotlab/host/PlotEditing.hpp"
 #include "sst/plotlab/host/GraphExportUi.hpp"
 #include "Presentation/CapLabPrototypePanel.hpp"
 #include "Domain/CapLabAnalysis.hpp"
@@ -20,11 +20,11 @@ void CapLabPrototypePanel::RenderIS() {
         circuitAutoReady=circuitRecalc=false;
     }
     if (std::getenv("SST_CAPLAB_GALLERY_SECTION") && !selectedCircuit && !p.circuits.empty())
-        selectedCircuit=p.circuits.front().at("id");
+        selectedCircuit=p.circuits.front().id;
     static char topology[512]="R0-p(R1,C1)", name[128]="Circuit";
     static double confirmedTemperature=300, confirmedBias=0;
-    auto edit=[&](Json value) {
-        CommandContext context; context.Set("edit",std::move(value));
+    auto edit=[&](CircuitEdit value) {
+        CommandContext context; context.Set("circuit_edit",std::move(value));
         (void)commands->Execute(CommandID{"caplab.circuit"},std::move(context));
     };
     try {
@@ -44,27 +44,27 @@ void CapLabPrototypePanel::RenderIS() {
         if (!sample) sst::ui::widgets::Text("New sample name",sampleName,sizeof(sampleName));
         if (ImGui::Button("Create circuit")) {
             const auto old=p.circuits.size();
-            Json request{{"action","create"},{"name",name},{"topology",topology}};
-            if (sample) request["sample_id"]=sample; else request["sample_name"]=sampleName;
+            CircuitEdit request;request.name=name;request.schematic=CircuitSchematicFromDocument(ccui::importString(topology));
+            if(sample)request.sample_id=sample;else request.sample_name=sampleName;
             edit(std::move(request));
-            if (p.circuits.size()>old) { selectedCircuit=p.circuits.back().at("id"); SelectObject("circuit",selectedCircuit); circuitMeasurement=0; circuitRecalc=false; circuitAutoReady=false; circuitEditor.reset(); }
+            if (p.circuits.size()>old) { selectedCircuit=p.circuits.back().id; SelectObject("circuit",selectedCircuit); circuitMeasurement=0; circuitRecalc=false; circuitAutoReady=false; circuitEditor.reset(); }
         }
         ImGui::Spacing(); ImGui::SeparatorText("Schematic and parameters");
-        auto selected=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.at("id")==selectedCircuit;});
-        if (sst::ui::widgets::BeginCombo("Schematic", selected==p.circuits.end() ? "Select circuit" : selected->at("name").get<std::string>().c_str())) {
+        auto selected=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.id==selectedCircuit;});
+        if (sst::ui::widgets::BeginCombo("Schematic", selected==p.circuits.end() ? "Select circuit" : selected->name.c_str())) {
             for (const auto &c : p.circuits) {
-                ImGui::PushID(std::to_string(c.at("id").get<pl::Id>()).c_str());
-                if (ImGui::Selectable(c.at("name").get<std::string>().c_str(),c.at("id")==selectedCircuit)) { selectedCircuit=c.at("id"); SelectObject("circuit",selectedCircuit); circuitMeasurement=0; circuitRecalc=false; circuitAutoReady=false; circuitEditor.reset(); }
+                ImGui::PushID(std::to_string(c.id).c_str());
+                if (ImGui::Selectable(c.name.c_str(),c.id==selectedCircuit)) { selectedCircuit=c.id; SelectObject("circuit",selectedCircuit); circuitMeasurement=0; circuitRecalc=false; circuitAutoReady=false; circuitEditor.reset(); }
                 ImGui::PopID();
             }
             sst::ui::widgets::EndCombo();
         }
-        selected=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.at("id")==selectedCircuit;});
+        selected=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.id==selectedCircuit;});
         if (selected!=p.circuits.end()) {
-            auto d=ReadCircuit(selected->at("schematic"));
+            auto d=CircuitDocument(selected->schematic);
             circuitEditor.uncertainties.clear();
             for (const auto& a : p.analyses) if (a.at("type")=="Circuit" && a.at("status")=="valid" &&
-                a.contains("parameters") && a.at("circuit")==*selected)
+                a.contains("parameters") && p.analysisCircuits.contains(a.at("id").get<pl::Id>()) && *p.analysisCircuits.at(a.at("id").get<pl::Id>()).circuit==*selected)
                 for (const auto& v : a.at("parameters")) if (v.contains("sigma") && !v.at("sigma").is_null())
                     circuitEditor.uncertainties[v.at("element").get<std::string>()+"."+v.at("field").get<std::string>()]=v.at("sigma");
             bool changed=circuitEditor.properties(d);
@@ -73,11 +73,11 @@ void CapLabPrototypePanel::RenderIS() {
             catch (...) {ImGui::EndChild(); throw;}
             ImGui::EndChild();
             if (changed) {
-                edit({{"action","replace"},{"circuit_id",selectedCircuit},{"schematic",CircuitJson(d)}});
+                CircuitEdit request;request.action=CircuitEditAction::Replace;request.circuit_id=selectedCircuit;request.schematic=CircuitSchematicFromDocument(d);edit(std::move(request));
                 circuitRecalc=true; fitCircuit=0;
             }
             // Commands replace the project; never retain JSON iterators across one.
-            selected=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.at("id")==selectedCircuit;});
+            selected=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.id==selectedCircuit;});
             ImGui::Spacing(); ImGui::SeparatorText("Model-only simulation");
             static double startHz=.1, stopHz=1e6, modelTemperature=300., modelBias=0.;
             static int density=20, gridMode=0;
@@ -105,7 +105,7 @@ void CapLabPrototypePanel::RenderIS() {
             if (sst::ui::widgets::BeginCombo("IS measurement", circuitMeasurement ? std::to_string(circuitMeasurement).c_str() : "Select sweep")) {
                 auto item=[&](pl::Id id) {
                     const auto m=AnalysisMeasurement(p,id,false);
-                    if (m.metadata.kind!="FrequencySweep" || m.metadata.sample_id!=selected->at("sample_id")) return;
+                    if (m.metadata.kind!="FrequencySweep" || m.metadata.sample_id!=selected->sample_id) return;
                     const auto label=std::to_string(id)+" / "+PhysicalText(m.metadata.temperature_K)+" K";
                     if (ImGui::Selectable(label.c_str(),id==circuitMeasurement)) {SelectObject("measurement",id); circuitMeasurement=id; circuitRecalc=true; circuitAutoReady=false;}
                 };
@@ -138,15 +138,15 @@ void CapLabPrototypePanel::RenderIS() {
                 ImGui::Spacing(); ImGui::SeparatorText("Fit parameters and bounds");
                 if (fitCircuit!=selectedCircuit || ImGui::Button("Reset fit parameters from schematic")) {
                     fitCircuit=selectedCircuit; isParameters=Json::array();
-                    for (const auto &e : selected->at("schematic").at("elements")) {
-                        const int kind=e.at("kind");
+                    for (const auto &e : selected->schematic.elements) {
+                        const int kind=e.kind;
                         std::vector<std::string> fields={"value"};
                         if (kind==3 || kind==5 || kind==6) fields.push_back("secondary");
                         if (kind==5 || kind==6) for (const auto &field : {"Cj0","Vbi","m","FC","tau"}) fields.push_back(field);
                         for (const auto &field : fields) {
-                            const double value=e.at(field);
-                            const std::string unit=field=="value" ? e.at("value_unit").get<std::string>() : field=="secondary" ? "1" : selected->at("schematic").at("parameter_units").at(field).get<std::string>();
-                            isParameters.push_back({{"element",e.at("name")},{"field",field},{"unit",unit},
+                            const double value=CircuitParameter(e,field);
+                            const std::string unit=field=="value" ? e.value_unit : field=="secondary" ? "1" : CircuitParameterUnits().at(field);
+                            isParameters.push_back({{"element",e.name},{"field",field},{"unit",unit},
                                 {"free",field=="value"},{"min",value>0 ? value*.1 : 0.},{"max",value>0 ? value*10 : 1.}});
                         }
                     }
@@ -178,7 +178,7 @@ void CapLabPrototypePanel::RenderIS() {
                 }
                 ImGui::EndDisabled();
             }
-            if (ImGui::Button("Delete circuit")) {edit({{"action","delete"},{"circuit_id",selectedCircuit}}); selectedCircuit=0; circuitMeasurement=0; circuitRecalc=false; circuitAutoReady=false; circuitEditor.reset();}
+            if (ImGui::Button("Delete circuit")) {CircuitEdit request;request.action=CircuitEditAction::Delete;request.circuit_id=selectedCircuit;edit(std::move(request)); selectedCircuit=0; circuitMeasurement=0; circuitRecalc=false; circuitAutoReady=false; circuitEditor.reset();}
         }
         if (state->analysisDraft && !state->analysisDraft->analyses.empty()) {
             auto &draft=*state->analysisDraft;
@@ -186,7 +186,7 @@ void CapLabPrototypePanel::RenderIS() {
             if (a.contains("score")) {
                 ImGui::Text("Draft score %.9g -> %.9g / %s",a.at("initial_score").get<double>(),a.at("score").get<double>(),a.at("stop_status").get<std::string>().c_str());
                 ImGui::TextWrapped("Uncertainty: %s",a.value("covariance_status",std::string("unavailable in saved fit")).c_str());
-                const auto fittedCircuit=ReadCircuit(a.at("circuit").at("schematic"));
+                const auto fittedCircuit=CircuitDocument(draft.analysisCircuits.at(a.at("id").get<pl::Id>()).circuit->schematic);
                 for (const auto &v : a.at("parameters")) {
                     std::string unit=v.at("unit");
                     if (v.at("field")=="value") for (const auto& e : fittedCircuit.elements)

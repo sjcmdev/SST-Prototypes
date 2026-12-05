@@ -20,7 +20,7 @@ TEST(CapLabISDisplay, ModelOnlyPlotAndControlsRenderWithoutMeasurementOrIdConfli
     auto undo=CreateRef<UndoStack>(); auto commands=CreateRef<CommandRegistry>();
     CapLabWorkflow workflow(jobs,bus,undo); RegisterCommands(commands,bus,workflow);
     auto& p=workflow.Document().project;
-    EditCircuit(p,{{"action","create"},{"sample_name","Simulation"},{"name","RC"},{"topology","R0-C0"}});
+    EditCircuit(p,CircuitEditFromJson({{"action","create"},{"sample_name","Simulation"},{"name","RC"},{"topology","R0-C0"}}));
     JobContext context({}, {}, {}, {}, [] {return false;});
     AppendAnalysis(p,SimulateIS(AnalysisMeasurementData{},p.circuits[0],{{"frequency_Hz",{1.,10.,100.}},
         {"temperature_K",300.},{"bias_V",0.}},context));

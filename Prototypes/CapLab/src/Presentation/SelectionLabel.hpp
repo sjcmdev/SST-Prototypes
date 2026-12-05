@@ -32,11 +32,12 @@ inline std::string SelectionLabel(const Project &p, pl::Id id,
     }
     for (const auto &d : p.defects) if (d.at("id") == id) return d.at("name").get<std::string>();
     std::string name;
-    Json temperature = nullptr;
+    std::optional<double> temperature;
+    bool integerTemperature=false;
     for (const auto &m : p.measurements) if (m.id == id) {
         const auto &meta = m.metadata;
         name = MeasurementSourceName(meta.source);
-        temperature = Nullable(meta.temperature_K);if(meta.integerFields.contains("temperature_K") && meta.temperature_K)temperature=static_cast<std::int64_t>(*meta.temperature_K);
+        temperature=meta.temperature_K;integerTemperature=meta.integerFields.contains("temperature_K");
         break;
     }
     for (const auto &m : p.sweeps) if (m.id == id) {
@@ -44,11 +45,11 @@ inline std::string SelectionLabel(const Project &p, pl::Id id,
         const auto& source=std::get<pl::Worksheet>(p.engine->object(m.id).data).source;
         if (const auto path=source.find("path"); path!=source.end() && !path->second.empty())
             name = Path::FromResolved(std::filesystem::u8path(path->second).stem()).Utf8();
-        temperature = Nullable(m.temperature_K);
+        temperature=m.temperature_K;
         break;
     }
     if (name.empty()) return empty;
-    if (!temperature.is_null()) name += ", T = " + temperature.dump() + " K";
+    if (temperature) name += ", T = " + PhysicalText(temperature,integerTemperature) + " K";
     return name;
 }
 }

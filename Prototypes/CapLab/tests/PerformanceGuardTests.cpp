@@ -26,7 +26,7 @@ Project LargeProject() {
 void Analyze(CapLabWorkflow& workflow,Project p) {
     EditCircuit(p,{{"action","create"},{"sample_name","Guard"},{"name","RC"},{"topology","R0-C0"}});
     workflow.Document().project=std::move(p);
-    workflow.analysisOptions={{"type","Circuit"},{"circuit_id",workflow.Document().project.circuits[0].at("id")},
+    workflow.analysisOptions={{"type","Circuit"},{"circuit_id",workflow.Document().project.circuits[0].id},
         {"frequency_Hz",{1.,10.,100.,1000.}},{"temperature_K",300.},{"bias_V",0.}};
     workflow.Start(Operation::Analyze);ASSERT_NE(workflow.activeJob,0u);
     const auto deadline=perfguard::Clock::now()+std::chrono::minutes(1);

@@ -394,7 +394,7 @@ TEST(CapLabTypedBoundary, MeasurementMatchesFrozenValuesAndSharesColumnOwnership
 TEST(CapLabTypedBoundary, AnalysisInputsStayTypedAcrossSaveLoadCloneAndFreshness) {
     auto p=FixtureProject();const auto m=AnalysisMeasurement(p,p.sweeps[0].id);JobContext context({},{},{},{},[]{return false;});
     Json circuit{{"id",p.engine->reserveId()},{"sample_id",p.samples[0].id},{"name","R"},{"schematic",CircuitJson(ccui::importString("R0"))}};
-    p.circuits.push_back(circuit);auto result=SimulateIS(m,circuit,{{"temperature_K",100.},{"bias_V",0.}},context);
+    p.circuits.push_back(CircuitRecordFromJson(circuit));auto result=SimulateIS(m,circuit,{{"temperature_K",100.},{"bias_V",0.}},context);
     ASSERT_EQ(result.inputs.size(),1u);EXPECT_EQ(result.inputs[0].columns[0],m.columns[0]);ASSERT_FALSE(result.plots.empty());
     AppendAnalysis(p,std::move(result));const auto id=p.analyses[0].at("id").get<pl::Id>();
     EXPECT_FALSE(p.analyses[0]["inputs"][0].contains("columns"));EXPECT_EQ(p.analysisInputs.at(id)[0].columns[0],m.columns[0]);
@@ -428,4 +428,48 @@ TEST(CapLabTypedBoundary, ImportOptionsStayTypedAndKeepUnknownInstrumentFieldsAt
     EXPECT_FALSE(imported.metadata.contains("parser_options"));EXPECT_EQ(ImportMeasurementJson(imported),measurement);
     EXPECT_THROW(ImportOptionsFromJson(Json::array()),std::invalid_argument);
     EXPECT_THROW(ImportOptionsFromJson(Json{{"mapping",{{"f","not an index"}}}}),Json::exception);
+}
+
+TEST(CapLabTypedBoundary, CircuitSnapshotsAreTypedSharedAndLossless) {
+    using namespace SST::Prototypes::CapLab;
+    auto p=FixtureProject();
+    Json encoded{{"id",p.engine->reserveId()},{"sample_id",p.samples[0].id},{"name","R"},
+        {"schematic",CircuitJson(ccui::importString("R0"))},{"owner",{{"future_id",17u},{"note",nullptr}}}};
+    auto& schematic=encoded["schematic"];
+    schematic.erase("parameter_units");schematic["future"]={{"null",nullptr},{"number",3}};
+    schematic["elements"][0].erase("Cj0");schematic["elements"][0]["x"]=0;
+    schematic["elements"][0]["future"]="keep";
+    const auto c=CircuitRecordFromJson(encoded);
+    EXPECT_EQ(RecordFieldJson(c).dump(),encoded.dump());
+    p.circuits.push_back(c);
+    SST::JobContext context({},{},{},{},[]{return false;});
+    auto result=SimulateIS(AnalysisMeasurement(p,p.sweeps[0].id),c,{{"temperature_K",100.},{"bias_V",0.}},context);
+    ASSERT_TRUE(result.circuitData.circuit);EXPECT_FALSE(result.record.contains("circuit"));
+    const auto owner=result.circuitData.circuit;
+    AppendAnalysis(p,std::move(result));const auto aid=p.analyses.back().at("id").get<pl::Id>();
+    EXPECT_EQ(p.analysisCircuits.at(aid).circuit,owner);
+    auto copy=CloneProject(p);EXPECT_EQ(copy.analysisCircuits.at(aid).circuit,owner);
+    const auto text=Serialize(p);const auto loaded=Parse(text);
+    EXPECT_EQ(Serialize(loaded),text);EXPECT_EQ(RecordFieldJson(*loaded.analysisCircuits.at(aid).circuit).dump(),encoded.dump());
+    EXPECT_EQ(RecordFieldJson(loaded.circuits[0]).dump(),encoded.dump());
+    p.circuits[0].schematic.elements[0].value*=2;RefreshAnalyses(p);
+    EXPECT_EQ(p.analyses[0].at("status"),"stale");EXPECT_EQ(*owner,c);
+    auto invalid=encoded;invalid["schematic"]["elements"][0]["value_unit"]="F";
+    EXPECT_THROW(CircuitRecordFromJson(invalid),std::runtime_error);
+    invalid=encoded;invalid["schematic"].erase("nodes");
+    EXPECT_THROW(CircuitRecordFromJson(invalid),std::runtime_error);
+    invalid=encoded;invalid["schematic"]["wires"]=Json::array({Json::array({schematic["nodes"][0],schematic["nodes"][1],17})});
+    EXPECT_THROW(CircuitRecordFromJson(invalid),std::runtime_error);
+    invalid=encoded;invalid["schematic"]["future"]=std::string(1024*1024,'x');
+    EXPECT_THROW(CircuitRecordFromJson(invalid),std::runtime_error);
+}
+TEST(CapLabTypedBoundary, TemperatureColorUsesTypedPhysicalIdentity) {
+    using namespace SST::Prototypes::CapLab;
+    for(double temperature:{20.,100.,297.35,300.}) {
+        std::uint64_t hash=14695981039346656037ull;
+        const auto key=std::to_string(3)+":"+Json(temperature).dump();
+        for(unsigned char c:key){hash^=c;hash*=1099511628211ull;}
+        EXPECT_EQ(SampleTemperatureColor(3,temperature),sst::ui::plot::ScientificColor(hash));
+    }
+    EXPECT_EQ(SampleTemperatureColor(3,std::nullopt),SampleTemperatureColor(3,{}));
 }

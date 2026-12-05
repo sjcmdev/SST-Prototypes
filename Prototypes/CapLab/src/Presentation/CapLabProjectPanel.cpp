@@ -108,7 +108,7 @@ void CapLabPrototypePanel::RenderTree() {
                     }
                     ImGui::TreePop();
                 }
-                for (const auto &[label,kind,items]:{std::tuple{"Defects","defect",&p.defects},{"Analyses","analysis",&p.analyses},{"Circuits","circuit",&p.circuits}}) {
+                for (const auto &[label,kind,items]:{std::tuple{"Defects","defect",&p.defects},{"Analyses","analysis",&p.analyses}}) {
                     if (ImGui::TreeNode(label)) {
                         for (const auto &v:*items) if ((items==&p.analyses ? AnalysisSample(v) : v.at("sample_id").get<pl::Id>())==sample.id) {
                             const auto id=v.at("id").get<pl::Id>();
@@ -117,6 +117,10 @@ void CapLabPrototypePanel::RenderTree() {
                         }
                         ImGui::TreePop();
                     }
+                }
+                if(ImGui::TreeNode("Circuits")) {
+                    for(const auto& c:p.circuits)if(c.sample_id==sample.id)item("circuit",c.id,c.name,c.id==doc.selectedCircuit);
+                    ImGui::TreePop();
                 }
                 ImGui::TreePop();
             }

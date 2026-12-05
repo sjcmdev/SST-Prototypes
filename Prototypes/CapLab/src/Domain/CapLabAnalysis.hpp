@@ -108,9 +108,9 @@ inline void RefreshAnalyses(Project &p) {
             }
             catch (const std::exception &) { missing = true; }
         }
-        if (a.contains("circuit")) {
+        if (const auto snapshot=p.analysisCircuits.find(a.at("id").get<pl::Id>());snapshot!=p.analysisCircuits.end() && snapshot->second.circuit) {
             bool found=false;
-            for (const auto &c : p.circuits) if (c.at("id")==a.at("circuit").at("id")) { found=true; stale |= c!=a.at("circuit"); }
+            for (const auto &c : p.circuits) if (c.id==snapshot->second.circuit->id) { found=true; stale |= c!=*snapshot->second.circuit; }
             missing |= !found;
         }
         if (a.contains("defect")) {
@@ -180,12 +180,13 @@ inline void AppendAnalysis(Project &p, AnalysisResult result) {
             if(record.at("type")=="Walter" && i<record.at("spectra").size())temperature=record.at("spectra").at(i).value("temperature_K",Json(nullptr));
             if(temperature.is_number_integer())curve.integerTemperature=temperature.get<std::uint64_t>();
             curve.temperature_K=temperature.is_null()?std::optional<double>{}:std::optional<double>{temperature.get<double>()};
-            curve.color=SampleTemperatureColor(sample,temperature);++i;
+            curve.color=SampleTemperatureColor(sample,Optional(temperature));++i;
         }
         record["graphs"].push_back(AnalysisPlot(p,sample,std::move(plot)));
     }
     p.graph=record.at("graphs").at(0).get<pl::Id>();
     p.analysisInputs[id]=std::move(result.inputs);
+    if(result.circuitData.circuit)p.analysisCircuits[id]=std::move(result.circuitData);
     p.analyses.push_back(std::move(record));
 }
 }

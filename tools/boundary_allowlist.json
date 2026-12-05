@@ -1479,24 +1479,6 @@
             "reason": "Application startup settings/report file boundary."
         },
         {
-            "file": "Prototypes/CapLab/src/Domain/CapLabCircuit.hpp",
-            "rule": "text-json",
-            "line": 18,
-            "code": "if (j.dump().size()>1024*1024 || j.at(\"version\")!=1) throw std::runtime_error(\"Unsupported/oversized circuit JSON\");",
-            "sha256": "3a07b0759067bce7b494276cdbf10c3bb78a70f2e3df466fdc53d660f1e8ebaa",
-            "count": 1,
-            "reason": "Human-readable circuit/project tree label; no data roundtrip."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Domain/CapLabImport.hpp",
-            "rule": "text-json",
-            "line": 111,
-            "code": "if (!temperature.is_null()) name += \", T = \" + temperature.dump() + \" K\";",
-            "sha256": "0fadd63e59accddfbc7d2608063391a497430018e4f6f79b0dbd6ee5703afb1a",
-            "count": 1,
-            "reason": "Source parser-options file/import metadata adapter."
-        },
-        {
             "file": "Prototypes/CapLab/src/Domain/CapLabProjectTree.hpp",
             "rule": "text-json",
             "line": 49,
@@ -1611,15 +1593,6 @@
             "code": "result[key]=source.integerTemperatures.contains(key) ? Json(source.integerTemperatures.at(key)).dump() : Nullable(value).dump();",
             "sha256": "32c899cc249bb226ca95de0c631dae783c0a14a2694ce8ca6c84297fd351d588",
             "count": 2,
-            "reason": "Project persistence codec; typed CloneProject is the in-process copy path."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Storage/CapLabDocument.hpp",
-            "rule": "text-json",
-            "line": 466,
-            "code": "Json result{{\"import_profiles\",Json::parse(WriteImportProfiles(p.importProfiles))},{\"circuits\",p.circuits},{\"schema_version\",1},{\"id\",p.engine->id()},{\"name\",p.engine->name()},",
-            "sha256": "2475a327999585ad2481a843403c2151775b342638382d574d247410019b8ef2",
-            "count": 1,
             "reason": "Project persistence codec; typed CloneProject is the in-process copy path."
         },
         {
@@ -10049,18 +10022,25 @@
             "code": "if(nb::isinstance<nb::str>(value))out=nb::cast<std::string>(value);",
             "sha256": "8e7c41e3881443f26a53e6d8d3160f6030b7cc6b1ffb1c4188fcfe241ef0ab6d",
             "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/Storage/CapLabDocument.hpp",
+            "rule": "text-json",
+            "line": 616,
+            "code": "Json result{{\"import_profiles\",Json::parse(WriteImportProfiles(p.importProfiles))},{\"circuits\",RecordFieldJson(p.circuits)},{\"schema_version\",1},{\"id\",p.engine->id()},{\"name\",p.engine->name()},",
+            "sha256": "5e66055ac4eb74c42fc75b3920223882c6e42dbeb6cc5d6e871d0c202c335348",
+            "reason": "ProjectJson explicitly serializes the legacy project file schema, including the typed circuit collection."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/CircuitJson.hpp",
+            "rule": "text-json",
+            "line": 8,
+            "code": "if(j.dump().size()>1024*1024)throw std::runtime_error(\"Oversized circuit JSON\");",
+            "sha256": "880fb830d43d20cd1cb0e33a9e45a86c47ac1316bf62528ee58d0fdcd99a6a1f",
+            "reason": "File/legacy codec enforces the 1 MiB input boundary before decoding. Native circuit validation and algorithms never format JSON."
         }
     ],
     "known-debt": [
-        {
-            "file": "Prototypes/CapLab/src/Domain/CapLabPlotStyle.hpp",
-            "rule": "text-json",
-            "line": 21,
-            "code": "const auto key=std::to_string(sample)+\":\"+(temperature.is_number() ? nlohmann::json(temperature.get<double>()).dump() : temperature.dump());",
-            "sha256": "86e8bd103a5fbb5fb6c927e2529e7abf9e57dfd34ca349f13ca8b87a53388d16",
-            "count": 2,
-            "reason": "F26: legacy saved-view text bridge used by analysis plot setup."
-        },
         {
             "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
             "rule": "python",
@@ -10256,15 +10236,6 @@
             "line": 110,
             "code": "if (ImGui::TreeNode(\"Parameters / invalid points / provenance\")) {auto detail=a; detail.erase(\"settings\"); detail.erase(\"historical\"); ImGui::TextWrapped(\"%s\",detail.dump(2).c_str()); ImGui::TreePop();}",
             "sha256": "8e7867d9f2b410fe0154a24a827d2d4be97ff02c6a4f81d0c45297969315fcba",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/SelectionLabel.hpp",
-            "rule": "text-json",
-            "line": 51,
-            "code": "if (!temperature.is_null()) name += \", T = \" + temperature.dump() + \" K\";",
-            "sha256": "0fadd63e59accddfbc7d2608063391a497430018e4f6f79b0dbd6ee5703afb1a",
             "count": 1,
             "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
         },

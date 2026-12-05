@@ -158,11 +158,11 @@ namespace SST::Prototypes::CapLab
             if (analysisOptions.contains("xd_measurement_id")) xd = AnalysisMeasurement(p,analysisOptions.at("xd_measurement_id").get<pl::Id>());
             AnalysisResult result;
             if (analysisOptions.at("type")=="Circuit") {
-                const auto it=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.at("id")==analysisOptions.at("circuit_id");});
+                const auto it=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.id==analysisOptions.at("circuit_id");});
                 if (it==p.circuits.end()) throw std::runtime_error("Missing circuit");
                 if (analysisOptions.value("fit",false)) {
                     result=FitIS(measurement,*it,analysisOptions,context);
-                    *it=result.record.at("circuit");
+                    *it=*result.circuitData.circuit;
                     RefreshAnalyses(p);
                 } else {
                     result=SimulateIS(measurement,*it,analysisOptions,context);
@@ -170,7 +170,7 @@ namespace SST::Prototypes::CapLab
                         auto overlay=[&](pl::Id id) {
                             context.ThrowIfCancellationRequested();
                             const auto m=AnalysisMeasurement(p,id);
-                            if (m.metadata.sample_id==it->at("sample_id") && m.metadata.kind=="FrequencySweep" &&
+                            if (m.metadata.sample_id==it->sample_id && m.metadata.kind=="FrequencySweep" &&
                                 (m.metadata.variant=="ReZ_ImZ" || m.metadata.variant=="C_G" || m.metadata.variant=="Cp_Rp"))
                                 OverlayISMeasurement(result,m);
                         };
@@ -644,13 +644,13 @@ void CapLabWorkflow::ReconcileSelection() {
     }
     auto exists=[&](const Json &items,pl::Id id) {return std::any_of(items.begin(),items.end(),[&](const auto &v) {return v.at("id")==id;});};
     if (!exists(p.defects,d.selectedDefect)) d.selectedDefect=0;
-    if (!exists(p.circuits,d.selectedCircuit)) d.selectedCircuit=0;
+    if (std::none_of(p.circuits.begin(),p.circuits.end(),[&](const auto& c){return c.id==d.selectedCircuit;})) d.selectedCircuit=0;
     if (!exists(p.analyses,d.selectedAnalysis)) d.selectedAnalysis=0;
     if (d.selectionKind=="analysis") for (const auto &a:p.analyses) if (a.at("id")==d.selectedAnalysis) d.selectedSample=AnalysisSample(a);
-    if (d.selectionKind=="circuit") for (const auto &c:p.circuits) if (c.at("id")==d.selectedCircuit) d.selectedSample=c.at("sample_id");
+    if (d.selectionKind=="circuit") for (const auto &c:p.circuits) if (c.id==d.selectedCircuit) d.selectedSample=c.sample_id;
     if (d.selectionKind=="defect") for (const auto &v:p.defects) if (v.at("id")==d.selectedDefect) d.selectedSample=v.at("sample_id");
     if (d.selectedMeasurement && AnalysisMeasurement(p,d.selectedMeasurement).metadata.sample_id!=d.selectedSample) d.selectedMeasurement=0;
-    for (const auto &c:p.circuits) if (c.at("id")==d.selectedCircuit && c.at("sample_id")!=d.selectedSample) d.selectedCircuit=0;
+    for (const auto &c:p.circuits) if (c.id==d.selectedCircuit && c.sample_id!=d.selectedSample) d.selectedCircuit=0;
     for (const auto &v:p.defects) if (v.at("id")==d.selectedDefect && v.at("sample_id")!=d.selectedSample) d.selectedDefect=0;
     if (importTargetSample && std::none_of(p.samples.begin(),p.samples.end(),[&](const auto &s) {return s.id==importTargetSample;})) importTargetSample=0;
     if (SelectionJson()!=before) ++d.selectionRevision;
@@ -685,12 +685,14 @@ void CapLabWorkflow::Select(const Json &request) {
                 op.apply(*p.engine); d.Changed(); d.identityHighWater=NextEntityId(*p.engine);
             }
         }
+    } else if(kind=="circuit") {
+        for(const auto& c:p.circuits)if(c.id==id){sample=c.sample_id;circuit=id;}
     } else {
-        const auto &items=kind=="defect" ? p.defects : kind=="analysis" ? p.analyses : kind=="circuit" ? p.circuits : throw std::runtime_error("Unknown selection kind.");
+        const auto &items=kind=="defect" ? p.defects : kind=="analysis" ? p.analyses : throw std::runtime_error("Unknown selection kind.");
         for (const auto &item:items) if (item.at("id")==id) {
             if (kind=="analysis") {
                 analysis=id;
-                if (item.contains("circuit")) circuit=item.at("circuit").at("id");
+                if (const auto c=p.analysisCircuits.find(id);c!=p.analysisCircuits.end() && c->second.circuit)circuit=c->second.circuit->id;
                 if (item.contains("defect")) defect=item.at("defect").at("id");
                 if (item.contains("sample_id")) sample=item.at("sample_id");
                 else if (item.contains("defect")) sample=item.at("defect").at("sample_id");
@@ -704,7 +706,7 @@ void CapLabWorkflow::Select(const Json &request) {
     if (kind=="sample" || kind=="circuit" || kind=="defect") {
         for (auto it=p.analyses.rbegin();it!=p.analyses.rend();++it) {
             const bool matches=kind=="sample" ? AnalysisSample(*it)==sample : kind=="circuit" ?
-                it->contains("circuit") && it->at("circuit").at("id")==id :
+                p.analysisCircuits.contains(it->at("id").get<pl::Id>()) && p.analysisCircuits.at(it->at("id").get<pl::Id>()).circuit->id==id :
                 it->contains("defect") && it->at("defect").at("id")==id;
             if (matches && !it->at("graphs").empty()) {graph=it->at("graphs").at(0); break;}
         }

@@ -1,4 +1,4 @@
-﻿#include <gtest/gtest.h>
+#include <gtest/gtest.h>
 #include "TestProject.hpp"
 #include "CapLabCommands.hpp"
 #include "Domain/CapLabProjectTree.hpp"
@@ -110,9 +110,9 @@ TEST_F(TreeFixture, SelectionSurvivesProjectSwitchAndDoesNotRebindAfterDelete) {
 TEST_F(TreeFixture, DeletingCircuitInvalidatesAcceptedResultAndUndoRestoresIt) {
     auto &p=state.Document().project; const auto sample=p.samples[0].id;
     EditCircuit(p,{{"action","create"},{"sample_id",sample},{"name","R"},{"topology","R0"}});
-    const auto cid=p.circuits[0].at("id");
+    const auto cid=p.circuits[0].id;
     JobContext context({}, {}, {}, {}, [] {return false;});
-    AppendAnalysis(p,SimulateIS(nullptr,p.circuits[0],{{"frequency_Hz",{1.,10.,100.}},
+    AppendAnalysis(p,SimulateIS(AnalysisMeasurementData{},p.circuits[0],{{"frequency_Hz",{1.,10.,100.}},
         {"temperature_K",300.},{"bias_V",0.}},context));
     state.Select({{"kind","analysis"},{"id",p.analyses[0].at("id")}});
     EXPECT_EQ(state.Document().selectedCircuit,cid);
@@ -124,7 +124,7 @@ TEST_F(TreeFixture, DeletingCircuitInvalidatesAcceptedResultAndUndoRestoresIt) {
     ASSERT_TRUE(Edit({{"action","delete_circuit"},{"circuit_id",cid}}));
     EXPECT_TRUE(p.circuits.empty()); EXPECT_EQ(state.Document().selectedCircuit,0);
     EXPECT_EQ(p.analyses[0].at("status"),"missing_input");
-    ASSERT_TRUE(undo->Undo()); EXPECT_EQ(p.circuits.size(),1); EXPECT_EQ(p.circuits[0].at("id"),cid);
+    ASSERT_TRUE(undo->Undo()); EXPECT_EQ(p.circuits.size(),1); EXPECT_EQ(p.circuits[0].id,cid);
     EXPECT_EQ(p.analyses[0].at("status"),"valid");
 }
 TEST_F(TreeFixture, TreeAndModuleWindowsShareSelectionWithoutIdConflicts) {

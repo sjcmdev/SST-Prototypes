@@ -6,33 +6,33 @@
 #include <sst/math/nelder_mead.hpp>
 
 namespace SST::Prototypes::CapLab {
-void EditCircuit(Project &p, const Json &edit) {
-    const std::string action=edit.at("action");
-    if (action=="create") {
-        const auto schematic=edit.contains("topology") ? CircuitJson(ccui::importString(edit.at("topology"))) : CircuitJson(ReadCircuit(edit.at("schematic")));
+void EditCircuit(Project &p, const CircuitEdit &edit) {
+    if(edit.action==CircuitEditAction::Create) {
+        if(!edit.schematic || !edit.name)throw std::runtime_error("Missing circuit schematic/name");
+        (void)CircuitDocument(*edit.schematic);
         pl::Id sample;
-        if (edit.contains("sample_id")) sample=edit.at("sample_id");
+        if(edit.sample_id)sample=*edit.sample_id;
         else {
-            const std::string name=edit.at("sample_name");
-            if (name.find_first_not_of(" \t\r\n")==std::string::npos) throw std::runtime_error("Sample name is required");
+            if(edit.sample_name.find_first_not_of(" \t\r\n")==std::string::npos)throw std::runtime_error("Sample name is required");
             sample=p.engine->reserveId();
-            auto change=p.engine->change("Create circuit sample",{{sample,p.engine->root(),name,0,pl::Workbook{}}});
-            change.apply(*p.engine);
-            p.samples.push_back({sample,name,std::nullopt});
+            auto change=p.engine->change("Create circuit sample",{{sample,p.engine->root(),edit.sample_name,0,pl::Workbook{}}});
+            change.apply(*p.engine);p.samples.push_back({sample,edit.sample_name,std::nullopt});
         }
-        p.circuits.push_back({{"id",p.engine->reserveId()},{"sample_id",sample},
-            {"name",edit.at("name")},{"schematic",schematic}});
+        CircuitRecord record;record.id=p.engine->reserveId();record.sample_id=sample;record.name=*edit.name;record.schematic=*edit.schematic;
+        record.fields([&](const char* key,const auto&){record.include(key);});p.circuits.push_back(std::move(record));
     } else {
-        const auto it=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.at("id")==edit.at("circuit_id");});
-        if (it==p.circuits.end()) throw std::runtime_error("Missing circuit");
-        if (action=="delete") p.circuits.erase(it);
-        else if (action=="replace") {
-            (*it)["schematic"]=CircuitJson(ReadCircuit(edit.at("schematic")));
-            if (edit.contains("name")) (*it)["name"]=edit.at("name");
+        const auto it=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto& c){return c.id==edit.circuit_id;});
+        if(it==p.circuits.end())throw std::runtime_error("Missing circuit");
+        if(edit.action==CircuitEditAction::Delete)p.circuits.erase(it);
+        else if(edit.action==CircuitEditAction::Replace) {
+            if(!edit.schematic)throw std::runtime_error("Missing circuit schematic");
+            (void)CircuitDocument(*edit.schematic);it->schematic=*edit.schematic;
+            if(edit.name)it->name=*edit.name;
         } else throw std::runtime_error("Unknown circuit edit");
     }
     Validate(p);
 }
+
 namespace {
 const char *Code(circuitcore::DiagnosticCode code) {
     using D=circuitcore::DiagnosticCode;
@@ -106,11 +106,11 @@ AnalysisCurveData ISCurve(const std::string &kind, const std::string &name, cons
     return curve;
 }
 }
-static AnalysisResult SimulateISResult(const AnalysisMeasurementData &m, const Json &c, const Json &settings, JobContext &context, bool plots, const PreparedISModel *prepared) {
+static AnalysisResult SimulateISResult(const AnalysisMeasurementData &m, const CircuitRecord &c, const Json &settings, JobContext &context, bool plots, const PreparedISModel *prepared) {
     using namespace circuitcore;
     using namespace sst::physics;
     const bool measuredGrid=!m.empty();
-    if (measuredGrid && (m.metadata.kind!="FrequencySweep" || m.metadata.sample_id!=c.at("sample_id"))) throw std::runtime_error("Circuit requires a same-sample FrequencySweep");
+    if (measuredGrid && (m.metadata.kind!="FrequencySweep" || m.metadata.sample_id!=c.sample_id)) throw std::runtime_error("Circuit requires a same-sample FrequencySweep");
     if (measuredGrid && (settings.contains("frequency_Hz") || settings.contains("frequency_sweep")))
         throw std::runtime_error("Measured grid cannot be combined with an explicit grid");
     const double temperature=Condition(m,settings,"temperature_K",true), bias=Condition(m,settings,"bias_V",false);
@@ -126,9 +126,10 @@ static AnalysisResult SimulateISResult(const AnalysisMeasurementData &m, const J
     else if (measuredGrid) throw std::runtime_error("Unsupported IS variant");
     if (measuredGrid && (a.size()!=f.size() || b.size()!=f.size())) throw std::runtime_error("Unequal IS columns");
     AnalysisResult output;
+    output.circuitData.circuit=std::make_shared<const CircuitRecord>(c);
     if(measuredGrid)output.inputs.push_back(m);
-    Json &out=output.record;out=Json{{"type","Circuit"},{"model","CircuitCore-AC"},{"kernel_version",1},{"sample_id",c.at("sample_id")},
-        {"circuit",c},{"settings",settings},{"temperature_K",temperature},{"bias_V",bias},
+    Json &out=output.record;out=Json{{"type","Circuit"},{"model","CircuitCore-AC"},{"kernel_version",1},{"sample_id",c.sample_id},
+        {"settings",settings},{"temperature_K",temperature},{"bias_V",bias},
         {"frequency_Hz",f},{"grid_source",measuredGrid ? "measurement" : "model"},{"row_ids",measuredGrid ? Json(*m.rowIds) : Json::array()},{"diagnostics",Json::array()},
         {"status","valid"},{"computed_status","valid"},
         {"source","CircuitCore-UI compileDocument; CircuitCore AC linearization; PFS pp.94-96 Y=G+j*omega*C"}};
@@ -142,7 +143,7 @@ static AnalysisResult SimulateISResult(const AnalysisMeasurementData &m, const J
     // the measured bias and supplies a unit AC voltage; it is never persisted.
     if (!prepared) {
     auto registry=DeviceRegistry::createWithBuiltinDevices();
-    auto built=ccui::compileDocument(ReadCircuit(c.at("schematic")),true);
+    auto built=ccui::compileDocument(CircuitDocument(c.schematic),true);
     DiagnosticSink sink;
     auto compiled=Simulator::compile(built.definition,registry,sink);
     for (const auto &d : sink.entries()) {
@@ -224,7 +225,7 @@ static AnalysisResult SimulateISResult(const AnalysisMeasurementData &m, const J
     }
     context.ThrowIfCancellationRequested(); return output;
 }
-AnalysisResult SimulateIS(const AnalysisMeasurementData &m, const Json &c, const Json &settings, JobContext &context, bool plots) {
+AnalysisResult SimulateIS(const AnalysisMeasurementData &m, const CircuitRecord &c, const Json &settings, JobContext &context, bool plots) {
     return SimulateISResult(m,c,settings,context,plots,nullptr);
 }
 void OverlayISMeasurement(AnalysisResult &result, const AnalysisMeasurementData &m) {
@@ -257,7 +258,7 @@ void OverlayISMeasurement(AnalysisResult &result, const AnalysisMeasurementData 
 }
 }
 namespace SST::Prototypes::CapLab {
-AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const Json &circuit, const Json &settings, JobContext &context, const ISEvaluationObserver &observer) {
+AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const CircuitRecord &circuit, const Json &settings, JobContext &context, const ISEvaluationObserver &observer) {
     context.ThrowIfCancellationRequested();
     auto m=measurement;
     const double floor=settings.at("Z_floor_Ohm");
@@ -287,8 +288,8 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const Json &cir
     }
     m.columns.clear();for(auto &c:columns)m.columns.push_back(std::make_shared<const std::vector<double>>(std::move(c)));
     m.rowIds=std::make_shared<const std::vector<pl::Id>>(std::move(selectedRows));
-    const auto schematic=circuit.at("schematic");
-    const auto document=ReadCircuit(schematic);
+    const auto& schematic=circuit.schematic;
+    const auto document=CircuitDocument(schematic);
     for (const auto &e : document.elements) if (e.kind==ccui::Kind::V || e.kind==ccui::Kind::I)
         throw std::runtime_error("IS fit supports R/C/L/CPE/W and SPICE PN/Schottky; independent sources are unsupported");
     std::vector<sst::math::FitParam> parameters;
@@ -307,10 +308,10 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const Json &cir
         std::string expected;
         if (field=="value") expected=ccui::unit(it->kind);
         else if (field=="secondary" && (diode || it->kind==ccui::Kind::CPE)) expected="1";
-        else if (diode && schematic.at("parameter_units").contains(field)) expected=schematic.at("parameter_units").at(field);
+        else if (diode && CircuitParameterUnits().contains(field)) expected=CircuitParameterUnits().at(field);
         else throw std::runtime_error("Unsupported circuit parameter field");
         if (unit!=expected) throw std::runtime_error("Invalid fit parameter unit");
-        const double start=schematic.at("elements").at(index).at(field), lo=spec.at("min"), hi=spec.at("max");
+        const double start=CircuitParameter(circuit.schematic.elements.at(index),field), lo=spec.at("min"), hi=spec.at("max");
         const bool free=spec.at("free");
         if (!std::isfinite(start) || !std::isfinite(lo) || !std::isfinite(hi) || lo>start || hi<start || lo>hi || (free && lo==hi))
             throw std::runtime_error("Invalid bounds/start");
@@ -328,14 +329,15 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const Json &cir
         for (std::size_t i=0;i<values.size();++i) if (parameters[i].free) {
             const auto &spec=specs.at(i);
             const double value=(values[i]-(spec.at("start").get<double>()==0 ? 1. : 0.))*scales[i];
-            c["schematic"]["elements"][elements[i]][fields[i]]=std::clamp(value,spec.at("min").get<double>(),spec.at("max").get<double>());
+            CircuitParameter(c.schematic.elements[elements[i]],fields[i])=std::clamp(value,spec.at("min").get<double>(),spec.at("max").get<double>());
+            c.schematic.elements[elements[i]].include(fields[i]);c.schematic.elements[elements[i]].integerFields.erase(fields[i]);
         }
         return c;
     };
     // SST-CapLab Spec 4.3: modulus-weighted complex residual sum, not statistical chi-squared.
     std::vector<double> weights;
     JobContext evaluation({}, {}, {}, {}, [&] {return context.IsCancellationRequested();});
-    if (m.metadata.kind!="FrequencySweep" || m.metadata.sample_id!=circuit.at("sample_id")) throw std::runtime_error("Circuit requires a same-sample FrequencySweep");
+    if (m.metadata.kind!="FrequencySweep" || m.metadata.sample_id!=circuit.sample_id) throw std::runtime_error("Circuit requires a same-sample FrequencySweep");
     if (settings.contains("frequency_Hz") || settings.contains("frequency_sweep")) throw std::runtime_error("Measured grid cannot be combined with an explicit grid");
     const auto frequency=ISColumn(m,"f","Hz");
     if (frequency.empty() || frequency.size()>1201 || frequency.size()!=m.rowIds->size()) throw std::runtime_error("IS requires 1..1201 frequencies");
@@ -414,12 +416,12 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const Json &cir
     if (optimizer.bestChiSquared()<=tolerance) stop="score_tolerance";
     auto fitted=candidate(optimizer.bestFullParams());
     for (std::size_t i=0;i<specs.size();++i)
-        prepared.set(slots[i],fitted.at("schematic").at("elements").at(elements[i]).at(fields[i]));
+        prepared.set(slots[i],CircuitParameter(fitted.schematic.elements.at(elements[i]),fields[i]));
     if (!prepared.evaluate(evaluation,true)) throw std::runtime_error("No valid fitted simulation");
     auto result=SimulateISResult(m,fitted,settings,evaluation,true,&prepared);
     auto &out=result.record;
     if (out.at("status")!="valid" || !std::isfinite(score(out))) throw std::runtime_error("No valid fitted simulation");
-    result.inputs={measurement}; out["initial_circuit"]=circuit;
+    result.inputs={measurement}; result.circuitData.initial=std::make_shared<const CircuitRecord>(circuit);
     out["model"]="CircuitCore-AC-fit"; out["optimizer"]="SST-Math SANelderMead";
     out["weighting"]=selectedSigma.empty() ? "modulus_floor" : "sigma_Ohm";
     out["Z_floor_Ohm"]=floor; out["scale_Ohm"]=weights;
@@ -429,7 +431,7 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const Json &cir
     out["covariance_status"]="insufficient_degrees_of_freedom";
     std::vector<std::size_t> free;
     for (std::size_t i=0;i<specs.size();++i) {
-        specs[i]["fitted"]=fitted.at("schematic").at("elements").at(elements[i]).at(fields[i]);
+        specs[i]["fitted"]=CircuitParameter(fitted.schematic.elements.at(elements[i]),fields[i]);
         specs[i]["sigma"]=nullptr;
         if (parameters[i].free) free.push_back(i);
     }
