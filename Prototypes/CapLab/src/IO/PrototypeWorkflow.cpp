@@ -22,7 +22,7 @@ namespace SST::Prototypes::CapLab
             context.SetStage("Checking source provenance");
             std::string text;
             if (!TextFileIO::Load(path,text,error)) throw std::runtime_error(error);
-            const auto origin=ReadLabAS(text,path,decimal,context,Json::object(),true);
+            const auto origin=ReadLabAS(text,path,decimal,context,{},true);
             auto draft=std::move(input); RelinkSource(draft,measurementId,origin);
             sourceDiff.measurementId=measurementId;sourceDiff.source=path.Utf8();
             context.ThrowIfCancellationRequested(); opened=std::move(draft); context.SetProgress(1,1); return;
@@ -51,11 +51,11 @@ namespace SST::Prototypes::CapLab
                     if (parserOptions.empty()) {
                         auto extension = source.path.extension().Utf8();
                         std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                        if (extension == ".json") parserOptions={{"profile","propho_json"}};
-                        else if (extension == ".cf") parserOptions={{"profile","scaps_cf"}};
-                        else if (extension == ".cv") parserOptions={{"profile","scaps_cv"}};
+                        if (extension == ".json") parserOptions.profile="propho_json";
+                        else if (extension == ".cf") parserOptions.profile="scaps_cf";
+                        else if (extension == ".cv") parserOptions.profile="scaps_cv";
                     }
-                    const bool deferred=sampleOnly && operation!=Operation::Reimport && (parserOptions.value("profile",std::string{})=="propho_json" || source.path.extension().Utf8()==".json");
+                    const bool deferred=sampleOnly && operation!=Operation::Reimport && (parserOptions.profile.value_or("")=="propho_json" || source.path.extension().Utf8()==".json");
                     ImportData value;
                     if(deferred) {value.bundle=true;value.metadata={{"source",source.path.Utf8()},{"historical",Json::array()},{"raw_preview",content.substr(0,4096)}};}
                     else value=importer->preview(content,source.path,decimal,parserOptions,context);
@@ -234,6 +234,7 @@ namespace SST::Prototypes::CapLab
             if (operation == Operation::Close) { (void)RequestClose(); return; }
             auto &document = Document();
             if (operation==Operation::Reimport || operation==Operation::Relink) {
+                if (!sourceMeasurement) sourceMeasurement=document.selectedMeasurement;
                 if(auto workspace=windows.lock())for(const auto& panel:workspace->Windows())if(panel->GetType()=="caplab.import")
                     (void)workspace->Apply({WindowAction::Activate,panel->GetId()});
                 const auto meta=SourceMetadata(document.project,sourceMeasurement);
@@ -245,9 +246,10 @@ namespace SST::Prototypes::CapLab
                         target=*selected;
                     } else target=Path::FromResolved(std::filesystem::u8path(meta.at("source").get<std::string>()));
                 }
-                auto options=meta.value("parser_options",Json::object()); options["profile"]=meta.at("profile");
-                if (!meta.contains("parser_options") && meta.contains("temperature_K") && !meta.at("temperature_K").is_null()) options["temperature_K"]=meta.at("temperature_K");
-                importOptions=std::move(options); decimal=meta.value("decimal",std::string("."))[0];
+                const auto& source=document.project.sources.at(sourceMeasurement);
+                importOptions=source.parserOptions.value_or(MeasurementImportOptions{});importOptions.profile=source.profile;
+                if(!source.parserOptions && meta.contains("temperature_K") && !meta.at("temperature_K").is_null())importOptions.temperatureK=meta.at("temperature_K").get<double>();
+                decimal=source.decimal;
                 sourceDraft.reset(); sourceDiff={};
                 sourceMetadataConfirmed=false;sourceReplaceLocal=sourceAcceptGrid=false;
             }

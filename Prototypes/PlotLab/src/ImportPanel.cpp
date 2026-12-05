@@ -189,7 +189,7 @@ void ImportPanel::Render() {
             !lastPreview->items.empty() && lastPreview->validated && std::all_of(lastPreview->items.begin(),lastPreview->items.end(),[](const auto& item){return item.plan && item.plan->ready() && item.diagnostics.empty();});
         const pl::ImportDiff* diff=lastPreview && !lastPreview->items.empty() && lastPreview->items.front().diff?&*lastPreview->items.front().diff:nullptr;
         const bool canApply=canImport && (!refreshSheet || (diff && diff->canApply && (!diff->localEdits || replaceLocal) && (!diff->gridChanged || acceptGrid)));
-        ImGui::BeginDisabled(!canApply);if(ImGui::Button(refreshSheet?"Apply Refresh":"Import selected files") || (canApply && widgets::DialogAcceptShortcut())){doc.CommitImport(lastPreview,replaceLocal,acceptGrid);committing=true;stale=true;}ImGui::EndDisabled();
+        ImGui::BeginDisabled(!canApply);if(ImGui::Button(refreshSheet?"Apply":"Import selected files") || (canApply && widgets::DialogAcceptShortcut())){doc.CommitImport(lastPreview,replaceLocal,acceptGrid);committing=true;stale=true;}ImGui::EndDisabled();
         if(!canApply && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Validate All and resolve source errors. Review local edits and grid invalidation below; changed schema requires Import as New. Any source/settings/project change requires a fresh preview.");
         if(refreshSheet) {
             ImGui::BeginDisabled(busy);if(ImGui::Button("Re-import with diff")){Preview(true);stale=true;}ImGui::EndDisabled();
@@ -199,20 +199,8 @@ void ImportPanel::Render() {
         }
         if(diff) {
             ImGui::Text("Affected cells: rows %zu-%zu | columns %zu-%zu",diff->firstRow+1,diff->firstRow+diff->rowCount,diff->firstColumn+1,diff->firstColumn+diff->columnCount);
-            if(refreshSheet)ImGui::Text("%s | rows +%zu / -%zu / changed %zu | columns +%zu / -%zu / changed %zu",diff->unchanged?"Same content - no-op":"Review changes",diff->addedRows,diff->removedRows,diff->changedRows,diff->addedColumns,diff->removedColumns,diff->changedColumns);
-            if(refreshSheet)ImGui::Text("Changed cells: %zu | locally edited columns: %zu | formula caches: %zu | metadata: %s",diff->changedCells,diff->localColumns,diff->dependentFormulas,diff->metadataChanged?"changed":"same");
-            for(const auto& note:diff->notes)ImGui::TextWrapped("%s",note.c_str());
-            if(diff->metadataChanged && ImGui::TreeNode("Metadata before / after (first 32 fields)")) {
-                auto show=[](const char* title,const auto& fields){ImGui::TextUnformatted(title);for(const auto& field:fields){ImGui::Text("%s [%s]:",field.name.c_str(),field.units.empty()?"Unknown":field.units.c_str());ImGui::SameLine();if(field.value)std::visit([](const auto& value){if constexpr(std::is_same_v<std::decay_t<decltype(value)>,double>)ImGui::Text("%.12g",value);else ImGui::TextUnformatted(value.c_str());},*field.value);else ImGui::TextUnformatted("--");}};
-                show("Before",diff->metadataBefore);show("After",diff->metadataAfter);ImGui::TreePop();
-            }
-            if(!diff->cells.empty() && ImGui::BeginTable("source-diff",4,ImGuiTableFlags_Borders|ImGuiTableFlags_ScrollY,ImVec2(0,120))) {
-                for(const auto* label:{"Row","Column","Current","Source"})ImGui::TableSetupColumn(label);ImGui::TableHeadersRow();
-                for(const auto& cell:diff->cells){ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::Text("%zu",cell.row+1);ImGui::TableSetColumnIndex(1);ImGui::Text("%zu",cell.column+1);
-                    auto value=[](const auto& v){if(v)std::visit([](const auto& n){if constexpr(std::is_same_v<std::decay_t<decltype(n)>,double>)ImGui::Text("%.10g",n);else ImGui::TextUnformatted(n.c_str());},*v);else ImGui::TextUnformatted("--");};
-                    ImGui::TableSetColumnIndex(2);value(cell.before);ImGui::TableSetColumnIndex(3);value(cell.after);
-                }ImGui::EndTable();
-            }
+            RenderMeasurementImportDiff(*diff);
+
         }
 
         if(lastPreview)for(std::size_t i=0;i<lastPreview->items.size();++i){const auto& item=lastPreview->items[i];if(!item.plan)continue;const auto& p=*item.plan;if(focused<0 || static_cast<std::size_t>(focused)>=paths.size() || std::filesystem::u8path(p.path)!=paths[focused])continue;ImGui::PushID(static_cast<int>(i));
@@ -246,7 +234,7 @@ void ImportPanel::Render() {
         if(!message.empty())ImGui::TextWrapped("%s",message.c_str());
     } catch(const std::exception& e){message=e.what();ImGui::TextWrapped("%s",message.c_str());}
     panel.Footer();
-    if(ImGui::Button("Cancel")){doc.CancelImport();open=false;refresh=false;}
+    if(ImGui::Button("Cancel") || ImportCancelShortcut()){doc.CancelImport();open=false;refresh=false;}
     if(ImportRefreshShortcut()){Preview(true);stale=true;}
     ImGui::PopID();ImGui::End();
     if(!open){doc.CancelImport();refresh=false;doc.importUi.open=false;doc.importPresetsDirty=true;}

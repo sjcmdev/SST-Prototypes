@@ -1288,6 +1288,7 @@ namespace SST::Prototypes::JFM
 					batches = std::move(*value);
 				const std::string targetGroupId = contextString(commandContext, "target_group_id");
 				const bool plotAfterImport = commandContext.TryGet<bool>("plot_after_import") != nullptr && *commandContext.TryGet<bool>("plot_after_import");
+                const bool fitAfterImport=commandContext.TryGet<bool>("fit_after_import")==nullptr || *commandContext.TryGet<bool>("fit_after_import");
 				const ProjectHandle project = projectFromContext(workspace, commandContext);
 				auto importedIds = CreateRef<std::vector<CharacteristicId>>();
 				JFMProjectEditRequest request{
@@ -1307,7 +1308,11 @@ namespace SST::Prototypes::JFM
 									: store.FindOrCreateGroupPath(targetProject, batch.groupPath, targetGroupId);
 								seriesId = store.AddSeries(targetProject, batch.seriesName.empty() ? "Series" : batch.seriesName, groupId).id;
 							}
+                            JFMRecordedImport recorded;recorded.options=batch.characteristics.front().info.importOptions;
+                            recorded.targetSeriesId=batch.targetSeriesId;recorded.seriesName=batch.seriesName;recorded.groupPath=batch.groupPath;recorded.targetGroupId=targetGroupId;
+                            for(const auto& record:batch.characteristics)if(std::find(recorded.paths.begin(),recorded.paths.end(),record.info.sourcePath)==recorded.paths.end())recorded.paths.push_back(record.info.sourcePath);
 							std::vector<CharacteristicId> added = store.AddCharacteristicRecords(targetProject, std::move(batch.characteristics), seriesId);
+                            store.RecordImport(targetProject,std::move(recorded));
 							selectedSeries = seriesId;
 							importedIds->insert(importedIds->end(), added.begin(), added.end());
 							if (plotAfterImport && eventBus != nullptr && !added.empty())
@@ -1321,8 +1326,8 @@ namespace SST::Prototypes::JFM
 						store.SetStatusMessage(targetProject, "Import complete.");
 						return Result<void>{};
 					},
-					[eventBus, project, importedIds]() {
-						if (eventBus != nullptr && !importedIds->empty())
+					[eventBus, project, importedIds, fitAfterImport]() {
+						if (fitAfterImport && eventBus != nullptr && !importedIds->empty())
 							eventBus->Queue(FitRequested{project, *importedIds});
 					}};
 				return request;

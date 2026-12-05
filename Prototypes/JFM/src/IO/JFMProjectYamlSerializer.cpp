@@ -2,6 +2,7 @@
 #include "Core/dspch.hpp"
 
 #include "IO/JFMProjectYamlSerializer.hpp"
+#include "IO/JFMImportOptionsJson.hpp"
 #include "Analysis/JFMCampaign.hpp"
 #include <sst/plotlab/host/PlotColours.hpp>
 
@@ -497,6 +498,7 @@ namespace SST::Prototypes::JFM
         if (characteristic.lastMonteCarloSettings) node["refresh_mc_settings"]=refreshSettingsNode(*characteristic.lastMonteCarloSettings);
         if (characteristic.sourceFingerprint) node["source_fingerprint"]=std::vector<std::uint64_t>(characteristic.sourceFingerprint->begin(),characteristic.sourceFingerprint->end());
         node["refresh_warning"]=characteristic.refreshWarning;
+        if(characteristic.importBaseline)node["import_baseline"]=std::vector<std::uint64_t>(characteristic.importBaseline->begin(),characteristic.importBaseline->end());
         node["raw_data"] = "external_only";
 		node["raw_point_count"] = characteristic.sweep.pointCount;
 		return node;
@@ -545,6 +547,10 @@ namespace SST::Prototypes::JFM
         characteristic.lastFitUsedTunedStart=readOr<bool>(characteristicNode,"refresh_tuned_start",false);
         characteristic.lastMonteCarloSettings=readRefreshSettings(characteristicNode["refresh_mc_settings"]);
         characteristic.refreshWarning=readOr<std::string>(characteristicNode,"refresh_warning",{});
+        if(const auto baseline=characteristicNode["import_baseline"];baseline) {
+            if(!baseline.IsSequence() || baseline.size()!=3)throw std::runtime_error("Invalid import baseline.");
+            characteristic.importBaseline=std::array<std::uint64_t,3>{baseline[0].as<std::uint64_t>(),baseline[1].as<std::uint64_t>(),baseline[2].as<std::uint64_t>()};
+        }
         if (const auto stamp=characteristicNode["source_fingerprint"]; stamp && stamp.IsSequence() && stamp.size()==3) characteristic.sourceFingerprint=std::array<std::uint64_t,3>{stamp[0].as<std::uint64_t>(),stamp[1].as<std::uint64_t>(),stamp[2].as<std::uint64_t>()};
         characteristic.prefit = readPrefitState(characteristicNode["prefit"]);
 		characteristic.fit = readFitState(characteristicNode["fit"]);
@@ -665,6 +671,10 @@ namespace SST::Prototypes::JFM
 		projectNode["name"] = project.name;
 		projectNode["metadata"] = stringMapNode(project.metadata);
 		node["project"] = projectNode;
+        if(!project.importHistory.empty()) {
+            nlohmann::json history=nlohmann::json::array();for(const auto& record:project.importHistory)history.push_back(ImportEdge::Record(record));
+            node["import_history_json"]=history.dump();
+        }
 
 		YAML::Node characteristicsNode(YAML::NodeType::Sequence);
 		for (const JFMCharacteristicInfo &characteristic : project.characteristics)
@@ -805,6 +815,7 @@ namespace SST::Prototypes::JFM
 			project.id = readOr<std::string>(projectNode, "id", "jfm-project");
 			project.name = readOr<std::string>(projectNode, "name", "Untitled JFM Project");
 			project.metadata = readStringMap(projectNode["metadata"]);
+            if(root["import_history_json"])for(const auto& record:nlohmann::json::parse(root["import_history_json"].as<std::string>()))project.importHistory.push_back(ImportEdge::Record(record));
 
 			for (const YAML::Node &characteristicNode : root["characteristics"])
 				project.characteristics.push_back(readCharacteristicInfo(characteristicNode));

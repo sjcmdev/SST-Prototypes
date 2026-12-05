@@ -155,6 +155,7 @@ namespace SST::Prototypes::JFM
 
         if (ImGui::BeginMenu("Data")) {
             commandMenuItem(services,"Refresh","F5",JFMRefreshCommandId);
+            commandMenuItem(services,"Re-import with diff","Ctrl+4",JFMReimportCommandId);
             commandMenuItem(services,"Force Refresh",nullptr,JFMForceRefreshCommandId);
             const auto project=workspace->GetProjectSnapshot();
             const auto found=project.metadata.find("auto_refresh");

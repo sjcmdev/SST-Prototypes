@@ -568,6 +568,7 @@ void JFMRefreshJob::Execute(JobContext& context) {
             context.ThrowIfCancellationRequested();
             if (ReadJFMSourceFingerprint(info.sourcePath)!=stamp) throw std::runtime_error("Source changed during refresh; retry after the writer finishes.");
             record.info.sourceFingerprint=stamp; record.info.refreshWarning.clear();
+            record.info.importBaseline=JFMDataFingerprint(*record.data);
             info=std::move(record.info);
             m_Snapshot.characteristicData[info.id]=std::move(record.data);
             if (preCurve) m_Snapshot.prefitCurves[info.id]=std::move(preCurve);

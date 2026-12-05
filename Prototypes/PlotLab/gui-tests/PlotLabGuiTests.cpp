@@ -944,6 +944,20 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto& temperature=resolved->items.front().plan->table->metadata[1];IM_CHECK_EQ(temperature.status,pl::MetadataStatus::Confirmed);IM_CHECK_EQ(std::get<double>(*temperature.value),181.);
         IM_CHECK(!temperature.resolution.empty());IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK_EQ(doc.undo->GetUndoDepth(),0u);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
+    add("IMP-43",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto source=std::filesystem::absolute("imp43.csv");
+        {std::ofstream out(source);out<<"X,Y\n[V],[A]\n1,2\n3,4\n";}
+        pl::ImportRecipe recipe;recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};
+        ImportRequest request;request.paths={source};request.recipe=recipe;request.validate=true;
+        doc.ImportCommand(request);doc.CommitImport(doc.WaitImport());const auto sheet=doc.WaitImport()->items[0].worksheet;
+        f->session->selected=sheet;f->session->RefreshWindows();ctx->Yield(5);const auto depth=doc.undo->GetUndoDepth();
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+4","plotlab.ui.reimport");ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(3);
+        IM_CHECK(preview->items[0].diff && preview->items[0].diff->unchanged);
+        auto* dialog=ImGui::FindWindowByName("Import Measurements");IM_CHECK(dialog!=nullptr);if(!dialog)return;
+        ctx->SetRef(dialog->ID);ctx->WindowFocus(dialog->ID);ctx->KeyPress(ImGuiKey_F5);ctx->Yield(30);doc.WaitImport();ctx->Yield(3);
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Enter);ctx->Yield(3);doc.WaitImport();ctx->Yield(3);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
+        ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);IM_CHECK(!doc.importUi.open);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("IMP-06",false,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;const auto source=std::filesystem::absolute("plimp2-refresh.csv");
         {std::ofstream out(source);out<<"X,Y\n[V],[A]\n1,2\n3,4\n";}
@@ -954,9 +968,9 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto label=doc.project->object(sheet).name+" / plimp2-refresh.csv (rows 1-2)";Choose(ctx,Item(ctx,"###Re-import source"),label.c_str());ctx->Yield(30);auto diff=doc.WaitImport();ctx->Yield(3);
         IM_CHECK(diff->items[0].diff.has_value());IM_CHECK_EQ(diff->items[0].diff->changedCells,2u);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"IMP-06-diff.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
-        ctx->ItemClick(Item(ctx,"Apply Refresh"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(3);IM_CHECK(result->items[0].diagnostics.empty());IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);IM_CHECK(doc.project->children(sheet)==columns);
+        ctx->ItemClick(Item(ctx,"Apply"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(3);IM_CHECK(result->items[0].diagnostics.empty());IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);IM_CHECK(doc.project->children(sheet)==columns);
         ctx->ItemClick(Item(ctx,"Refresh Preview"));ctx->Yield(30);diff=doc.WaitImport();ctx->Yield(3);IM_CHECK(diff->items[0].diff->unchanged);
-        ctx->ItemClick(Item(ctx,"Apply Refresh"));ctx->Yield(3);doc.WaitImport();ctx->Yield(3);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+        ctx->ItemClick(Item(ctx,"Apply"));ctx->Yield(3);doc.WaitImport();ctx->Yield(3);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
     add("IMP-07",false,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;const auto source=std::filesystem::absolute("plimp2-schema.csv");
@@ -998,8 +1012,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         {std::ofstream out(source);out<<"X,Y\n[V],[A]\n1,20\n3,40\n";}
         f->session->importPanel=CreateRef<ImportPanel>(*f->session);f->session->importPanel->Open({source});ctx->Yield(30);doc.WaitImport();ctx->Yield(3);const auto label=doc.project->object(sheet).name+" / plimp2-local.csv (rows 1-2)";Choose(ctx,Item(ctx,"###Re-import source"),label.c_str());ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(3);IM_CHECK(preview->items[0].diff->localEdits);const auto depth=doc.undo->GetUndoDepth();
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"IMP-11-local.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
-        ctx->ItemClick(Item(ctx,"###Replace imported data after review"));ctx->ItemClick(Item(ctx,"Apply Refresh"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(3);IM_CHECK(result->items[0].diagnostics.empty());IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
-        {std::ofstream out(source);out<<"X,Y\n[V],[A]\n10,20\n30,40\n";}ctx->ItemClick(Item(ctx,"Refresh Preview"));ctx->Yield(30);preview=doc.WaitImport();ctx->Yield(3);IM_CHECK(preview->items[0].diff->gridChanged);ctx->ItemClick(Item(ctx,"###Accept grid invalidation"));ctx->ItemClick(Item(ctx,"Apply Refresh"));ctx->Yield(3);result=doc.WaitImport();ctx->Yield(3);IM_CHECK(result->items[0].diagnostics.empty());IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+2);
+        ctx->ItemClick(Item(ctx,"###Replace imported data after review"));ctx->ItemClick(Item(ctx,"Apply"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(3);IM_CHECK(result->items[0].diagnostics.empty());IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        {std::ofstream out(source);out<<"X,Y\n[V],[A]\n10,20\n30,40\n";}ctx->ItemClick(Item(ctx,"Refresh Preview"));ctx->Yield(30);preview=doc.WaitImport();ctx->Yield(3);IM_CHECK(preview->items[0].diff->gridChanged);ctx->ItemClick(Item(ctx,"###Accept grid invalidation"));ctx->ItemClick(Item(ctx,"Apply"));ctx->Yield(3);result=doc.WaitImport();ctx->Yield(3);IM_CHECK(result->items[0].diagnostics.empty());IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+2);
     });
     add("PL_04_FilterKeepsSourceValues",true,[f](ImGuiTestContext* ctx) {
         const auto before=Values(*f,0);ctx->MenuClick("//##MainMenuBar/Worksheet/Sort Worksheet...");

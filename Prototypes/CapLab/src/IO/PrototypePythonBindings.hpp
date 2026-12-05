@@ -13,5 +13,5 @@ Json ExportData(const Project &, const Path &, JobContext &);
 AnalysisResult ReadAnalysis(const AnalysisMeasurementData &measurement, const Json &options, const AnalysisMeasurementData &xd,
     const std::vector<AnalysisMeasurementData> &measurements, const std::vector<AnalysisMeasurementData> &pointInputs,
     const std::map<pl::Id,std::vector<AnalysisMeasurementData>> &snapshots, JobContext &context);
-ImportData ReadLabAS(const std::string &text, const Path &source, char decimal, JobContext &context, const Json &options = Json::object(), bool provenanceOnly = false);
+ImportData ReadLabAS(const std::string &text, const Path &source, char decimal, JobContext &context, const MeasurementImportOptions &options = {}, bool provenanceOnly = false);
 }

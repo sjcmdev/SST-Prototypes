@@ -743,6 +743,8 @@ namespace SST::Prototypes::JFM
 		addedIds.reserve(characteristics.size());
 		for (JFMCharacteristicRecord &characteristic : characteristics)
 		{
+			if(!characteristic.info.importBaseline && characteristic.data)
+				characteristic.info.importBaseline=JFMDataFingerprint(*characteristic.data);
 			if (characteristic.info.id == InvalidCharacteristicId)
 				characteristic.info.id = document.nextCharacteristicId++;
 			else if (characteristic.info.id >= document.nextCharacteristicId)
@@ -782,8 +784,14 @@ namespace SST::Prototypes::JFM
 	}
 
 	bool JFMWorkspaceStore::DeleteCharacteristic(const CharacteristicId &id)
+    {
+        return DeleteCharacteristic(GetActiveProjectHandle(), id);
+    }
+
+    void JFMWorkspaceStore::RecordImport(ProjectHandle handle,JFMRecordedImport record)
 	{
-		return DeleteCharacteristic(GetActiveProjectHandle(), id);
+        std::scoped_lock lock(m_Mutex);
+        if(auto document=findDocumentLocked(handle))document->get().project.importHistory.push_back(std::move(record));
 	}
 
 	bool JFMWorkspaceStore::DeleteCharacteristic(ProjectHandle handle, const CharacteristicId &id)

@@ -8,6 +8,7 @@
 #include <sst/plotlab/ImportWorkflow.hpp>
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -339,6 +340,7 @@ namespace SST::Prototypes::JFM
 		std::optional<JFMFitMonteCarloSettings> lastMonteCarloSettings;
 		std::optional<std::array<std::uint64_t, 3>> sourceFingerprint;
 		std::string refreshWarning;
+		std::optional<std::array<std::uint64_t,3>> importBaseline;
 	};
 
 	struct JFMCharacteristicData
@@ -348,6 +350,18 @@ namespace SST::Prototypes::JFM
 		std::vector<double> currentDensity;
         bool operator==(const JFMCharacteristicData&) const = default;
 	};
+
+	inline std::array<std::uint64_t,3> JFMDataFingerprint(const JFMCharacteristicData& data)
+	{
+		std::array<std::uint64_t,3> hashes{};
+		const std::vector<double>* columns[]={&data.voltage,&data.current,&data.currentDensity};
+		for(std::size_t c=0;c<3;++c) {
+			auto& hash=hashes[c];hash=14695981039346656037ull;
+			for(double value:*columns[c]) {hash^=std::bit_cast<std::uint64_t>(value==0?0.:value);hash*=1099511628211ull;}
+			hash^=columns[c]->size();
+		}
+		return hashes;
+	}
 
 	struct JFMCharacteristic
 	{
@@ -509,6 +523,14 @@ namespace SST::Prototypes::JFM
         std::string reusedPopulationRunId;
     };
 
+    struct JFMRecordedImport {
+        std::vector<Path> paths;
+        JFMImportOptions options;
+        std::string targetSeriesId,seriesName,targetGroupId;
+        std::vector<std::string> groupPath;
+        std::vector<CharacteristicId> reimportIds;
+        bool replaceLocal=false,acceptGrid=false,asNew=false;
+    };
 	struct JFMProject
 	{
 		int schemaVersion = JFMProjectSchemaVersion;
@@ -523,6 +545,7 @@ namespace SST::Prototypes::JFM
 		std::vector<JFMDerivedAnalysis> derivedAnalyses;
 		std::vector<JFMScriptInfo> scripts;
 		std::vector<JFMGroupingDefinition> groupings;
+        std::vector<JFMRecordedImport> importHistory;
         std::vector<Ref<const JFMCampaign>> campaigns;
         std::vector<Ref<const JFMRunRecord>> analysisRuns;
 	};

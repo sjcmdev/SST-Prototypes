@@ -5,6 +5,41 @@
 #include "sst/plotlab/host/GraphExportUi.hpp"
 
 namespace SST::Prototypes::CapLab {
+TEST(CapLabTypedBoundary, SampleMetadataStaysTypedAcrossImportSnapshotsAndFileEdges) {
+    const Json metadata{{"notes",std::string("wafer\0A",7)},{"future_tag",{{"nested",{nullptr,true,-5,1.25,"α"}}}},
+        {"large_id",std::numeric_limits<std::uint64_t>::max()},{"empty",Json::object()}};
+    const Json bundle{{"samples",Json::array({{{"name","sample"},{"area_m2",1e-6},{"metadata",metadata},
+        {"future_header",Json::array({1,"keep"})},{"measurements",Json::array({FixturePreview()})}}})},{"historical",Json::array()}};
+    const auto imported=ImportDataFromJson(bundle);
+    EXPECT_EQ(imported.samples[0].name,"sample");EXPECT_EQ(imported.samples[0].areaM2,1e-6);
+    EXPECT_EQ(std::get<std::uint64_t>(imported.samples[0].metadata.at("large_id").value),std::numeric_limits<std::uint64_t>::max());
+    EXPECT_EQ(ImportDataJson(imported),bundle);
+    auto p=FixtureProject();p.samples[0].metadata=imported.samples[0].metadata;
+    const auto snapshot=CloneProject(p);const auto id=p.sweeps[0].id;
+    const auto input=AnalysisMeasurement(p,id);
+    ASSERT_TRUE(input.sampleMetadata);EXPECT_FALSE(input.metadata.contains("sample_metadata"));
+    EXPECT_EQ(MeasurementJson(input).at("sample_metadata"),metadata);
+    EXPECT_EQ(MeasurementFromJson(MeasurementJson(input)).sampleMetadata,input.sampleMetadata);
+    const Json saved{{"id",42},{"inputs",Json::array({MeasurementJson(input)})},
+        {"settings",{{"measurements",Json::array({MeasurementJson(input)})}}}};
+    auto runtime=saved;ReadAnalysisInputs(p,runtime);
+    EXPECT_EQ(p.analysisInputs.at(42)[0].sampleMetadata,input.sampleMetadata);
+    EXPECT_FALSE(runtime.at("inputs")[0].contains("sample_metadata"));
+    EXPECT_FALSE(runtime.at("settings").at("measurements")[0].contains("sample_metadata"));
+    auto conflict=saved;conflict["inputs"][0]["sample_metadata"]["notes"]="different snapshot";
+    EXPECT_THROW(ReadAnalysisInputs(p,conflict),std::runtime_error);
+    WriteAnalysisInputs(p,runtime);EXPECT_EQ(runtime,saved);
+    p.analysisInputs.clear();
+    EXPECT_EQ(Serialize(Parse(Serialize(p))),Serialize(p));
+    bool sameSample=false;EXPECT_TRUE(SameAnalysisMeasurement(p,input,sameSample));
+    p.samples[0].metadata["future_tag"].value=std::string("edited");
+    EXPECT_FALSE(SameAnalysisMeasurement(p,input,sameSample));
+    EXPECT_EQ(snapshot.samples[0].metadata,*input.sampleMetadata);
+    auto invalid=ProjectJson(snapshot);invalid["samples"][0]["metadata"]=Json::array();
+    EXPECT_THROW(ProjectFromJson(invalid),std::runtime_error);
+    invalid=bundle;invalid["samples"][0]["metadata"]=nullptr;
+    EXPECT_THROW(ImportDataFromJson(invalid),std::runtime_error);
+}
 TEST(CapLabTypedBoundary, ExportSettingsPreserveUndoSnapshotsAndFollowCopyOnWrite) {
     CapLabWorkflow state(CreateRef<JobSystem>(nullptr,1));
     auto& p=state.Document().project;auto& engine=*p.engine;
@@ -120,8 +155,8 @@ TEST(CapLabTypedBoundary, ExternalHighWaterDoesNotReplayUntrustedReservations) {
 TEST(CapLabTypedBoundary, PreviewReturnsDataWithoutSerializedTableMetadata) {
     struct Importer final : LabASImporter {
         bool invalid = false;
-        ImportData preview(std::string_view,const Path &,char,const Json &options,JobContext &) const override {
-            EXPECT_TRUE(options.is_object());
+        ImportData preview(std::string_view,const Path &,char,const MeasurementImportOptions &options,JobContext &) const override {
+            EXPECT_TRUE(options.empty());
             auto result=FixturePreview();
             if (invalid) result["columns"][0][0]=0;
             return result;
@@ -171,4 +206,24 @@ TEST(CapLabTypedBoundary, AnalysisInputsStayTypedAcrossSaveLoadCloneAndFreshness
     EXPECT_THROW(ProjectFromJson(conflict),std::runtime_error);
     loaded.samples[0].area_m2=2e-6;RefreshAnalyses(loaded);EXPECT_EQ(loaded.analyses[0]["status"],"stale");
 }
+}
+
+TEST(CapLabTypedBoundary, ImportOptionsStayTypedAndKeepUnknownInstrumentFieldsAtEdges) {
+    using namespace SST::Prototypes::CapLab;
+    static_assert(std::is_same_v<decltype(DocumentJob::importOptions),MeasurementImportOptions>);
+    static_assert(std::is_same_v<decltype(ImportProfile::options),MeasurementImportOptions>);
+    static_assert(!std::is_constructible_v<MeasurementImportOptions,Json>);
+    const Json original={{"profile","lab_is_z"},{"imaginary_sign","-ImZ"},{"area_m2",3.7e-6},
+        {"temperature_K",nullptr},{"frequency_Hz",1000.},{"bias_V",-0.1},{"mapping",{{"f",2},{"ReZ",0},{"ImZ",1}}},
+        {"units",{{"f","kHz"}}},{"exclude_rows",{2,4}},{"metadata_rules",{{"arbitrary_owner_key","{stem_0}"}}},
+        {"custom_variables",Json::array({{{"name","reviewer"},{"source","folder"},{"token_index",1},{"substring_start",2},{"substring_length",3}}})},
+        {"future_instrument_field",{{"nested",{true,123,"preserved"}}}}};
+    const auto typed=ImportOptionsFromJson(original);
+    EXPECT_EQ(typed.profile,"lab_is_z");EXPECT_EQ(typed.mapping->at("f"),2);EXPECT_TRUE(typed.nullFields.contains("temperature_K"));
+    EXPECT_EQ(ImportOptionsJson(typed),original);EXPECT_GT(typed.storedBytes(),sizeof(typed));
+    auto measurement=FixturePreview();measurement["parser_options"]=original;
+    const auto imported=ImportMeasurementFromJson(measurement);ASSERT_TRUE(imported.parserOptions);
+    EXPECT_FALSE(imported.metadata.contains("parser_options"));EXPECT_EQ(ImportMeasurementJson(imported),measurement);
+    EXPECT_THROW(ImportOptionsFromJson(Json::array()),std::invalid_argument);
+    EXPECT_THROW(ImportOptionsFromJson(Json{{"mapping",{{"f","not an index"}}}}),Json::exception);
 }

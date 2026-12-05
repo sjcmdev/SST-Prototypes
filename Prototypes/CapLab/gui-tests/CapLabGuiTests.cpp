@@ -1,9 +1,14 @@
-﻿#include "Core/Testing/GuiTestHarness.hpp"
+#include "Core/Testing/GuiTestHarness.hpp"
 #include "Core/Testing/GuiTestFileDialogs.hpp"
 #include "Core/App/Application.hpp"
 #include "Core/Presentation/EditorLayer.hpp"
 #include "Presentation/CapLabPrototypePanel.hpp"
 #include "Core/IO/TextFileIO.hpp"
+#include "IO/ImportScript.hpp"
+#include "Core/ScientificRuntime/Python/PythonGilScope.hpp"
+#if DS_PYTHON_CAPI_AVAILABLE
+#include <Python.h>
+#endif
 #include <imgui_internal.h>
 #include <imgui_te_context.h>
 #include <imgui_capture_tool.h>
@@ -28,8 +33,73 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     auto* state=panel->WorkflowForTesting();
     auto add=[&](const char* name,ImFuncPtr(ImGuiTestTestFunc) body){auto* test=IM_REGISTER_TEST(engine,"CapLab",name);test->TestFunc=[panel,state,body](ImGuiTestContext* ctx){
         auto layout=panel->GetState();layout.visible=true;layout.dockId=0;layout.x=12;layout.y=32;layout.width=1320;layout.height=710;panel->ApplyState(layout);
-        state->ClearPreview();state->importOptions=Json::object();state->measurementProfile={};ctx->Yield(8);ctx->SetRef(panel->ImGuiName().c_str());body(ctx);
+        state->Start(Operation::New);state->ClearPreview();state->importOptions={};state->measurementProfile={};ctx->Yield(8);ctx->SetRef(panel->ImGuiName().c_str());body(ctx);
     };};
+    add("IMP-45",[state,panel](ImGuiTestContext* ctx){
+        const auto* fixture=std::getenv("SST_CAPLAB_PLMRG1_PROJECT");IM_CHECK(fixture!=nullptr);if(!fixture)return;
+        const Path source{fixture};GuiTests::SetFileDialogAnswers({source});ctx->MenuClick("//##MainMenuBar/CapLab/Open project...");
+        ctx->Yield(4);Wait(ctx,[&]{return state->activeJob==0 && state->Document().path==std::optional<Path>{source};});
+        IM_CHECK_EQ(state->Document().project.sweeps.size(),1u);
+        IM_CHECK_EQ(std::get<std::string>(state->Document().project.samples[0].metadata.at("arbitrary_owner_key").value),"plmrg1 preserved");
+        const auto before=ProjectJson(state->Document().project);
+        const Path saved{GuiTests::EvidenceDirectory()/"plmrg1-reopened.caplab.json"};state->Start(Operation::SaveAs,saved);
+        Wait(ctx,[&]{return state->activeJob==0 && std::filesystem::exists(saved.Native());});
+        const Path reopened{GuiTests::EvidenceDirectory()/"plmrg1-reopened-again.caplab.json"};
+        std::filesystem::copy_file(saved.Native(),reopened.Native(),std::filesystem::copy_options::overwrite_existing);
+        state->Start(Operation::Open,reopened);Wait(ctx,[&]{return state->activeJob==0 && state->Document().path==std::optional<Path>{reopened};});
+        IM_CHECK_EQ(state->Document().project.sweeps.size(),1u);
+        IM_CHECK(ProjectJson(state->Document().project).at("samples")==before.at("samples"));
+        auto layout=panel->GetState();layout.visible=false;panel->ApplyState(layout);Capture(ctx,"IMP-45-plmrg1-project");
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("IMP-43",[state,panel](ImGuiTestContext* ctx){
+        state->Start(Operation::New);
+        const Path source{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/cf_100K_7.dat"};
+        GuiTests::SetFileDialogAnswers({source});ctx->ItemClick("**/Read import preview...");Wait(ctx,[&]{return state->activeJob==0;});
+        IM_CHECK(state->preview.has_value());if(!state->preview)return;
+        ctx->ItemClick("**/Confirm import");ctx->Yield(5);
+        const auto id=state->Document().project.measurements.front().at("id").get<pl::Id>();
+        state->Document().selectedMeasurement=id;state->sourceMeasurement=0;
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+4","caplab.reimport");ctx->Yield(4);Wait(ctx,[&]{return state->activeJob==0 && state->sourceDraft.has_value();});
+        IM_CHECK(panel->IsVisible());IM_CHECK(state->sourceDiff.changes.unchanged);ctx->Yield(4);
+        auto* window=ImGui::FindWindowByName(panel->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)return;
+        ctx->SetRef(window->ID);ctx->WindowFocus(window->ID);
+        const auto revision=state->Document().revision;
+        ctx->KeyPress(ImGuiKey_F5);ctx->Yield(4);Wait(ctx,[&]{return state->activeJob==0 && state->sourceDraft.has_value();});
+        Capture(ctx,"IMP-43-shortcuts");
+        ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(4);IM_CHECK(!state->sourceDraft);IM_CHECK(!panel->IsVisible());
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+4","caplab.reimport");ctx->Yield(4);Wait(ctx,[&]{return state->activeJob==0 && state->sourceDraft.has_value();});
+        ctx->Yield(4);window=ImGui::FindWindowByName(panel->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)return;
+        ctx->WindowFocus(window->ID);ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Enter);ctx->Yield(5);
+        IM_CHECK(!state->sourceDraft);IM_CHECK_EQ(state->Document().revision,revision);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("IMP-41",[state,panel](ImGuiTestContext* ctx){
+        state->Start(Operation::New);
+        const Path source{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/cf_100K_7.dat"};
+        GuiTests::SetFileDialogAnswers({source});ctx->ItemClick("**/Read import preview...");Wait(ctx,[&]{return state->activeJob==0;});
+        IM_CHECK(state->preview.has_value());if(!state->preview)return;
+        ctx->ItemClick("**/Confirm import");ctx->Yield(5);IM_CHECK_EQ(state->Document().project.importHistory.size(),1u);
+        auto layout=panel->GetState();layout.visible=true;panel->ApplyState(layout);ctx->Yield(5);ctx->SetRef(panel->ImGuiName().c_str());
+        const Path script{GuiTests::EvidenceDirectory()/"IMP-41-caplab-replay.py"};
+        GuiTests::SetFileDialogAnswers({script});ctx->ItemClick("**/Save import script...");
+        std::string text,error;IM_CHECK(TextFileIO::Load(script,text,error));
+#if DS_PYTHON_CAPI_AVAILABLE
+        GuiTests::RunOnMainThread(ctx,[&] {
+            PythonGilAcquireScope gil;IM_CHECK(gil.IsActive());
+            auto expected=ProjectJson(state->Document().project);expected["id"]=0;expected["engine"]["id"]=0;
+            // Rendering resolves these viewport fields independently of the import operation.
+            expected["engine"].erase("revision");expected["engine"].erase("nextObjectRevision");
+            for(auto& object:expected["engine"]["objects"])if(object.at("type")==5) {
+                object.erase("revision");for(const auto* key:{"legend_geometry","ranges","x_ticks","y_ticks"})object["view"].erase(key);
+            }
+            std::string error;IM_CHECK(TextFileIO::Save(Path{GuiTests::EvidenceDirectory()/"IMP-41-expected.json"},expected.dump(2),error));
+            const auto code="_import_scope = {}\nexec("+SST::PythonSource::String(text)+", _import_scope)\n_import_scope['project']['id'] = 0\n_import_scope['project']['engine']['id'] = 0\n_import_scope['project']['engine'].pop('revision', None)\n_import_scope['project']['engine'].pop('nextObjectRevision', None)\nfor _object in _import_scope['project']['engine']['objects']:\n if _object['type'] == 5:\n  _object.pop('revision', None)\n  for _key in ('legend_geometry', 'ranges', 'x_ticks', 'y_ticks'): _object['view'].pop(_key, None)\nimport json\nwith open("+SST::PythonSource::String((GuiTests::EvidenceDirectory()/"IMP-41-actual.json").string())+", 'w') as _evidence: json.dump(_import_scope['project'], _evidence)\nassert _import_scope['project'] == "+SST::PythonSource::Literal(expected)+"\n";
+            IM_CHECK(TextFileIO::Save(Path{GuiTests::EvidenceDirectory()/"IMP-41-assert.py"},code,error));
+            IM_CHECK_EQ(PyRun_SimpleString(code.c_str()),0);
+        });
+#endif
+        Capture(ctx,"IMP-41-domain-replayed");
+    });
     add("IMP-30",[state](ImGuiTestContext* ctx){
         const Path source{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/cf_100K_7.dat"};
         GuiTests::SetFileDialogAnswers({source});ctx->ItemClick("**/Read import preview...");Wait(ctx,[&]{return state->activeJob==0;});
@@ -61,16 +131,16 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(TextFileIO::Save(source,"# T=300 K\n100 3e-9 1e6\n1000 2e-9 1e6\n",error));
         state->Start(Operation::Reimport);Wait(ctx,[&]{return state->activeJob==0;});
         IM_CHECK(state->sourceDraft.has_value());IM_CHECK_EQ(state->sourceDiff.changes.changedCells,1u);
-        ctx->ItemClick("**/Accept source diff (Undo)");ctx->Yield(4);IM_CHECK(!state->sourceDraft.has_value());
+        ctx->ItemClick("**/Apply");ctx->Yield(4);IM_CHECK(!state->sourceDraft.has_value());
         const auto revision=state->Document().revision;state->sourceMeasurement=id;state->Start(Operation::Reimport);Wait(ctx,[&]{return state->activeJob==0;});
         IM_CHECK(state->sourceDiff.changes.unchanged);Capture(ctx,"IMP-32-no-op");
-        ctx->ItemClick("**/Accept source diff (Undo)");ctx->Yield(3);IM_CHECK_EQ(state->Document().revision,revision);
+        ctx->ItemClick("**/Apply");ctx->Yield(3);IM_CHECK_EQ(state->Document().revision,revision);
     });
     add("IMP-33",[state](ImGuiTestContext* ctx){
         const auto root=std::filesystem::current_path()/"manifest-guard";std::filesystem::create_directories(root/"data");std::string error;
         for(const auto* name:{"first.dat","last.dat"})IM_CHECK(TextFileIO::Save(Path{root/"data"/name},"100 1e-9 1e6\n",error));
         const Path manifest{root/"manifest.json"};IM_CHECK(TextFileIO::Save(manifest,R"({"textdata":{"samples":[{"name":"Guard","as_data_dir":"data"}]}})",error));
-        state->importOptions={{"profile","propho_json"}};state->validateImport=true;state->Start(Operation::Preview,manifest);Wait(ctx,[&]{return state->activeJob==0;});
+        state->importOptions.profile="propho_json";state->validateImport=true;state->Start(Operation::Preview,manifest);Wait(ctx,[&]{return state->activeJob==0;});
         IM_CHECK(state->preview.has_value());if(!state->preview)return;
         IM_CHECK_EQ(state->preview->constituentFiles.size(),2u);
         const auto revision=state->Document().revision;

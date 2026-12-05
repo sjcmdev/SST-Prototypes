@@ -1,5 +1,8 @@
 #pragma once
 #include <nlohmann/json.hpp>
+#include "Storage/ImportOptions.hpp"
+#include "IO/ImportOptionsJson.hpp"
+#include "IO/SampleMetadataJson.hpp"
 #include <sst/plotlab/ImportWorkflow.hpp>
 #include <sst/plotlab/edges/ImportMetadataJson.hpp>
 #include <sst/plotlab/edges/ImportRecipeJson.hpp>
@@ -14,11 +17,14 @@ struct ImportedMeasurement {
     ImportedMeasurement() = default;
     ImportedMeasurement(nlohmann::json);
     nlohmann::json metadata;
+    std::optional<MeasurementImportOptions> parserOptions;
     std::vector<sst::plotlab::MetadataField> metadataFields;
     std::vector<std::shared_ptr<const std::vector<double>>> columns;
 };
 struct ImportedSample {
-    nlohmann::json metadata;
+    std::string name;
+    std::optional<double> areaM2;
+    SampleMetadata metadata, extensions;
     std::vector<ImportedMeasurement> measurements;
 };
 struct ImportData {
@@ -32,9 +38,30 @@ struct ImportData {
     std::vector<sst::plotlab::ImportFileFingerprint> constituentFiles;
     sst::plotlab::ImportRecipe recipe;
 };
+struct RecordedImport {
+    std::string path,targetSampleName;
+    char decimal='.';
+    MeasurementImportOptions options;
+    sst::plotlab::ImportRecipe recipe;
+    std::optional<double> temperatureK;
+    sst::plotlab::Id targetSample=0;
+    bool confirmMetadata=false;
+    sst::plotlab::Id refreshMeasurement=0;
+    bool replaceLocal=false,acceptGrid=false;
+};
 // File/Python compatibility codecs. Production parsers construct ImportData at the binding edge.
+inline ImportedSample ImportSampleFromJson(const nlohmann::json& value) {
+    ImportedSample result;
+    result.name=value.at("name").get<std::string>();
+    if(!value.at("area_m2").is_null())result.areaM2=value.at("area_m2").get<double>();
+    result.metadata=SampleMetadataFromJson(value.at("metadata"));
+    for(const auto& [key,item]:value.items())
+        if(key!="name" && key!="area_m2" && key!="metadata" && key!="measurements")result.extensions.emplace(key,ImportExtensionFromJson(item));
+    return result;
+}
 inline ImportedMeasurement ImportMeasurementFromJson(nlohmann::json value) {
     ImportedMeasurement result;
+    if(value.contains("parser_options")){result.parserOptions=ImportOptionsFromJson(value.at("parser_options"));value.erase("parser_options");}
     if(value.contains("shared_metadata")){result.metadataFields=sst::plotlab::edges::metadataFromJson(value.at("shared_metadata"));value.erase("shared_metadata");}
     for (const auto& column:value.value("columns",nlohmann::json::array())) {
         std::vector<double> numbers; numbers.reserve(column.size());
@@ -51,9 +78,9 @@ inline ImportData ImportDataFromJson(nlohmann::json value) {
     result.bundle=value.contains("samples");
     if(result.bundle) {
         for(auto& s:value.at("samples")) {
-            ImportedSample sample;
+            auto sample=ImportSampleFromJson(s);
             for(auto& m:s.at("measurements"))sample.measurements.push_back(ImportMeasurementFromJson(std::move(m)));
-            s.erase("measurements");sample.metadata=std::move(s);result.samples.push_back(std::move(sample));
+            result.samples.push_back(std::move(sample));
         }
         value.erase("samples");result.metadata=std::move(value);
     } else {result.measurement=ImportMeasurementFromJson(std::move(value));}
@@ -62,7 +89,7 @@ inline ImportData ImportDataFromJson(nlohmann::json value) {
 inline ImportedMeasurement::ImportedMeasurement(nlohmann::json value) : ImportedMeasurement(ImportMeasurementFromJson(std::move(value))) {}
 inline ImportData::ImportData(nlohmann::json value) : ImportData(ImportDataFromJson(std::move(value))) {}
 inline nlohmann::json ImportMeasurementJson(const ImportedMeasurement& value) {
-    auto result=value.metadata;if(!value.metadataFields.empty())result["shared_metadata"]=sst::plotlab::edges::metadataJson(value.metadataFields);result["columns"]=nlohmann::json::array();
+    auto result=value.metadata;if(value.parserOptions)result["parser_options"]=ImportOptionsJson(*value.parserOptions);if(!value.metadataFields.empty())result["shared_metadata"]=sst::plotlab::edges::metadataJson(value.metadataFields);result["columns"]=nlohmann::json::array();
     for(const auto& column:value.columns) {
         auto numbers=nlohmann::json::array();for(double n:*column)numbers.push_back(std::isfinite(n)?nlohmann::json(n):nlohmann::json(nullptr));
         result["columns"].push_back(std::move(numbers));
@@ -79,7 +106,9 @@ inline nlohmann::json ImportDataJson(const ImportData& value) {
     if(!value.bundle)return result;
     result["samples"]=nlohmann::json::array();
     for(const auto& s:value.samples) {
-        auto sample=s.metadata;sample["measurements"]=nlohmann::json::array();
+        auto sample=SampleMetadataJson(s.extensions);sample["name"]=s.name;
+        sample["area_m2"]=s.areaM2?nlohmann::json(*s.areaM2):nlohmann::json(nullptr);
+        sample["metadata"]=SampleMetadataJson(s.metadata);sample["measurements"]=nlohmann::json::array();
         for(const auto& m:s.measurements)sample["measurements"].push_back(ImportMeasurementJson(m));
         result["samples"].push_back(std::move(sample));
     }

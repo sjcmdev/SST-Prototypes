@@ -13,6 +13,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <future>
+#include <mutex>
+#include "Core/Threading/ThreadAffinity.hpp"
+#include "Core/Input/KeyBinding.hpp"
+#include "Core/Commands/CommandRegistry.hpp"
 #include <stdexcept>
 #include "Vendor/ImGuiNotify/win32Example/fonts/IconsFontAwesome6.h"
 #include "Vendor/ImGuiNotify/win32Example/fonts/fa-solid-900.h"
@@ -24,7 +29,10 @@ GLFWwindow* window = nullptr;
 std::string xml;
 std::filesystem::path evidence;
 bool stopped = false;
+std::mutex mainTaskMutex;
+std::function<void()> mainTask;
 void FrameHook(ImGuiContext* context, ImGuiContextHook*) {
+    std::function<void()> task;{std::scoped_lock lock(mainTaskMutex);task.swap(mainTask);}if(task)task();
     context->IO.DeltaTime = 1.0f / 60.0f;
     context->IO.DisplaySize = {1366, 768};
     context->IO.DisplayFramebufferScale = {1, 1};
@@ -56,6 +64,26 @@ void SstGuiTestAssert(const char* expr, const char* file, int line) {
     std::abort();
 }
 namespace SST::GuiTests {
+const std::filesystem::path& EvidenceDirectory() {return evidence;}
+void RunOnMainThread(ImGuiTestContext* ctx,std::function<void()> work) {
+    if(Threading::IsMainThread()){work();return;}
+    auto task=std::make_shared<std::packaged_task<void()>>(std::move(work));auto done=task->get_future();
+    {std::scoped_lock lock(mainTaskMutex);if(mainTask)throw std::logic_error("GUI main-thread action already pending");mainTask=[task]{(*task)();};}
+    while(done.wait_for(std::chrono::seconds(0))!=std::future_status::ready)ctx->Yield();
+    done.get();
+}
+void ExecuteShortcut(ImGuiTestContext* ctx,Application& app,const char* text,const char* expectedCommand) {
+    RunOnMainThread(ctx,[&] {
+        const auto& services=app.GetRuntimeServices();const auto resolver=services.keymapResolver.lock();const auto contexts=services.contextManager.lock();
+        IM_CHECK(resolver && contexts);if(!resolver || !contexts)return;
+        const auto chord=ParseKeyChord(text);IM_CHECK(chord.has_value());if(!chord)return;
+        KeyInputProcessor input(*resolver,*contexts);const auto result=input.HandleKeyPressed(*chord);
+        IM_CHECK(result && result->handled && result->commandId);if(!result || !result->commandId)return;
+        ctx->LogInfo("Core shortcut %s -> %s",text,result->commandId->value.c_str());
+        IM_CHECK(result->commandId->value==expectedCommand);
+        const auto commands=services.commandRegistry.lock();IM_CHECK(commands!=nullptr);if(commands)IM_CHECK(commands->Execute(*result->commandId).HasValue());
+    });ctx->Yield(3);
+}
 void FatalError(const char* message) {
     if (!engine || stopped) return;
     ImGuiTestEngine_Error(__FILE__, __func__, __LINE__, 0, "Application assertion/exception: %s", message);

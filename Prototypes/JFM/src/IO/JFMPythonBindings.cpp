@@ -1,4 +1,4 @@
-﻿#include <sst/plotlab/edges/ImportRecipeJson.hpp>
+#include <sst/plotlab/edges/ImportRecipeJson.hpp>
 #include "Core/dspch.hpp"
 #include "Core/ScientificRuntime/Python/OperationErrorJson.hpp"
 
@@ -6,6 +6,11 @@
 #include <sst/plotlab/host/PlotColours.hpp>
 #include "IO/JFMNativeDat.hpp"
 #include "IO/JFMImportJob.hpp"
+#include "IO/JFMImportOptionsJson.hpp"
+#include "IO/JFMImportScript.hpp"
+#include "IO/JFMReimport.hpp"
+#include "Core/ScientificRuntime/Python/PythonSource.hpp"
+#include "Core/Input/KeymapResolver.hpp"
 
 #include "Core/Logging/Logger.hpp"
 #include "Domain/JFMTypes.hpp"
@@ -21,6 +26,8 @@
 #include "App/JFMCommands.hpp"
 #include "Events/JFMEvents.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
+#include "Core/Commands/SystemCommands.hpp"
+#include "Core/Undo/UndoStack.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
 #include "sst/plotlab/host/PlotExport.hpp"
 #include "ScientificRuntime/Python/PythonApi.hpp"
@@ -38,7 +45,13 @@ Ref<JobSystem> FitJobs() {
 }
 Ref<CommandRegistry> FitCommands() {
     if (auto commands=fitCommands.lock()) return commands;
-    static auto headless=CreateRef<CommandRegistry>();
+    static auto history=CreateRef<UndoStack>();
+    static auto headless=[] {
+        auto commands=CreateRef<CommandRegistry>();commands->SetUndoStack(history);history->SetLimits(50,128*1024*1024);
+        (void)commands->Register({CommandID{"edit.undo"},"Undo","Edit"},[](CommandContext&)->Unique<ICommand>{return CreateUnique<UndoCommand>(history);});
+        (void)commands->Register({CommandID{"edit.redo"},"Redo","Edit"},[](CommandContext&)->Unique<ICommand>{return CreateUnique<RedoCommand>(history);});
+        return commands;
+    }();
     return headless;
 }
 std::string ParameterField(const std::string& name,bool density,bool incoming,const std::string& area="cm2") {
@@ -59,6 +72,22 @@ public:
     Result<void> Execute(CommandContext &) override { *id = jobs.Submit(job); return {}; }
     std::string Description() const override { return "Fit JFM characteristic"; }
 };
+void RunImportJob(const Ref<IJob>& job,const Ref<JobSystem>& jobs,const Ref<CommandRegistry>& commands) {
+    const CommandID command{"jfm.import.headless"};
+    if(!commands->HasCommand(command)) {
+        auto registered=commands->Register({command,"Import JFM data","JFM","Run the shared import job.",{},CommandFlags::HiddenFromPalette | CommandFlags::AsyncCapable},
+            [](CommandContext& context)->Unique<ICommand>{return CreateUnique<SubmitFitCommand>(**context.TryGet<JobSystem*>("jobs"),*context.TryGet<Ref<IJob>>("job"),*context.TryGet<Ref<JobId>>("job_id"));});
+        if(!registered)throw std::runtime_error(registered.Error().technicalDetails);
+    }
+    auto id=CreateRef<JobId>(0);CommandContext context;context.Set("jobs",jobs.get());context.Set("job_id",id);context.Set("job",job);
+    auto submitted=commands->Execute(command,std::move(context));if(!submitted)throw std::runtime_error(submitted.Error().technicalDetails);
+    while(true) {
+        const auto status=jobs->GetJob(*id);if(!status)throw std::runtime_error("Import job disappeared.");
+        if(status->status==JobStatus::Completed)return;
+        if(status->status==JobStatus::Failed || status->status==JobStatus::Cancelled)throw std::runtime_error(status->errorMessage.empty()?"Import job failed or was cancelled.":status->errorMessage);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
 }
 void ConfigureJFMFitServices(WeakRef<CommandRegistry> commands, WeakRef<JobSystem> jobs) {
     fitCommands=std::move(commands); fitJobs=std::move(jobs);
@@ -457,6 +486,7 @@ namespace nb = nanobind;
 
 NB_MODULE(sst_jfm, module)
 {
+    using namespace SST;
     SST::PlotEditingPython::Bind<SST::Prototypes::JFM::JFMPlotDocument>(module);
 	using namespace SST::Prototypes::JFM;
 	module.attr("schema_version") = JFMProjectSchemaVersion;
@@ -492,49 +522,97 @@ NB_MODULE(sst_jfm, module)
         detected["series"]=series;return detected;
     },nb::arg("path"));
     module.def("import_series",[](const std::string& path,const std::string& layout,bool split,
-                                  const std::unordered_map<std::string,double>& temperatures,nb::object profile,const std::string& parser,const std::string& scriptPath) {
-        auto bus=SST::CreateRef<SST::EventBus>();std::vector<JFMCharacteristicRecord> records;std::string failure;
+                                  const std::unordered_map<std::string,double>& temperatures,nb::object profile,const std::string& parser,const std::string& scriptPath,nb::object replayRequest) {
+        using Json=nlohmann::json;
+        const auto request=replayRequest.is_none()?Json::object():Json::parse(nb::cast<std::string>(nb::module_::import_("json").attr("dumps")(replayRequest,nb::arg("allow_nan")=false)));
+        auto bus=SST::CreateRef<SST::EventBus>();std::vector<JFMCharacteristicRecord> records;std::vector<ImportCompleted> batches;std::string failure;
         auto completed=bus->Subscribe<ImportCompleted>([&](const auto& event){
             records.insert(records.end(),event.characteristics.begin(),event.characteristics.end());
+            if(!event.characteristics.empty())batches.push_back(event);
         });
         auto failed=bus->Subscribe<ImportFailed>([&](const auto& event){failure=event.error;});
         JFMImportOptions options;options.seriesLayout=layout;options.splitForwardReverse=split;options.parser=parser;options.customScriptPath=scriptPath;
         if(!profile.is_none())options.measurementProfile=sst::plotlab::edges::importRecipeFromJson(nlohmann::json::parse(nb::cast<std::string>(nb::module_::import_("json").attr("dumps")(profile,nb::arg("allow_nan")=false))));
         for(const auto& [key,t]:temperatures) options.seriesTemperaturesK[path+"|"+key]=t;
-        auto jobs=FitJobs();auto commands=FitCommands();auto id=SST::CreateRef<SST::JobId>(0);
-        const SST::CommandID command{"jfm.import.headless"};
-        if(!commands->HasCommand(command)) {
-            auto registered=commands->Register({command,"Import JFM data","JFM","Import using the shared import job.",{},SST::CommandFlags::HiddenFromPalette | SST::CommandFlags::AsyncCapable},
-                [](SST::CommandContext& context) {
-                    return SST::CreateUnique<SubmitFitCommand>(**context.TryGet<SST::JobSystem*>("jobs"),*context.TryGet<SST::Ref<SST::IJob>>("job"),*context.TryGet<SST::Ref<SST::JobId>>("job_id"));
-                });
-            if(!registered) throw std::runtime_error(registered.Error().technicalDetails);
-        }
-        SST::CommandContext context;context.Set("jobs",jobs.get());context.Set("job_id",id);
-        SST::Ref<SST::IJob> job=SST::CreateRef<JFMImportJob>(bus,std::vector<SST::Path>{SST::Path{path}},ResolveJFMPythonRoot(SST::ApplicationConfig{}),options);
-        context.Set("job",job);
+        if(request.contains("options"))options=ImportEdge::Options(request.at("options"));
+        std::vector<Path> paths;
+        if(request.contains("paths"))for(const auto& p:request.at("paths"))paths.emplace_back(p.get<std::string>());
+        else paths.emplace_back(path);
+        if(paths.empty() || std::any_of(paths.begin(),paths.end(),[](const auto& p){return p.Empty();}))throw std::invalid_argument("Provide import source paths.");
+        auto store=CampaignWorkspace();
+        const auto project=request.value("project_id",store->GetActiveProjectHandle());
+        if(!store->CaptureProjectState(project))throw std::invalid_argument("Unknown project_id.");
+        auto jobs=FitJobs();auto commands=FitCommands();
+        if(!commands->HasCommand(CommandID{JFMImportApplyCommandId}))RegisterJFMCommands({bus,commands,CreateRef<KeymapResolver>(),store,CreateRef<JFMUserSettingsStore>(Path{}),CreateRef<JFMImportDialogState>()});
+        const auto target=request.value("target_series_id",std::string{});
+        SST::Ref<SST::IJob> job=SST::CreateRef<JFMImportJob>(bus,std::move(paths),request.value("recursive",false),target.empty()?JFMImportPlacement::NewSeries:JFMImportPlacement::ExistingSeries,target,ResolveJFMPythonRoot(SST::ApplicationConfig{}),options);
         {
             nb::gil_scoped_release release;
-            if(!commands->Execute(command,std::move(context))) throw std::runtime_error("Import submission failed");
-            while(true) {
-                auto status=jobs->GetJob(*id);if(!status) throw std::runtime_error("Import job disappeared");
-                if(status->status==SST::JobStatus::Completed) break;
-                if(status->status==SST::JobStatus::Failed || status->status==SST::JobStatus::Cancelled) throw std::runtime_error("Import job failed");
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
+            RunImportJob(job,jobs,commands);
             bus->ProcessQueue();
         }
-        nb::dict result;result["ok"]=failure.empty();result["error_code"]=failure.empty()?"":"jfm.import.failed";
+        if(failure.empty() && !batches.empty()) {
+            for(auto& batch:batches) {
+                batch.project=project;
+                if(request.contains("series_name"))batch.seriesName=request.at("series_name").get<std::string>();
+                if(request.contains("group_path"))batch.groupPath=request.at("group_path").get<std::vector<std::string>>();
+            }
+            CommandContext publish;publish.Set("project",project);publish.Set("batches",std::move(batches));publish.Set("fit_after_import",false);
+            publish.Set("target_group_id",request.value("target_group_id",std::string{}));
+            auto applied=commands->Execute(CommandID{JFMImportApplyCommandId},std::move(publish));
+            if(!applied)failure=applied.Error().technicalDetails;
+            else {
+                records.clear();for(const auto id:store->CaptureProjectState(project)->selectedCharacteristicIds)
+                    if(auto record=store->FindCharacteristicRecord({project,id}))records.push_back(std::move(*record));
+            }
+        }
+        nb::dict result;result["project_id"]=project;result["ok"]=failure.empty();result["error_code"]=failure.empty()?"":"jfm.import.failed";
         result["error"]=failure;nb::list series;
         for(const auto& record:records) {
-            nb::dict item;item["key"]=record.info.sourceRecordKey;item["name"]=record.info.name;
+            nb::dict item;item["characteristic_id"]=record.info.id;item["key"]=record.info.sourceRecordKey;item["name"]=record.info.name;
             item["temperature_K"]=nb::cast(record.info.temperatureK);item["temperature_source"]=record.info.temperatureSource;
             item["voltage_V"]=record.data->voltage;item["current_A"]=record.data->current;
             item["metadata"]=nb::module_::import_("json").attr("loads")(sst::plotlab::edges::metadataJson(record.info.importMetadata).dump());series.append(item);
         }
         result["series"]=series;return result;
     },nb::arg("path"),nb::arg("layout")="auto",nb::arg("split_forward_reverse")=true,
-      nb::arg("temperatures_K")=std::unordered_map<std::string,double>{},nb::arg("profile")=nb::none(),nb::arg("parser")="auto",nb::arg("script_path")="");
+      nb::arg("temperatures_K")=std::unordered_map<std::string,double>{},nb::arg("profile")=nb::none(),nb::arg("parser")="auto",nb::arg("script_path")="",nb::arg("request")=nb::none());
+    module.def("import_data",[](nb::dict request){return nb::module_::import_("sst_jfm").attr("import_series")("",nb::arg("request")=request);},nb::arg("request"));
+    module.def("new_import_project",[](const std::string& name){return CampaignWorkspace()->CreateProject(name);},nb::arg("name")="Python import");
+    module.def("import_history",[](std::optional<ProjectHandle> handle) {
+        auto store=CampaignWorkspace();const auto project=store->GetProjectSnapshot(handle.value_or(store->GetActiveProjectHandle()));
+        return ImportHistoryAsPython(project);
+    },nb::arg("project_id")=nb::none());
+    module.def("reimport",[](nb::dict input) {
+        using Json=nlohmann::json;
+        const auto request=Json::parse(nb::cast<std::string>(nb::module_::import_("json").attr("dumps")(input,nb::arg("allow_nan")=false)));
+        auto store=CampaignWorkspace();auto commands=FitCommands();auto jobs=FitJobs();auto bus=CreateRef<EventBus>();
+        if(!commands->HasCommand(CommandID{JFMReimportApplyCommandId}))RegisterJFMCommands({bus,commands,CreateRef<KeymapResolver>(),store,CreateRef<JFMUserSettingsStore>(Path{}),CreateRef<JFMImportDialogState>()});
+        const auto project=request.value("project_id",store->GetActiveProjectHandle());const auto snapshot=store->CaptureProjectState(project);
+        if(!snapshot)throw std::invalid_argument("Unknown project_id.");
+        auto job=CreateRef<JFMReimportJob>(Ref<EventBus>{},project,*snapshot,request.value("selection",std::vector<CharacteristicId>{}),ResolveJFMPythonRoot(ApplicationConfig{}));
+        {nb::gil_scoped_release release;RunImportJob(job,jobs,commands);}
+        const auto plan=job->result;nb::dict result;nb::list diffs;
+        result["ok"]=plan->errors.empty();result["project_id"]=project;result["errors"]=plan->errors;result["revision_before"]=snapshot->revision;
+        result["error_code"]=plan->errors.empty()?"":"jfm.reimport.preview";
+        for(const auto& item:plan->items) {
+            const auto& d=item.diff;nb::dict diff;diff["characteristic_id"]=item.id;diff["unchanged"]=d.unchanged;
+            diff["schema_changed"]=d.schemaChanged;diff["local_edits"]=d.localEdits;diff["grid_changed"]=d.gridChanged;diff["can_apply"]=d.canApply;diff["changed_cells"]=d.changedCells;diff["metadata_changed"]=d.metadataChanged;
+            diffs.append(diff);
+        }
+        result["diffs"]=diffs;
+        if(plan->errors.empty() && !request.value("preview_only",true)) {
+            CommandContext context;context.Set("plan",plan);context.Set("replace_local",request.value("replace_local",false));context.Set("accept_grid",request.value("accept_grid",false));context.Set("as_new",request.value("as_new",false));
+            const auto applied=commands->Execute(CommandID{JFMReimportApplyCommandId},std::move(context));
+            result["ok"]=bool(applied);
+            if(!applied){result["error_code"]=applied.Error().code;result["errors"]=std::vector<std::string>{applied.Error().technicalDetails};}
+        }
+        result["revision_after"]=store->GetProjectRevision(project);return result;
+    },nb::arg("request"));
+    for(const auto* action:{"undo","redo"})module.def(action,[action] {
+        const auto outcome=FitCommands()->Execute(CommandID{std::string("edit.")+action});
+        nb::dict result;result["ok"]=bool(outcome);result["error_code"]=outcome?"":outcome.Error().code;return result;
+    });
     module.def("refresh", [](std::optional<std::vector<CharacteristicId>> selection,bool force) {
         SST::CommandContext context;
         if (selection) context.Set("characteristic_ids",std::move(*selection));

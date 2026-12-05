@@ -86,7 +86,11 @@ inline ImportSourceDiff ReplaceMeasurement(Project &p, pl::Id id, const ImportDa
     if(diff.changes.unchanged)return diff;
     auto table=MeasurementTable(imported);
     auto object=p.engine->object(id);
-    auto &sheet=std::get<pl::Worksheet>(object.data);sheet.importMetadata=imported.metadataFields;
+    auto &sheet=std::get<pl::Worksheet>(object.data);
+    auto fields=imported.metadataFields;
+    for(const auto& field:sheet.importMetadata)
+        if(std::none_of(fields.begin(),fields.end(),[&](const auto& fresh){return fresh.name==field.name;}))fields.push_back(field);
+    sheet.importMetadata=std::move(fields);
     const bool gridChanged=old.metadata.at("source_rows")!=m.at("source_rows") || *old.columns.at(0)!=*imported.columns.at(0);
     diff.changes.gridChanged=gridChanged;
     if (gridChanged) {
@@ -95,6 +99,9 @@ inline ImportSourceDiff ReplaceMeasurement(Project &p, pl::Id id, const ImportDa
         sheet.masks.clear(); sheet.filters.clear(); sheet.filterFileText.clear(); sheet.fileFilters.clear(); sheet.visibleRows.clear();
     }
     auto meta=m; meta.erase("columns");
+    for(const auto& [key,value]:origin.items())if(key!="columns" && !meta.contains(key))meta[key]=value;
+    for(const auto& item:p.measurements)if(item.at("id")==id)
+        for(const auto& [key,value]:item.at("metadata").items())if(!m.contains(key))meta[key]=value;
     meta["normalization_area_m2"]=origin.value("normalization_area_m2",old.metadata.at("area_m2"));
     for (auto key:{"groups","sweep_segments"}) if (meta.contains(key)) for (auto &group:meta[key]) {
         Json rows=Json::array(); for (const auto &r:group.at("rows")) rows.push_back(sheet.rows.at(r.get<std::size_t>()));
@@ -103,6 +110,7 @@ inline ImportSourceDiff ReplaceMeasurement(Project &p, pl::Id id, const ImportDa
     p.sources[id]=WorksheetSource{};
     p.sources[id].provenance=std::make_shared<const Json>(meta);
     p.sources[id].importColumns=imported.columns;
+    p.sources[id].parserOptions=imported.parserOptions;p.sources[id].profile=m.at("profile").get<std::string>();p.sources[id].decimal=m.value("decimal",std::string("."))[0];
     if(preview.recipe!=pl::ImportRecipe{})p.sources[id].measurementProfile=preview.recipe;
     sheet.source=table.source;
     std::vector<pl::Id> columns;

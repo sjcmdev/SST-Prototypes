@@ -111,6 +111,7 @@ namespace SST::Prototypes::JFM
 		std::vector<CharacteristicId> AddCharacteristics(std::vector<JFMCharacteristic> characteristics, std::string targetSeriesId = {});
 		std::vector<CharacteristicId> AddCharacteristics(ProjectHandle handle, std::vector<JFMCharacteristic> characteristics, std::string targetSeriesId = {});
 		std::vector<CharacteristicId> AddCharacteristicRecords(ProjectHandle handle, std::vector<JFMCharacteristicRecord> characteristics, std::string targetSeriesId = {});
+        void RecordImport(ProjectHandle handle, JFMRecordedImport record);
 		bool DeleteCharacteristic(const CharacteristicId &id);
 		bool DeleteCharacteristic(ProjectHandle handle, const CharacteristicId &id);
 		bool DeleteSeries(const std::string &seriesId);

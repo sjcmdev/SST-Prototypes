@@ -59,7 +59,8 @@ private:
     std::string savedFormat,selectedImportProfile,profileMessage;
     std::map<std::string,pl::ImportRecipe> importProfiles;
     char formatName[129]="", sampleRule[256]="", treatmentRule[256]="", temperatureRule[256]="", frequencyRule[256]="", biasRule[256]="";
-    char variableRules[2048]="[]", variableDelimiter[32]="_";
+    std::vector<ImportVariableRule> customVariables;
+    char variableDelimiter[32]="_";
     bool useMetadataCandidates=false;
     std::set<std::string> previewPending;
     sst::ui::plot::PlotViewState fitView, bodePhaseView;

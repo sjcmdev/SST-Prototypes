@@ -3,6 +3,7 @@
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
 #include <algorithm>
+#include <span>
 #include "Core/Platform/NativeFileDialog.hpp"
 #include "Core/IO/ImportProfiles.hpp"
 
@@ -23,6 +24,34 @@ public:
 };
 inline bool ImportRefreshShortcut() {
     return ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F5,false);
+}
+inline bool ImportCancelShortcut() {
+    return ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape,false);
+}
+inline void RenderMeasurementImportDiff(const sst::plotlab::ImportDiff& diff,std::span<const std::string> names={},std::span<const std::string> units={}) {
+    ImGui::TextUnformatted(diff.unchanged?"Same content - no-op":"Review changes");
+    ImGui::Text("Changed cells: %zu | rows +%zu / -%zu | metadata: %s",diff.changedCells,diff.addedRows,diff.removedRows,diff.metadataChanged?"changed":"same");
+    for(const auto& note:diff.notes)ImGui::TextWrapped("%s",note.c_str());
+    if(diff.metadataChanged && ImGui::TreeNode("Metadata before / after")) {
+        auto show=[](const char* title,const auto& fields) {
+            ImGui::TextUnformatted(title);
+            for(std::size_t n=0;n<std::min<std::size_t>(32,fields.size());++n) {
+                const auto& f=fields[n];ImGui::Text("%s [%s]:",f.name.c_str(),f.units.empty()?"Unknown":f.units.c_str());ImGui::SameLine();
+                if(f.value)std::visit([](const auto& v){if constexpr(std::is_same_v<std::decay_t<decltype(v)>,double>)ImGui::Text("%.12g",v);else ImGui::TextUnformatted(v.c_str());},*f.value);else ImGui::TextUnformatted("--");
+            }
+        };
+        show("Before",diff.metadataBefore);show("After",diff.metadataAfter);ImGui::TreePop();
+    }
+    if(!diff.cells.empty() && ImGui::BeginTable("source-diff",4,ImGuiTableFlags_Borders|ImGuiTableFlags_ScrollY,ImVec2(0,120))) {
+        for(const auto* label:{"Row","Column","Current","Source"})ImGui::TableSetupColumn(label);ImGui::TableHeadersRow();
+        auto cell=[](const auto& value){if(!value)ImGui::TextUnformatted("--");else std::visit([](const auto& v){if constexpr(std::is_same_v<std::decay_t<decltype(v)>,double>)ImGui::Text("%.12g",v);else ImGui::TextUnformatted(v.c_str());},*value);};
+        for(const auto& change:diff.cells) {
+            ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::Text("%zu",change.row+1);ImGui::TableNextColumn();
+            if(change.column<names.size())ImGui::Text("%s [%s]",names[change.column].c_str(),change.column<units.size()?units[change.column].c_str():"Unknown");else ImGui::Text("%zu",change.column+1);
+            ImGui::TableNextColumn();cell(change.before);ImGui::TableNextColumn();cell(change.after);
+        }
+        ImGui::EndTable();
+    }
 }
 inline bool RenderImportProfiles(sst::plotlab::ImportRecipe& recipe,std::map<std::string,sst::plotlab::ImportRecipe>& presets,std::string& selected,std::string& message,const char* label="Preset",const char* hzbLabel="HZB IV(T) [built-in; raw Unknown units]") {
     namespace widgets=sst::ui::widgets;namespace pl=sst::plotlab;bool changed=false;

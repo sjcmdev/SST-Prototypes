@@ -13,6 +13,13 @@
 #include "Presentation/JFMFitMonteCarloWidgets.hpp"
 #include "Presentation/JFMPlotWidgets.hpp"
 #include "IO/JFMNativeDat.hpp"
+#include "IO/JFMReimport.hpp"
+#include "IO/JFMImportScript.hpp"
+#include "Core/ScientificRuntime/Python/PythonGilScope.hpp"
+#if DS_PYTHON_CAPI_AVAILABLE
+#include <Python.h>
+#endif
+#include "App/JFMCommands.hpp"
 #include "IO/JFMImportPaths.hpp"
 #include "IO/JFMCampaignJobs.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
@@ -42,6 +49,7 @@ namespace SST::Prototypes::JFM {
 struct JFMPlotSessionTestAccess {
     static void CloseImport(JFMImportDialogPanel& p) { p.m_Open=false;p.m_PreviewOpen=false; }
     static ProjectHandle Staging(JFMImportDialogPanel& p) { return p.m_StagingProject; }
+    static auto Reimport(JFMImportDialogPanel& p) {return p.m_ReimportPlan;}
     static auto Preview(JFMImportDialogPanel& p) {return p.m_PreviewLoading?Ref<const JFMImportPreviewPayload>{}:p.m_PreviewPayload;}
     static auto Store(RawPlotPanel& p) { return p.m_Store; }
     static auto Settings(RawPlotPanel& p) { return p.m_Settings; }
@@ -737,6 +745,90 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         for(auto& panel:f->app.GetEditorLayer().GetWindows()->Windows())if(panel->ImGuiName()==name)(void)f->app.GetEditorLayer().GetWindows()->Apply({WindowAction::Float,panel->GetId()});
         ctx->Yield(4);Chrome(ctx,name.c_str(),0);ctx->Yield(4);
         IM_CHECK(Window(name.c_str())==nullptr);IM_CHECK(!f->raw->IsVisible());bool tree=false;for(auto& panel:f->app.GetEditorLayer().GetWindows()->Windows())if(panel->GetTitle()=="Project Tree")tree=panel->IsVisible();IM_CHECK(tree);
+    });
+    add("IMP-41",[f](ImGuiTestContext* ctx) {
+        f->store->ResetProject("Recorded native import");const auto target=f->store->GetActiveProjectHandle();
+        f->Stage(ctx,{Path::FromResolved(HzbDirectory()/"ivd_HZB25_T181_L0.dat")});if(ctx->IsError())return;
+        Click(ctx,"Add Data to Project");ctx->Yield(5);
+        const auto project=f->store->GetProjectSnapshot(target);IM_CHECK_EQ(project.importHistory.size(),1u);
+        const auto expected=f->store->FindCharacteristicRecord({target,project.characteristics.back().id});IM_CHECK(expected.has_value());if(!expected)return;
+        GuiTests::SetFileDialogAnswers({Path::FromResolved(HzbDirectory()/"ivd_HZB25_T181_L0.dat")});
+        ctx->MenuClick("//##MainMenuBar/File/Import/Files...");ctx->Yield(6);
+        auto* dialog=Window("Import Data");IM_CHECK(dialog!=nullptr);if(!dialog)return;ctx->SetRef(dialog->ID);
+        const Path script{GuiTests::EvidenceDirectory()/"IMP-41-jfm-replay.py"};
+        GuiTests::SetFileDialogAnswers({script});Click(ctx,"Save import script...");
+        std::string source,error;IM_CHECK(TextFileIO::Load(script,source,error));IM_CHECK(!source.empty());
+        Click(ctx,"Cancel");
+#if DS_PYTHON_CAPI_AVAILABLE
+        GuiTests::RunOnMainThread(ctx,[&] {
+            PythonGilAcquireScope gil;IM_CHECK(gil.IsActive());
+            const auto code="import sst_jfm\nsst_jfm.new_import_project('Native GUI replay')\nexec("+SST::PythonSource::String(source)+")\n";
+            IM_CHECK_EQ(PyRun_SimpleString(code.c_str()),0);
+        });
+        const auto replay=f->store->GetSelectedCharacteristicRecord();IM_CHECK(replay.has_value());if(!replay)return;
+        IM_CHECK_EQ(replay->info.id,expected->info.id);IM_CHECK(*replay->data==*expected->data);
+        IM_CHECK(replay->info.importOptions==expected->info.importOptions);IM_CHECK(replay->info.importMetadata==expected->info.importMetadata);
+#endif
+        ctx->Yield(5);ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-41-domain-replayed.png");IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("IMP-45",[f](ImGuiTestContext* ctx) {
+        const auto* fixture=std::getenv("SST_JFM_OWNER_PROJECT");IM_CHECK(fixture!=nullptr);if(!fixture)return;
+        const Path original{fixture};std::string text,error;IM_CHECK(TextFileIO::Load(original,text,error));
+        auto project=JFMProjectYamlSerializer::Deserialize(text);IM_CHECK(project.HasValue());if(!project)return;
+        GuiTests::SetFileDialogAnswers({original});ctx->MenuClick("//##MainMenuBar/File/Open Project...");
+        Wait(ctx,[&]{return f->store->GetProjectPath()==std::optional<Path>{original};});
+        const auto missing=std::count_if(project->characteristics.begin(),project->characteristics.end(),[](const auto& c){return !std::filesystem::exists(c.sourcePath.Native());});
+        ctx->LogInfo("Owner project: %zu missing source files",missing);
+        Wait(ctx,[&]{const auto record=f->store->GetSelectedCharacteristicRecord();return missing? !f->store->GetLastImportWarnings().empty() : record && record->data && !record->data->voltage.empty();});
+        IM_CHECK_EQ(f->store->GetProjectSnapshot().characteristics.size(),16u);
+        ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-45-original-sources.png");IM_CHECK(ctx->CaptureScreenshot());
+        for(auto& c:project->characteristics)c.sourcePath=Path::FromResolved(HzbDirectory()/c.sourcePath.filename().Native());
+        const Path copy{GuiTests::EvidenceDirectory()/"HZB-owner-copy.jfm.yaml"};auto encoded=JFMProjectYamlSerializer::Serialize(*project);IM_CHECK(encoded.HasValue());if(!encoded)return;IM_CHECK(TextFileIO::Save(copy,*encoded,error));
+        GuiTests::SetFileDialogAnswers({copy});ctx->MenuClick("//##MainMenuBar/File/Open Project...");Wait(ctx,[&]{return f->store->GetProjectPath()==std::optional<Path>{copy};});
+        f->project=f->store->GetActiveProjectHandle();f->id=project->characteristics.front().id;
+        Wait(ctx,[&]{auto record=f->store->FindCharacteristicRecord(f->RefId());return record && record->data && !record->data->voltage.empty();});
+        for(const auto& info:f->store->GetProjectSnapshot().characteristics){auto record=f->store->FindCharacteristicRecord({f->project,info.id});IM_CHECK(record && record->data && record->data->voltage.size()>10);}
+        f->Show(ctx,"Raw Plot");ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-45-materialized-owner-copy.png");IM_CHECK(ctx->CaptureScreenshot());
+        std::string after;IM_CHECK(TextFileIO::Load(original,after,error));IM_CHECK(after==text);
+    });
+    add("IMP-43",[f](ImGuiTestContext* ctx) {
+        const Path source{GuiTests::EvidenceDirectory()/"imp43_300K.dat"};std::string error;
+        IM_CHECK(TextFileIO::Save(source,"V [V];I [A]\n0;1\n1;2\n",error));
+        auto data=ImportNativeDat({source},{},{});IM_CHECK(data.HasValue());if(!data)return;f->Reset(std::move(data->characteristics));
+        const auto revision=f->store->GetProjectRevision(f->project);
+        GuiTests::ExecuteShortcut(ctx,f->app,"Ctrl+4","jfm.import.reimport");Wait(ctx,[&]{return JFMPlotSessionTestAccess::Reimport(*f->import)!=nullptr;});
+        auto* dialog=Window("Re-import Data");IM_CHECK(dialog!=nullptr);if(!dialog)return;ctx->SetRef(dialog->ID);ctx->WindowFocus(dialog->ID);
+        ctx->KeyPress(ImGuiKey_F5);ctx->Yield(8);Wait(ctx,[&]{return JFMPlotSessionTestAccess::Reimport(*f->import)!=nullptr;});
+        ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-43-shortcuts.png");IM_CHECK(ctx->CaptureScreenshot());
+        ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(4);IM_CHECK(Window("Re-import Data")==nullptr);
+        GuiTests::ExecuteShortcut(ctx,f->app,"Ctrl+4","jfm.import.reimport");Wait(ctx,[&]{return JFMPlotSessionTestAccess::Reimport(*f->import)!=nullptr;});
+        dialog=Window("Re-import Data");IM_CHECK(dialog!=nullptr);if(!dialog)return;ctx->WindowFocus(dialog->ID);
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Enter);ctx->Yield(5);IM_CHECK_EQ(f->store->GetProjectRevision(f->project),revision);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("IMP-40",[f](ImGuiTestContext* ctx) {
+        const Path source{FileSystem::TempDirectoryPath()/"imp40_300K.dat"};std::string error;
+        IM_CHECK(TextFileIO::Save(source,"V [V];I [A]\n0;1\n1;2\n",error));
+        auto data=ImportNativeDat({source},{},{});IM_CHECK(data.HasValue());if(!data)return;f->Reset(std::move(data->characteristics));
+        const auto revision=f->store->GetProjectRevision(f->project);
+        auto commands=f->app.GetEditorLayer().GetServices().commandRegistry.lock();IM_CHECK(commands!=nullptr);if(!commands)return;
+        IM_CHECK(commands->Execute(CommandID{JFMReimportCommandId}).HasValue());
+        Wait(ctx,[&]{return JFMPlotSessionTestAccess::Reimport(*f->import)!=nullptr;});
+        auto* dialog=Window("Re-import Data");IM_CHECK(dialog!=nullptr);if(!dialog)return;ctx->SetRef(dialog->ID);
+        IM_CHECK(JFMPlotSessionTestAccess::Reimport(*f->import)->items[0].diff.unchanged);
+        ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-40-no-op.png");IM_CHECK(ctx->CaptureScreenshot());
+        Click(ctx,"Apply");IM_CHECK_EQ(f->store->GetProjectRevision(f->project),revision);
+        IM_CHECK(TextFileIO::Save(source,"V [V];I [A]\n0;3\n2;4\n",error));
+        IM_CHECK(commands->Execute(CommandID{JFMReimportCommandId}).HasValue());
+        Wait(ctx,[&]{return JFMPlotSessionTestAccess::Reimport(*f->import)!=nullptr;});
+        dialog=Window("Re-import Data");IM_CHECK(dialog!=nullptr);if(!dialog)return;ctx->SetRef(dialog->ID);
+        IM_CHECK(JFMPlotSessionTestAccess::Reimport(*f->import)->items[0].diff.gridChanged);
+        ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-40-grid.png");IM_CHECK(ctx->CaptureScreenshot());
+        Click(ctx,"Accept grid invalidation");Click(ctx,"Apply");
+        IM_CHECK_EQ(f->store->FindCharacteristicRecord(f->RefId())->data->current[0],3.);
+        IM_CHECK(commands->Execute(CommandID{"edit.undo"}).HasValue());
+        IM_CHECK_EQ(f->store->FindCharacteristicRecord(f->RefId())->data->current[0],1.);
+        std::error_code cleanup;std::filesystem::remove(source.Native(),cleanup);
     });
     add("IMP-20",[f](ImGuiTestContext* ctx) {
         std::vector<Path> paths;for(const auto& file:std::filesystem::directory_iterator(HzbDirectory()))if(file.path().extension()==".dat")paths.emplace_back(file.path());

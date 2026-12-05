@@ -546,8 +546,9 @@ namespace SST::Prototypes::PlotLab
             if (keymap && !keymapRegistered && *item.shortcut && std::string_view(item.shortcut) != "F2" && std::string_view(item.category) != "Project") {
                 const auto chord = ParseKeyChord(item.shortcut);
                 const auto bindings = keymap->GetAllBindings();
-                if (chord && std::none_of(bindings.begin(), bindings.end(), [&](const auto& b) { return b.chord == *chord; })) {
-                    const auto result = keymap->RegisterBinding({id.value, *chord, id});
+                const bool reimport=std::string_view(item.action)=="reimport";
+                if (chord && (reimport || std::none_of(bindings.begin(), bindings.end(), [&](const auto& b) { return b.chord == *chord; }))) {
+                    const auto result = keymap->RegisterBinding({id.value, *chord, id,{},reimport?KeymapLayer::Project:KeymapLayer::Global,true});
                     if (!result) throw std::runtime_error(result.Error().technicalDetails);
                 }
             }

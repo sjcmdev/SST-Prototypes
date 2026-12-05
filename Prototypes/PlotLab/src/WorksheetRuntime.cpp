@@ -1,3 +1,4 @@
+#include "Core/ScientificRuntime/Python/PythonSource.hpp"
 #include "WorksheetPython.hpp"
 #include "ImportMetadataPython.hpp"
 #include "Core/IO/ImportSources.hpp"
@@ -23,9 +24,8 @@
 #endif
 
 namespace SST::Prototypes::PlotLab {
-std::string PythonString(std::string_view value) {
-    std::string result="'";for(char c:value){if(c=='\\'||c=='\'')result+='\\';if(c=='\n')result+="\\n";else if(c=='\r')result+="\\r";else if(c=='\t')result+="\\t";else result+=c;}return result+"'";
-}
+std::string PythonString(std::string_view value) {return SST::PythonSource::String(value);}
+
 namespace {
 using Objects=std::map<pl::Id,std::shared_ptr<const pl::Object>>;
 struct FormulaView { const Objects* objects; pl::Id activeSheet; bool excludeMasked=false, excludeFiltered=false; pl::Project* snapshot=nullptr; };

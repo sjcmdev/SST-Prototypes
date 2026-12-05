@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "Domain/CapLabImport.hpp"
 namespace SST::Prototypes::CapLab
 {
@@ -36,12 +36,11 @@ namespace SST::Prototypes::CapLab
             std::vector<std::map<std::string,std::vector<pl::Id>>> legacy;
             for (const auto &s : preview.samples)
             {
-                const auto& sample=s.metadata;
                 const auto book = draft.engine->reserveId();
-                const auto name = sample.at("name").get<std::string>();
+                const auto& name = s.name;
                 auto bookChange = draft.engine->change("Import sample",{{book,draft.engine->root(),name,0,pl::Workbook{}}});
                 bookChange.apply(*draft.engine);
-                draft.samples.push_back({book,name,Optional(sample.at("area_m2")),sample.at("metadata")});
+                draft.samples.push_back({book,name,s.areaM2,s.metadata});
                 sampleIds.push_back(book); legacy.emplace_back();
                 for (const auto &imported : s.measurements)
                 {
@@ -50,6 +49,7 @@ namespace SST::Prototypes::CapLab
                     const auto sheet = draft.engine->reserveId();
                     draft.sources[sheet].provenance=std::make_shared<const Json>(m);
                     draft.sources[sheet].importColumns=imported.columns;
+                    draft.sources[sheet].parserOptions=imported.parserOptions;draft.sources[sheet].profile=m.at("profile").get<std::string>();draft.sources[sheet].decimal=m.value("decimal",std::string("."))[0];
                     if(preview.recipe!=pl::ImportRecipe{})draft.sources[sheet].measurementProfile=preview.recipe;
                     pl::Worksheet worksheet; worksheet.source = table.source;worksheet.importMetadata=table.metadata;
                     for (std::size_t r = 0; r < m.at("source_rows").size(); ++r) worksheet.rows.push_back(draft.engine->reserveId());
@@ -63,7 +63,7 @@ namespace SST::Prototypes::CapLab
                     }
                     auto op = draft.engine->change("Import measurement",std::move(objects)); op.apply(*draft.engine);
                     auto meta = m; meta.erase("columns");
-                    meta["normalization_area_m2"] = sample.at("area_m2");
+                    meta["normalization_area_m2"] = Nullable(s.areaM2);
                     for (auto key : {"groups","sweep_segments"}) if (meta.contains(key)) for (auto &g : meta[key])
                     {
                         Json ids = Json::array();

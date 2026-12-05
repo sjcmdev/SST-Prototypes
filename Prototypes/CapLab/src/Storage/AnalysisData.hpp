@@ -4,13 +4,17 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 #include <sst/plotlab/Extensions.hpp>
+#include "Storage/ImportOptions.hpp"
+#include "Storage/SampleMetadata.hpp"
 
 namespace SST::Prototypes::CapLab {
 // Metadata retains the extensible import schema; numeric columns never enter it.
 struct AnalysisMeasurementData {
     nlohmann::json metadata;
+    std::optional<SampleMetadata> sampleMetadata;
     std::vector<std::shared_ptr<const std::vector<double>>> columns;
     std::shared_ptr<const std::vector<sst::plotlab::Id>> rowIds;
+    std::optional<MeasurementImportOptions> parserOptions;
     bool empty() const { return metadata.is_null(); }
 };
 struct AnalysisCurveData {

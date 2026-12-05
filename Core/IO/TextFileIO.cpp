@@ -92,10 +92,16 @@ namespace SST
 			return false;
 		}
 #ifdef _WIN32
-		if (!MoveFileExW(temporary.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+		// Other readers (including external tools) may briefly prevent replacement.
+		for (int attempt = 0; !MoveFileExW(temporary.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH); ++attempt)
 		{
-			error = "Unable to replace " + path.Utf8() + ": " + std::system_category().message(GetLastError());
-			return false;
+			const auto code = GetLastError();
+			if ((code != ERROR_SHARING_VIOLATION && code != ERROR_ACCESS_DENIED) || attempt == 199)
+			{
+				error = "Unable to replace " + path.Utf8() + ": " + std::system_category().message(code);
+				return false;
+			}
+			Sleep(5);
 		}
 #else
 		std::error_code replaceError;

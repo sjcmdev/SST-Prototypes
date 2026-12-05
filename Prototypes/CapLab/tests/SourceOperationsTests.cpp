@@ -8,7 +8,8 @@ Json SourcePreview() {
     auto m=FixturePreview(); m["kind"]="FrequencySweep"; m["variant"]="Cp_Rp";
     m["names"]={"f","C","Rp"}; m["units"]={"Hz","F","Ohm"}; m["frequency_Hz"]=nullptr;
     m["temperature_K"]=200; m["columns"][1][0]=2e-9;
-    return {{"samples",Json::array({{{"name","sample"},{"measurements",Json::array({m})}}})},{"historical",Json::array()}};
+    return {{"samples",Json::array({{{"name","sample"},{"area_m2",nullptr},{"metadata",Json::object()},
+        {"measurements",Json::array({m})}}})},{"historical",Json::array()}};
 }
 }
 TEST(CapLabSources, ReplaceAndUndoKeepIdentityAndRejectStaleDiff) {
@@ -37,6 +38,17 @@ TEST(CapLabSources, ReimportPreservesUserCurveLabels) {
     project.engine->change("Custom label",{std::move(object)}).apply(*project.engine);
     ReplaceMeasurement(project,project.sweeps[0].id,SourcePreview());
     EXPECT_EQ(project.engine->object(plot).name,"My measured C-f");
+}
+TEST(CapLabSources, ReimportKeepsArbitraryMeasurementAndProvenanceMetadataAfterReopen) {
+    auto p=FixtureProject();const auto id=p.sweeps[0].id;auto preview=SourcePreview();ReplaceMeasurement(p,id,preview);
+    p.measurements[0]["metadata"]["owner_tag"]={{"name","reviewed"},{"flags",{1,2}}};
+    auto provenance=*p.sources.at(id).provenance;provenance["instrument_extra"]="keep";
+    p.sources.at(id).provenance=std::make_shared<const Json>(std::move(provenance));
+    p=Parse(Serialize(p));preview["samples"][0]["measurements"][0]["columns"][1][1]=3e-9;
+    const auto diff=ReplaceMeasurement(p,id,preview);EXPECT_EQ(diff.changes.changedCells,1u);
+    EXPECT_EQ(p.measurements[0].at("metadata").at("owner_tag").at("name"),"reviewed");
+    EXPECT_EQ(SourceMetadata(p,id).at("instrument_extra"),"keep");
+    EXPECT_EQ(Json::parse(Serialize(Parse(Serialize(p)))),Json::parse(Serialize(p)));
 }
 TEST(CapLabSources, RelinkKeepsTypedAnalysisSnapshotsFreshAndSharesValues) {
     auto p=FixtureProject();const auto mid=p.sweeps[0].id;
@@ -106,16 +118,18 @@ TEST(CapLabSources, NamedProfileUsesEngineOptionsAndUndo) {
     EXPECT_THROW(pl::importProfilesFromJson(R"({"x":{"delimiter":"xx","decimal":".","header":0,"units":0,"extra":{}}})"),std::exception);
     EXPECT_THROW(pl::importProfilesJson({{"",options}}),std::exception);
     auto invalid=FixtureProject(); auto broken=options; broken.extra["options"]="[";
-    invalid.importProfiles["broken"]={broken,Json::array()};
+    EXPECT_THROW(ReadImportProfiles(pl::importProfilesJson({{"broken",broken}})),std::exception);
+    invalid.importProfiles["broken"]={broken,{}};
+    invalid.importProfiles["broken"].options.nullFields.insert("profile");
     EXPECT_THROW(Serialize(invalid),std::exception);
     auto jobs=CreateRef<JobSystem>(nullptr,1); auto bus=CreateRef<EventBus>(); auto undo=CreateRef<UndoStack>();
     auto commands=CreateRef<CommandRegistry>(); CapLabWorkflow state(jobs,bus,undo); RegisterCommands(commands,bus,state);
-    state.importOptions=Json::parse(options.extra.at("options")); state.decimal=',';
+    state.importOptions=ImportOptionsFromJson(Json::parse(options.extra.at("options"))); state.decimal=',';
     CommandContext context; context.Set("request",Json{{"action","save"},{"name","lab"}});
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.profile"},std::move(context)));
     const auto restored=Parse(Serialize(state.Document().project)).importProfiles.at("lab");
     EXPECT_EQ(restored.parser.decimal,',');
-    EXPECT_EQ(restored.options,Json::parse(options.extra.at("options")));
+    EXPECT_EQ(ImportOptionsJson(restored.options),Json::parse(options.extra.at("options")));
     ASSERT_TRUE(undo->Undo()); EXPECT_TRUE(state.Document().project.importProfiles.empty());
     ASSERT_TRUE(undo->Redo()); EXPECT_EQ(state.Document().project.importProfiles.size(),1);
 }

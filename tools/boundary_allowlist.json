@@ -9614,6 +9614,70 @@
             "code": "if(value.is_number())return value.dump();",
             "sha256": "a0c1d6f71335768c1d44d96b770b813227f05e2518436a0e0e49874bea27f226",
             "reason": "Python source export edge: numeric literal in History as Python; no serialized C++ data interchange."
+        },
+        {
+            "file": "Core/ScientificRuntime/Python/PythonSource.hpp",
+            "rule": "text-json",
+            "line": 13,
+            "code": "if(value.is_primitive())return value.dump();",
+            "sha256": "f6679822966ba9f1825631f87c5a94620114e1a9eb6c895da54b16bcf89d62db",
+            "reason": "Python source export edge shared by the three apps; emits a literal into the requested script, never C++ data interchange."
+        },
+        {
+            "file": "Prototypes/CapLab/src/Storage/CapLabDocument.hpp",
+            "rule": "text-json",
+            "line": 526,
+            "code": "auto parser=profile.parser; parser.extra[\"options\"]=profile.encodedOptions ? *profile.encodedOptions : ImportOptionsJson(profile.options).dump();",
+            "sha256": "955c5f1713e5fee3c266a23113f8b8f77a0fc094c4eb0e35b5668bc508985410",
+            "reason": "Project/preset file edge: encode typed instrument options into the existing persisted profile format."
+        },
+        {
+            "file": "Prototypes/CapLab/src/Storage/CapLabDocument.hpp",
+            "rule": "text-json",
+            "line": 537,
+            "code": "auto options=ImportOptionsFromJson(Json::parse(encoded)); parser.extra.erase(\"options\");",
+            "sha256": "e3641fd74ad35d2db42aec62be7771636c45f0ec7aec5430b164ed58c133c9cf",
+            "reason": "Project/preset file edge: decode persisted instrument options once into typed C++ options."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+            "rule": "text-json",
+            "line": 676,
+            "code": "node[\"import_history_json\"]=history.dump();",
+            "sha256": "876404d1dbe7dec2df65615ebaa7e3d12e5b67edb81579d472bcb4b207a8325e",
+            "reason": "JFM project file edge: persist typed import history with the existing YAML project codec."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
+            "rule": "text-json",
+            "line": 818,
+            "code": "if(root[\"import_history_json\"])for(const auto& record:nlohmann::json::parse(root[\"import_history_json\"].as<std::string>()))project.importHistory.push_back(ImportEdge::Record(record));",
+            "sha256": "a8d1bbe1fd4ab912db9a7e65107b8b6d05aba520e889bfc00cec6b356e7d0232",
+            "reason": "JFM project file edge: read typed import history from optional persisted history."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+            "rule": "text-json",
+            "line": 527,
+            "code": "const auto request=replayRequest.is_none()?Json::object():Json::parse(nb::cast<std::string>(nb::module_::import_(\"json\").attr(\"dumps\")(replayRequest,nb::arg(\"allow_nan\")=false)));",
+            "sha256": "e959ad6e3d3e16959c6156aab291a05910e88b4c423665bbea535767b1ed856e",
+            "reason": "Python input edge: decode the public JSON-serializable import request into typed paths, options and Core command arguments."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+            "rule": "text-json",
+            "line": 588,
+            "code": "const auto request=Json::parse(nb::cast<std::string>(nb::module_::import_(\"json\").attr(\"dumps\")(input,nb::arg(\"allow_nan\")=false)));",
+            "sha256": "07567c4a4d3a6fe6fdbf6bd501ae22a118e7a58d03f32e77a423525a15841b61",
+            "reason": "Python input edge: decode the public re-import request; worker/result/Apply exchange typed C++ plans."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/ImportScript.hpp",
+            "rule": "text-json",
+            "line": 8,
+            "code": "if(!project.importProfiles.empty())source+=\"project['import_profiles'] = \"+SST::PythonSource::Literal(Json::parse(WriteImportProfiles(project.importProfiles)))+\"\\n\";",
+            "sha256": "6ab9694d9979300664a6f62912b9ab6a3dcba07bdbbaa67824e72586b158f063",
+            "reason": "Python source export edge: preserve the legacy named-instrument-profile file representation in the generated Python project input; never called for native publication."
         }
     ],
     "known-debt": [

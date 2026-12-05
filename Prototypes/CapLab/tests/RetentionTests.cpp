@@ -17,7 +17,7 @@ TEST(PerfRetain, HundredUndoStepsLargestFixture) {
     auto commands=CreateRef<CommandRegistry>(); auto undo=CreateRef<UndoStack>();
     CapLabWorkflow w(jobs,bus,undo); RegisterCommands(commands,bus,w);
     auto subscription=bus->Subscribe<DocumentRequested>([&](const auto& e){w.Start(e.operation,e.target);});
-    w.validateImport=true; w.importOptions={{"profile","propho_json"}};
+    w.validateImport=true; w.importOptions.profile="propho_json";
     CommandContext request; request.Set("path",Path{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/m2/samples_Cd_diffusion.json"});
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.preview"},std::move(request)));
     bus->ProcessQueue(); jobs->Shutdown(); w.OnUpdate(0);

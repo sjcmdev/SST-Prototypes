@@ -193,6 +193,7 @@ project "JFMTests"
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMMonteCarloStorage.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMProjectJobs.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMProjectJobs.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMReimport.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMIORegistration.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMFitJobs.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMImportPaths.hpp",

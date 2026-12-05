@@ -33,6 +33,17 @@ def project_from_preview(preview, temperature=None):
     return json.loads(sst_caplab.project_from_preview(json.dumps(preview), temperature))
 
 
+def empty_project():
+    import sst_caplab
+    return json.loads(sst_caplab.empty_project())
+
+
+def import_history(project):
+    """Export accepted native import operations as executable Python source."""
+    import sst_caplab
+    return sst_caplab.import_history(json.dumps(project, allow_nan=False))
+
+
 def execute(project, request):
     """Headless Core command/job operation; JSON values in/out, typed error envelope.
 

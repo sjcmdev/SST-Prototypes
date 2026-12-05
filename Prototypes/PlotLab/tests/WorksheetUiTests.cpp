@@ -1188,3 +1188,11 @@ TEST_F(WorksheetUi, SharedImportPreviewRescalesWhenImmutableTableChanges) {
     EXPECT_EQ(doc->project->objects().size(),objects);EXPECT_EQ(undo->GetUndoDepth(),depth);EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
     std::filesystem::remove(source);
 }
+#include "Core/ScientificRuntime/Python/PythonSource.hpp"
+#include <gtest/gtest.h>
+TEST(PythonSource, QuotesControlBytesAndPreservesUnicodeForReplay) {
+    EXPECT_EQ(SST::PythonSource::String(std::string("a\0b\n\r\t",6)),"'a\\x00b\\x0a\\x0d\\x09'");
+    EXPECT_EQ(SST::PythonSource::String("owner's\\data"),"'owner\\'s\\\\data'");
+    EXPECT_EQ(SST::PythonSource::String("\xc5\xbc"),"'\xc5\xbc'");
+    EXPECT_EQ(SST::PythonSource::Literal(nlohmann::json{{"flag",true},{"missing",nullptr}}),"{'flag': True, 'missing': None}");
+}

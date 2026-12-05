@@ -34,7 +34,7 @@ namespace SST::Prototypes::CapLab
             CapLabWorkflow cold(jobs,bus,undo); RegisterCommands(commands,bus,cold);
             auto subscription=bus->Subscribe<DocumentRequested>([&](const auto& e) {cold.Start(e.operation,e.target);});
             CommandContext request; request.Set("path",Path{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/m2/samples_Cd_diffusion.json"});
-            cold.validateImport=true; cold.importOptions=Json::parse(R"({"profile":"propho_json"})");
+            cold.validateImport=true; cold.importOptions=ImportOptionsFromJson(Json::parse(R"({"profile":"propho_json"})"));
             ASSERT_TRUE(commands->Execute(CommandID{"caplab.preview"},std::move(request)));
             bus->ProcessQueue(); jobs->Shutdown(); cold.OnUpdate(0);
             ASSERT_TRUE(cold.preview) << cold.status;
@@ -97,7 +97,7 @@ namespace SST::Prototypes::CapLab
             render();
             const Path path{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures"/filename};
             if (path.Native().extension()==".json") {w.validateImport=true;}
-            if (path.Native().extension()==".json") w.importOptions=Json::parse(R"({"profile":"propho_json"})");
+            if (path.Native().extension()==".json") w.importOptions=ImportOptionsFromJson(Json::parse(R"({"profile":"propho_json"})"));
             CommandContext request; request.Set("path",path);
             ASSERT_TRUE(commands->Execute(CommandID{"caplab.preview"},std::move(request)));
             bus->ProcessQueue(); ASSERT_NE(w.activeJob,0);
@@ -120,7 +120,7 @@ namespace SST::Prototypes::CapLab
             CapLabWorkflow invalid(jobs,bus,undo); RegisterCommands(commands,bus,invalid);
             auto subscription=bus->Subscribe<DocumentRequested>([&](const auto& e) {invalid.Start(e.operation,e.target);});
             if (path.Native().extension()==".json") {invalid.validateImport=true;}
-            if (path.Native().extension()==".json") invalid.importOptions=Json::parse(R"({"profile":"propho_json"})");
+            if (path.Native().extension()==".json") invalid.importOptions=ImportOptionsFromJson(Json::parse(R"({"profile":"propho_json"})"));
             CommandContext request; request.Set("path",path);
             ASSERT_TRUE(commands->Execute(CommandID{"caplab.preview"},std::move(request)));
             bus->ProcessQueue(); jobs->Shutdown();
@@ -205,7 +205,7 @@ namespace SST::Prototypes::CapLab
         CapLabWorkflow bundleWorkflow(bundleJobs,bundleBus,bundleUndo);
         RegisterCommands(bundleCommands,bundleBus,bundleWorkflow);
         auto analysisRequest=bundleBus->Subscribe<DocumentRequested>([&](const auto &e) { bundleWorkflow.Start(e.operation,e.target); });
-        bundleWorkflow.importOptions = Json::parse(R"({"profile":"propho_dl","temperature_K":360,"frequency_Hz":1000})");
+        bundleWorkflow.importOptions=ImportOptionsFromJson(Json::parse(R"({"profile":"propho_dl","temperature_K":360,"frequency_Hz":1000})"));
         bundleWorkflow.Start(Operation::Preview,Path{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/m2/#132_DL_1e3Hz_360K.dat"});
         bundleJobs->Shutdown(); bundleWorkflow.OnUpdate(0);
         ASSERT_TRUE(bundleWorkflow.preview) << bundleWorkflow.status;

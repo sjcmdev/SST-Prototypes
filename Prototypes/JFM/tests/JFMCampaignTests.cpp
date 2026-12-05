@@ -544,12 +544,16 @@ TEST(JFMCampaignC2CrashWorker, Worker) {
     auto project=h.store->GetProjectSnapshot(h.project);auto saved=SaveJFMCampaignFiles(project,Path(env),Path("saved-data"));ASSERT_TRUE(saved);
     auto yaml=JFMProjectYamlSerializer::Serialize(project);ASSERT_TRUE(yaml);std::string error;
     ASSERT_TRUE(TextFileIO::Save(Path(env)/Path("project.yaml"),*yaml,error));ASSERT_TRUE(h.jobs->ResumeAllJobs());
-    EXPECT_TRUE(h.Wait(ids[0]));
+    ASSERT_TRUE(h.Wait(ids[0]));
+    const auto run=h.store->FindAnalysisRun(h.project,ids[0]);
+    EXPECT_EQ(run->status,JFMRunStatus::Completed)<<run->error;
 }
 TEST(JFMX_CMP_C2, KillMidCellReloadStaleProjectAndResumeBitIdentically) {
     const auto root=Path::FromResolved(std::filesystem::temp_directory_path()/NewJFMCampaignId("jfm-c2-kill"));
+    RecordProperty("checkpoint_root",root.Utf8());
     std::filesystem::create_directories(root.Native());wchar_t exe[32768]{};ASSERT_GT(GetModuleFileNameW(nullptr,exe,32768),0);
-    std::wstring command=L"\""+std::wstring(exe)+L"\" --gtest_filter=JFMCampaignC2CrashWorker.Worker";
+    std::wstring command=L"\""+std::wstring(exe)+L"\" --gtest_filter=JFMCampaignC2CrashWorker.Worker --gtest_output=xml:\""+
+        (root/Path("worker.xml")).Native().wstring()+L"\"";
     STARTUPINFOW startup{};startup.cb=sizeof(startup);PROCESS_INFORMATION process{};
     ASSERT_TRUE(SetEnvironmentVariableW(L"SST_JFM_C2_CRASH_ROOT",root.Native().c_str()));
     const bool started=CreateProcessW(nullptr,command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&process);
@@ -558,6 +562,8 @@ TEST(JFMX_CMP_C2, KillMidCellReloadStaleProjectAndResumeBitIdentically) {
     std::optional<JFMProject> snapshot;Ref<const JFMRunRecord> live;
     const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(60);
     do {
+        DWORD childExit=STILL_ACTIVE;ASSERT_TRUE(GetExitCodeProcess(process.hProcess,&childExit));
+        ASSERT_EQ(childExit,STILL_ACTIVE)<<"Worker exited before a partial checkpoint; root="<<root.Utf8();
         std::string text,error;
         if(TextFileIO::Load(root/Path("project.yaml"),text,error)) {
             auto read=JFMProjectYamlSerializer::Deserialize(text);
@@ -567,8 +573,11 @@ TEST(JFMX_CMP_C2, KillMidCellReloadStaleProjectAndResumeBitIdentically) {
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }while(std::chrono::steady_clock::now()<until);
-    ASSERT_TRUE(TerminateProcess(process.hProcess,9));ASSERT_EQ(WaitForSingleObject(process.hProcess,30000),WAIT_OBJECT_0);
-    ASSERT_TRUE(snapshot);ASSERT_TRUE(LoadJFMCampaignFiles(*snapshot,root));
+    ASSERT_TRUE(snapshot)<<"No partial checkpoint; root="<<root.Utf8();
+    const bool terminated=TerminateProcess(process.hProcess,9);const auto terminateError=GetLastError();
+    ASSERT_TRUE(terminated)<<"TerminateProcess error="<<terminateError<<"; root="<<root.Utf8();
+    ASSERT_EQ(WaitForSingleObject(process.hProcess,30000),WAIT_OBJECT_0);
+    ASSERT_TRUE(LoadJFMCampaignFiles(*snapshot,root));
     Harness h;h.store->ReplaceProject(std::move(*snapshot),{});h.project=h.store->GetActiveProjectHandle();
     auto interrupted=h.store->GetProjectSnapshot(h.project).analysisRuns[0];ASSERT_EQ(interrupted->status,JFMRunStatus::Interrupted);
     ASSERT_GE(interrupted->durable,7);const auto firstHash=interrupted->chunks[0].contentHash;

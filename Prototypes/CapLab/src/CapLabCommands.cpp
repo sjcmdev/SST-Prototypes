@@ -98,15 +98,20 @@ protected:
         for(const auto *p:{&before,&after}) {
             const auto &other=p==&before?after:before;
             bytes+=p->samples.capacity()*sizeof(Sample)+p->sweeps.capacity()*sizeof(FrequencySweep);
-            for(const auto &sample:p->samples)bytes+=sample.name.capacity()+JsonBytes(sample.metadata);
+            for(const auto &sample:p->samples) {
+                bytes+=sample.name.capacity();
+                for(const auto& [key,value]:sample.metadata)bytes+=64+key.capacity()+value.storedBytes();
+            }
             for(const auto &[id,source]:p->sources) {
                 bytes+=sizeof(source)+64+source.rows.capacity()*sizeof(std::size_t);
+                if(source.parserOptions)bytes+=source.parserOptions->storedBytes();
                 const auto peer=other.sources.find(id);
                 if(source.provenance && (peer==other.sources.end() || source.provenance!=peer->second.provenance))bytes+=JsonBytes(*source.provenance);
                 for(const auto& column:source.importColumns)if(peer==other.sources.end() || std::find(peer->second.importColumns.begin(),peer->second.importColumns.end(),column)==peer->second.importColumns.end())bytes+=column->capacity()*sizeof(double);
                 if(source.encoded && (peer==other.sources.end() || source.encoded!=peer->second.encoded))for(const auto &[key,value]:*source.encoded)bytes+=64+key.capacity()+value.capacity();
             }
-            for(const auto &[name,profile]:p->importProfiles)bytes+=128+name.capacity()+JsonBytes(profile.options)+(profile.encodedOptions?profile.encodedOptions->capacity():0);
+            for(const auto &[name,profile]:p->importProfiles)bytes+=128+name.capacity()+profile.options.storedBytes()+(profile.encodedOptions?profile.encodedOptions->capacity():0);
+            for(const auto& record:p->importHistory)bytes+=sizeof(record)+record.path.capacity()+record.targetSampleName.capacity()+record.options.storedBytes();
             // Charge changed Objects/arrays; unchanged immutable Objects stay shared with the document.
             for(const auto &[id,object]:p->engine->objects()) {
                 bytes+=64; // Snapshot map entry.
@@ -262,12 +267,13 @@ public:
             before=state.Document().project;
             auto draft=state.EditSnapshot();
             const auto *requestedTarget=context.TryGet<pl::Id>("target_sample_id");
+            bool recordedNewSample=false;
             auto target=requestedTarget ? *requestedTarget : state.importTargetSample;
             if (const auto *name=context.TryGet<std::string>("target_sample_name"); name && !name->empty()) {
                 if (target) throw std::runtime_error("Choose a target sample ID or a new sample name, not both.");
                 EditProjectTree(draft,{{"action","create_sample"},{"name",*name}}); target=draft.samples.back().id;
                 const auto options=state.importOptions;
-                if (options.contains("area_m2")) EditProjectTree(draft,{{"action","sample_metadata"},{"sample_id",target},{"area_m2",options.at("area_m2")}});
+                if (options.areaM2) EditProjectTree(draft,{{"action","sample_metadata"},{"sample_id",target},{"area_m2",*options.areaM2}});
             }
             if (target) FindSample(draft,target);
             auto append = [&](const ImportData &preview, std::optional<double> temperature) {
@@ -275,6 +281,12 @@ public:
                 if(!preview.fullyValidated) throw std::runtime_error("Sample only; run Validate All before importing.");
                 if(!preview.path.empty()) {pl::ImportPlan source;source.path=preview.path;source.fingerprint=preview.fingerprint;source.constituentFiles=preview.constituentFiles;if(!pl::importSourceUnchanged(source))throw std::runtime_error("Source changed since Validate All; validate again.");}
                 const auto accepted=ReviewedImport(preview,state.metadataConfirmed);
+                RecordedImport record;record.path=preview.path;record.decimal=state.decimal;record.options=state.importOptions;
+                if(!preview.bundle)record.options=preview.measurement.parserOptions.value_or(record.options);
+                record.recipe=accepted.recipe;record.temperatureK=temperature;record.confirmMetadata=state.metadataConfirmed;record.targetSample=target;
+                if(const auto* name=context.TryGet<std::string>("target_sample_name");name && !name->empty() && !recordedNewSample) {
+                    record.targetSample=0;record.targetSampleName=*name;recordedNewSample=true;
+                }
                 std::set<pl::Id> original;
                 for (const auto &s:draft.samples) original.insert(s.id);
                 if (preview.bundle) { BundleChange change(draft,accepted); }
@@ -288,6 +300,7 @@ public:
                     if (!measurements.empty()) MoveMeasurements(draft,measurements,target);
                     std::erase_if(draft.samples,[&](const auto &s) {return !original.contains(s.id);});
                 }
+                if(!record.path.empty())draft.importHistory.push_back(std::move(record));
             };
             if (state.sourcePreviews.empty()) {
                 if (!state.preview) throw std::runtime_error("No import preview.");
@@ -332,7 +345,6 @@ public:
                 auto draft=state.EditSnapshot(); const std::string name=request->at("name");
                 if (request->at("action")=="save") {
                     const auto settings=state.importOptions;
-                    if (!settings.is_object()) throw std::runtime_error("Parser options must be a JSON object.");
                     ImportProfile options; options.parser.decimal=state.decimal; options.options=settings;
                     options.measurementProfile=state.measurementProfile;
                     draft.importProfiles[name]=std::move(options);
@@ -362,8 +374,14 @@ public:
                     const auto id=state.sourceDiff.measurementId;
                     if(accepted.recipe!=pl::ImportRecipe{})after.sources[id].measurementProfile=accepted.recipe;
                     const auto origin=SourceMetadata(after,id);const auto block=origin.value("block_index",std::size_t{0});
-                    auto object=after.engine->object(id);std::get<pl::Worksheet>(object.data).importMetadata=accepted.samples.at(0).measurements.at(block).metadataFields;
+                    auto object=after.engine->object(id);auto& metadata=std::get<pl::Worksheet>(object.data).importMetadata;
+                    auto reviewed=accepted.samples.at(0).measurements.at(block).metadataFields;
+                    for(const auto& field:metadata)if(std::none_of(reviewed.begin(),reviewed.end(),[&](const auto& fresh){return fresh.name==field.name;}))reviewed.push_back(field);
+                    metadata=std::move(reviewed);
                     after.engine->change("Record import metadata decision",{std::move(object)}).apply(*after.engine);
+                    RecordedImport record;record.path=prepared.path;record.decimal=state.decimal;record.options=state.importOptions;record.recipe=accepted.recipe;
+                    record.refreshMeasurement=id;record.replaceLocal=state.sourceReplaceLocal;record.acceptGrid=state.sourceAcceptGrid;record.confirmMetadata=state.sourceMetadataConfirmed;
+                    after.importHistory.push_back(std::move(record));
                 }
                 Validate(after);
             }

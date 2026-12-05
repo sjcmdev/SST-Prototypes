@@ -1,5 +1,6 @@
 #include "Core/ScientificRuntime/Python/OperationErrorJson.hpp"
 #include "IO/PrototypePythonBindings.hpp"
+#include "IO/ImportScript.hpp"
 #include "Core/Platform/ProcessRunner.hpp"
 #include "Domain/CapLabBundleImport.hpp"
 #include "Domain/CapLabSourceOperations.hpp"
@@ -242,6 +243,8 @@ NB_MODULE(sst_caplab, module)
         }
         return out.dump();
     }, nanobind::arg("temperature_K") = 300.);
+    module.def("empty_project",[]{return Serialize(Project{});});
+    module.def("import_history",[](const std::string& project){return ImportHistoryAsPython(Parse(project));});
     module.def("execute", [](const std::string &project, const std::string &request) {
         using namespace SST;
         // Same Core command/job/main-thread acceptance path as the panel.
@@ -303,7 +306,7 @@ NB_MODULE(sst_caplab, module)
                 response["graph_id"]=state.Document().project.graph;
 
             } else if (operation=="profile") {
-                if (r.contains("options")) state.importOptions=r.at("options");
+                if (r.contains("options")) state.importOptions=ImportOptionsFromJson(r.at("options"));
                 if (r.contains("decimal")) {
                     const auto decimal=r.at("decimal").get<std::string>();
                     if (decimal!="." && decimal!=",") throw std::runtime_error("decimal must be . or ,");
@@ -312,7 +315,7 @@ NB_MODULE(sst_caplab, module)
                 CommandContext context; context.Set("request",r);
                 const auto result=commands->Execute(CommandID{"caplab.profile"},std::move(context));
                 if (!result) throw std::runtime_error(result.Error().technicalDetails);
-                response["options"]=state.importOptions;
+                response["options"]=ImportOptionsJson(state.importOptions);
                 response["decimal"]=std::string(1,state.decimal);
             } else if (operation=="reimport" || operation=="relink" || operation=="accept_source") {
                 state.sourceMetadataConfirmed=r.value("confirm_metadata_conflicts",false);
@@ -371,7 +374,7 @@ NB_MODULE(sst_caplab, module)
                 if (path.Empty() && sources.empty()) throw std::runtime_error("Provide path or paths");
                 if(r.contains("measurement_profile"))state.measurementProfile=pl::edges::importRecipeFromJson(r.at("measurement_profile"));
                 state.validateImport=operation=="import" || !r.value("sample_only",false) || r.value("validate",false);
-                if ((operation=="import" || operation=="preview") && r.contains("options")) state.importOptions=r.at("options");
+                if ((operation=="import" || operation=="preview") && r.contains("options")) state.importOptions=ImportOptionsFromJson(r.at("options"));
                 if (r.contains("format_profile")) {
                     const auto &profile=state.Document().project.importProfiles.at(r.at("format_profile").get<std::string>());
                     state.importOptions=profile.options; state.decimal=profile.parser.decimal;
@@ -472,6 +475,10 @@ NB_MODULE(sst_caplab, module)
                         if (value && !value->bundle) state.sourceTemperatures[i]=Optional(value->measurement.metadata.at("temperature_K"));
                     }
                     if (state.preview && !state.preview->bundle) state.temperature=Optional(state.preview->measurement.metadata.at("temperature_K"));
+                    if(r.contains("temperature_override_K")) {
+                        state.temperature=Optional(r.at("temperature_override_K"));
+                        for(auto& temperature:state.sourceTemperatures)temperature=state.temperature;
+                    }
                     CommandContext context;
                     if (r.contains("target_sample_name")) context.Set("target_sample_name",r.at("target_sample_name").get<std::string>());
                     const auto imported=commands->Execute(CommandID{"caplab.import"},std::move(context));
@@ -629,6 +636,8 @@ namespace SST::Prototypes::CapLab
             auto pythonMeasurement=[&](const AnalysisMeasurementData &m)->nb::object {
                 if(m.empty())return nb::none();
                 auto value=nb::cast<nb::dict>(PythonValue(m.metadata));nb::list columns;
+                if(m.sampleMetadata)value["sample_metadata"]=PythonValue(SampleMetadataJson(*m.sampleMetadata));
+                if(m.parserOptions)value["parser_options"]=PythonValue(ImportOptionsJson(*m.parserOptions));
                 for(const auto &c:m.columns)columns.append(nb::cast(*c));
                 value["columns"]=columns;if(m.rowIds)value["row_ids"]=nb::cast(*m.rowIds);
                 inputs.emplace_back(value,m);return value;
@@ -690,7 +699,7 @@ namespace SST::Prototypes::CapLab
         throw std::runtime_error("Embedded Python unavailable.");
 #endif
     }
-    ImportData ReadLabAS(const std::string &text, const Path &source, char decimal, JobContext &context, const Json &options, bool provenanceOnly)
+    ImportData ReadLabAS(const std::string &text, const Path &source, char decimal, JobContext &context, const MeasurementImportOptions &options, bool provenanceOnly)
     {
 #if DS_PYTHON_CAPI_AVAILABLE
         if (!PythonInterpreter::IsRuntimeInitialized()) throw std::runtime_error("Embedded Python is unavailable; rebuild with embedding.");
@@ -715,21 +724,24 @@ namespace SST::Prototypes::CapLab
             const std::function<void(const std::string&,const std::string&)> observe=[&](const std::string& path,const std::string& bytes){
                 context.ThrowIfCancellationRequested();files.push_back({path,pl::importFingerprint(bytes)});
             };
-            nb::dict result=nb::cast<nb::dict>(parser.attr("preview_data")(text,source.Utf8(),std::string(1,decimal),cancel,progress,PythonValue(options),provenanceOnly,observe));
+            nb::dict result=nb::cast<nb::dict>(parser.attr("preview_data")(text,source.Utf8(),std::string(1,decimal),cancel,progress,PythonValue(ImportOptionsJson(options)),provenanceOnly,observe));
             auto measurement=[](nb::handle value) {
                 auto dict=nb::dict(nb::borrow<nb::dict>(value)); ImportedMeasurement m;
                 for(auto column:nb::borrow<nb::iterable>(dict["columns"])) {
                     std::vector<double> numbers;for(auto v:nb::borrow<nb::iterable>(column))numbers.push_back(v.is_none()?std::numeric_limits<double>::quiet_NaN():nb::cast<double>(v));
                     m.columns.push_back(std::make_shared<const std::vector<double>>(std::move(numbers)));
                 }
-                dict.attr("pop")("columns");m.metadata=AnalysisValue(dict);return m;
+                dict.attr("pop")("columns");
+            if(dict.contains("parser_options")){m.parserOptions=ImportOptionsFromJson(AnalysisValue(dict["parser_options"]));dict.attr("pop")("parser_options");}
+            m.metadata=AnalysisValue(dict);return m;
             };
             ImportData imported;imported.bundle=result.contains("samples");
             if(imported.bundle) {
                 for(auto value:nb::borrow<nb::iterable>(result["samples"])) {
-                    auto sample=nb::dict(nb::borrow<nb::dict>(value));ImportedSample item;
-                    for(auto m:nb::borrow<nb::iterable>(sample["measurements"]))item.measurements.push_back(measurement(m));
-                    sample.attr("pop")("measurements");item.metadata=AnalysisValue(sample);imported.samples.push_back(std::move(item));
+                    auto sample=nb::dict(nb::borrow<nb::dict>(value));std::vector<ImportedMeasurement> measurements;
+                    for(auto m:nb::borrow<nb::iterable>(sample["measurements"]))measurements.push_back(measurement(m));
+                    sample.attr("pop")("measurements");auto item=ImportSampleFromJson(AnalysisValue(sample));
+                    item.measurements=std::move(measurements);imported.samples.push_back(std::move(item));
                 }
                 result.attr("pop")("samples");imported.metadata=AnalysisValue(result);
             } else if(provenanceOnly) imported.metadata=AnalysisValue(result);

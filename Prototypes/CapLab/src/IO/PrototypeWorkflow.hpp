@@ -40,7 +40,7 @@ namespace SST::Prototypes::CapLab
         std::shared_ptr<const LabASImporter> importer = std::make_shared<LabASImporter>();
         std::optional<Project> opened;
         char decimal = '.';
-        Json importOptions = Json::object();
+        MeasurementImportOptions importOptions;
         pl::ImportRecipe measurementProfile;
         bool saveCommitted = false;
         std::optional<ProjectWindowSession> windowSession;
@@ -122,7 +122,7 @@ namespace SST::Prototypes::CapLab
         std::uint64_t previewRevision = 0;
         std::optional<double> temperature;
         char decimal = '.';
-        Json importOptions = Json::object();
+        MeasurementImportOptions importOptions;
         pl::ImportRecipe measurementProfile;
         sst::ui::plot::PlotViewState view;
         std::map<pl::Id, sst::ui::plot::PlotViewState> graphViews;

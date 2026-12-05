@@ -25,7 +25,7 @@ TEST_F(TreeFixture, MetadataDuplicateMoveDeleteUndoAndStableIds) {
     ASSERT_TRUE(Edit({{"action","duplicate_sample"},{"sample_id",source},{"name","copy"}}));
     ASSERT_EQ(p.samples.size(),2); ASSERT_EQ(p.sweeps.size(),2);
     const auto target=p.samples.back().id, copyMid=p.sweeps.back().id;
-    EXPECT_NE(copyMid,mid); EXPECT_EQ(p.samples.back().metadata.at("notes"),"wafer A");
+    EXPECT_NE(copyMid,mid); EXPECT_EQ(std::get<std::string>(p.samples.back().metadata.at("notes").value),"wafer A");
     EXPECT_EQ(MeasurementJson(AnalysisMeasurement(p,copyMid)).at("columns"),MeasurementJson(AnalysisMeasurement(p,mid)).at("columns"));
     EXPECT_NE(MeasurementJson(AnalysisMeasurement(p,copyMid)).at("row_ids"),MeasurementJson(AnalysisMeasurement(p,mid)).at("row_ids"));
     state.Select({{"kind","measurement"},{"id",mid}});

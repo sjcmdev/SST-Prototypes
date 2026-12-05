@@ -5,7 +5,27 @@
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <imgui.h>
 #include <tuple>
+#include <spdlog/fmt/fmt.h>
 namespace SST::Prototypes::CapLab {
+namespace {
+std::string MetadataText(const ImportExtensionValue& field, bool quoted=false) {
+    return std::visit([&](const auto& value)->std::string {
+        using T=std::decay_t<decltype(value)>;
+        if constexpr(std::is_same_v<T,std::monostate>)return "null";
+        else if constexpr(std::is_same_v<T,std::string>)return quoted?fmt::format("{:?}",value):value;
+        else if constexpr(std::is_same_v<T,ImportExtensionValue::Array> || std::is_same_v<T,ImportExtensionValue::Object>) {
+            std::string text;
+            for(const auto& item:value) {
+                if(!text.empty())text+=',';
+                if constexpr(std::is_same_v<T,ImportExtensionValue::Array>)text+=MetadataText(item,true);
+                else text+=fmt::format("{:?}:",item.first)+MetadataText(item.second,true);
+            }
+            if constexpr(std::is_same_v<T,ImportExtensionValue::Array>)return '['+text+']';
+            else return '{'+text+'}';
+        } else return fmt::format("{}",value);
+    },field.value);
+}
+}
 void CapLabPrototypePanel::SelectObject(const char *kind, pl::Id id) {
     CommandContext c; c.Set("edit",Json{{"kind",kind},{"id",id}});
     (void)commands->Execute(CommandID{"caplab.select"},std::move(c));
@@ -109,8 +129,7 @@ void CapLabPrototypePanel::RenderTree() {
         const auto &sample=FindSample(p,doc.selectedSample);
         auto metadataText=[&](const char *key) {
             if (!sample.metadata.contains(key)) return std::string{};
-            const auto &value=sample.metadata.at(key);
-            return value.is_string() ? value.get<std::string>() : value.dump();
+            return MetadataText(sample.metadata.at(key));
         };
         if (detailsSample!=sample.id) {detailsSample=sample.id; sampleName=sample.name; sampleMaterial=metadataText("material"); sampleNotes=metadataText("notes");}
         auto textEdit=[&](const char *label,std::string &value,const char *key,const std::string &saved) {

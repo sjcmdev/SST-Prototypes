@@ -19,6 +19,8 @@ namespace SST
 namespace SST::Prototypes::JFM
 {
     inline constexpr const char *JFMRefreshCommandId = "jfm.data.refresh";
+    inline constexpr const char *JFMReimportCommandId = "jfm.import.reimport";
+    inline constexpr const char *JFMReimportApplyCommandId = "jfm.import.reimport_apply";
     inline constexpr const char *JFMForceRefreshCommandId = "jfm.data.force_refresh";
     inline constexpr const char *JFMAutoRefreshCommandId = "jfm.data.auto_refresh";
     inline constexpr const char *JFMExportMonteCarloTsvCommandId = "jfm.export.mc_samples_tsv";

@@ -1,3 +1,5 @@
+#include "IO/ImportScript.hpp"
+#include "Core/IO/TextFileIO.hpp"
 #include "Core/Presentation/Panels/MeasurementImportPanel.hpp"
 #include "sst/plotlab/host/PlotEditing.hpp"
 #include "sst/plotlab/host/GraphExportUi.hpp"
@@ -50,7 +52,7 @@ void CapLabPrototypePanel::RenderImport() {
     };
     ImGui::Text("%s%s", !doc.path.has_value() ? "Untitled" : doc.path->Utf8().c_str(), doc.IsDirty() ? " (unsaved)" : "");
     ImGui::SeparatorText("Import settings and metadata");
-    Json options=Json::object();
+    MeasurementImportOptions options;
     const bool custom=savedFormat.empty();
     if (!custom) options=formats.at(savedFormat).options;
     if (custom) {
@@ -60,7 +62,7 @@ void CapLabPrototypePanel::RenderImport() {
     const char *profiles[] = {"Automatic (file extension)", "Lab AS Cp/Rp (mapped)", "Converted AS C/G", "ProPho DL/CV", "Lab CV", "Lab DLCP raw", "Lab IS Z", "Lab IS C/G", "Lab IS Cp/Rp", "SCAPS .cf", "SCAPS .cv", "ProPho manifest / project"};
     const char *keys[] = {"auto", "lab_as_cp_rp", "converted_as_c_g", "propho_dl", "lab_cv", "lab_dlcp_raw", "lab_is_z", "lab_is_c_g", "lab_is_cp_rp", "scaps_cf", "scaps_cv", "propho_json"};
     if (state->preview && !state->importOptions.empty()) {
-        const auto importedProfile=state->importOptions.value("profile",std::string{});
+        const auto importedProfile=state->importOptions.profile.value_or("");
         for (int i=0;i<IM_ARRAYSIZE(keys);++i) if (importedProfile==keys[i]) profile=i;
     }
     static int mapping[5] = {1,2,3,4,5}, unitChoice[5] = {}, sign = -1, amplitude = 0, asVariant = -1;
@@ -74,33 +76,33 @@ void CapLabPrototypePanel::RenderImport() {
         for (int i=0;i<5;++i) { mapping[i]=i+1; unitChoice[i]=0; }
         excluded.clear();
     }
-    options["profile"] = keys[profile];
+    options.profile = keys[profile];
     if (profile) {
         sst::ui::widgets::Checkbox("Area known", &areaKnown);
-        if (areaKnown) { sst::ui::widgets::Double("Area (mm2)", &area, .01f, "%.6g"); options["area_m2"] = area * 1e-6; }
+        if (areaKnown) { sst::ui::widgets::Double("Area (mm2)", &area, .01f, "%.6g"); options.areaM2 = area * 1e-6; }
         sst::ui::widgets::Checkbox("Confirm temperature", &temperatureKnown);
-        if (temperatureKnown) { sst::ui::widgets::Double("Temperature (K)", &temperature, .01f, "%.6g"); options["temperature_K"] = temperature; }
+        if (temperatureKnown) { sst::ui::widgets::Double("Temperature (K)", &temperature, .01f, "%.6g"); options.temperatureK = temperature; }
         sst::ui::widgets::Checkbox("Confirm frequency", &frequencyKnown);
-        if (frequencyKnown) { sst::ui::widgets::LogValue("Frequency (Hz)", &frequency); options["frequency_Hz"] = frequency; }
+        if (frequencyKnown) { sst::ui::widgets::LogValue("Frequency (Hz)", &frequency); options.frequencyHz = frequency; }
         sst::ui::widgets::Checkbox("Confirm bias", &biasKnown);
-        if (biasKnown) { sst::ui::widgets::Double("Bias (V)", &bias, .01f, "%.6g"); options["bias_V"] = bias; }
+        if (biasKnown) { sst::ui::widgets::Double("Bias (V)", &bias, .01f, "%.6g"); options.biasV = bias; }
         if (profile == 11) {
             sst::ui::widgets::Text("Manifest base directory (empty = automatic)", baseDir, sizeof(baseDir));
-            if (baseDir[0]) options["base_dir"] = baseDir;
+            if (baseDir[0]) options.baseDir = baseDir;
             sst::ui::widgets::Combo("AS columns in manifest / project", &asVariant, "Cp / Rp\0C / G\0");
-            if (asVariant >= 0) options["as_profile"] = asVariant ? "converted_as_c_g" : "lab_as_cp_rp";
+            if (asVariant >= 0) options.asProfile = asVariant ? "converted_as_c_g" : "lab_as_cp_rp";
         }
         if (profile == 6) {
             sst::ui::widgets::Combo("Input imaginary impedance", &sign, "Im Z\0-Im Z\0");
-            if (sign >= 0) options["imaginary_sign"] = sign ? "-ImZ" : "ImZ";
+            if (sign >= 0) options.imaginarySign = sign ? "-ImZ" : "ImZ";
         }
         if (profile == 5) {
             sst::ui::widgets::Combo("Amplitude convention", &amplitude, "Unknown\0peak\0RMS\0peak-to-peak\0");
-            if (amplitude) options["amplitude_definition"] = amplitude == 1 ? "peak" : amplitude == 2 ? "RMS" : "peak-to-peak";
+            if (amplitude) options.amplitudeDefinition = amplitude == 1 ? "peak" : amplitude == 2 ? "RMS" : "peak-to-peak";
             sst::ui::widgets::Text("Bias meaning", biasDefinition, sizeof(biasDefinition));
-            if (biasDefinition[0]) options["bias_definition"] = biasDefinition;
+            if (biasDefinition[0]) options.biasDefinition = biasDefinition;
             sst::ui::widgets::Checkbox("Maximum voltage condition known", &maxKnown);
-            if (maxKnown) { sst::ui::widgets::Checkbox("Constant maximum voltage", &maxConstant); options["constant_maximum_voltage"] = maxConstant; }
+            if (maxKnown) { sst::ui::widgets::Checkbox("Constant maximum voltage", &maxConstant); options.constantMaximumVoltage = maxConstant; }
             sst::ui::widgets::Checkbox("T and f in columns 4 and 5", &columnTF);
         }
         if (profile == 4) sst::ui::widgets::Checkbox("Map conductance column", &optionalG);
@@ -124,8 +126,9 @@ void CapLabPrototypePanel::RenderImport() {
                     for (std::size_t u=0;u<choices.size();++u) if (ImGui::Selectable(unitLabel(choices[u]),unitChoice[i] == static_cast<int>(u))) unitChoice[i]=static_cast<int>(u);
                     sst::ui::widgets::EndCombo();
                 }
-                options["mapping"][fields[i].first] = mapping[i]-1;
-                options["units"][fields[i].first] = choices[unitChoice[i]];
+                if(!options.mapping)options.mapping.emplace();if(!options.units)options.units.emplace();
+                options.mapping->insert_or_assign(fields[i].first,mapping[i]-1);
+                options.units->insert_or_assign(fields[i].first,choices[unitChoice[i]]);
                 ImGui::PopID();
             }
         }
@@ -133,8 +136,8 @@ void CapLabPrototypePanel::RenderImport() {
             sst::ui::widgets::Int("Source row to exclude", &excludeRow);
             if (ImGui::Button("Exclude row") && excludeRow > 0 && std::find(excluded.begin(),excluded.end(),excludeRow) == excluded.end()) excluded.push_back(excludeRow);
             ImGui::SameLine(); if (ImGui::Button("Clear exclusions")) excluded.clear();
-            options["exclude_rows"] = excluded;
-            ImGui::Text("Excluded source rows: %s",options["exclude_rows"].dump().c_str());
+            options.excludeRows = excluded;
+            ImGui::Text("Excluded source rows: %zu",excluded.size());for(int row:excluded){ImGui::SameLine();ImGui::Text("%d",row);}
         }
     }
     if (ImGui::TreeNode("Filename / folder candidates")) {
@@ -145,19 +148,30 @@ void CapLabPrototypePanel::RenderImport() {
         sst::ui::widgets::Text("Temperature rule (K)",temperatureRule,sizeof(temperatureRule));
         sst::ui::widgets::Text("Frequency rule (Hz)",frequencyRule,sizeof(frequencyRule));
         sst::ui::widgets::Text("Bias rule (V)",biasRule,sizeof(biasRule));
-        sst::ui::widgets::Text("Custom variables (JSON)",variableRules,sizeof(variableRules));
+        if(ImGui::Button("Add custom variable"))customVariables.push_back({"variable"+std::to_string(customVariables.size()+1)});
+        for(std::size_t i=0;i<customVariables.size();++i) {
+            ImGui::PushID(static_cast<int>(i));auto& rule=customVariables[i];
+            if(ImGui::TreeNode("variable","%s",rule.name.c_str())) {
+                sst::ui::widgets::Text("Variable name",&rule.name);sst::ui::widgets::Text("Variable source",&rule.source);
+                int token=rule.tokenIndex+1,start=rule.substringStart+1;
+                if(sst::ui::widgets::Int("Token (0 = whole)",&token,1,0,100000))rule.tokenIndex=token-1;
+                if(sst::ui::widgets::Int("First character",&start,1,1,100000))rule.substringStart=start-1;
+                sst::ui::widgets::Int("Character count",&rule.substringLength,1,-1,100000);
+                const bool remove=ImGui::Button("Remove variable");ImGui::TreePop();
+                if(remove){customVariables.erase(customVariables.begin()+i);ImGui::PopID();break;}
+            }
+            ImGui::PopID();
+        }
         sst::ui::widgets::Checkbox("Use filename / folder candidates",&useMetadataCandidates);
         ImGui::TreePop();
     }
-    options["variable_delimiter"]=variableDelimiter;
-    options["use_metadata_candidates"]=useMetadataCandidates;
-    const auto variables=Json::parse(variableRules,nullptr,false);
-    if (!variables.is_array()) ImGui::TextUnformatted("Custom variables must be a JSON array.");
-    else options["custom_variables"]=variables;
+    options.variableDelimiter=variableDelimiter;
+    options.useMetadataCandidates=useMetadataCandidates;
+    options.customVariables=customVariables;
     for (const auto &[field,rule]:{std::pair{"sample_name",sampleRule},{"treatment",treatmentRule},{"temperature_K",temperatureRule},{"frequency_Hz",frequencyRule},{"bias_V",biasRule}})
-        if (rule[0]) options["metadata_rules"][field]=rule;
-    } else ImGui::TextWrapped("Saved parser options: %s",options.dump().c_str());
-    const int selectedProfile=[&] {const auto key=options.value("profile",std::string{}); return key=="propho_json" ? 11 : 1;}();
+        if(rule[0]){if(!options.metadataRules)options.metadataRules.emplace();options.metadataRules->insert_or_assign(field,rule);}
+    } else ImGui::Text("Saved parser profile: %s",options.profile.value_or("automatic").c_str());
+    const int selectedProfile=[&] {const auto key=options.profile.value_or(""); return key=="propho_json" ? 11 : 1;}();
     sst::ui::widgets::Text("Format name",formatName,sizeof(formatName));
     if (ImGui::Button("Save named format") && formatName[0]) {
         state->importOptions=options;
@@ -192,6 +206,9 @@ void CapLabPrototypePanel::RenderImport() {
     sst::ui::widgets::Checkbox("Confirm metadata conflicts",&state->metadataConfirmed);
     ImGui::TextUnformatted("Ctrl/Shift + click selects several sources. Confirm imports the selected sources as one Undo step.");
     if (ImGui::Button("Save project")) (void)commands->Execute(CommandID{"project.save"});
+    if(ImGui::Button("Save import script..."))if(auto path=SaveFileDialog({"Python import script","py"},"imports.py")) {
+        std::string error;if(!TextFileIO::Save(*path,ImportHistoryAsPython(doc.project),error))state->status=error;
+    }
     if (sst::ui::widgets::BeginCombo("Source measurement",SelectionLabel(doc.project,state->sourceMeasurement,"Select measurement").c_str())) {
         auto choose=[&](pl::Id id) {ImGui::PushID(std::to_string(id).c_str()); if (ImGui::Selectable(SelectionLabel(doc.project,id).c_str(),state->sourceMeasurement==id)) state->sourceMeasurement=id; ImGui::PopID();};
         for (const auto &m:doc.project.measurements) choose(m.at("id").get<pl::Id>());
@@ -208,15 +225,10 @@ void CapLabPrototypePanel::RenderImport() {
         const auto &diff=state->sourceDiff;
         if(state->sourceRelink)ImGui::TextWrapped("Provenance only: %s",diff.source.c_str());
         else {
-            ImGui::Text("%s | rows %zu -> %zu | changed cells %zu",diff.changes.unchanged?"Same content - no-op":"Review changes",diff.oldRows,diff.newRows,diff.changes.changedCells);
-            for(const auto& note:diff.changes.notes)ImGui::TextWrapped("%s",note.c_str());
+            ImGui::Text("Rows: %zu -> %zu",diff.oldRows,diff.newRows);
+            RenderMeasurementImportDiff(diff.changes,diff.names,diff.units);
             if(diff.changes.localEdits)sst::ui::widgets::Checkbox("Replace imported data after review",&state->sourceReplaceLocal);
             if(diff.changes.gridChanged)sst::ui::widgets::Checkbox("Accept grid invalidation",&state->sourceAcceptGrid,"Clear row references. Undo restores them.");
-            for(const auto& cell:diff.changes.cells) {
-                ImGui::Text("%s [%s], row %zu",diff.names.at(cell.column).c_str(),diff.units.at(cell.column).c_str(),cell.row+1);
-                auto value=[](const auto& v){if(v)std::visit([](const auto& n){if constexpr(std::is_same_v<std::decay_t<decltype(n)>,double>)ImGui::Text("%.10g",n);else ImGui::TextUnformatted(n.c_str());},*v);else ImGui::TextUnformatted("--");};
-                ImGui::SameLine();value(cell.before);ImGui::SameLine();ImGui::TextUnformatted("->");ImGui::SameLine();value(cell.after);
-            }
             if(state->sourceImported && ImGui::Button("Import as New")) {
                 state->sourcePreviews.clear();state->preview=state->sourceImported;state->previewRevision=doc.revision;
                 state->metadataConfirmed=state->sourceMetadataConfirmed;confirmImport();state->sourceDraft.reset();
@@ -239,8 +251,8 @@ void CapLabPrototypePanel::RenderImport() {
             if (preview.contains("base_dir")) ImGui::TextWrapped("Base directory: %s",preview.at("base_dir").get<std::string>().c_str());
             if (ImGui::BeginChild("manifest-measurements", ImVec2(0, 300), ImGuiChildFlags_Borders)) {
             for (const auto &sample : imported.samples) {
-                ImGui::TextUnformatted(sample.metadata.at("name").get_ref<const std::string&>().c_str());
-                if(sample.metadata.at("area_m2").is_null())ImGui::TextUnformatted("Area: unknown");else ImGui::Text("Area: %.6g m2",sample.metadata.at("area_m2").get<double>());
+                ImGui::TextUnformatted(sample.name.c_str());
+                if(!sample.areaM2)ImGui::TextUnformatted("Area: unknown");else ImGui::Text("Area: %.6g m2",*sample.areaM2);
                 for (const auto &measurement : sample.measurements) {
                     const auto& m=measurement.metadata;
                     ImGui::PushID(&m);
@@ -267,8 +279,8 @@ void CapLabPrototypePanel::RenderImport() {
             if (!preview.at("historical").empty()) ImGui::TextUnformatted("Saved ProPho fits, results and selections will be imported as historical.");
             ImGui::TextWrapped("To correct metadata, mapping or units, change import fields and read preview again. Filename values are suggestions only.");
             auto previousOptions=state->importOptions,comparisonOptions=options;
-            if (selectedProfile!=11 && !previousOptions.contains("exclude_rows")) previousOptions["exclude_rows"]=Json::array();
-            if (selectedProfile!=11 && !comparisonOptions.contains("exclude_rows")) comparisonOptions["exclude_rows"]=Json::array();
+            if(selectedProfile!=11 && !previousOptions.excludeRows)previousOptions.excludeRows.emplace();
+            if(selectedProfile!=11 && !comparisonOptions.excludeRows)comparisonOptions.excludeRows.emplace();
             const bool settingsChanged = previousOptions != comparisonOptions || preview.value("decimal",std::string(1,state->decimal)) != std::string(1,state->decimal);
             if (ImGui::Button("Refresh preview with current fields")) {
                 const Path source{preview.at("source").get<std::string>()};
@@ -325,10 +337,12 @@ void CapLabPrototypePanel::RenderImport() {
     panel.Footer();
     if(state->sourceDraft) {
         const auto& changes=state->sourceDiff.changes;
-        ImGui::BeginDisabled(state->sourceRevision!=doc.revision || state->activeJob!=0 || (!state->sourceRelink && (!changes.canApply || (changes.localEdits && !state->sourceReplaceLocal) || (changes.gridChanged && !state->sourceAcceptGrid))));
-        if (ImGui::Button("Accept source diff (Undo)")) (void)commands->Execute(CommandID{"caplab.accept_source"});
+        const bool canApply=state->sourceRevision==doc.revision && !state->activeJob && (state->sourceRelink || (changes.canApply && (!changes.localEdits || state->sourceReplaceLocal) && (!changes.gridChanged || state->sourceAcceptGrid)));
+        if (ImGui::Button("Refresh Preview") || ImportRefreshShortcut()) (void)commands->Execute(CommandID{state->sourceRelink?"caplab.relink":"caplab.reimport"});
+        ImGui::SameLine();ImGui::BeginDisabled(!canApply);
+        if (ImGui::Button("Apply") || (canApply && sst::ui::widgets::DialogAcceptShortcut())) (void)commands->Execute(CommandID{"caplab.accept_source"});
         ImGui::EndDisabled(); ImGui::SameLine();
-        if (ImGui::Button("Discard source diff")) {state->sourceDraft.reset(); state->sourceDiff={};}
+        if (ImGui::Button("Cancel") || ImportCancelShortcut()) {state->sourceDraft.reset(); state->sourceDiff={}; auto layout=GetState();layout.visible=false;ApplyState(layout);}
     } else {
     if(ImGui::Button("Validate All")) {state->importOptions=options;state->validateImport=true;state->Start(Operation::Preview,{},state->previewInputs,state->previewRecursive);}
     ImGui::SameLine();

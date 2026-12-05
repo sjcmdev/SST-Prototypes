@@ -142,7 +142,7 @@ namespace SST::Prototypes::CapLab
     {
     public:
         bool recognizes(std::string_view, std::string_view) const override {return true;}
-        ImportData preview(std::string_view,const Path &,char,const Json &,JobContext &) const override
+        ImportData preview(std::string_view,const Path &,char,const MeasurementImportOptions &,JobContext &) const override
         { return FixturePreview(); }
     };
 

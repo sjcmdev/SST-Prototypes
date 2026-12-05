@@ -2,6 +2,18 @@
 #include "TestProject.hpp"
 #include "Domain/CapLabBundleImport.hpp"
 namespace SST::Prototypes::CapLab {
+TEST(CapLabProject, OpensPlmrg1SavedProjectWithoutLosingUnknownMetadataOrProfileOptions) {
+    const auto* path=std::getenv("SST_CAPLAB_PLMRG1_PROJECT");
+    if(!path)GTEST_SKIP()<<"Set SST_CAPLAB_PLMRG1_PROJECT to the project saved by the baseline build.";
+    std::ifstream input(path);ASSERT_TRUE(input);const std::string original((std::istreambuf_iterator<char>(input)),{});
+    auto p=Parse(original);ASSERT_EQ(p.sweeps.size(),1u);ASSERT_EQ(p.samples.size(),1u);
+    EXPECT_EQ(std::get<std::string>(p.samples[0].metadata.at("arbitrary_owner_key").value),"plmrg1 preserved");
+    ASSERT_TRUE(p.importProfiles.contains("Owner baseline"));
+    EXPECT_EQ(std::get<std::string>(p.importProfiles.at("Owner baseline").options.extensions.at("custom_owner_option").value),"keep");
+    const auto saved=Serialize(p);EXPECT_EQ(Json::parse(saved),Json::parse(original));
+    EXPECT_EQ(Json::parse(Serialize(Parse(saved))),Json::parse(original));
+    std::ifstream unchanged(path);EXPECT_EQ(std::string((std::istreambuf_iterator<char>(unchanged)),{}),original);
+}
 TEST(CapLabProject, PFSI2AndRoundtripPreserveAllDataAndIDs) {
     auto p = FixtureProject();
     const auto &s = p.sweeps.at(0);

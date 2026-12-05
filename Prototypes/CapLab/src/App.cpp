@@ -5,6 +5,7 @@
 
 #include "Core/Commands/SystemCommandEvents.hpp"
 #include "Core/Input/KeymapResolver.hpp"
+#include "Core/Input/KeyBinding.hpp"
 #include "Core/IO/IOLayer.hpp"
 #include "Presentation/EditorLayer.hpp"
 #include "Presentation/CapLabPrototypePanel.hpp"
@@ -116,6 +117,8 @@ void SetupApplication(Application &application) {
     const auto bound = services.keymapResolver.lock()->RegisterBinding({"caplab.open",
         {KeyCode::O, KeyModifiers::Ctrl}, CommandID{"caplab.open"}});
     if (!bound) throw std::runtime_error("Cannot register CapLab shortcut.");
+    if (!services.keymapResolver.lock()->RegisterBinding({"caplab.reimport",*ParseKeyChord("Ctrl+4"),CommandID{"caplab.reimport"},{},KeymapLayer::Project,true}))
+        throw std::runtime_error("Cannot register CapLab re-import shortcut.");
     auto &editor = application.GetEditorLayer();
     state->windows = editor.GetWindows();
     ImGui::GetIO().ConfigDebugHighlightIdConflicts=true;
@@ -186,6 +189,8 @@ void SetupApplication(Application &application) {
                 ImGui::EndMenu();
             }
             ImGui::EndDisabled();
+            if (ImGui::MenuItem("Re-import with diff","Ctrl+4",false,state->activeJob==0 && !state->closeRequested))
+                (void)registry->Execute(CommandID{"caplab.reimport"});
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Edit")) {

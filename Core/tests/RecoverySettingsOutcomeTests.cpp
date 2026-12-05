@@ -20,6 +20,7 @@
 #undef GetJob
 #include <fstream>
 #include <thread>
+#include <future>
 
 using namespace SST;
 namespace {
@@ -274,4 +275,25 @@ TEST(CoreFiles, AtomicWriteSupportsLongWindowsPathsAndPreservesPreviousDataOnFai
     const auto extended=std::filesystem::path(L"\\\\?\\"+directory.native());
     for(const auto& entry:std::filesystem::directory_iterator(extended)) {EXPECT_EQ(entry.path().filename(),file.Native().filename());++files;}
     EXPECT_EQ(files,1u);
+}
+
+TEST(CoreFiles, AtomicWriteWaitsForBriefReaderWithoutLosingPreviousData) {
+    const auto file=scratch("busy-manifest.yaml");
+    save(file,"original");
+    const auto handle=CreateFileW(file.Native().c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,
+        nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    ASSERT_NE(handle,INVALID_HANDLE_VALUE)<<GetLastError();
+    struct Close {HANDLE handle;~Close(){if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);}} close{handle};
+    std::promise<void> written;auto ready=written.get_future();std::string error;
+    auto writer=std::async(std::launch::async,[&] {
+        return TextFileIO::Save(file,[&](FILE* stream) {
+            const bool ok=std::fputs("replacement",stream)>=0;written.set_value();return ok;
+        },error);
+    });
+    ASSERT_EQ(ready.wait_for(std::chrono::seconds(2)),std::future_status::ready);
+    EXPECT_EQ(writer.wait_for(std::chrono::milliseconds(20)),std::future_status::timeout);
+    EXPECT_EQ(load(file),"original");
+    CloseHandle(close.handle);close.handle=INVALID_HANDLE_VALUE;
+    EXPECT_TRUE(writer.get())<<error;
+    EXPECT_EQ(load(file),"replacement");
 }

@@ -1,4 +1,5 @@
 #include "PlotPythonHistory.hpp"
+#include "Core/ScientificRuntime/Python/PythonSource.hpp"
 #include "WorksheetPython.hpp"
 #include <sst/ui/Plot/AxisJson.hpp>
 #include <sst/plotlab/edges/PlotDefaultsJson.hpp>
@@ -7,20 +8,7 @@
 namespace SST::Prototypes::PlotLab {
 namespace {
 using Json=nlohmann::json;
-// Output edge: these literals are exported Python source, never C++ data interchange.
-std::string Literal(const Json& value) {
-    if(value.is_null())return "None";
-    if(value.is_boolean())return value.get<bool>()?"True":"False";
-    if(value.is_string())return PythonString(value.get<std::string>());
-    if(value.is_number())return value.dump();
-    std::string result=value.is_array()?"[":"{";bool first=true;
-    for(auto it=value.begin();it!=value.end();++it) {
-        if(!first)result+=", ";first=false;
-        if(value.is_object())result+=PythonString(it.key())+": ";
-        result+=Literal(it.value());
-    }
-    return result+(value.is_array()?"]":"}");
-}
+using SST::PythonSource::Literal;
 std::string Object(pl::Id id) {return "project.by_id("+std::to_string(id)+")";}
 Json Style(const plot::SeriesStyle& style) {plot::PlotFormat f;f.series={style};return pl::edges::plotFormat(f);}
 }

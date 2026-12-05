@@ -173,7 +173,7 @@ inline void EditProjectTree(Project &p, const Json &edit) {
                     m["metadata"]["normalization_area_m2"]=Nullable(sample.area_m2 ? sample.area_m2 : area);
                 sample.area_m2=area;
             }
-            for (const auto *key:{"material","notes"}) if (edit.contains(key)) sample.metadata[key]=edit.at(key).get<std::string>();
+            for (const auto *key:{"material","notes"}) if (edit.contains(key)) sample.metadata[key].value=edit.at(key).get<std::string>();
         } else if (action=="merge_samples") {
             const auto target=edit.at("target_sample_id").get<pl::Id>(); FindSample(p,target);
             if (id==target) throw std::runtime_error("Choose a different target sample.");

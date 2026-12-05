@@ -12,6 +12,10 @@
 #include "Core/Undo/UndoStack.hpp"
 #include "Domain/JFMPrefitModels.hpp"
 #include "Events/JFMEvents.hpp"
+#include "IO/JFMReimport.hpp"
+#include "IO/JFMImportPaths.hpp"
+#include "IO/JFMImportScript.hpp"
+#include "Core/IO/TextFileIO.hpp"
 #include "Presentation/JFMFitMonteCarloWidgets.hpp"
 
 #include <algorithm>
@@ -227,6 +231,9 @@ namespace SST::Prototypes::JFM
 		std::snprintf(m_VariableDelimiter.data(), m_VariableDelimiter.size(), "%s", "_");
 		if (m_EventBus != nullptr)
 		{
+            AddSubscription(m_EventBus->Subscribe<JFMReimportCompleted>([this](const auto& event) {
+                if(m_ReimportOpen && m_ReimportJob && event.plan==m_ReimportJob->result)m_ReimportPlan=event.plan;
+            }));
 			AddSubscription(m_EventBus->Subscribe<ImportCompleted>([this](const ImportCompleted &event) {
 				handleImportCompleted(event);
 			}));
@@ -256,13 +263,19 @@ namespace SST::Prototypes::JFM
 		{
 			if (auto request = m_State->ConsumeOpenRequest())
 			{
+                if(!request->reimportIds.empty()) {
+                    m_Request=std::move(*request);m_Open=false;m_ReimportOpen=true;requestReimport();
+                    m_Windows.Activate("Re-import Data");
+                }else {
 				loadRequest(std::move(*request));
 				m_Open = true;
 				m_PreviewOpen = false;
                 m_Windows.Activate("Import Data");
+                }
 			}
 		}
 
+        if(m_ReimportOpen)renderReimport();
 		if (!m_Open) { m_Windows.EndFrame(); return; }
 
 		const auto* viewport = ImGui::GetMainViewport();
@@ -283,6 +296,10 @@ namespace SST::Prototypes::JFM
 			}
 		}
 
+
+        if(ImGui::Button("Save import script..."))if(auto path=SaveFileDialog({"Python import script","py"},"imports.py")) {
+            std::string error;if(!TextFileIO::Save(*path,ImportHistoryAsPython(m_Store->GetProjectSnapshot(m_Request.project)),error))m_ProfileMessage=error;
+        }
 		if (ImGui::BeginTabBar("##jfm_import_tabs"))
 		{
 			const ImGuiTabItemFlags importFlags = m_SelectImportTab ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
@@ -1981,3 +1998,47 @@ namespace SST::Prototypes::JFM
 	}
 
 } // namespace SST::Prototypes::JFM
+
+#include "Core/JobSystem/JobEvents.hpp"
+namespace SST::Prototypes::JFM {
+void JFMImportDialogPanel::requestReimport() {
+    m_ReimportPlan.reset();m_ReimportError.clear();m_ReimportReplaceLocal=false;m_ReimportAcceptGrid=false;
+    if(auto snapshot=m_Store->CaptureProjectState(m_Request.project)) {
+        m_ReimportJob=CreateRef<JFMReimportJob>(m_EventBus,m_Request.project,std::move(*snapshot),m_Request.reimportIds,ResolveJFMPythonRoot(ApplicationConfig{}));
+        m_EventBus->Queue(JobSubmitRequested{m_ReimportJob,JobPriority::Normal,"jfm.reimport"});
+    }
+}
+void JFMImportDialogPanel::renderReimport() {
+    ImGui::SetNextWindowSize(ImVec2(900,600),ImGuiCond_Appearing);
+    m_Windows.Render("Re-import Data",m_ReimportOpen,ImGuiWindowFlags_NoDocking|ImGuiWindowFlags_NoSavedSettings,[&] {
+        if(ImGui::Button("Refresh Preview") || ImportRefreshShortcut())requestReimport();
+        ImGui::BeginChild("diff",ImVec2(0,-ImGui::GetFrameHeightWithSpacing()*4),false);
+        bool canApply=m_ReimportPlan && m_ReimportPlan->errors.empty() && !m_ReimportPlan->items.empty();
+        bool local=false,grid=false;
+        if(m_ReimportPlan) {
+            for(const auto& error:m_ReimportPlan->errors)ImGui::TextWrapped("%s",error.c_str());
+            for(const auto& item:m_ReimportPlan->items) {
+                ImGui::PushID(static_cast<int>(item.id));ImGui::Text("%s [%llu]",item.imported.info.name.c_str(),static_cast<unsigned long long>(item.id));
+                RenderMeasurementImportDiff(item.diff);local|=item.diff.localEdits;grid|=item.diff.gridChanged;
+                canApply&=item.diff.canApply;ImGui::PopID();
+            }
+            canApply&=m_Store->GetProjectRevision(m_Request.project)==m_ReimportPlan->revision;
+        }else ImGui::TextUnformatted("Validating source data...");
+        ImGui::EndChild();
+        if(local)sst::ui::widgets::Checkbox("Replace imported data after review",&m_ReimportReplaceLocal,"Explicitly discard local edits. Undo restores them.");
+        if(grid)sst::ui::widgets::Checkbox("Accept grid invalidation",&m_ReimportAcceptGrid,"Clear results and row-dependent fit ranges. Undo restores them.");
+        auto apply=[&](bool fresh) {
+            if(auto commands=m_CommandRegistry.lock()) {
+                CommandContext ctx;ctx.Set("plan",m_ReimportPlan);ctx.Set("replace_local",m_ReimportReplaceLocal);ctx.Set("accept_grid",m_ReimportAcceptGrid);ctx.Set("as_new",fresh);
+                auto result=commands->Execute(CommandID{JFMReimportApplyCommandId},std::move(ctx));
+                if(result){m_ReimportOpen=false;m_ReimportPlan.reset();}else m_ReimportError=result.Error().technicalDetails;
+            }
+        };
+        const bool ready=canApply && (!local || m_ReimportReplaceLocal) && (!grid || m_ReimportAcceptGrid);
+        ImGui::BeginDisabled(!ready);if(ImGui::Button("Apply") || (ready && sst::ui::widgets::DialogAcceptShortcut()))apply(false);ImGui::EndDisabled();
+        ImGui::SameLine();ImGui::BeginDisabled(!m_ReimportPlan || !m_ReimportPlan->errors.empty());if(ImGui::Button("Import as New"))apply(true);ImGui::EndDisabled();
+        ImGui::SameLine();if(ImGui::Button("Cancel") || (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape,false))){m_ReimportOpen=false;m_ReimportPlan.reset();}
+        if(!m_ReimportError.empty())ImGui::TextWrapped("%s",m_ReimportError.c_str());
+    });
+}
+}

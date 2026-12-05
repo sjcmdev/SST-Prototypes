@@ -34,6 +34,8 @@ namespace SST::Prototypes::JFM
 	struct ImportFailed;
 	struct JFMImportPreviewItem;
 	struct JFMImportPreviewPayload;
+    struct JFMReimportPlan;
+    class JFMReimportJob;
 
 	struct JFMImportDialogRequest
 	{
@@ -43,6 +45,7 @@ namespace SST::Prototypes::JFM
 		ProjectHandle project = InvalidProjectHandle;
 		std::string targetGroupId;
 		JFMImportPlacement placement = JFMImportPlacement::NewSeries;
+        std::vector<CharacteristicId> reimportIds;
 	};
 
 	class JFMImportDialogState
@@ -93,6 +96,8 @@ namespace SST::Prototypes::JFM
 		};
 
 		void loadRequest(JFMImportDialogRequest request);
+        void requestReimport();
+        void renderReimport();
 		void requestPreview();
 		void handleImportCompleted(const ImportCompleted &event);
 		void handleImportFailed(const ImportFailed &event);
@@ -140,6 +145,10 @@ namespace SST::Prototypes::JFM
 		WeakRef<CommandRegistry> m_CommandRegistry;
 		WeakRef<UndoStack> m_UndoStack;
 		JFMImportDialogRequest m_Request;
+        Ref<JFMReimportJob> m_ReimportJob;
+        Ref<const JFMReimportPlan> m_ReimportPlan;
+        bool m_ReimportOpen=false,m_ReimportReplaceLocal=false,m_ReimportAcceptGrid=false;
+        std::string m_ReimportError;
 		bool m_Open = false;
 		bool m_PreviewOpen = false;
 		bool m_PlotAfterImport = true;

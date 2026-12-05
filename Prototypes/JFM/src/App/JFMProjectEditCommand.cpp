@@ -92,8 +92,10 @@ namespace SST::Prototypes::JFM
 } // namespace SST::Prototypes::JFM
 
 #include "IO/JFMRefresh.hpp"
+#include "IO/JFMReimport.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Core/Input/KeymapResolver.hpp"
+#include "Core/Input/KeyBinding.hpp"
 namespace SST::Prototypes::JFM {
 namespace {
 class RefreshCommand final : public ICommand {
@@ -120,6 +122,30 @@ void RegisterJFMRefreshCommands(const JFMCommandRegistrationContext& context) {
     const auto registry=context.commandRegistry.lock(); const auto resolver=context.keymapResolver.lock();
     const auto workspace=context.workspace; const auto eventBus=context.eventBus;
     if (!registry || !resolver || !workspace || !eventBus) throw std::runtime_error("Refresh command services unavailable.");
+    class OpenReimport final : public ICommand {
+        Ref<JFMWorkspaceStore> store;Ref<JFMImportDialogState> dialog;
+    public:
+        OpenReimport(Ref<JFMWorkspaceStore> s,Ref<JFMImportDialogState> d):store(std::move(s)),dialog(std::move(d)){}
+        std::string Description() const override{return "Re-import with diff";}
+        Result<void> Execute(CommandContext& ctx) override {
+            JFMImportDialogRequest request;request.project=store->GetActiveProjectHandle();request.reimportIds=store->GetSelectedCharacteristicIds();
+            if(auto* ids=ctx.TryGet<std::vector<CharacteristicId>>("characteristic_ids"))request.reimportIds=*ids;
+            if(request.reimportIds.empty())for(const auto& info:store->GetProjectSnapshot(request.project).characteristics)request.reimportIds.push_back(info.id);
+            if(dialog && !request.reimportIds.empty())dialog->Open(std::move(request));return {};
+        }
+    };
+    auto preview=registry->Register({CommandID{JFMReimportCommandId},"Re-import with diff","JFM","Review source changes before Apply.",{},CommandFlags::AsyncCapable},
+        [workspace,dialog=context.importDialog](CommandContext&)->Unique<ICommand>{return CreateUnique<OpenReimport>(workspace,dialog);});
+    if(!preview)throw std::runtime_error("Cannot register re-import.");
+    auto apply=registry->Register({CommandID{JFMReimportApplyCommandId},"Apply re-import","JFM","Apply reviewed source data.",{},CommandFlags::Undoable},
+        [workspace](CommandContext& ctx)->Unique<ICommand>{
+            auto* plan=ctx.TryGet<Ref<const JFMReimportPlan>>("plan");
+            auto flag=[&](const char* key){const auto* value=ctx.TryGet<bool>(key);return value && *value;};
+            return CreateJFMReimportCommand(workspace,plan?*plan:nullptr,flag("replace_local"),flag("accept_grid"),flag("as_new"));
+        });
+    if(!apply)throw std::runtime_error("Cannot register re-import Apply.");
+    if(!resolver->RegisterBinding({"jfm.reimport",*ParseKeyChord("Ctrl+4"),CommandID{JFMReimportCommandId},{},KeymapLayer::Project,true}))
+        throw std::runtime_error("Cannot register re-import shortcut.");
     for (const auto* id:{JFMRefreshCommandId,JFMForceRefreshCommandId}) {
         auto result=registry->Register(CommandMeta{CommandID{id},id==JFMRefreshCommandId?"Refresh":"Force Refresh","JFM",
             "Read source files again and repeat their analysis.",{},CommandFlags::AsyncCapable},
