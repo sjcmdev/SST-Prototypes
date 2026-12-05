@@ -85,7 +85,7 @@ namespace SST::Prototypes::PlotLab
             {"contents", "Layer Contents...", "Graph"}, {"details", "Plot Details...", "Graph", "F2"}, {"axes", "Axes...", "Graph"},
             {"legend", "Legend...", "Graph"}, {"rescale", "Rescale", "Graph", "Ctrl+R"},
             {"new_folder", "New Folder", "Project"}, {"new_book", "New Workbook", "Project"}, {"new_graph", "New Graph...", "Project"},
-            {"rename", "Rename", "Project", "F2"}, {"delete_object", "Delete...", "Project"}, {"activate", "Show / Activate", "Project", "Enter"},
+            {"tags", "Tags...", "Project"}, {"rename", "Rename", "Project", "F2"}, {"delete_object", "Delete...", "Project"}, {"activate", "Show / Activate", "Project", "Enter"},
             {"help", "PlotLab Help", "Help"}, {"about", "About PlotLab", "Help"}
         };
         auto at=std::find_if(commands.begin(),commands.end(),[](const auto& command){return std::string_view(command.action)=="map";});
@@ -482,6 +482,7 @@ namespace SST::Prototypes::PlotLab
         ObjectManager();
         PlotToolbar();
         Dialogs();
+        if(tagPanel)tagPanel->Render();
         if(!state->workflowPanel)state->workflowPanel=CreateRef<PlotWorkflowPanel>(*state);
         state->workflowPanel->Render();
         PythonWindows(true);
@@ -768,6 +769,7 @@ namespace SST::Prototypes::PlotLab
             if(sheet)PlotSelection(sheet,type->kind);
             else {const auto layer=pl::activeLayer(p,graph);auto& editor=state->plotEditors[layer];plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Kind;edit.series=editor.selected;edit.seriesKind=type->kind;doc.EditPlot(layer,edit);}
         }
+        else if(action=="tags"){if(!tagPanel)tagPanel=CreateRef<TagPanel>(doc);tagPanel->Open(state->selected?state->selected:p.root());}
         else if(action=="object_manager")objectManagerOpen=!objectManagerOpen;
         else if(action=="plot_toolbar")plotToolbarOpen=!plotToolbarOpen;
         else if(action=="add_layer")doc.AddLayer(graph,doc.NextName(5,"Layer",graph),&state->views);
@@ -1426,9 +1428,9 @@ namespace SST::Prototypes::PlotLab
             int headers = 1;
             for (const auto* h : pl::headerNames) if (std::find(sheet.hiddenHeaders.begin(), sheet.hiddenHeaders.end(), h) == sheet.hiddenHeaders.end()) ++headers;
             for (const auto& row : sheet.parameters) if (row.visible) ++headers;
-            std::map<std::string,std::vector<std::pair<const pl::ImportLink*,const pl::MetadataField*>>> sourceFields;
-            for(const auto& link:sheet.importLinks)for(const auto& field:link.metadata)sourceFields[field.name].push_back({&link,&field});
-            headers+=static_cast<int>(sheet.importLinks.empty()?sheet.importMetadata.size():sourceFields.size());
+            auto metadataFields=pl::tagNames(p,id);
+            for(auto column:columns)for(const auto& field:p.object(column).tags)if(std::find(metadataFields.begin(),metadataFields.end(),field.name)==metadataFields.end())metadataFields.push_back(field.name);
+            headers+=static_cast<int>(metadataFields.size());
             ImGui::TableSetupScrollFreeze(1, headers);
             ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Row");
             if (ImGui::BeginPopupContextItem("Header rows")) { HeaderMenu(id); ImGui::EndPopup(); }
@@ -1504,22 +1506,14 @@ namespace SST::Prototypes::PlotLab
             };
             for (const auto* h : pl::headerNames) if (std::find(sheet.hiddenHeaders.begin(), sheet.hiddenHeaders.end(), h) == sheet.hiddenHeaders.end()) headerRow(h, 0);
             for (const auto& row : sheet.parameters) if (row.visible) headerRow(row.name, row.id);
-            for(const auto& field:sheet.importMetadata) {
-                if(!sheet.importLinks.empty())break;
-                ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::Text("%s [%s]",field.name.c_str(),field.units.empty()?"Unknown":field.units.c_str());
-                for(std::size_t c=0;c<count;++c)if(ImGui::TableSetColumnIndex(static_cast<int>(c+1))){
-                    if(field.value)std::visit([](const auto& value){if constexpr(std::is_same_v<std::decay_t<decltype(value)>,double>)ImGui::Text("%.12g",value);else ImGui::TextUnformatted(value.c_str());},*field.value);else ImGui::TextUnformatted("--");
-                    if(ImGui::IsItemHovered())ImGui::SetTooltip("Imported metadata; %s",field.resolution.empty()?"extracted candidate":field.resolution.c_str());
-                }
-            }
-            for(const auto& [name,fields]:sourceFields) {
-                ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::TextUnformatted(name.c_str());
+            for(const auto& key:metadataFields) {
+                ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::TextUnformatted(key.c_str());
                 for(std::size_t c=0;c<count;++c)if(ImGui::TableSetColumnIndex(static_cast<int>(c+1))) {
-                    const pl::MetadataField* field=nullptr;std::size_t matches=0;
-                    for(const auto& [link,value]:fields)if(std::any_of(link->columns.begin(),link->columns.end(),[&](const auto& source){return source.id==columns[c];})){field=value;++matches;}
-                    auto show=[](const pl::MetadataField& f){if(f.value)std::visit([](const auto& value){if constexpr(std::is_same_v<std::decay_t<decltype(value)>,double>)ImGui::Text("%.12g",value);else ImGui::TextUnformatted(value.c_str());},*f.value);else ImGui::TextUnformatted("--");};
-                    if(matches>1)ImGui::Text("%zu source segments",matches);else if(field)show(*field);
-                    if(matches && ImGui::IsItemHovered()){ImGui::BeginTooltip();for(const auto& [link,value]:fields)if(std::any_of(link->columns.begin(),link->columns.end(),[&](const auto& source){return source.id==columns[c];})){ImGui::Text("Rows %zu-%zu [%s]",link->firstRow+1,link->firstRow+link->rowCount,value->units.empty()?"Unknown":value->units.c_str());show(*value);ImGui::TextUnformatted(link->path.c_str());}ImGui::EndTooltip();}
+                    const auto value=pl::resolveTag(p,columns[c],key);const auto text=pl::tagText(value,true);
+                    if(value.state==pl::TagState::Conflict)ImGui::TextUnformatted("Conflict");
+                    else if(text.empty())ImGui::TextDisabled("--");
+                    else if(value.inherited)ImGui::TextDisabled("%s",text.c_str());else ImGui::TextUnformatted(text.c_str());
+                    if(ImGui::IsItemHovered()){ImGui::BeginTooltip();if(value.owner)ImGui::Text("From: %s",p.object(value.owner).name.c_str());for(const auto& candidate:value.field.candidates)ImGui::Text("%s: %s",candidate.rule.c_str(),candidate.location.c_str());ImGui::EndTooltip();}
                 }
             }
             const bool filtering = !sheet.filters.empty();
@@ -1751,13 +1745,7 @@ namespace SST::Prototypes::PlotLab
                     {
                         namespace widgets=sst::ui::widgets;
                         const auto groupName=source.group;
-                        auto metadata=source.metadata;bool hasTemperature=metadata.contains("T_K");
-                        bool metadataChanged=widgets::Checkbox("Temperature metadata",&hasTemperature);
-                        if(hasTemperature) {
-                            if(!metadata.contains("T_K"))metadata["T_K"]={300,"K"};
-                            metadataChanged|=widgets::Double("Temperature (K)",&metadata["T_K"].value,1,"%.6g","Explicit series metadata; Ctrl+click for exact value");
-                        } else metadata.erase("T_K");
-                        if(metadataChanged)Attempt([&]{doc.Execute(pl::setSeriesMetadata(p,plotId,std::move(metadata)));});
+                        if(ImGui::Button("Edit source tags...")){if(!tagPanel)tagPanel=CreateRef<TagPanel>(doc);tagPanel->Open(plotId);}
                         if(!groupName.empty() && ImGui::TreeNode("Group rules")) {
                             const auto& rulesByGroup=std::get<pl::Layer>(p.object(active).data).groupRules;
                             auto rules=rulesByGroup.contains(groupName)?rulesByGroup.at(groupName):pl::GroupRules{};bool changed=false;
@@ -1779,10 +1767,10 @@ namespace SST::Prototypes::PlotLab
                             for(std::size_t i=0;i<rules.symbols.size();++i){ImGui::PushID(static_cast<int>(i));int symbol=static_cast<int>(rules.symbols[i]);changed|=widgets::Combo("List symbol",&symbol,"None\0Circle\0Square\0Diamond\0Cross\0Plus\0Asterisk\0Up\0Down\0Left\0Right\0");rules.symbols[i]=static_cast<plot::Marker>(symbol);ImGui::PopID();}
                             count=static_cast<int>(rules.lines.size());if(widgets::Int("Line list (0 = own)",&count,1,0,256)){rules.lines.resize(std::clamp(count,0,256),plot::LineStyle::Solid);changed=true;}
                             for(std::size_t i=0;i<rules.lines.size();++i){ImGui::PushID(static_cast<int>(i));int line=static_cast<int>(rules.lines[i]);changed|=widgets::Combo("List line",&line,"Solid\0Dashed\0Dotted\0Dash dot\0");rules.lines[i]=static_cast<plot::LineStyle>(line);ImGui::PopID();}
-                            bool mapped=rules.metadata.has_value();if(widgets::Checkbox("Map Temperature to colour",&mapped)){rules.metadata=mapped?std::optional{pl::GroupMetadataColor{}}:std::nullopt;changed=true;}
+                            bool mapped=rules.metadata.has_value();if(widgets::Checkbox("Map tag to colour",&mapped)){if(mapped){pl::GroupMetadataColor mapping;const auto names=pl::tagNames(p,plotId);if(!names.empty()){mapping.key=names.front();mapping.unit=pl::resolveTag(p,plotId,mapping.key).field.units;}rules.metadata=mapping;}else rules.metadata.reset();changed=true;}
                             if(rules.metadata) {
                                 auto& mapping=*rules.metadata;
-                                changed|=widgets::Text("Metadata key",&mapping.key);changed|=widgets::Text("Metadata unit",&mapping.unit);changed|=widgets::Checkbox("Colourbar",&mapping.colorbar);
+                                if(widgets::BeginCombo("Tag",mapping.key.c_str())){for(const auto& key:pl::tagNames(p,plotId))if(ImGui::Selectable(key.c_str(),mapping.key==key)){mapping.key=key;mapping.unit=pl::resolveTag(p,plotId,key).field.units;changed=true;}widgets::EndCombo();}changed|=widgets::Text("Metadata unit",&mapping.unit);changed|=widgets::Checkbox("Colourbar",&mapping.colorbar);
                                 if(widgets::BeginCombo("Metadata palette",mapping.palette.c_str())){for(const auto* name:{"Viridis","Okabe-Ito","Default"})if(ImGui::Selectable(name,mapping.palette==name)){mapping.palette=name;changed=true;}for(const auto& [name,list]:plot::DefaultPlotDefaults().colorLists)if(name!="Viridis" && name!="Okabe-Ito" && name!="Default")if(ImGui::Selectable(name.c_str(),mapping.palette==name)){mapping.palette=name;changed=true;}widgets::EndCombo();}
                                 bool fixed=mapping.range.has_value();if(widgets::Checkbox("Fixed colour range",&fixed)){mapping.range=fixed?std::optional{std::array<double,2>{181,330}}:std::nullopt;changed=true;}
                                 if(mapping.range){changed|=widgets::Double("Minimum (metadata units)",&(*mapping.range)[0]);changed|=widgets::Double("Maximum (metadata units)",&(*mapping.range)[1]);}

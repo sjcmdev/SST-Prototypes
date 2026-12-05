@@ -158,7 +158,7 @@ for _, target in ipairs { "PlotLab", "PlotLabTests" } do
 end
 project "PlotLabTests"
     includedirs { _SST_ROOT .. "/Vendor/GLAD/generated/include", _SST_ROOT .. "/Vendor/GLFW/include" }
-    files { _SST_ROOT .. "/Prototypes/PlotLab/src/ProjectFiles.cpp" }
+    files { _SST_ROOT .. "/Prototypes/PlotLab/src/ProjectFiles.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/TagsYaml.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/TagPanel.cpp" }
     files { _SST_ROOT .. "/Prototypes/PlotLab/src/AnalysisJobs.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/AnalysisPanel.cpp",
         _SST_ROOT .. "/Prototypes/PlotLab/src/PlotTypesPanel.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/PlotWorkflow.cpp",
         _SST_ROOT .. "/Prototypes/PlotLab/src/PlotWorkflowPersistence.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/PlotWorkflowPython.cpp",

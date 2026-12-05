@@ -9394,15 +9394,6 @@
         {
             "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
             "rule": "python",
-            "line": 179,
-            "code": "result[\"import_metadata\"]=MetadataPython(sheet->importMetadata);result[\"analysis_outdated\"]=sheet->analysisOutdated;nb::list links;",
-            "sha256": "f5a67c0191a74f75b4149dd582d5973e9c0a5d5ad408dea84e7113fbd3036e14",
-            "count": 1,
-            "reason": "Python binding edge: named import prepare/refresh/apply/relink and JSON-compatible diff/source metadata; typed Engine operations run through Document::Execute. No C++ module serialization."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
             "line": 180,
             "code": "for(const auto& l:sheet->importLinks){nb::dict d;d[\"id\"]=l.id;d[\"path\"]=l.path;d[\"original_path\"]=l.originalPath;d[\"fingerprint\"]=l.fingerprint;d[\"profile_fingerprint\"]=l.recipeFingerprint;d[\"block_id\"]=l.block;d[\"first_row\"]=l.firstRow;d[\"row_count\"]=l.rowCount;d[\"metadata\"]=MetadataPython(l.metadata);nb::list columns;for(const auto& c:l.columns)columns.append(c.id);d[\"columns\"]=columns;links.append(d);}result[\"import_sources\"]=links;",
             "sha256": "f98dfb2ef1d93d3734a067b76c23a62d73cb136cd0d49eb44ad21bfc644110f6",
@@ -9678,6 +9669,46 @@
             "code": "if(!project.importProfiles.empty())source+=\"project['import_profiles'] = \"+SST::PythonSource::Literal(Json::parse(WriteImportProfiles(project.importProfiles)))+\"\\n\";",
             "sha256": "6ab9694d9979300664a6f62912b9ab6a3dcba07bdbbaa67824e72586b158f063",
             "reason": "Python source export edge: preserve the legacy named-instrument-profile file representation in the generated Python project input; never called for native publication."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/TagsYaml.cpp",
+            "rule": "text-yaml",
+            "line": 17,
+            "code": "void Keys(const YAML::Node& node,std::initializer_list<std::string_view> allowed) {",
+            "sha256": "1895d1c197929c0b2f496e960439fef4183648422a368c91f19de7e34813c820",
+            "reason": "pltag1 tags.yaml disk edge only: parses/emits one explicitly previewed file; engine, jobs and UI exchange typed TagEdit/TagsPreview."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/TagsYaml.cpp",
+            "rule": "text-yaml",
+            "line": 25,
+            "code": "pl::MetadataValue Value(const YAML::Node& node,std::string& unit) {",
+            "sha256": "fb15dc4ebd9ff85b6425a442394e7ea3522bb4398b8cf293612b4dc5f4b45abc",
+            "reason": "pltag1 tags.yaml disk edge only: parses/emits one explicitly previewed file; engine, jobs and UI exchange typed TagEdit/TagsPreview."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/TagsYaml.cpp",
+            "rule": "text-yaml",
+            "line": 41,
+            "code": "void EmitValue(YAML::Emitter& out,const pl::MetadataValue& value) {",
+            "sha256": "4a223efa87f3d3017465675523d21d6e08e7e5b4ca1dcd743d04dcd59409f12f",
+            "reason": "pltag1 tags.yaml disk edge only: parses/emits one explicitly previewed file; engine, jobs and UI exchange typed TagEdit/TagsPreview."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/TagsYaml.cpp",
+            "rule": "text-yaml",
+            "line": 99,
+            "code": "YAML::Emitter out;out.SetDoublePrecision(17);out<<YAML::BeginMap<<YAML::Key<<\"define\"<<YAML::Value<<YAML::BeginMap;",
+            "sha256": "765015ac95e6e09c590c22656ff0b5283767e5eff5ec89c57025012afe63eecb",
+            "reason": "pltag1 tags.yaml disk edge only: parses/emits one explicitly previewed file; engine, jobs and UI exchange typed TagEdit/TagsPreview."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+            "rule": "python",
+            "line": 180,
+            "code": "result[\"import_metadata\"]=MetadataPython(sheet->importLinks.size()==1?sheet->importLinks.front().metadata:o.tags);result[\"analysis_outdated\"]=sheet->analysisOutdated;nb::list links;",
+            "sha256": "2acbb1ac06bc9ec8c6febefe2436d21c97c5f0b61441bebb8518170f087fc53b",
+            "reason": "pltag1 nanobind output edge: converts the existing source MetadataField vector directly to Python objects; no text round trip."
         }
     ],
     "known-debt": [

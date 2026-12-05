@@ -2,6 +2,7 @@
 #include "PlotLabDocument.hpp"
 #include "PlotPythonHistory.hpp"
 #include "WorksheetPython.hpp"
+#include "TagsPython.hpp"
 #include "PlotWorkflow.hpp"
 #include "ProjectFiles.hpp"
 #include <sst/plotlab/AnalysisPublication.hpp>
@@ -36,6 +37,7 @@ namespace SST::Prototypes::PlotLab
         public:
             std::unique_ptr<pl::Project> snapshot;
             pl::DataRequest request;
+            std::optional<pl::TagEdit> tagEdit;
             std::optional<pl::Operation> operation;
             Ref<pl::Project> base;
             std::uint64_t revision = 0;
@@ -47,7 +49,7 @@ namespace SST::Prototypes::PlotLab
                 // shortcut: published jobs need a fresh owner-thread snapshot; resubmit commands before supporting Core Retry.
                 if(!snapshot) throw std::invalid_argument("Resubmit the worksheet command to retry with a fresh snapshot");
                 const auto start=std::chrono::steady_clock::now();
-                operation=snapshot->dataOperation(request);
+                operation=tagEdit?pl::editTags(*snapshot,*tagEdit):snapshot->dataOperation(request);
                 snapshot->prepareOperation(*operation);
                 elapsedMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
                 context.ThrowIfCancellationRequested();context.SetProgress(1,1);
@@ -661,11 +663,11 @@ namespace SST::Prototypes::PlotLab
             if(status->status!=JobStatus::Completed) throw std::runtime_error(status->errorMessage);
             if(project!=work->base || project->revision()!=work->revision) throw std::runtime_error("Project changed while data job was running; retry operation");
             std::vector<pl::Id> created;
-            const auto parent=project->object(work->request.worksheet).parent;
+            const auto parent=work->tagEdit?project->root():project->object(work->request.worksheet).parent;
             const auto before=project->children(parent);
             project->acceptOperationSnapshot(*work->snapshot);
             Execute(std::move(*work->operation));
-            if(work->request.action==pl::DataAction::Sort && work->request.keys.size()==1 && !work->request.columnOnly) {
+            if(!work->tagEdit && work->request.action==pl::DataAction::Sort && work->request.keys.size()==1 && !work->request.columnOnly) {
                 const auto [column,descending]=work->request.keys.front();RecordPython("project.by_id("+std::to_string(work->request.worksheet)+").sort(project.by_id("+std::to_string(column)+"), descending="+(descending?"True":"False")+")");
             }
             for(auto id:project->children(parent)) if(std::find(before.begin(),before.end(),id)==before.end()) created.push_back(id);
@@ -687,6 +689,17 @@ namespace SST::Prototypes::PlotLab
         dataWork=work;dataResult={};dataJob=dataJobs->Submit(work);
         if(!dataJob){dataWork.reset();throw std::runtime_error("Could not submit data job");}
         if(!wait)return {DataState::Running,dataJob};
+        while(dataJob){PollDataOperation();if(dataJob)std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        return dataResult;
+    }
+    DataResult Document::TagCommand(pl::TagEdit edit,bool wait) {
+        PollDataOperation();if(dataJob)throw std::invalid_argument("A data operation is running");
+        if(!dataJobs){dataJobs=CreateRef<JobSystem>(bus,1);ownsDataJobs=true;}
+        auto work=CreateRef<DataJob>();work->snapshot=project->operationSnapshot();work->base=project;work->revision=project->revision();work->tagEdit=std::move(edit);
+        dataWork=work;dataResult={};dataJob=importContext?importContext->SubmitJob(work):dataJobs->Submit(work);
+        if(!dataJob){dataWork.reset();throw std::runtime_error("Could not submit tag job");}
+        if(!wait)return {DataState::Running,dataJob};
+        if(importContext)(void)importContext->WaitForJob(dataJob);
         while(dataJob){PollDataOperation();if(dataJob)std::this_thread::sleep_for(std::chrono::milliseconds(1));}
         return dataResult;
     }
@@ -822,6 +835,7 @@ NB_MODULE(_sst_plotlab, module)
     auto session=nanobind::class_<Document>(module, "WorksheetSession");
     PythonBinding::BindWorksheetRuntime(module,session);
     PythonBinding::BindPlotWorkflow(module,session);
+    PythonBinding::BindTags(session);
     session
         .def("__init__", [](Document* self) {
             new (self) Document(CreateRef<CommandRegistry>(), CreateRef<UndoStack>(), CreateRef<EventBus>());

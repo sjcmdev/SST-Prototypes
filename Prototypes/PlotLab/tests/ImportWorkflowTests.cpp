@@ -69,7 +69,7 @@ TEST_F(ImportWorkflowTest, HzbSixteenFilesAllValuesMetadataAndOneWorkbook) {
     EXPECT_EQ(cells,14448u);EXPECT_EQ(temperatures,(std::set<int>{181,191,201,209,217,227,237,247,257,267,277,286,296,306,321,330}));
     doc.CommitImport(p);auto r=doc.WaitImport();ASSERT_NE(r->items[0].workbook,0u);const auto book=r->items[0].workbook;EXPECT_EQ(doc.project->children(book).size(),16u);EXPECT_EQ(doc.project->children(doc.project->root()).size(),1u);EXPECT_EQ(undo->GetUndoDepth(),1u);
     ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->objects().size(),1u);ASSERT_TRUE(undo->Redo());EXPECT_EQ(doc.project->children(book).size(),16u);
-    const auto projectFile=folder/"hzb.plotlab";doc.Save(projectFile);doc.Open(projectFile);EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(r->items[0].worksheet).data).importMetadata,p->items[0].plan->table->metadata);EXPECT_EQ(doc.ImportRecipeHistory().size(),1u);
+    const auto projectFile=folder/"hzb.plotlab";doc.Save(projectFile);doc.Open(projectFile);EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(r->items[0].worksheet).data).importLinks.front().metadata,p->items[0].plan->table->metadata);EXPECT_EQ(doc.ImportRecipeHistory().size(),1u);
 }
 TEST_F(ImportWorkflowTest, ProfileRoundTripKeepsVersionRulesResolutionsAndUnknownUnits) {
     auto r=pl::hzbImportRecipe();r.name="User HZB";r.version="7";r.resolutions.push_back({"sample.dat","temperature","hzb.temperature","Reviewed filename",{}});

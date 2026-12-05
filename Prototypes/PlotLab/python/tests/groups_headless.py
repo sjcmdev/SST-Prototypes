@@ -32,7 +32,7 @@ assert s.edit_plot(layer,dict(action='visibility',series_ids=[ids[-1]],visible=F
 assert {row['series_id']:row['color'] for row in s.group_command(layer,dict(action='state'))['result']['series']}==before
 assert s.group_command(layer,dict(action='overrides',series_id=ids[1],overrides=dict(color=[0,1,0,1],symbol='diamond')))['ok']
 bad=s.group_command(layer,dict(action='metadata',series_id=ids[1],metadata={'T_K':{'value':220,'unit':'C'}}))
-assert not bad['ok'] and bad['error']['code']=='plot.group.metadata.unit'
+assert bad['ok']  # unknown units remain stored; only their numeric mapping is unavailable
 json.dumps(s.group_command(layer,dict(action='state')),allow_nan=False)
 path=root/'groups.plotlab';s._session.save(str(path));restored=WorksheetSession();restored._session.open(str(path))
 assert restored.group_command(layer,dict(action='state'))==s.group_command(layer,dict(action='state'))
@@ -40,14 +40,16 @@ template=root/'groups.plottemplate';assert s.save_graph_template(graph,template)
 target=s.sheets.new('Remapped IV(T)')
 target.add_column('Voltage',[-.5,0,.5],units='V',role='X')
 for i in reversed(range(16)):
-    target.add_column(f'I{i}',[i+10,i+11,i+12],units='A',role='Y')
+    target.add_column(f'I{i}',[i+10,i+11,i+12],units='A',role='Y').set_tag('T_K',700+10*i,unit='K')
 batch=s.template_batch(template,[dict(worksheet_id=target.id,destination=str(root/'remapped.svg'))],format='svg')
 assert batch['ok'] and batch['result']['valid'] and not batch['result']['status']['errors'],batch
 remapped=batch['result']['status']['graph_ids'][0]
 objects=s.command(dict(action='snapshot'))['result']['objects']
 remapped_layer=next(o['id'] for o in objects if o['parent']==remapped)
 remapped_state=s.group_command(remapped_layer,dict(action='state'))['result']
-assert remapped_state['rules']==state['rules'] and remapped_state['colorbars']==state['colorbars']
+assert remapped_state['rules']==state['rules']
+assert remapped_state['colorbars'][0]['minimum_metadata_units']==700
+assert remapped_state['colorbars'][0]['maximum_metadata_units']==850
 assert len(remapped_state['series'])==16
 for fmt in ('png','svg','pdf'):
     response=s.export_figure(graph,root/f'groups.{fmt}',fmt)

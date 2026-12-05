@@ -1,3 +1,4 @@
+#include "TagPanel.hpp"
 #pragma once
 #include <sst/ui/Plot/Editor.hpp>
 #include "Core/JobSystem/JobSystem.hpp"
@@ -107,6 +108,7 @@ namespace SST::Prototypes::PlotLab
         ImGuiID explorerDock = 0, contentDock = 0, objectDock = 0, plotToolbarDock = 0;
         bool objectManagerOpen = true, plotToolbarOpen = true;
         pl::Id objectGraph = 0;
+        Ref<TagPanel> tagPanel;
         void ObjectManager();
         void PlotToolbar();
         const char* PlotTypeDisabledReason(plot::SeriesKind) const;

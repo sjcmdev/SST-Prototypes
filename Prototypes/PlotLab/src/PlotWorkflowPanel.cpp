@@ -70,7 +70,7 @@ void PlotWorkflowPanel::Templates() {
             ImGui::Text("Template: %s (v%u)",graphTemplate->name.c_str(),graphTemplate->version());
             if(ImGui::Button("Save template..."))Attempt([&]{if(auto path=SaveFileDialog({"Graph template","plottemplate"},"graph.plottemplate"))pl::saveGraphTemplate(*graphTemplate,path->Native());});
             if(w::Combo("Export format",&batchFormat,"PNG\0JPEG\0SVG\0PDF\0EPS\0"))invalidate();
-            if(w::Text("Name pattern",&batchNamePattern,0,"{book}, {sheet} and explicit metadata, e.g. {book}_{T}K; T also accepts T_K. Missing or ambiguous metadata requires correction."))invalidate();
+            if(w::Text("Name pattern",&batchNamePattern,0,"{book}, {sheet} and any {tag name}. Values come from the source tag resolver; missing or conflicting tags require correction."))invalidate();
             if(w::Double("Width [mm]",&batchWidthMm,.5f) | w::Double("Height [mm]",&batchHeightMm,.5f))invalidate();
             if(ImGui::Button("Output directory..."))Attempt([&]{if(auto path=SaveFileDialog({"Choose a filename in output directory","png"},"batch.png")){outputDirectory=path->Native().parent_path();invalidate();}});
             if(!outputDirectory.empty())ImGui::TextWrapped("Output: %s",Path(outputDirectory).Utf8().c_str());

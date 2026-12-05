@@ -84,6 +84,8 @@ void ImportPanel::Render() {
     MeasurementImportPanel panel;
     if(!panel.Begin()){ImGui::PopID();ImGui::End();return;}
     try {
+    if(ImGui::Button("Tags / tags.yaml...")) {state.selected=placement.worksheet?placement.worksheet:doc.project->root();const auto result=doc.commands->Execute(CommandID{"plotlab.ui.tags"});if(!result)message=result.Error().technicalDetails;}
+
         if(ImGui::CollapsingHeader("Linked sources",ImGuiTreeNodeFlags_DefaultOpen)) {
             if(widgets::BeginCombo("Re-import source",refreshSheet?doc.project->object(refreshSheet).name.c_str():"Select saved source",0,"Refresh previews a diff using the saved profile; Apply is manual.")) {
             for(const auto& [id,object]:doc.project->objects())if(const auto* sheet=std::get_if<pl::Worksheet>(&object->data))for(const auto& link:sheet->importLinks) {
