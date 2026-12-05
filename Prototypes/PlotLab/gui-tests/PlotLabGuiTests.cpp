@@ -199,6 +199,29 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             ctx->PopupCloseAll();ctx->Yield(2);
         };
     };
+    add("REC-01_CandidatesConfirmationUndoThemes",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto root=GuiTests::EvidenceDirectory()/"recognition-input";std::filesystem::create_directories(root);
+        std::ofstream(root/"source.dat")<<"U\tI\nV\tA\n1\t.1\n2\t.1\n3\t.1\n4\t.08\n";
+        doc.importUi.recipe={};GuiTests::SetFileDialogAnswers({Path(root)});ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(5);
+        IM_CHECK_EQ(preview->items[0].plan->measurement.selected,"iv");IM_CHECK(!preview->items[0].plan->ready());IM_CHECK_EQ(doc.undo->GetUndoDepth(),0u);
+        ctx->ItemClick(Item(ctx,"Recognition evidence"));ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"REC-01-dark-candidates.png");
+        ctx->ItemClick(Item(ctx,"Confirm processing"));ctx->Yield(30);preview=doc.WaitImport();ctx->Yield(4);IM_CHECK(preview->items[0].plan->ready());
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->ScrollToItemY(Item(ctx,"Confirm processing"));ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"REC-01-light-confirmed.png");
+        ctx->ItemClick(Item(ctx,"Validate All"));ctx->Yield(3);doc.WaitImport();ctx->Yield(4);ctx->ItemClick(Item(ctx,"Import selected files"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(4);
+        IM_CHECK_NE(result->items[0].worksheet,0u);IM_CHECK_EQ(doc.undo->GetUndoDepth(),1u);IM_CHECK(doc.undo->Undo());IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK(doc.undo->Redo());
+        ImGui::GetStyle()=style;IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("REC-02_ContradictionGenericGroupThemes",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto root=GuiTests::EvidenceDirectory()/"contradiction-input";std::filesystem::create_directories(root);
+        for(const auto* name:{"one.dat","two.dat"})std::ofstream(root/name)<<"Frequency [Hz]\tCapacitance [F]\tConductance [S]\n.5\t1e16\t-1\n.4\t2e16\t-.9\n";
+        doc.importUi.recipe={};GuiTests::SetFileDialogAnswers({Path(root)});ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(5);
+        for(const auto& item:preview->items)IM_CHECK(item.plan->measurement.selected.empty());
+        ctx->ItemClick(Item(ctx,"Recognition evidence"));ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"REC-02-dark-contradiction.png");
+        ctx->ItemClick(Item(ctx,"Group profile"));ctx->Yield(2);ctx->ItemClick("//**/Generic Table");ctx->Yield(30);preview=doc.WaitImport();ctx->Yield(5);
+        for(const auto& item:preview->items){IM_CHECK_EQ(item.plan->measurement.selected,"generic");IM_CHECK(item.plan->ready());}
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"REC-02-light-generic.png");ImGui::GetStyle()=style;
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("TAGF-01_FolderTreePreviewUndoThemes",false,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;const auto root=GuiTests::EvidenceDirectory()/"folder-input";
         std::filesystem::create_directories(root/"after");std::filesystem::create_directories(root/"empty");
