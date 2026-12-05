@@ -75,7 +75,7 @@ TEST_F(TagsTest, YamlPreviewExplicitApplyManualWinsSaveAndAtomicErrors) {
     ASSERT_FALSE(doc.TagCommand(preview.edit).error);EXPECT_EQ(std::get<double>(*pl::resolveTag(p,curve,"Thermal reading").field.value),310);
     const auto revision=p.revision();EXPECT_THROW(PreviewTagsYaml(p,folder,file("bad.yaml","tags: {Review: maybe}\n")),std::invalid_argument);EXPECT_EQ(p.revision(),revision);
     EXPECT_THROW(PreviewTagsYaml(p,folder,file("duplicate.yaml","tags: {x: 1, x: 2}\n")),std::invalid_argument);EXPECT_EQ(p.revision(),revision);
-    EXPECT_THROW(PreviewTagsYaml(p,folder,file("unsupported.yaml","files: {}\n")),std::invalid_argument);
+    EXPECT_THROW(PreviewTagsYaml(p,folder,file("unsupported.yaml","unknown_rules: {}\n")),std::invalid_argument);
 }
 TEST_F(TagsTest, SourceSegmentsStayDistinctAndManualSurvivesReimport) {
     auto object=p.object(sheet);auto& s=std::get<pl::Worksheet>(object.data);s.importLinks.clear();

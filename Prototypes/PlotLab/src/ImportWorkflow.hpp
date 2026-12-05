@@ -4,7 +4,7 @@
 
 namespace SST::Prototypes::PlotLab {
 namespace pl = sst::plotlab;
-using ImportRequest = MeasurementImportRequest;
+struct ImportRequest : MeasurementImportRequest {std::vector<std::filesystem::path> folderRoots;};
 using ImportItemResult = MeasurementImportItem;
 struct ImportResult {
     JobId job = 0;
@@ -13,6 +13,7 @@ struct ImportResult {
     pl::Id project = 0;
     std::uint64_t revision = 0, generation = 0;
     std::vector<ImportItemResult> items;
+    std::vector<std::filesystem::path> folderRoots;
     pl::ImportPlacement placement;
     pl::Id refreshWorksheet = 0, refreshSource = 0;
 };

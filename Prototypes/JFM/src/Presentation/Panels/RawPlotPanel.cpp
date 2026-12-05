@@ -960,7 +960,7 @@ namespace SST::Prototypes::JFM
                         const auto members=area.document->project.children(area.document->layer);
                         if(std::all_of(group.characteristicIds.begin(),group.characteristicIds.end(),[&](auto id){return records.at(id).info.temperatureK.has_value();}) &&
                             std::all_of(members.begin(),members.end(),[&](auto id){const auto& source=std::get<sst::plotlab::Plot>(area.document->project.object(id).data);return source.group!=group.key || source.metadata.contains("T_K");}))
-                            rules.metadata=sst::plotlab::GroupMetadataColor{};
+                            rules.metadata=sst::plotlab::GroupMetadataColor{"T_K","K"};
                         sst::plotlab::setGroupRules(area.document->project,area.document->layer,group.key,rules).apply(area.document->project);
                         std::vector<sst::plotlab::Object> migrated;
                         for(const auto plot:members)if(area.sourceCharacteristics.contains(plot)) {
