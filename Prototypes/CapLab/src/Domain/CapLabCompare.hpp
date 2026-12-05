@@ -135,23 +135,23 @@ inline void BuildCompareGraph(Project &p, const Json &request, const std::option
         const auto id=value.get<pl::Id>();
         if (!seen.insert(id).second) throw std::runtime_error("Duplicate measurement_id.");
         const auto m=AnalysisMeasurement(p,id);
-        record["inputs"].push_back(m.metadata);snapshots.push_back(m);
+        record["inputs"].push_back(MeasurementMetadataJson(m.metadata));snapshots.push_back(m);
         auto column=[&](const char *name) {
-            const auto names=m.metadata.at("names").get<std::vector<std::string>>();
+            const auto names=m.metadata.names;
             const auto it=std::find(names.begin(),names.end(),name);
             if (it==names.end()) throw std::runtime_error(std::string("Selected measurement lacks ")+name+"; use an existing analysis graph for derived results.");
             return *m.columns.at(std::distance(names.begin(),it));
         };
         std::vector<double> x,y;
-        const std::string kind=m.metadata.at("kind");
+        const std::string kind=m.metadata.kind;
         if (type=="C-V" || type=="Mott-Schottky" || type=="N_CV(W)" || type=="N_DLCP(W)") {
             if (kind!="CVSweep" && kind!="DLCPProfile" && kind!="CV-derived") throw std::runtime_error("Select a CV sweep or imported profile.");
             if (type=="C-V") {x=column("V"); y=column(kind=="CVSweep" ? "C" : "C0"); axes("Voltage (V)","Capacitance (F)");}
             else if (type=="Mott-Schottky") {
                 x=column("V");
                 if (kind=="CVSweep") {
-                    if (m.metadata.at("area_m2").is_null()) throw std::runtime_error("Mott-Schottky requires sample area_m2.");
-                    y=column("C"); const double area=m.metadata.at("area_m2");
+                    if (!m.metadata.area_m2) throw std::runtime_error("Mott-Schottky requires sample area_m2.");
+                    y=column("C"); const double area=*m.metadata.area_m2;
                     for (auto &v:y) v=v!=0 ? area*area/(v*v) : std::numeric_limits<double>::quiet_NaN();
                 } else y=column("A2_C02");
                 axes("Voltage (V)","A2/C2 (m4/F2)");
@@ -163,16 +163,16 @@ inline void BuildCompareGraph(Project &p, const Json &request, const std::option
         } else {
             if (kind!="FrequencySweep") throw std::runtime_error("Select a frequency sweep.");
             const auto f=column("f");
-            if (type=="C-f" && m.metadata.at("variant")!="ReZ_ImZ") {x=f; y=column("C"); axes("Frequency (Hz)","Capacitance (F)",true);}
+            if (type=="C-f" && m.metadata.variant!="ReZ_ImZ") {x=f; y=column("C"); axes("Frequency (Hz)","Capacitance (F)",true);}
             else {
                 std::vector<std::complex<double>> z;
-                if (m.metadata.at("variant")=="ReZ_ImZ") {
+                if (m.metadata.variant=="ReZ_ImZ") {
                     auto re=column("ReZ"),im=column("ImZ");
                     for (std::size_t i=0;i<f.size();++i) z.emplace_back(re[i],im[i]);
                 } else {
-                    auto c=column("C"),g=m.metadata.at("variant")=="Cp_Rp" ? column("Rp") : column("G");
+                    auto c=column("C"),g=m.metadata.variant=="Cp_Rp" ? column("Rp") : column("G");
                     for (std::size_t i=0;i<f.size();++i) {
-                        if (m.metadata.at("variant")=="Cp_Rp") g[i]=sst::physics::parallelConductance(g[i]);
+                        if (m.metadata.variant=="Cp_Rp") g[i]=sst::physics::parallelConductance(g[i]);
                         z.push_back(sst::physics::reciprocalImmittance(sst::physics::parallelAdmittance(f[i],c[i],g[i])));
                     }
                 }
@@ -193,7 +193,7 @@ inline void BuildCompareGraph(Project &p, const Json &request, const std::option
             }
         }
         AnalysisCurveData curve;curve.x=std::move(x);curve.y=std::move(y);
-        append(m.metadata.at("sample_id"),m.metadata.value("temperature_K",Json(nullptr)),id,std::move(curve),type);
+        append(m.metadata.sample_id,m.metadata.temperature_K,id,std::move(curve),type);
     }
     Json sourceGraphs=request.value("graph_ids",Json::array());
     seen.clear();

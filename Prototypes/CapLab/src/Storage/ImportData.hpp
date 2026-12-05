@@ -1,5 +1,6 @@
 #pragma once
 #include <nlohmann/json.hpp>
+#include "IO/MeasurementMetadataJson.hpp"
 #include "Storage/ImportOptions.hpp"
 #include "IO/ImportOptionsJson.hpp"
 #include "IO/SampleMetadataJson.hpp"
@@ -17,7 +18,7 @@ namespace SST::Prototypes::CapLab {
 struct ImportedMeasurement {
     ImportedMeasurement() = default;
     ImportedMeasurement(nlohmann::json);
-    nlohmann::json metadata;
+    MeasurementMetadata metadata;
     std::shared_ptr<const SourceColumnData> sourceColumns;
     std::optional<MeasurementImportOptions> parserOptions;
     std::vector<sst::plotlab::MetadataField> metadataFields;
@@ -72,7 +73,7 @@ inline ImportedMeasurement ImportMeasurementFromJson(nlohmann::json value) {
         for(const auto& v:column)numbers.push_back(v.is_null()?std::numeric_limits<double>::quiet_NaN():v.get<double>());
         result.columns.push_back(std::make_shared<const std::vector<double>>(std::move(numbers)));
     }
-    value.erase("columns");result.metadata=std::move(value);return result;
+    value.erase("columns");result.metadata=MeasurementMetadataFromJson(value);return result;
 }
 inline ImportData ImportDataFromJson(nlohmann::json value) {
     ImportData result;
@@ -93,7 +94,7 @@ inline ImportData ImportDataFromJson(nlohmann::json value) {
 inline ImportedMeasurement::ImportedMeasurement(nlohmann::json value) : ImportedMeasurement(ImportMeasurementFromJson(std::move(value))) {}
 inline ImportData::ImportData(nlohmann::json value) : ImportData(ImportDataFromJson(std::move(value))) {}
 inline nlohmann::json ImportMeasurementJson(const ImportedMeasurement& value) {
-    auto result=value.metadata;if(value.parserOptions)result["parser_options"]=ImportOptionsJson(*value.parserOptions);if(!value.metadataFields.empty())result["shared_metadata"]=sst::plotlab::edges::metadataJson(value.metadataFields);result["columns"]=nlohmann::json::array();
+    auto result=MeasurementMetadataJson(value.metadata);if(value.parserOptions)result["parser_options"]=ImportOptionsJson(*value.parserOptions);if(!value.metadataFields.empty())result["shared_metadata"]=sst::plotlab::edges::metadataJson(value.metadataFields);result["columns"]=nlohmann::json::array();
     WriteSourceColumns(result,value.sourceColumns);
     for(const auto& column:value.columns) {
         auto numbers=nlohmann::json::array();for(double n:*column)numbers.push_back(std::isfinite(n)?nlohmann::json(n):nlohmann::json(nullptr));

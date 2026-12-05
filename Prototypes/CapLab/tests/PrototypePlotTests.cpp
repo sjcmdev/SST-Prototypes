@@ -29,10 +29,10 @@ TEST(CapLabPlot, SelectionLabelsUseNamesAndEmptyHints) {
     p.samples.front().name="Renamed sample";
     EXPECT_EQ(SelectionLabel(p,p.sweeps.front().id),"cf_100K_7, T = 100.0 K");
     const auto measurement=p.engine->reserveId(), defect=p.engine->reserveId();
-    p.measurements.push_back({{"id",measurement},{"metadata",{{"source","lab_cv.dat"},{"temperature_K",300.0}}}});
+    p.measurements.push_back(MakeMeasurement(measurement,0,{},MeasurementMetadataFromJson(Json{{"source","lab_cv.dat"},{"temperature_K",300.0}})));
     p.defects.push_back({{"id",defect},{"name","E1"}});
     EXPECT_EQ(SelectionLabel(p,measurement),"lab_cv, T = 300.0 K");
-    p.measurements[0]["metadata"]["temperature_K"]=nullptr;
+    p.measurements[0].metadata.temperature_K.reset();
     EXPECT_EQ(SelectionLabel(p,measurement),"lab_cv");
     EXPECT_EQ(SelectionLabel(p,defect),"E1");
     EXPECT_EQ(SelectionLabel(p,0),"none — select");

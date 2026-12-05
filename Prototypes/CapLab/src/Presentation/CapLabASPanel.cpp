@@ -30,8 +30,8 @@ void CapLabPrototypePanel::RenderAS() {
     sst::ui::widgets::Text("Defect name", name, sizeof(name));
     if (ImGui::Button("Create defect")) {edit({{"action","create"},{"sample_id",sample},{"name",name}}); return;}
     if (sst::ui::widgets::BeginCombo("AS measurement", SelectionLabel(p,measurement).c_str())) {
-        for (const auto &m : p.measurements) if (m.at("sample_id")==sample && m.at("metadata").at("kind")=="FrequencySweep") {
-            const auto id=m.at("id").get<pl::Id>();
+        for (const auto &m : p.measurements) if (m.sample_id==sample && m.metadata.kind=="FrequencySweep") {
+            const auto id=m.id;
             if (ImGui::Selectable((SelectionLabel(p,id)+"##"+std::to_string(id)).c_str(),measurement==id)) SelectObject("measurement",id);
         }
         for (const auto &m : p.sweeps) if (m.sample_id==sample)
@@ -42,7 +42,7 @@ void CapLabPrototypePanel::RenderAS() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sample index; derivative uses ln f.");
     if (smoothing) {sst::ui::widgets::Int("Smoothing window (odd)", &window); sst::ui::widgets::Int("Smoothing degree", &degree);}
     const bool calculate=ImGui::Button("Preview AS derivative / candidates");
-    if (measurement && AnalysisMeasurement(p,measurement).metadata.at("kind")=="FrequencySweep" && (state->Document().selectionKind!="defect" || calculate)) PreviewAfterEdit(Json{{"type","AS"},{"measurement_id",measurement},
+    if (measurement && AnalysisMeasurement(p,measurement).metadata.kind=="FrequencySweep" && (state->Document().selectionKind!="defect" || calculate)) PreviewAfterEdit(Json{{"type","AS"},{"measurement_id",measurement},
         {"smoothing",smoothing ? Json{{"method","Savitzky-Golay"},{"window",window},{"degree",degree}} : Json{{"method","none"}}}},calculate);
     if (sst::ui::widgets::BeginCombo("Active defect", SelectionLabel(p,selectedDefect,"no defects yet").c_str())) {
         for (const auto &d : p.defects) if (d.at("sample_id")==sample)

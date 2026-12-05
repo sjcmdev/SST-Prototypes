@@ -1506,15 +1506,6 @@
             "reason": "Human-readable circuit/project tree label; no data roundtrip."
         },
         {
-            "file": "Prototypes/CapLab/src/Domain/CapLabSourceOperations.hpp",
-            "rule": "text-json",
-            "line": 85,
-            "code": "if (!temperature.is_null()) name+=\", T = \"+temperature.dump()+\" K\";",
-            "sha256": "4fb3e490522a842f6020f2c706787db6e42ae53eded884a7046989d7a43cf205",
-            "count": 1,
-            "reason": "Import profile text editing at source-file boundary."
-        },
-        {
             "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
             "rule": "text-json",
             "line": 69,
@@ -4550,15 +4541,6 @@
         {
             "file": "Prototypes/CapLab/src/Domain/CapLabIS.cpp",
             "rule": "text-json",
-            "line": 252,
-            "code": "auto curve=ISCurve(result.plots[i].name,\"measured / \"+m.metadata.at(\"id\").dump()+\" / T=\"+m.metadata.value(\"temperature_K\",Json(nullptr)).dump()+\" K / bias=\"+m.metadata.value(\"bias_V\",Json(nullptr)).dump()+\" V\",f,re,im,false);",
-            "sha256": "605a2b779c1b5b45aec4c13676614544b8570ac28dce5367f0fe87948032a128",
-            "count": 3,
-            "reason": "Display-only plot labels and user-facing diagnostic text; no serialization is consumed by another C++ module."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Domain/CapLabIS.cpp",
-            "rule": "text-json",
             "line": 349,
             "code": "throw std::runtime_error(\"Invalid initial simulation/measurement: \"+initial.record.at(\"diagnostics\").dump());",
             "sha256": "25bc726e52970ba60b59be135ff82122575dc3049fc5327362354320ae88fbe8",
@@ -4573,33 +4555,6 @@
             "sha256": "7614ce56863a8049f8e78c9c26f891499163edd370fd52123e224b4681a4c993",
             "count": 1,
             "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabISPanel.cpp",
-            "rule": "text-json",
-            "line": 108,
-            "code": "const auto label=std::to_string(id)+\" / \"+m.metadata.at(\"temperature_K\").dump()+\" K\";",
-            "sha256": "a6c49dc94cb874981eef16bbe1232d2bbd5173aec96bc4ec5a3dc06cabd17c42",
-            "count": 1,
-            "reason": "Display-only scalar temperature/bias labels; no data transport or parsing."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabISPanel.cpp",
-            "rule": "text-json",
-            "line": 121,
-            "code": "} else ImGui::Text(\"Measured temperature: %s K\",m.metadata.at(\"temperature_K\").dump().c_str());",
-            "sha256": "f0b72321bcc2587cdbed74e592ed118f666e0f13146fef4338c98f71483efee2",
-            "count": 1,
-            "reason": "Display-only scalar temperature/bias labels; no data transport or parsing."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabISPanel.cpp",
-            "rule": "text-json",
-            "line": 125,
-            "code": "} else ImGui::Text(\"Measured bias: %s V\",m.metadata.at(\"bias_V\").dump().c_str());",
-            "sha256": "00d762b1fa2a4a7a6ff3a38e0008a59f29aecf05bd022431c39afc05434e4127",
-            "count": 1,
-            "reason": "Display-only scalar temperature/bias labels; no data transport or parsing."
         },
         {
             "file": "Prototypes/PlotLab/src/PlotLabDocument.cpp",
@@ -9382,6 +9337,718 @@
             "code": "auto integer=nb::steal<nb::object>(PyNumber_Index(value.ptr()));",
             "sha256": "b30d1f71fdeabc268b0792af920994b997a3752c369e2268187a2f29d63090ab",
             "reason": "Binding-only CPython index protocol accepts NumPy integer scalars without text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 10,
+            "code": "inline nb::object ExtensionPython(const ImportExtensionValue& value) {",
+            "sha256": "5c93ae8445069c48b8f0d9fdd13cc642de397a159e4a3442a08e000fff4a5dd5",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 11,
+            "code": "return std::visit([](const auto& v)->nb::object {",
+            "sha256": "45122c0c25b643dc937b429ff9edf9ad2f6e98e8ba28dc47244cc4dd6f2c935d",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 13,
+            "code": "if constexpr(std::is_same_v<T,std::monostate>)return nb::none();",
+            "sha256": "cce17d42fc7fcb283a0211099012d0d2fab26a8ac1a895dbd43060e69486ade4",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 14,
+            "code": "else if constexpr(std::is_same_v<T,ImportExtensionValue::Array>){nb::list out;for(const auto& item:v)out.append(ExtensionPython(item));return out;}",
+            "sha256": "bd027b042e5f164876b581adc08d2a9472f3443487a4b5e9e9f6b5ad3b7a9dec",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 15,
+            "code": "else if constexpr(std::is_same_v<T,ImportExtensionValue::Object>){nb::dict out;for(const auto& [key,item]:v)out[nb::cast(key)]=ExtensionPython(item);return out;}",
+            "sha256": "3d129d3aacc0c404995702e01f9c8539c6e186bf39c36dca8a6292046936e983",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 15,
+            "code": "else if constexpr(std::is_same_v<T,ImportExtensionValue::Object>){nb::dict out;for(const auto& [key,item]:v)out[nb::cast(key)]=ExtensionPython(item);return out;}",
+            "sha256": "3d129d3aacc0c404995702e01f9c8539c6e186bf39c36dca8a6292046936e983",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 16,
+            "code": "else return nb::cast(v);",
+            "sha256": "0234d8a9a3aa6caf43a638b32cd827d9a0a5d1ee82790185421e8cced7610ce2",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 19,
+            "code": "inline ImportExtensionValue ExtensionFromPython(nb::handle value) {",
+            "sha256": "ea068d1613953be1cc0cbee1bb1412985903b6aeddf34536d1358377be0c7732",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 21,
+            "code": "if(nb::isinstance<nb::bool_>(value))return {nb::cast<bool>(value)};",
+            "sha256": "c7a154353e1d4a62e37ee49f8d0b9e7ffdbcc01dc16533429b66e417ba137a6c",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 21,
+            "code": "if(nb::isinstance<nb::bool_>(value))return {nb::cast<bool>(value)};",
+            "sha256": "c7a154353e1d4a62e37ee49f8d0b9e7ffdbcc01dc16533429b66e417ba137a6c",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 21,
+            "code": "if(nb::isinstance<nb::bool_>(value))return {nb::cast<bool>(value)};",
+            "sha256": "c7a154353e1d4a62e37ee49f8d0b9e7ffdbcc01dc16533429b66e417ba137a6c",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 22,
+            "code": "if(nb::isinstance<nb::int_>(value)) {",
+            "sha256": "af77582a70f72bcd1ac8166ca5d7731dbac93915161d829d03d388015e056942",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 22,
+            "code": "if(nb::isinstance<nb::int_>(value)) {",
+            "sha256": "af77582a70f72bcd1ac8166ca5d7731dbac93915161d829d03d388015e056942",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 23,
+            "code": "if(nb::cast<bool>(value.attr(\"__lt__\")(0)))return {nb::cast<std::int64_t>(value)};",
+            "sha256": "f1aa2dba992f495ee5415c2c819a32d064c0864ff4b950ce26a31647b65cb2f1",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 23,
+            "code": "if(nb::cast<bool>(value.attr(\"__lt__\")(0)))return {nb::cast<std::int64_t>(value)};",
+            "sha256": "f1aa2dba992f495ee5415c2c819a32d064c0864ff4b950ce26a31647b65cb2f1",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 24,
+            "code": "return {nb::cast<std::uint64_t>(value)};",
+            "sha256": "c76496a6ef0d8a14b0bc946da99e822c903b1254dd88a1ca0e707f116accfea3",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 26,
+            "code": "if(nb::isinstance<nb::float_>(value)){const auto v=nb::cast<double>(value);if(!std::isfinite(v))throw std::invalid_argument(\"Nonfinite metadata.\");return {v};}",
+            "sha256": "4fe18ddd4457a3345c72c47e580e13ff034ca3dc6f98cfd7fe7594fec1c12dca",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 26,
+            "code": "if(nb::isinstance<nb::float_>(value)){const auto v=nb::cast<double>(value);if(!std::isfinite(v))throw std::invalid_argument(\"Nonfinite metadata.\");return {v};}",
+            "sha256": "4fe18ddd4457a3345c72c47e580e13ff034ca3dc6f98cfd7fe7594fec1c12dca",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 26,
+            "code": "if(nb::isinstance<nb::float_>(value)){const auto v=nb::cast<double>(value);if(!std::isfinite(v))throw std::invalid_argument(\"Nonfinite metadata.\");return {v};}",
+            "sha256": "4fe18ddd4457a3345c72c47e580e13ff034ca3dc6f98cfd7fe7594fec1c12dca",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 27,
+            "code": "if(nb::isinstance<nb::str>(value))return {nb::cast<std::string>(value)};",
+            "sha256": "9eac873a9f3f94982e64c3839103d8e5c86a5761bc59cfb2d6b779e6707612ee",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 27,
+            "code": "if(nb::isinstance<nb::str>(value))return {nb::cast<std::string>(value)};",
+            "sha256": "9eac873a9f3f94982e64c3839103d8e5c86a5761bc59cfb2d6b779e6707612ee",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 27,
+            "code": "if(nb::isinstance<nb::str>(value))return {nb::cast<std::string>(value)};",
+            "sha256": "9eac873a9f3f94982e64c3839103d8e5c86a5761bc59cfb2d6b779e6707612ee",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 28,
+            "code": "if(nb::isinstance<nb::dict>(value)) {",
+            "sha256": "732445d0762034e5f2bf0dbc9d940ac2eb9608f8cd31074883c340fb40b6c913",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 28,
+            "code": "if(nb::isinstance<nb::dict>(value)) {",
+            "sha256": "732445d0762034e5f2bf0dbc9d940ac2eb9608f8cd31074883c340fb40b6c913",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 30,
+            "code": "for(const auto& [key,item]:nb::borrow<nb::dict>(value))out.emplace(nb::cast<std::string>(key),ExtensionFromPython(item));",
+            "sha256": "4315a5bb054b8299594e14c6564aebe37796f21aafa8a7ab80bdb39d33ad4833",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 30,
+            "code": "for(const auto& [key,item]:nb::borrow<nb::dict>(value))out.emplace(nb::cast<std::string>(key),ExtensionFromPython(item));",
+            "sha256": "4315a5bb054b8299594e14c6564aebe37796f21aafa8a7ab80bdb39d33ad4833",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 30,
+            "code": "for(const auto& [key,item]:nb::borrow<nb::dict>(value))out.emplace(nb::cast<std::string>(key),ExtensionFromPython(item));",
+            "sha256": "4315a5bb054b8299594e14c6564aebe37796f21aafa8a7ab80bdb39d33ad4833",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 33,
+            "code": "if(nb::isinstance<nb::list>(value) || nb::isinstance<nb::tuple>(value)) {",
+            "sha256": "db55692501c799b2d561c2077a60b50446388cc38a22a5cbca6579ca067faa92",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 33,
+            "code": "if(nb::isinstance<nb::list>(value) || nb::isinstance<nb::tuple>(value)) {",
+            "sha256": "db55692501c799b2d561c2077a60b50446388cc38a22a5cbca6579ca067faa92",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 33,
+            "code": "if(nb::isinstance<nb::list>(value) || nb::isinstance<nb::tuple>(value)) {",
+            "sha256": "db55692501c799b2d561c2077a60b50446388cc38a22a5cbca6579ca067faa92",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 33,
+            "code": "if(nb::isinstance<nb::list>(value) || nb::isinstance<nb::tuple>(value)) {",
+            "sha256": "db55692501c799b2d561c2077a60b50446388cc38a22a5cbca6579ca067faa92",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 34,
+            "code": "ImportExtensionValue::Array out;for(auto item:nb::borrow<nb::iterable>(value))out.push_back(ExtensionFromPython(item));return {std::move(out)};",
+            "sha256": "5cd1ad6d7f18d1f0a44b00b7da77245640b0abf8361dcb75397a8ab66acfa893",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 34,
+            "code": "ImportExtensionValue::Array out;for(auto item:nb::borrow<nb::iterable>(value))out.push_back(ExtensionFromPython(item));return {std::move(out)};",
+            "sha256": "5cd1ad6d7f18d1f0a44b00b7da77245640b0abf8361dcb75397a8ab66acfa893",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 36,
+            "code": "if(PyIndex_Check(value.ptr()))return ExtensionFromPython(nb::steal<nb::object>(PyNumber_Index(value.ptr())));",
+            "sha256": "81327460926742b28f6694e06103b1bb8c3bc9dbff16db804885c19d271eb77c",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 36,
+            "code": "if(PyIndex_Check(value.ptr()))return ExtensionFromPython(nb::steal<nb::object>(PyNumber_Index(value.ptr())));",
+            "sha256": "81327460926742b28f6694e06103b1bb8c3bc9dbff16db804885c19d271eb77c",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 36,
+            "code": "if(PyIndex_Check(value.ptr()))return ExtensionFromPython(nb::steal<nb::object>(PyNumber_Index(value.ptr())));",
+            "sha256": "81327460926742b28f6694e06103b1bb8c3bc9dbff16db804885c19d271eb77c",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 36,
+            "code": "if(PyIndex_Check(value.ptr()))return ExtensionFromPython(nb::steal<nb::object>(PyNumber_Index(value.ptr())));",
+            "sha256": "81327460926742b28f6694e06103b1bb8c3bc9dbff16db804885c19d271eb77c",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 39,
+            "code": "template<class T> nb::object RecordPython(const T& value) {",
+            "sha256": "6f74bcda0243c012e3a90197a3c730821048148c1278563c0ee4e36162bde5c6",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 41,
+            "code": "nb::dict out;for(const auto& [key,item]:value.extensions)out[nb::cast(key)]=ExtensionPython(item);",
+            "sha256": "403979ee8c642a008f9f3175003a0abdcc45cc181043cc97ea7433fbc607d6c5",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 41,
+            "code": "nb::dict out;for(const auto& [key,item]:value.extensions)out[nb::cast(key)]=ExtensionPython(item);",
+            "sha256": "403979ee8c642a008f9f3175003a0abdcc45cc181043cc97ea7433fbc607d6c5",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 43,
+            "code": "} else if constexpr(requires {typename T::element_type;})return value?nb::cast(View(value)):nb::none();",
+            "sha256": "cd6fb3a1566f7e735e0633083f9c591d686c76d95791628708069ac1ee0f536a",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 43,
+            "code": "} else if constexpr(requires {typename T::element_type;})return value?nb::cast(View(value)):nb::none();",
+            "sha256": "cd6fb3a1566f7e735e0633083f9c591d686c76d95791628708069ac1ee0f536a",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 44,
+            "code": "else if constexpr(requires {value.has_value();})return value?RecordPython(*value):nb::none();",
+            "sha256": "6513c50f8456e895046a26f42f48238b47d90851171e2b2279660afc2d1db194",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 46,
+            "code": "nb::dict out;for(const auto& [key,v]:value)out[nb::cast(key)]=RecordPython(v);return out;",
+            "sha256": "c69f67ac5d1b7dd054338a8a5c40fb2e2acc2faf5d367753d0017a7ef7098efd",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 46,
+            "code": "nb::dict out;for(const auto& [key,v]:value)out[nb::cast(key)]=RecordPython(v);return out;",
+            "sha256": "c69f67ac5d1b7dd054338a8a5c40fb2e2acc2faf5d367753d0017a7ef7098efd",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 48,
+            "code": "if constexpr(std::is_arithmetic_v<typename T::value_type>)return nb::cast(Copy<typename T::value_type>(value));",
+            "sha256": "aafd7e278aa1c8458df7ec6c38796dcd4c3b74bc92598d31daa9973c9c4bc5ac",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 49,
+            "code": "else {nb::list out;for(const auto& v:value)out.append(RecordPython(v));return out;}",
+            "sha256": "38a1caa8a512ffca4d538d937dcc19b2f75be26d36782db5c2798bc2430b8b87",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 51,
+            "code": "else return nb::cast(value);",
+            "sha256": "f3d7ad9be5e12668f82248698cc46e0760b52c9fbe247693ff1cfd5099099015",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 53,
+            "code": "template<class T> void ReadPythonField(nb::handle value,T& out) {",
+            "sha256": "40c7640c17607a30314746665908d27c84eb951e3aa83a39065b38b9d2e99ad5",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 56,
+            "code": "if(!nb::isinstance<nb::dict>(value))throw std::invalid_argument(\"Expected record dictionary.\");",
+            "sha256": "4eae674305e8aaa23fa2b292ae998a2ae1b20579d726d59567b1a50c6efe0789",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 56,
+            "code": "if(!nb::isinstance<nb::dict>(value))throw std::invalid_argument(\"Expected record dictionary.\");",
+            "sha256": "4eae674305e8aaa23fa2b292ae998a2ae1b20579d726d59567b1a50c6efe0789",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 57,
+            "code": "auto dict=nb::dict(nb::borrow<nb::dict>(value));",
+            "sha256": "9b17dc0fb050160d22b61728d19f3c2639f755f353f26cac042c261a45196d7e",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 57,
+            "code": "auto dict=nb::dict(nb::borrow<nb::dict>(value));",
+            "sha256": "9b17dc0fb050160d22b61728d19f3c2639f755f353f26cac042c261a45196d7e",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 57,
+            "code": "auto dict=nb::dict(nb::borrow<nb::dict>(value));",
+            "sha256": "9b17dc0fb050160d22b61728d19f3c2639f755f353f26cac042c261a45196d7e",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 58,
+            "code": "out.fields([&](const char* key,auto& field){if(dict.contains(key)){ReadPythonField(dict[key],field);out.include(key);if(nb::isinstance<nb::int_>(dict[key]) && !nb::isinstance<nb::bool_>(dict[key]))out.integerFields.insert(key);dict.attr(\"pop\")(key);}});",
+            "sha256": "c1e2a32a770307d9b83b2703e48be6b1fd6547dc8ef8e0f525c363506462070e",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 58,
+            "code": "out.fields([&](const char* key,auto& field){if(dict.contains(key)){ReadPythonField(dict[key],field);out.include(key);if(nb::isinstance<nb::int_>(dict[key]) && !nb::isinstance<nb::bool_>(dict[key]))out.integerFields.insert(key);dict.attr(\"pop\")(key);}});",
+            "sha256": "c1e2a32a770307d9b83b2703e48be6b1fd6547dc8ef8e0f525c363506462070e",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 58,
+            "code": "out.fields([&](const char* key,auto& field){if(dict.contains(key)){ReadPythonField(dict[key],field);out.include(key);if(nb::isinstance<nb::int_>(dict[key]) && !nb::isinstance<nb::bool_>(dict[key]))out.integerFields.insert(key);dict.attr(\"pop\")(key);}});",
+            "sha256": "c1e2a32a770307d9b83b2703e48be6b1fd6547dc8ef8e0f525c363506462070e",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 58,
+            "code": "out.fields([&](const char* key,auto& field){if(dict.contains(key)){ReadPythonField(dict[key],field);out.include(key);if(nb::isinstance<nb::int_>(dict[key]) && !nb::isinstance<nb::bool_>(dict[key]))out.integerFields.insert(key);dict.attr(\"pop\")(key);}});",
+            "sha256": "c1e2a32a770307d9b83b2703e48be6b1fd6547dc8ef8e0f525c363506462070e",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 59,
+            "code": "for(const auto& [key,item]:dict)out.extensions.emplace(nb::cast<std::string>(key),ExtensionFromPython(item));",
+            "sha256": "0ae21c2183d297fcb2db3369c997d4e4dd32392c6599a23266e8fe1bcabf0ff9",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 65,
+            "code": "if(!nb::isinstance<nb::dict>(value))throw std::invalid_argument(\"Expected metadata dictionary.\");",
+            "sha256": "82bed8d17595a4805adcb45ddfb89762b0dc18b0d8f998d9d3736cede5de4397",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 65,
+            "code": "if(!nb::isinstance<nb::dict>(value))throw std::invalid_argument(\"Expected metadata dictionary.\");",
+            "sha256": "82bed8d17595a4805adcb45ddfb89762b0dc18b0d8f998d9d3736cede5de4397",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 66,
+            "code": "for(const auto& [key,item]:nb::borrow<nb::dict>(value))ReadPythonField(item,out[nb::cast<std::string>(key)]);",
+            "sha256": "6f7af5f84f9d2cac2f9ed69760b7c56b8378f0bc68d1f892bb8b06966461e5d6",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 66,
+            "code": "for(const auto& [key,item]:nb::borrow<nb::dict>(value))ReadPythonField(item,out[nb::cast<std::string>(key)]);",
+            "sha256": "6f7af5f84f9d2cac2f9ed69760b7c56b8378f0bc68d1f892bb8b06966461e5d6",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 66,
+            "code": "for(const auto& [key,item]:nb::borrow<nb::dict>(value))ReadPythonField(item,out[nb::cast<std::string>(key)]);",
+            "sha256": "6f7af5f84f9d2cac2f9ed69760b7c56b8378f0bc68d1f892bb8b06966461e5d6",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 68,
+            "code": "for(auto item:nb::borrow<nb::iterable>(value)){typename T::value_type element{};ReadPythonField(item,element);out.push_back(std::move(element));}",
+            "sha256": "403d54d3e6cd73cff9d03441704d0adb7e37715c4d0bceb98c0926a0a0dbcf63",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 68,
+            "code": "for(auto item:nb::borrow<nb::iterable>(value)){typename T::value_type element{};ReadPythonField(item,element);out.push_back(std::move(element));}",
+            "sha256": "403d54d3e6cd73cff9d03441704d0adb7e37715c4d0bceb98c0926a0a0dbcf63",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 70,
+            "code": "if(nb::isinstance<nb::str>(value))out=nb::cast<std::string>(value);",
+            "sha256": "8e7c41e3881443f26a53e6d8d3160f6030b7cc6b1ffb1c4188fcfe241ef0ab6d",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 70,
+            "code": "if(nb::isinstance<nb::str>(value))out=nb::cast<std::string>(value);",
+            "sha256": "8e7c41e3881443f26a53e6d8d3160f6030b7cc6b1ffb1c4188fcfe241ef0ab6d",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 70,
+            "code": "if(nb::isinstance<nb::str>(value))out=nb::cast<std::string>(value);",
+            "sha256": "8e7c41e3881443f26a53e6d8d3160f6030b7cc6b1ffb1c4188fcfe241ef0ab6d",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 71,
+            "code": "else {const auto v=nb::cast<double>(value);if(!std::isfinite(v))throw std::invalid_argument(\"Nonfinite metadata.\");out=v;}",
+            "sha256": "a73e0453efdf944b67a513a57136d7c35534ed0b6691428db190ee3b850c9894",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 74,
+            "code": "if constexpr(std::is_arithmetic_v<T> && !std::is_same_v<T,bool>)if(nb::isinstance<nb::bool_>(value))throw std::invalid_argument(\"Boolean is not numeric metadata.\");",
+            "sha256": "20ae7b1e0060d4fc3623a664cc7f2580b15fc3f55e04bd8d87505589ef39d51d",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 74,
+            "code": "if constexpr(std::is_arithmetic_v<T> && !std::is_same_v<T,bool>)if(nb::isinstance<nb::bool_>(value))throw std::invalid_argument(\"Boolean is not numeric metadata.\");",
+            "sha256": "20ae7b1e0060d4fc3623a664cc7f2580b15fc3f55e04bd8d87505589ef39d51d",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 75,
+            "code": "out=nb::cast<T>(value);",
+            "sha256": "180265ec435877d883d233bb5339a9e6987b5df84cf5d4acebfde0627ee2b464",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 79,
+            "code": "template<class T> T RecordFromPython(nb::handle value) {T out;ReadPythonField(value,out);return out;}",
+            "sha256": "8ce4143c7c4e8568766f09a7a6981af57bf248f1aa40872f7822a956f53af145",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
+            "rule": "text-json",
+            "line": 264,
+            "code": "if (m.contains(\"metadata_candidates\")) ImGui::TextWrapped(\"Filename / folder candidates: %s\",RecordFieldJson(m.metadata_candidates).dump().c_str());",
+            "sha256": "e861da73d6b729b02ff44f020d3c522a3ee3133678f7e8ea799845eb69ca4810",
+            "reason": "Import preview diagnostic text displayed to the user; formatted once for display and never parsed as module data."
+        },
+        {
+            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
+            "rule": "text-json",
+            "line": 265,
+            "code": "if (m.contains(\"metadata_conflicts\") && !m.metadata_conflicts.empty()) ImGui::TextWrapped(\"Conflicts requiring confirmation: %s\",RecordFieldJson(m.metadata_conflicts).dump().c_str());",
+            "sha256": "84f13e2a411dabab613a520021bbb6117d0a0924191d91721212d451874801f8",
+            "reason": "Import preview diagnostic text displayed to the user; formatted once for display and never parsed as module data."
+        },
+        {
+            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
+            "rule": "text-json",
+            "line": 269,
+            "code": "ImGui::TextWrapped(\"Columns %s; SI units %s\",RecordFieldJson(m.names).dump().c_str(),RecordFieldJson(m.units).dump().c_str());",
+            "sha256": "5da57bc0bd890e1900e3623c50b7d9c4eb7f0a9b05ee4e439986d09e93f023db",
+            "reason": "Import preview diagnostic text displayed to the user; formatted once for display and never parsed as module data."
+        },
+        {
+            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
+            "rule": "text-json",
+            "line": 269,
+            "code": "ImGui::TextWrapped(\"Columns %s; SI units %s\",RecordFieldJson(m.names).dump().c_str(),RecordFieldJson(m.units).dump().c_str());",
+            "sha256": "5da57bc0bd890e1900e3623c50b7d9c4eb7f0a9b05ee4e439986d09e93f023db",
+            "reason": "Import preview diagnostic text displayed to the user; formatted once for display and never parsed as module data."
+        },
+        {
+            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
+            "rule": "text-json",
+            "line": 271,
+            "code": "if (!m.quality.empty()) ImGui::TextWrapped(\"Invalid values retained with quality flags: %s\",RecordFieldJson(m.quality).dump().c_str());",
+            "sha256": "a20b572a756c9bbaa09f739580552e898fc3bcc0bdcf3bb6fecb209525406570",
+            "reason": "Import preview diagnostic text displayed to the user; formatted once for display and never parsed as module data."
+        },
+        {
+            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
+            "rule": "text-json",
+            "line": 273,
+            "code": "ImGui::TextWrapped(\"%s\",MeasurementMetadataJson(m).dump(2).c_str()); ImGui::TreePop();",
+            "sha256": "dfdb3fa2833f15b3a91c80680e33a0d8476c84e04593d50a51dfff0f53393a1c",
+            "reason": "Import preview diagnostic text displayed to the user; formatted once for display and never parsed as module data."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 44,
+            "code": "if(value.integerFields.contains(key) && nb::isinstance<nb::float_>(v)) {",
+            "sha256": "1aab14fb737312826624967b3ed6512db953302a3bc87daddd78aa096519bae9",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 44,
+            "code": "if(value.integerFields.contains(key) && nb::isinstance<nb::float_>(v)) {",
+            "sha256": "1aab14fb737312826624967b3ed6512db953302a3bc87daddd78aa096519bae9",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 45,
+            "code": "auto integer=nb::steal<nb::object>(PyNumber_Long(v.ptr()));",
+            "sha256": "6d6e437c8d4aba58eecc3d74a77d015494c0df8e979cb01ef185b021e6833f3b",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 45,
+            "code": "auto integer=nb::steal<nb::object>(PyNumber_Long(v.ptr()));",
+            "sha256": "6d6e437c8d4aba58eecc3d74a77d015494c0df8e979cb01ef185b021e6833f3b",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 45,
+            "code": "auto integer=nb::steal<nb::object>(PyNumber_Long(v.ptr()));",
+            "sha256": "6d6e437c8d4aba58eecc3d74a77d015494c0df8e979cb01ef185b021e6833f3b",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 46,
+            "code": "if(!integer.is_valid())throw nb::python_error();v=std::move(integer);",
+            "sha256": "2a3edc59d88cd73089141392be6315cf1eaf37f404effc664cf15a3e56aacbf3",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 81,
+            "code": "if(nb::isinstance<nb::str>(value))out=nb::cast<std::string>(value);",
+            "sha256": "8e7c41e3881443f26a53e6d8d3160f6030b7cc6b1ffb1c4188fcfe241ef0ab6d",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 81,
+            "code": "if(nb::isinstance<nb::str>(value))out=nb::cast<std::string>(value);",
+            "sha256": "8e7c41e3881443f26a53e6d8d3160f6030b7cc6b1ffb1c4188fcfe241ef0ab6d",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/RecordPython.hpp",
+            "rule": "python",
+            "line": 81,
+            "code": "if(nb::isinstance<nb::str>(value))out=nb::cast<std::string>(value);",
+            "sha256": "8e7c41e3881443f26a53e6d8d3160f6030b7cc6b1ffb1c4188fcfe241ef0ab6d",
+            "reason": "Direct nanobind dictionary/index adapter over named C++ fields and owned NumPy buffers; no JSON or text conversion."
         }
     ],
     "known-debt": [
@@ -9544,114 +10211,6 @@
             "line": 162,
             "code": "if (ImGui::TreeNode(\"Result / provenance\")) {ImGui::TextWrapped(\"%s\",a.dump(2).c_str()); ImGui::TreePop();}",
             "sha256": "e25c5ebec0b66aed6ee4f0972b41905b05037b807391568d7b9f2cce21dfff51",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 233,
-            "code": "m.at(\"temperature_K\").dump().c_str(),m.at(\"frequency_Hz\").dump().c_str());",
-            "sha256": "b224cd6ebb706d8455f3804839454733d6db82bf31773c944320743b90ba7f18",
-            "count": 2,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 234,
-            "code": "ImGui::Text(\"Bias=%s V; group type=%s\",m.at(\"bias_V\").dump().c_str(),m.at(\"kind\").get<std::string>().c_str());",
-            "sha256": "b60c56c7fea1e0d5ad59edd56065e54180bd7eebe403f3460927c2985da74ec5",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 235,
-            "code": "if (m.contains(\"metadata_candidates\")) ImGui::TextWrapped(\"Filename / folder candidates: %s\",m.at(\"metadata_candidates\").dump().c_str());",
-            "sha256": "86433c8d90b670599daf20dab70f5b997ffcf2aa5f9320d5fb70999413c54aa5",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 236,
-            "code": "if (m.contains(\"metadata_conflicts\") && !m.at(\"metadata_conflicts\").empty()) ImGui::TextWrapped(\"Conflicts requiring confirmation: %s\",m.at(\"metadata_conflicts\").dump().c_str());",
-            "sha256": "6b7a20bff797019aaccaf93f7a5c95b1a639de42b4452fff827192f95eb68dbf",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 238,
-            "code": "m.at(\"header_temperature_K\").dump().c_str(),m.at(\"suggested_temperature_K\").dump().c_str(),",
-            "sha256": "ebf25adecd770fb51a302bae90eb859824fd6fcb2e8abbfbf59e551d2ed3cdcd",
-            "count": 2,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 239,
-            "code": "m.at(\"header_frequency_Hz\").dump().c_str(),m.at(\"suggested_frequency_Hz\").dump().c_str());",
-            "sha256": "a19aa848d35609b758b8940a57b5592f17f6264871fc3c8af59d90aad21f97fc",
-            "count": 2,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 240,
-            "code": "ImGui::TextWrapped(\"Columns %s; SI units %s\",m.at(\"names\").dump().c_str(),m.at(\"units\").dump().c_str());",
-            "sha256": "36b9a300a6d592d35b95615b506fbc2902c4f5cdfd669b69309a121120483f75",
-            "count": 2,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 242,
-            "code": "if (!m.at(\"quality\").empty()) ImGui::TextWrapped(\"Invalid values retained with quality flags: %s\",m.at(\"quality\").dump().c_str());",
-            "sha256": "ae8ded5cfded853ddad8d1d362d997b4bce6e40fda2fd64728992b69a37a226d",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 244,
-            "code": "ImGui::TextWrapped(\"%s\",m.dump(2).c_str()); ImGui::TreePop();",
-            "sha256": "6223e4eb2d1cf8ac3ce39e9aeff3995714048aad9d4c6a470b49e2d50d3655db",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 268,
-            "code": "ImGui::Text(\"Header T: %s K; filename suggestion: %s K\", preview.at(\"temperature_K\").dump().c_str(),",
-            "sha256": "f8369cf82a6325ac492fd0fcb1c5787e076e46840ee252cc014abcdd6c62186f",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 269,
-            "code": "preview.at(\"suggested_temperature_K\").dump().c_str());",
-            "sha256": "5c1a4c3292d04104a1c4658e9f64f6566665b2fd2b4f8e3da00400661a4859ce",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabWalterPanel.cpp",
-            "rule": "text-json",
-            "line": 32,
-            "code": "const std::string label=std::to_string(id)+\" / \"+m.at(\"metadata\").at(\"temperature_K\").dump()+\" K\";",
-            "sha256": "9370bdcd85ec2c2e7445e67eedf85ef6e22cd46f2cd1553e694b043cff21d4c5",
             "count": 1,
             "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
         },

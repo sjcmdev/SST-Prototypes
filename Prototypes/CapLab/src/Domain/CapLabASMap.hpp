@@ -23,20 +23,20 @@ inline void BuildASMapGraph(Project &p, const Json &request) {
         {"plot_type",request.at("plot_type")},{"grid_policy",policy},{"requested_view",view}};
     std::set<pl::Id> seen;
     pl::Id sample=0;
-    Json bias;
+    std::optional<double> bias;
     const double nan=std::numeric_limits<double>::quiet_NaN();
     for (const auto &value:request.value("measurement_ids",Json::array())) {
         const auto id=value.get<pl::Id>();
         if (!seen.insert(id).second) throw std::runtime_error("Duplicate measurement_id.");
         auto m=AnalysisMeasurement(p,id);
-        if (m.metadata.at("kind")!="FrequencySweep") throw std::runtime_error("AS maps require frequency sweeps.");
-        if (sample && (m.metadata.at("sample_id")!=sample || m.metadata.value("bias_V",Json(nullptr))!=bias))
+        if (m.metadata.kind!="FrequencySweep") throw std::runtime_error("AS maps require frequency sweeps.");
+        if (sample && (m.metadata.sample_id!=sample || m.metadata.bias_V!=bias))
             throw std::runtime_error("Select one sample and one bias for an AS temperature series.");
-        sample=m.metadata.at("sample_id"); bias=m.metadata.value("bias_V",Json(nullptr));
-        if (!m.metadata.at("temperature_K").is_number() || !std::isfinite(m.metadata.at("temperature_K").get<double>()) || m.metadata.at("temperature_K").get<double>()<=0)
+        sample=m.metadata.sample_id; bias=m.metadata.bias_V;
+        if (!m.metadata.temperature_K || !std::isfinite(m.metadata.temperature_K.value()) || m.metadata.temperature_K.value()<=0)
             throw std::runtime_error("AS maps require confirmed positive temperature_K for every measurement.");
         auto column=[&](const char *name) {
-            const auto names=m.metadata.at("names").get<std::vector<std::string>>();
+            const auto& names=m.metadata.names;
             auto it=std::find(names.begin(),names.end(),name);
             if (it==names.end()) throw std::runtime_error(std::string("AS measurement lacks ")+name);
             std::vector<double> out;
@@ -45,7 +45,7 @@ inline void BuildASMapGraph(Project &p, const Json &request) {
         };
         auto f=column("f");
         std::vector<double> z;
-        const std::string variant=m.metadata.at("variant");
+        const std::string variant=m.metadata.variant;
         if (variant=="ReZ_ImZ") {
             auto re=column("ReZ"),im=column("ImZ");
             for (std::size_t i=0;i<f.size();++i) {
@@ -67,12 +67,12 @@ inline void BuildASMapGraph(Project &p, const Json &request) {
         std::vector<std::size_t> order(f.size()); std::iota(order.begin(),order.end(),0);
         for (double v:f) if (!std::isfinite(v) || v<=0) throw std::runtime_error("AS frequency_Hz must be finite and positive.");
         std::sort(order.begin(),order.end(),[&](auto a,auto b) {return f[a]<f[b];});
-        Row row{id,m.metadata.at("temperature_K"),{}, {}};
+        Row row{id,m.metadata.temperature_K.value(),{}, {}};
         for (auto i:order) {
             if (!row.f.empty() && row.f.back()==f[i]) throw std::runtime_error("Duplicate AS frequency_Hz.");
             row.f.push_back(f[i]); row.z.push_back(std::isfinite(z[i])?z[i]:nan);
         }
-        rows.push_back(std::move(row)); record["inputs"].push_back(m.metadata);snapshots.push_back(std::move(m));
+        rows.push_back(std::move(row)); record["inputs"].push_back(MeasurementMetadataJson(m.metadata));snapshots.push_back(std::move(m));
     }
     if (rows.size()<2) throw std::runtime_error("Select at least two AS temperatures.");
     std::sort(rows.begin(),rows.end(),[](const auto &a,const auto &b) {return a.temperature<b.temperature;});

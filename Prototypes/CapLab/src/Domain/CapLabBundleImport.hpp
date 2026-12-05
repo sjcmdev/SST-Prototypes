@@ -5,15 +5,15 @@ namespace SST::Prototypes::CapLab
     inline pl::Table MeasurementTable(const ImportedMeasurement &imported)
     {
         const auto& m=imported.metadata;
-        const auto names = m.at("names").get<std::vector<std::string>>();
-        const auto units = m.at("units").get<std::vector<std::string>>();
+        const auto names = m.names;
+        const auto units = m.units;
         const auto& values=imported.columns;
-        const auto rows = m.at("source_rows").get<std::vector<std::size_t>>();
+        const auto& rows = m.sourceRows();
         if (names.empty() || names.size() != units.size() || names.size() != values.size() || rows.empty())
             throw std::runtime_error("Invalid import columns.");
         pl::Table table;table.metadata=imported.metadataFields;
         table.names = names;
-        table.source = {{"profile",m.at("profile").get<std::string>()}};
+        table.source = {{"profile",m.profile}};
         for (std::size_t i = 0; i < values.size(); ++i)
         {
             if (values[i]->size() != rows.size()) throw std::runtime_error("Unequal import columns.");
@@ -47,38 +47,35 @@ namespace SST::Prototypes::CapLab
                     const auto& m=imported.metadata;
                     const auto table = MeasurementTable(imported);
                     const auto sheet = draft.engine->reserveId();
-                    draft.sources[sheet].provenance=std::make_shared<const Json>(m);
+                    draft.sources[sheet].provenance=std::make_shared<const MeasurementMetadata>(m);
                     draft.sources[sheet].sourceColumns=imported.sourceColumns;
                     draft.sources[sheet].measurementSourceColumns=imported.sourceColumns;
                     draft.sources[sheet].importColumns=imported.columns;
-                    draft.sources[sheet].parserOptions=imported.parserOptions;draft.sources[sheet].profile=m.at("profile").get<std::string>();draft.sources[sheet].decimal=m.value("decimal",std::string("."))[0];
+                    draft.sources[sheet].parserOptions=imported.parserOptions;draft.sources[sheet].profile=m.profile;draft.sources[sheet].decimal=m.decimal[0];
                     if(preview.recipe!=pl::ImportRecipe{})draft.sources[sheet].measurementProfile=preview.recipe;
                     pl::Worksheet worksheet; worksheet.source = table.source;
-                    for (std::size_t r = 0; r < m.at("source_rows").size(); ++r) worksheet.rows.push_back(draft.engine->reserveId());
+                    for (std::size_t r = 0; r < m.sourceRows().size(); ++r) worksheet.rows.push_back(draft.engine->reserveId());
                     const auto rowIds = worksheet.rows;
-                    std::vector<pl::Object> objects{{sheet,book,m.at("kind").get<std::string>(),0,std::move(worksheet)}};
+                    std::vector<pl::Object> objects{{sheet,book,m.kind,0,std::move(worksheet)}};
                     objects.front().tags=table.metadata;
-                    Json cols = Json::array();
+                    std::vector<pl::Id> cols;
                     for (std::size_t c = 0; c < table.columns.size(); ++c)
                     {
                         const auto id = draft.engine->reserveId(); cols.push_back(id);
                         objects.push_back({id,sheet,table.names[c],0,table.columns[c],c});
                     }
                     auto op = draft.engine->change("Import measurement",std::move(objects)); op.apply(*draft.engine);
-                    auto meta = m; meta.erase("columns");
-                    meta["normalization_area_m2"] = Nullable(s.areaM2);
-                    for (auto key : {"groups","sweep_segments"}) if (meta.contains(key)) for (auto &g : meta[key])
-                    {
-                        Json ids = Json::array();
-                        for (const auto &r : g.at("rows")) ids.push_back(rowIds.at(r.get<std::size_t>()));
-                        g.erase("rows"); g["row_ids"] = std::move(ids);
+                    auto meta=m;meta.normalization_area_m2=s.areaM2;meta.include("normalization_area_m2");
+                    for(auto* groups:{&meta.groups,&meta.sweep_segments})if(*groups)for(auto& group:**groups)if(group.rows) {
+                        group.row_ids.emplace();for(auto r:*group.rows)group.row_ids->push_back(rowIds.at(r));
+                        group.rows.reset();group.present.erase("rows");group.include("row_ids");
                     }
-                    draft.measurements.push_back({{"id",sheet},{"sample_id",book},{"columns",cols},{"metadata",meta}});
-                    if (m.contains("legacy_collection")) legacy.back()[m.at("legacy_collection").get<std::string>()].push_back(sheet);
-                    if (m.at("kind") == "FrequencySweep" && m.at("variant") != "ReZ_ImZ")
+                    draft.measurements.push_back(MakeMeasurement(sheet,book,cols,std::move(meta)));
+                    if (m.contains("legacy_collection")) legacy.back()[m.legacy_collection.value()].push_back(sheet);
+                    if (m.kind == "FrequencySweep" && m.variant != "ReZ_ImZ")
                     {
                         auto opGraph = CFTemplate{}.instantiate(draft,sheet,
-                            {{"x",cols.at(0).get<pl::Id>()},{"y",cols.at(1).get<pl::Id>()}},draft.graph);
+                            {{"x",cols.at(0)},{"y",cols.at(1)}},draft.graph);
                         opGraph.apply(*draft.engine);
                         draft.graph = MeasurementGraph(*draft.engine,sheet);
                     }
@@ -111,11 +108,11 @@ namespace SST::Prototypes::CapLab
                         std::vector<std::pair<pl::Id,pl::Id>> matches;
                         for (const auto &measurement : draft.measurements)
                         {
-                            const auto &meta = measurement.at("metadata");
-                            if (measurement.at("sample_id") != sampleIds[si] || meta.at("kind") != "FrequencySweep" ||
-                                meta.at("temperature_K") != pair.at(0)) continue;
-                            auto mid = measurement.at("id").get<pl::Id>();
-                            const auto &freq = std::get<std::vector<double>>(std::get<pl::Column>(draft.engine->object(measurement.at("columns").at(0).get<pl::Id>()).data).values);
+                            const auto &meta = measurement.metadata;
+                            if (measurement.sample_id != sampleIds[si] || meta.kind != "FrequencySweep" ||
+                                Nullable(meta.temperature_K) != pair.at(0)) continue;
+                            auto mid = measurement.id;
+                            const auto &freq = std::get<std::vector<double>>(std::get<pl::Column>(draft.engine->object(measurement.columns.at(0)).data).values);
                             const auto &rowIds = std::get<pl::Worksheet>(draft.engine->object(mid).data).rows;
                             for (std::size_t i = 0; i < freq.size(); ++i)
                                 if (freq[i] == pair.at(1).get<double>()) matches.emplace_back(mid,rowIds[i]);

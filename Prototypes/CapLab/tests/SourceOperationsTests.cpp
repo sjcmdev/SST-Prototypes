@@ -22,12 +22,12 @@ TEST(CapLabSources, ReplaceAndUndoKeepIdentityAndRejectStaleDiff) {
     state.sourceImported=ImportDataFromJson(SourcePreview()); state.sourceDraft=draft; state.sourceRevision=state.Document().revision;
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.accept_source"}));
     ASSERT_EQ(state.Document().project.measurements.size(),1);
-    EXPECT_EQ(state.Document().project.measurements[0].at("id"),id);
+    EXPECT_EQ(state.Document().project.measurements[0].id,id);
     const auto &engine=*state.Document().project.engine;
     const auto plot=engine.children(engine.children(state.Document().project.graph).at(0)).at(0);
     EXPECT_NE(engine.object(plot).name.find("T = 200"),std::string::npos);
     ASSERT_TRUE(undo->Undo()); EXPECT_EQ(Json::parse(Serialize(state.Document().project)),before);
-    ASSERT_TRUE(undo->Redo()); EXPECT_EQ(state.Document().project.measurements[0].at("id"),id);
+    ASSERT_TRUE(undo->Redo()); EXPECT_EQ(state.Document().project.measurements[0].id,id);
     state.sourceDraft=draft; state.sourceRevision=state.Document().revision; state.Changed();
     EXPECT_FALSE(commands->Execute(CommandID{"caplab.accept_source"}));
 }
@@ -41,13 +41,13 @@ TEST(CapLabSources, ReimportPreservesUserCurveLabels) {
 }
 TEST(CapLabSources, ReimportKeepsArbitraryMeasurementAndProvenanceMetadataAfterReopen) {
     auto p=FixtureProject();const auto id=p.sweeps[0].id;auto preview=SourcePreview();ReplaceMeasurement(p,id,preview);
-    p.measurements[0]["metadata"]["owner_tag"]={{"name","reviewed"},{"flags",{1,2}}};
-    auto provenance=*p.sources.at(id).provenance;provenance["instrument_extra"]="keep";
-    p.sources.at(id).provenance=std::make_shared<const Json>(std::move(provenance));
+    p.measurements[0].metadata.extensions["owner_tag"]=ImportExtensionFromJson(Json{{"name","reviewed"},{"flags",{1,2}}});
+    auto provenance=*p.sources.at(id).provenance;provenance.extensions["instrument_extra"].value=std::string("keep");
+    p.sources.at(id).provenance=std::make_shared<const MeasurementMetadata>(std::move(provenance));
     p=Parse(Serialize(p));preview["samples"][0]["measurements"][0]["columns"][1][1]=3e-9;
     const auto diff=ReplaceMeasurement(p,id,preview);EXPECT_EQ(diff.changes.changedCells,1u);
-    EXPECT_EQ(p.measurements[0].at("metadata").at("owner_tag").at("name"),"reviewed");
-    EXPECT_EQ(SourceMetadata(p,id).at("instrument_extra"),"keep");
+    EXPECT_EQ(std::get<std::string>(std::get<SampleMetadata>(p.measurements[0].metadata.extensions.at("owner_tag").value).at("name").value),"reviewed");
+    EXPECT_EQ(std::get<std::string>(SourceMetadata(p,id).extensions.at("instrument_extra").value),"keep");
     EXPECT_EQ(Json::parse(Serialize(Parse(Serialize(p)))),Json::parse(Serialize(p)));
 }
 TEST(CapLabSources, RelinkKeepsTypedAnalysisSnapshotsFreshAndSharesValues) {
@@ -59,11 +59,11 @@ TEST(CapLabSources, RelinkKeepsTypedAnalysisSnapshotsFreshAndSharesValues) {
     AppendAnalysis(p,SimulateIS(measurement,circuit,{{"temperature_K",200.},{"bias_V",0.}},context));
     const auto aid=p.analyses[0].at("id").get<pl::Id>();
     const auto column=p.analysisInputs.at(aid)[0].columns[0];
-    ImportData moved;moved.metadata={{"source","moved/cf_100K_7.dat"},{"sha256",SourceMetadata(p,mid).at("sha256")}};
+    ImportData moved;moved.metadata={{"source","moved/cf_100K_7.dat"},{"sha256",SourceMetadata(p,mid).sha256}};
     RelinkSource(p,mid,moved);
     RefreshAnalyses(p);
     EXPECT_EQ(p.analyses[0].at("status"),"valid");
-    EXPECT_EQ(p.analysisInputs.at(aid)[0].metadata.at("source"),"moved/cf_100K_7.dat");
+    EXPECT_EQ(p.analysisInputs.at(aid)[0].metadata.source,"moved/cf_100K_7.dat");
     EXPECT_EQ(p.analysisInputs.at(aid)[0].columns[0],column);
     EXPECT_EQ(Serialize(Parse(Serialize(p))),Serialize(p));
 }
@@ -145,7 +145,7 @@ TEST(CapLabSources, SameContentIsNoOpAndLocalEditsRequireExplicitReplacement) {
     auto draft=state.EditSnapshot();state.sourceDiff=ReplaceMeasurement(draft,id,SourcePreview());
     EXPECT_TRUE(state.sourceDiff.changes.unchanged);state.sourceDraft=std::move(draft);state.sourceRevision=revision;state.sourceImported=SourcePreview();
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.accept_source"}));EXPECT_EQ(state.Document().revision,revision);EXPECT_EQ(p.engine->revision(),engineRevision);EXPECT_FALSE(undo->CanUndo());
-    const auto column=p.measurements[0].at("columns")[1].get<pl::Id>();
+    const auto column=p.measurements[0].columns[1];
     p.engine->setCells(column,0,std::vector<double>{3e-9}).apply(*p.engine);
     draft=state.EditSnapshot();state.sourceDiff=ReplaceMeasurement(draft,id,SourcePreview());EXPECT_TRUE(state.sourceDiff.changes.localEdits);
     state.sourceDraft=std::move(draft);state.sourceRevision=state.Document().revision;state.sourceImported=SourcePreview();

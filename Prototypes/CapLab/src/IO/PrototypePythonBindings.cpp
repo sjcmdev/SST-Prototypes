@@ -38,13 +38,14 @@
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/variant.h>
 #include "IO/ScientificPython.hpp"
+#include "IO/RecordPython.hpp"
 namespace {
 SST::Prototypes::CapLab::Json SourceDiffJson(const SST::Prototypes::CapLab::ImportSourceDiff& d,const SST::Prototypes::CapLab::Project& before,const SST::Prototypes::CapLab::Project& after) {
     using namespace SST::Prototypes::CapLab;
     if(!d.source.empty())return {{"measurement_id",d.measurementId},{"source",d.source},{"provenance_only",true}};
     Json cells=Json::array();
     auto value=[](const auto& v)->Json{if(!v)return nullptr;return std::visit([](const auto& n)->Json{return n;},*v);};
-    auto metadata=[&](const Project& p) {auto result=SourceMetadata(p,d.measurementId);if(const auto source=p.sources.find(d.measurementId);source!=p.sources.end())WriteSourceColumns(result,source->second.sourceColumns);return result;};
+    auto metadata=[&](const Project& p) {auto result=MeasurementMetadataJson(SourceMetadata(p,d.measurementId));if(const auto source=p.sources.find(d.measurementId);source!=p.sources.end())WriteSourceColumns(result,source->second.sourceColumns);return result;};
     for(const auto& cell:d.changes.cells)cells.push_back({{"column",d.names.at(cell.column)},{"unit",d.units.at(cell.column)},{"row_index",cell.row},{"before",value(cell.before)},{"after",value(cell.after)}});
     return {{"measurement_id",d.measurementId},{"old_rows",d.oldRows},{"new_rows",d.newRows},{"changed_cells",d.changes.changedCells},
         {"cell_changes",cells},{"cell_changes_truncated",d.changes.changedCells>cells.size()},{"grid_changed",d.changes.gridChanged},
@@ -150,7 +151,7 @@ nanobind::object BufferPythonValue(const SST::Prototypes::CapLab::Json& value) {
 }
 nanobind::dict MeasurementPython(const SST::Prototypes::CapLab::AnalysisMeasurementData& m) {
     namespace nb=nanobind;using namespace SST::Prototypes::CapLab;
-    auto value=nb::cast<nb::dict>(BufferPythonValue(m.metadata));nb::list columns;
+    auto value=nb::cast<nb::dict>(Python::RecordPython(m.metadata));nb::list columns;
     if(m.sampleMetadata)value["sample_metadata"]=PythonValue(SampleMetadataJson(*m.sampleMetadata));
     if(m.parserOptions)value["parser_options"]=PythonValue(ImportOptionsJson(*m.parserOptions));
     for(const auto& c:m.columns)columns.append(Python::View(c));
@@ -290,7 +291,7 @@ SST::Prototypes::CapLab::Json ExecuteRequest(SST::Prototypes::CapLab::PythonSess
                     if (!result) return Json{{"ok",false},{"project",original},{"error",{{"code",result.Error().code},{"message",result.Error().technicalDetails}}}};
                 } else {
                     state.sourceMeasurement=r.at("measurement_id").get<pl::Id>();
-                    if (operation=="reimport" && !r.contains("path") && SourceMetadata(state.Document().project,state.sourceMeasurement).at("source").get<std::string>().empty())
+                    if (operation=="reimport" && !r.contains("path") && SourceMetadata(state.Document().project,state.sourceMeasurement).source.empty())
                         throw std::runtime_error("Re-import requires a source path.");
                     if (r.value("cancel",false)) (void)jobs->PauseAllJobs();
                     CommandContext context;
@@ -429,9 +430,9 @@ SST::Prototypes::CapLab::Json ExecuteRequest(SST::Prototypes::CapLab::PythonSess
                     // A filename is a suggestion; headless callers confirm metadata through options.
                     for (int i=0;i<static_cast<int>(state.sourcePreviews.size());++i) {
                         const auto &value=state.sourcePreviews[i].value;
-                        if (value && !value->bundle) state.sourceTemperatures[i]=Optional(value->measurement.metadata.at("temperature_K"));
+                        if (value && !value->bundle) state.sourceTemperatures[i]=value->measurement.metadata.temperature_K;
                     }
-                    if (state.preview && !state.preview->bundle) state.temperature=Optional(state.preview->measurement.metadata.at("temperature_K"));
+                    if (state.preview && !state.preview->bundle) state.temperature=state.preview->measurement.metadata.temperature_K;
                     if(r.contains("temperature_override_K")) {
                         state.temperature=Optional(r.at("temperature_override_K"));
                         for(auto& temperature:state.sourceTemperatures)temperature=state.temperature;
@@ -521,13 +522,13 @@ NB_MODULE(sst_caplab, module)
         .def_ro("ok",&PythonCommandResult::ok).def_ro("error",&PythonCommandResult::error)
         .def_prop_ro("details",[](const PythonCommandResult& r){return BufferPythonValue(r.details);});
     nb::class_<AnalysisMeasurementData>(module,"Measurement")
-        .def_prop_ro("id",[](const AnalysisMeasurementData& m){return m.metadata.at("id").get<pl::Id>();})
-        .def_prop_ro("sample_id",[](const AnalysisMeasurementData& m){return m.metadata.at("sample_id").get<pl::Id>();})
-        .def_prop_ro("names",[](const AnalysisMeasurementData& m){return m.metadata.at("names").get<std::vector<std::string>>();})
-        .def_prop_ro("units",[](const AnalysisMeasurementData& m){return m.metadata.at("units").get<std::vector<std::string>>();})
+        .def_prop_ro("id",[](const AnalysisMeasurementData& m){return m.metadata.id;})
+        .def_prop_ro("sample_id",[](const AnalysisMeasurementData& m){return m.metadata.sample_id;})
+        .def_prop_ro("names",[](const AnalysisMeasurementData& m){return m.metadata.names;})
+        .def_prop_ro("units",[](const AnalysisMeasurementData& m){return m.metadata.units;})
         .def_prop_ro("columns",[](const AnalysisMeasurementData& m){nb::list out;for(const auto& c:m.columns)out.append(Python::View(c));return out;})
         .def_prop_ro("row_ids",[](const AnalysisMeasurementData& m){return m.rowIds?nb::cast(Python::View(m.rowIds)):nb::none();})
-        .def_prop_ro("metadata",[](const AnalysisMeasurementData& m){return BufferPythonValue(m.metadata);});
+        .def_prop_ro("metadata",[](const AnalysisMeasurementData& m){return Python::RecordPython(m.metadata);});
     nb::class_<AnalysisResult>(module,"AnalysisResult")
         .def_prop_ro("id",[](const AnalysisResult& r){return r.record.at("id").get<pl::Id>();})
         .def_prop_ro("type",[](const AnalysisResult& r){return r.record.at("type").get<std::string>();})
@@ -537,7 +538,7 @@ NB_MODULE(sst_caplab, module)
         .def_prop_ro("values",[](const AnalysisResult& r){return BufferPythonValue(r.record);})
         .def("as_dict",[](const AnalysisResult& r){return PythonValue(r.record);});
     nb::class_<ImportedMeasurement>(module,"ImportedMeasurement")
-        .def_prop_ro("metadata",[](const ImportedMeasurement& m){return BufferPythonValue(m.metadata);})
+        .def_prop_ro("metadata",[](const ImportedMeasurement& m){return Python::RecordPython(m.metadata);})
         .def_prop_ro("columns",[](const ImportedMeasurement& m){nb::list out;for(const auto& c:m.columns)out.append(Python::View(c));return out;});
     nb::class_<ImportedSample>(module,"ImportedSample")
         .def_ro("name",&ImportedSample::name).def_ro("area_m2",&ImportedSample::areaM2).def_ro("measurements",&ImportedSample::measurements);
@@ -778,7 +779,7 @@ namespace SST::Prototypes::CapLab
             const std::string root=FileSystem::Exists(local.Join("caplab").Native()) ? local.Utf8() : SST_PROTOTYPE_PYTHON_ROOT;
             if (!nb::cast<bool>(paths.attr("__contains__")(root))) paths.attr("insert")(0,root);
             auto data=nb::cast<nb::dict>(BufferPythonValue(ProjectJson(project,false)));nb::list measurements;
-            for (const auto &m : project.measurements) measurements.append(MeasurementPython(AnalysisMeasurement(project,m.at("id").get<pl::Id>())));
+            for (const auto &m : project.measurements) measurements.append(MeasurementPython(AnalysisMeasurement(project,m.id)));
             for (const auto &m : project.sweeps) {
                 auto measurement=MeasurementPython(AnalysisMeasurement(project,m.id));
                 measurement["provenance"]=nb::cast(SourceParameters(project,m.id));
@@ -847,8 +848,8 @@ namespace SST::Prototypes::CapLab
                 const auto name=nb::cast<std::string>(key);
                 if(name=="settings") {
                     auto saved=options;
-                    if(!measurements.empty()) {saved["measurements"]=Json::array();for(const auto &m:measurements)saved["measurements"].push_back(m.metadata);}
-                    if(options.at("type")=="Arrhenius") {saved["point_inputs"]=Json::array();for(const auto &m:pointInputs)saved["point_inputs"].push_back(m.metadata);}
+                    if(!measurements.empty()) {saved["measurements"]=Json::array();for(const auto &m:measurements)saved["measurements"].push_back(MeasurementMetadataJson(m.metadata));}
+                    if(options.at("type")=="Arrhenius") {saved["point_inputs"]=Json::array();for(const auto &m:pointInputs)saved["point_inputs"].push_back(MeasurementMetadataJson(m.metadata));}
                     result.record[name]=std::move(saved);
                 } else if(name=="source_analyses")result.record[name]=options.at(name);
                 else if(name!="inputs" && name!="plots")result.record[name]=AnalysisValue(v);
@@ -949,7 +950,7 @@ namespace SST::Prototypes::CapLab
                     m.sourceColumns=std::make_shared<const SourceColumnData>(std::move(data));
                 }
             if(dict.contains("parser_options")){m.parserOptions=ImportOptionsFromJson(AnalysisValue(dict["parser_options"]));dict.attr("pop")("parser_options");}
-            m.metadata=AnalysisValue(dict);return m;
+            m.metadata=Python::RecordFromPython<MeasurementMetadata>(dict);return m;
             };
             ImportData imported;imported.bundle=result.contains("samples");
             if(imported.bundle) {

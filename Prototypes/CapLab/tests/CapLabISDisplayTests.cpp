@@ -38,7 +38,7 @@ TEST(CapLabISDisplay, ModelOnlyPlotAndControlsRenderWithoutMeasurementOrIdConfli
 }
 TEST(CapLabISDisplay, ConversionAnnotationIsNotAMeasurementPath) {
     Project p;
-    p.measurements.push_back({{"id",123u},{"metadata",{{"source","D:/data/cf_100K_7.dat (Cp/Rp -> C/G)"},{"temperature_K",100}}}});
+    p.measurements.push_back(MakeMeasurement(123u,0,{},MeasurementMetadataFromJson(Json{{"source","D:/data/cf_100K_7.dat (Cp/Rp -> C/G)"},{"temperature_K",100}})));
     EXPECT_EQ(SelectionLabel(p,123),"cf_100K_7, T = 100 K");
 }
 TEST(CapLabISDisplay, EngineeringRoundTripAndExplicitCPEExponent) {

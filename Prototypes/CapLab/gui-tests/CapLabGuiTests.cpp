@@ -58,7 +58,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         GuiTests::SetFileDialogAnswers({source});ctx->ItemClick("**/Read import preview...");Wait(ctx,[&]{return state->activeJob==0;});
         IM_CHECK(state->preview.has_value());if(!state->preview)return;
         ctx->ItemClick("**/Confirm import");ctx->Yield(5);
-        const auto id=state->Document().project.measurements.front().at("id").get<pl::Id>();
+        const auto id=state->Document().project.measurements.front().id;
         state->Document().selectedMeasurement=id;state->sourceMeasurement=0;
         GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+4","caplab.reimport");ctx->Yield(4);Wait(ctx,[&]{return state->activeJob==0 && state->sourceDraft.has_value();});
         IM_CHECK(panel->IsVisible());IM_CHECK(state->sourceDiff.changes.unchanged);ctx->Yield(4);
@@ -132,7 +132,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         GuiTests::SetFileDialogAnswers({source});ctx->ItemClick("**/Read import preview...");Wait(ctx,[&]{return state->activeJob==0;});
         ctx->ItemClick("**/Confirm import");ctx->Yield(4);
         IM_CHECK(!state->Document().project.measurements.empty());if(ctx->IsError())return;
-        const auto id=state->Document().project.measurements.back().at("id").get<pl::Id>();state->sourceMeasurement=id;
+        const auto id=state->Document().project.measurements.back().id;state->sourceMeasurement=id;
         IM_CHECK(TextFileIO::Save(source,"# T=300 K\n100 3e-9 1e6\n1000 2e-9 1e6\n",error));
         state->Start(Operation::Reimport);Wait(ctx,[&]{return state->activeJob==0;});
         IM_CHECK(state->sourceDraft.has_value());IM_CHECK_EQ(state->sourceDiff.changes.changedCells,1u);

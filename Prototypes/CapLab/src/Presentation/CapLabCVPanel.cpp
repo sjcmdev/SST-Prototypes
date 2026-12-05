@@ -17,7 +17,7 @@ void CapLabPrototypePanel::RenderAnalysis() {
     auto select = [&](const char *label, pl::Id &id, const char *empty = "none — select") {
         if (sst::ui::widgets::BeginCombo(label, SelectionLabel(p,id,empty).c_str())) {
             for (const auto &m : p.measurements) {
-                const auto mid=m.at("id").get<pl::Id>();
+                const auto mid=m.id;
                 const std::string title=SelectionLabel(p,mid)+"##"+std::to_string(mid);
                 if (ImGui::Selectable(title.c_str(),id==mid)) {if (&id==&selected) SelectObject("measurement",mid); else id=mid;}
             }

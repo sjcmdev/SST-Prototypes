@@ -45,7 +45,7 @@ namespace SST::Prototypes::CapLab
             EXPECT_FALSE(imported.metadata.contains("source_column_rows"));
             const auto raw=imported.sourceColumns;
             ASSERT_TRUE(commands->Execute(CommandID{"caplab.import"})) << cold.status;
-            const auto id=cold.Document().project.measurements.front().at("id").get<pl::Id>();
+            const auto id=cold.Document().project.measurements.front().id;
             EXPECT_EQ(cold.Document().project.sources.at(id).sourceColumns,raw);
             EXPECT_EQ(AnalysisMeasurement(cold.Document().project,id).sourceColumns,raw);
             EXPECT_EQ(CloneProject(cold.Document().project).sources.at(id).sourceColumns,raw);
@@ -234,7 +234,7 @@ namespace SST::Prototypes::CapLab
         area.Set("sample_id",bundleWorkflow.Document().project.samples.at(0).id); area.Set("area_m2",3.7e-6);
         ASSERT_TRUE(bundleCommands->Execute(CommandID{"caplab.area"},std::move(area)));
         bundleWorkflow.jobs=CreateRef<JobSystem>(nullptr,1);
-        bundleWorkflow.analysisOptions={{"measurement_id",bundleWorkflow.Document().project.measurements.at(0).at("id")},
+        bundleWorkflow.analysisOptions={{"measurement_id",bundleWorkflow.Document().project.measurements.at(0).id},
             {"type","CV"},{"range_V",{0,.25}},{"material","ProPho-compat"},{"xd_source","DLCP"},{"xd_policy","block"}};
         const auto beforeAnalysis=Serialize(bundleWorkflow.Document().project);
         ASSERT_TRUE(bundleCommands->Execute(CommandID{"caplab.analyze"})); bundleBus->ProcessQueue();

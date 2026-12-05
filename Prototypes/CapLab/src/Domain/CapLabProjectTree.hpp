@@ -15,7 +15,7 @@ inline void MoveMeasurements(Project &p, const std::vector<pl::Id> &ids, pl::Id 
     for (auto id:ids) {
         (void)AnalysisMeasurement(p,id);
         auto object=p.engine->object(id); object.parent=target; objects.push_back(std::move(object));
-        for (auto &m:p.measurements) if (m.at("id")==id) m["sample_id"]=target;
+        for (auto &m:p.measurements) if (m.id==id) m.sample_id=target;
         for (auto &m:p.sweeps) if (m.id==id) m.sample_id=target;
     }
     auto change=p.engine->change("Move measurements",std::move(objects)); change.apply(*p.engine);
@@ -89,7 +89,7 @@ inline void DuplicateSample(Project &p, pl::Id source, const std::string &name) 
     for(const auto &[oldId,inputs]:snapshots) if(ids.contains(oldId)) {
         auto remapped=inputs;
         for(auto &input:remapped) {
-            remap(input.metadata,"");
+            RemapMeasurementMetadata(input.metadata,mapped);
             if(input.rowIds) {
                 auto rows=std::make_shared<std::vector<pl::Id>>(*input.rowIds);
                 for(auto &id:*rows)id=mapped(id);
@@ -132,12 +132,19 @@ inline void DuplicateSample(Project &p, pl::Id source, const std::string &name) 
     for (auto m:sweeps) if (m.sample_id==source) {
         m.id=mapped(m.id); m.sample_id=sample.id; m.frequency=mapped(m.frequency); m.capacitance=mapped(m.capacitance); m.resistance=mapped(m.resistance); p.sweeps.push_back(m);
     }
-    for (auto *items:{&p.measurements,&p.defects,&p.circuits,&p.analyses,&p.historical}) {
+    const auto measurements=p.measurements;
+    for(auto m:measurements)if(m.sample_id==source) {
+        m.id=mapped(m.id);m.sample_id=sample.id;for(auto& cid:m.columns)cid=mapped(cid);
+        RemapMeasurementMetadata(m.metadata,mapped);
+        p.measurements.push_back(std::move(m));
+    }
+    for (auto *items:{&p.defects,&p.circuits,&p.analyses,&p.historical}) {
         const auto original=*items;
         for (auto item:original) if ((items==&p.analyses ? AnalysisSample(item) : item.at("sample_id").get<pl::Id>())==source) {
             remap(item,""); items->push_back(std::move(item));
         }
     }
+
 }
 inline void EditProjectTree(Project &p, const Json &edit) {
     const std::string action=edit.at("action");
@@ -168,9 +175,10 @@ inline void EditProjectTree(Project &p, const Json &edit) {
             auto &sample=FindSample(p,id);
             if (edit.contains("area_m2")) {
                 const auto area=Optional(edit.at("area_m2"));
-                for (auto &m:p.measurements) if (m.at("sample_id")==id &&
-                    (!m.at("metadata").contains("normalization_area_m2") || m.at("metadata").at("normalization_area_m2").is_null()))
-                    m["metadata"]["normalization_area_m2"]=Nullable(sample.area_m2 ? sample.area_m2 : area);
+                for (auto &m:p.measurements) if (m.sample_id==id &&
+                    (!m.metadata.contains("normalization_area_m2") || !m.metadata.normalization_area_m2)) {
+                    m.metadata.normalization_area_m2=sample.area_m2?sample.area_m2:area;m.metadata.include("normalization_area_m2");
+                }
                 sample.area_m2=area;
             }
             for (const auto *key:{"material","notes"}) if (edit.contains(key)) sample.metadata[key].value=edit.at(key).get<std::string>();
@@ -178,7 +186,7 @@ inline void EditProjectTree(Project &p, const Json &edit) {
             const auto target=edit.at("target_sample_id").get<pl::Id>(); FindSample(p,target);
             if (id==target) throw std::runtime_error("Choose a different target sample.");
             std::vector<pl::Id> measurements;
-            for (const auto &m:p.measurements) if (m.at("sample_id")==id) measurements.push_back(m.at("id"));
+            for (const auto &m:p.measurements) if (m.sample_id==id) measurements.push_back(m.id);
             for (const auto &m:p.sweeps) if (m.sample_id==id) measurements.push_back(m.id);
             for (auto *items:{&p.defects,&p.circuits}) for (auto &item:*items) if (item.at("sample_id")==id) item["sample_id"]=target;
             if (!measurements.empty()) MoveMeasurements(p,measurements,target);
@@ -187,7 +195,7 @@ inline void EditProjectTree(Project &p, const Json &edit) {
             for (const auto &a:p.analyses) if (AnalysisSample(a)==id)
                 for (const auto &g:a.at("graphs")) if (g==p.graph) p.graph=0;
             std::vector<pl::Id> measurements;
-            for (const auto &m:p.measurements) if (m.at("sample_id")==id) measurements.push_back(m.at("id"));
+            for (const auto &m:p.measurements) if (m.sample_id==id) measurements.push_back(m.id);
             for (const auto &m:p.sweeps) if (m.sample_id==id) measurements.push_back(m.id);
             for (auto mid:measurements) DeleteMeasurement(p,mid);
             for (auto *items:{&p.defects,&p.circuits,&p.historical,&p.analyses})

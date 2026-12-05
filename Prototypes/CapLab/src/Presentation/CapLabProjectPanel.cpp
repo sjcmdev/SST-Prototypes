@@ -89,10 +89,10 @@ void CapLabPrototypePanel::RenderTree() {
                     std::map<Group,std::vector<pl::Id>> groups;
                     auto group=[&](pl::Id id) {
                         const auto m=AnalysisMeasurement(p,id,false);
-                        auto value=[&](const char *key) {return m.metadata.contains(key) && m.metadata.at(key).is_number() ? m.metadata.at(key).get<double>() : -std::numeric_limits<double>::infinity();};
-                        groups[{m.metadata.at("kind").get<std::string>(),value("temperature_K"),value("frequency_Hz"),value("bias_V")}].push_back(id);
+                        const auto missing=-std::numeric_limits<double>::infinity();
+                        groups[{m.metadata.kind,m.metadata.temperature_K.value_or(missing),m.metadata.frequency_Hz.value_or(missing),m.metadata.bias_V.value_or(missing)}].push_back(id);
                     };
-                    for (const auto &m:p.measurements) if (m.at("sample_id")==sample.id) group(m.at("id"));
+                    for (const auto &m:p.measurements) if (m.sample_id==sample.id) group(m.id);
                     for (const auto &m:p.sweeps) if (m.sample_id==sample.id) group(m.id);
                     for (const auto &[key,ids]:groups) {
                         const auto &[kind,t,f,bias]=key;
@@ -149,7 +149,7 @@ void CapLabPrototypePanel::RenderTree() {
             const auto m=AnalysisMeasurement(p,doc.selectedMeasurement);
             ImGui::TextWrapped("%s; %zu rows",SelectionLabel(p,doc.selectedMeasurement).c_str(),m.rowIds->size());
             ImGui::BeginDisabled(state->activeJob!=0);
-            const std::string kind=m.metadata.at("kind");
+            const std::string kind=m.metadata.kind;
             const auto types=kind=="DLCPProfile" ? std::vector<const char*>{"C-V","Mott-Schottky","N_CV(W)","N_DLCP(W)"} :
                 kind=="CV-derived" ? std::vector<const char*>{"C-V","Mott-Schottky","N_CV(W)"} :
                 kind=="CVSweep" ? std::vector<const char*>{"C-V","Mott-Schottky"} :

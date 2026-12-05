@@ -7,36 +7,36 @@ namespace SST::Prototypes::CapLab
     inline void PrepareImportMetadata(ImportedMeasurement& imported, const pl::ImportRecipe& recipe) {
         const auto& m=imported.metadata;
         auto unresolved=recipe;unresolved.resolutions.clear();
-        auto fields=pl::extractImportMetadata(m.value("header",std::string{}),m.value("source",std::string{}),unresolved);
-        auto scalar=[](const Json& value)->pl::MetadataValue {if(value.is_number())return value.get<double>();return value.get<std::string>();};
-        const auto candidates=m.value("metadata_candidates",Json::object());
-        for(const auto& [key,value]:candidates.items()) {
+        auto fields=pl::extractImportMetadata(m.header,m.source,unresolved);
+        for(const auto& [key,value]:m.metadata_candidates) {
             auto field=std::find_if(fields.begin(),fields.end(),[&](const auto& f){return f.name==key;});
             if(field==fields.end()){fields.push_back({key,{}});field=std::prev(fields.end());}
-            field->candidates.push_back({scalar(value),"caplab.filename","filename/folder",pl::MetadataSource::FileStem});
-            const auto header=m.value("header_"+key,Json(nullptr));
-            if(!header.is_null())field->candidates.push_back({scalar(header),"caplab.header","header",pl::MetadataSource::HeaderKey});
+            field->candidates.push_back({value,"caplab.filename","filename/folder",pl::MetadataSource::FileStem});
+            if(const auto header=m.physicalValue("header_"+key))field->candidates.push_back({*header,"caplab.header","header",pl::MetadataSource::HeaderKey});
         }
-        for(const auto& conflict:m.value("metadata_conflicts",Json::array())) {
-            const auto key=conflict.at("field").get<std::string>();
+        for(const auto& conflict:m.metadata_conflicts) {
+            const auto& key=conflict.field;
             auto field=std::find_if(fields.begin(),fields.end(),[&](const auto& f){return f.name==key;});
             if(field==fields.end()){fields.push_back({key,{}});field=std::prev(fields.end());}
-            auto add=[&](const Json& value,const char* rule,const char* location,pl::MetadataSource source) {
-                if(value.is_null())return;const auto candidate=scalar(value);
-                if(std::none_of(field->candidates.begin(),field->candidates.end(),[&](const auto& c){return c.rule==rule && c.value==candidate;}))field->candidates.push_back({candidate,rule,location,source});
+            auto add=[&](const std::optional<pl::MetadataValue>& candidate,const char* rule,const char* location,pl::MetadataSource source) {
+                if(!candidate)return;
+                if(std::none_of(field->candidates.begin(),field->candidates.end(),[&](const auto& c){return c.rule==rule && c.value==*candidate;}))field->candidates.push_back({*candidate,rule,location,source});
             };
-            add(conflict.at("candidate"),"caplab.filename","filename/folder",pl::MetadataSource::FileStem);
-            add(conflict.at("header"),"caplab.header","header",pl::MetadataSource::HeaderKey);
-            add(m.value(key,Json(nullptr)),"caplab.parsed","parsed/confirmed value",pl::MetadataSource::HeaderKey);
+            add(conflict.candidate,"caplab.filename","filename/folder",pl::MetadataSource::FileStem);
+            add(conflict.header,"caplab.header","header",pl::MetadataSource::HeaderKey);
+            add(m.physicalValue(key),"caplab.parsed","parsed/confirmed value",pl::MetadataSource::HeaderKey);
         }
-        imported.metadataFields=pl::resolveImportMetadata(std::move(fields),m.value("source",std::string{}),recipe);
+        imported.metadataFields=pl::resolveImportMetadata(std::move(fields),m.source,recipe);
         for(const auto& f:imported.metadataFields)if(f.status==pl::MetadataStatus::Confirmed && f.value && (f.name=="temperature_K" || f.name=="bias_V" || f.name=="frequency_Hz")) {
             const std::string expected=f.name=="temperature_K"?"K":f.name=="frequency_Hz"?"Hz":"V";
             if(!f.units.empty() && f.units!=expected)throw std::invalid_argument("Metadata unit mismatch for "+f.name+": expected "+expected);
             const auto* value=std::get_if<double>(&*f.value);
             if(!value)throw std::invalid_argument("Physical metadata must be numeric: "+f.name);
-            imported.metadata[f.name]=*value;
-            imported.metadata[f.name+"_source"]=f.resolution.empty()?"profile_confirmed":"reviewed";
+            const auto origin=f.resolution.empty()?"profile_confirmed":"reviewed";
+            if(f.name=="temperature_K"){imported.metadata.temperature_K=*value;imported.metadata.temperature_K_source=origin;}
+            else if(f.name=="frequency_Hz"){imported.metadata.frequency_Hz=*value;imported.metadata.frequency_Hz_source=origin;}
+            else {imported.metadata.bias_V=*value;imported.metadata.bias_V_source=origin;}
+            imported.metadata.include(f.name);imported.metadata.include(f.name+"_source");
         }
     }
     inline bool IsCFGraph(const pl::Project &p, pl::Id graph)
@@ -66,7 +66,7 @@ namespace SST::Prototypes::CapLab
     {
         Optional(Nullable(temperature));
         const auto &values = preview.columns;
-        const auto rows = preview.metadata.at("source_rows").get<std::vector<std::size_t>>();
+        const auto& rows = preview.metadata.sourceRows();
         if (values.size() < 3 || values.front()->empty() || rows.size() != values.front()->size() ||
             std::set<std::size_t>(rows.begin(),rows.end()).size() != rows.size() || (!rows.empty() && rows.front() == 0))
             throw std::runtime_error("Expected nonempty f, Cp, Rp columns and source rows.");
@@ -77,7 +77,7 @@ namespace SST::Prototypes::CapLab
                 if (!std::isfinite(v) || ((i == 0 || i == 2) && v <= 0)) throw std::runtime_error("Invalid AS value.");
             }
         }
-        if (preview.metadata.at("profile") != "lab_as_cp_rp") throw std::runtime_error("Select the lab Cp/Rp profile explicitly.");
+        if (preview.metadata.profile != "lab_as_cp_rp") throw std::runtime_error("Select the lab Cp/Rp profile explicitly.");
     }
     inline pl::Table PreviewTable(const ImportedMeasurement &preview, std::optional<double> temperature)
     {
@@ -93,9 +93,9 @@ namespace SST::Prototypes::CapLab
             table.columns.push_back(std::move(c));
             table.names.push_back(i == 0 ? "Frequency" : i == 1 ? "Cp" : i == 2 ? "Rp" : "Source" + std::to_string(i+1));
         }
-        table.source = {{"profile","lab_as_cp_rp"},{"version","1"},{"path",preview.metadata.at("source").get<std::string>()},
-            {"sha256",preview.metadata.at("sha256").get<std::string>()},
-            {"header",preview.metadata.at("header").get<std::string>()},{"decimal",preview.metadata.at("decimal").get<std::string>()},
+        table.source = {{"profile","lab_as_cp_rp"},{"version","1"},{"path",preview.metadata.source},
+            {"sha256",preview.metadata.sha256},
+            {"header",preview.metadata.header},{"decimal",preview.metadata.decimal},
             {"temperature_source","preview_confirmed"},
             {"units","Hz,F,Ohm"},{"conversions","none (SI)"}};
         return table;
@@ -139,9 +139,9 @@ namespace SST::Prototypes::CapLab
             if (source.temperatures.contains("temperature_K")) temperature = Nullable(source.temperatures.at("temperature_K"));
             if (source.provenance) {
                 const auto &metadata = *source.provenance;
-                const auto path = Path::FromResolved(std::filesystem::u8path(metadata.at("source").get<std::string>()).stem());
+                const auto path = Path::FromResolved(std::filesystem::u8path(metadata.source).stem());
                 if (!path.Empty()) name = path.Utf8();
-                temperature = metadata.at("temperature_K");
+                temperature = Nullable(metadata.temperature_K);if(metadata.temperature_K && metadata.integerFields.contains("temperature_K"))temperature=static_cast<std::int64_t>(*metadata.temperature_K);
             }
             if (!temperature.is_null()) name += ", T = " + temperature.dump() + " K";
             series.style.color=SampleTemperatureColor(p.object(sheet).parent,temperature);
@@ -172,10 +172,10 @@ namespace SST::Prototypes::CapLab
                 source.importColumns=preview.columns;
                 source.sourceColumns=preview.sourceColumns;
                 source.storeSourceColumnsInProvenance=bool(preview.sourceColumns);
-                source.parserOptions=preview.parserOptions;source.profile="lab_as_cp_rp";source.decimal=preview.metadata.at("decimal").get<std::string>()[0];
-                source.rows=preview.metadata.at("source_rows").get<std::vector<std::size_t>>(); source.hasRows=true;
-                source.temperatures={{"temperature_K",temperature},{"temperature_header_K",Optional(preview.metadata.value("header_temperature_K",preview.metadata.at("temperature_K")))},
-                    {"temperature_filename_K",Optional(preview.metadata.at("suggested_temperature_K"))}};
+                source.parserOptions=preview.parserOptions;source.profile="lab_as_cp_rp";source.decimal=preview.metadata.decimal[0];
+                source.rows=preview.metadata.sourceRows(); source.hasRows=true;
+                source.temperatures={{"temperature_K",temperature},{"temperature_header_K",(preview.metadata.contains("header_temperature_K")?preview.metadata.header_temperature_K:preview.metadata.temperature_K)},
+                    {"temperature_filename_K",preview.metadata.suggested_temperature_K}};
                 p.sources[sheet]=source;
                 graph = preset.instantiate(p,sheet,{{"x",sweep.frequency},{"y",sweep.capacitance}},oldGraph);
                 graph.apply(*p.engine);

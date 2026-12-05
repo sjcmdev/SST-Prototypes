@@ -67,9 +67,9 @@ namespace SST::Prototypes::CapLab
                     // Validate before rendering metadata from an untrusted file.
                     if (value.bundle && value.fullyValidated) { Project checked; BundleChange validation(checked,value); }
                     else if(!value.bundle) {
-                        const auto temperature=Optional(value.measurement.metadata.at("temperature_K"));
+                        const auto temperature=value.measurement.metadata.temperature_K;
                         ValidatePreview(value.measurement,temperature);
-                        if (!temperature) (void)Optional(value.measurement.metadata.at("suggested_temperature_K"));
+                        if (!temperature) (void)Optional(Nullable(value.measurement.metadata.suggested_temperature_K));
                     }
                     return value;
                 });
@@ -134,9 +134,9 @@ namespace SST::Prototypes::CapLab
                         const auto m=AnalysisMeasurement(p,id);
                         const auto &rows=*m.rowIds;
                         const auto row=std::find(rows.begin(),rows.end(),point.at("row_id").get<pl::Id>());
-                        const auto names=m.metadata.at("names").get<std::vector<std::string>>();
+                        const auto names=m.metadata.names;
                         const auto f=std::find(names.begin(),names.end(),"f");
-                        if (row==rows.end() || f==names.end() || m.metadata.at("temperature_K")!=point.at("temperature_K") ||
+                        if (row==rows.end() || f==names.end() || Nullable(m.metadata.temperature_K)!=point.at("temperature_K") ||
                             m.columns.at(std::distance(names.begin(),f))->at(std::distance(rows.begin(),row))!=point.at("frequency_Hz"))
                             throw std::runtime_error("Point input changed; reassign the point before fitting.");
                         if (seen.insert(id).second) pointInputs.push_back(m);
@@ -170,12 +170,12 @@ namespace SST::Prototypes::CapLab
                         auto overlay=[&](pl::Id id) {
                             context.ThrowIfCancellationRequested();
                             const auto m=AnalysisMeasurement(p,id);
-                            if (m.metadata.at("sample_id")==it->at("sample_id") && m.metadata.at("kind")=="FrequencySweep" &&
-                                (m.metadata.at("variant")=="ReZ_ImZ" || m.metadata.at("variant")=="C_G" || m.metadata.at("variant")=="Cp_Rp"))
+                            if (m.metadata.sample_id==it->at("sample_id") && m.metadata.kind=="FrequencySweep" &&
+                                (m.metadata.variant=="ReZ_ImZ" || m.metadata.variant=="C_G" || m.metadata.variant=="Cp_Rp"))
                                 OverlayISMeasurement(result,m);
                         };
                         for (const auto &m : p.sweeps) overlay(m.id);
-                        for (const auto &m : p.measurements) overlay(m.at("id"));
+                        for (const auto &m : p.measurements) overlay(m.id);
                     }
                 }
             } else result = ReadAnalysis(measurement,analysisOptions,xd,measurements,pointInputs,p.analysisInputs,context);
@@ -244,11 +244,11 @@ namespace SST::Prototypes::CapLab
                         const auto selected=OpenFileDialog({"Moved measurement source","dat,txt,csv,cf,cv,json"});
                         if (!selected) {status="Dialog cancelled."; return;}
                         target=*selected;
-                    } else target=Path::FromResolved(std::filesystem::u8path(meta.at("source").get<std::string>()));
+                    } else target=Path::FromResolved(std::filesystem::u8path(meta.source));
                 }
                 const auto& source=document.project.sources.at(sourceMeasurement);
                 importOptions=source.parserOptions.value_or(MeasurementImportOptions{});importOptions.profile=source.profile;
-                if(!source.parserOptions && meta.contains("temperature_K") && !meta.at("temperature_K").is_null())importOptions.temperatureK=meta.at("temperature_K").get<double>();
+                if(!source.parserOptions && meta.temperature_K.has_value())importOptions.temperatureK=*meta.temperature_K;
                 decimal=source.decimal;
                 sourceDraft.reset(); sourceDiff={};
                 sourceMetadataConfirmed=false;sourceReplaceLocal=sourceAcceptGrid=false;
@@ -347,23 +347,19 @@ namespace SST::Prototypes::CapLab
     {
         std::vector<ImportGroup> groups;
         for (const auto &source:sourcePreviews) if (source.value) {
-            auto add=[&](const Json &m, std::size_t sample, std::size_t measurement) {
-                auto addPartition=[&](const Json& part) {
-                    const auto condition=[&](const char* name)->std::optional<double> {
-                        const auto value=part.value(name,m.value(name,Json(nullptr)));
-                        return value.is_null()?std::nullopt:std::optional<double>{value.get<double>()};
-                    };
-                    ImportGroupKey key{importTargetSample,m.value("kind",std::string("FrequencySweep")),
-                        m.value("variant",std::string("Cp_Rp")),condition("temperature_K"),condition("frequency_Hz"),condition("bias_V")};
+            auto add=[&](const MeasurementMetadata &m,std::size_t sample,std::size_t measurement) {
+                auto addPartition=[&](const MeasurementGroup* part) {
+                    ImportGroupKey key{importTargetSample,m.kind.empty()?"FrequencySweep":m.kind,
+                        m.variant.empty()?"Cp_Rp":m.variant,
+                        part && part->contains("temperature_K")?part->temperature_K:m.temperature_K,
+                        part && part->contains("frequency_Hz")?part->frequency_Hz:m.frequency_Hz,
+                        part && part->contains("bias_V")?part->bias_V:m.bias_V};
                     auto group=std::find_if(groups.begin(),groups.end(),[&](const auto& item){return item.key==key;});
-                    if(group==groups.end()) {groups.push_back({std::move(key),{}});group=std::prev(groups.end());}
-                    std::optional<std::vector<std::size_t>> rows;
-                    if(includeRows && part.contains("rows") && !part.at("rows").is_null())rows=part.at("rows").get<std::vector<std::size_t>>();
-                    group->sources.push_back({source.source.path.Utf8(),sample,measurement,std::move(rows)});
+                    if(group==groups.end()){groups.push_back({std::move(key),{}});group=std::prev(groups.end());}
+                    group->sources.push_back({source.source.path.Utf8(),sample,measurement,includeRows && part?part->rows:std::nullopt});
                 };
-                const auto partitions=m.find("groups");
-                if(partitions==m.end() || partitions->empty())addPartition(Json::object());
-                else for(const auto& part:*partitions)addPartition(part);
+                if(!m.groups || m.groups->empty())addPartition(nullptr);
+                else for(const auto& part:*m.groups)addPartition(&part);
             };
             if (source.value->bundle) {
                 const auto &samples=source.value->samples;
@@ -464,7 +460,7 @@ namespace SST::Prototypes::CapLab
                         selectedSources.push_back(i);
                         const auto &item=*sourcePreviews[i].value;
                         if (!item.bundle) {
-                            value=Optional(item.measurement.metadata.at("temperature_K"));
+                            value=item.measurement.metadata.temperature_K;
                         }
                     }
                     sourceTemperatures.push_back(value);
@@ -643,7 +639,7 @@ void CapLabWorkflow::ReconcileSelection() {
         p.graph=0;
     }
     if (d.selectedMeasurement) {
-        try {d.selectedSample=AnalysisMeasurement(p,d.selectedMeasurement).metadata.at("sample_id");}
+        try {d.selectedSample=AnalysisMeasurement(p,d.selectedMeasurement).metadata.sample_id;}
         catch (const std::exception &) {d.selectedMeasurement=0; if (d.selectionKind=="measurement") p.graph=0;}
     }
     auto exists=[&](const Json &items,pl::Id id) {return std::any_of(items.begin(),items.end(),[&](const auto &v) {return v.at("id")==id;});};
@@ -653,7 +649,7 @@ void CapLabWorkflow::ReconcileSelection() {
     if (d.selectionKind=="analysis") for (const auto &a:p.analyses) if (a.at("id")==d.selectedAnalysis) d.selectedSample=AnalysisSample(a);
     if (d.selectionKind=="circuit") for (const auto &c:p.circuits) if (c.at("id")==d.selectedCircuit) d.selectedSample=c.at("sample_id");
     if (d.selectionKind=="defect") for (const auto &v:p.defects) if (v.at("id")==d.selectedDefect) d.selectedSample=v.at("sample_id");
-    if (d.selectedMeasurement && AnalysisMeasurement(p,d.selectedMeasurement).metadata.at("sample_id")!=d.selectedSample) d.selectedMeasurement=0;
+    if (d.selectedMeasurement && AnalysisMeasurement(p,d.selectedMeasurement).metadata.sample_id!=d.selectedSample) d.selectedMeasurement=0;
     for (const auto &c:p.circuits) if (c.at("id")==d.selectedCircuit && c.at("sample_id")!=d.selectedSample) d.selectedCircuit=0;
     for (const auto &v:p.defects) if (v.at("id")==d.selectedDefect && v.at("sample_id")!=d.selectedSample) d.selectedDefect=0;
     if (importTargetSample && std::none_of(p.samples.begin(),p.samples.end(),[&](const auto &s) {return s.id==importTargetSample;})) importTargetSample=0;
@@ -669,21 +665,21 @@ void CapLabWorkflow::Select(const Json &request) {
     else if (kind=="sample") {
         for (const auto &s:p.samples) if (s.id==id) sample=id;
     } else if (kind=="measurement") {
-        sample=AnalysisMeasurement(p,id).metadata.at("sample_id"); measurement=id;
+        sample=AnalysisMeasurement(p,id).metadata.sample_id; measurement=id;
         for (auto it=p.analyses.rbegin();it!=p.analyses.rend();++it)
             for (const auto &input:it->at("inputs")) if (input.at("id")==id && !graph && !it->at("graphs").empty()) graph=it->at("graphs").at(0);
         if (!graph) for (const auto &[oid,o]:p.engine->objects()) if (const auto *plot=std::get_if<pl::Plot>(&o->data); plot && plot->worksheet==id) graph=p.engine->object(o->parent).parent;
         if (!graph) {
             std::vector<pl::Id> columns;
-            for (const auto &m:p.measurements) if (m.at("id")==id) columns=m.at("columns").get<std::vector<pl::Id>>();
+            for (const auto &m:p.measurements) if (m.id==id) columns=m.columns;
             for (const auto &m:p.sweeps) if (m.id==id) columns={m.frequency,m.capacitance};
             if (columns.size()>=2) {
                 p.engine=EditSnapshot().engine;
                 graph=p.engine->reserveId(); const auto layer=p.engine->reserveId();
                 pl::Layer axes; const auto m=AnalysisMeasurement(p,id);
-                axes.spec.x.label=m.metadata.at("names").at(0).get<std::string>()+" ["+m.metadata.at("units").at(0).get<std::string>()+"]";
-                axes.spec.y.label=m.metadata.at("names").at(1).get<std::string>()+" ["+m.metadata.at("units").at(1).get<std::string>()+"]";
-                if (m.metadata.at("names").at(0)=="f") axes.spec.x.scale=sst::ui::plot::AxisScale::Log10;
+                axes.spec.x.label=m.metadata.names.at(0)+" ["+m.metadata.units.at(0)+"]";
+                axes.spec.y.label=m.metadata.names.at(1)+" ["+m.metadata.units.at(1)+"]";
+                if (m.metadata.names.at(0)=="f") axes.spec.x.scale=sst::ui::plot::AxisScale::Log10;
                 auto op=p.engine->change("Measurement plot",{{graph,p.engine->root(),"Measurement "+std::to_string(id),0,pl::Graph{}},
                     {layer,graph,"Measured",0,axes},{p.engine->reserveId(),layer,"Measured",0,pl::Plot{id,columns[0],columns[1]}}});
                 op.apply(*p.engine); d.Changed(); d.identityHighWater=NextEntityId(*p.engine);

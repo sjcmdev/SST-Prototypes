@@ -27,9 +27,9 @@ void CapLabPrototypePanel::RenderWalter() {
     }
     sst::ui::widgets::Combo("Model", &model, "Walter1996-linear-field\0ProPho-compat\0");
     Json options{{"type","Walter"},{"model",model ? "ProPho-compat" : "Walter1996-linear-field"}};
-    for (const auto &m : p.measurements) if (m.at("sample_id")==sample && m.at("metadata").at("kind")=="FrequencySweep") {
-        const auto id=m.at("id").get<pl::Id>(); bool enabled=selected.contains(id);
-        const std::string label=std::to_string(id)+" / "+m.at("metadata").at("temperature_K").dump()+" K";
+    for (const auto &m : p.measurements) if (m.sample_id==sample && m.metadata.kind=="FrequencySweep") {
+        const auto id=m.id; bool enabled=selected.contains(id);
+        const std::string label=std::to_string(id)+" / "+PhysicalText(m.metadata.temperature_K)+" K";
         if (sst::ui::widgets::Checkbox(label.c_str(), &enabled)) {if (enabled) selected.insert(id); else selected.erase(id);}
     }
     for (const auto &m : p.sweeps) if (m.sample_id==sample) {
@@ -67,8 +67,8 @@ void CapLabPrototypePanel::RenderWalter() {
         options["xd_manual_m"]=width*1e-6; options["xd_description"]=description;
     } else {
         if (sst::ui::widgets::BeginCombo("Width measurement", std::to_string(xdMeasurement).c_str())) {
-            for (const auto &m : p.measurements) if (m.at("sample_id")==sample && m.at("metadata").at("kind")!="FrequencySweep")
-                if (ImGui::Selectable(std::to_string(m.at("id").get<pl::Id>()).c_str(),m.at("id")==xdMeasurement)) xdMeasurement=m.at("id");
+            for (const auto &m : p.measurements) if (m.sample_id==sample && m.metadata.kind!="FrequencySweep")
+                if (ImGui::Selectable(std::to_string(m.id).c_str(),m.id==xdMeasurement)) xdMeasurement=m.id;
             sst::ui::widgets::EndCombo();
         }
         if (xdMeasurement) options["xd_measurement_id"]=xdMeasurement;

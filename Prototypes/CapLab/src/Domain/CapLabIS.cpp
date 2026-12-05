@@ -54,17 +54,17 @@ const char *Code(circuitcore::DiagnosticCode code) {
     }
 }
 double Condition(const AnalysisMeasurementData &m, const Json &s, const char *key, bool positive) {
-    const auto value=m.metadata.contains(key) && !m.metadata.at(key).is_null() ? m.metadata.at(key) : s.at(key);
-    const double v=value.get<double>();
+    const auto value=m.metadata.physicalValue(key);
+    const double v=value?std::get<double>(*value):s.at(key).get<double>();
     if (!std::isfinite(v) || (positive && v<=0)) throw std::runtime_error(std::string("Invalid/missing ")+key);
     return v;
 }
 const std::vector<double>& ISColumn(const AnalysisMeasurementData &m, const char *name, const char *unit) {
-    const auto &names=m.metadata.at("names");
-    const auto it=std::find(names.begin(),names.end(),Json(name));
+    const auto &names=m.metadata.names;
+    const auto it=std::find(names.begin(),names.end(),name);
     if (it==names.end()) throw std::runtime_error(std::string("Missing IS column ")+name);
     const auto i=std::distance(names.begin(),it);
-    if (m.metadata.at("units").at(i)!=unit) throw std::runtime_error("Invalid IS SI units");
+    if (m.metadata.units.at(i)!=unit) throw std::runtime_error("Invalid IS SI units");
     return *m.columns.at(i);
 }
 std::vector<double> ModelFrequencies(const Json &settings) {
@@ -110,7 +110,7 @@ static AnalysisResult SimulateISResult(const AnalysisMeasurementData &m, const J
     using namespace circuitcore;
     using namespace sst::physics;
     const bool measuredGrid=!m.empty();
-    if (measuredGrid && (m.metadata.at("kind")!="FrequencySweep" || m.metadata.at("sample_id")!=c.at("sample_id"))) throw std::runtime_error("Circuit requires a same-sample FrequencySweep");
+    if (measuredGrid && (m.metadata.kind!="FrequencySweep" || m.metadata.sample_id!=c.at("sample_id"))) throw std::runtime_error("Circuit requires a same-sample FrequencySweep");
     if (measuredGrid && (settings.contains("frequency_Hz") || settings.contains("frequency_sweep")))
         throw std::runtime_error("Measured grid cannot be combined with an explicit grid");
     const double temperature=Condition(m,settings,"temperature_K",true), bias=Condition(m,settings,"bias_V",false);
@@ -119,7 +119,7 @@ static AnalysisResult SimulateISResult(const AnalysisMeasurementData &m, const J
     if (f.empty() || f.size()>1201 || (measuredGrid && f.size()!=m.rowIds->size())) throw std::runtime_error("IS requires 1..1201 frequencies");
     std::set<double> unique;
     for (double v : f) if (!std::isfinite(v) || v<=0 || !unique.insert(v).second) throw std::runtime_error("Invalid/duplicate IS frequency");
-    const std::string variant=measuredGrid ? m.metadata.at("variant").get<std::string>() : "";
+    const std::string variant=measuredGrid ? m.metadata.variant : "";
     std::vector<double> a,b;
     if (variant=="ReZ_ImZ") {a=column("ReZ","Ohm"); b=column("ImZ","Ohm");}
     else if (variant=="C_G" || variant=="Cp_Rp") {a=column("C","F"); b=variant=="C_G" ? column("G","S") : column("Rp","Ohm");}
@@ -229,9 +229,9 @@ AnalysisResult SimulateIS(const AnalysisMeasurementData &m, const Json &c, const
 }
 void OverlayISMeasurement(AnalysisResult &result, const AnalysisMeasurementData &m) {
     auto &out=result.record;
-    if (m.metadata.at("sample_id")!=out.at("sample_id")) throw std::runtime_error("Overlay requires the same sample");
+    if (m.metadata.sample_id!=out.at("sample_id")) throw std::runtime_error("Overlay requires the same sample");
     const auto f=ISColumn(m,"f","Hz");
-    const std::string variant=m.metadata.at("variant");
+    const std::string variant=m.metadata.variant;
     const auto a=ISColumn(m,variant=="ReZ_ImZ" ? "ReZ" : "C",variant=="ReZ_ImZ" ? "Ohm" : "F");
     const auto b=ISColumn(m,variant=="ReZ_ImZ" ? "ImZ" : variant=="C_G" ? "G" : "Rp",variant=="C_G" ? "S" : "Ohm");
     if (a.size()!=f.size() || b.size()!=f.size()) throw std::runtime_error("Unequal overlay columns");
@@ -245,12 +245,12 @@ void OverlayISMeasurement(AnalysisResult &result, const AnalysisMeasurementData 
             re.push_back(z.real()); im.push_back(z.imag());
         } catch (const std::exception &e) {
             re.push_back(nullptr); im.push_back(nullptr);
-            out["diagnostics"].push_back({{"code","invalid_overlay"},{"message",e.what()},{"row_id",Json(m.rowIds->at(i))},{"measurement_id",m.metadata.at("id")},{"severity","warning"}});
+            out["diagnostics"].push_back({{"code","invalid_overlay"},{"message",e.what()},{"row_id",Json(m.rowIds->at(i))},{"measurement_id",m.metadata.id},{"severity","warning"}});
         }
     }
     for (std::size_t i=0;i<5;++i) {
-        auto curve=ISCurve(result.plots[i].name,"measured / "+m.metadata.at("id").dump()+" / T="+m.metadata.value("temperature_K",Json(nullptr)).dump()+" K / bias="+m.metadata.value("bias_V",Json(nullptr)).dump()+" V",f,re,im,false);
-        curve.temperature_K=Optional(m.metadata.value("temperature_K",Json(nullptr)));
+        auto curve=ISCurve(result.plots[i].name,"measured / "+std::to_string(m.metadata.id)+" / T="+PhysicalText(m.metadata.temperature_K)+" K / bias="+PhysicalText(m.metadata.bias_V)+" V",f,re,im,false);
+        curve.temperature_K=m.metadata.temperature_K;
         result.plots[i].curves.push_back(std::move(curve));
     }
     result.inputs.push_back(m);
@@ -267,7 +267,7 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const Json &cir
         throw std::runtime_error("Invalid floor, iteration limit or score tolerance");
     const double lower=settings.value("frequency_min_Hz",0.), upper=settings.value("frequency_max_Hz",std::numeric_limits<double>::max());
     if (!std::isfinite(lower) || !std::isfinite(upper) || lower<0 || upper<lower) throw std::runtime_error("Invalid frequency range");
-    const auto names=m.metadata.at("names").get<std::vector<std::string>>();
+    const auto names=m.metadata.names;
     const auto fi=std::find(names.begin(),names.end(),"f");
     if (fi==names.end()) throw std::runtime_error("Missing frequency column");
     const auto &frequencies=*m.columns.at(std::distance(names.begin(),fi));
@@ -335,11 +335,11 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const Json &cir
     // SST-CapLab Spec 4.3: modulus-weighted complex residual sum, not statistical chi-squared.
     std::vector<double> weights;
     JobContext evaluation({}, {}, {}, {}, [&] {return context.IsCancellationRequested();});
-    if (m.metadata.at("kind")!="FrequencySweep" || m.metadata.at("sample_id")!=circuit.at("sample_id")) throw std::runtime_error("Circuit requires a same-sample FrequencySweep");
+    if (m.metadata.kind!="FrequencySweep" || m.metadata.sample_id!=circuit.at("sample_id")) throw std::runtime_error("Circuit requires a same-sample FrequencySweep");
     if (settings.contains("frequency_Hz") || settings.contains("frequency_sweep")) throw std::runtime_error("Measured grid cannot be combined with an explicit grid");
     const auto frequency=ISColumn(m,"f","Hz");
     if (frequency.empty() || frequency.size()>1201 || frequency.size()!=m.rowIds->size()) throw std::runtime_error("IS requires 1..1201 frequencies");
-    const std::string variant=m.metadata.at("variant");
+    const std::string variant=m.metadata.variant;
     if (variant!="ReZ_ImZ" && variant!="C_G" && variant!="Cp_Rp") throw std::runtime_error("Unsupported IS variant");
     const auto a=ISColumn(m,variant=="ReZ_ImZ" ? "ReZ" : "C",variant=="ReZ_ImZ" ? "Ohm" : "F");
     const auto b=ISColumn(m,variant=="ReZ_ImZ" ? "ImZ" : variant=="C_G" ? "G" : "Rp",variant=="C_G" ? "S" : "Ohm");

@@ -84,17 +84,21 @@ std::size_t JsonBytes(const Json &j) {
 class ProjectCommand : public ICommand {
 protected:
     Project before,after;
-    static constexpr std::array<Json Project::*,7> fields={&Project::measurements,&Project::historical,&Project::imports,&Project::analyses,&Project::defects,&Project::circuits,&Project::comparisons};
+    static auto Collections(Project& p) {return std::tie(p.measurements,p.historical,p.imports,p.analyses,p.defects,p.circuits,p.comparisons);}
     std::array<Json,7> forward,backward;
     std::size_t bytes=sizeof(ProjectCommand);
     void Compact() {
-        for(std::size_t i=0;i<fields.size();++i) {
-            const auto field=fields[i];
-            forward[i]=Json::diff(before.*field,after.*field);
-            backward[i]=Json::diff(after.*field,before.*field);
-            before.*field=nullptr; after.*field=nullptr;
-            bytes+=JsonBytes(forward[i])+JsonBytes(backward[i]);
-        }
+        // The Undo DOM is a retained legacy codec; live records stay typed.
+        auto oldCollections=Collections(before),newCollections=Collections(after);
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            ([&] {
+                auto& old=std::get<I>(oldCollections);auto& next=std::get<I>(newCollections);
+                const auto oldDom=RecordFieldJson(old),nextDom=RecordFieldJson(next);
+                forward[I]=Json::diff(oldDom,nextDom);backward[I]=Json::diff(nextDom,oldDom);
+                old=std::decay_t<decltype(old)>{};next=std::decay_t<decltype(next)>{};
+                bytes+=JsonBytes(forward[I])+JsonBytes(backward[I]);
+            }(),...);
+        }(std::make_index_sequence<7>{});
         for(const auto *p:{&before,&after}) {
             const auto &other=p==&before?after:before;
             bytes+=p->samples.capacity()*sizeof(Sample)+p->sweeps.capacity()*sizeof(FrequencySweep);
@@ -110,7 +114,7 @@ protected:
                 const auto peer=other.sources.find(id);
                 if(source.sourceColumns && (peer==other.sources.end() || source.sourceColumns!=peer->second.sourceColumns))bytes+=source.sourceColumns->storedBytes();
                 if(source.measurementSourceColumns && source.measurementSourceColumns!=source.sourceColumns && (peer==other.sources.end() || source.measurementSourceColumns!=peer->second.measurementSourceColumns))bytes+=source.measurementSourceColumns->storedBytes();
-                if(source.provenance && (peer==other.sources.end() || source.provenance!=peer->second.provenance))bytes+=JsonBytes(*source.provenance);
+                if(source.provenance && (peer==other.sources.end() || source.provenance!=peer->second.provenance))bytes+=RecordBytes(*source.provenance);
                 for(const auto& column:source.importColumns)if(peer==other.sources.end() || std::find(peer->second.importColumns.begin(),peer->second.importColumns.end(),column)==peer->second.importColumns.end())bytes+=column->capacity()*sizeof(double);
                 if(source.encoded && (peer==other.sources.end() || source.encoded!=peer->second.encoded))for(const auto &[key,value]:*source.encoded)bytes+=64+key.capacity()+value.capacity();
             }
@@ -131,11 +135,12 @@ protected:
     void Restore(Project &current,bool redo) const {
         Project next=redo?after:before;
         const auto &patches=redo?forward:backward;
-        // Finish allocations before moving unchanged DOMs, so failed patching is atomic.
-        for(std::size_t i=0;i<fields.size();++i)
-            if(!patches[i].empty())next.*fields[i]=(current.*fields[i]).patch(patches[i]);
-        for(std::size_t i=0;i<fields.size();++i)
-            if(patches[i].empty())std::swap(next.*fields[i],current.*fields[i]);
+        auto nextCollections=Collections(next),currentCollections=Collections(current);
+        // Decode every changed collection before moving unchanged ones (failure atomicity).
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            ([&] {if(!patches[I].empty())ReadRecordField(RecordFieldJson(std::get<I>(currentCollections)).patch(patches[I]),std::get<I>(nextCollections));}(),...);
+            ([&] {if(patches[I].empty())std::swap(std::get<I>(nextCollections),std::get<I>(currentCollections));}(),...);
+        }(std::make_index_sequence<7>{});
         current=std::move(next);
     }
 public:
@@ -216,9 +221,10 @@ public:
                 if (!id || !value) throw std::runtime_error("Missing area settings.");
                 Optional(Json(*value)); bool found = false;
                 for (auto &s : draft.samples) if (s.id == *id) {
-                    for (auto &m : draft.measurements) if (m.at("sample_id")==*id &&
-                        (!m.at("metadata").contains("normalization_area_m2") || m.at("metadata").at("normalization_area_m2").is_null()))
-                        m["metadata"]["normalization_area_m2"] = s.area_m2.value_or(*value);
+                    for (auto &m : draft.measurements) if (m.sample_id==*id &&
+                        (!m.metadata.contains("normalization_area_m2") || !m.metadata.normalization_area_m2)) {
+                        m.metadata.normalization_area_m2 = s.area_m2.value_or(*value);m.metadata.include("normalization_area_m2");
+                    }
                     s.area_m2 = *value; found = true;
                 }
                 if (!found) throw std::runtime_error("Missing sample.");
@@ -299,7 +305,7 @@ public:
                     if (preview.bundle && !preview.metadata.value("historical",Json::array()).empty())
                         throw std::runtime_error("Historical bundles retain their own samples; move measurements explicitly after import.");
                     std::vector<pl::Id> measurements;
-                    for (const auto &m:draft.measurements) if (!original.contains(m.at("sample_id").get<pl::Id>())) measurements.push_back(m.at("id"));
+                    for (const auto &m:draft.measurements) if (!original.contains(m.sample_id)) measurements.push_back(m.id);
                     for (const auto &m:draft.sweeps) if (!original.contains(m.sample_id)) measurements.push_back(m.id);
                     if (!measurements.empty()) MoveMeasurements(draft,measurements,target);
                     std::erase_if(draft.samples,[&](const auto &s) {return !original.contains(s.id);});
@@ -316,7 +322,7 @@ public:
                     if (!item.value || item.error) throw std::runtime_error("Selected source has a preview error: "+item.source.path.Utf8());
                     append(*item.value,index==state.previewSourceIndex ? state.temperature :
                         index<static_cast<int>(state.sourceTemperatures.size()) ? state.sourceTemperatures[index] :
-                        item.value->bundle ? std::nullopt : Optional(item.value->measurement.metadata.at("temperature_K")));
+                        item.value->bundle ? std::nullopt : item.value->measurement.metadata.temperature_K);
                 }
             }
             Validate(draft); after=std::move(draft);
@@ -377,7 +383,7 @@ public:
                     const auto accepted=ReviewedImport(prepared,state.sourceMetadataConfirmed);
                     const auto id=state.sourceDiff.measurementId;
                     if(accepted.recipe!=pl::ImportRecipe{})after.sources[id].measurementProfile=accepted.recipe;
-                    const auto origin=SourceMetadata(after,id);const auto block=origin.value("block_index",std::size_t{0});
+                    const auto origin=SourceMetadata(after,id);const auto block=origin.block_index.value_or(0);
                     auto object=after.engine->object(id);auto& metadata=object.tags;
                     auto reviewed=accepted.samples.at(0).measurements.at(block).metadataFields;
                     for(const auto& field:metadata)if(std::none_of(reviewed.begin(),reviewed.end(),[&](const auto& fresh){return fresh.name==field.name;}))reviewed.push_back(field);

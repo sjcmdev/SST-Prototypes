@@ -8,6 +8,41 @@
 #include "IO/PythonSession.hpp"
 
 namespace SST::Prototypes::CapLab {
+TEST(CapLabTypedBoundary, MeasurementRecordsKeepPresenceNullsIntegersAndExtensions) {
+    const Json header{{"kind","CVSweep"},{"names",{"V","C"}},{"units",{"V","F"}},
+        {"source_rows",{1,2}},{"temperature_K",300},{"frequency_Hz",nullptr},
+        {"future",{{"value",42},{"labels",{"keep","both"}}}},
+        {"groups",Json::array({{{"bias_V",nullptr},{"rows",{0,1}},{"future_group",true}}})}};
+    auto metadata=MeasurementMetadataFromJson(header);
+    EXPECT_EQ(metadata.temperature_K,300.);EXPECT_FALSE(metadata.frequency_Hz);
+    EXPECT_TRUE(metadata.contains("frequency_Hz"));EXPECT_FALSE(metadata.contains("bias_V"));
+    EXPECT_EQ(MeasurementMetadataJson(metadata),header);
+    EXPECT_TRUE(MeasurementMetadataJson(metadata).at("temperature_K").is_number_integer());
+    const auto record=MakeMeasurement(11,7,{12,13},metadata);
+    MeasurementRecord decoded;ReadRecordField(RecordFieldJson(record),decoded);EXPECT_EQ(decoded,record);
+    auto replacement=MeasurementMetadataFromJson(Json{{"kind","CVSweep"},{"temperature_K",nullptr}});
+    CompleteMeasurementMetadata(replacement,metadata);
+    EXPECT_FALSE(replacement.temperature_K);EXPECT_EQ(replacement.names,metadata.names);
+    EXPECT_EQ(replacement.extensions,metadata.extensions);EXPECT_GT(RecordBytes(record),sizeof(record));
+    auto bad=header;bad["source_rows"]={-1};EXPECT_THROW(MeasurementMetadataFromJson(bad),std::invalid_argument);
+    bad=header;bad["temperature_K"]=true;EXPECT_THROW(MeasurementMetadataFromJson(bad),std::invalid_argument);
+}
+TEST(CapLabTypedBoundary, TypedMetadataSharesRowsAndRemapsKnownAndExtensionReferences) {
+    auto metadata=MeasurementMetadataFromJson(Json{{"id",7u},{"sample_id",3u},{"source","old.dat"},{"source_rows",{1,2}},
+        {"groups",Json::array({{{"row_ids",{11u,12u}},{"future",{{"source","old.dat"},{"row_id",11u}}}}})},
+        {"future",{{"source","old.dat"},{"measurement_id",7u},{"unrelated",11u}}}});
+    auto copy=metadata;EXPECT_EQ(copy.source_rows,metadata.source_rows);
+    RelinkMeasurementMetadata(copy,"old.dat","new.dat");
+    RemapMeasurementMetadata(copy,[](pl::Id id){return id+100;});
+    EXPECT_EQ(copy.source_rows,metadata.source_rows);EXPECT_EQ(copy.sourceRows(),metadata.sourceRows());
+    const auto encoded=MeasurementMetadataJson(copy);
+    EXPECT_EQ(encoded.at("id"),107);EXPECT_EQ(encoded.at("sample_id"),103);
+    EXPECT_EQ(encoded.at("groups")[0].at("row_ids"),Json::array({111u,112u}));
+    EXPECT_EQ(encoded.at("future").at("source"),"new.dat");
+    EXPECT_EQ(encoded.at("future").at("measurement_id"),107);EXPECT_EQ(encoded.at("future").at("unrelated"),11);
+    EXPECT_EQ(encoded.at("groups")[0].at("future").at("row_id"),111);
+    EXPECT_EQ(metadata.source,"old.dat");
+}
 TEST(CapLabTypedBoundary, LiveHistoryDeliversQueuedDocumentEvents) {
     Threading::SetMainThread();PythonSession session;session.state.Document().project=FixtureProject();
     int delivered=0;auto listener=session.bus->Subscribe<DocumentChanged>([&](const auto&){++delivered;});
@@ -29,12 +64,12 @@ TEST(CapLabTypedBoundary, ConfirmedPhysicalMetadataMustBeNumericBeforeGrouping) 
         {"variables",Json::array({{{"id","user.temperature"},{"field","temperature_K"},{"token",1},
             {"suffix","K"},{"numeric",false},{"units","K"},{"confirm",true}}})}};
     auto imported=ImportMeasurementFromJson(FixturePreview());
-    imported.metadata["source"]="wafer_295K.dat";
+    imported.metadata.source="wafer_295K.dat";
     const auto textRecipe=pl::edges::importRecipeFromJson(profile);
     EXPECT_THROW(PrepareImportMetadata(imported,textRecipe),std::invalid_argument);
     profile["variables"][0]["numeric"]=true;
     PrepareImportMetadata(imported,pl::edges::importRecipeFromJson(profile));
-    EXPECT_EQ(imported.metadata.at("temperature_K"),295);
+    EXPECT_EQ(imported.metadata.temperature_K,295);
 }
 TEST(CapLabTypedBoundary, ImportGroupsKeepNullOverridesRowsAndSourceOrder) {
     CapLabWorkflow state(CreateRef<JobSystem>(nullptr,1));
@@ -95,9 +130,9 @@ TEST(CapLabTypedBoundary, OriginalSourceColumnsStaySharedAcrossPublicationSnapsh
     EXPECT_FALSE(imported.samples[0].measurements[0].metadata.contains("source_column_rows"));
     EXPECT_EQ(ImportDataJson(imported),bundle);
     Project p;BundleChange change(p,imported);
-    const auto id=p.measurements[0].at("id").get<pl::Id>();
+    const auto id=p.measurements[0].id;
     EXPECT_EQ(p.sources.at(id).sourceColumns,raw);
-    EXPECT_FALSE(p.measurements[0].at("metadata").contains("source_columns"));
+    EXPECT_FALSE(p.measurements[0].metadata.contains("source_columns"));
     EXPECT_FALSE(p.sources.at(id).provenance->contains("source_columns"));
     const auto snapshot=CloneProject(p);auto input=AnalysisMeasurement(p,id);
     EXPECT_EQ(input.sourceColumns,raw);EXPECT_EQ(snapshot.sources.at(id).sourceColumns,raw);

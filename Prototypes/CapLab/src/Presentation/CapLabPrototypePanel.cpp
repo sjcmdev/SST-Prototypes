@@ -212,7 +212,7 @@ void CapLabPrototypePanel::RenderImport() {
     }
     if (sst::ui::widgets::BeginCombo("Source measurement",SelectionLabel(doc.project,state->sourceMeasurement,"Select measurement").c_str())) {
         auto choose=[&](pl::Id id) {ImGui::PushID(std::to_string(id).c_str()); if (ImGui::Selectable(SelectionLabel(doc.project,id).c_str(),state->sourceMeasurement==id)) state->sourceMeasurement=id; ImGui::PopID();};
-        for (const auto &m:doc.project.measurements) choose(m.at("id").get<pl::Id>());
+        for (const auto &m:doc.project.measurements) choose(m.id);
         for (const auto &m:doc.project.sweeps) choose(m.id);
         sst::ui::widgets::EndCombo();
     }
@@ -239,10 +239,10 @@ void CapLabPrototypePanel::RenderImport() {
     auto renderDetails = [&] {
     if (state->preview) {
         const auto &imported = *state->preview;
-        const auto &preview = imported.bundle?imported.metadata:imported.measurement.metadata;
+        const auto &preview = imported.metadata;
         if(!imported.bundle || (!imported.samples.empty() && !imported.samples.front().measurements.empty())) {
             const auto& m=imported.bundle?imported.samples.front().measurements.front():imported.measurement;
-            pl::ImportPlan plan;plan.path=m.metadata.value("source",std::string{});plan.parsedPreview.metadata=m.metadataFields;
+            pl::ImportPlan plan;plan.path=m.metadata.source;plan.parsedPreview.metadata=m.metadataFields;
             RenderImportMetadata(plan,state->measurementProfile);
         }
         if(!imported.fullyValidated) ImGui::TextWrapped("Sample only; Validate All reads the complete source and bundle before import.");
@@ -257,20 +257,20 @@ void CapLabPrototypePanel::RenderImport() {
                 for (const auto &measurement : sample.measurements) {
                     const auto& m=measurement.metadata;
                     ImGui::PushID(&m);
-                    ImGui::Text("%s / %s; %zu rows; T=%s K; f=%s Hz",m.at("kind").get<std::string>().c_str(),
-                        m.at("variant").get<std::string>().c_str(),m.at("source_rows").size(),
-                        m.at("temperature_K").dump().c_str(),m.at("frequency_Hz").dump().c_str());
-                    ImGui::Text("Bias=%s V; group type=%s",m.at("bias_V").dump().c_str(),m.at("kind").get<std::string>().c_str());
-                    if (m.contains("metadata_candidates")) ImGui::TextWrapped("Filename / folder candidates: %s",m.at("metadata_candidates").dump().c_str());
-                    if (m.contains("metadata_conflicts") && !m.at("metadata_conflicts").empty()) ImGui::TextWrapped("Conflicts requiring confirmation: %s",m.at("metadata_conflicts").dump().c_str());
+                    ImGui::Text("%s / %s; %zu rows; T=%s K; f=%s Hz",m.kind.c_str(),
+                        m.variant.c_str(),m.sourceRows().size(),
+                        PhysicalText(m.temperature_K).c_str(),PhysicalText(m.frequency_Hz).c_str());
+                    ImGui::Text("Bias=%s V; group type=%s",PhysicalText(m.bias_V).c_str(),m.kind.c_str());
+                    if (m.contains("metadata_candidates")) ImGui::TextWrapped("Filename / folder candidates: %s",RecordFieldJson(m.metadata_candidates).dump().c_str());
+                    if (m.contains("metadata_conflicts") && !m.metadata_conflicts.empty()) ImGui::TextWrapped("Conflicts requiring confirmation: %s",RecordFieldJson(m.metadata_conflicts).dump().c_str());
                     ImGui::TextWrapped("Header T=%s; filename T suggestion=%s. Header f=%s; filename f suggestion=%s.",
-                        m.at("header_temperature_K").dump().c_str(),m.at("suggested_temperature_K").dump().c_str(),
-                        m.at("header_frequency_Hz").dump().c_str(),m.at("suggested_frequency_Hz").dump().c_str());
-                    ImGui::TextWrapped("Columns %s; SI units %s",m.at("names").dump().c_str(),m.at("units").dump().c_str());
-                    for (const auto &diagnostic : m.at("diagnostics")) ImGui::TextWrapped("Warning: %s",diagnostic.get<std::string>().c_str());
-                    if (!m.at("quality").empty()) ImGui::TextWrapped("Invalid values retained with quality flags: %s",m.at("quality").dump().c_str());
-                    if (ImGui::TreeNode(m.at("source").get<std::string>().c_str())) {
-                        ImGui::TextWrapped("%s",m.dump(2).c_str()); ImGui::TreePop();
+                        PhysicalText(m.header_temperature_K).c_str(),PhysicalText(m.suggested_temperature_K).c_str(),
+                        PhysicalText(m.header_frequency_Hz).c_str(),PhysicalText(m.suggested_frequency_Hz).c_str());
+                    ImGui::TextWrapped("Columns %s; SI units %s",RecordFieldJson(m.names).dump().c_str(),RecordFieldJson(m.units).dump().c_str());
+                    for (const auto &diagnostic : m.diagnostics) ImGui::TextWrapped("Warning: %s",diagnostic.c_str());
+                    if (!m.quality.empty()) ImGui::TextWrapped("Invalid values retained with quality flags: %s",RecordFieldJson(m.quality).dump().c_str());
+                    if (ImGui::TreeNode(m.source.c_str())) {
+                        ImGui::TextWrapped("%s",MeasurementMetadataJson(m).dump(2).c_str()); ImGui::TreePop();
                     }
                     ImGui::PopID();
                 }
@@ -293,16 +293,17 @@ void CapLabPrototypePanel::RenderImport() {
             ImGui::EndDisabled();
             ImGui::SameLine(); if (ImGui::Button("Discard preview")) state->ClearPreview();
         } else {
+        const auto& legacy=imported.measurement.metadata;
         ImGui::SeparatorText("Import preview: lab Cp/Rp (SI)");
-        ImGui::TextWrapped("%s", preview.at("source").get<std::string>().c_str());
+        ImGui::TextWrapped("%s", legacy.source.c_str());
         ImGui::TextUnformatted("Columns: f [Hz], Cp [F], Rp [Ω]; additional columns kept as source data.");
-        ImGui::Text("Header T: %s K; filename suggestion: %s K", preview.at("temperature_K").dump().c_str(),
-            preview.at("suggested_temperature_K").dump().c_str());
+        ImGui::Text("Header T: %s K; filename suggestion: %s K", PhysicalText(legacy.temperature_K).c_str(),
+            PhysicalText(legacy.suggested_temperature_K).c_str());
         ImGui::TextUnformatted("Confirm temperature below; filename is only a suggestion.");
         bool known = state->temperature.has_value();
         if (sst::ui::widgets::Checkbox("Temperature known", &known)) state->temperature = known ? std::optional<double>{300} : std::nullopt;
         if (state->temperature) sst::ui::widgets::Double("Temperature (K)##legacy-preview", &*state->temperature, .01f, "%.6g");
-        if (state->temperature && !preview.at("temperature_K").is_null() && *state->temperature != preview.at("temperature_K").get<double>())
+        if (state->temperature && legacy.temperature_K.has_value() && *state->temperature != *legacy.temperature_K)
             ImGui::TextWrapped("Temperature conflict: confirmation will override header T.");
         const auto& columns = imported.measurement.columns;
         ImGui::Text("%zu points; %zu columns", columns[0]->size(), columns.size());
@@ -312,7 +313,7 @@ void CapLabPrototypePanel::RenderImport() {
             ImGuiListClipper clipper; clipper.Begin(static_cast<int>(columns[0]->size()));
             while (clipper.Step()) for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
                 ImGui::TableNextRow(); ImGui::TableNextColumn();
-                ImGui::Text("%zu", preview.at("source_rows").at(row).get<std::size_t>());
+                ImGui::Text("%zu", legacy.sourceRows().at(row));
                 for (int c = 0; c < 3; ++c) { ImGui::TableNextColumn(); ImGui::Text("%.8g", columns[c]->at(row)); }
             }
             ImGui::EndTable();
@@ -445,7 +446,7 @@ void CapLabPrototypePanel::RenderBrowser() {
             if (sst::ui::widgets::BeginLabelledRow(label.c_str(),("Source ID: "+std::to_string(id)).c_str())) {
                 if (ImGui::Checkbox("##selected",&selected)) {if (selected) selection.insert(id); else selection.erase(id);}
                 auto color=sst::ui::plot::ScientificColor(id);
-                if (measurements.contains(id)) {const auto m=AnalysisMeasurement(p,id,false); color=SampleTemperatureColor(m.metadata.at("sample_id"),m.metadata.value("temperature_K",Json(nullptr)));}
+                if (measurements.contains(id)) {const auto m=AnalysisMeasurement(p,id,false); color=SampleTemperatureColor(m.metadata.sample_id,m.metadata.temperature_K);}
                 const auto key=std::to_string(id);
                 if (compareColors.contains(key)) color=compareColors.at(key).get<sst::ui::plot::Color>();
                 ImGui::SameLine();
@@ -460,7 +461,7 @@ void CapLabPrototypePanel::RenderBrowser() {
                 choose(id,sample.name+" / "+SelectionLabel(p,id),compareMeasurements);
             };
             for (const auto &m:p.sweeps) if (m.sample_id==sample.id) measurement(m.id);
-            for (const auto &m:p.measurements) if (m.at("sample_id")==sample.id) measurement(m.at("id"));
+            for (const auto &m:p.measurements) if (m.sample_id==sample.id) measurement(m.id);
             for (const auto &a:p.analyses) if (AnalysisSample(a)==sample.id) for (const auto &g:a.at("graphs")) {
                 const auto id=g.get<pl::Id>(); graphs.insert(id);
                 choose(id,sample.name+" / "+p.engine->object(id).name+" / "+a.at("status").get<std::string>(),compareGraphs);

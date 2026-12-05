@@ -11,22 +11,23 @@ inline AnalysisMeasurementData AnalysisMeasurement(const Project &p, pl::Id id, 
     AnalysisMeasurementData result;
     std::vector<pl::Id> columns;
     bool storedMeasurement=false;
-    for (const auto &m:p.measurements) if (m.at("id")==id) {
+    for (const auto &m:p.measurements) if (m.id==id) {
         storedMeasurement=true;
-        result.metadata=m.at("metadata"); result.metadata["id"]=id;
-        result.metadata["sample_id"]=m.at("sample_id");
-        columns=m.at("columns").get<std::vector<pl::Id>>(); break;
+        result.metadata=m.metadata; result.metadata.id=id;result.metadata.include("id");
+        result.metadata.sample_id=m.sample_id;result.metadata.include("sample_id");
+        columns=m.columns; break;
     }
     if (result.empty()) for (const auto &m:p.sweeps) if(m.id==id) {
-        result.metadata={{"id",id},{"sample_id",m.sample_id},{"kind","FrequencySweep"},{"variant","Cp_Rp"},
-            {"temperature_K",Nullable(m.temperature_K)},{"names",{"f","C","Rp"}},{"units",{"Hz","F","Ohm"}}};
-        if(includeData)result.metadata["source_rows"]=p.sources.at(id).rows;
+        result.metadata.id=id;result.metadata.sample_id=m.sample_id;result.metadata.kind="FrequencySweep";result.metadata.variant="Cp_Rp";
+        result.metadata.temperature_K=m.temperature_K;result.metadata.names={"f","C","Rp"};result.metadata.units={"Hz","F","Ohm"};
+        result.metadata.present={"id","sample_id","kind","variant","temperature_K","names","units"};
+        if(includeData){result.metadata.source_rows=std::make_shared<const std::vector<std::size_t>>(p.sources.at(id).rows);result.metadata.include("source_rows");}
         columns={m.frequency,m.capacitance,m.resistance};break;
     }
     if (result.empty()) throw std::runtime_error("Missing analysis measurement.");
     if(const auto source=p.sources.find(id);source!=p.sources.end()) {result.parserOptions=source->second.parserOptions;result.sourceColumns=storedMeasurement?source->second.measurementSourceColumns:source->second.sourceColumns;}
-    for (const auto &sample:p.samples) if(result.metadata.at("sample_id")==sample.id) {
-        result.metadata["area_m2"]=Nullable(sample.area_m2);result.sampleMetadata=sample.metadata;
+    for (const auto &sample:p.samples) if(result.metadata.sample_id==sample.id) {
+        result.metadata.area_m2=sample.area_m2;result.metadata.include("area_m2");result.sampleMetadata=sample.metadata;
     }
     if(includeData) {
         const auto owner=p.engine->objects().at(id);
@@ -39,8 +40,8 @@ inline AnalysisMeasurementData AnalysisMeasurement(const Project &p, pl::Id id, 
     return result;
 }
 inline bool SameAnalysisMeasurement(const Project &p, const AnalysisMeasurementData &input, bool &sameSample) {
-    const auto current=AnalysisMeasurement(p,input.metadata.at("id").get<pl::Id>());
-    sameSample=current.metadata.at("sample_id")==input.metadata.at("sample_id");
+    const auto current=AnalysisMeasurement(p,input.metadata.id);
+    sameSample=current.metadata.sample_id==input.metadata.sample_id;
     if (current.metadata!=input.metadata || current.sampleMetadata!=input.sampleMetadata || current.parserOptions!=input.parserOptions || !SameSourceColumns(current.sourceColumns,input.sourceColumns) || !input.rowIds || *current.rowIds!=*input.rowIds || current.columns.size()!=input.columns.size()) return false;
     for(std::size_t i=0;i<current.columns.size();++i) if(*current.columns[i]!=*input.columns[i])return false;
     return true;
@@ -67,15 +68,15 @@ inline void EditDefect(Project &p, const Json &edit) {
             }
             if (!point.at("measurement_id").is_null()) {
                 const auto m=AnalysisMeasurement(p,point.at("measurement_id").get<pl::Id>());
-                if (m.metadata.at("sample_id")!=it->at("sample_id") || m.metadata.at("kind")!="FrequencySweep" || !m.metadata.at("names").is_array()) throw std::runtime_error("Invalid point measurement.");
+                if (m.metadata.sample_id!=it->at("sample_id") || m.metadata.kind!="FrequencySweep") throw std::runtime_error("Invalid point measurement.");
                 const auto &rows=*m.rowIds;
                 auto row=std::find(rows.begin(),rows.end(),point.at("row_id").get<pl::Id>());
                 if (row==rows.end()) throw std::runtime_error("Missing point row.");
-                const auto names=m.metadata.at("names").get<std::vector<std::string>>();
+                const auto names=m.metadata.names;
                 const auto f=std::find(names.begin(),names.end(),"f");
-                if (f==names.end() || m.metadata.at("temperature_K").is_null()) throw std::runtime_error("Missing point T/f.");
+                if (f==names.end() || !m.metadata.temperature_K) throw std::runtime_error("Missing point T/f.");
                 point["frequency_Hz"]=m.columns.at(std::distance(names.begin(),f))->at(std::distance(rows.begin(),row));
-                point["temperature_K"]=m.metadata.at("temperature_K");
+                point["temperature_K"]=Nullable(m.metadata.temperature_K);
             }
             point["id"]=p.engine->reserveId(); point["enabled"]=true;
             it->at("points").push_back(std::move(point));
@@ -89,11 +90,11 @@ inline void EditDefect(Project &p, const Json &edit) {
     Validate(p);
 }
 inline void DeleteMeasurement(Project &p, pl::Id id) {
-    const bool found=std::any_of(p.measurements.begin(),p.measurements.end(),[&](const auto &m) {return m.at("id")==id;}) ||
+    const bool found=std::any_of(p.measurements.begin(),p.measurements.end(),[&](const auto &m) {return m.id==id;}) ||
         std::any_of(p.sweeps.begin(),p.sweeps.end(),[&](const auto &m) {return m.id==id;});
     if (!found) throw std::runtime_error("Missing measurement.");
     // Keep engine objects used by saved graphs; remove the domain input without rebinding IDs.
-    p.measurements.erase(std::remove_if(p.measurements.begin(),p.measurements.end(),[&](const auto &m) {return m.at("id")==id;}),p.measurements.end());
+    p.measurements.erase(std::remove_if(p.measurements.begin(),p.measurements.end(),[&](const auto &m) {return m.id==id;}),p.measurements.end());
     p.sweeps.erase(std::remove_if(p.sweeps.begin(),p.sweeps.end(),[&](const auto &m) {return m.id==id;}),p.sweeps.end());
 }
 inline void RefreshAnalyses(Project &p) {
@@ -163,7 +164,7 @@ inline pl::Id AnalysisPlot(Project &p, pl::Id workbook, AnalysisPlotData spec) {
 inline void AppendAnalysis(Project &p, AnalysisResult result) {
     auto &record=result.record;
     const auto id=p.engine->reserveId();record["id"]=id;
-    record["inputs"]=Json::array();for(const auto &m:result.inputs)record["inputs"].push_back(m.metadata);
+    record["inputs"]=Json::array();for(const auto &m:result.inputs)record["inputs"].push_back(MeasurementMetadataJson(m.metadata));
     if (record.contains("x_d") && record.at("type")!="Walter") record["x_d"]["fit_id"] = record.at("type")=="DLCPPolynomial" && record.at("x_d").at("measurement_id")==record.at("inputs").at(0).at("id") ? record.at("id") : Json(nullptr);
     record["graphs"]=Json::array();
     const auto sample=record.contains("sample_id")?record.at("sample_id").get<pl::Id>():record.at("inputs").at(0).at("sample_id").get<pl::Id>();
@@ -172,7 +173,10 @@ inline void AppendAnalysis(Project &p, AnalysisResult result) {
         for(auto &curve:plot.curves) {
             Json temperature=Nullable(curve.temperature_K);
             if(temperature.is_null())temperature=record.value("temperature_K",Json(nullptr));
-            if(temperature.is_null() && !result.inputs.empty())temperature=result.inputs.front().metadata.value("temperature_K",Json(nullptr));
+            if(temperature.is_null() && !result.inputs.empty()) {
+                const auto& m=result.inputs.front().metadata;temperature=Nullable(m.temperature_K);
+                if(m.temperature_K && m.integerFields.contains("temperature_K"))temperature=static_cast<std::int64_t>(*m.temperature_K);
+            }
             if(record.at("type")=="Walter" && i<record.at("spectra").size())temperature=record.at("spectra").at(i).value("temperature_K",Json(nullptr));
             if(temperature.is_number_integer())curve.integerTemperature=temperature.get<std::uint64_t>();
             curve.temperature_K=temperature.is_null()?std::optional<double>{}:std::optional<double>{temperature.get<double>()};
