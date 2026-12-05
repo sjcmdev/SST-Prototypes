@@ -249,3 +249,28 @@ TEST_F(PlotGapAnalysisJobs, GSFIX1FormulaFitAcceptSaveUndoRedo) {
     EXPECT_EQ(doc.project->objects().size(),original);ASSERT_TRUE(undo->Redo());
     EXPECT_FALSE(std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations.empty());
 }
+TEST_F(PlotGapAnalysisJobs, SmoothingPublishesBesideSourceWithRowsMasksAndUndo) {
+    const auto rows=std::get<pl::Worksheet>(doc.project->object(recipe.worksheet).data).rows;
+    auto source=doc.project->object(recipe.yColumn);std::get<pl::Column>(source.data).masks[rows[1]]=0xff123456;
+    doc.Execute(doc.project->change("Mask gap",{std::move(source)}));undo->Clear();
+    const auto columns=doc.project->children(recipe.worksheet),books=doc.project->children(doc.project->root());
+    recipe.settings.operation=pl::ScientificOperation::Mean3;recipe.settings.difference=true;
+    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady)<<analysis.Status().message;
+    const auto result=analysis.Status().preview->items.front().result;ASSERT_EQ(result->values.size(),4);EXPECT_EQ(result->values[0],2);EXPECT_EQ(result->values[1],5);
+    analysis.Accept();EXPECT_EQ(undo->GetUndoDepth(),1);EXPECT_EQ(analysis.Status().outputWorksheets,(std::vector<pl::Id>{recipe.worksheet}));
+    EXPECT_EQ(doc.project->children(doc.project->root()),books);const auto after=doc.project->children(recipe.worksheet);ASSERT_EQ(after.size(),columns.size()+2);
+    EXPECT_EQ(after[0],recipe.xColumn);EXPECT_EQ(after[1],recipe.yColumn);
+    const auto output=after[2];EXPECT_EQ(std::get<pl::Column>(doc.project->object(output).data).masks.at(rows[1]),0xff123456);
+    EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(recipe.worksheet).data).rows,rows);
+    ASSERT_TRUE(doc.workflowState.acceptedRecipes.contains(output));EXPECT_EQ(*doc.workflowState.acceptedRecipes.at(output),recipe);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->children(recipe.worksheet),columns);ASSERT_TRUE(undo->Redo());EXPECT_EQ(doc.project->children(recipe.worksheet),after);
+}
+TEST_F(PlotGapAnalysisJobs, IntegralAutomaticallyCapturesWorksheetYErrorAndChecksUnits) {
+    const auto error=doc.project->reserveId();pl::Column c;c.role=pl::Role::YError;c.errorOf=recipe.yColumn;c.units="V";c.values=std::vector<double>(4,1);
+    doc.Execute(doc.project->change("Y errors",{{error,recipe.worksheet,"sigma",0,std::move(c),2}}));
+    recipe.settings.operation=pl::ScientificOperation::Integrate;
+    analysis.Submit(recipe);ASSERT_EQ(analysis.Wait().stage,AnalysisStage::PreviewReady)<<analysis.Status().message;
+    const auto& result=*analysis.Status().preview->items.front().result;EXPECT_EQ(result.sigmaColumn,error);EXPECT_EQ(analysis.Status().preview->recipes.front().sigmaColumn,error);ASSERT_EQ(result.uncertainties.size(),4);EXPECT_NEAR(result.uncertainties.back(),std::sqrt(2.5),1e-13);
+    auto changed=doc.project->object(error);std::get<pl::Column>(changed.data).units="A";doc.Execute(doc.project->change("Wrong units",{std::move(changed)}));
+    analysis.Submit(recipe);EXPECT_EQ(analysis.Wait().error,pl::AnalysisError::Units);
+}

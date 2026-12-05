@@ -1801,6 +1801,44 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GSFIX1-legend-popup-after.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
 
+
+    add("GAD-01_SmoothingMethodsKeepRows",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& workflow=doc.Workflow();
+        pl::AnalysisRecipe recipe;recipe.id="GAD-01";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::Mean3;
+        workflow.panel.SetRecipe(recipe);workflow.panel.open=true;ctx->Yield(4);
+        Choose(ctx,Item(ctx,"###Method"),"Moving median");ctx->Yield(3);
+        IM_CHECK_EQ(workflow.panel.Recipe().settings.method,pl::AnalysisMethod::MovingMedian);
+        Choose(ctx,Item(ctx,"###Method"),"Local polynomial (QR)");ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,"Recalculate"));for(int frame=0;frame<1000 && workflow.analysis.Poll().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK_EQ(workflow.analysis.Status().stage,AnalysisStage::PreviewReady);
+        const auto count=doc.project->children(f->sheet).size();ctx->ItemClick(Item(ctx,"Accept"));ctx->Yield(3);
+        IM_CHECK_EQ(doc.project->children(f->sheet).size(),count+1);
+        IM_CHECK_EQ(workflow.analysis.Status().outputWorksheets.front(),f->sheet);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-01-smoothing.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("GAD-02_DerivativeMethodSelector",true,[f](ImGuiTestContext* ctx) {
+        auto& workflow=f->session->document->Workflow();pl::AnalysisRecipe recipe;recipe.id="GAD-02";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::Differentiate;
+        workflow.panel.SetRecipe(recipe);workflow.panel.open=true;ctx->Yield(4);
+        Choose(ctx,Item(ctx,"###Method"),"Local polynomial (QR)");ctx->Yield(3);
+        IM_CHECK_EQ(workflow.panel.Recipe().settings.method,pl::AnalysisMethod::LocalPolynomial);
+        IM_CHECK_NE(Item(ctx,"###Derivative order"),0u);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-02-derivative.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("GAD-03_IntegralBaselineAndArea",true,[f](ImGuiTestContext* ctx) {
+        auto& workflow=f->session->document->Workflow();pl::AnalysisRecipe recipe;recipe.id="GAD-03";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::Integrate;
+        workflow.panel.SetRecipe(recipe);workflow.panel.open=true;ctx->Yield(4);
+        Choose(ctx,Item(ctx,"###Baseline"),"Line between range ends");ctx->ItemClick(Item(ctx,"###Absolute area"));ctx->Yield(3);
+        IM_CHECK_EQ(workflow.panel.Recipe().settings.integralBaseline,pl::IntegralBaseline::Endpoints);IM_CHECK(workflow.panel.Recipe().settings.absoluteArea);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-03-integral.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("GAD-04_InterpolationMethodSelector",true,[f](ImGuiTestContext* ctx) {
+        auto& workflow=f->session->document->Workflow();pl::AnalysisRecipe recipe;recipe.id="GAD-04";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::Interpolate;
+        workflow.panel.SetRecipe(recipe);workflow.panel.open=true;ctx->Yield(4);
+        Choose(ctx,Item(ctx,"###Method"),"PCHIP");ctx->Yield(3);
+        IM_CHECK_EQ(workflow.panel.Recipe().settings.method,pl::AnalysisMethod::Pchip);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-04-interpolation.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+
 }
 }
 int main(int argc,char** argv) {

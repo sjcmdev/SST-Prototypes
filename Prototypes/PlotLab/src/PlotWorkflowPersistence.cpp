@@ -25,7 +25,7 @@ Json EncodeRecipe(const pl::AnalysisRecipe& r) {
     for(const auto& [x,y]:s.anchors)anchors.push_back({x,y});
     return {{"id",r.id},{"name",r.name},{"version",r.version},{"worksheet_id",r.worksheet},{"x_column_id",r.xColumn},{"y_column_id",r.yColumn},{"sigma_column_id",r.sigmaColumn},
         {"settings_fraction",r.settingsFraction},{"destination_folder",r.destinationFolder},{"publish_curves",r.publishCurves},{"exclude_filtered",r.excludeFiltered},{"show_residuals",r.showResiduals},{"auto_preview",r.autoPreview},{"global_inputs",inputs},
-        {"settings",{{"operation",static_cast<int>(s.operation)},{"drawing",{{"color",s.drawing.color},{"style",static_cast<int>(s.drawing.style)},{"width",s.drawing.width},{"points",s.drawing.points},{"left",s.drawing.extendLeft},{"right",s.drawing.extendRight},{"level",s.drawing.level},{"confidence",s.drawing.confidence},{"prediction",s.drawing.prediction},{"box",s.drawing.parameterBox},{"box_x",s.drawing.boxX},{"box_y",s.drawing.boxY}}},{"order",s.order},{"x0",s.x0},{"taylor_model",static_cast<int>(s.taylorModel)},{"degree",s.degree},{"auto_initial_guess",s.autoInitialGuess},{"spectrum",s.spectrum},{"window",s.window},{"model_version",s.modelVersion},{"user_model_id",s.userModelId},{"weights",static_cast<int>(s.weights)},
+        {"settings",{{"operation",static_cast<int>(s.operation)},{"drawing",{{"color",s.drawing.color},{"style",static_cast<int>(s.drawing.style)},{"width",s.drawing.width},{"points",s.drawing.points},{"left",s.drawing.extendLeft},{"right",s.drawing.extendRight},{"level",s.drawing.level},{"confidence",s.drawing.confidence},{"prediction",s.drawing.prediction},{"box",s.drawing.parameterBox},{"box_x",s.drawing.boxX},{"box_y",s.drawing.boxY}}},{"order",s.order},{"x0",s.x0},{"taylor_model",static_cast<int>(s.taylorModel)},{"degree",s.degree},{"auto_initial_guess",s.autoInitialGuess},{"spectrum",s.spectrum},{"window",s.window},{"method",static_cast<int>(s.method)},{"method_version",s.methodVersion},{"window_points",s.smoothingWindow},{"derivative_order",s.derivativeOrder},{"log_x",s.logX},{"log_y",s.logY},{"difference",s.difference},{"absolute_area",s.absoluteArea},{"integral_baseline",static_cast<int>(s.integralBaseline)},{"model_version",s.modelVersion},{"user_model_id",s.userModelId},{"weights",static_cast<int>(s.weights)},
             {"parameters",parameters},{"anchors",anchors},{"x_from",s.xFrom?Json(*s.xFrom):Json(nullptr)},{"x_to",s.xTo?Json(*s.xTo):Json(nullptr)},
             {"target_x",s.targetX},{"max_iterations",s.maxIterations},{"tolerance",s.tolerance},{"include_curves",s.includeCurves},
             {"output_from",s.outputFrom?Json(*s.outputFrom):Json(nullptr)},{"output_to",s.outputTo?Json(*s.outputTo):Json(nullptr)},
@@ -41,6 +41,12 @@ pl::AnalysisRecipe DecodeRecipe(const Json& j) {
     if(op<0 || op>=static_cast<int>(std::size(pl::scientificOperationIds)) || weights<0 || weights>2)throw std::invalid_argument("Invalid analysis operation or weights");
     s.operation=static_cast<pl::ScientificOperation>(op);s.weights=static_cast<pl::WeightSemantics>(weights);s.modelVersion=v.at("model_version");s.userModelId=v.at("user_model_id");
     if(v.contains("drawing")){const auto& d=v.at("drawing");auto& a=s.drawing;a.color=d.at("color").get<sst::ui::plot::Color>();const int style=d.at("style");if(style<0 || style>3)throw std::invalid_argument("Invalid analysis line style");a.style=static_cast<sst::ui::plot::LineStyle>(style);a.width=d.at("width");a.points=d.at("points");a.extendLeft=d.at("left");a.extendRight=d.at("right");a.level=d.at("level");a.confidence=d.at("confidence");a.prediction=d.at("prediction");a.parameterBox=d.at("box");a.boxX=d.at("box_x");a.boxY=d.at("box_y");}
+    const int method=v.value("method",0),baseline=v.value("integral_baseline",0);
+    if(method<0 || method>=static_cast<int>(std::size(pl::analysisMethodIds)) || baseline<0 || baseline>1)throw std::invalid_argument("Invalid analysis method/baseline");
+    s.method=static_cast<pl::AnalysisMethod>(method);s.methodVersion=v.value("method_version",1u);
+    if(s.methodVersion!=1 && s.methodVersion!=2)throw std::invalid_argument("Unsupported analysis method version");
+    s.smoothingWindow=v.value("window_points",5);s.derivativeOrder=v.value("derivative_order",1);
+    s.logX=v.value("log_x",false);s.logY=v.value("log_y",false);s.difference=v.value("difference",false);s.absoluteArea=v.value("absolute_area",false);s.integralBaseline=static_cast<pl::IntegralBaseline>(baseline);
     s.order=v.value("order",4);s.x0=v.value("x0",0.);s.taylorModel=static_cast<pl::ScientificOperation>(v.value("taylor_model",1));
     s.autoInitialGuess=v.value("auto_initial_guess",true);s.spectrum=v.value("spectrum",0);s.window=v.value("window",1);
     s.degree=v.value("degree",2);if(s.degree<0 || s.degree>64)throw std::invalid_argument("Invalid polynomial degree");
@@ -64,12 +70,12 @@ WorkflowState LoadWorkflowState(const std::filesystem::path& project) {
     std::ifstream in(file);Json j;in>>j;
     if(j.at("format")!="sst.plotlab.analysis-editor" || (j.at("version")!=1 && j.at("version")!=2))throw std::invalid_argument("Unsupported PlotLab analysis editor file");
     state.recipe=DecodeRecipe(j.at("recipe"));state.analysisOpen=j.at("open");state.previewView=pl::decodeView(j.at("preview_view"));state.residualView=pl::decodeView(j.at("residual_view"));
-    if(j.contains("accepted_recipes"))for(const auto& item:j.at("accepted_recipes")) {const auto id=item.at("workbook_id").get<pl::Id>();if(!id || !state.acceptedRecipes.emplace(id,std::make_shared<const pl::AnalysisRecipe>(DecodeRecipe(item.at("recipe")))).second)throw std::invalid_argument("Duplicate/invalid accepted analysis workbook ID");}return state;
+    if(j.contains("accepted_recipes"))for(const auto& item:j.at("accepted_recipes")) {const auto id=item.at(item.contains("output_id")?"output_id":"workbook_id").get<pl::Id>();if(!id || !state.acceptedRecipes.emplace(id,std::make_shared<const pl::AnalysisRecipe>(DecodeRecipe(item.at("recipe")))).second)throw std::invalid_argument("Duplicate/invalid accepted analysis workbook ID");}return state;
 }
 void SaveWorkflowState(const std::filesystem::path& project,const WorkflowState& state) {
     auto file=project;file+=".analysis.json";
     Json j={{"format","sst.plotlab.analysis-editor"},{"version",2},{"recipe",EncodeRecipe(state.recipe)},{"open",state.analysisOpen},{"preview_view",pl::encodeView(state.previewView)},{"residual_view",pl::encodeView(state.residualView)}};
-    j["accepted_recipes"]=Json::array();for(const auto& [id,r]:state.acceptedRecipes)j["accepted_recipes"].push_back({{"workbook_id",id},{"recipe",EncodeRecipe(*r)}});
+    j["accepted_recipes"]=Json::array();for(const auto& [id,r]:state.acceptedRecipes)j["accepted_recipes"].push_back({{"output_id",id},{"recipe",EncodeRecipe(*r)}});
     std::string error;if(!TextFileIO::Save(Path(file),j.dump(2),error))throw std::runtime_error(error);
 }
 }

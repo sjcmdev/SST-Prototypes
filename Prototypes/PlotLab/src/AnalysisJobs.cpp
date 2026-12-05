@@ -40,7 +40,14 @@ AnalysisSource CaptureAnalysisSource(const pl::Project& project,const pl::Analys
         return object;
     };
     source.x=capture(recipe.xColumn);source.y=capture(recipe.yColumn);
-    if(recipe.settings.weights!=pl::WeightSemantics::Unweighted)source.sigma=capture(recipe.sigmaColumn);
+    if(recipe.settings.weights!=pl::WeightSemantics::Unweighted || (recipe.settings.operation==pl::ScientificOperation::Integrate && recipe.settings.methodVersion==2 && recipe.sigmaColumn))source.sigma=capture(recipe.sigmaColumn);
+    if(!source.sigma && recipe.settings.operation==pl::ScientificOperation::Integrate && recipe.settings.methodVersion==2 && !recipe.sigmaColumn) {
+        pl::Id previousY=0;
+        for(auto id:project.children(recipe.worksheet)) {const auto& c=std::get<pl::Column>(project.object(id).data);
+            if(c.role==pl::Role::Y)previousY=id;
+            if(c.role==pl::Role::YError && (c.errorOf==recipe.yColumn || (!c.errorOf && previousY==recipe.yColumn))){source.sigma=capture(id);break;}
+        }
+    }
     source.excluded.resize(sheet.rows.size());
     std::set<std::size_t> visible;
     if(recipe.excludeFiltered && !sheet.filters.empty())visible.insert(sheet.visibleRows.begin(),sheet.visibleRows.end());
@@ -122,6 +129,7 @@ JobId AnalysisController::SubmitBatch(std::vector<std::pair<std::string,pl::Anal
         if(pl::usesUserAnalysisModel(recipe.settings) && !document.PythonTrusted())
             throw pl::AnalysisException(pl::AnalysisError::Trust,"Trust this project before executing its user model");
         auto source=CaptureAnalysisSource(*sourceProject,recipe);
+        if(source.sigma)recipe.sigmaColumn=source.sigma->id;
         if(preview)recipe.settings.tolerance=std::max(recipe.settings.tolerance,1e-5);
         next->items.push_back({std::move(id),std::move(recipe),std::move(source)});
     }

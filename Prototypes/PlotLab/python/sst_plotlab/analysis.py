@@ -147,6 +147,11 @@ class Fit:
     def __init__(self, sheet: Sheet, job_id: int):
         self._sheet, self.id = sheet, job_id
 
+    @property
+    def result(self):
+        """JSON-compatible exact native result, including arrays and method provenance."""
+        return _result(self._sheet._project._native.analysis_status(self.id, True))
+
     def accept(self) -> list[Sheet]:
         from .graphs import checked
         project = self._sheet._project
@@ -159,14 +164,39 @@ class SheetAnalysis:
         self._sheet = sheet
 
     def fit(self, model: str, *, x: Column, y: Column) -> Fit:
+        return self._run(model, x=x, y=y)
+
+    def smooth(self, *, x: Column, y: Column, method="local_polynomial", window_points=5,
+               degree=2, log_x=False, log_y=False, difference=False) -> Fit:
+        """Keep X, rows and masks; windows never cross gaps. Logs require positive values."""
+        return self._run("mean3", x=x, y=y, method=method, window_points=window_points,
+                         degree=degree, log_x=log_x, log_y=log_y, difference=difference)
+
+    def differentiate(self, *, x: Column, y: Column, method="three_point", order=1,
+                      window_points=5, degree=2) -> Fit:
+        return self._run("differentiate", x=x, y=y, method=method, derivative_order=order,
+                         window_points=window_points, degree=degree)
+
+    def integrate(self, *, x: Column, y: Column, sigma: Column | None = None,
+                  baseline="none", absolute_area=False) -> Fit:
+        """Contiguous trapezoids; independent point errors, including endpoint baseline."""
+        return self._run("integrate", x=x, y=y, sigma=sigma, method="trapezoid",
+                         integral_baseline=baseline, absolute_area=absolute_area)
+
+    def interpolate(self, *, x: Column, y: Column, target_x_units, method="linear") -> Fit:
+        """Linear or Boost PCHIP; no extrapolation or interpolation across gaps."""
+        return self._run("interpolate", x=x, y=y, method=method, target_x_units=list(target_x_units))
+
+    def _run(self, operation, *, x, y, sigma=None, **settings) -> Fit:
         from .graphs import checked
         from .worksheet import PlotLabError
         sheet = self._sheet
-        if any(c._project._native is not sheet._project._native or c._info["parent"] != sheet.id for c in (x, y)):
-            raise PlotLabError("Fit columns must belong to this worksheet", "plot.object.project")
+        if any(c._project._native is not sheet._project._native or c._info["parent"] != sheet.id for c in ((x, y) if sigma is None else (x, y, sigma))):
+            raise PlotLabError("Analysis columns must belong to this worksheet", "plot.object.project")
         native = sheet._project._native
         request = dict(id=f"fit-{sheet.id}-{x.id}-{y.id}", version=1, worksheet_id=sheet.id,
-                       x_column_id=x.id, y_column_id=y.id, settings=dict(operation=model))
+                       x_column_id=x.id, y_column_id=y.id, sigma_column_id=0 if sigma is None else sigma.id,
+                       settings=dict(operation=operation, **settings))
         job = checked(native.analysis_submit, request)["result"]["job_id"]
         status = checked(native.analysis_wait, job, False)["result"]
         if status.stage != "preview_ready":
@@ -188,6 +218,8 @@ def _validate_recipe(value):
 def save_recipe(path, recipe):
     """Atomic UTF-8 file edge, including model/version, settings, range and view state."""
     _validate_recipe(recipe)
+    if recipe.get("settings", {}).get("operation") in {"mean3", "sg5", "differentiate", "integrate", "interpolate"}:
+        recipe = dict(recipe, settings={"method_version": 2, **recipe["settings"]})
     path = Path(path)
     temporary = None
     try:
@@ -204,4 +236,7 @@ def save_recipe(path, recipe):
 
 def load_recipe(path):
     with Path(path).open(encoding="utf-8") as stream:
-        return _validate_recipe(json.load(stream))
+        recipe = _validate_recipe(json.load(stream))
+    if recipe.get("settings", {}).get("operation") in {"mean3", "sg5", "differentiate", "integrate", "interpolate"}:
+        recipe["settings"].setdefault("method_version", 1)
+    return recipe

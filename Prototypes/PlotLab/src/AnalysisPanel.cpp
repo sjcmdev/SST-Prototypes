@@ -93,7 +93,7 @@ void AnalysisPanel::Draw() {
     const char* names[]={"Linear fit","Exponential + baseline","Gaussian + baseline","User model","Interpolate","Mean (3 points)","Savitzky-Golay (5 points)","Constant baseline","Linear baseline","Derivative dY/dX","Cumulative integral","Peak locations / FWHM","Extrapolate (linear endpoints)","Multi-peak fit","Polynomial fit","Sine fit","Cosine fit","Logarithmic fit","Power fit","Lorentzian fit","FFT","Taylor expansion of fitted function"};
     auto operation=static_cast<int>(recipe.settings.operation);
     if(w::Combo("Operation",&operation,names,static_cast<int>(std::size(names)),-1,"Choose the scientific operation; physical X and units are retained.")) {
-        recipe.settings.operation=static_cast<pl::ScientificOperation>(operation);recipe.settings.parameters.clear();recipe.settings.anchors.clear();recipe.settings.targetX.clear();recipe.settings.weights=pl::WeightSemantics::Unweighted;recipe.settings.acknowledgeExtrapolation=false;recipe.globalInputs.clear();changed=true;
+        recipe.settings.operation=static_cast<pl::ScientificOperation>(operation);recipe.settings.method=pl::AnalysisMethod::Default;recipe.settings.methodVersion=2;recipe.settings.logX=recipe.settings.logY=false;recipe.settings.derivativeOrder=1;recipe.settings.parameters.clear();recipe.settings.anchors.clear();recipe.settings.targetX.clear();recipe.settings.weights=pl::WeightSemantics::Unweighted;recipe.settings.acknowledgeExtrapolation=false;recipe.globalInputs.clear();changed=true;
     }
     auto units=[&](pl::Id id) {auto it=project.objects().find(id);return it!=project.objects().end() && std::holds_alternative<pl::Column>(it->second->data)?std::get<pl::Column>(it->second->data).units:std::string{};};
     if(recipe.settings.operation==pl::ScientificOperation::Taylor){int model=static_cast<int>(recipe.settings.taylorModel);if(w::BeginCombo("Fitted function",names[std::clamp(model,0,static_cast<int>(std::size(names))-1)])){for(int i=0;i<static_cast<int>(std::size(names));++i){const auto candidate=static_cast<pl::ScientificOperation>(i);if(!pl::isAnalysisFit(candidate) || candidate==pl::ScientificOperation::Taylor || candidate==pl::ScientificOperation::MultiPeakFit)continue;if(ImGui::Selectable(names[i],i==model)){recipe.settings.taylorModel=candidate;recipe.settings.parameters.clear();changed=true;}}w::EndCombo();}changed|=w::Int("Order",&recipe.settings.order,1,0,32,"Taylor order about x0, from the fitted built-in function.");changed|=w::Double("x0",&recipe.settings.x0,.01f,"%.8g","Expansion centre in X units.");}
@@ -139,6 +139,39 @@ void AnalysisPanel::Draw() {
         if(enabled) {ImGui::PushID(side);changed|=ParameterControl("X",*bound,units(recipe.xColumn));ImGui::PopID();}
     }
     const auto op=recipe.settings.operation;
+    const bool smoothing=op==pl::ScientificOperation::Mean3 || op==pl::ScientificOperation::SavitzkyGolay5;
+    if(smoothing || op==pl::ScientificOperation::Differentiate || op==pl::ScientificOperation::Integrate || op==pl::ScientificOperation::Interpolate) {
+        auto& s=recipe.settings;int method=0;bool methodChanged=false;
+        if(s.methodVersion==1){ImGui::TextWrapped("Legacy method v1: saved calculations retain their original gap and output policy.");if(ImGui::Button("Use current method")){s.methodVersion=2;changed=true;}}
+        if(smoothing) {
+            method=s.method==pl::AnalysisMethod::Default?(op==pl::ScientificOperation::SavitzkyGolay5?1:0):s.method==pl::AnalysisMethod::MovingMean?2:s.method==pl::AnalysisMethod::MovingMedian?3:4;
+            if(w::Combo("Method",&method,"Mean3\0SG5 (uniform X)\0Moving mean\0Moving median\0Local polynomial (QR)\0")) {
+                s.method=method<2?pl::AnalysisMethod::Default:method==2?pl::AnalysisMethod::MovingMean:method==3?pl::AnalysisMethod::MovingMedian:pl::AnalysisMethod::LocalPolynomial;
+                s.operation=method==1?pl::ScientificOperation::SavitzkyGolay5:pl::ScientificOperation::Mean3;methodChanged=true;
+            }
+        } else if(op==pl::ScientificOperation::Differentiate) {
+            method=s.method==pl::AnalysisMethod::LocalPolynomial?1:0;
+            if(w::Combo("Method",&method,"3-point (default)\0Local polynomial (QR)\0")){s.method=method?pl::AnalysisMethod::LocalPolynomial:pl::AnalysisMethod::ThreePoint;if(!method)s.derivativeOrder=1;methodChanged=true;}
+        } else if(op==pl::ScientificOperation::Interpolate) {
+            method=s.method==pl::AnalysisMethod::Pchip?1:0;
+            if(w::Combo("Method",&method,"Linear (default)\0PCHIP\0")){s.method=method?pl::AnalysisMethod::Pchip:pl::AnalysisMethod::Linear;methodChanged=true;}
+        } else {if(w::BeginCombo("Method","Trapezoid")){if(ImGui::Selectable("Trapezoid",true)){s.method=pl::AnalysisMethod::Trapezoid;methodChanged=true;}w::EndCombo();}}
+        if(methodChanged){s.methodVersion=2;changed=true;}
+        ImGui::BeginDisabled(s.methodVersion==1);
+        if((smoothing && s.method!=pl::AnalysisMethod::Default) || s.method==pl::AnalysisMethod::LocalPolynomial) {
+            if(w::Int("Window [points]",&s.smoothingWindow,2,3,10001,"Odd number; local windows never cross masked or empty rows.")){if(s.smoothingWindow%2==0)++s.smoothingWindow;changed=true;}
+        }
+        if(s.method==pl::AnalysisMethod::LocalPolynomial)changed|=w::Int("Polynomial degree",&s.degree,1,0,3,"Centred/scaled least squares solved by Householder QR.");
+        if(smoothing){changed|=w::Checkbox("Use ln(X)",&s.logX,"Positive X only; output retains the original physical X.");changed|=w::Checkbox("Use ln(Y)",&s.logY,"Positive Y only; result is transformed back to Y units.");changed|=w::Checkbox("Difference column",&s.difference,"Original minus smoothed in Y units.");}
+        if(op==pl::ScientificOperation::Differentiate && s.method==pl::AnalysisMethod::LocalPolynomial)changed|=w::Int("Derivative order",&s.derivativeOrder,1,1,2);
+        if(op==pl::ScientificOperation::Integrate) {
+            int baseline=static_cast<int>(s.integralBaseline);if(w::Combo("Baseline",&baseline,"None\0Line between range ends\0")){s.integralBaseline=static_cast<pl::IntegralBaseline>(baseline);changed=true;}
+            changed|=w::Checkbox("Absolute area",&s.absoluteArea,"Integrate |Y - baseline|, splitting intervals at zero crossings.");
+            picker("Y uncertainty",recipe.sigmaColumn,false);
+            ImGui::TextWrapped("Independent point errors; a worksheet Y-error column is used automatically when no explicit column is selected.");
+        }
+        ImGui::EndDisabled();
+    }
     const bool peakBaseline=op==pl::ScientificOperation::Peaks || op==pl::ScientificOperation::MultiPeakFit;
     if(peakBaseline) {bool linear=recipe.settings.anchors.size()==2;if(w::Checkbox("Linear peak baseline",&linear,"Off uses a constant anchor; on uses two physical X/Y anchors.")){recipe.settings.anchors.resize(linear?2:1);changed=true;}if(recipe.settings.anchors.empty())recipe.settings.anchors.resize(1);}
     if(op==pl::ScientificOperation::ConstantBaseline || op==pl::ScientificOperation::LinearBaseline || peakBaseline) {
@@ -201,7 +234,7 @@ void AnalysisPanel::Draw() {
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Apply these versioned settings to explicitly mapped worksheets, with a per-input report and one Accept undo.");
     ImGui::TextUnformatted(message.empty()?controller.Status().message.c_str():message.c_str());
     if(status.stage==AnalysisStage::Running)ImGui::ProgressBar(status.progress,{0,ImGui::GetTextLineHeight()},"Analysis");
-    ImGui::TextWrapped("Accept destination: new analysis workbook / %s + Fit report (parameters +/- errors, chi-squared, R-squared, DoF).",recipe.publishCurves?"curve and residual columns":"scalar reports only");
+    if(smoothing && recipe.settings.methodVersion==2)ImGui::TextWrapped("Accept destination: new column beside the source in the same worksheet; X, row IDs and masks retained.");else ImGui::TextWrapped("Accept destination: new analysis workbook / %s + Fit report (parameters +/- errors, chi-squared, R-squared, DoF).",recipe.publishCurves?"curve and residual columns":"scalar reports only");
     if(DrawPreview()) {
         ++stateRevision;
         if(recipe.autoPreview){exactPending=ImGui::IsAnyItemActive();Run(exactPending);}
@@ -209,7 +242,9 @@ void AnalysisPanel::Draw() {
     ImGui::BeginChild("Analysis reports",{0,0});
     if(status.preview && !status.preview->items.empty()) {
         const auto& result=*status.preview->items.front().result;
-        ImGui::Text("Used: %zu   Rejected: %zu",result.usedPoints,result.excludedPoints);
+        ImGui::Text("Used: %zu   Skipped: %zu",result.usedPoints,result.excludedPoints);
+        ImGui::Text("Method: %s v%u",result.methodId.c_str(),result.methodVersion);
+        if(result.settings.operation==pl::ScientificOperation::Integrate && !result.values.empty()){auto it=std::find_if(result.values.rbegin(),result.values.rend(),[](double v){return std::isfinite(v);});if(it!=result.values.rend()){const auto i=result.values.size()-1-(it-result.values.rbegin());ImGui::Text("Area: %.9g [%s]",*it,result.outputUnits.c_str());if(i<result.uncertainties.size())ImGui::Text("Standard uncertainty: %.6g [%s]",result.uncertainties[i],result.outputUnits.c_str());}}
         if(pl::isAnalysisFit(result.settings.operation)){w::SameLineIfFits(350);ImGui::Text("%sobjective: %.6g   DoF: %d",result.globalFit?"Global ":"",result.objective,result.degreesOfFreedom);}
         if(!result.message.empty())ImGui::TextWrapped("%s",result.message.c_str());
         if(!result.peakX.empty() && ImGui::BeginTable("Peak report",3,ImGuiTableFlags_BordersInnerH)) {
@@ -319,6 +354,7 @@ bool AnalysisPanel::DrawPreview() {
             const auto& r=*item.result;if(!r.ok() || r.x.size()!=r.values.size() || r.x.empty())continue;
             if(previous && status.preview && !status.preview->items.empty() && r.outputUnits!=status.preview->items.front().result->outputUnits)continue;
             plot::SeriesEntryView view;view.id=(results->items.size()==1?std::string("Fit"):item.id)+"##"+item.id+suffix;view.data={r.x.data(),r.values.data(),r.x.size()};
+            if(r.excluded.size()==r.x.size())view.data.mask=r.excluded.data();
             view.style.color=IdentityColor(item.id);
             if(!previous && status.accepted)for(int c=0;c<3;++c)view.style.color[c]*=.75f;
             view.style.color=r.settings.drawing.color;view.style.lineWidthPt=r.settings.drawing.width;view.style.lineStyle=r.settings.drawing.style;
@@ -329,7 +365,7 @@ bool AnalysisPanel::DrawPreview() {
             }
             if(!previous && r.baseline.size()==r.x.size()){plot::SeriesEntryView base;base.id=item.id+" baseline";base.data={r.x.data(),r.baseline.data(),r.x.size()};base.style.color={.65f,.65f,.65f,1};base.style.lineStyle=plot::LineStyle::Dotted;series.push_back(std::move(base));}
             const auto& observedX=r.observedX.empty()?r.x:r.observedX;
-            if(!previous && r.observed.size()==observedX.size() && r.yUnits==r.outputUnits){plot::SeriesEntryView raw;raw.id="Data##"+item.id;raw.kind=plot::SeriesKind::Scatter;raw.style.color=IdentityColor(item.id);raw.data={observedX.data(),r.observed.data(),observedX.size()};series.push_back(std::move(raw));}
+            if(!previous && r.observed.size()==observedX.size() && r.yUnits==r.outputUnits){plot::SeriesEntryView raw;raw.id="Data##"+item.id;raw.kind=plot::SeriesKind::Scatter;raw.style.color=IdentityColor(item.id);raw.data={observedX.data(),r.observed.data(),observedX.size()};if(r.excluded.size()==observedX.size())raw.data.mask=r.excluded.data();series.push_back(std::move(raw));}
             if(!previous && !r.peakX.empty()){plot::SeriesEntryView peaks;peaks.id=item.id+" peaks";peaks.kind=plot::SeriesKind::Scatter;peaks.data={r.peakX.data(),r.peakY.data(),r.peakX.size()};peaks.style.marker=plot::Marker::Diamond;series.push_back(std::move(peaks));}
         }
     };
