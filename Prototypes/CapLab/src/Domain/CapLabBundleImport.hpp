@@ -40,7 +40,7 @@ namespace SST::Prototypes::CapLab
                 const auto& name = s.name;
                 auto bookChange = draft.engine->change("Import sample",{{book,draft.engine->root(),name,0,pl::Workbook{}}});
                 bookChange.apply(*draft.engine);
-                draft.samples.push_back({book,name,s.areaM2,s.metadata});
+                draft.samples.push_back({book,name,s.areaM2,s.metadata,s.extensions});
                 sampleIds.push_back(book); legacy.emplace_back();
                 for (const auto &imported : s.measurements)
                 {

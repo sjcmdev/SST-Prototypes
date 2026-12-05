@@ -1,3 +1,4 @@
+#include <format>
 #include "IO/ImportScript.hpp"
 #include "Core/IO/TextFileIO.hpp"
 #include "Core/Presentation/Panels/MeasurementImportPanel.hpp"
@@ -197,10 +198,10 @@ void CapLabPrototypePanel::RenderImport() {
     }
     sst::ui::widgets::Checkbox("Include subfolders", &state->recursiveImport);
     if (!state->sourcePreviews.empty() && ImGui::TreeNode("Series groups (T / f / bias / type)")) {
+        const auto number=[](std::optional<double> value){return value?std::format("{}",*value):std::string("null");};
         for (const auto &group:state->ImportGroups()) ImGui::TextWrapped("%s / %s; T=%s K; f=%s Hz; bias=%s V; %zu source blocks",
-            group.at("kind").get<std::string>().c_str(),group.at("variant").get<std::string>().c_str(),
-            group.at("temperature_K").dump().c_str(),group.at("frequency_Hz").dump().c_str(),
-            group.at("bias_V").dump().c_str(),group.at("sources").size());
+            group.key.kind.c_str(),group.key.variant.c_str(),number(group.key.temperatureK).c_str(),
+            number(group.key.frequencyHz).c_str(),number(group.key.biasV).c_str(),group.sources.size());
         ImGui::TreePop();
     }
     sst::ui::widgets::Checkbox("Confirm metadata conflicts",&state->metadataConfirmed);

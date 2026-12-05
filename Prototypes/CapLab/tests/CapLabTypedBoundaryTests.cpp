@@ -4,8 +4,65 @@
 #include "CapLabCommands.hpp"
 #include "Domain/CapLabSourceOperations.hpp"
 #include "sst/plotlab/host/GraphExportUi.hpp"
+#include "IO/ImportGroupsJson.hpp"
 
 namespace SST::Prototypes::CapLab {
+TEST(CapLabTypedBoundary, ConfirmedPhysicalMetadataMustBeNumericBeforeGrouping) {
+    auto profile=Json{{"schema_version",2},{"index_base",0},{"name","Physical metadata"},
+        {"variables",Json::array({{{"id","user.temperature"},{"field","temperature_K"},{"token",1},
+            {"suffix","K"},{"numeric",false},{"units","K"},{"confirm",true}}})}};
+    auto imported=ImportMeasurementFromJson(FixturePreview());
+    imported.metadata["source"]="wafer_295K.dat";
+    const auto textRecipe=pl::edges::importRecipeFromJson(profile);
+    EXPECT_THROW(PrepareImportMetadata(imported,textRecipe),std::invalid_argument);
+    profile["variables"][0]["numeric"]=true;
+    PrepareImportMetadata(imported,pl::edges::importRecipeFromJson(profile));
+    EXPECT_EQ(imported.metadata.at("temperature_K"),295);
+}
+TEST(CapLabTypedBoundary, ImportGroupsKeepNullOverridesRowsAndSourceOrder) {
+    CapLabWorkflow state(CreateRef<JobSystem>(nullptr,1));
+    state.importTargetSample=42;
+    auto measurement=FixturePreview();
+    measurement["temperature_K"]=300;
+    measurement["bias_V"]=-.5;
+    measurement["groups"]=Json::array({{{"rows",{2,0}},{"temperature_K",nullptr}},
+        {{"rows",Json::array()},{"temperature_K",300}}});
+    ImportPreviewItem<ImportData> source;
+    source.source.path=Path{"synthetic.dat"};
+    source.value=ImportDataFromJson(measurement);
+    state.sourcePreviews.push_back(source);
+    state.sourcePreviews.push_back(source);
+    auto groups=state.ImportGroups(true);
+    ASSERT_EQ(groups.size(),2);
+    const auto uiGroups=state.ImportGroups();
+    ASSERT_EQ(uiGroups.size(),groups.size());
+    EXPECT_EQ(uiGroups[0].key,groups[0].key);
+    EXPECT_EQ(uiGroups[0].sources.size(),groups[0].sources.size());
+    EXPECT_FALSE(uiGroups[0].sources[0].rowIndices);
+    EXPECT_FALSE(uiGroups[1].sources[0].rowIndices);
+    EXPECT_EQ(groups[0].key.targetSampleId,42);
+    EXPECT_FALSE(groups[0].key.temperatureK);
+    EXPECT_EQ(groups[1].key.temperatureK,300);
+    EXPECT_EQ(groups[0].key.biasV,-.5);
+    ASSERT_EQ(groups[0].sources.size(),2);
+    ASSERT_TRUE(groups[0].sources[0].rowIndices);
+    EXPECT_EQ(*groups[0].sources[0].rowIndices,(std::vector<std::size_t>{2,0}));
+    ASSERT_TRUE(groups[1].sources[0].rowIndices);
+    EXPECT_TRUE(groups[1].sources[0].rowIndices->empty());
+    const auto json=ImportGroupsJson(groups);
+    EXPECT_TRUE(json[0]["temperature_K"].is_null());
+    EXPECT_TRUE(json[0]["frequency_Hz"].is_null());
+    EXPECT_EQ(json[0]["kind"],"FrequencySweep");
+    EXPECT_EQ(json[0]["variant"],"Cp_Rp");
+    EXPECT_EQ(json[0]["sources"][0]["source_id"],source.source.path.Utf8());
+    measurement.erase("groups");
+    state.sourcePreviews[0].value=ImportDataFromJson(measurement);
+    state.sourcePreviews.resize(1);
+    groups=state.ImportGroups();
+    ASSERT_EQ(groups.size(),1);
+    EXPECT_FALSE(groups[0].sources[0].rowIndices);
+    EXPECT_TRUE(ImportGroupsJson(groups)[0]["sources"][0]["row_indices"].is_null());
+}
 TEST(CapLabTypedBoundary, OriginalSourceColumnsStaySharedAcrossPublicationSnapshotsAndFileEdges) {
     auto measurement=FixturePreview();
     measurement["kind"]="FrequencySweep";measurement["variant"]="Cp_Rp";
@@ -80,6 +137,15 @@ TEST(CapLabTypedBoundary, SampleMetadataStaysTypedAcrossImportSnapshotsAndFileEd
     EXPECT_EQ(imported.samples[0].name,"sample");EXPECT_EQ(imported.samples[0].areaM2,1e-6);
     EXPECT_EQ(std::get<std::uint64_t>(imported.samples[0].metadata.at("large_id").value),std::numeric_limits<std::uint64_t>::max());
     EXPECT_EQ(ImportDataJson(imported),bundle);
+    auto publication=bundle;
+    auto& measurement=publication["samples"][0]["measurements"][0];
+    measurement["kind"]="FrequencySweep";measurement["variant"]="Cp_Rp";
+    measurement["names"]={"f","C","Rp"};measurement["units"]={"Hz","F","Ohm"};measurement["frequency_Hz"]=nullptr;
+    Project published;BundleChange publish(published,ImportDataFromJson(publication));
+    EXPECT_EQ(ProjectJson(published)["samples"][0]["future_header"],bundle["samples"][0]["future_header"]);
+    EXPECT_EQ(ProjectJson(Parse(Serialize(published)))["samples"][0]["future_header"],bundle["samples"][0]["future_header"]);
+    publish.Undo();publish.Redo();
+    EXPECT_EQ(published.samples[0].extensions,imported.samples[0].extensions);
     auto p=FixtureProject();p.samples[0].metadata=imported.samples[0].metadata;
     const auto snapshot=CloneProject(p);const auto id=p.sweeps[0].id;
     const auto input=AnalysisMeasurement(p,id);
@@ -105,6 +171,23 @@ TEST(CapLabTypedBoundary, SampleMetadataStaysTypedAcrossImportSnapshotsAndFileEd
     EXPECT_THROW(ProjectFromJson(invalid),std::runtime_error);
     invalid=bundle;invalid["samples"][0]["metadata"]=nullptr;
     EXPECT_THROW(ImportDataFromJson(invalid),std::runtime_error);
+}
+TEST(CapLabTypedBoundary, UnknownProjectSampleAndSweepFieldsSurviveFrozenProjectRoundtrip) {
+    const auto frozen=std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/plmrg1-synthetic.caplab.json";
+    std::ifstream file(frozen,std::ios::binary);
+    ASSERT_TRUE(file);
+    auto encoded=Json::parse(file);
+    const Json unknown{{"nested",{nullptr,true,-5,1.25,"α"}},{"uint64",std::numeric_limits<std::uint64_t>::max()},
+        {std::string("key\0suffix",10),"retained"},{"empty",Json::object()}};
+    encoded["future_project_field"]=unknown;
+    encoded["samples"][0]["future_sample_field"]=unknown;
+    ASSERT_FALSE(encoded["sweeps"].empty());
+    encoded["sweeps"][0]["future_sweep_field"]=unknown;
+    const auto project=ProjectFromJson(encoded);
+    EXPECT_EQ(ProjectJson(project),encoded);
+    EXPECT_EQ(ProjectJson(CloneProject(project)),encoded);
+    EXPECT_EQ(ProjectJson(Parse(Serialize(project))),encoded);
+    EXPECT_EQ(ProjectJson(Parse(Serialize(Parse(Serialize(project))))),encoded);
 }
 TEST(CapLabTypedBoundary, ExportSettingsPreserveUndoSnapshotsAndFollowCopyOnWrite) {
     CapLabWorkflow state(CreateRef<JobSystem>(nullptr,1));

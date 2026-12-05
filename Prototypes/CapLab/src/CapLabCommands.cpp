@@ -100,8 +100,10 @@ protected:
             bytes+=p->samples.capacity()*sizeof(Sample)+p->sweeps.capacity()*sizeof(FrequencySweep);
             for(const auto &sample:p->samples) {
                 bytes+=sample.name.capacity();
-                for(const auto& [key,value]:sample.metadata)bytes+=64+key.capacity()+value.storedBytes();
+                for(const auto* fields:{&sample.metadata,&sample.extensions})for(const auto& [key,value]:*fields)bytes+=64+key.capacity()+value.storedBytes();
             }
+            for(const auto& [key,value]:p->extensions)bytes+=64+key.capacity()+value.storedBytes();
+            for(const auto& sweep:p->sweeps)for(const auto& [key,value]:sweep.extensions)bytes+=64+key.capacity()+value.storedBytes();
             for(const auto &[id,source]:p->sources) {
                 bytes+=sizeof(source)+64+source.rows.capacity()*sizeof(std::size_t);
                 if(source.parserOptions)bytes+=source.parserOptions->storedBytes();

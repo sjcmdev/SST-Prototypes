@@ -343,21 +343,27 @@ namespace SST::Prototypes::CapLab
             return true;
         });
     }
-    Json CapLabWorkflow::ImportGroups() const
+    std::vector<ImportGroup> CapLabWorkflow::ImportGroups(bool includeRows) const
     {
-        std::vector<std::pair<Json,Json>> groups;
+        std::vector<ImportGroup> groups;
         for (const auto &source:sourcePreviews) if (source.value) {
             auto add=[&](const Json &m, std::size_t sample, std::size_t measurement) {
-                auto partitions=m.value("groups",Json::array());
-                if (partitions.empty()) partitions.push_back(Json::object());
-                for (const auto &part:partitions) {
-                Json key{{"target_sample_id",importTargetSample},{"kind",m.value("kind",std::string("FrequencySweep"))},
-                    {"variant",m.value("variant",std::string("Cp_Rp"))},{"temperature_K",part.value("temperature_K",m.value("temperature_K",Json(nullptr)))},
-                    {"frequency_Hz",part.value("frequency_Hz",m.value("frequency_Hz",Json(nullptr)))},{"bias_V",part.value("bias_V",m.value("bias_V",Json(nullptr)))}};
-                auto group=std::find_if(groups.begin(),groups.end(),[&](const auto& item){return item.first==key;});
-                if(group==groups.end()) {auto value=key;value["sources"]=Json::array();groups.emplace_back(key,std::move(value));group=std::prev(groups.end());}
-                group->second["sources"].push_back({{"source_id",source.source.path.Utf8()},{"sample_index",sample},{"measurement_index",measurement},{"row_indices",part.value("rows",Json(nullptr))}});
-                }
+                auto addPartition=[&](const Json& part) {
+                    const auto condition=[&](const char* name)->std::optional<double> {
+                        const auto value=part.value(name,m.value(name,Json(nullptr)));
+                        return value.is_null()?std::nullopt:std::optional<double>{value.get<double>()};
+                    };
+                    ImportGroupKey key{importTargetSample,m.value("kind",std::string("FrequencySweep")),
+                        m.value("variant",std::string("Cp_Rp")),condition("temperature_K"),condition("frequency_Hz"),condition("bias_V")};
+                    auto group=std::find_if(groups.begin(),groups.end(),[&](const auto& item){return item.key==key;});
+                    if(group==groups.end()) {groups.push_back({std::move(key),{}});group=std::prev(groups.end());}
+                    std::optional<std::vector<std::size_t>> rows;
+                    if(includeRows && part.contains("rows") && !part.at("rows").is_null())rows=part.at("rows").get<std::vector<std::size_t>>();
+                    group->sources.push_back({source.source.path.Utf8(),sample,measurement,std::move(rows)});
+                };
+                const auto partitions=m.find("groups");
+                if(partitions==m.end() || partitions->empty())addPartition(Json::object());
+                else for(const auto& part:*partitions)addPartition(part);
             };
             if (source.value->bundle) {
                 const auto &samples=source.value->samples;
@@ -367,7 +373,7 @@ namespace SST::Prototypes::CapLab
                 }
             } else add(source.value->measurement.metadata,0,0);
         }
-        Json result=Json::array(); for (const auto &[key,value]:groups) result.push_back(value); return result;
+        return groups;
     }
     void CapLabWorkflow::SelectPreview(int index)
     {

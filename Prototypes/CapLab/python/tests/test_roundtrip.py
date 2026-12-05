@@ -71,3 +71,16 @@ def test_cooperative_cancel_and_progress():
         parse_lab_as("100 1e-9 200", cancelled=lambda: True)
     parse_lab_as("100 1e-9 200\n200 2e-9 300", progress=updates.append)
     assert updates == [0.5, 1.0]
+
+
+def test_unknown_project_sample_sweep_fields_survive_frozen_fixture_roundtrip():
+    frozen = FIXTURE.parent / "plmrg1-synthetic.caplab.json"
+    project = json.loads(frozen.read_text(encoding="utf-8"))
+    unknown = {"nested": [None, True, -5, 1.25, "?"], "uint64": 2**64 - 1,
+               "key\0suffix": "retained", "empty": {}}
+    project["future_project_field"] = unknown
+    project["samples"][0]["future_sample_field"] = unknown
+    project["sweeps"][0]["future_sweep_field"] = unknown
+    reopened = json.loads(sst_caplab.roundtrip(json.dumps(project)))
+    assert reopened == project
+    assert json.loads(sst_caplab.roundtrip(json.dumps(reopened))) == project

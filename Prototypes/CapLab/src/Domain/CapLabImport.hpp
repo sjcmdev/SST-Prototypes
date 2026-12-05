@@ -33,7 +33,9 @@ namespace SST::Prototypes::CapLab
         for(const auto& f:imported.metadataFields)if(f.status==pl::MetadataStatus::Confirmed && f.value && (f.name=="temperature_K" || f.name=="bias_V" || f.name=="frequency_Hz")) {
             const std::string expected=f.name=="temperature_K"?"K":f.name=="frequency_Hz"?"Hz":"V";
             if(!f.units.empty() && f.units!=expected)throw std::invalid_argument("Metadata unit mismatch for "+f.name+": expected "+expected);
-            std::visit([&](const auto& value){imported.metadata[f.name]=value;},*f.value);
+            const auto* value=std::get_if<double>(&*f.value);
+            if(!value)throw std::invalid_argument("Physical metadata must be numeric: "+f.name);
+            imported.metadata[f.name]=*value;
             imported.metadata[f.name+"_source"]=f.resolution.empty()?"profile_confirmed":"reviewed";
         }
     }
