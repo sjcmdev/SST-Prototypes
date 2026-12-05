@@ -9578,6 +9578,30 @@
             "code": "const auto& p=*item.plan;v[\"name_pattern\"]=p.namePattern;v[\"unread_name\"]=p.unreadName;nb::dict groups;for(const auto& [field,group]:p.conflictGroups)groups[nb::str(field.c_str())]=group;v[\"conflict_groups\"]=groups;v[\"path\"]=p.path;v[\"fingerprint\"]=p.fingerprint;v[\"output_name\"]=p.outputName;v[\"recipe\"]=ImportRecipeDict(p.recipe);v[\"raw_preview\"]=nb::bytes(p.rawPreview.data(),p.rawPreview.size()).attr(\"decode\")(\"utf-8\",\"replace\");",
             "sha256": "1462b5040b8ac0b85b04055115abf335e4016773b26e646db512a71d83c7a608",
             "reason": "Nanobind response edge: typed folder preview fields converted directly to Python objects, without text round trips."
+        },
+        {
+            "file": "Core/Testing/jsonmeas/PythonBench.hpp",
+            "rule": "python",
+            "line": 9,
+            "code": "const auto gil = SST::PythonInterpreter::AcquireRuntimeGil();",
+            "sha256": "b1f422426e017da733a6410c952d549ce8f48e05d76a7d02db0c2ce4066c46de",
+            "reason": "jsonmeas1 benchmark harness (test-only): measures the embedded Python call cost it is meant to replace; never product code."
+        },
+        {
+            "file": "Core/Testing/jsonmeas/PythonBench.hpp",
+            "rule": "python",
+            "line": 10,
+            "code": "const auto result = PyRun_SimpleString(",
+            "sha256": "ba2defa92c7b8e7e5255608f85209b06427c075ae0f21e5b3a427623b68523a7",
+            "reason": "jsonmeas1 benchmark harness (test-only): measures the embedded Python call cost it is meant to replace; never product code."
+        },
+        {
+            "file": "Core/Testing/jsonmeas/PythonBench.hpp",
+            "rule": "python",
+            "line": 16,
+            "code": "SST::PythonInterpreter::ReleaseRuntimeGil(gil);",
+            "sha256": "c9a4a25ef733cd6ca7db7963107a87fea8b32af199184780ace48a2e4706d557",
+            "reason": "jsonmeas1 benchmark harness (test-only): measures the embedded Python call cost it is meant to replace; never product code."
         }
     ],
     "known-debt": [
