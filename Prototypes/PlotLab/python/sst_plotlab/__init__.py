@@ -24,11 +24,11 @@ def __getattr__(name):
     raise AttributeError(name)
 
 
-from .graphs import Graph, Layer, Curve, Axis, Legend
+from .graphs import Graph, Layer, Curve, Axis, Legend, GraphRange
 from .worksheet import PlotLabError
 
 __all__ = ["export_graph", "project", "books", "sheets", "sheet", "graphs", "plot",
-           "Graph", "Layer", "Curve", "Axis", "Legend", "PlotLabError"]
+           "Graph", "Layer", "Curve", "Axis", "Legend", "GraphRange", "PlotLabError"]
 
 
 class WorksheetSession:

@@ -87,13 +87,13 @@ void AnalysisPanel::Draw() {
     ImGui::TableSetupColumn("Settings",ImGuiTableColumnFlags_WidthStretch,static_cast<float>(recipe.settingsFraction));ImGui::TableSetupColumn("Preview",ImGuiTableColumnFlags_WidthStretch,static_cast<float>(1-recipe.settingsFraction));
     ImGui::TableNextRow();ImGui::TableNextColumn();const double fraction=std::clamp(double(ImGui::GetContentRegionAvail().x/layoutWidth),.1,.9);if(std::abs(fraction-recipe.settingsFraction)>.01){recipe.settingsFraction=fraction;++stateRevision;}ImGui::BeginChild("Analysis settings",{0,0});
     auto picker=[&](const char* label,pl::Id& selected,bool sheet) {
-        if(SourcePicker(project,label,selected,sheet?std::nullopt:std::optional<pl::Id>{recipe.worksheet})){changed=true;if(sheet)recipe.xColumn=recipe.yColumn=recipe.sigmaColumn=0;}
+        if(SourcePicker(project,label,selected,sheet?std::nullopt:std::optional<pl::Id>{recipe.worksheet})){changed=true;if(sheet || &selected!=&recipe.sigmaColumn)recipe.graphCurve=0;if(sheet)recipe.xColumn=recipe.yColumn=recipe.sigmaColumn=0;}
     };
     picker("Worksheet",recipe.worksheet,true);picker("Physical X",recipe.xColumn,false);picker("Signal Y",recipe.yColumn,false);
     const char* names[]={"Linear fit","Exponential + baseline","Gaussian + baseline","User model","Interpolate","Mean (3 points)","Savitzky-Golay (5 points)","Constant baseline","Linear baseline","Derivative dY/dX","Cumulative integral","Peak locations / FWHM","Extrapolate (linear endpoints)","Multi-peak fit","Polynomial fit","Sine fit","Cosine fit","Logarithmic fit","Power fit","Lorentzian fit","FFT","Taylor expansion of fitted function"};
     auto operation=static_cast<int>(recipe.settings.operation);
     if(w::Combo("Operation",&operation,names,static_cast<int>(std::size(names)),-1,"Choose the scientific operation; physical X and units are retained.")) {
-        recipe.settings.operation=static_cast<pl::ScientificOperation>(operation);recipe.settings.method=pl::AnalysisMethod::Default;recipe.settings.methodVersion=2;recipe.settings.logX=recipe.settings.logY=false;recipe.settings.derivativeOrder=1;recipe.settings.parameters.clear();recipe.settings.anchors.clear();recipe.settings.targetX.clear();recipe.settings.weights=pl::WeightSemantics::Unweighted;recipe.settings.acknowledgeExtrapolation=false;recipe.globalInputs.clear();changed=true;
+        recipe.settings.operation=static_cast<pl::ScientificOperation>(operation);recipe.settings.method=pl::AnalysisMethod::Default;recipe.settings.methodVersion=2;recipe.settings.logX=recipe.settings.logY=false;recipe.settings.fitAxisScale=recipe.settings.fitLogX=recipe.settings.fitLogY=false;recipe.settings.derivativeOrder=1;recipe.settings.parameters.clear();recipe.settings.anchors.clear();recipe.settings.targetX.clear();recipe.settings.weights=pl::WeightSemantics::Unweighted;recipe.settings.acknowledgeExtrapolation=false;recipe.globalInputs.clear();changed=true;
     }
     auto units=[&](pl::Id id) {auto it=project.objects().find(id);return it!=project.objects().end() && std::holds_alternative<pl::Column>(it->second->data)?std::get<pl::Column>(it->second->data).units:std::string{};};
     if(recipe.settings.operation==pl::ScientificOperation::Taylor){int model=static_cast<int>(recipe.settings.taylorModel);if(w::BeginCombo("Fitted function",names[std::clamp(model,0,static_cast<int>(std::size(names))-1)])){for(int i=0;i<static_cast<int>(std::size(names));++i){const auto candidate=static_cast<pl::ScientificOperation>(i);if(!pl::isAnalysisFit(candidate) || candidate==pl::ScientificOperation::Taylor || candidate==pl::ScientificOperation::MultiPeakFit)continue;if(ImGui::Selectable(names[i],i==model)){recipe.settings.taylorModel=candidate;recipe.settings.parameters.clear();changed=true;}}w::EndCombo();}changed|=w::Int("Order",&recipe.settings.order,1,0,32,"Taylor order about x0, from the fitted built-in function.");changed|=w::Double("x0",&recipe.settings.x0,.01f,"%.8g","Expansion centre in X units.");}
@@ -111,6 +111,21 @@ void AnalysisPanel::Draw() {
         ImGui::SameLine();ImGui::BeginDisabled(recipe.settings.peaks.size()<=1);if(ImGui::SmallButton("Remove last peak")){recipe.settings.peaks.pop_back();recipe.settings.parameters.clear();changed=true;}ImGui::EndDisabled();
         if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Remove the last component; at least one component is required.");
         for(auto& peak:recipe.settings.peaks) {ImGui::PushID(peak.id.c_str());auto shape=static_cast<int>(peak.shape);if(w::Combo(peak.id.c_str(),&shape,"Gaussian\0Lorentzian\0Voigt\0Asymmetric (split Gaussian)\0",-1,"Height-normalized component; widths are sigma or Lorentzian HWHM in physical X units.")){peak.shape=static_cast<pl::PeakShape>(shape);recipe.settings.parameters.clear();changed=true;}ImGui::PopID();}
+    }
+    if(recipe.settings.operation==pl::ScientificOperation::LinearFit) {
+        int space=recipe.settings.fitAxisScale || recipe.settings.fitLogX || recipe.settings.fitLogY?1:0;
+        if(w::Combo("Fit space",&space,"Data\0Axis scale (explicit transforms)\0",-1,"Fit settings are independent of graph display axes.")) {
+            recipe.settings.fitAxisScale=space!=0;recipe.settings.fitLogX=recipe.settings.fitLogY=false;recipe.settings.parameters.clear();changed=true;
+        }
+        ImGui::BeginDisabled(!space);
+        bool spaceChanged=w::Checkbox("Fit log10(X)",&recipe.settings.fitLogX,"Fit in decades of X; independent of graph axis display.");
+        spaceChanged|=w::Checkbox("Fit log10(Y)",&recipe.settings.fitLogY,"Fit in decades of Y; R2 and residuals use this space. Sigma is transformed by sigma/(Y ln 10).");
+        ImGui::EndDisabled();
+        if(spaceChanged){recipe.settings.fitAxisScale=true;recipe.settings.parameters.clear();changed=true;}
+        changed|=w::Checkbox("Monotonic branch",&recipe.settings.monotonicBranch,"Require one direction of X; choose source rows without sorting.");
+        int first=int(recipe.settings.rowFrom)+1,last=recipe.settings.rowTo?int(recipe.settings.rowTo)+1:0;
+        changed|=w::Int("First branch row",&first,1,1,100000000);changed|=w::Int("Last branch row (0 = all)",&last,1,0,100000000);
+        recipe.settings.rowFrom=std::size_t(first-1);recipe.settings.rowTo=last?std::size_t(last-1):0;
     }
     const bool fit=pl::isAnalysisFit(recipe.settings.operation);
     if(fit) {
@@ -371,12 +386,12 @@ bool AnalysisPanel::DrawPreview() {
     };
     const auto& objects=controller.document.project->objects();
     const auto xi=objects.find(recipe.xColumn),yi=objects.find(recipe.yColumn);
-    if(pl::isAnalysisFit(recipe.settings.operation) && xi!=objects.end() && yi!=objects.end()) {
+    if(pl::isAnalysisFit(recipe.settings.operation) && !recipe.settings.fitLogX && !recipe.settings.fitLogY && xi!=objects.end() && yi!=objects.end()) {
         const auto* xc=std::get_if<pl::Column>(&xi->second->data);const auto* yc=std::get_if<pl::Column>(&yi->second->data);
         if(xc && yc){const auto* x=std::get_if<std::vector<double>>(&xc->values);const auto* y=std::get_if<std::vector<double>>(&yc->values);if(x && y && x->size()==y->size()){plot::SeriesEntryView raw;raw.id="Excluded##source";raw.kind=plot::SeriesKind::Scatter;raw.style.color={.5f,.5f,.5f,.25f};raw.data={x->data(),y->data(),x->size()};series.push_back(std::move(raw));}}
     }
     append(status.accepted," accepted",true);append(status.preview," preview",false);
-    plot::PlotSpec spec;spec.x.label="Physical X";spec.y.label="Analysis";spec.legend.outside=true;
+    plot::PlotSpec spec;spec.x.label=recipe.settings.fitLogX?"Fit X (log10)":"Physical X";spec.y.label="Analysis";spec.legend.outside=true;
     if(status.preview && !status.preview->items.empty()) {
         const auto& item=status.preview->items.front();const auto& r=*item.result;
         spec.x.unit=r.xUnits;spec.y.unit=r.outputUnits;
@@ -419,7 +434,9 @@ bool AnalysisPanel::DrawPreview() {
         }
         for(int side=0;side<2;++side) {
             auto& bound=side?recipe.settings.xTo:recipe.settings.xFrom;
-            if(bound){plot::PlotHandle handle{900+side,&*bound,nullptr,{1,.65f,.15f,1},metrics.ToPoints(2)};if(plot::DragPlotHandle(handle,metrics))parametersChanged=true;}
+            if(bound){double value=*bound;if(recipe.settings.fitLogX){if(value<=0)continue;value=std::log10(value);}
+                plot::PlotHandle handle{900+side,&value,nullptr,{1,.65f,.15f,1},metrics.ToPoints(2)};
+                if(plot::DragPlotHandle(handle,metrics)){*bound=recipe.settings.fitLogX?std::pow(10.,value):value;parametersChanged=true;}}
         }
         if(recipe.settings.operation!=pl::ScientificOperation::MultiPeakFit)return;
         for(std::size_t i=0;i<recipe.settings.peaks.size();++i) {

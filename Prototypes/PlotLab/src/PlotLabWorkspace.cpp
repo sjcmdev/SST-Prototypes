@@ -412,7 +412,7 @@ namespace SST::Prototypes::PlotLab
             state->importPanel.reset();state->importProject=state->document->project;
             if(state->document->importUi.open)state->importPanel=CreateRef<ImportPanel>(*state);
         }
-        sheetViews.clear(); activeSheets.clear(); renderedSheets.clear(); maskPreviews.clear(); graphFonts.clear();legendFonts.clear(); graphSources.clear();
+        sheetViews.clear(); activeSheets.clear(); renderedSheets.clear(); maskPreviews.clear(); graphFonts.clear();legendFonts.clear(); graphSources.clear();rangeGestures.clear();
         availableColumns.clear(); plottedSeries.clear();
         nestedKeys.clear(); operationColumns.clear(); joinSheet = 0;
         pythonRun=previewJob=parameterJob=0;scriptId=0;scriptWindow=false;lastPreviewSource.clear();formulaCode={};scriptCode={};consoleCode={};
@@ -657,6 +657,9 @@ namespace SST::Prototypes::PlotLab
             editor.layer=layer;editor.layerId=layer;editor.context=pl::describePlotDetails(p,layer);
             if(!editor.details && !editor.selected.empty() && editor.objectGroup.empty()) {editor.detailsLevel=2;editor.detailsNode=std::stoull(editor.selected.front());}
             plot::RenderPlotObjectTree(editor);
+            for(const auto& range:std::get<pl::Layer>(p.object(layer).data).ranges){ImGui::PushID(static_cast<int>(range.id));
+                if(ImGui::Selectable(range.name.c_str(),doc.Workflow().rangeLayer==layer && doc.Workflow().rangeId==range.id)){doc.Workflow().rangeLayer=layer;doc.Workflow().rangeId=range.id;if(range.linearFit && !range.curves.empty())Attempt([&]{doc.Workflow().RunRange(layer,range.id);});}
+                ImGui::PopID();}
             if(editor.layer!=layer && Exists(p,editor.layer,5)) {
                 auto& target=state->plotEditors[editor.layer];
                 target.selected=editor.selected;target.layer=editor.layer;target.detailsLevel=editor.detailsLevel;target.detailsNode=editor.detailsNode;
@@ -1962,6 +1965,7 @@ namespace SST::Prototypes::PlotLab
         auto& doc=*state->document;auto& p=*doc.project;const auto viewId=layer;
         auto& editor=state->plotEditors[layer];
         ConfigurePlotLayout(p,layer,editor,true);editor.deferOverlay=true;
+        RangeTools(layer);
         editor.previewSeries=[weak=WeakRef<pl::Project>(doc.project),layer]{
             std::vector<plot::SeriesEntryView> entries;const auto project=weak.lock();if(!project || !project->objects().contains(layer))return entries;
             for(auto id:project->children(layer)){auto entry=project->series(id);entry.id=project->object(id).name+"###"+std::to_string(id);entries.push_back(std::move(entry));}return entries;
@@ -2123,6 +2127,7 @@ namespace SST::Prototypes::PlotLab
             }
             auto colorbars=pl::groupColorbarOverlays(p,layer);
             plot::RenderPlot("##graph", spec, entries.data(), entries.size(), view, publication.metrics, publication.size, &editor,[&] {
+                RangeOverlay(layer,publication.metrics);
                 if(colorbars.empty())return;
                 auto scene=plot::CurrentPlotScene(spec,publication.metrics);scene.overlays=std::move(colorbars);
                 plot::PaintCurrentScene(scene,publication.metrics,PlotGeometry::Overlays);
@@ -2132,6 +2137,8 @@ namespace SST::Prototypes::PlotLab
             if (ImGui::BeginPopup("Graph actions")) {
                 editor.contextAxis.reset();plot::RenderGridMenu(spec,editor);
                 plot::RenderAnnotationMenu(spec,editor);
+                if(ImGui::MenuItem("Quick Fit..."))Attempt([&]{AddRange(layer,true);});
+                if(ImGui::MenuItem("Add X range"))Attempt([&]{AddRange(layer,false);});
                 if(ImGui::MenuItem("Export Graph..."))OpenGraphExport(WorkspaceExportSource(state,id));
                 if(ImGui::MenuItem("Copy graph to clipboard"))OpenGraphExport(WorkspaceExportSource(state,id),true);
                 if (ImGui::MenuItem("Add Plot to Layer...")) BeginGraphDialog(id);
