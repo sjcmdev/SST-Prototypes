@@ -198,6 +198,30 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             ctx->PopupCloseAll();ctx->Yield(2);
         };
     };
+    add("TAGF-01_FolderTreePreviewUndoThemes",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto root=GuiTests::EvidenceDirectory()/"folder-input";
+        std::filesystem::create_directories(root/"after");std::filesystem::create_directories(root/"empty");
+        std::ofstream(root/"tags.yaml")<<"define: {Reading: {unit: K, use_as: temperature}}\nnames: ['{Device}_P{Reading}K_*dark']\ntags: {Stage: before}\nfiles: {'after/**': {Stage: after}}\n";
+        for(const auto& folder:{root,root/"after"})std::ofstream(folder/"a_P300K_+blueLED100_dark.dat")<<"X\tY\nV\tA\n1\t2\n3\t4\n";
+        doc.importUi.recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};
+        GuiTests::SetFileDialogAnswers({Path(root)});ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(4);
+        IM_CHECK_EQ(preview->items.size(),2u);IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK_EQ(preview->items[0].plan->unreadName,"+blueLED100_");
+        ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-01-dark-preview.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-01-light-preview.png");
+        ctx->ItemClick(Item(ctx,"Validate All"));ctx->Yield(3);doc.WaitImport();ctx->Yield(4);ctx->ItemClick(Item(ctx,"Import selected files"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(4);
+        IM_CHECK_NE(result->items[0].worksheet,0u);IM_CHECK_NE(doc.project->object(result->items[0].workbook).parent,doc.project->root());IM_CHECK_EQ(doc.undo->GetUndoDepth(),1u);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-01-light-imported.png");
+        IM_CHECK(doc.undo->Undo());IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK(doc.undo->Redo());ImGui::GetStyle()=style;ctx->Yield(3);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-01-dark-redo.png");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("TAGF-02_GroupConflictYaml",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto root=GuiTests::EvidenceDirectory()/"conflict-input";std::filesystem::create_directories(root);
+        std::ofstream(root/"tags.yaml")<<"define: {Reading: {unit: K, use_as: temperature}}\nnames: ['{Device}_{Reading}K']\n";
+        for(const auto* name:{"one_300K.dat","two_300K.dat"})std::ofstream(root/name)<<"Sensor: 301\nX\tY\nV\tA\n1\t2\n";
+        auto& recipe=doc.importUi.recipe;recipe.preambleLines=1;recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};pl::MetadataRule rule;rule.id="header-sensor";rule.field="Reading";rule.source=pl::MetadataSource::HeaderKey;rule.key="Sensor";rule.units="K";rule.numeric=true;recipe.variables.push_back(rule);
+        GuiTests::SetFileDialogAnswers({Path(root)});ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(4);
+        IM_CHECK_EQ(preview->items.size(),2u);IM_CHECK(preview->items[0].plan->conflictGroups==preview->items[1].plan->conflictGroups);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-02-dark-conflict.png");
+        ctx->ItemClick(Item(ctx,"Use candidate"));ctx->Yield(30);preview=doc.WaitImport();ctx->Yield(4);
+        for(const auto& item:preview->items)IM_CHECK(item.plan->ready());
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-02-light-resolved.png");ImGui::GetStyle()=style;IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("TAG-01_ManualEditUndoThemes",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;WorkspaceTestAccess::Tags(*f->panel,doc.project->root());ctx->Yield(5);ctx->SetRef("//###PlotLabTags");
         ObjectCapture(ctx,"TAG-01-dark-before.png");ctx->ItemInput(Item(ctx,"###Tag name"));ctx->KeyCharsReplace("Device code");ctx->ItemInput(ImHashStr("Value",0,UiWindow("Tags")->ID));ctx->KeyCharsReplace("001");ctx->ItemClick(Item(ctx,"Apply value"));ctx->Yield(5);

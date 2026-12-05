@@ -159,7 +159,7 @@ nb::dict ImportResponse(std::shared_ptr<const ImportResult> result) {
         auto diagnostic=[&](const pl::ImportDiagnostic& error){nb::dict e;e["code"]=pl::importErrorNames[static_cast<unsigned>(error.code)];e["message"]=error.message;e["column"]=error.column;e["stage"]=pl::importStageNames[static_cast<unsigned>(error.stage)];diagnostics.append(e);};
         for(const auto& e:item.diagnostics)diagnostic(e);
         if(item.plan) {
-            const auto& p=*item.plan;v["path"]=p.path;v["fingerprint"]=p.fingerprint;v["output_name"]=p.outputName;v["recipe"]=ImportRecipeDict(p.recipe);v["raw_preview"]=nb::bytes(p.rawPreview.data(),p.rawPreview.size()).attr("decode")("utf-8","replace");
+            const auto& p=*item.plan;v["name_pattern"]=p.namePattern;v["unread_name"]=p.unreadName;nb::dict groups;for(const auto& [field,group]:p.conflictGroups)groups[nb::str(field.c_str())]=group;v["conflict_groups"]=groups;v["path"]=p.path;v["fingerprint"]=p.fingerprint;v["output_name"]=p.outputName;v["recipe"]=ImportRecipeDict(p.recipe);v["raw_preview"]=nb::bytes(p.rawPreview.data(),p.rawPreview.size()).attr("decode")("utf-8","replace");
             v["parsed"]=ImportTable(p.parsedPreview,5);v["transformed"]=p.table?ImportTable(*p.table,5):nb::dict();
             v["row_count"]=p.table?std::visit([](const auto& values){return values.size();},p.table->columns.front().values):0;
             for(const auto& e:p.diagnostics)diagnostic(e);

@@ -126,10 +126,16 @@ inline bool RenderImportMetadata(const sst::plotlab::ImportPlan& plan,sst::plotl
             ImGui::TableSetColumnIndex(1);if(f.value)std::visit([](const auto& v){if constexpr(std::is_same_v<std::decay_t<decltype(v)>,double>)ImGui::Text("%.12g",v);else ImGui::TextUnformatted(v.c_str());},*f.value);else ImGui::TextUnformatted("--");
             ImGui::TableSetColumnIndex(2);const char* states[]={"Extracted","Confirmed","Missing","Conflict"};ImGui::TextUnformatted(states[static_cast<unsigned>(f.status)]);
             ImGui::TableSetColumnIndex(3);
-            for(std::size_t n=0;n<f.candidates.size();++n){const auto& c=f.candidates[n];ImGui::PushID(static_cast<int>(n));ImGui::TextWrapped("%s / %s:",c.rule.c_str(),c.location.c_str());
+            for(std::size_t n=0;n<f.candidates.size();++n){const auto& c=f.candidates[n];ImGui::PushID(static_cast<int>(n));auto location=c.location;
+                if(c.source==pl::MetadataSource::Sidecar){const auto slash=location.find_last_of("/\\");if(slash!=std::string::npos)location.erase(0,slash+1);}
+                ImGui::TextWrapped("%s / %s:",c.rule.c_str(),location.c_str());if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",c.location.c_str());
                 std::visit([](const auto& value){if constexpr(std::is_same_v<std::decay_t<decltype(value)>,double>)ImGui::Text("%.12g",value);else ImGui::TextWrapped("%s",value.c_str());},c.value);
-                if(f.status==pl::MetadataStatus::Conflict){if(ImGui::SmallButton("Use candidate")){
-                    std::erase_if(recipe.resolutions,[&](const auto& r){return r.path==plan.path && r.field==f.name;});recipe.resolutions.push_back({plan.path,f.name,c.rule+"/"+c.location,"Selected "+c.rule+" at "+c.location,{}});changed=true;
+                if(f.status==pl::MetadataStatus::Conflict){
+                    if(n==0 && !plan.conflictGroups.empty())ImGui::TextWrapped("One choice applies to all files with this difference.");
+                    if(ImGui::SmallButton("Use candidate")){
+                    auto group=std::find_if(plan.conflictGroups.begin(),plan.conflictGroups.end(),[&](const auto& g){return g.first==f.name;});
+                    auto path=group==plan.conflictGroups.end()?plan.path:group->second;
+                    std::erase_if(recipe.resolutions,[&](const auto& r){return r.path==path && r.field==f.name;});recipe.resolutions.push_back({path,f.name,group==plan.conflictGroups.end()?c.rule+"/"+c.location:c.rule,"Selected "+c.rule+" for matching conflict group",{}});changed=true;
                 }}ImGui::PopID();}
             if(!f.resolution.empty())ImGui::TextWrapped("%s",f.resolution.c_str());ImGui::PopID();
         }

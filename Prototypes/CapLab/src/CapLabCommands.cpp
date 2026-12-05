@@ -376,7 +376,7 @@ public:
                     const auto id=state.sourceDiff.measurementId;
                     if(accepted.recipe!=pl::ImportRecipe{})after.sources[id].measurementProfile=accepted.recipe;
                     const auto origin=SourceMetadata(after,id);const auto block=origin.value("block_index",std::size_t{0});
-                    auto object=after.engine->object(id);auto& metadata=std::get<pl::Worksheet>(object.data).importMetadata;
+                    auto object=after.engine->object(id);auto& metadata=object.tags;
                     auto reviewed=accepted.samples.at(0).measurements.at(block).metadataFields;
                     for(const auto& field:metadata)if(std::none_of(reviewed.begin(),reviewed.end(),[&](const auto& fresh){return fresh.name==field.name;}))reviewed.push_back(field);
                     metadata=std::move(reviewed);
