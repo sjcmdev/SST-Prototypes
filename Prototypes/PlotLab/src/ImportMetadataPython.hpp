@@ -2,11 +2,33 @@
 #if DS_PYTHON_CAPI_AVAILABLE
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
+#include <nanobind/stl/map.h>
 #include <cmath>
 #include <algorithm>
 #include <string_view>
 
 namespace SST::Prototypes::PlotLab {
+inline void RegisterMeasurementRecognitionPython(nanobind::module_& module) {
+    namespace nb=nanobind;namespace pl=sst::plotlab;
+    nb::enum_<pl::MeasurementEvidenceKind>(module,"MeasurementEvidenceKind")
+        .value("Instrument",pl::MeasurementEvidenceKind::Instrument).value("Columns",pl::MeasurementEvidenceKind::Columns)
+        .value("Units",pl::MeasurementEvidenceKind::Units).value("Values",pl::MeasurementEvidenceKind::Values)
+        .value("Hint",pl::MeasurementEvidenceKind::Hint).value("Contradiction",pl::MeasurementEvidenceKind::Contradiction);
+    nb::class_<pl::MeasurementEvidence>(module,"MeasurementEvidence").def_ro("kind",&pl::MeasurementEvidence::kind).def_ro("message",&pl::MeasurementEvidence::message);
+    nb::class_<pl::MeasurementCandidate>(module,"MeasurementCandidate").def_ro("profile",&pl::MeasurementCandidate::profile).def_ro("label",&pl::MeasurementCandidate::label)
+        .def_ro("rank",&pl::MeasurementCandidate::rank).def_ro("compatible",&pl::MeasurementCandidate::compatible).def_ro("contradiction",&pl::MeasurementCandidate::contradiction)
+        .def_ro("columns",&pl::MeasurementCandidate::columns).def_ro("evidence",&pl::MeasurementCandidate::evidence);
+    nb::class_<pl::MeasurementRecognition>(module,"MeasurementRecognition").def_ro("selected",&pl::MeasurementRecognition::selected).def_ro("group",&pl::MeasurementRecognition::group)
+        .def_ro("manual",&pl::MeasurementRecognition::manual).def_ro("instrument",&pl::MeasurementRecognition::instrument).def_ro("processing_confirmed",&pl::MeasurementRecognition::processingConfirmed).def_ro("candidates",&pl::MeasurementRecognition::candidates);
+    nb::class_<pl::MeasurementColumn>(module,"MeasurementColumn").def(nb::init<>()).def_rw("name",&pl::MeasurementColumn::name).def_rw("unit",&pl::MeasurementColumn::unit)
+        .def_rw("aliases",&pl::MeasurementColumn::aliases).def_rw("positive",&pl::MeasurementColumn::positive);
+    nb::class_<pl::MeasurementProfile>(module,"MeasurementProfile").def(nb::init<>()).def_rw("id",&pl::MeasurementProfile::id).def_rw("label",&pl::MeasurementProfile::label)
+        .def_rw("columns",&pl::MeasurementProfile::columns).def_rw("signatures",&pl::MeasurementProfile::signatures).def_rw("source",&pl::MeasurementProfile::source);
+    module.def("measurement_profiles",&pl::measurementProfiles);
+    module.def("register_measurement_profile",&pl::registerMeasurementProfile);
+}
+
 namespace nb=nanobind;
 inline nb::object MetadataPythonValue(const pl::MetadataValue& v) {return std::visit([](const auto& value){return nb::cast(value);},v);}
 inline pl::MetadataValue MetadataPythonValue(nb::handle v) {

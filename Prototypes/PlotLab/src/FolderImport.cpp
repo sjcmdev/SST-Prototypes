@@ -170,6 +170,9 @@ public:
             }
         };
         auto plan=pl::planImportFile(source.path.Native(),request.recipe,adapter,trusted,work,!request.validate && !request.publish);
+        if(request.placement.mode!=pl::ImportDestination::PerFileSheets && !plan.measurement.selected.empty() && plan.measurement.selected!="generic") {
+            plan.table.reset();plan.diagnostics.push_back({pl::ImportError::Schema,"Default measurement processing requires New sheets per file; choose Generic Table for append"});
+        }
         plan.namePattern=std::move(namePattern);plan.unreadName=std::move(unread);plan.conflictGroups=std::move(groups);
         for(const auto& config:configs)if(below(source.path.Native(),std::filesystem::u8path(config.path).parent_path()))plan.constituentFiles.push_back(config);
         if(plan.table) {
@@ -235,6 +238,7 @@ public:
         }
         for(auto& item:items) {
             work.check();if(!item.plan || !item.plan->ready() || !item.plan->fullyValidated || !item.diagnostics.empty())continue;
+            const auto checkpoint=pending.size();
             try {
                 if(!pl::importSourceUnchanged(*item.plan,work))throw std::invalid_argument("Source/config changed since Validate All");
                 auto directory=std::filesystem::u8path(item.plan->path).parent_path();auto parent=folders.contains(directory)?folders.at(directory):staged->root();
@@ -243,6 +247,10 @@ public:
                 if(sheet) {
                     item.diff=pl::diffImport(*staged,sheet,source,*item.plan);
                     apply(pl::refreshImport(*staged,sheet,source,*item.plan,request.replaceLocal,request.acceptGrid));
+                    // Import snapshots must not replace existing derived columns; flag them after source changes.
+                    if(!item.diff->unchanged)for(auto id:staged->children(sheet))if(std::get<pl::Column>(staged->object(id).data).comments.starts_with("Import snapshot:")) {
+                        auto object=staged->object(sheet);std::get<pl::Worksheet>(object.data).analysisOutdated=true;apply(staged->change("Review preserved import processing",{std::move(object)}));break;
+                    }
                     item.worksheet=sheet;item.workbook=staged->object(sheet).parent;item.reused=true;
                 } else {
                     auto name=item.plan->outputName;
@@ -250,13 +258,22 @@ public:
                     pl::Id imported=0;for(auto id:staged->children(parent))if(std::find(before.begin(),before.end(),id)==before.end())imported=id;
                     item.workbook=imported;item.worksheet=staged->children(imported).front();
                 }
-            } catch(const std::exception& e){work.check();item.diagnostics.push_back({pl::ImportError::Conflict,e.what()});}
+                if(!item.reused || !item.diff || !item.diff->unchanged)pl::processMeasurement(*staged,item.worksheet,item.plan->measurement,request.recipe.options.extra,work);
+            } catch(const std::exception& e){
+                // Recorder proposals are unapplied; rebuild the successful prefix only on failure.
+                pending.resize(checkpoint);staged=snapshot->operationSnapshot();
+                for(auto op:pending){work.check();op.apply(*staged);}
+                staged->setOperationRecorder([&](pl::Operation op){pending.push_back(std::move(op));});
+                item.workbook=item.worksheet=0;item.reused=false;
+                work.check();item.diagnostics.push_back({pl::ImportError::Conflict,e.what()});
+            }
         }
+        if(std::none_of(items.begin(),items.end(),[](const auto& item){return item.worksheet!=0;}))return true;
         work.check();staged->setOperationRecorder({});snapshot=std::move(staged);operations=std::move(pending);return true;
     }
 };
 }
 Ref<MeasurementImportJob> FolderImportWorker(const ImportRequest& request) {
-    auto worker=CreateRef<FolderWorker>();worker->roots=request.folderRoots;worker->folderMode=!worker->roots.empty();return worker;
+    auto worker=CreateRef<FolderWorker>();worker->roots=request.folderRoots;worker->folderMode=!worker->roots.empty() || pl::measurementRecognitionEnabled(request.recipe.options.extra,!request.recipe.mapping.empty());return worker;
 }
 }

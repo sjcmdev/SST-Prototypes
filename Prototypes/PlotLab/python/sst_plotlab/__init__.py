@@ -95,6 +95,11 @@ class WorksheetSession:
         import json
         return json.loads(self._session.command_json(json.dumps(request, allow_nan=False)))
 
+    @property
+    def import_recognitions(self):
+        """Typed native candidates and evidence for the current import preview, in source order."""
+        return self._session.import_recognitions
+
     def import_preview(self, paths, recipe, *, wait=True):
         """Bounded UTF-8 sample, with no project changes. Validate All checks every row.
 

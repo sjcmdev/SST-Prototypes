@@ -519,6 +519,12 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
             nb::dict source;source["path"]=entry.source.path.Utf8();source["source_id"]=pl::importFingerprint(entry.source.path.Utf8());source["label"]=ImportSourceLabel(entry.source);source["error"]=entry.error?nb::cast(entry.error->technicalDetails):nb::none();sources.append(source);
         }nb::dict result;result["ok"]=true;result["sources"]=sources;return result;
     });
+    RegisterMeasurementRecognitionPython(module);
+    cls.def_prop_ro("import_recognitions",[](Document& d) {
+        std::vector<pl::MeasurementRecognition> result;const auto preview=d.PollImport();
+        if(preview)for(const auto& item:preview->items)result.push_back(item.plan?item.plan->measurement:pl::MeasurementRecognition{});
+        return result;
+    });
     module.def("hzb_import_profile",[]{return ImportRecipeDict(pl::hzbImportRecipe());});
     cls.def("import_prepare",[](Document& d,const std::vector<std::string>& paths,nb::dict recipe,const std::string& destination,pl::Id worksheet) {
         try{ImportRequest r;r.recipe=ImportRecipeFrom(recipe);r.validate=true;r.placement.worksheet=worksheet;
