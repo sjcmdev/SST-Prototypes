@@ -11,6 +11,7 @@
 #include "Core/Commands/CommandRegistry.hpp"
 #include "IO/LabASImporter.hpp"
 #include "Storage/ImportDiff.hpp"
+#include "Storage/ImportGroups.hpp"
 #include <sst/plotlab/GraphSnapshot.hpp>
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 namespace SST::Prototypes::CapLab
@@ -70,7 +71,7 @@ namespace SST::Prototypes::CapLab
         void ShowGraph(pl::Id graph);
         sst::ui::plot::PlotViewState GraphView(pl::Id graph) const;
         Json SelectionJson() const;
-        Json ImportGroups() const;
+        std::vector<ImportGroup> ImportGroups(bool includeRows=false) const;
         pl::Id importTargetSample = 0;
         pl::Id sourceMeasurement=0;
         bool metadataConfirmed=false;

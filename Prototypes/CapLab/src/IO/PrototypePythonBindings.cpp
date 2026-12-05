@@ -1,5 +1,6 @@
 #include "Core/ScientificRuntime/Python/OperationErrorJson.hpp"
 #include "IO/PrototypePythonBindings.hpp"
+#include "IO/ImportGroupsJson.hpp"
 #include "IO/ImportScript.hpp"
 #include "Core/Platform/ProcessRunner.hpp"
 #include "Domain/CapLabBundleImport.hpp"
@@ -85,7 +86,7 @@ nanobind::object PythonValue(const SST::Prototypes::CapLab::Json &value) {
         return result;
     }
     nb::dict result;
-    for (const auto &[key,v] : value.items()) result[nb::str(key.c_str())]=PythonValue(v);
+    for (const auto &[key,v] : value.items()) result[nb::cast(key)]=PythonValue(v);
     return result;
 }
 SST::Prototypes::CapLab::Json AnalysisValue(nanobind::handle value) {
@@ -444,7 +445,7 @@ NB_MODULE(sst_caplab, module)
                     return Json{{"ok",false},{"workspace",state.WorkspaceJson()},{"project",Json::parse(project)},{"error",SST::PythonBoundary::LegacyJobError(job,operation+"_failed",state.status)}}.dump();
                 state.importTargetSample=r.value("target_sample_id",pl::Id{0});
                 response["target_sample_name"]=r.value("target_sample_name",std::string{});
-                response["groups"]=state.ImportGroups();
+                response["groups"]=ImportGroupsJson(state.ImportGroups(true));
                 response["sources"]=Json::array();
                 for (const auto &item : state.sourcePreviews) {
                     Json error=nullptr;
@@ -728,11 +729,40 @@ namespace SST::Prototypes::CapLab
             nb::dict result=nb::cast<nb::dict>(parser.attr("preview_data")(text,source.Utf8(),std::string(1,decimal),cancel,progress,PythonValue(ImportOptionsJson(options)),provenanceOnly,observe));
             auto measurement=[](nb::handle value) {
                 auto dict=nb::dict(nb::borrow<nb::dict>(value)); ImportedMeasurement m;
-                for(auto column:nb::borrow<nb::iterable>(dict["columns"])) {
-                    std::vector<double> numbers;for(auto v:nb::borrow<nb::iterable>(column))numbers.push_back(v.is_none()?std::numeric_limits<double>::quiet_NaN():nb::cast<double>(v));
-                    m.columns.push_back(std::make_shared<const std::vector<double>>(std::move(numbers)));
-                }
+                auto columns=[](nb::handle input) {
+                    if(!nb::isinstance<nb::list>(input) && !nb::isinstance<nb::tuple>(input))throw std::invalid_argument("Source columns must be an array.");
+                    std::vector<std::shared_ptr<const std::vector<double>>> result;
+                    for(auto column:nb::borrow<nb::iterable>(input)) {
+                        if(!nb::isinstance<nb::list>(column) && !nb::isinstance<nb::tuple>(column))throw std::invalid_argument("Source column must be an array.");
+                        std::vector<double> numbers;
+                        for(auto value:nb::borrow<nb::iterable>(column)) {
+                            if(value.is_none()){numbers.push_back(std::numeric_limits<double>::quiet_NaN());continue;}
+                            if(nb::isinstance<nb::bool_>(value) || (!nb::isinstance<nb::int_>(value) && !nb::isinstance<nb::float_>(value)))throw std::invalid_argument("Source column must be numeric.");
+                            const auto number=nb::cast<double>(value);
+                            if(!std::isfinite(number))throw std::invalid_argument("Nonfinite import output.");
+                            numbers.push_back(number);
+                        }
+                        result.push_back(std::make_shared<const std::vector<double>>(std::move(numbers)));
+                    }
+                    return result;
+                };
+                m.columns=columns(dict["columns"]);
                 dict.attr("pop")("columns");
+                if(dict.contains("source_columns") || dict.contains("source_column_rows")) {
+                    SourceColumnData data;
+                    if(dict.contains("source_columns")){data.columns=columns(dict["source_columns"]);dict.attr("pop")("source_columns");}
+                    if(dict.contains("source_column_rows")) {
+                        const auto rows=nb::borrow<nb::object>(dict["source_column_rows"]);
+                        if(!nb::isinstance<nb::list>(rows) && !nb::isinstance<nb::tuple>(rows))throw std::invalid_argument("Source row indices must be an array.");
+                        data.rows.emplace();
+                        for(auto row:nb::borrow<nb::iterable>(rows)) {
+                            if(!nb::isinstance<nb::int_>(row) || nb::isinstance<nb::bool_>(row) || nb::cast<bool>(row.attr("__lt__")(0)))throw std::invalid_argument("Invalid source row index.");
+                            data.rows->push_back(nb::cast<std::size_t>(row));
+                        }
+                        dict.attr("pop")("source_column_rows");
+                    }
+                    m.sourceColumns=std::make_shared<const SourceColumnData>(std::move(data));
+                }
             if(dict.contains("parser_options")){m.parserOptions=ImportOptionsFromJson(AnalysisValue(dict["parser_options"]));dict.attr("pop")("parser_options");}
             m.metadata=AnalysisValue(dict);return m;
             };
