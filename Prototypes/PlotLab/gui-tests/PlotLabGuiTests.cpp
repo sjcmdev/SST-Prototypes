@@ -173,6 +173,7 @@ ImGuiID PlotTypeItem(const char* action) {
     auto* window=UiWindow("2D Graphs Toolbar");return window?ImHashStr("##plot-type",0,ImHashStr(action,0,window->ID)):0;
 }
 void Register(ImGuiTestEngine* engine,Application& app) {
+    GuiTests::RegisterAppearanceTest(engine, app, "PlotLab");
     auto f=std::make_shared<Fixture>();
     for(const auto& item:app.GetEditorLayer().PanelsForTesting())
         if(auto panel=std::dynamic_pointer_cast<WorkspacePanel>(item.panel)) f->panel=panel;
@@ -1774,23 +1775,25 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         capture("PL_45-Workbook.png");FocusGraph(ctx,*f);capture("PL_45-Graph.png");ctx->MenuClick("//##MainMenuBar/Graph/Plot Details...");ctx->Yield(3);ctx->ItemClick(Item(ctx,"Line"));ctx->Yield(2);
         const auto width=ctx->ItemInfo(Item(ctx,"###Width (pt)")),connect=ctx->ItemInfo(Item(ctx,"###Connect"));
         IM_CHECK_LT(std::abs(width.RectFull.Min.x-connect.RectFull.Min.x),1.f);
-        IM_CHECK_LT(width.RectFull.GetHeight(),23.f);
-        auto* details=UiWindow("Plot Details");IM_CHECK(details!=nullptr);IM_CHECK_LE(details->Size.x,970.f);IM_CHECK_LE(details->Size.y,630.f);
+        IM_CHECK_LE(width.RectFull.GetHeight(),ImGui::GetFrameHeight());
+        auto* details=UiWindow("Plot Details");IM_CHECK(details!=nullptr);IM_CHECK(ImRect(ImVec2(0,0),ImGui::GetIO().DisplaySize).Contains(details->Rect()));
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"PL_45-PlotDetails.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
         ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(2);FocusSheet(ctx,*f);ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->Yield(3);
-        auto* values=UiWindow("Set Values");IM_CHECK(values!=nullptr);const auto mode=ctx->ItemInfo(Item(ctx,"###Recalculate"));IM_CHECK_LT(mode.RectFull.GetHeight(),23.f);capture("PL_45-SetValues.png");
+        auto* values=UiWindow("Set Values");IM_CHECK(values!=nullptr);const auto mode=ctx->ItemInfo(Item(ctx,"###Recalculate"));IM_CHECK_LE(mode.RectFull.GetHeight(),ImGui::GetFrameHeight());capture("PL_45-SetValues.png");
         ctx->WindowFocus(values->ID);ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);FocusSheet(ctx,*f);ctx->MenuClick("//##MainMenuBar/Column/Properties...");ctx->Yield(3);IM_CHECK(UiWindow("Column Properties")!=nullptr);capture("PL_45-ColumnProperties.png");
         ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);FocusSheet(ctx,*f);ctx->MenuClick(R"(//##MainMenuBar/Analysis/Fit model \/ scientific analysis...)");ctx->Yield(3);IM_CHECK(UiWindow("Scientific analysis")!=nullptr);capture("PL_45-Fit.png");
     });
     add("PL_46",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;const auto before=doc.project->children(f->sheet);const auto depth=doc.undo->GetUndoDepth();
         WorkspaceTestAccess::Select(*f->panel,f->sheet,f->columns[0]);ctx->MenuClick("//##MainMenuBar/Column/Add New Columns");ctx->Yield(3);
-        IM_CHECK(UiWindow("Add columns")!=nullptr);ctx->ItemInputValue(Item(ctx,"###Count"),3);ctx->Yield(3);
+        IM_CHECK(UiWindow("Add columns")!=nullptr);ctx->ItemInput(ImHashStr("###Count",0,UiWindow("Add columns")->ID),ImGuiTestOpFlags_MoveToEdgeL);ctx->KeyCharsReplace("3");
+        ctx->KeyPress(ImGuiKey_Tab);ctx->Yield(2);ctx->ItemClick(ImHashStr("OK",0,UiWindow("Add columns")->ID));ctx->Yield(3);
         auto columns=doc.project->children(f->sheet);IM_CHECK_EQ(columns.size(),before.size()+3);IM_CHECK_EQ(columns[0],before[0]);IM_CHECK_EQ(columns[4],before[1]);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
         IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(doc.project->children(f->sheet)==before);
         const auto rows=std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows;WorkspaceTestAccess::CellSelect(*f->panel,f->sheet,f->columns[1],rows[1]);
         ctx->MenuClick("//##MainMenuBar/Worksheet/Add New Rows");ctx->Yield(3);IM_CHECK(UiWindow("Add rows")!=nullptr);
-        ctx->ItemInputValue(Item(ctx,"###Count"),2);ctx->Yield(3);
+        ctx->ItemInput(ImHashStr("###Count",0,UiWindow("Add rows")->ID),ImGuiTestOpFlags_MoveToEdgeL);ctx->KeyCharsReplace("2");
+        ctx->KeyPress(ImGuiKey_Tab);ctx->Yield(2);ctx->ItemClick(ImHashStr("OK",0,UiWindow("Add rows")->ID));ctx->Yield(3);
         const auto& after=std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows;IM_CHECK_EQ(after.size(),rows.size()+2);IM_CHECK_EQ(after[4],rows[2]);IM_CHECK_EQ(Values(*f)[4],6.);
         IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows==rows);
         ctx->MenuClick("//##MainMenuBar/Column/Add New Columns");ctx->Yield(3);

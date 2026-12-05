@@ -19,8 +19,7 @@
 #include "Core/Input/KeyBinding.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include <stdexcept>
-#include "Vendor/ImGuiNotify/win32Example/fonts/IconsFontAwesome6.h"
-#include "Vendor/ImGuiNotify/win32Example/fonts/fa-solid-900.h"
+#include "Core/Platform/PlatformFontDiscovery.hpp"
 
 namespace {
 [[noreturn]] __declspec(noinline) void MainLoopExceptionProbe() {throw std::out_of_range("PL-13 intentional main loop exception");}
@@ -65,6 +64,38 @@ void SstGuiTestAssert(const char* expr, const char* file, int line) {
 }
 namespace SST::GuiTests {
 const std::filesystem::path& EvidenceDirectory() {return evidence;}
+void RegisterAppearanceTest(ImGuiTestEngine* engine, Application& app, const char* suite) {
+    auto* test = IM_REGISTER_TEST(engine, suite, "UI_DefaultAppearance");
+    test->TestFunc = [defaults = app.GetConfig()](ImGuiTestContext* ctx) {
+        ctx->Yield(3);
+        const auto& io = ImGui::GetIO();
+        const auto fontPath = defaults.ui.fontPath.empty()
+            ? Platform::DefaultFontOption(defaults.paths.assetsDirectory / Path("fonts")).path
+            : defaults.ui.fontPath;
+        auto* font = ImGui::GetFont();
+        IM_CHECK(font == io.FontDefault);
+        IM_CHECK_EQ(std::string(font->GetDebugName()), std::filesystem::u8path(fontPath).filename().string());
+        IM_CHECK_NE(std::string(font->GetDebugName()), std::string("ProggyClean.ttf"));
+        IM_CHECK_EQ(io.FontGlobalScale, defaults.ui.fontScale);
+        IM_CHECK_EQ(ImGui::GetFontSize(), 16.0f * defaults.ui.fontScale);
+        const auto& appearance = defaults.appearance;
+        const auto color = [&](ImGuiCol index, const std::array<float, 4>& expected) {
+            const auto actual = ImGui::GetStyle().Colors[index];
+            IM_CHECK_EQ(actual.x, expected[0]); IM_CHECK_EQ(actual.y, expected[1]);
+            IM_CHECK_EQ(actual.z, expected[2]); IM_CHECK_EQ(actual.w, expected[3]);
+        };
+        color(ImGuiCol_WindowBg, appearance.backgroundColor);
+        color(ImGuiCol_ChildBg, appearance.backgroundColor);
+        color(ImGuiCol_PopupBg, appearance.surfaceColor);
+        color(ImGuiCol_Text, appearance.textColor);
+        color(ImGuiCol_Button, appearance.raisedSurfaceColor);
+        color(ImGuiCol_CheckMark, appearance.accentColor);
+        ctx->LogInfo("Configured UI font: %s, size %.1f, scale %.2f", font->GetDebugName(), ImGui::GetFontSize(), io.FontGlobalScale);
+        ctx->CaptureReset();
+        ImStrncpy(ctx->CaptureArgs->InOutputFile, "UI_DefaultAppearance.png", IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));
+        IM_CHECK(ctx->CaptureScreenshot());
+    };
+}
 void RunOnMainThread(ImGuiTestContext* ctx,std::function<void()> work) {
     if(Threading::IsMainThread()){work();return;}
     auto task=std::make_shared<std::packaged_task<void()>>(std::move(work));auto done=task->get_future();
@@ -135,6 +166,15 @@ int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
     evidence=output;
     const auto portable=(output/"portable").string();
     _putenv_s("SST_PORTABLE_ROOT",portable.c_str());
+    // An empty user override prevents migration of developer settings from the packaged install.
+    const auto settings = output / "portable" / std::filesystem::path(argv[0]).stem() / "config" / ConfigManager::UserSettingsFileName;
+    if (!std::filesystem::exists(settings)) {
+        std::filesystem::create_directories(settings.parent_path());
+        std::ofstream file(settings);
+        file << "schema_version: 1\n";
+        file.close();
+        if (!file) throw std::runtime_error("Cannot seed isolated GUI test settings");
+    }
     xml=(output/"gui-tests.xml").string();
     std::filesystem::current_path(std::filesystem::absolute(argv[0]).parent_path());
     int result=1;
@@ -148,12 +188,6 @@ int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
             auto& io=ImGui::GetIO(); io.IniFilename=nullptr;
             // Hidden in-process windows use one deterministic viewport; OS detach is a separate smoke check.
             io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
-            io.Fonts->Clear(); io.Fonts->AddFontDefault();
-            ImFontConfig icons;icons.MergeMode=true;icons.PixelSnapH=true;
-            static constexpr ImWchar iconRanges[]={ICON_MIN_FA,ICON_MAX_16_FA,0};
-            io.Fonts->AddFontFromMemoryCompressedTTF(fa_solid_900_compressed_data,static_cast<int>(fa_solid_900_compressed_size),13.f*2/3,&icons,iconRanges);
-            ImGui::GetStyle()=ImGuiStyle{};
-            io.FontGlobalScale=1;
             ImGuiContextHook pre{};pre.Type=ImGuiContextHookType_NewFramePre;pre.Callback=FrameHook;
             ImGui::AddContextHook(ImGui::GetCurrentContext(),&pre);
             ImGuiContextHook post{};post.Type=ImGuiContextHookType_EndFramePost;post.Callback=CheckHook;

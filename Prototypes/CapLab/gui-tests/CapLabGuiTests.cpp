@@ -26,6 +26,7 @@ void Capture(ImGuiTestContext* ctx,const char* name) {
     ctx->Yield(3);ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"%s.png",name);IM_CHECK(ctx->CaptureScreenshot());
 }
 void Register(ImGuiTestEngine* engine,Application& app) {
+    GuiTests::RegisterAppearanceTest(engine, app, "CapLab");
     auto& io=ImGuiTestEngine_GetIO(engine);io.ConfigWatchdogKillTest=120;io.ConfigWatchdogKillApp=300;
     Ref<CapLabPrototypePanel> panel;
     for(auto& entry:app.GetEditorLayer().PanelsForTesting())if(auto p=std::dynamic_pointer_cast<CapLabPrototypePanel>(entry.panel);p && p->GetTitle()=="Import")panel=p;
@@ -80,7 +81,12 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->ItemClick("**/Confirm import");ctx->Yield(5);IM_CHECK_EQ(state->Document().project.importHistory.size(),1u);
         auto layout=panel->GetState();layout.visible=true;panel->ApplyState(layout);ctx->Yield(5);ctx->SetRef(panel->ImGuiName().c_str());
         const Path script{GuiTests::EvidenceDirectory()/"IMP-41-caplab-replay.py"};
-        GuiTests::SetFileDialogAnswers({script});ctx->ItemClick("**/Save import script...");
+        auto* window=ImGui::FindWindowByName(panel->ImGuiName().c_str());
+        ImGuiWindow* settings=nullptr;
+        for(auto* child:GImGui->Windows)if(child->Active && child->ParentWindow==window && std::string_view(child->Name).find("/settings_")!=std::string_view::npos)settings=child;
+        IM_CHECK(settings!=nullptr);if(!settings)return;
+        ctx->ScrollToBottom(settings->ID);ctx->Yield(3);
+        GuiTests::SetFileDialogAnswers({script});ctx->ItemClick(ImHashStr("Save import script...",0,settings->ID));
         std::string text,error;IM_CHECK(TextFileIO::Load(script,text,error));
 #if DS_PYTHON_CAPI_AVAILABLE
         GuiTests::RunOnMainThread(ctx,[&] {

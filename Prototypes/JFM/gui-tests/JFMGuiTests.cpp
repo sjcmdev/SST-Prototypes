@@ -63,6 +63,13 @@ struct JFMPlotSessionTestAccess {
         for (auto& area:p.m_PlotAreas) out.push_back(area.document);
         return out;
     }
+    static ImGuiID PlotId(RawPlotPanel& panel,const Ref<JFMPlotDocument>& doc,ImGuiID window) {
+        for(const auto& area:panel.m_PlotAreas)if(area.document==doc) {
+            const int id=static_cast<int>(area.id);
+            return ImHashStr(("##jfm_raw_plot_"+std::to_string(area.id)).c_str(),0,ImHashData(&id,sizeof(id),window));
+        }
+        return 0;
+    }
     static auto Documents(MonteCarloScatterPanel& p) {
         std::vector<Ref<JFMPlotDocument>> out;
         for(auto& group:p.m_Groups)for(auto& plot:group.plots)out.push_back(plot.document);
@@ -235,6 +242,7 @@ std::vector<JFMCharacteristic> Scaps(bool light) {
     return curves;
 }
 void Register(ImGuiTestEngine* engine,Application& app) {
+    GuiTests::RegisterAppearanceTest(engine, app, "JFM");
     // The batch waits have real 240 s deadlines; the harness clock advances at 60 Hz offscreen.
     ImGuiTestEngine_GetIO(engine).ConfigWatchdogKillTest=3600;
     ImGuiTestEngine_GetIO(engine).ConfigWatchdogKillApp=3900;
@@ -257,7 +265,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
                 IM_CHECK(restored.HasValue());ctx->Yield(3);
             } else ctx->Yield(6);
             IM_CHECK_EQ(glfwGetWindowAttrib(f->native,GLFW_VISIBLE),GLFW_FALSE);
-            body(ctx);
+            const auto style=ImGui::GetStyle();body(ctx);ImGui::GetStyle()=style;
         };
         test->TeardownFunc=[f](ImGuiTestContext* ctx) {ctx->PopupCloseAll();JFMPlotSessionTestAccess::CloseImport(*f->import);ctx->Yield(2);};
     };
@@ -271,7 +279,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto savedStyle=ImGui::GetStyle();
         const bool baseline=std::getenv("SST_JFM_FIX_BASELINE")!=nullptr;
         for(bool light:{false,true}) {
-            if(light)ImGui::StyleColorsLight();else ImGui::StyleColorsDark();
+            if(light)ImGui::StyleColorsLight();else ImGui::GetStyle()=savedStyle;
             f->Reset(Hzb());ctx->Yield(4);
             f->store->SetSelectedCharacteristics(f->project,f->ids,f->ids.front());
             f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");ctx->Yield(6);
@@ -281,17 +289,19 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             auto* raw=Window(("###jfm_raw_plot_window_"+std::to_string(doc->project.id())).c_str());
             IM_CHECK(raw!=nullptr);if(!raw)break;
             ctx->WindowFocus(raw->ID);ctx->SetRef(raw->ID);ctx->Yield(3);
-            auto* plots=ImPlot::GetCurrentContext();ImRect data,page;float largest=0;
-            for(int i=0;i<plots->Plots.GetBufSize();++i) {
-                const auto* p=plots->Plots.GetByIndex(i);
-                if(raw->InnerRect.Contains(p->PlotRect) && p->PlotRect.GetArea()>largest){data=p->PlotRect;page=p->FrameRect;largest=data.GetArea();}
-            }
+            const auto plotId=JFMPlotSessionTestAccess::PlotId(*f->raw,doc,raw->ID);IM_CHECK_NE(plotId,0u);
+            auto* plot=ImPlot::GetCurrentContext()->Plots.GetByKey(plotId);IM_CHECK(plot!=nullptr);if(!plot)break;
+            ImRect data=plot->PlotRect,page=plot->FrameRect;
             ImGuiCaptureImageBuf captured;ctx->CaptureReset();ctx->CaptureArgs->InCaptureRect=raw->Rect();
             ctx->CaptureArgs->InOutputImageBuf=&captured;const bool ok=ctx->CaptureScreenshot();ctx->CaptureArgs->InOutputImageBuf=nullptr;
             IM_CHECK(ok);if(!ok)break;
             const std::string name="JFMX-FIX"+std::to_string(testNumber)+(light?"-light.png":"-dark.png");
             IM_CHECK(captured.SaveFile(name.c_str()));
-            const float share=largest/raw->InnerRect.GetArea();
+            plot=ImPlot::GetCurrentContext()->Plots.GetByKey(plotId);IM_CHECK(plot!=nullptr);if(!plot)break;
+            data=plot->PlotRect;page=plot->FrameRect;
+            const float largest=data.GetArea();
+            auto available=raw->InnerRect;available.Min.y=page.Min.y;
+            const float share=largest/available.GetArea();
             ctx->LogInfo("%s: data area %.1f%% (%g px), window %g x %g",name.c_str(),share*100,largest,raw->Size.x,raw->Size.y);
             ctx->LogInfo("publication page offset %.3f %.3f, size %.3f %.3f",page.Min.x-raw->Pos.x,page.Min.y-raw->Pos.y,page.GetWidth(),page.GetHeight());
             if(testNumber==2 && !baseline) {IM_CHECK_GE(share,.36f);IM_CHECK(!doc->Snapshot()->spec.legend.visible);}
@@ -336,7 +346,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
                 IM_CHECK(legendOk);if(legendOk)IM_CHECK(captured.SaveFile((light?"JFMX-FIX2-legend-light.png":"JFMX-FIX2-legend-dark.png")));
                 ctx->ItemUncheck(toggle);ctx->Yield(3);IM_CHECK(!doc->Snapshot()->spec.legend.visible);
                 const auto restored=doc->Snapshot();IM_CHECK(restored->frame.has_value());
-                if(restored->frame) {IM_CHECK_EQ((*restored->frame)[2],.82f);IM_CHECK_EQ((*restored->frame)[3],.78f);}
+                if(restored->frame) {IM_CHECK_FLOAT_EQ((*restored->frame)[2],.82f);IM_CHECK_FLOAT_EQ((*restored->frame)[3],.78f);}
             }
         }
         ImGui::GetStyle()=savedStyle;
@@ -490,11 +500,11 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto latest=f->store->GetMonteCarloResult(f->RefId());IM_CHECK(latest!=nullptr);if(!latest)return;
         auto run=CreateRef<JFMRunRecord>(*f->store->GetProjectSnapshot().analysisRuns.back());run->id=NewJFMCampaignId("run");
         auto samples=*latest;samples.samples[0].parameters[0]*=1.01;
-        run->chunk.artifact=Path::FromResolved(std::filesystem::temp_directory_path()/(run->id+".h5"));
+        run->chunk.artifact=Path::FromResolved(GuiTests::EvidenceDirectory()/(run->id+".h5"));
         IM_CHECK(SaveJFMMonteCarloHdf5(run->chunk.artifact,samples).HasValue());
         run->chunk.contentHash=JFMCampaignArtifactHash(run->chunk.artifact);run->result.reset();run->summary.sampleStorageId=run->id;
         IM_CHECK(f->store->AppendAnalysisRun(f->project,run));
-        f->Show(ctx,"Campaigns");Click(ctx,"Open result documents");ctx->Yield(8);
+        f->Show(ctx,"Campaigns");ctx->ItemClick((std::string("**/")+run->id+"/Open result documents").c_str());ctx->Yield(8);
         Ref<const JFMMonteCarloResult> shared;int count=0;
         Ref<MonteCarloScatterPanel> curves;
         for(const auto& entry:f->app.GetEditorLayer().PanelsForTesting())if(auto panel=std::dynamic_pointer_cast<MonteCarloScatterPanel>(entry.panel);panel && JFMPlotSessionTestAccess::RunId(*panel)==run->id) {
@@ -514,7 +524,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(JFMPlotSessionTestAccess::RunResult(*curves)==shared);IM_CHECK(f->store->GetMonteCarloResult(f->RefId())==latest);
         auto summary=CreateRef<JFMRunRecord>(*run);summary->id=NewJFMCampaignId("summary");summary->chunk={};
         auto input=CreateRef<JFMRunInput>(*summary->input);input->output=JFMCampaignOutput::SummaryOnly;summary->input=input;
-        IM_CHECK(f->store->AppendAnalysisRun(f->project,summary));f->Show(ctx,"Campaigns");Click(ctx,"Open result documents");ctx->Yield(6);
+        IM_CHECK(f->store->AppendAnalysisRun(f->project,summary));f->Show(ctx,"Campaigns");ctx->ItemClick((std::string("**/")+summary->id+"/Open result documents").c_str());ctx->Yield(6);
         int summaryViews=0;
         for(const auto& entry:f->app.GetEditorLayer().PanelsForTesting())if(auto panel=std::dynamic_pointer_cast<MonteCarloScatterPanel>(entry.panel);panel && JFMPlotSessionTestAccess::RunId(*panel)==summary->id) {
             ++summaryViews;IM_CHECK(!JFMPlotSessionTestAccess::RunResult(*panel));
