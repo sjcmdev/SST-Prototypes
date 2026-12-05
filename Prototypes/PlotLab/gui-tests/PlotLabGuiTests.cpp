@@ -42,7 +42,9 @@ struct WorkspaceTestAccess {
             panel.targetGraph,panel.sheetChoice,panel.exportGraph,panel.valuesDialog,panel.helpDialog,
             panel.consoleWindow,panel.scriptWindow,panel.historyWindow,panel.layerPopupGraph,panel.errorPopupGraph};
     }
+    static void Tags(WorkspacePanel& panel,pl::Id id) {if(!panel.tagPanel)panel.tagPanel=CreateRef<TagPanel>(*panel.state->document);panel.tagPanel->Open(id);}
     static void ClearDialogs(WorkspacePanel& panel) {
+        panel.tagPanel.reset();
         panel.metadata=panel.remove=panel.copySource=panel.operationsSheet=0;
         panel.valuesDialog=false;panel.insertSheet=0;
         panel.rename=panel.exportGraph=panel.targetGraph=panel.sheetChoice=panel.layerPopupGraph=panel.errorPopupGraph=0;
@@ -196,6 +198,37 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             ctx->PopupCloseAll();ctx->Yield(2);
         };
     };
+    add("TAG-01_ManualEditUndoThemes",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;WorkspaceTestAccess::Tags(*f->panel,doc.project->root());ctx->Yield(5);ctx->SetRef("//###PlotLabTags");
+        ObjectCapture(ctx,"TAG-01-dark-before.png");ctx->ItemInput(Item(ctx,"###Tag name"));ctx->KeyCharsReplace("Device code");ctx->ItemInput(ImHashStr("Value",0,UiWindow("Tags")->ID));ctx->KeyCharsReplace("001");ctx->ItemClick(Item(ctx,"Apply value"));ctx->Yield(5);
+        IM_CHECK_EQ(pl::tagText(pl::resolveTag(*doc.project,f->sheet,"Device code")),"001");ObjectCapture(ctx,"TAG-01-dark-after.png");
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"TAG-01-light-before.png");ctx->ItemClick(Item(ctx,"Undo"));ctx->Yield(3);
+        IM_CHECK(pl::resolveTag(*doc.project,f->sheet,"Device code").state==pl::TagState::Missing);ObjectCapture(ctx,"TAG-01-light-after.png");ImGui::GetStyle()=style;
+    });
+    add("TAG-02_YamlPreviewSaveApply",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto path=(GuiTests::EvidenceDirectory()/"tag-input.yaml");
+        std::ofstream(path)<<"define:\n  Thermal reading: {unit: K, use_as: temperature}\n  Review: {values: [OK, rejected]}\ntags:\n  Thermal reading: 300 K\n  Review: OK\n";
+        WorkspaceTestAccess::Tags(*f->panel,doc.project->root());ctx->Yield(4);ctx->SetRef("//###PlotLabTags");GuiTests::SetFileDialogAnswers({path});ctx->ItemClick(Item(ctx,"Preview tags.yaml..."));ctx->Yield(4);
+        IM_CHECK(pl::resolveTagRole(*doc.project,f->sheet,"temperature").state==pl::TagState::Missing);ObjectCapture(ctx,"TAG-02-dark-preview.png");
+        const auto saved=(GuiTests::EvidenceDirectory()/"tags.yaml");GuiTests::SetFileDialogAnswers({saved});ctx->ItemClick(Item(ctx,"Save as tags.yaml..."));ctx->Yield(3);IM_CHECK(std::filesystem::exists(saved));
+        ctx->ItemClick(Item(ctx,"Apply tags.yaml"));ctx->Yield(4);IM_CHECK_EQ(std::get<double>(*pl::resolveTagRole(*doc.project,f->sheet,"temperature").field.value),300.);
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(4);ObjectCapture(ctx,"TAG-02-light-applied.png");ImGui::GetStyle()=style;
+        IM_CHECK(doc.undo->Undo());IM_CHECK(pl::resolveTagRole(*doc.project,f->sheet,"temperature").state==pl::TagState::Missing);
+    });
+    add("TAG-03_InheritedNullAndProvenance",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;pl::TagEdit edit;edit.target=doc.project->root();pl::MetadataField field;field.name="Device code";field.value=std::string{"001"};field.manual=true;field.status=pl::MetadataStatus::Confirmed;field.candidates.push_back({*field.value,"manual","project root",pl::MetadataSource::Manual});edit.fields.push_back(field);IM_CHECK(!doc.TagCommand(edit).error);
+        WorkspaceTestAccess::Tags(*f->panel,f->columns[1]);ctx->Yield(4);ctx->SetRef("//###PlotLabTags");IM_CHECK(pl::resolveTag(*doc.project,f->columns[1],"Device code").inherited);ObjectCapture(ctx,"TAG-03-dark-inherited.png");
+        ctx->ItemClick(Item(ctx,"##tag"));ctx->ItemClick(Item(ctx,"###Stop inheritance (null)"));ctx->ItemClick(Item(ctx,"Apply value"));ctx->Yield(4);
+        IM_CHECK(pl::resolveTag(*doc.project,f->columns[1],"Device code").state==pl::TagState::Suppressed);
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"TAG-03-light-null.png");ImGui::GetStyle()=style;
+    });
+    add("TAG-04_LiteralNamesAndSuggestionIds",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;pl::TagEdit edit;edit.target=doc.project->root();
+        for(const auto* name:{"alpha###tail","beta###tail"}){pl::MetadataField field;field.name=name;field.value=std::string{"1"};field.status=pl::MetadataStatus::Confirmed;field.manual=true;edit.fields.push_back(field);}IM_CHECK(!doc.TagCommand(edit).error);
+        edit.target=f->columns[1];edit.fields.resize(1);edit.fields[0].value=1.;IM_CHECK(!doc.TagCommand(edit).error);
+        WorkspaceTestAccess::Tags(*f->panel,doc.project->root());ctx->Yield(4);ctx->SetRef("//###PlotLabTags");ctx->ItemClick(Item(ctx,"##tag"));ctx->ItemClick(Item(ctx,"###Existing values"));ctx->Yield(3);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);ObjectCapture(ctx,"TAG-04-literal-names.png");ctx->PopupCloseAll();
+    });
     add("PL_21_HistogramSettingsGeometryUndoAndFile",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;
         FocusSheet(ctx,*f);ctx->MenuClick("//##MainMenuBar/Plot/Histogram");ctx->Yield(4);
@@ -235,13 +268,12 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         for(unsigned i=0;i<ids.size();++i)doc.Execute(pl::setSeriesMetadata(*doc.project,ids[i],{{"T_K",{181+149.*i/15,"K"}}}));
         f->session->plotEditors[layer].selected={std::to_string(ids.front())};
         FocusGraph(ctx,*f);ctx->MenuClick(R"(//##MainMenuBar/Graph/Series \/ errors...)");ctx->Yield(3);
-        ctx->ItemInputValue(Item(ctx,"###Temperature (K)"),182.f);ctx->Yield(2);
-        IM_CHECK_EQ(std::get<pl::Plot>(doc.project->object(ids.front()).data).metadata.at("T_K").value,182.);doc.undo->Undo();ctx->Yield(2);
+        IM_CHECK_NE(Item(ctx,"Edit source tags..."),0u);
         ctx->ItemClick(Item(ctx,"Group rules"));ctx->Yield(3);
         Choose(ctx,Item(ctx,"###Colour assignment"),"Position (Origin)");ctx->Yield(2);
         IM_CHECK_EQ(std::get<pl::Layer>(doc.project->object(layer).data).groupRules.at("IV").index,pl::GroupIndex::Position);
         Choose(ctx,Item(ctx,"###Colour assignment"),"Stable identity");ctx->Yield(2);
-        ctx->ItemClick(Item(ctx,"###Map Temperature to colour"));ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,"###Map tag to colour"));ctx->Yield(3);
         const auto bars=pl::groupColorbars(*doc.project,layer);IM_CHECK_EQ(bars.size(),1u);IM_CHECK_EQ(bars[0].unit,"K");IM_CHECK_EQ(bars[0].minimum,181.);IM_CHECK_EQ(bars[0].maximum,330.);
         auto snapshot=doc.SnapshotGraph(f->graph);IM_CHECK_EQ(snapshot->series.size(),16u);
         IM_CHECK(snapshot->series.front().style.color!=snapshot->series.back().style.color);
@@ -888,7 +920,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto accept=Item(ctx,"Import selected files");IM_CHECK_NE(accept,0u);ctx->ItemClick(accept);ctx->Yield(2);doc.WaitImport();ctx->Yield(3);
         int sheets=0,withTemperature=0;
         for(const auto& [id,object]:doc.project->objects())if(const auto* sheet=std::get_if<pl::Worksheet>(&object->data)) {
-            ++sheets;for(const auto& field:sheet->importMetadata)if(field.name=="temperature" && field.value)++withTemperature;
+            ++sheets;for(const auto& field:(sheet->importLinks.empty()?object->tags:sheet->importLinks.front().metadata))if(field.name=="temperature" && field.value)++withTemperature;
         }
         IM_CHECK_EQ(sheets,16);IM_CHECK_EQ(withTemperature,16);
     });

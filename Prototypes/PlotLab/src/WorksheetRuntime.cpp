@@ -177,7 +177,7 @@ nb::dict Info(const Objects& objects,pl::Id id) {
     nb::dict result;result["id"]=o.id;result["parent"]=o.parent;result["name"]=o.name;result["type"]=o.data.index();
     result["long_name"]=o.longName;
     if(const auto* sheet=std::get_if<pl::Worksheet>(&o.data)) {
-        result["import_metadata"]=MetadataPython(sheet->importMetadata);result["analysis_outdated"]=sheet->analysisOutdated;nb::list links;
+        result["import_metadata"]=MetadataPython(sheet->importLinks.size()==1?sheet->importLinks.front().metadata:o.tags);result["analysis_outdated"]=sheet->analysisOutdated;nb::list links;
         for(const auto& l:sheet->importLinks){nb::dict d;d["id"]=l.id;d["path"]=l.path;d["original_path"]=l.originalPath;d["fingerprint"]=l.fingerprint;d["profile_fingerprint"]=l.recipeFingerprint;d["block_id"]=l.block;d["first_row"]=l.firstRow;d["row_count"]=l.rowCount;d["metadata"]=MetadataPython(l.metadata);nb::list columns;for(const auto& c:l.columns)columns.append(c.id);d["columns"]=columns;links.append(d);}result["import_sources"]=links;
     }
     if(const auto* script=std::get_if<pl::Script>(&o.data)){result["source"]=script->source;result["parameters"]=script->parameters;}

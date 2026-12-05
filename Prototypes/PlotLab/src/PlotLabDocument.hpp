@@ -5,6 +5,7 @@
 #include <sst/plotlab/Extensions.hpp>
 #include <sst/ui/Plot/EditorModel.hpp>
 #include "ImportWorkflow.hpp"
+#include <sst/plotlab/Tags.hpp>
 #include "Core/JobSystem/JobSystemTypes.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
 #include "Core/Utils/Path.hpp"
@@ -97,6 +98,7 @@ namespace SST::Prototypes::PlotLab
         std::vector<PythonCompletion> completions;
         std::vector<ScriptParameter> parameters;
     };
+    struct TagsPreview;
     class PythonWork;
     class PlotWorkflow;
     class Document final : public pl::Observer
@@ -112,6 +114,8 @@ namespace SST::Prototypes::PlotLab
         void WorksheetCommand(pl::WorksheetEdit);
         DataResult WorksheetCommand(pl::DataRequest, bool wait = true);
         DataResult DataStatus();
+        DataResult TagCommand(pl::TagEdit, bool wait = true);
+        std::shared_ptr<TagsPreview> tagsPreview;
         JobId ImportCommand(ImportRequest);
         JobId CommitImport(std::shared_ptr<const ImportResult>, bool replaceLocal = false, bool acceptGrid = false, bool asNew = false);
         JobId RefreshImport(pl::Id worksheet, pl::Id source, std::optional<std::filesystem::path> path = {});

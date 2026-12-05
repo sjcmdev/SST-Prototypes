@@ -133,6 +133,33 @@ class Project:
         except (ValueError, TypeError, RuntimeError, IndexError) as error:
             raise PlotEditError(str(error)) from error
 
+    @property
+    def root(self):
+        return self._wrap(self._native.root_id)
+
+    def define_tag(self, name, *, unit="", use_as="", values=(), ask=""):
+        return self._native.tag_define(name, unit, use_as, ask, list(values))
+
+    def rename_tag(self, old, new):
+        self._native.tag_rename(old, new)
+
+    def filter_tags(self, name, comparison="eq", value=None, *, unit=""):
+        return [self._wrap(id) for id in self._native.tag_filter(name, comparison, value, unit)]
+
+    def preview_tags(self, path=None, *, target=None):
+        target = self.root if target is None else target
+        if target._project._native is not self._native:
+            raise ValueError("target must belong to this project")
+        if path is None:
+            return self._native.tags_preview_current(target.id)
+        return self._native.tags_preview(target.id, str(path))
+
+    def apply_tags(self):
+        self._native.tags_apply()
+
+    def save_tags(self, path):
+        self._native.tags_save(str(path))
+
     def prepare_import(self, paths, *, profile, destination="per_file_sheets", sheet=None):
         """Validate all sources and preview affected cells; changes no document data."""
         if sheet is not None and (not isinstance(sheet, Sheet) or sheet._project._native is not self._native):
@@ -187,6 +214,22 @@ class Object:
     @short_name.setter
     def short_name(self, name):
         self.name = name
+
+    @property
+    def tags(self):
+        return {name: self.tag(name) for name in self._project._native.tag_names(self.id)}
+
+    def tag(self, name="", *, use_as="", unit="", row=None):
+        """Resolve a source/inherited tag, including units, state and provenance."""
+        return self._project._native.tag_resolve(self.id, name, use_as, unit, row)
+
+    def set_tag_legend(self, pattern):
+        """Set a curve legend pattern such as {tag name}; one Undo."""
+        self._project._native.tag_legend(self.id, pattern)
+
+    def set_tag(self, name, value, *, unit=""):
+        """One Undo; None stops inheritance and manual values survive re-import."""
+        self._project._native.tag_set(self.id, name, value, unit)
 
     def __repr__(self):
         return f"{type(self).__name__}({self.name!r}, id={self.id})"
