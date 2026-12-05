@@ -5,6 +5,7 @@
 
 namespace SST::Prototypes::PlotLab {
 namespace PythonBinding {pl::UserAnalysisModel LoadUserAnalysisModel(Document&,const std::filesystem::path&,pl::AnalysisRecipe&);}
+bool AnalysisParameterRows(std::vector<pl::AnalysisParameter>&,bool local=false,const std::vector<double>* errors=nullptr);
 class AnalysisPanel {
 public:
     explicit AnalysisPanel(AnalysisController& controller):controller(controller) {}

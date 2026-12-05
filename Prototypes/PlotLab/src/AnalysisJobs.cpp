@@ -183,6 +183,9 @@ void AnalysisController::UpdateReports() {
                 if(old.name=="Used points")value=static_cast<double>(r.usedPoints);if(old.name=="Excluded points")value=static_cast<double>(r.excludedPoints);
                 if(old.name=="Skipped points (masks/gaps)")value=static_cast<double>(r.skippedPoints);
                 if(old.name=="X-intercept (fit coordinates)")value=pl::linearXIntercept(r).value_or(std::numeric_limits<double>::quiet_NaN());
+                if(old.name=="Find X (first crossing)")value=r.foundX.value.value_or(std::numeric_limits<double>::quiet_NaN());if(old.name=="Find Y")value=r.foundY.value.value_or(std::numeric_limits<double>::quiet_NaN());
+                if(old.name=="Find X at Y")value=r.settings.findXAtY.value_or(std::numeric_limits<double>::quiet_NaN());if(old.name=="Find Y at X")value=r.settings.findYAtX.value_or(std::numeric_limits<double>::quiet_NaN());
+                if(old.name=="Find X status" || old.name=="Find Y status"){auto updated=old;std::get<pl::Column>(updated.data).values=std::vector<std::string>{old.name=="Find X status"?r.foundX.message:r.foundY.message};updates.push_back(std::move(updated));}
                 if(value){auto updated=old;std::get<pl::Column>(updated.data).values=std::vector<double>{*value};updates.push_back(std::move(updated));}
             }
         }
