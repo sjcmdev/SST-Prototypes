@@ -146,6 +146,8 @@ void ImportPanel::Render() {
             for(std::size_t c=0;c<table.columns.size();++c)recipe.mapping.push_back({table.names[c],table.names[c],table.columns[c].units,table.columns[c].role,true,table.columns[c].values.index()==0});Changed();
         }
         if(ImGui::CollapsingHeader("Column mapping",ImGuiTreeNodeFlags_DefaultOpen)) {
+            bool recognition=pl::measurementRecognitionEnabled(recipe.options.extra,!recipe.mapping.empty());
+            if(widgets::Checkbox("Recognition",&recognition,"Rank profiles by instrument, named columns, units and values. Ambiguous files require a choice; Generic Table is always available.")){recipe.options.extra["measurement.recognition"]=recognition?"1":"0";Changed();}
             ImGui::TextWrapped("Match exact source names, never positions. Required columns and units are checked for every input. Optional columns may be absent; conversion requires an explicit hook.");
             if(ImGui::Button("Add mapping")){recipe.mapping.emplace_back();Changed();}
             if(!recipe.mapping.empty() && ImGui::BeginTable("mapping",7,ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY,ImVec2(0,ImGui::GetFrameHeightWithSpacing()*static_cast<float>(std::min<std::size_t>(recipe.mapping.size()+1,8))+ImGui::GetStyle().ScrollbarSize))) {
@@ -222,6 +224,38 @@ void ImportPanel::Render() {
                 for(const auto& e:p.diagnostics)diagnostic(e);for(const auto& e:item.diagnostics)diagnostic(e);
                 for(auto stage:p.executedHooks){ImGui::Text("Executed: %s",pl::importStageNames[static_cast<unsigned>(stage)]);}
                 if(ImGui::TreeNode("Raw text")){ImGui::TextUnformatted(p.rawPreview.c_str());ImGui::TreePop();}
+                if(!p.measurement.candidates.empty()) {
+                    const auto& recognition=p.measurement;
+                    const auto candidate=std::find_if(recognition.candidates.begin(),recognition.candidates.end(),[&](const auto& c){return c.profile==recognition.selected;});
+                    const auto label=recognition.selected=="generic"?"Generic Table":candidate==recognition.candidates.end()?"Unrecognized":candidate->label.c_str();
+                    ImGui::Text("Measurement: %s%s",label,recognition.manual?" (owner choice)":"");
+                    if(widgets::BeginCombo("File profile",recognition.selected.empty()?"Choose / Generic Table":label,0,"Apply a profile only to the selected source. Source numeric values are preserved.")) {
+                        if(ImGui::Selectable("Generic Table")){recipe.options.extra["measurement.file."+p.path]="generic";Changed();}
+                        for(const auto& candidate:recognition.candidates)if(ImGui::Selectable(candidate.label.c_str())){recipe.options.extra["measurement.file."+p.path]=candidate.profile;Changed();}
+                        widgets::EndCombo();
+                    }
+                    if(widgets::BeginCombo("Group profile",recognition.selected.empty()?"Choose / Generic Table":label,0,"One choice for files with the same source column names and units. Per-file choices take priority.")) {
+                        auto choose=[&](const std::string& id){recipe.options.extra["measurement.group."+recognition.group]=id;Changed();};
+                        if(ImGui::Selectable("Generic Table"))choose("generic");
+                        for(const auto& candidate:recognition.candidates)if(ImGui::Selectable(candidate.label.c_str()))choose(candidate.profile);
+                        widgets::EndCombo();
+                    }
+                    if(!recognition.selected.empty() && recognition.selected!="generic") {
+                        ImGui::TextWrapped("Default processing: preserve source columns; I-V adds missing J from area role and current-limit markers; AS plots C(f); CV/DLCP keeps source units and profiles; Suns-Voc plots voltage versus Suns. One Undo includes the complete import.");
+                        bool confirmed=recognition.processingConfirmed;
+                        if(widgets::Checkbox("Confirm processing",&confirmed,"Saved with this import recipe. Later files use the same confirmed processing; existing result columns are preserved.")){recipe.options.extra["measurement.confirm."+recognition.selected]=confirmed?"1":"0";Changed();}
+                    }
+                    if(!recognition.instrument.empty()) {
+                        bool mask=recipe.options.extra.contains("measurement.mask."+recognition.instrument) && recipe.options.extra.at("measurement.mask."+recognition.instrument)=="1";
+                        if(widgets::Checkbox("Mask limit points",&mask,"Only enable after confirming that this instrument's plateau indicates compliance. Otherwise points are marked, never masked.")){recipe.options.extra["measurement.mask."+recognition.instrument]=mask?"1":"0";Changed();}
+                    }
+                    if(ImGui::TreeNode("Recognition evidence")) {
+                        for(const auto& candidate:recognition.candidates) {
+                            ImGui::Text("%s | %s",candidate.label.c_str(),candidate.contradiction?"Contradicting evidence":candidate.compatible?"Compatible":"Hints only");
+                            for(const auto& e:candidate.evidence)ImGui::TextWrapped("  %s",e.message.c_str());
+                        }ImGui::TreePop();
+                    }
+                }
                 if(!p.namePattern.empty())ImGui::TextWrapped("Name pattern: %s",p.namePattern.c_str());
                 if(!p.unreadName.empty())ImGui::TextWrapped("Unread name text: %s",p.unreadName.c_str());
                 if(RenderImportMetadata(p,recipe))Changed();
