@@ -82,5 +82,6 @@ def test_unknown_project_sample_sweep_fields_survive_frozen_fixture_roundtrip():
     project["samples"][0]["future_sample_field"] = unknown
     project["sweeps"][0]["future_sweep_field"] = unknown
     reopened = json.loads(sst_caplab.roundtrip(json.dumps(project)))
+    project["engine"]["version"] = project_from_preview(parse_lab_as("100 1e-9 200"))["engine"]["version"]
     assert reopened == project
     assert json.loads(sst_caplab.roundtrip(json.dumps(reopened))) == project

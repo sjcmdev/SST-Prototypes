@@ -15,7 +15,12 @@ void PlotWorkflow::SetRange(pl::Id layer,pl::GraphRange range,std::uint64_t gest
     rangeLayer=layer;rangeId=range.id;
     if(record) {
         std::string curves="[";for(auto id:range.curves){if(curves.size()>1)curves+=", ";curves+=std::to_string(id);}curves+="]";
-        doc.RecordPython("project.by_id("+std::to_string(layer)+").set_range(range_id="+std::to_string(range.id)+", name="+PythonString(range.name)+", x_range_x_units=("+pl::fullPrecision(range.lower)+", "+pl::fullPrecision(range.upper)+"), curve_ids="+curves+", row_from="+std::to_string(range.rowFrom)+", row_to="+std::to_string(range.rowTo)+", visible="+(range.visible?"True":"False")+", quick_fit="+(range.linearFit?"True":"False")+", axis_scale="+(range.linearFit && range.linearFit->axisScale?"True":"False")+", log_x="+(range.linearFit && range.linearFit->logX?"True":"False")+", log_y="+(range.linearFit && range.linearFit->logY?"True":"False")+")");
+        std::string settings;
+        if(range.linearFit){const auto& fit=*range.linearFit;std::string parameters="[";
+            for(const auto& p:fit.parameters){if(parameters.size()>1)parameters+=", ";parameters+="dict(name="+PythonString(p.name)+", units="+PythonString(p.units)+", start_parameter_units="+pl::fullPrecision(p.start)+", lower_parameter_units="+pl::fullPrecision(p.lower)+", upper_parameter_units="+pl::fullPrecision(p.upper)+", fixed="+(p.fixed?"True":"False")+")";}parameters+="]";
+            settings=", operation="+PythonString(pl::scientificOperationIds[static_cast<unsigned>(fit.operation)])+", degree="+std::to_string(fit.degree)+", auto_initial_guess="+(fit.autoInitialGuess?"True":"False")+", combined_report="+(fit.combinedReport?"True":"False")+", parameters="+parameters+", user_model_id="+PythonString(fit.userModelId)+", model_version="+std::to_string(fit.modelVersion)+", find_x_at_y_y_units="+(fit.findXAtY?pl::fullPrecision(*fit.findXAtY):"None")+", find_y_at_x_x_units="+(fit.findYAtX?pl::fullPrecision(*fit.findYAtX):"None");
+        }
+        doc.RecordPython("project.by_id("+std::to_string(layer)+").set_range(range_id="+std::to_string(range.id)+", name="+PythonString(range.name)+", x_range_x_units=("+pl::fullPrecision(range.lower)+", "+pl::fullPrecision(range.upper)+"), curve_ids="+curves+", row_from="+std::to_string(range.rowFrom)+", row_to="+std::to_string(range.rowTo)+", visible="+(range.visible?"True":"False")+", quick_fit="+(range.linearFit?"True":"False")+", axis_scale="+(range.linearFit && range.linearFit->axisScale?"True":"False")+", log_x="+(range.linearFit && range.linearFit->logX?"True":"False")+", log_y="+(range.linearFit && range.linearFit->logY?"True":"False")+settings+")");
     }
 }
 JobId PlotWorkflow::RunRange(pl::Id layer,pl::Id id,bool save) {
@@ -23,7 +28,7 @@ JobId PlotWorkflow::RunRange(pl::Id layer,pl::Id id,bool save) {
     std::vector<std::pair<std::string,pl::AnalysisRecipe>> recipes;
     const auto prefix=save?"quick-save-"+std::to_string(doc.project->reserveId()):"range-live-"+std::to_string(id);
     for(auto curve:range.curves){auto key=prefix+"-"+std::to_string(curve);recipes.emplace_back(key,pl::graphRangeRecipe(*doc.project,layer,id,curve,key));}
-    auto job=rangeAnalysis.SubmitBatch(std::move(recipes),{},!save);
+    auto job=rangeAnalysis.SubmitBatch(std::move(recipes),panel.userModel,!save);
     if(rangeLayer!=layer || rangeId!=id)rangePreview.reset();
     if(save)doc.RecordPython("next(r for r in project.by_id("+std::to_string(layer)+").ranges if r.id == "+std::to_string(id)+").fit(save=True)");
     rangeLayer=layer;rangeId=id;rangeSaving=save;return job;
@@ -39,7 +44,7 @@ const AnalysisStatus& PlotWorkflow::PollRange() {
 }
 void PlotWorkflow::OpenRangeAnalysis(pl::Id layer,pl::Id id,pl::Id curve) {
     auto recipe=pl::graphRangeRecipe(*doc.project,layer,id,curve,"range-analysis-"+std::to_string(doc.project->reserveId()));
-    panel.SetRecipe(std::move(recipe));panel.open=true;doc.workflowDirty=true;
+    recipe.combinedFitReport=false;panel.SetRecipe(std::move(recipe));panel.open=true;doc.workflowDirty=true;
 }
 plot::PlotViewState CapturePublicationView(const plot::PlotViewState& v) {
     // Only publication state crosses to a worker; contour/axis caches can contain large source-derived arrays.
