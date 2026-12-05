@@ -26,6 +26,7 @@ namespace SST::Prototypes::JFM
         void ValidateFitSettings(const JFMFitMonteCarloSettings& s) {
             if(s.fitMethod!="lm" && s.fitMethod!="nm") throw std::invalid_argument("fit_method must be lm or nm.");
             if(s.objectiveMode!="auto" && s.objectiveMode!="isc_shift" && s.objectiveMode!="signed_sigma" && s.objectiveMode!="log_legacy") throw std::invalid_argument("Unknown objective_mode. Choose auto, isc_shift, signed_sigma or log_legacy.");
+            if(s.recoveryStrategy!="single_start" && s.recoveryStrategy!="local2_v1" && s.recoveryStrategy!="hybrid_v1") throw std::invalid_argument("Invalid recovery strategy.");
             if(!std::isfinite(s.objectiveSwitchK) || s.objectiveSwitchK<=0 || !std::isfinite(s.sigmaAbsolute) || s.sigmaAbsolute<0) throw std::invalid_argument("objective_switch_k must be positive and sigma_absolute nonnegative; both must be finite.");
             RequireMinimum(1,s.fitMaxIterations); RequireMinimum(0.,s.fitReducedChiSquaredTolerance);
             RequireMinimum(1,s.monteCarloSamples); RequireMinimum(1,s.monteCarloMaxIterations);
@@ -193,6 +194,7 @@ namespace SST::Prototypes::JFM
 				candidate.fitMonteCarlo.fitMethod = ReadOr<std::string>(fit, "fit_method", "lm");
                 candidate.fitMonteCarlo.objectiveMode = ReadOr<std::string>(fit, "objective_mode", "auto");
                 candidate.fitMonteCarlo.objectiveSwitchK = ReadOr<double>(fit, "objective_switch_k", 3.0);
+                candidate.fitMonteCarlo.recoveryStrategy = ReadOr<std::string>(fit, "recovery_strategy", "single_start");
                 candidate.fitMonteCarlo.sigmaAbsolute = ReadOr<double>(fit, "sigma_absolute", 0.0);
 				candidate.fitMonteCarlo.fitMaxIterations = RequireMinimum(1, ReadOr<int>(fit, "fit_max_iterations", candidate.fitMonteCarlo.fitMaxIterations));
 				candidate.fitMonteCarlo.fitReducedChiSquaredTolerance = RequireMinimum(0.0, ReadOr<double>(fit, "fit_reduced_chi2_tolerance", candidate.fitMonteCarlo.fitReducedChiSquaredTolerance));
@@ -329,6 +331,7 @@ namespace SST::Prototypes::JFM
 		out << YAML::Key << "fit_method" << YAML::Value << snapshot.fitMonteCarlo.fitMethod;
         out << YAML::Key << "objective_mode" << YAML::Value << snapshot.fitMonteCarlo.objectiveMode;
         out << YAML::Key << "objective_switch_k" << YAML::Value << snapshot.fitMonteCarlo.objectiveSwitchK;
+        out << YAML::Key << "recovery_strategy" << YAML::Value << snapshot.fitMonteCarlo.recoveryStrategy;
         out << YAML::Key << "sigma_absolute" << YAML::Value << snapshot.fitMonteCarlo.sigmaAbsolute;
 		out << YAML::Key << "fit_max_iterations" << YAML::Value << snapshot.fitMonteCarlo.fitMaxIterations;
 		out << YAML::Key << "fit_reduced_chi2_tolerance" << YAML::Value << snapshot.fitMonteCarlo.fitReducedChiSquaredTolerance;

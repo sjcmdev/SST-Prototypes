@@ -529,13 +529,14 @@ void JFMRefreshJob::Execute(JobContext& context) {
                 auto settings=info.lastFitSettings.value_or(JFMFitMonteCarloSettings{});
                 if (!info.lastFitSettings && info.fit) {
                     settings.fitMethod=info.fit->fitMethod=="NM"?"nm":"lm";
+                    settings.recoveryStrategy=info.fit->recoveryStrategy;
                     settings.objectiveMode=info.fit->objective.mode;
                     settings.sigmaAbsolute=info.fit->objective.sigmaAbsolute;
                     settings.objectiveSwitchK=info.fit->objective.switchK;
                     settings.monteCarloNoisePercent=info.fit->objective.sigmaRelative*100;
                     settings.preferGpu=info.fit->backend!="cpu";
                 }
-                auto computed=RunJFMSimplexFit(record,settings,info.lastFitUsedTunedStart);
+                auto computed=RunJFMSimplexFit(record,settings,info.lastFitUsedTunedStart,&context);
                 if (!computed) throw std::runtime_error(computed.Error().technicalDetails);
                 record.info.fit=std::move(computed->state);
                 fitCurve=CreateRef<const JFMFitCurve>(std::move(computed->curve));

@@ -54,7 +54,7 @@ bool JFMSamePointInput(const JFMRunInput& a,const JFMRunInput& b) {
         && x.data && y.data && *x.data==*y.data && x.info.temperatureK==y.info.temperatureK
         && x.info.columns==y.info.columns && x.info.sweep==y.info.sweep && x.info.measurement==y.info.measurement
         && x.info.metadata==y.info.metadata && x.info.prefit==y.info.prefit
-        && s.fitMethod==t.fitMethod && s.fitMaxIterations==t.fitMaxIterations
+        && s.recoveryStrategy==t.recoveryStrategy && s.fitMethod==t.fitMethod && s.fitMaxIterations==t.fitMaxIterations
         && s.fitReducedChiSquaredTolerance==t.fitReducedChiSquaredTolerance && s.objectiveMode==t.objectiveMode
         && s.objectiveSwitchK==t.objectiveSwitchK && s.sigmaAbsolute==t.sigmaAbsolute
         && s.monteCarloNoisePercent==t.monteCarloNoisePercent && s.parameters==t.parameters
@@ -82,7 +82,7 @@ Result<JFMCampaign> PlanJFMCampaign(JFMCampaignDefinition d,const std::vector<JF
     if(d.chunkSize<1 || d.chunkSize>1048576 || d.diskBudgetBytes<1)
         return invalid("Invalid chunk_size or disk_budget_bytes.");
     const auto& s=d.settings;
-    if((s.fitMethod!="lm" && s.fitMethod!="nm") || s.fitMaxIterations<1 || s.monteCarloMaxIterations<1
+    if((s.recoveryStrategy!="single_start" && s.recoveryStrategy!="local2_v1" && s.recoveryStrategy!="hybrid_v1") || (s.fitMethod!="lm" && s.fitMethod!="nm") || s.fitMaxIterations<1 || s.monteCarloMaxIterations<1
         || !std::isfinite(s.sigmaAbsolute) || s.sigmaAbsolute<0 || !std::isfinite(s.objectiveSwitchK) || s.objectiveSwitchK<=0
         || !std::isfinite(s.monteCarloStartPerturbationPercent) || s.monteCarloStartPerturbationPercent<0
         || (s.objectiveMode!="auto" && s.objectiveMode!="signed_sigma" && s.objectiveMode!="isc_shift" && s.objectiveMode!="log_legacy"))

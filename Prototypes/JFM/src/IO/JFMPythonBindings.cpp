@@ -183,7 +183,7 @@ nlohmann::json RunJFMCampaignRequest(const nlohmann::json& request) {
                 const auto output=request.value("output",std::string("parameter_samples"));
                 if(output!="parameter_samples" && output!="summary_only")throw std::invalid_argument("Unknown output preset.");
                 d.output=output=="summary_only"?JFMCampaignOutput::SummaryOnly:JFMCampaignOutput::ParameterSamples;
-                auto& s=d.settings;s.fitMethod=request.value("method",std::string("lm"));s.objectiveMode=request.value("objective_mode",std::string("auto"));
+                auto& s=d.settings;s.recoveryStrategy=request.value("recovery_strategy",std::string("single_start"));s.fitMethod=request.value("method",std::string("lm"));s.objectiveMode=request.value("objective_mode",std::string("auto"));
                 for(const char* key:{"fit_max_iterations","mc_max_iterations"})if(request.contains(key))(void)CampaignInteger(request.at(key),1,INT32_MAX,key);
                 s.fitMaxIterations=request.value("fit_max_iterations",2500);s.monteCarloMaxIterations=request.value("mc_max_iterations",1500);
                 std::string unit="A";
@@ -250,7 +250,7 @@ nlohmann::json RunJFMCampaignRequest(const nlohmann::json& request) {
                 result["samples"]=Json::array();
                 for(std::size_t id=0;id<samples->samples.size();++id) {const auto& sample=samples->samples[id];
                     result["samples"].push_back({{"sample_id",id},{"parameters",sample.parameters},{"accepted",sample.accepted},{"solver_converged",sample.solverConverged},
-                        {"stop_reason",sample.stopReason},{"flat_directions",sample.flatDirections},{"objective_chi_squared",sample.objectiveChiSquared}});
+                        {"restart_count",sample.restartCount},{"stop_reason",sample.stopReason},{"flat_directions",sample.flatDirections},{"objective_chi_squared",sample.objectiveChiSquared}});
                 }
             }
             return result;
@@ -296,6 +296,8 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
         settings.objectiveSwitchK = request.value("objective_switch_k", 3.0);
         if (!std::isfinite(settings.sigmaAbsolute) || settings.sigmaAbsolute < 0 || !std::isfinite(settings.objectiveSwitchK) || settings.objectiveSwitchK <= 0)
             throw std::invalid_argument("sigma_abs_A must be nonnegative and objective_switch_k positive, both finite");
+        settings.recoveryStrategy = request.value("recovery_strategy",std::string("single_start"));
+        if(settings.recoveryStrategy!="single_start" && settings.recoveryStrategy!="local2_v1" && settings.recoveryStrategy!="hybrid_v1") throw std::invalid_argument("Invalid recovery strategy.");
         settings.fitMethod = method; settings.preferGpu = request.value("backend", "cpu") == "cuda";
         if (request.value("backend", "cpu") != "cpu" && request.value("backend", "cpu") != "cuda")
             throw std::invalid_argument("backend must be cpu or cuda");
@@ -351,7 +353,7 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
                 {"reduced_chi_squared", event.state.reducedChiSquared}, {"iterations", event.state.iterations},
                 {"fit_method", event.state.fitMethod}, {"accepted", event.state.accepted}, {"converged", event.state.converged},
                 {"stop_reason", event.state.stopReason}, {"flat_directions", event.state.flatDirections},
-                {"lm_status", event.state.lmStatus}, {"backend", event.state.backend}, {"objective", objectiveJson(event.state.objective)}};
+                {"restart_count", event.state.restartCount}, {"lm_status", event.state.lmStatus}, {"backend", event.state.backend}, {"objective", objectiveJson(event.state.objective)}};
         });
         auto fitFailed = bus->Subscribe<FitFailed>(failed);
         Ref<const JFMMonteCarloResult> completedSamples;
@@ -364,7 +366,7 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
                 samples.push_back({{"sample_id", i}, {"parameters", s.parameters}, {"chi_squared", s.chiSquared},
                     {"objective_chi_squared", s.objectiveChiSquared}, {"linear_points",s.linearPoints}, {"log_points",s.logPoints}, {"reduced_chi_squared", s.reducedChiSquared}, {"accepted", s.accepted}, {"converged", s.solverConverged},
                     {"solver_converged", s.solverConverged}, {"stop_reason", s.stopReason}, {"fit_method", s.fitMethod},
-                    {"lm_status", s.lmStatus}, {"flat_directions", s.flatDirections}, {"iterations", s.iterations}, {"sample_backend",s.usedGpu ? "cuda" : "cpu"}});
+                    {"restart_count", s.restartCount}, {"lm_status", s.lmStatus}, {"flat_directions", s.flatDirections}, {"iterations", s.iterations}, {"sample_backend",s.usedGpu ? "cuda" : "cpu"}});
             }
             // Explicit Python output materializes curves only at the binding edge.
             Json noisy=Json::array();
@@ -789,7 +791,13 @@ NB_MODULE(sst_jfm, module)
 		.def_rw("has_missing_temperature", &JFMQualityControl::hasMissingTemperature)
 		.def_rw("warnings", &JFMQualityControl::warnings);
 
-	nb::class_<JFMCharacteristicInfo>(module, "JFMCharacteristicInfo")
+	nb::class_<JFMFitState>(module,"JFMFitState")
+        .def_ro("restart_count",&JFMFitState::restartCount)
+        .def_ro("recovery_strategy",&JFMFitState::recoveryStrategy)
+        .def_ro("converged",&JFMFitState::converged)
+        .def_ro("stop_reason",&JFMFitState::stopReason)
+        .def_ro("iterations",&JFMFitState::iterations);
+    nb::class_<JFMCharacteristicInfo>(module, "JFMCharacteristicInfo")
 		.def(nb::init<>())
 		.def_rw("id", &JFMCharacteristicInfo::id)
 		.def_rw("name", &JFMCharacteristicInfo::name)
@@ -805,6 +813,7 @@ NB_MODULE(sst_jfm, module)
 		.def_rw("columns", &JFMCharacteristicInfo::columns)
 		.def_rw("sweep", &JFMCharacteristicInfo::sweep)
 		.def_rw("qc", &JFMCharacteristicInfo::qc)
+        .def_ro("fit", &JFMCharacteristicInfo::fit)
 		.def_prop_rw("plot_color",
             [](const JFMCharacteristicInfo &info) { return info.plotColor; },
             [](JFMCharacteristicInfo &info, std::optional<sst::ui::plot::Color> color) {

@@ -261,6 +261,7 @@ namespace SST::Prototypes::JFM
 		node["accepted"] = fit.accepted;
 		node["flat_directions"] = fit.flatDirections;
 		node["lm_status"] = fit.lmStatus;
+        node["restart_count"] = fit.restartCount; node["recovery_strategy"]=fit.recoveryStrategy;
 		node["backend"] = fit.backend;
 		node["objective_mode"] = fit.objective.mode;
 		node["objective_current_unit"] = fit.objective.currentUnit;
@@ -311,6 +312,8 @@ namespace SST::Prototypes::JFM
 		fit.accepted = readOr<bool>(node, "accepted", fit.converged);
 		fit.flatDirections = readOr<bool>(node, "flat_directions", false);
 		fit.lmStatus = readOr<int>(node, "lm_status", -1);
+        fit.restartCount = readOr<int>(node, "restart_count", 0);
+        fit.recoveryStrategy = readOr<std::string>(node,"recovery_strategy","single_start");
 		fit.backend = readOr<std::string>(node, "backend", "cpu");
         fit.objective.mode = readOr<std::string>(node, "objective_mode", "log_legacy");
         fit.objective.currentUnit = readOr<std::string>(node, "objective_current_unit", "A");
@@ -402,7 +405,7 @@ namespace SST::Prototypes::JFM
         YAML::Node node(YAML::NodeType::Map);
         node["autoCalibrateGpuSimplexIterations"]=settings.autoCalibrateGpuSimplexIterations;
         node["fitMaxIterations"]=settings.fitMaxIterations;
-        node["fitMethod"]=settings.fitMethod;
+        node["fitMethod"]=settings.fitMethod; node["recoveryStrategy"]=settings.recoveryStrategy;
         node["fitReducedChiSquaredTolerance"]=settings.fitReducedChiSquaredTolerance;
         node["monteCarloMaxIterations"]=settings.monteCarloMaxIterations;
         node["monteCarloNoisePercent"]=settings.monteCarloNoisePercent;
@@ -427,6 +430,7 @@ namespace SST::Prototypes::JFM
         settings.autoCalibrateGpuSimplexIterations=readOr<bool>(node,"autoCalibrateGpuSimplexIterations",settings.autoCalibrateGpuSimplexIterations);
         settings.fitMaxIterations=readOr<int>(node,"fitMaxIterations",settings.fitMaxIterations);
         settings.fitMethod=readOr<std::string>(node,"fitMethod",settings.fitMethod);
+        settings.recoveryStrategy=readOr<std::string>(node,"recoveryStrategy",settings.recoveryStrategy);
         settings.fitReducedChiSquaredTolerance=readOr<double>(node,"fitReducedChiSquaredTolerance",settings.fitReducedChiSquaredTolerance);
         settings.monteCarloMaxIterations=readOr<int>(node,"monteCarloMaxIterations",settings.monteCarloMaxIterations);
         settings.monteCarloNoisePercent=readOr<double>(node,"monteCarloNoisePercent",settings.monteCarloNoisePercent);

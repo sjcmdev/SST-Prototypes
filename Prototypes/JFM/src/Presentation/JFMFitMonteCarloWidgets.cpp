@@ -32,6 +32,11 @@ namespace SST::Prototypes::JFM
             }
             sst::ui::widgets::EndCombo();
         }
+        if (sst::ui::widgets::BeginCombo("Recovery", settings.recoveryStrategy.c_str())) {
+            for (const auto* mode : {"single_start", "local2_v1", "hybrid_v1"})
+                if (ImGui::Selectable(mode,settings.recoveryStrategy==mode)) { settings.recoveryStrategy=mode; changed=true; }
+            sst::ui::widgets::EndCombo();
+        }
         if (sst::ui::widgets::BeginCombo("Objective", settings.objectiveMode.c_str(), 0, "Auto: all fitted currents > 0 use log_legacy; signed fit-range data use isc_shift.\nisc_shift: constant measured -I(V=0), propagated sigma, tangent linear below k*sigma.\nsigned_sigma: (model-data)/(sigma_rel*abs(data)+sigma_abs).\nlog_legacy is a unit-dependent regression reference, not statistical chi squared.")) {
             for (const auto *mode : {"auto", "isc_shift", "signed_sigma", "log_legacy"})
                 if (ImGui::Selectable(mode, settings.objectiveMode == mode)) { settings.objectiveMode = mode; changed = true; }

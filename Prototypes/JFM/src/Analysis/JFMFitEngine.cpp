@@ -266,7 +266,7 @@ namespace SST::Prototypes::JFM
         };
         SolverOutput Solve(const ModelSpec &model, const FitData &data, double temperature,
             ParameterArray start, const ParameterArray &fixed, const FreeMask &freeMask,
-            const JFMFitMonteCarloSettings &settings, int maxIterations, uint64_t seed = 0, int sample = 0, double perturb = 0)
+            const JFMFitMonteCarloSettings &settings, int maxIterations, uint64_t seed = 0, int sample = 0, double perturb = 0, JobContext* context = nullptr)
         {
             auto layout = Layout(model, temperature, start, fixed, freeMask, settings, static_cast<int>(data.voltage.size()));
             layout.objective = data.objective.objective; layout.shift = data.objective.shift;
@@ -274,6 +274,7 @@ namespace SST::Prototypes::JFM
             layout.switch_k = data.objective.switch_k;
             layout.point_sigma = data.sigma.data();
             GpuNmConfig config; config.max_iter = std::max(1, maxIterations); config.reduced_chi2_tol = -1;
+            config.recovery = settings.recoveryStrategy == "single_start" ? JfmRecovery::SingleStart : settings.recoveryStrategy == "local2_v1" ? JfmRecovery::Local2V1 : JfmRecovery::HybridV1;
             SolverOutput out;
             if (settings.preferGpu && JFMGpuAvailable() && layout.n_free > 0) {
                 GpuMonteCarloRequest request; request.model_type = model.gpuType; request.layout = layout;
@@ -287,13 +288,14 @@ namespace SST::Prototypes::JFM
                     const auto &r = gpu.results.front(); out.backend = "cuda";
                     std::copy_n(r.best_free_params, layout.n_free, out.outcome.result.p);
                     out.outcome.result.chi = r.objective_chi2; out.outcome.result.status = r.stop_status;
-                    out.outcome.result.iterations = r.iterations; out.outcome.lm_status = r.lm_status;
+                    out.outcome.result.iterations = r.iterations; out.outcome.lm_status = r.lm_status; out.outcome.restartCount = r.restartCount;
                     out.outcome.fallback = r.lm_fallback != 0; out.outcome.flat = r.flat_directions != 0;
                 }
             }
             if (out.backend == "cpu") {
             out.outcome = lm::fitSample(model.gpuType, layout, config, data.voltage.data(), data.current.data(),
-                static_cast<int>(data.voltage.size()), seed, sample, perturb, settings.fitMethod == "lm");
+                static_cast<int>(data.voltage.size()), seed, sample, perturb, settings.fitMethod == "lm",
+                context ? +[](void* p) { static_cast<JobContext*>(p)->ThrowIfCancellationRequested(); } : nullptr, context);
             }
             double full[8]; lm::full(layout, out.outcome.result.p, full);
             std::copy_n(full, ParameterCount, out.parameters.begin());
@@ -408,9 +410,12 @@ namespace SST::Prototypes::JFM
 	Result<JFMFitComputation> RunJFMSimplexFit(
 		const JFMCharacteristicRecord &characteristic,
 		const JFMFitMonteCarloSettings &settings,
-		bool useTunedStart)
+		bool useTunedStart, JobContext* context)
 	{
-		if (characteristic.data == nullptr || characteristic.data->voltage.empty())
+		if(settings.recoveryStrategy!="single_start" && settings.recoveryStrategy!="local2_v1" && settings.recoveryStrategy!="hybrid_v1")
+            return MakeError("Invalid recovery strategy.");
+        if (context) context->ThrowIfCancellationRequested();
+        if (characteristic.data == nullptr || characteristic.data->voltage.empty())
 			return MakeError("Characteristic data is unavailable.");
 		if (!characteristic.info.temperatureK)
 			return MakeError("Characteristic temperature is missing.");
@@ -432,7 +437,7 @@ namespace SST::Prototypes::JFM
         for (double voltage : data.voltage)
             if (!std::isfinite(Evaluate(*model, voltage, *characteristic.info.temperatureK, start)))
                 return MakeError("Model domain: invalid parameters or negative junction voltage with fractional alpha.");
-		const SolverOutput solved = Solve(*model, data, *characteristic.info.temperatureK, start, tuned, MonteCarloParameters(*model, settings), settings, settings.fitMaxIterations);
+		const SolverOutput solved = Solve(*model, data, *characteristic.info.temperatureK, start, tuned, MonteCarloParameters(*model, settings), settings, settings.fitMaxIterations, 0, 0, 0, context);
 
         if (!std::isfinite(solved.result.chi2_min)) return MakeError("Objective or model domain is non-finite; no fit was accepted.");
 		JFMFitComputation output;
@@ -452,6 +457,10 @@ namespace SST::Prototypes::JFM
         output.state.fitMethod = settings.fitMethod == "nm" ? "NM" : solved.outcome.fallback ? "LM→NM" : "LM";
         output.state.stopReason = solved.result.stop_reason;
         output.state.lmStatus = solved.outcome.lm_status;
+        output.state.restartCount = solved.outcome.restartCount;
+        output.state.recoveryStrategy = settings.recoveryStrategy;
+        if (output.state.restartCount) output.state.warnings.push_back(solved.outcome.result.status == 1
+            ? "Recovered after " + std::to_string(output.state.restartCount) + " restarts" : "Restart budget exhausted");
 		if (!solved.result.converged)
 			output.state.warnings.push_back("Fit stopped: " + solved.result.stop_reason);
 		for (std::string_view name : model->parameters)
@@ -502,6 +511,8 @@ namespace SST::Prototypes::JFM
 		const JFMFitMonteCarloSettings &settings, JobContext* context, std::optional<std::uint64_t> firstSampleId)
 	{
         if (context) context->ThrowIfCancellationRequested();
+        if(settings.recoveryStrategy!="single_start" && settings.recoveryStrategy!="local2_v1" && settings.recoveryStrategy!="hybrid_v1")
+            return MakeError("Invalid recovery strategy.");
 		if (characteristic.data == nullptr || !characteristic.info.temperatureK)
 			return MakeError("Characteristic data or temperature is unavailable.");
 		const ModelSpec *model = FindModel(fit.modelId);
@@ -511,6 +522,7 @@ namespace SST::Prototypes::JFM
 		ParameterArray fitValues = ParametersFrom(fit.parameters);
 		const FreeMask freeMask = MonteCarloParameters(*model, settings);
 		JFMFitMonteCarloSettings monteCarloSolverSettings = settings;
+        monteCarloSolverSettings.recoveryStrategy = fit.recoveryStrategy;
         monteCarloSolverSettings.preferGpu = false;
 		monteCarloSolverSettings.fitReducedChiSquaredTolerance = -1.0;
 
@@ -585,7 +597,7 @@ namespace SST::Prototypes::JFM
 				if (static_cast<std::size_t>(run)<retainedCurves) output.result.noisyCurrent[static_cast<std::size_t>(run)*output.result.voltage.size()+point] = noisyData.current[point];
 			}
 			ParameterArray start = prefitValues;
-            const SolverOutput solved = Solve(*model, noisyData, *characteristic.info.temperatureK, start, fitValues, freeMask, monteCarloSolverSettings, settings.monteCarloMaxIterations, settings.monteCarloSeed, static_cast<int>(firstSampleId.value_or(0)+run), settings.monteCarloStartPerturbationPercent);
+            const SolverOutput solved = Solve(*model, noisyData, *characteristic.info.temperatureK, start, fitValues, freeMask, monteCarloSolverSettings, settings.monteCarloMaxIterations, settings.monteCarloSeed, static_cast<int>(firstSampleId.value_or(0)+run), settings.monteCarloStartPerturbationPercent, context);
 			const double finalChiSquared = FinalMonteCarloChiSquared(*model, output.result.voltage, output.result.idealCurrent, *characteristic.info.temperatureK, solved.parameters, settings.monteCarloNoisePercent, noisyData);
 			JFMMonteCarloSample sample;
 			for (std::string_view name : model->parameters)
@@ -597,7 +609,7 @@ namespace SST::Prototypes::JFM
             sample.solverConverged = sample.accepted && solved.result.converged;
             sample.flatDirections = solved.outcome.flat;
             sample.fitMethod = settings.fitMethod == "nm" ? "NM" : solved.outcome.fallback ? "LM→NM" : "LM";
-            sample.lmStatus = solved.outcome.lm_status;
+            sample.lmStatus = solved.outcome.lm_status; sample.restartCount = solved.outcome.restartCount;
             sample.objectiveChiSquared = solved.result.chi2_min;
             const auto branches = ObjectiveSummary(noisyData, characteristic);
             sample.linearPoints = branches.linearPoints; sample.logPoints = branches.logPoints;
@@ -632,6 +644,7 @@ namespace SST::Prototypes::JFM
             request.layout.sigma_rel = source.objective.sigma_rel; request.layout.sigma_abs = source.objective.sigma_abs;
             request.layout.switch_k = source.objective.switch_k; request.sigma = output.result.currentSigma;
 			request.nm_config.max_iter = settings.monteCarloMaxIterations;
+            request.nm_config.recovery = monteCarloSolverSettings.recoveryStrategy == "single_start" ? JfmRecovery::SingleStart : monteCarloSolverSettings.recoveryStrategy == "local2_v1" ? JfmRecovery::Local2V1 : JfmRecovery::HybridV1;
 			request.nm_config.reduced_chi2_tol = monteCarloSolverSettings.fitReducedChiSquaredTolerance;
             const auto plan = gpuPlanMonteCarlo(request);
             const int chunkSize = plan.chunk_size;
@@ -684,7 +697,7 @@ namespace SST::Prototypes::JFM
                     sample.solverConverged = sample.accepted && gpuSample.solver_converged != 0;
                     sample.flatDirections = gpuSample.flat_directions != 0;
                     sample.fitMethod = settings.fitMethod == "nm" ? "NM" : gpuSample.lm_fallback ? "LM→NM" : "LM";
-                    sample.lmStatus = gpuSample.lm_status;
+                    sample.lmStatus = gpuSample.lm_status; sample.restartCount = gpuSample.restartCount;
                     sample.objectiveChiSquared = gpuSample.objective_chi2;
                     sample.linearPoints = gpuSample.linear_points; sample.logPoints = gpuSample.log_points;
                     sample.stopReason = !sample.accepted ? "non_finite" : lm::stopReason(gpuSample.stop_status, sample.flatDirections);

@@ -249,6 +249,7 @@ namespace SST::Prototypes::JFM
 			node["iterations"] = state.iterations;
 			node["converged"] = state.converged;
             node["lm_status"] = state.lmStatus;
+            node["restart_count"] = state.restartCount; node["recovery_strategy"]=state.recoveryStrategy;
             node["flat_directions"] = state.flatDirections;
             node["accepted"] = state.accepted;
             node["stop_reason"] = state.stopReason;
@@ -280,6 +281,8 @@ namespace SST::Prototypes::JFM
 			state.iterations = ReadOr<int>(node, "iterations", 0);
 			state.converged = ReadOr<bool>(node, "converged", false);
             state.lmStatus = ReadOr<int>(node, "lm_status", -1);
+            state.restartCount = ReadOr<int>(node, "restart_count", 0);
+            state.recoveryStrategy = ReadOr<std::string>(node,"recovery_strategy","single_start");
             state.flatDirections = ReadOr<bool>(node, "flat_directions", false);
             state.accepted = ReadOr<bool>(node, "accepted", state.converged);
             state.stopReason = ReadOr<std::string>(node, "stop_reason", "unknown");
@@ -503,6 +506,7 @@ namespace SST::Prototypes::JFM
                     sample.flatDirections = std::stoi(columns[chiIndex+9]) != 0;
                     sample.lmStatus = std::stoi(columns[chiIndex+10]);
                     sample.objectiveChiSquared = std::stod(columns[chiIndex+11]);
+                    if (columns.size()>chiIndex+14) sample.restartCount=std::stoi(columns[chiIndex+14]);
                     if (columns.size() > chiIndex+13) { sample.linearPoints=std::stoi(columns[chiIndex+12]); sample.logPoints=std::stoi(columns[chiIndex+13]); }
                 }
 				result.samples.push_back(std::move(sample));

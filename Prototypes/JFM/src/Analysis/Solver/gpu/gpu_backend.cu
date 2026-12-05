@@ -595,6 +595,7 @@ __global__ void sharedFitKernel(GpuModelType model, GpuParamLayout layout, GpuNm
     }
     out.converged = isfinite(out.chi2_min) && isfinite(fit.result.chi);
     out.solver_converged = out.converged && fit.result.status == 1 && !fit.flat;
+    out.restartCount = fit.restartCount;
     out.stop_status = fit.result.status; out.lm_status = fit.lm_status;
     out.lm_fallback = fit.fallback; out.flat_directions = fit.flat;
     out.iterations = fit.result.iterations; out.n_free = layout.n_free;

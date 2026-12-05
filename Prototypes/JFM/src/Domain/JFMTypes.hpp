@@ -179,8 +179,10 @@ namespace SST::Prototypes::JFM
         bool accepted = false;
         bool flatDirections = false;
         std::string fitMethod = "NM";
+        std::string recoveryStrategy = "single_start";
         std::string stopReason = "unknown";
         int lmStatus = -1;
+        int restartCount = 0;
 		std::string backend = "cpu";
 		std::vector<std::string> warnings;
 	};
@@ -225,6 +227,7 @@ namespace SST::Prototypes::JFM
         bool flatDirections = false;
         bool usedGpu = false;
         int lmStatus = -1;
+        int restartCount = 0;
         double objectiveChiSquared = 0.0;
         int linearPoints = 0;
         int logPoints = 0;

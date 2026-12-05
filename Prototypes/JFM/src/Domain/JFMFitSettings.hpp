@@ -35,6 +35,7 @@ namespace SST::Prototypes::JFM {
 	struct JFMFitMonteCarloSettings
 	{
 		std::string fitMethod = "lm";
+        std::string recoveryStrategy = "single_start";
         std::string objectiveMode = "auto";
         double objectiveSwitchK = 3.0;
         double sigmaAbsolute = 0.0; // Zero selects 1e-4 of the median absolute measured current.

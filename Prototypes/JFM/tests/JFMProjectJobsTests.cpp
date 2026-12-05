@@ -908,7 +908,7 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     JFMMonteCarloResult mc; mc.parameterNames = {"I0","A"}; mc.freeParameterCount = 2; mc.confidenceAvailable = false;
     JFMMonteCarloSample sample; sample.parameters = {1e-10,1.5}; sample.accepted = sample.converged = true;
     sample.solverConverged = false; sample.stopReason = "max_iter"; sample.fitMethod = "LMÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢NM";
-    sample.lmStatus = 0; sample.flatDirections = true; sample.objectiveChiSquared = .125; mc.samples.push_back(sample);
+    sample.lmStatus = 0; sample.restartCount=6; sample.flatDirections = true; sample.objectiveChiSquared = .125; mc.samples.push_back(sample);
     mc.voltage={0.,.1};mc.idealCurrent={-.03,.02};mc.currentSigma={.00123,.0006};mc.noisyCurrent={-.029,.021};
     snapshot.monteCarloResults.push_back({1,CreateRef<const JFMMonteCarloResult>(mc)});
     const auto bundle = root / "bundle.jfm";
@@ -931,6 +931,7 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     EXPECT_DOUBLE_EQ(opened->snapshot.project.characteristics[0].monteCarlo->objective.sigmaAbsolute,1e-5);
     EXPECT_FALSE(roundtrip.confidenceAvailable); ASSERT_EQ(roundtrip.samples.size(),1);
     EXPECT_TRUE(roundtrip.samples.front().accepted); EXPECT_FALSE(roundtrip.samples.front().solverConverged);
+    EXPECT_EQ(roundtrip.samples.front().restartCount,6);
     EXPECT_EQ(roundtrip.samples.front().stopReason,"max_iter");
     EXPECT_EQ(roundtrip.samples.front().fitMethod,"LMÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢NM"); EXPECT_EQ(roundtrip.samples.front().lmStatus,0);
     EXPECT_TRUE(roundtrip.samples.front().flatDirections); EXPECT_DOUBLE_EQ(roundtrip.samples.front().objectiveChiSquared,.125);

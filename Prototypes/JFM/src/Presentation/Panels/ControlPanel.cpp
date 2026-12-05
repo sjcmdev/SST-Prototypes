@@ -402,6 +402,10 @@ namespace SST::Prototypes::JFM
 		if (activeInfo.fit)
 		{
 			ImGui::Text("Fit: %s, reduced chi2 %.6g", activeInfo.fit->status.c_str(), activeInfo.fit->reducedChiSquared);
+            if (activeInfo.fit->restartCount) {
+                if (activeInfo.fit->stopReason=="converged" || activeInfo.fit->stopReason=="flat_direction") ImGui::Text("Recovered after %d restarts",activeInfo.fit->restartCount);
+                else ImGui::TextUnformatted("Restart budget exhausted");
+            }
             ImGui::Text("Method: %s | Stop: %s | Accepted: %s", activeInfo.fit->fitMethod.c_str(), activeInfo.fit->stopReason.c_str(), activeInfo.fit->accepted ? "yes" : "no");
             ImGui::Text("Converged: %s | Flat directions: %s", activeInfo.fit->converged ? "yes" : "no", activeInfo.fit->flatDirections ? "yes" : "no");
             const auto &o = activeInfo.fit->objective;
