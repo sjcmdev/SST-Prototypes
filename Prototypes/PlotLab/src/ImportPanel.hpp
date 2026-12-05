@@ -28,7 +28,7 @@ private:
     PreviewGeneration generations;
     std::uint64_t generation=0;
     bool recursive=false;
-    int focused=0;
+    int focused=0,selectedFolderFile=0;
     pl::ImportPlacement placement;
     pl::Id refreshSheet=0,refreshSource=0;
     bool replaceLocal=false,acceptGrid=false;

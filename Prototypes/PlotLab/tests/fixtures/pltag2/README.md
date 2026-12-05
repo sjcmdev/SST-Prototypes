@@ -1,0 +1,1 @@
+Fixtures copied byte for byte from the read-only owner data. manifest.json records provenance and SHA-256. HZB is from the existing UI-test copy; no HZB source was found inside Analiza-Danych. YAML rules in tests are explicit test configurations, not discovered owner files.

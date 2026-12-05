@@ -104,7 +104,12 @@ class WorksheetSession:
         return self._session.import_preview([str(p) for p in paths], recipe, wait)
 
     def import_validate(self, paths, recipe, *, wait=True):
-        """Prepare every selected file; failures prevent the entire batch commit."""
+        """Validate complete files. Folders recurse, inherit tags.yaml and retain their tree.
+
+        Invalid data files stay in the report while valid folder sources can commit;
+        invalid tags.yaml cancels the whole transaction. Repeating a folder updates
+        changed sources and preserves manual tags. One commit is one Undo.
+        """
         return self._session.import_validate([str(p) for p in paths], recipe, wait)
 
     def execute(self, request):

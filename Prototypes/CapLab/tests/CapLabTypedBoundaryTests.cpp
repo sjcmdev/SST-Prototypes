@@ -184,6 +184,7 @@ TEST(CapLabTypedBoundary, UnknownProjectSampleAndSweepFieldsSurviveFrozenProject
     ASSERT_FALSE(encoded["sweeps"].empty());
     encoded["sweeps"][0]["future_sweep_field"]=unknown;
     const auto project=ProjectFromJson(encoded);
+    encoded["engine"]["version"]=pl::Project::formatVersion;
     EXPECT_EQ(ProjectJson(project),encoded);
     EXPECT_EQ(ProjectJson(CloneProject(project)),encoded);
     EXPECT_EQ(ProjectJson(Parse(Serialize(project))),encoded);

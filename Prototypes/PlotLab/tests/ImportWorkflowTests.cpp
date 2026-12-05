@@ -55,7 +55,7 @@ TEST_F(ImportWorkflowTest, CancellationBeforePublicationPublishesNothing) {
 TEST_F(ImportWorkflowTest, StaleProjectDuringCommitPublishesNothing) {
     auto p=preview({file("first.csv"),file("second.csv")});doc.CommitImport(p);doc.Create(doc.project->root(),0,"Unrelated edit");auto count=doc.project->objects().size();auto r=doc.WaitImport();EXPECT_EQ(doc.project->objects().size(),count);EXPECT_EQ(r->items[0].worksheet,0u);ASSERT_FALSE(r->items[0].diagnostics.empty());
 }
-TEST_F(ImportWorkflowTest, HzbSixteenFilesAllValuesMetadataAndOneWorkbook) {
+TEST_F(ImportWorkflowTest, HzbSixteenFilesAllValuesMetadataAndFolderTree) {
     const auto fixture=std::filesystem::path(std::getenv("SST_JFM_GUI_HZB")?std::getenv("SST_JFM_GUI_HZB"):"D:/SJCM/01_SemiconductorStudio/tools/ui-test/testdata/jfm/HZB");
     ASSERT_TRUE(std::filesystem::is_directory(fixture));recipe=pl::hzbImportRecipe();auto p=preview({fixture},true);ASSERT_EQ(p->items.size(),16u);
     std::set<int> temperatures;std::size_t cells=0;
@@ -67,9 +67,9 @@ TEST_F(ImportWorkflowTest, HzbSixteenFilesAllValuesMetadataAndOneWorkbook) {
         double extra;EXPECT_FALSE(bool(source>>extra));
     }
     EXPECT_EQ(cells,14448u);EXPECT_EQ(temperatures,(std::set<int>{181,191,201,209,217,227,237,247,257,267,277,286,296,306,321,330}));
-    doc.CommitImport(p);auto r=doc.WaitImport();ASSERT_NE(r->items[0].workbook,0u);const auto book=r->items[0].workbook;EXPECT_EQ(doc.project->children(book).size(),16u);EXPECT_EQ(doc.project->children(doc.project->root()).size(),1u);EXPECT_EQ(undo->GetUndoDepth(),1u);
-    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->objects().size(),1u);ASSERT_TRUE(undo->Redo());EXPECT_EQ(doc.project->children(book).size(),16u);
-    const auto projectFile=folder/"hzb.plotlab";doc.Save(projectFile);doc.Open(projectFile);EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(r->items[0].worksheet).data).importLinks.front().metadata,p->items[0].plan->table->metadata);EXPECT_EQ(doc.ImportRecipeHistory().size(),1u);
+    doc.CommitImport(p);auto r=doc.WaitImport();ASSERT_NE(r->items[0].workbook,0u);const auto book=r->items[0].workbook;const auto importedFolder=doc.project->object(book).parent;EXPECT_EQ(doc.project->children(book).size(),1u);EXPECT_EQ(doc.project->children(importedFolder).size(),16u);EXPECT_EQ(doc.project->children(doc.project->root()).size(),1u);EXPECT_EQ(undo->GetUndoDepth(),1u);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->objects().size(),1u);ASSERT_TRUE(undo->Redo());EXPECT_EQ(doc.project->children(importedFolder).size(),16u);
+    const auto projectFile=folder/"hzb.plotlab";doc.Save(projectFile);doc.Open(projectFile);auto expected=p->items[0].plan->table->metadata;for(auto& field:expected){const auto* definition=pl::tagDefinition(*doc.project,field.name);ASSERT_NE(definition,nullptr);field.definition=definition->id;}EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(r->items[0].worksheet).data).importLinks.front().metadata,expected);EXPECT_EQ(doc.ImportRecipeHistory().size(),1u);
 }
 TEST_F(ImportWorkflowTest, ProfileRoundTripKeepsVersionRulesResolutionsAndUnknownUnits) {
     auto r=pl::hzbImportRecipe();r.name="User HZB";r.version="7";r.resolutions.push_back({"sample.dat","temperature","hzb.temperature","Reviewed filename",{}});

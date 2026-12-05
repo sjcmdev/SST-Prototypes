@@ -163,7 +163,7 @@ project "PlotLabTests"
         _SST_ROOT .. "/Prototypes/PlotLab/src/PlotTypesPanel.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/PlotWorkflow.cpp",
         _SST_ROOT .. "/Prototypes/PlotLab/src/PlotWorkflowPersistence.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/PlotWorkflowPython.cpp",
         _SST_ROOT .. "/Prototypes/PlotLab/src/PlotWorkflowPanel.cpp" }
-    files { _SST_ROOT .. "/Prototypes/PlotLab/src/ImportWorkflow.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/ImportPanel.cpp",
+    files { _SST_ROOT .. "/Prototypes/PlotLab/src/FolderImport.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/ImportWorkflow.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/ImportPanel.cpp",
         _SST_ROOT .. "/Prototypes/PlotLab/src/PlotLabDocument.cpp",
         _SST_ROOT .. "/Prototypes/PlotLab/src/PlotPythonHistory.cpp",
         _SST_ROOT .. "/Prototypes/PlotLab/src/WorksheetRuntime.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/WorksheetPythonUi.cpp",

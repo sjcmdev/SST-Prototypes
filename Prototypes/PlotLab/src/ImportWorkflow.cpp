@@ -1,4 +1,5 @@
 #include "ImportWorkflow.hpp"
+#include "FolderImport.hpp"
 #include "PlotLabDocument.hpp"
 #include "Core/JobSystem/JobContext.hpp"
 #include "Core/IO/ImportPreview.hpp"
@@ -47,18 +48,23 @@ JobId Document::ImportCommand(ImportRequest request) {
 JobId Document::StartImport(ImportRequest request) {
     if(importRun && importRun->result->running)throw std::invalid_argument("An import is running; cancel it before starting another");
     if(request.paths.empty())throw std::invalid_argument("Select at least one import source");
-    for(auto& path:request.paths)path=std::filesystem::absolute(path).lexically_normal();
+    for(auto& path:request.paths){path=std::filesystem::absolute(path).lexically_normal();if(std::filesystem::is_directory(path) && std::find(request.folderRoots.begin(),request.folderRoots.end(),path)==request.folderRoots.end())request.folderRoots.push_back(path);}
+    for(auto& root:request.folderRoots)root=std::filesystem::absolute(root).lexically_normal();
+    auto roots=std::move(request.folderRoots);request.folderRoots.clear();
+    std::sort(roots.begin(),roots.end(),[](const auto& a,const auto& b){return a.native().size()<b.native().size();});
+    for(auto& root:roots)if(std::none_of(request.folderRoots.begin(),request.folderRoots.end(),[&](const auto& parent){auto relative=root.lexically_relative(parent);return !relative.empty() && *relative.begin()!="..";}))request.folderRoots.push_back(std::move(root));
+    if(!request.folderRoots.empty())request.recursive=true;
     if(auto known=importRecipes.find(pl::importRecipeFingerprint(request.recipe));known!=importRecipes.end() && !(*known->second==request.recipe))throw std::invalid_argument("Import recipe fingerprint collision");
     if(request.publish && (request.previewProject!=project->id() || request.previewRevision!=project->revision()))throw std::invalid_argument("Project changed since preview; preview again");
     for(const auto& plan:request.accepted)if(!plan || !(plan->recipe==request.recipe) || std::find(request.paths.begin(),request.paths.end(),std::filesystem::u8path(plan->path))==request.paths.end())throw std::invalid_argument("Preview settings changed; preview again");
     if(!dataJobs){dataJobs=CreateRef<JobSystem>(bus,1);ownsDataJobs=true;}
     importRun=std::make_shared<ImportRun>();importRun->request=std::move(request);importRun->base=project;importRun->revision=project->revision();
-    auto result=std::make_shared<ImportResult>();result->total=importRun->request.paths.size();result->project=project->id();result->revision=project->revision();result->generation=importRun->request.generation;result->placement=importRun->request.placement;result->refreshWorksheet=importRun->request.refreshWorksheet;result->refreshSource=importRun->request.refreshSource;importRun->result=std::move(result);
+    auto result=std::make_shared<ImportResult>();result->total=importRun->request.paths.size();result->project=project->id();result->revision=project->revision();result->generation=importRun->request.generation;result->folderRoots=importRun->request.folderRoots;result->placement=importRun->request.placement;result->refreshWorksheet=importRun->request.refreshWorksheet;result->refreshSource=importRun->request.refreshSource;importRun->result=std::move(result);
     StartImportItem();return importRun->result->job;
 }
 void Document::StartImportItem() {
-    auto& run=*importRun;auto worker=CreateRef<ImportWorker>();worker->request=run.request;worker->parentStop=importStop;
-    worker->trusted=ImportRecipeTrusted(run.request.recipe);if(worker->trusted)worker->hooks=PythonImportHooks(run.request.recipe);if(run.request.publish || run.request.validate)worker->snapshot=project->operationSnapshot();
+    auto& run=*importRun;auto worker=FolderImportWorker(run.request);worker->request=run.request;worker->parentStop=importStop;
+    worker->trusted=ImportRecipeTrusted(run.request.recipe);if(worker->trusted)worker->hooks=PythonImportHooks(run.request.recipe);worker->snapshot=project->operationSnapshot();
     run.worker=worker;run.current=importContext?importContext->SubmitJob(worker):dataJobs->Submit(worker);
     if(!run.current)throw std::runtime_error("Could not submit import job");
     auto result=std::make_shared<ImportResult>(*run.result);result->job=run.current;run.result=std::move(result);
@@ -73,8 +79,19 @@ std::shared_ptr<const ImportResult> Document::PollImport() {
     const bool stale=project!=run.base || project->revision()!=run.revision;
     if(result->items.empty())result->items.emplace_back();
     if(status->status!=JobStatus::Completed || result->cancelled || stale) {
+        for(auto& item:result->items){item.workbook=0;item.worksheet=0;}
         result->items.front().diagnostics.push_back({result->cancelled?pl::ImportError::Cancelled:pl::ImportError::Conflict,stale?"Project changed during import; preview again":status->errorMessage.empty()?"Import cancelled":status->errorMessage});
-    } else if(run.worker->operation && !run.worker->operation->empty())try {
+    } else if(!run.worker->operations.empty())try {
+        for(const auto& item:result->items)if(item.worksheet && item.plan && !pl::importSourceUnchanged(*item.plan))throw std::invalid_argument("Source/config changed before publication; preview again");
+        project->acceptScriptSnapshot(*run.worker->snapshot);
+        auto group=undo->ScopedGroup("Import folder");const auto automatic=project->autoRecompute();project->setAutoRecompute(false);
+        try{for(auto& operation:run.worker->operations)Execute(std::move(operation));auto committed=group.Commit();if(!committed)throw std::runtime_error(committed.Error().technicalDetails);}
+        catch(...){(void)group.Cancel();project->setAutoRecompute(automatic);throw;}
+        project->setAutoRecompute(automatic);
+        const auto fingerprint=pl::importRecipeFingerprint(run.request.recipe);
+        if(!importRecipes.contains(fingerprint)){importRecipes.emplace(fingerprint,std::make_shared<const pl::ImportRecipe>(run.request.recipe));importPresetsDirty=true;}
+    } catch(const std::exception& e){for(auto& item:result->items){item.workbook=item.worksheet=0;}result->items.front().diagnostics.push_back({pl::ImportError::Conflict,e.what()});}
+    else if(run.worker->operation && !run.worker->operation->empty())try {
         for(const auto& item:result->items)if(item.plan && !pl::importSourceUnchanged(*item.plan))throw std::invalid_argument("Source changed before publication; refresh preview");
         project->acceptOperationSnapshot(*run.worker->snapshot);Execute(std::move(*run.worker->operation));
         const auto fingerprint=pl::importRecipeFingerprint(run.request.recipe);
@@ -82,8 +99,8 @@ std::shared_ptr<const ImportResult> Document::PollImport() {
         if(run.request.recipe.name!=pl::hzbImportRecipe().name && !importPresets.contains(run.request.recipe.name)){importPresets.emplace(run.request.recipe.name,run.request.recipe);importPresetsDirty=true;}
     } catch(const std::exception& e){result->items.front().diagnostics.push_back({pl::ImportError::Conflict,e.what()});}
     const bool failed=result->cancelled || stale || std::any_of(result->items.begin(),result->items.end(),[](const auto& item){return !item.plan || !item.plan->ready() || !item.diagnostics.empty();});
-    if(failed)for(auto& item:result->items){item.workbook=0;item.worksheet=0;}
-    result->validated=!failed && std::all_of(result->items.begin(),result->items.end(),[](const auto& item){return item.plan->fullyValidated;});
+    if(failed && result->folderRoots.empty())for(auto& item:result->items){item.workbook=0;item.worksheet=0;}
+    result->validated=(!failed || (!result->folderRoots.empty() && !result->cancelled && !stale && std::any_of(result->items.begin(),result->items.end(),[](const auto& item){return item.plan && item.plan->ready() && item.plan->fullyValidated && item.diagnostics.empty();}))) && std::all_of(result->items.begin(),result->items.end(),[](const auto& item){return item.plan && (item.plan->fullyValidated || !item.plan->ready());});
     result->running=false;run.worker.reset();run.request={};run.base.reset();run.result=std::move(result);return run.result;
 }
 void Document::CancelImport() {
@@ -94,7 +111,7 @@ void Document::WaitImportItem() {
 }
 JobId Document::CommitImport(std::shared_ptr<const ImportResult> preview,bool replaceLocal,bool acceptGrid,bool asNew) {
     if(!preview || preview->running || preview->cancelled || preview->items.size()!=preview->total)throw std::invalid_argument("Wait for a complete preview before Import");
-    ImportRequest request;request.publish=true;request.previewRevision=preview->revision;request.previewProject=preview->project;
+    ImportRequest request;request.folderRoots=preview->folderRoots;request.publish=true;request.previewRevision=preview->revision;request.previewProject=preview->project;
     if(!asNew){request.placement=preview->placement;request.refreshWorksheet=preview->refreshWorksheet;request.refreshSource=preview->refreshSource;}
     request.replaceLocal=replaceLocal;request.acceptGrid=acceptGrid;
     for(const auto& item:preview->items) {

@@ -88,9 +88,9 @@ inline ImportSourceDiff ReplaceMeasurement(Project &p, pl::Id id, const ImportDa
     auto object=p.engine->object(id);
     auto &sheet=std::get<pl::Worksheet>(object.data);
     auto fields=imported.metadataFields;
-    for(const auto& field:sheet.importMetadata)
+    for(const auto& field:object.tags)
         if(std::none_of(fields.begin(),fields.end(),[&](const auto& fresh){return fresh.name==field.name;}))fields.push_back(field);
-    sheet.importMetadata=std::move(fields);
+    object.tags=std::move(fields);
     const bool gridChanged=old.metadata.at("source_rows")!=m.at("source_rows") || *old.columns.at(0)!=*imported.columns.at(0);
     diff.changes.gridChanged=gridChanged;
     if (gridChanged) {
