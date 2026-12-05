@@ -1049,6 +1049,29 @@ for mode in ("signed_sigma","isc_shift"):
     assert r["objective"]["mode"]==mode and r["objective"]["sigma_abs_A"]==1e-5, r
     json.dumps(r,allow_nan=False)
 json.dumps(mc,allow_nan=False)
+# Native MC uses the same command/job implementation and returns typed quality and NumPy bulk data.
+import numpy as np
+settings=sst_jfm.FitSettings()
+settings.samples=8; settings.save_samples=False; settings.prefer_gpu=False
+settings.objective="signed_sigma";settings.sigma_abs_A=1e-8
+settings.mc_iterations=40;settings.recovery="hybrid_v1"
+native=sst_jfm.fit_native(np.asarray(q["voltage_V"]),np.asarray(q["current_A"]),300.,"SD-0",dict(I0=1e-10,A=1.5),settings)
+assert native.job_id>0
+native_mc=native.monte_carlo
+assert len(native_mc.uncertainty)==2
+assert all(quality.draws==8 and quality.finite_count==8 for quality in native_mc.uncertainty)
+matrix=native_mc.parameters
+assert isinstance(matrix,np.ndarray) and matrix.shape==(8,2) and matrix.dtype==np.float64 and not matrix.flags.writeable
+saved_matrix=matrix.copy()
+del native_mc,native
+import gc;gc.collect()
+np.testing.assert_array_equal(matrix,saved_matrix)
+try:
+    sst_jfm.fit_native(np.array([.1]),np.array([.1,.2]),300.,"SD-0",dict(I0=1e-10,A=1.5),settings)
+    raise AssertionError("mismatched arrays accepted")
+except ValueError as error:
+    assert "jfm.fit.validation" in str(error)
+
 import pathlib, tempfile
 with tempfile.TemporaryDirectory(prefix="jfm-speed1-") as folder:
     stored=timed_fit(dict(q,samples=2,save_samples=True,output_directory=folder,

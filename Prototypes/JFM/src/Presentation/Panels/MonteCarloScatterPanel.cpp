@@ -2,6 +2,7 @@
 
 #include "Presentation/Panels/MonteCarloScatterPanel.hpp"
 #include "IO/JFMPlotExport.hpp"
+#include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMCampaignJobs.hpp"
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include "Presentation/JFMPlotWidgets.hpp"
@@ -407,12 +408,8 @@ namespace SST::Prototypes::JFM
 		output << std::setprecision(17);
 		if (uncertaintyOnly)
 		{
-			output << "x\ty\tmean_x\tmean_y\tstd_x\tstd_y\tcovariance_xy\n";
-			output << result->parameterNames[xParameter] << '\t' << result->parameterNames[yParameter] << '\t'
-				<< statistics->meanX << '\t' << statistics->meanY << '\t'
-				<< std::sqrt(std::max(0.0, statistics->covarianceXX)) << '\t'
-				<< std::sqrt(std::max(0.0, statistics->covarianceYY)) << '\t'
-				<< statistics->covarianceXY << '\n';
+            output.close();
+            return bool(ExportJFMUncertaintyTsv(path,*result));
 		}
 		else
 		{
@@ -758,6 +755,7 @@ namespace SST::Prototypes::JFM
         ImGui::SameLine();if(ImGui::Button("Duplicate view"))Request({WindowAction::Duplicate,GetId()});
         if(run.kind==2) {
             ImGui::Text("Finite accepted samples: %d / %d",run.acceptedCount,run.sampleCount);
+            if(run.result)RenderJFMUncertainty(*run.result);
             ImGui::TextUnformatted("Interval calibration: unknown");return;
         }
         if(run.summaryOnly) {ImGui::TextUnformatted("Summary-only Run: samples were not retained.");return;}
@@ -787,7 +785,10 @@ namespace SST::Prototypes::JFM
             if(run.curves.singleIteration)w::Int("Iteration",&run.curves.iteration,1,0,std::max(0,run.sampleCount-1));
             PopulateJFMMonteCarloCurves(*run.document,run.result,info,run.curves,m_RunCurveCache);
             (void)RenderStoredPlotDocument(*run.document);
-        } else (void)RenderJFMCovariancePlot(*run.result,run.scatter,"run-scatter",std::max(160.f,ImGui::GetContentRegionAvail().y),*run.document,&info);
+        } else {
+            RenderJFMUncertainty(*run.result,&info);
+            (void)RenderJFMCovariancePlot(*run.result,run.scatter,"run-scatter",std::max(160.f,ImGui::GetContentRegionAvail().y),*run.document,&info);
+        }
     }
     void MonteCarloScatterPanel::RenderContent() {
         if(!m_Store) {ImGui::TextDisabled("Workspace unavailable");return;}

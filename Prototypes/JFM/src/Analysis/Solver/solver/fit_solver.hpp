@@ -92,6 +92,15 @@ JFM_HD inline void keepBetter(FitOutcome& out, const Result& candidate, int n) {
     out.result.iterations=work;
 }
 
+JFM_HD inline bool nonlinearShuntDisabled(const GpuParamLayout& l, const double* p) {
+    bool alphaLower = false, shuntUpper = false;
+    for (int j=0;j<l.n_free;++j) {
+        if (l.free_to_total[j]==4) alphaLower = p[j]<=l.min_bounds[j]+fabs(l.min_bounds[j])*1e-12;
+        if (l.free_to_total[j]==5) shuntUpper = p[j]>=l.max_bounds[j]-fabs(l.max_bounds[j])*1e-12;
+    }
+    return alphaLower && shuntUpper;
+}
+
 JFM_HD inline FitOutcome finishSample(FitOutcome out, GpuModelType model, const GpuParamLayout& l,
     GpuNmConfig config, const double* v, const double* y, int count,
     uint64_t seed, int sample, double perturbPercent, bool useLm,
@@ -108,10 +117,12 @@ JFM_HD inline FitOutcome finishSample(FitOutcome out, GpuModelType model, const 
             out.result.iterations = work + nm.iterations + polish.iterations;
         } else out.result.iterations += work;
     }
-    if (l.n_free>0 && out.result.status!=1 && config.recovery!=JfmRecovery::SingleStart) {
+    // Keep the full recovery budget even if a local start revives the disabled branch.
+    const bool disabledShunt = nonlinearShuntDisabled(l, out.result.p);
+    if (l.n_free>0 && (out.result.status!=1 || disabledShunt) && config.recovery!=JfmRecovery::SingleStart) {
         const int limit=config.recovery==JfmRecovery::Local2V1?2:6;
         for (int restart=0;restart<limit;++restart) {
-            if (restart==2 && out.result.status==1) break;
+            if (restart==2 && out.result.status==1 && !disabledShunt) break;
 #if !defined(__CUDA_ARCH__)
             if (checkpoint) checkpoint(context);
 #endif

@@ -5,6 +5,7 @@
 #include "IO/JFMProjectBundleSerializer.hpp"
 #include <sst/plotlab/host/PlotColours.hpp>
 #include "Analysis/JFMFitEngine.hpp"
+#include "Analysis/JFMMonteCarloStatistics.hpp"
 
 #include "Core/IO/TextFileIO.hpp"
 #include "IO/JFMProjectYamlSerializer.hpp"
@@ -538,6 +539,7 @@ namespace SST::Prototypes::JFM
 				}
 				result.noisyCurrent.push_back(std::stod(columns[3]));
 			}
+            result.uncertainty=CalculateJFMUncertainty(result);
 			return result;
 		}
 
@@ -725,6 +727,7 @@ namespace SST::Prototypes::JFM
                 if (result) {
                     result->freeParameterCount = ReadOr<int>(files, "free_parameter_count", result->freeParameterCount);
                     result->confidenceAvailable = ReadOr<bool>(files, "confidence_available", info.monteCarlo ? info.monteCarlo->noisePercent > 0.0 : result->confidenceAvailable);
+                    result->uncertainty=CalculateJFMUncertainty(*result);
                     snapshot.monteCarloResults.push_back(JFMMonteCarloBundleRecord{id, CreateRef<const JFMMonteCarloResult>(std::move(result).Value())});
                 }
 				else

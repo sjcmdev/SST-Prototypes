@@ -2,6 +2,7 @@
 #include "Core/JobSystem/ParallelFor.hpp"
 
 #include "Analysis/JFMFitEngine.hpp"
+#include "Analysis/JFMMonteCarloStatistics.hpp"
 
 #include "gpu/gpu_backend.hpp"
 #include <sst/math/nelder_mead.hpp>
@@ -562,6 +563,13 @@ namespace SST::Prototypes::JFM
         output.result.confidenceAvailable = settings.monteCarloNoisePercent > 0.0 || source.objective.sigma_abs > 0;
         output.result.voltage = source.voltage;
 		output.result.idealCurrent = EvaluateCurve(*model, output.result.voltage, *characteristic.info.temperatureK, fitValues);
+        for (auto name:model->parameters) {
+            const auto k=IndexOf(name);
+            const auto bounds=ParameterSettingIncludingValue(settings,k,freeMask[k] ? prefitValues[k] : fitValues[k]);
+            output.result.parameterLowerBounds.push_back(bounds.minimum);
+            output.result.parameterUpperBounds.push_back(bounds.maximum);
+            output.result.parameterFree.push_back(freeMask[k]);
+        }
         for (double current : output.result.idealCurrent)
             if (!std::isfinite(current) || (source.objective.objective == JfmObjective::LogLegacy && (!(current > 0.0) || current == 1.0)))
                 return MakeError("Model domain: non-finite or non-positive current (possibly negative junction voltage with fractional alpha). Choose a positive fit range and valid parameters.");
@@ -625,6 +633,7 @@ namespace SST::Prototypes::JFM
                 output.state.acceptedCount+=sample.accepted ? 1 : 0;
             }
             output.state.status="completed";
+            output.result.uncertainty=CalculateJFMUncertainty(output.result);
             attachCurvesToResult();
         };
 		std::string gpuMessage;

@@ -3,12 +3,27 @@
 #include <memory>
 #include "IO/JFMPlotExport.hpp"
 #include <filesystem>
+#include "Domain/JFMTypes.hpp"
+#include "App/JFMUserSettings.hpp"
+#include "Core/Diagnostics/StructuredError.hpp"
 namespace SST { struct PlotExportRequest; }
 namespace sst::plotlab { struct GraphSnapshot; }
 
 namespace SST::Prototypes::JFM
 {
     class JFMWorkspaceStore;
+    struct JFMHeadlessFitResult {
+        JFMFitState fit;
+        JFMMonteCarloState monteCarlo;
+        Ref<const JFMMonteCarloResult> samples;
+        ProjectHandle project = InvalidProjectHandle;
+        CharacteristicId characteristic = InvalidCharacteristicId;
+        JobId job = 0, exportJob = 0;
+        bool exportOk = true;
+        std::optional<StructuredError> error, saveError, exportError;
+    };
+    Result<JFMHeadlessFitResult> RunJFMTypedFit(JFMCharacteristicRecord record, const JFMFitMonteCarloSettings& settings,
+        const Path& outputDirectory = {}, const Path& exportDirectory = {});
     // JSON adapters are private to the Python boundary and its contract tests.
     nlohmann::json RunJFMFitRequest(const nlohmann::json &request);
     nlohmann::json RunJFMCampaignRequest(const nlohmann::json &request);

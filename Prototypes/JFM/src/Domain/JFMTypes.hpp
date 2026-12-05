@@ -233,12 +233,28 @@ namespace SST::Prototypes::JFM
         int logPoints = 0;
     };
 
+    enum class JFMUncertaintyQuality { Ok, Boundary, Multimodal, Weak };
+
+    struct JFMParameterUncertainty
+    {
+        std::size_t sampleCount = 0, finiteCount = 0;
+        std::size_t lowerBoundCount = 0, upperBoundCount = 0, nonStationaryCount = 0;
+        JFMUncertaintyQuality quality = JFMUncertaintyQuality::Weak;
+        bool conductance = false; // Rsh/Rsh2 summaries use G=1/R, with physical lower bound zero.
+        double mean = 0.0, standardDeviation = 0.0;
+        std::array<double, 5> quantiles{}; // Empirical p2.5, p16, p50, p84, p97.5; not calibrated CI.
+        std::optional<double> resistanceLowerLimit; // 1 / G(p97.5), an empirical one-sided spread limit.
+    };
+
     struct JFMMonteCarloResult
 	{
 		std::vector<std::string> parameterNames;
 		int freeParameterCount = 0;
 		bool confidenceAvailable = true;
 		std::vector<JFMMonteCarloSample> samples;
+        std::vector<double> parameterLowerBounds, parameterUpperBounds;
+        std::vector<bool> parameterFree;
+        std::vector<JFMParameterUncertainty> uncertainty;
 		std::vector<double> voltage;
 		std::vector<double> idealCurrent;
         std::vector<double> currentSigma;

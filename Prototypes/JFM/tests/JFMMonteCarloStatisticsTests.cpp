@@ -1,9 +1,73 @@
 #include <gtest/gtest.h>
 
 #include "Analysis/JFMMonteCarloStatistics.hpp"
+#include "IO/JFMMonteCarloStorage.hpp"
+#include "IO/JFMCampaignJobs.hpp"
+#include <limits>
+#include <fstream>
 
 namespace SST::Prototypes::JFM
 {
+    TEST(JFMMonteCarloStatisticsTests, QualityPreservesDrawsMomentsQuantilesAndBoundCounts) {
+        JFMMonteCarloResult r;r.parameterNames={"A","Rsh","Rsh2"};
+        r.parameterLowerBounds={0,1,1};r.parameterUpperBounds={10,1e15,1e15};r.parameterFree={true,true,false};
+        for(int i=0;i<5;++i){JFMMonteCarloSample s;s.converged=s.accepted=s.solverConverged=true;s.parameters={double(i),i==0?1e15:100.,1e15};r.samples.push_back(s);}
+        r.samples.back().solverConverged=false;
+        const auto q=CalculateJFMUncertainty(r);ASSERT_EQ(q.size(),3);
+        EXPECT_EQ(q[0].sampleCount,5);EXPECT_EQ(q[0].finiteCount,5);EXPECT_EQ(q[0].nonStationaryCount,1);
+        EXPECT_EQ(q[0].lowerBoundCount,1);EXPECT_EQ(q[0].quality,JFMUncertaintyQuality::Weak);
+        EXPECT_NEAR(q[0].standardDeviation,std::sqrt(2.5),1e-14);EXPECT_DOUBLE_EQ(q[0].quantiles[2],2);
+        EXPECT_NEAR(q[0].quantiles[0],.1,1e-14);EXPECT_NEAR(q[0].quantiles[4],3.9,1e-14);
+        EXPECT_TRUE(q[1].conductance);EXPECT_EQ(q[1].upperBoundCount,1);ASSERT_TRUE(q[1].resistanceLowerLimit);
+        EXPECT_NEAR(*q[1].resistanceLowerLimit,100.,1e-12);EXPECT_EQ(q[2].upperBoundCount,0);
+        EXPECT_EQ(r.samples.size(),5);
+        r.samples.back().parameters[0]=std::numeric_limits<double>::quiet_NaN();
+        const auto invalid=CalculateJFMUncertainty(r);EXPECT_EQ(invalid[0].sampleCount,5);EXPECT_EQ(invalid[0].finiteCount,4);EXPECT_EQ(invalid[0].quality,JFMUncertaintyQuality::Weak);
+        EXPECT_TRUE(std::isnan(invalid[0].standardDeviation));EXPECT_TRUE(std::isnan(invalid[0].quantiles[2]));
+    }
+
+    TEST(JFMMonteCarloStatisticsTests, QualityDistinguishesInteriorBoundarySeparatedModesAndLegacy) {
+        JFMMonteCarloResult r;r.parameterNames={"A"};r.parameterLowerBounds={0};r.parameterUpperBounds={20};r.parameterFree={true};
+        for(int i=0;i<40;++i){JFMMonteCarloSample s;s.converged=s.accepted=s.solverConverged=true;s.parameters={1.+i*.1};r.samples.push_back(s);}
+        EXPECT_EQ(CalculateJFMUncertainty(r)[0].quality,JFMUncertaintyQuality::Ok);
+        r.samples[0].parameters[0]=0;EXPECT_EQ(CalculateJFMUncertainty(r)[0].quality,JFMUncertaintyQuality::Boundary);
+        for(int i=0;i<40;++i)r.samples[i].parameters[0]=i<20?1.:10.;
+        EXPECT_EQ(CalculateJFMUncertainty(r)[0].quality,JFMUncertaintyQuality::Multimodal);
+        r.confidenceAvailable=false;EXPECT_EQ(CalculateJFMUncertainty(r)[0].quality,JFMUncertaintyQuality::Weak);
+        r.confidenceAvailable=true;r.parameterLowerBounds.clear();EXPECT_EQ(CalculateJFMUncertainty(r)[0].quality,JFMUncertaintyQuality::Weak);
+    }
+
+    TEST(JFMMonteCarloStatisticsTests, MixedLegacyCampaignChunksKeepEveryDrawAndMarkUnknownBoundsWeak) {
+        JFMMonteCarloResult r;r.parameterNames={"A"};r.parameterLowerBounds={0};r.parameterUpperBounds={20};r.parameterFree={true};
+        r.voltage={.1};r.idealCurrent={.01};r.noiseSeed=42;r.noiseAmplitude={.001};r.freeParameterCount=1;
+        for(double value:{1.,2.}){JFMMonteCarloSample s;s.parameters={value};s.converged=s.accepted=s.solverConverged=true;r.samples.push_back(s);}
+        const auto folder=Path::FromResolved(std::filesystem::temp_directory_path()/"fitfix2-legacy-chunks");std::filesystem::create_directories(folder.Native());
+        JFMRunRecord run;run.chunk.count=4;
+        for(int chunk=0;chunk<2;++chunk) {
+            r.firstSampleId=chunk*2;
+            if(chunk){r.parameterLowerBounds.clear();r.parameterUpperBounds.clear();r.parameterFree.clear();}
+            const auto file=folder/Path(std::to_string(chunk)+".h5");ASSERT_TRUE(SaveJFMMonteCarloHdf5(file,r));
+            JFMChunkRecord saved;saved.artifact=file;saved.firstSampleId=chunk*2;saved.count=2;saved.committed=true;saved.backend="cpu";saved.contentHash=JFMCampaignArtifactHash(file);run.chunks.push_back(saved);
+        }
+        auto read=ReadJFMCampaignSamples(run);ASSERT_TRUE(read);EXPECT_EQ((*read)->samples.size(),4);EXPECT_TRUE((*read)->parameterLowerBounds.empty());
+        EXPECT_EQ((*read)->uncertainty[0].quality,JFMUncertaintyQuality::Weak);EXPECT_EQ((*read)->uncertainty[0].sampleCount,4);
+        std::filesystem::remove_all(folder.Native());
+    }
+
+    TEST(JFMMonteCarloStatisticsTests, QualitySurvivesHdf5AndExportWithAllDraws) {
+        JFMMonteCarloResult r;r.parameterNames={"Rsh"};r.parameterLowerBounds={1};r.parameterUpperBounds={1e15};r.parameterFree={true};
+        r.voltage={.1,.2};r.idealCurrent={.01,.02};
+        for(double value:{100.,200.,1e15}){JFMMonteCarloSample s;s.parameters={value};s.converged=s.accepted=s.solverConverged=true;r.samples.push_back(s);}
+        r.uncertainty=CalculateJFMUncertainty(r);
+        const auto folder=Path::FromResolved(std::filesystem::temp_directory_path()/"fitfix2-quality");std::filesystem::create_directories(folder.Native());
+        ASSERT_TRUE(SaveJFMMonteCarloHdf5(folder/Path("samples.h5"),r));const auto read=ReadJFMMonteCarloHdf5(folder/Path("samples.h5"));ASSERT_TRUE(read);
+        ASSERT_EQ(read->samples.size(),3);EXPECT_EQ(read->parameterFree,r.parameterFree);EXPECT_EQ(read->uncertainty[0].upperBoundCount,1);
+        EXPECT_EQ(read->uncertainty[0].quality,JFMUncertaintyQuality::Boundary);EXPECT_EQ(read->uncertainty[0].quantiles,r.uncertainty[0].quantiles);
+        ASSERT_TRUE(ExportJFMUncertaintyTsv(folder/Path("uncertainty.tsv"),*read));
+        std::ifstream input((folder/Path("uncertainty.tsv")).Native());const std::string text((std::istreambuf_iterator<char>(input)),{});
+        EXPECT_NE(text.find("R_lower_limit_p975_spread"),std::string::npos);EXPECT_NE(text.find("boundary\t3\t3\t0\t1\t0"),std::string::npos);
+        input.close();std::filesystem::remove_all(folder.Native());
+    }
 	TEST(JFMMonteCarloStatisticsTests, ClassifiesDeltaChiSquaredSigmaBands)
 	{
 		EXPECT_EQ(ClassifyJFMDeltaChiSquared(1.00, 1), 0);

@@ -1,6 +1,7 @@
 #include "Core/dspch.hpp"
 #include "IO/JFMCampaignJobs.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
+#include "Analysis/JFMMonteCarloStatistics.hpp"
 #include "Core/Diagnostics/OperationOutcome.hpp"
 #include "Core/IO/TextFileIO.hpp"
 #include "IO/JFMProjectYamlSerializer.hpp"
@@ -121,6 +122,10 @@ Result<Ref<const JFMMonteCarloResult>> ReadJFMCampaignSamples(const JFMRunRecord
             auto loaded=ReadJFMCampaignChunk(c);if(!loaded)return loaded.Error();
             if(combined.samples.empty()) {combined=std::move(*loaded);combined.samples.reserve(next);}
             else {
+                // Resumed legacy Runs may contain chunks without bounds: keep every draw, mark quality unknown.
+                if(combined.parameterLowerBounds!=loaded->parameterLowerBounds || combined.parameterUpperBounds!=loaded->parameterUpperBounds || combined.parameterFree!=loaded->parameterFree) {
+                    combined.parameterLowerBounds.clear();combined.parameterUpperBounds.clear();combined.parameterFree.clear();
+                }
                 if(combined.parameterNames!=loaded->parameterNames || combined.voltage!=loaded->voltage
                     || combined.idealCurrent!=loaded->idealCurrent || combined.noiseSeed!=loaded->noiseSeed
                     || combined.noiseAmplitude!=loaded->noiseAmplitude || combined.currentSigma!=loaded->currentSigma
@@ -129,6 +134,7 @@ Result<Ref<const JFMMonteCarloResult>> ReadJFMCampaignSamples(const JFMRunRecord
                 combined.samples.insert(combined.samples.end(),std::make_move_iterator(loaded->samples.begin()),std::make_move_iterator(loaded->samples.end()));
             }
         }
+        combined.uncertainty=CalculateJFMUncertainty(combined);
         Ref<const JFMMonteCarloResult> result=CreateRef<const JFMMonteCarloResult>(std::move(combined));cached=result;return result;
     }catch(const std::exception& e){return MakeOperationError(ErrorCategory::IO,e.what(),"JFM campaign","jfm.campaign.samples");}
 }

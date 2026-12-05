@@ -2,6 +2,7 @@
 #include "solver/fit_solver.hpp"
 #include <limits>
 #include <vector>
+#include "fixtures/Fitfix2DisabledShunt.hpp"
 
 namespace {
 GpuParamLayout recoveryLayout() {
@@ -11,6 +12,43 @@ GpuParamLayout recoveryLayout() {
     const double hi[]={1e-3,5,1e5,1e15,5,1e15,1};
     for(int j=0;j<7;++j) {l.fixed_values[j]=p[j];l.free_to_total[j]=6-j;l.min_bounds[j]=lo[6-j];l.max_bounds[j]=hi[6-j];}
     return l;
+}
+
+TEST(JFMRecovery, DisabledShuntSixStartsReachAllSixteenMissedMinima) {
+    for(const auto& f:fitfix2::fixtures()) {
+        SCOPED_TRACE(f.replica);
+        GpuParamLayout l;l.n_total=l.n_free=7;l.T=300;l.dof=int(f.v.size())-7;
+        l.objective=JfmObjective::SignedSigma;l.point_sigma=f.sigma.data();
+        for(int j=0;j<7;++j){l.free_to_total[j]=j;l.fixed_values[j]=f.p[j];l.min_bounds[j]=f.lo[j];l.max_bounds[j]=f.hi[j];}
+        GpuNmConfig config;config.max_iter=2500;config.reduced_chi2_tol=-1;config.recovery=JfmRecovery::HybridV1;
+        const auto fit=lm::fitSample(GpuModelType::SDRsRshAlphaRsh2Iph,l,config,f.v.data(),f.y.data(),int(f.v.size()),f.seed,0,0,true);
+        EXPECT_EQ(fit.restartCount,6);EXPECT_LT(fit.result.chi,f.incumbent);
+        EXPECT_LE(fit.result.chi,f.expected+1e-8);EXPECT_EQ(fit.result.status,1);
+    }
+}
+
+TEST(JFMRecovery, DisabledShuntRequiresBothFreeBoundsAndRetainsCancellation) {
+    auto l=recoveryLayout();double p[8];lm::start(l,0,0,0,p);
+    EXPECT_FALSE(lm::nonlinearShuntDisabled(l,p));
+    p[1]=l.max_bounds[1];p[2]=l.min_bounds[2];
+    EXPECT_TRUE(lm::nonlinearShuntDisabled(l,p));
+    for(int fixed:{4,5}) {
+        auto subset=l;
+        for(int j=0;j<subset.n_free;++j)if(subset.free_to_total[j]==fixed){subset.free_to_total[j]=-1;break;}
+        EXPECT_FALSE(lm::nonlinearShuntDisabled(subset,p));
+    }
+    GpuNmConfig config;config.max_iter=1;
+    lm::FitOutcome out;out.result.status=1;out.result.chi=-1;
+    for(int j=0;j<l.n_free;++j)out.result.p[j]=p[j];
+    const double v[]={.1,.2},y[]={.001,.002};
+    EXPECT_THROW(lm::finishSample(out,GpuModelType::SDRsRshAlphaRsh2Iph,l,config,v,y,2,0,0,0,true,
+        +[](void*){throw 42;},nullptr),int);
+    for(auto strategy:{JfmRecovery::SingleStart,JfmRecovery::Local2V1,JfmRecovery::HybridV1}) {
+        config.recovery=strategy;
+        auto fit=lm::finishSample(out,GpuModelType::SDRsRshAlphaRsh2Iph,l,config,v,y,2,0,0,0,true);
+        EXPECT_EQ(fit.restartCount,strategy==JfmRecovery::SingleStart?0:strategy==JfmRecovery::Local2V1?2:6);
+        EXPECT_EQ(fit.result.chi,-1);EXPECT_EQ(fit.result.p[2],p[2]);
+    }
 }
 }
 

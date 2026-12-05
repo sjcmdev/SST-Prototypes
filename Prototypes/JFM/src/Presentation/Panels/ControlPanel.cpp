@@ -131,28 +131,11 @@ namespace SST::Prototypes::JFM
 			const auto parameter = std::find(result.parameterNames.begin(), result.parameterNames.end(), name);
 			if (parameter == result.parameterNames.end())
 				return std::nullopt;
-			const std::size_t index = static_cast<std::size_t>(std::distance(result.parameterNames.begin(), parameter));
-			double sum = 0.0;
-			int count = 0;
-			for (const JFMMonteCarloSample &sample : result.samples)
-			{
-				if (!sample.converged || index >= sample.parameters.size() || !std::isfinite(sample.parameters[index]))
-					continue;
-				sum += sample.parameters[index];
-				++count;
-			}
-			if (count < 2)
-				return std::nullopt;
-			const double mean = sum / static_cast<double>(count);
-			double variance = 0.0;
-			for (const JFMMonteCarloSample &sample : result.samples)
-			{
-				if (!sample.converged || index >= sample.parameters.size() || !std::isfinite(sample.parameters[index]))
-					continue;
-				const double delta = sample.parameters[index] - mean;
-				variance += delta * delta;
-			}
-			return std::sqrt(variance / static_cast<double>(count - 1));
+            const auto index=static_cast<std::size_t>(parameter-result.parameterNames.begin());
+            if(index>=result.uncertainty.size())return std::nullopt;
+            const auto& summary=result.uncertainty[index];
+            if(summary.quality!=JFMUncertaintyQuality::Ok || summary.conductance)return std::nullopt;
+            return summary.standardDeviation;
 		}
 	} // namespace ControlPanelDetail
 	using namespace ControlPanelDetail;

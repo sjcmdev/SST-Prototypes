@@ -3,6 +3,7 @@
 #include "Core/JobSystem/JobContext.hpp"
 #include "gpu/gpu_backend.hpp"
 #include "solver/fit_solver.hpp"
+#include "fixtures/Fitfix2DisabledShunt.hpp"
 #include <climits>
 #include <algorithm>
 #include <atomic>
@@ -72,6 +73,26 @@ TEST(JFMGpuBatch, ExplicitDeviceSelection) {
     if (!device.available) GTEST_SKIP() << device.message;
     const auto* selected=std::getenv("JFM_CUDA_DEVICE");
     EXPECT_EQ(device.device_id,selected ? std::atoi(selected) : 0);
+}
+
+TEST(JFMGpuBatch, DisabledNonlinearShuntRecoveryMatchesCpuForSixteenReplicas) {
+    if(!gpuQueryDevice().available)GTEST_SKIP()<<gpuQueryDevice().message;
+    for(const auto& f:fitfix2::fixtures()) {
+        SCOPED_TRACE(f.replica);
+        GpuMonteCarloRequest q;q.model_type=GpuModelType::SDRsRshAlphaRsh2Iph;q.generate_noise=false;
+        q.n_samples=1;q.voltages=f.v;q.true_current=f.y;q.sigma=f.sigma;q.noise_seed=f.seed;
+        q.layout.n_total=q.layout.n_free=7;q.layout.T=300;q.layout.dof=int(f.v.size())-7;
+        q.layout.objective=JfmObjective::SignedSigma;
+        for(int j=0;j<7;++j){q.layout.free_to_total[j]=j;q.layout.fixed_values[j]=f.p[j];q.layout.min_bounds[j]=f.lo[j];q.layout.max_bounds[j]=f.hi[j];}
+        q.nm_config.max_iter=2500;q.nm_config.reduced_chi2_tol=-1;q.nm_config.recovery=JfmRecovery::HybridV1;
+        const auto gpu=gpuRunMonteCarlo(q);ASSERT_TRUE(gpu.success)<<gpu.message;ASSERT_EQ(gpu.results.size(),1);
+        auto l=q.layout;l.point_sigma=f.sigma.data();
+        const auto cpu=lm::fitSample(q.model_type,l,q.nm_config,f.v.data(),f.y.data(),int(f.v.size()),f.seed,0,0,true);
+        EXPECT_EQ(gpu.results[0].restartCount,6);EXPECT_EQ(cpu.restartCount,gpu.results[0].restartCount);
+        EXPECT_EQ(cpu.result.chi,gpu.results[0].objective_chi2);EXPECT_LE(gpu.results[0].objective_chi2,f.expected+1e-8);
+        EXPECT_EQ(cpu.result.status,gpu.results[0].stop_status);
+        for(int j=0;j<7;++j)EXPECT_EQ(cpu.result.p[j],gpu.results[0].best_free_params[j]);
+    }
 }
 
 namespace {

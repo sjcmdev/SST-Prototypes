@@ -6,6 +6,7 @@
 #include <iomanip>
 #include "Core/IO/TextFileIO.hpp"
 #include "Analysis/JFMFitEngine.hpp"
+#include "Analysis/JFMMonteCarloStatistics.hpp"
 #include "Core/JobSystem/JobSystemTypes.hpp"
 #include <limits>
 
@@ -71,6 +72,14 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
         }
         attributes["has_restart_count"]="1";
         std::vector<sst::hdf5::Dataset> datasets;
+        std::vector<double> bounds;
+        if(!result.parameterLowerBounds.empty()) {
+            if(result.parameterLowerBounds.size()!=parameters || result.parameterUpperBounds.size()!=parameters || result.parameterFree.size()!=parameters)
+                throw std::runtime_error("Invalid MC parameter bounds dimensions.");
+            for(std::size_t j=0;j<parameters;++j)bounds.insert(bounds.end(),{result.parameterLowerBounds[j],result.parameterUpperBounds[j],double(result.parameterFree[j])});
+            datasets.push_back({"/parameter_bounds",{parameters,3},bounds,"parameter units; free mask",{},{},0});
+            attributes["has_parameter_bounds"]="1";
+        }
         datasets.push_back({"/restart_count",{restarts.size()},{},"attempted restarts",{},{},0,restarts});
         datasets.push_back({"/samples", {result.samples.size(),parameters+SampleFields}, values, "per parameter; fit input units", {}, {}, 0});
         if(result.firstSampleId) {
@@ -138,6 +147,15 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
             if(data.shape!=sst::hdf5::Shape{table.shape[0]}) throw std::runtime_error("Invalid restart dataset dimensions.");
             restarts=std::move(data.values);
         }
+        if(a.contains("has_parameter_bounds") && a.at("has_parameter_bounds")=="1") {
+            auto bounds=sst::hdf5::read(file.Native(),"/parameter_bounds");
+            if(bounds.shape!=sst::hdf5::Shape{parameters,3})throw std::runtime_error("Invalid MC bounds dimensions.");
+            for(std::size_t j=0;j<parameters;++j) {
+                const double lo=bounds.values[j*3],hi=bounds.values[j*3+1],free=bounds.values[j*3+2];
+                if(!std::isfinite(lo) || !std::isfinite(hi) || !(lo<hi) || (free!=0 && free!=1))throw std::runtime_error("Invalid MC bounds.");
+                result.parameterLowerBounds.push_back(lo);result.parameterUpperBounds.push_back(hi);result.parameterFree.push_back(free!=0);
+            }
+        }
         result.samples.reserve(table.shape[0]);
         for (std::size_t id=0;id<table.shape[0];++id) {
             const auto begin=table.values.begin()+id*(parameters+SampleFields);
@@ -159,9 +177,30 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
             s.linearPoints=Integer(v[12]); s.logPoints=Integer(v[13]); s.usedGpu=Integer(v[14])!=0;
             result.samples.push_back(std::move(s));
         }
+        result.uncertainty=CalculateJFMUncertainty(result);
         return result;
     } catch (const std::exception& e) { return StorageError(e); }
 }
+
+        Result<void> ExportJFMUncertaintyTsv(const Path& file,const JFMMonteCarloResult& result) {
+            const auto calculated=result.uncertainty.empty()?CalculateJFMUncertainty(result):std::vector<JFMParameterUncertainty>{};
+            const auto& summaries=result.uncertainty.empty()?calculated:result.uncertainty;
+            std::string error;
+            if(!TextFileIO::Save(file,[&](FILE* stream) {
+                if(std::fprintf(stream,"parameter\tcoordinate\tquality\tdraws\tfinite\tlower_bound\tupper_bound\tnon_stationary\tmean\tsd_spread\tp025\tp16\tp50\tp84\tp975\tphysical_lower_bound\tR_lower_limit_p975_spread\n")<0)return false;
+                for(std::size_t j=0;j<summaries.size();++j) {
+                    const auto& s=summaries[j];
+                    if(std::fprintf(stream,"%s\t%s\t%s\t%zu\t%zu\t%zu\t%zu\t%zu\t%.17g\t%.17g",result.parameterNames[j].c_str(),s.conductance?"1/R":"physical",JFMUncertaintyQualityName(s.quality),
+                        s.sampleCount,s.finiteCount,s.lowerBoundCount,s.upperBoundCount,s.nonStationaryCount,s.mean,s.standardDeviation)<0)return false;
+                    for(double q:s.quantiles)if(std::fprintf(stream,"\t%.17g",q)<0)return false;
+                    if(std::fprintf(stream,"\t%s\t",s.conductance?"0":"")<0)return false;
+                    if(s.resistanceLowerLimit && std::fprintf(stream,"%.17g",*s.resistanceLowerLimit)<0)return false;
+                    if(std::fputc('\n',stream)==EOF)return false;
+                }
+                return true;
+            },error))return StorageError(std::runtime_error(error));
+            return {};
+        }
 
 		Result<void> ExportJFMMonteCarloTsv(const Path& directory, const JFMMonteCarloResult &result, double noisePercent, const std::function<void()>& checkpoint)
 		{
@@ -214,7 +253,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
             return flush(stream,noise);
             },error))
 				return StorageError(std::runtime_error("Monte Carlo noise TSV could not be saved: "+error));
-			return {};
+			return ExportJFMUncertaintyTsv(directory/Path("uncertainty.tsv"),result);
 		}
 
 }

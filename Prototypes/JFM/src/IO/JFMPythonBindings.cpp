@@ -3,6 +3,7 @@
 #include "Core/ScientificRuntime/Python/OperationErrorJson.hpp"
 
 #include "IO/JFMPythonBindings.hpp"
+#include "Analysis/JFMMonteCarloStatistics.hpp"
 #include <sst/plotlab/host/PlotColours.hpp>
 #include "IO/JFMNativeDat.hpp"
 #include "IO/JFMImportJob.hpp"
@@ -259,6 +260,154 @@ nlohmann::json RunJFMCampaignRequest(const nlohmann::json& request) {
     } catch(const std::exception& e){return PythonBoundary::Failure(MakeOperationError(ErrorCategory::Validation,e.what(),"JFM campaign","jfm.campaign.validation"));}
 }
 
+Result<JFMHeadlessFitResult> RunJFMTypedFit(JFMCharacteristicRecord record,const JFMFitMonteCarloSettings& settings,
+    const Path& outputDirectory,const Path& exportDirectory) {
+    try {
+        if(!record.info.prefit || !record.data || !record.info.temperatureK || !std::isfinite(*record.info.temperatureK) || *record.info.temperatureK<=0)
+            throw std::invalid_argument("Characteristic data, positive temperature and prefit are required");
+        if(settings.fitMethod!="lm" && settings.fitMethod!="nm")throw std::invalid_argument("method must be lm or nm");
+        if(settings.objectiveMode!="auto" && settings.objectiveMode!="isc_shift" && settings.objectiveMode!="signed_sigma" && settings.objectiveMode!="log_legacy")throw std::invalid_argument("Invalid objective mode");
+        if(settings.recoveryStrategy!="single_start" && settings.recoveryStrategy!="local2_v1" && settings.recoveryStrategy!="hybrid_v1")throw std::invalid_argument("Invalid recovery strategy");
+        if(settings.monteCarloSamples<0 || settings.fitMaxIterations<1 || settings.monteCarloMaxIterations<1
+            || !std::isfinite(settings.monteCarloNoisePercent) || settings.monteCarloNoisePercent<0 || settings.monteCarloNoisePercent>100
+            || !std::isfinite(settings.monteCarloStartPerturbationPercent) || settings.monteCarloStartPerturbationPercent<0 || settings.monteCarloStartPerturbationPercent>1000
+            || !std::isfinite(settings.sigmaAbsolute) || settings.sigmaAbsolute<0 || !std::isfinite(settings.objectiveSwitchK) || settings.objectiveSwitchK<=0)
+            throw std::invalid_argument("Invalid fit/MC iterations, sample count or noise settings");
+        const auto names=JFMModelParameterNames(record.info.prefit->modelId);
+        if(names.empty())throw std::invalid_argument("Unknown model_id");
+        for(const auto& [name,bounds]:settings.parameters)
+            if(std::find(names.begin(),names.end(),name)==names.end() || !std::isfinite(bounds.minimum) || !std::isfinite(bounds.maximum) || !(bounds.minimum<bounds.maximum))
+                throw std::invalid_argument("Invalid parameter bounds: "+name);
+        if(settings.saveSamples && outputDirectory.empty())throw std::invalid_argument("save_samples requires output_directory");
+        auto store = CreateRef<JFMWorkspaceStore>(); const auto project = store->CreateProject("Headless fit");
+        const auto ids = store->AddCharacteristicRecords(project, {record});
+        const JFMCharacteristicRef ref{project, ids.at(0)};
+        record = *store->FindCharacteristicRecord(ref);
+        auto bus = CreateRef<EventBus>();
+        JFMHeadlessFitResult result;
+        std::optional<StructuredError> failure;
+        auto failed = [&](const auto& event) { failure=MakeOperationError(ErrorCategory::Validation,event.error,"JFM","jfm.fit.failed"); };
+        auto fitDone=bus->Subscribe<FitCompleted>([&](const FitCompleted& event){result.fit=event.state;});
+        auto fitFailed=bus->Subscribe<FitFailed>(failed);
+        auto mcDone=bus->Subscribe<MonteCarloCompleted>([&](const MonteCarloCompleted& event){result.monteCarlo=event.state;result.samples=event.result;});
+        bool saveFinished=!settings.saveSamples;
+        auto saved=bus->Subscribe<MonteCarloSamplesSaved>([&](const auto& event) {
+            saveFinished=true; result.monteCarlo.sampleSaveStatus=event.status;
+            if (!event.error.empty()) result.saveError=SST::MakeOperationError(event.status=="cancelled" ? ErrorCategory::Cancelled : ErrorCategory::IO,event.error,"JFM","jfm.mc.save");
+        });
+        auto mcFailed = bus->Subscribe<MonteCarloFailed>(failed);
+        Ref<IJob> job;
+        if (settings.monteCarloSamples == 0) {
+            auto queue = CreateRef<JFMFitWorkQueue>();
+            (void)queue->Enqueue({{ref, store->BeginFit(ref), record, settings, false}});
+            job = CreateRef<JFMFitJob>(bus, store, queue);
+        } else {
+            JFMFitState fit; fit.modelId = record.info.prefit->modelId; fit.status = "completed"; fit.parameters = record.info.prefit->parameters;fit.recoveryStrategy=settings.recoveryStrategy;
+            if (!store->ApplyFitResult(ref, store->BeginFit(ref), fit, {})) throw std::runtime_error("Cannot initialize Monte Carlo fit");
+            auto queue = CreateRef<JFMMonteCarloWorkQueue>();
+            const auto output = outputDirectory;
+            (void)queue->Enqueue({{ref, store->BeginMonteCarlo(ref), record, *record.info.prefit, fit, settings, output}});
+            job = CreateRef<JFMMonteCarloJob>(bus, store, queue);
+        }
+        auto jobs=FitJobs(); auto commands=FitCommands(); auto id=CreateRef<JobId>(0);
+        const CommandID command{"jfm.fit"};
+        if (!commands->HasCommand(command)) {
+            auto registered = commands->Register({command, "Fit JFM characteristic", "JFM", "Submit a prepared fit job.", {}, CommandFlags::HiddenFromPalette | CommandFlags::AsyncCapable},
+                [](CommandContext &context) {
+                    auto *jobs=context.TryGet<JobSystem *>("jobs"); auto *job=context.TryGet<Ref<IJob>>("job");
+                    auto *id=context.TryGet<Ref<JobId>>("job_id");
+                    if (!jobs || !*jobs || !job || !id) throw std::invalid_argument("Missing JFM fit context");
+                    return CreateUnique<SubmitFitCommand>(**jobs,*job,*id);
+                });
+            if (!registered) throw std::runtime_error(registered.Error().technicalDetails);
+        }
+        CommandContext context; context.Set("jobs",jobs.get()); context.Set("job",job); context.Set("job_id",id);
+        auto submitted = commands->Execute(command, std::move(context));
+        if (!submitted || !*id) throw std::runtime_error("Fit submission failed");
+        while (true) {
+            const auto status = jobs->GetJob(*id);
+            if (!status) throw std::runtime_error("Fit job disappeared");
+            if (status->status == JobStatus::Completed) break;
+            if (status->status == JobStatus::Failed || status->status == JobStatus::Cancelled)
+            {
+                bus->ProcessQueue();
+                auto error=SST::JobError(*status);
+                error.code=error.category==SST::ErrorCategory::Cancelled ? "jfm.fit.cancelled" : error.category==SST::ErrorCategory::TimedOut ? "jfm.fit.timeout" : error.category==SST::ErrorCategory::Partial ? "jfm.fit.partial" : "jfm.fit.failed";
+                error.userMessage=SST::OperationErrorSummary(error);
+                failure=std::move(error);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        bus->ProcessQueue();
+        while (!saveFinished && settings.monteCarloSamples>0 && !failure) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1)); bus->ProcessQueue();
+        }
+        if (!exportDirectory.empty() && result.samples) {
+            auto exportId=CreateRef<JobId>(0);
+            CommandContext exportContext; exportContext.Set("jobs",jobs.get()); exportContext.Set("job_id",exportId);
+            Ref<IJob> exportJob=CreateRef<JFMMonteCarloSaveJob>(bus,ref,0,exportDirectory,result.samples,true,settings.monteCarloNoisePercent);
+            exportContext.Set("job",exportJob);
+            if (!commands->Execute(command,std::move(exportContext)) || !*exportId) throw std::runtime_error("MC export submission failed");
+            result.exportOk=true;
+            while (true) {
+                const auto status=jobs->GetJob(*exportId);
+                if (!status) throw std::runtime_error("MC export job disappeared");
+                if (status->status==JobStatus::Completed) break;
+                if (status->status==JobStatus::Failed || status->status==JobStatus::Cancelled) {
+                    auto error=SST::JobError(*status); error.code="jfm.mc.export";
+                    result.exportOk=false; result.exportError=std::move(error);
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            result.exportJob=*exportId;
+        }
+        result.error=std::move(failure);
+        result.project=project;result.characteristic=ref.characteristic;result.job=*id;
+        return result;
+    } catch(const std::invalid_argument& e) {return MakeOperationError(ErrorCategory::Validation,e.what(),"JFM","jfm.fit.validation");}
+      catch(const std::exception& e) {return MakeOperationError(ErrorCategory::Internal,e.what(),"JFM","jfm.fit.failed");}
+}
+
+namespace {
+nlohmann::json HeadlessFitJson(const JFMHeadlessFitResult& value) {
+    using Json=nlohmann::json;
+    auto objectiveJson=[](const JFMObjectiveSummary& o)->Json {return {{"mode",o.mode},{"shift_A",o.shift},{"sigma_abs_A",o.sigmaAbsolute},{"sigma_rel",o.sigmaRelative},
+        {"switch_k",o.switchK},{"linear_points",o.linearPoints},{"log_points",o.logPoints}};};
+    Json result;
+    if(value.error)result=PythonBoundary::Failure(*value.error);
+    else if(!value.samples) {
+        const auto& f=value.fit;Json parameters=Json::object();for(const auto& [name,p]:f.parameters)parameters[name]=p.value;
+        result={{"ok",true},{"parameters",parameters},{"chi_squared",f.chiSquared},{"reduced_chi_squared",f.reducedChiSquared},{"iterations",f.iterations},
+            {"fit_method",f.fitMethod},{"accepted",f.accepted},{"converged",f.converged},{"stop_reason",f.stopReason},{"flat_directions",f.flatDirections},
+            {"restart_count",f.restartCount},{"lm_status",f.lmStatus},{"backend",f.backend},{"objective",objectiveJson(f.objective)}};
+    } else {
+        const auto& mc=*value.samples;const auto& state=value.monteCarlo;Json samples=Json::array(),quality=Json::array();
+        for(std::size_t i=0;i<mc.samples.size();++i) {
+            const auto& s=mc.samples[i];samples.push_back({{"sample_id",i},{"parameters",s.parameters},{"chi_squared",s.chiSquared},
+                {"objective_chi_squared",s.objectiveChiSquared},{"linear_points",s.linearPoints},{"log_points",s.logPoints},{"reduced_chi_squared",s.reducedChiSquared},
+                {"accepted",s.accepted},{"converged",s.solverConverged},{"solver_converged",s.solverConverged},{"stop_reason",s.stopReason},{"fit_method",s.fitMethod},
+                {"restart_count",s.restartCount},{"lm_status",s.lmStatus},{"flat_directions",s.flatDirections},{"iterations",s.iterations},{"sample_backend",s.usedGpu?"cuda":"cpu"}});
+        }
+        for(const auto& q:mc.uncertainty)quality.push_back({{"quality",JFMUncertaintyQualityName(q.quality)},{"draws",q.sampleCount},{"finite",q.finiteCount},
+            {"lower_bound",q.lowerBoundCount},{"upper_bound",q.upperBoundCount},{"non_stationary",q.nonStationaryCount},{"conductance",q.conductance},
+            {"mean",q.mean},{"sd",q.standardDeviation},{"quantiles",q.quantiles},{"resistance_lower_limit",q.resistanceLowerLimit?Json(*q.resistanceLowerLimit):Json(nullptr)}});
+        Json noisy=Json::array();for(std::size_t i=0;i<mc.samples.size();++i)for(double v:JFMMonteCarloNoisyCurve(mc,i))noisy.push_back(v);
+        result={{"ok",true},{"samples",std::move(samples)},{"uncertainty",std::move(quality)},{"parameter_names",mc.parameterNames},{"voltage_V",mc.voltage},
+            {"ideal_current_A",mc.idealCurrent},{"noisy_current_A",std::move(noisy)},{"total_ms",state.totalMilliseconds},{"accepted_count",state.acceptedCount},
+            {"converged_count",state.convergedCount},{"backend",state.backend},{"warnings",state.warnings},{"objective",objectiveJson(state.objective)},
+            {"sigma_current_A",mc.currentSigma},{"free_parameter_count",mc.freeParameterCount},{"fit_dof",static_cast<int>(mc.voltage.size())-mc.freeParameterCount},
+            {"sample_save_status",state.sampleSaveStatus},{"sample_directory",state.outputPath.Utf8()}};
+        if(value.saveError)result["sample_save_error"]=PythonBoundary::Failure(*value.saveError)["error"];
+    }
+    if(value.exportJob){result["export_job_id"]=value.exportJob;result["export_ok"]=value.exportOk;}
+    if(value.exportError)result["sample_export_error"]=PythonBoundary::Failure(*value.exportError)["error"];
+    result["project_id"]=value.project;result["characteristic_id"]=value.characteristic;result["job_id"]=value.job;
+    return result;
+}
+}
+
 nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
     using Json = nlohmann::json;
     try {
@@ -335,130 +484,10 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
                 settings.parameters[name] = {std::nextafter(v, -INFINITY), std::nextafter(v, INFINITY), false};
             } else settings.parameters[name].monteCarloFree = false;
         }
-        auto store = CreateRef<JFMWorkspaceStore>(); const auto project = store->CreateProject("Headless fit");
-        const auto ids = store->AddCharacteristicRecords(project, {record});
-        const JFMCharacteristicRef ref{project, ids.at(0)};
-        record = *store->FindCharacteristicRecord(ref);
-        auto bus = CreateRef<EventBus>();
-        Json result;
-        auto objectiveJson = [](const JFMObjectiveSummary &o) -> Json {
-            return {{"mode", o.mode}, {"shift_A", o.shift}, {"sigma_abs_A", o.sigmaAbsolute}, {"sigma_rel", o.sigmaRelative},
-                {"switch_k", o.switchK}, {"linear_points", o.linearPoints}, {"log_points", o.logPoints}};
-        };
-        auto failed = [&](const auto &event) { result = {{"ok", false}, {"error", {{"code", "jfm.fit.failed"}, {"message", event.error}}}}; };
-        auto fitDone = bus->Subscribe<FitCompleted>([&](const FitCompleted &event) {
-            Json parameters = Json::object();
-            for (const auto &[name, estimate] : event.state.parameters) parameters[name] = estimate.value;
-            result = {{"ok", true}, {"parameters", parameters}, {"chi_squared", event.state.chiSquared},
-                {"reduced_chi_squared", event.state.reducedChiSquared}, {"iterations", event.state.iterations},
-                {"fit_method", event.state.fitMethod}, {"accepted", event.state.accepted}, {"converged", event.state.converged},
-                {"stop_reason", event.state.stopReason}, {"flat_directions", event.state.flatDirections},
-                {"restart_count", event.state.restartCount}, {"lm_status", event.state.lmStatus}, {"backend", event.state.backend}, {"objective", objectiveJson(event.state.objective)}};
-        });
-        auto fitFailed = bus->Subscribe<FitFailed>(failed);
-        Ref<const JFMMonteCarloResult> completedSamples;
-        auto mcDone = bus->Subscribe<MonteCarloCompleted>([&](const MonteCarloCompleted &event) {
-            completedSamples=event.result;
-            const auto &mc=*event.result;
-            Json samples = Json::array();
-            for (std::size_t i = 0; i < mc.samples.size(); ++i) {
-                const auto &s = mc.samples[i];
-                samples.push_back({{"sample_id", i}, {"parameters", s.parameters}, {"chi_squared", s.chiSquared},
-                    {"objective_chi_squared", s.objectiveChiSquared}, {"linear_points",s.linearPoints}, {"log_points",s.logPoints}, {"reduced_chi_squared", s.reducedChiSquared}, {"accepted", s.accepted}, {"converged", s.solverConverged},
-                    {"solver_converged", s.solverConverged}, {"stop_reason", s.stopReason}, {"fit_method", s.fitMethod},
-                    {"restart_count", s.restartCount}, {"lm_status", s.lmStatus}, {"flat_directions", s.flatDirections}, {"iterations", s.iterations}, {"sample_backend",s.usedGpu ? "cuda" : "cpu"}});
-            }
-            // Explicit Python output materializes curves only at the binding edge.
-            Json noisy=Json::array();
-            for(std::size_t sample=0;sample<mc.samples.size();++sample)
-                for(double value:JFMMonteCarloNoisyCurve(mc,sample))noisy.push_back(value);
-            result = {{"ok", true}, {"samples", samples}, {"parameter_names", mc.parameterNames},
-                {"voltage_V", mc.voltage}, {"ideal_current_A", mc.idealCurrent},
-                {"noisy_current_A", std::move(noisy)}, {"total_ms", event.state.totalMilliseconds},
-                {"accepted_count", event.state.acceptedCount}, {"converged_count", event.state.convergedCount},
-                {"backend", event.state.backend}, {"warnings", event.state.warnings}, {"objective", objectiveJson(event.state.objective)},
-                {"sigma_current_A", mc.currentSigma}, {"free_parameter_count", mc.freeParameterCount},
-                {"fit_dof", static_cast<int>(mc.voltage.size())-mc.freeParameterCount},
-                {"sample_save_status",event.state.sampleSaveStatus},{"sample_directory",event.state.outputPath.Utf8()}};
-        });
-        bool saveFinished=!settings.saveSamples;
-        auto saved=bus->Subscribe<MonteCarloSamplesSaved>([&](const auto& event) {
-            saveFinished=true; result["sample_save_status"]=event.status;
-            if (!event.error.empty()) result["sample_save_error"]=SST::PythonBoundary::Failure(
-                SST::MakeOperationError(event.status=="cancelled" ? ErrorCategory::Cancelled : ErrorCategory::IO,event.error,"JFM","jfm.mc.save"))["error"];
-        });
-        auto mcFailed = bus->Subscribe<MonteCarloFailed>(failed);
-        Ref<IJob> job;
-        if (settings.monteCarloSamples == 0) {
-            auto queue = CreateRef<JFMFitWorkQueue>();
-            (void)queue->Enqueue({{ref, store->BeginFit(ref), record, settings, false}});
-            job = CreateRef<JFMFitJob>(bus, store, queue);
-        } else {
-            JFMFitState fit; fit.modelId = pre.modelId; fit.status = "completed"; fit.parameters = pre.parameters;
-            if (!store->ApplyFitResult(ref, store->BeginFit(ref), fit, {})) throw std::runtime_error("Cannot initialize Monte Carlo fit");
-            auto queue = CreateRef<JFMMonteCarloWorkQueue>();
-            const auto output = Path::FromResolved(std::filesystem::u8path(request.value("output_directory",(std::filesystem::temp_directory_path()/"sst-jfm-headless").string())));
-            (void)queue->Enqueue({{ref, store->BeginMonteCarlo(ref), record, *record.info.prefit, fit, settings, output}});
-            job = CreateRef<JFMMonteCarloJob>(bus, store, queue);
-        }
-        auto jobs=FitJobs(); auto commands=FitCommands(); auto id=CreateRef<JobId>(0);
-        const CommandID command{"jfm.fit"};
-        if (!commands->HasCommand(command)) {
-            auto registered = commands->Register({command, "Fit JFM characteristic", "JFM", "Submit a prepared fit job.", {}, CommandFlags::HiddenFromPalette | CommandFlags::AsyncCapable},
-                [](CommandContext &context) {
-                    auto *jobs=context.TryGet<JobSystem *>("jobs"); auto *job=context.TryGet<Ref<IJob>>("job");
-                    auto *id=context.TryGet<Ref<JobId>>("job_id");
-                    if (!jobs || !*jobs || !job || !id) throw std::invalid_argument("Missing JFM fit context");
-                    return CreateUnique<SubmitFitCommand>(**jobs,*job,*id);
-                });
-            if (!registered) throw std::runtime_error(registered.Error().technicalDetails);
-        }
-        CommandContext context; context.Set("jobs",jobs.get()); context.Set("job",job); context.Set("job_id",id);
-        auto submitted = commands->Execute(command, std::move(context));
-        if (!submitted || !*id) throw std::runtime_error("Fit submission failed");
-        while (true) {
-            const auto status = jobs->GetJob(*id);
-            if (!status) throw std::runtime_error("Fit job disappeared");
-            if (status->status == JobStatus::Completed) break;
-            if (status->status == JobStatus::Failed || status->status == JobStatus::Cancelled)
-            {
-                bus->ProcessQueue();
-                auto error=SST::JobError(*status);
-                error.code=error.category==SST::ErrorCategory::Cancelled ? "jfm.fit.cancelled" : error.category==SST::ErrorCategory::TimedOut ? "jfm.fit.timeout" : error.category==SST::ErrorCategory::Partial ? "jfm.fit.partial" : "jfm.fit.failed";
-                error.userMessage=SST::OperationErrorSummary(error);
-                if(!result.is_object()) result=Json::object();
-                result.update(SST::PythonBoundary::Failure(error));
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        bus->ProcessQueue();
-        while (!saveFinished && settings.monteCarloSamples>0 && result.value("ok",false)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1)); bus->ProcessQueue();
-        }
-        if (!exportDirectory.empty() && completedSamples) {
-            auto exportId=CreateRef<JobId>(0);
-            CommandContext exportContext; exportContext.Set("jobs",jobs.get()); exportContext.Set("job_id",exportId);
-            Ref<IJob> exportJob=CreateRef<JFMMonteCarloSaveJob>(bus,ref,0,Path::FromResolved(std::filesystem::u8path(exportDirectory)),completedSamples,true,settings.monteCarloNoisePercent);
-            exportContext.Set("job",exportJob);
-            if (!commands->Execute(command,std::move(exportContext)) || !*exportId) throw std::runtime_error("MC export submission failed");
-            result["export_ok"]=true;
-            while (true) {
-                const auto status=jobs->GetJob(*exportId);
-                if (!status) throw std::runtime_error("MC export job disappeared");
-                if (status->status==JobStatus::Completed) break;
-                if (status->status==JobStatus::Failed || status->status==JobStatus::Cancelled) {
-                    auto error=SST::JobError(*status); error.code="jfm.mc.export";
-                    result["export_ok"]=false; result["sample_export_error"]=SST::PythonBoundary::Failure(error)["error"];
-                    break;
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-            result["export_job_id"]=*exportId;
-        }
-        if (result.is_null()) throw std::runtime_error("Fit job produced no result");
-        result["project_id"] = project; result["characteristic_id"] = ref.characteristic; result["job_id"] = *id;
-        return result;
+        auto typed=RunJFMTypedFit(std::move(record),settings,
+            Path::FromResolved(std::filesystem::u8path(request.value("output_directory",std::string{}))),
+            Path::FromResolved(std::filesystem::u8path(exportDirectory)));
+        return typed ? HeadlessFitJson(*typed) : PythonBoundary::Failure(typed.Error());
     } catch (const std::invalid_argument &e) {
         return SST::PythonBoundary::Failure(SST::MakeOperationError(SST::ErrorCategory::Validation,e.what(),"JFM","jfm.fit.validation"));
     } catch (const Json::exception &e) {
@@ -473,6 +502,8 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
 #include "ScientificRuntime/Python/PythonInterpreter.hpp"
 
 #include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/array.h>
 #include "Core/Presentation/PythonConsolePanel.hpp"
 #include <sst/plotlab/host/PlotTransferPython.hpp>
 #include "sst/plotlab/host/PlotEditingPython.hpp"
@@ -486,11 +517,93 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
 #if DS_PYTHON_CAPI_AVAILABLE
 namespace nb = nanobind;
 
+namespace {
+// The legacy dict contract maps objects directly; native arrays bypass this compatibility adapter.
+nlohmann::json LegacyFitInput(nb::handle value) {
+    using Json=nlohmann::json;
+    if(value.is_none())return nullptr;
+    if(nb::isinstance<nb::bool_>(value))return nb::cast<bool>(value);
+    if(nb::isinstance<nb::int_>(value))return nb::cast<std::int64_t>(value);
+    if(nb::isinstance<nb::float_>(value)) {
+        const auto number=nb::cast<double>(value);if(!std::isfinite(number))throw std::invalid_argument("Nonfinite request number");return number;
+    }
+    if(nb::isinstance<nb::str>(value))return nb::cast<std::string>(value);
+    if(nb::isinstance<nb::dict>(value)) {
+        auto out=Json::object();for(auto [key,item]:nb::borrow<nb::dict>(value))out[nb::cast<std::string>(key)]=LegacyFitInput(item);return out;
+    }
+    if(nb::isinstance<nb::list>(value) || nb::isinstance<nb::tuple>(value)) {
+        auto out=Json::array();for(auto item:nb::borrow<nb::sequence>(value))out.push_back(LegacyFitInput(item));return out;
+    }
+    throw std::invalid_argument("Legacy fit expects scalar settings and lists; use fit_native for NumPy arrays");
+}
+nb::object LegacyFitOutput(const nlohmann::json& value) {
+    if(value.is_object()){nb::dict out;for(const auto& [key,item]:value.items())out[nb::str(key.c_str())]=LegacyFitOutput(item);return out;}
+    if(value.is_array()){nb::list out;for(const auto& item:value)out.append(LegacyFitOutput(item));return out;}
+    if(value.is_boolean())return nb::bool_(value.get<bool>());
+    if(value.is_number_unsigned())return nb::int_(value.get<std::uint64_t>());
+    if(value.is_number_integer())return nb::int_(value.get<std::int64_t>());
+    if(value.is_number_float()){const auto number=value.get<double>();return std::isfinite(number)?nb::object(nb::float_(number)):nb::none();}
+    if(value.is_string())return nb::str(value.get_ref<const std::string&>().c_str());
+    return nb::none();
+}
+}
+
 NB_MODULE(sst_jfm, module)
 {
     using namespace SST;
     SST::PlotEditingPython::Bind<SST::Prototypes::JFM::JFMPlotDocument>(module);
 	using namespace SST::Prototypes::JFM;
+    nb::enum_<JFMUncertaintyQuality>(module,"UncertaintyQuality")
+        .value("ok",JFMUncertaintyQuality::Ok).value("boundary",JFMUncertaintyQuality::Boundary)
+        .value("multimodal",JFMUncertaintyQuality::Multimodal).value("weak",JFMUncertaintyQuality::Weak);
+    nb::class_<JFMParameterUncertainty>(module,"ParameterUncertainty")
+        .def_ro("quality",&JFMParameterUncertainty::quality).def_ro("draws",&JFMParameterUncertainty::sampleCount)
+        .def_ro("finite_count",&JFMParameterUncertainty::finiteCount).def_ro("lower_bound_count",&JFMParameterUncertainty::lowerBoundCount)
+        .def_ro("upper_bound_count",&JFMParameterUncertainty::upperBoundCount).def_ro("non_stationary_count",&JFMParameterUncertainty::nonStationaryCount)
+        .def_ro("conductance",&JFMParameterUncertainty::conductance).def_ro("mean",&JFMParameterUncertainty::mean)
+        .def_ro("sd",&JFMParameterUncertainty::standardDeviation).def_ro("quantiles",&JFMParameterUncertainty::quantiles)
+        .def_ro("resistance_lower_limit",&JFMParameterUncertainty::resistanceLowerLimit);
+    nb::class_<JFMParameterSolverSetting>(module,"ParameterSolverSetting")
+        .def(nb::init<>()).def_rw("minimum",&JFMParameterSolverSetting::minimum).def_rw("maximum",&JFMParameterSolverSetting::maximum)
+        .def_rw("free",&JFMParameterSolverSetting::monteCarloFree);
+    nb::class_<JFMFitMonteCarloSettings>(module,"FitSettings")
+        .def(nb::init<>()).def_rw("method",&JFMFitMonteCarloSettings::fitMethod).def_rw("recovery",&JFMFitMonteCarloSettings::recoveryStrategy)
+        .def_rw("objective",&JFMFitMonteCarloSettings::objectiveMode).def_rw("sigma_abs_A",&JFMFitMonteCarloSettings::sigmaAbsolute)
+        .def_rw("switch_k",&JFMFitMonteCarloSettings::objectiveSwitchK).def_rw("fit_iterations",&JFMFitMonteCarloSettings::fitMaxIterations)
+        .def_rw("mc_iterations",&JFMFitMonteCarloSettings::monteCarloMaxIterations).def_rw("samples",&JFMFitMonteCarloSettings::monteCarloSamples)
+        .def_rw("noise_percent",&JFMFitMonteCarloSettings::monteCarloNoisePercent).def_rw("start_perturbation_percent",&JFMFitMonteCarloSettings::monteCarloStartPerturbationPercent)
+        .def_rw("seed",&JFMFitMonteCarloSettings::monteCarloSeed).def_rw("prefer_gpu",&JFMFitMonteCarloSettings::preferGpu)
+        .def_rw("use_cpu_with_gpu",&JFMFitMonteCarloSettings::useCpuWithGpu).def_rw("save_samples",&JFMFitMonteCarloSettings::saveSamples)
+        .def_rw("parameters",&JFMFitMonteCarloSettings::parameters);
+    nb::class_<JFMMonteCarloResult>(module,"MonteCarloResult")
+        .def_ro("parameter_names",&JFMMonteCarloResult::parameterNames).def_ro("uncertainty",&JFMMonteCarloResult::uncertainty)
+        .def_prop_ro("parameter_fields",[](const JFMMonteCarloResult& r){std::vector<std::string> fields;for(const auto& name:r.parameterNames)fields.push_back(ParameterField(name,false,false));return fields;})
+        .def_prop_ro("parameters",[](const JFMMonteCarloResult& r) {
+            // Samples own separate vectors, so this explicitly requested matrix is one packed copy.
+            auto* values=new std::vector<double>;values->reserve(r.samples.size()*r.parameterNames.size());
+            for(const auto& sample:r.samples)values->insert(values->end(),sample.parameters.begin(),sample.parameters.end());
+            nb::capsule owner(values,[](void* p)noexcept{delete static_cast<std::vector<double>*>(p);});
+            return nb::ndarray<nb::numpy,const double>(values->data(),{r.samples.size(),r.parameterNames.size()},owner);
+        },nb::rv_policy::reference);
+    nb::class_<JFMHeadlessFitResult>(module,"NativeFitResult")
+        .def_ro("fit",&JFMHeadlessFitResult::fit).def_ro("job_id",&JFMHeadlessFitResult::job)
+        .def_prop_ro("monte_carlo",[](const JFMHeadlessFitResult& r){return r.samples.get();},nb::rv_policy::reference_internal);
+    module.def("fit_native",[](nb::ndarray<nb::numpy,const double,nb::ndim<1>,nb::c_contig> voltage,
+        nb::ndarray<nb::numpy,const double,nb::ndim<1>,nb::c_contig> current,double temperature,const std::string& model,
+        const std::unordered_map<std::string,double>& parameters,const JFMFitMonteCarloSettings& settings,const std::string& output) {
+        if(voltage.size()!=current.size() || voltage.size()==0)throw nb::value_error("jfm.fit.validation: equal nonempty voltage_V/current_A arrays required");
+        JFMCharacteristicRecord record;auto data=CreateRef<JFMCharacteristicData>();
+        data->voltage.assign(voltage.data(),voltage.data()+voltage.size());data->current.assign(current.data(),current.data()+current.size());record.data=std::move(data);
+        record.info.temperatureK=temperature;record.info.prefit=JFMPrefitState{};auto& pre=*record.info.prefit;pre.modelId=model;pre.status="completed";
+        const auto names=JFMModelParameterNames(model);if(names.empty())throw nb::value_error("jfm.fit.validation: unknown model_id");
+        for(const auto& name:names) {const auto it=parameters.find(std::string(name));if(it==parameters.end() || !std::isfinite(it->second))throw nb::value_error("jfm.fit.validation: missing or nonfinite parameter");pre.parameters[std::string(name)]={it->second,{},"headless",{}};}
+        const auto limits=std::minmax_element(record.data->voltage.begin(),record.data->voltage.end());pre.fitRange={0,voltage.size(),*limits.first,*limits.second,"headless"};
+        Result<JFMHeadlessFitResult> result=MakeOperationError(ErrorCategory::Internal,"Not submitted","JFM","jfm.fit.failed");
+        {nb::gil_scoped_release release;result=RunJFMTypedFit(std::move(record),settings,Path::FromResolved(std::filesystem::u8path(output)));}
+        if(!result || result->error) {const auto& error=!result?result.Error():*result->error;const auto message=error.code+": "+error.technicalDetails;if(error.category==ErrorCategory::Validation)throw nb::value_error(message.c_str());throw std::runtime_error(message);}
+        return std::move(*result);
+    },"Typed command/job fit. parameters/settings use stable internal IDs (I0, A, Rs, Rsh, alpha, Rsh2, I_ph) in A, V, ohm and V^alpha/A. MC quantiles p2.5/16/50/84/97.5 and sd describe spread, not calibrated CI. Shunts use 1/R >= 0; resistance_lower_limit=1/G(p97.5). The requested parameter matrix is one explicit immutable NumPy copy.",
+        nb::arg("voltage_V"),nb::arg("current_A"),nb::arg("temperature_K"),nb::arg("model_id"),nb::arg("parameters"),nb::arg("settings"),nb::arg("output_directory")="");
 	module.attr("schema_version") = JFMProjectSchemaVersion;
     module.def("console",[](const std::string& source) {
         auto jobs=FitJobs();auto commands=FitCommands();
@@ -727,10 +840,9 @@ NB_MODULE(sst_jfm, module)
     },nb::arg("request"));
 
     module.def("fit", [](nb::dict request, const std::string &method) {
-        auto json = nb::module_::import_("json");
         nlohmann::json result;
         try {
-            auto input = nlohmann::json::parse(nb::cast<std::string>(json.attr("dumps")(request)));
+            auto input = LegacyFitInput(request);
             const bool density = input.contains("current_density_A_per_cm2");
             if (density && input.contains("current_A")) throw std::invalid_argument("Choose current_A or current_density_A_per_cm2");
             if (density) { input["current_A"] = std::move(input["current_density_A_per_cm2"]); input.erase("current_density_A_per_cm2"); }
@@ -769,7 +881,7 @@ NB_MODULE(sst_jfm, module)
         } catch (const std::exception &error) {
             result = {{"ok", false}, {"error", {{"code", "jfm.fit.validation"}, {"message", error.what()}}}};
         }
-        return json.attr("loads")(nb::str(result.dump().c_str()));
+        return LegacyFitOutput(result);
     }, nb::arg("request"), nb::arg("method") = "lm");
 
 	nb::class_<JFMColumn>(module, "JFMColumn")
@@ -792,6 +904,8 @@ NB_MODULE(sst_jfm, module)
 		.def_rw("warnings", &JFMQualityControl::warnings);
 
 	nb::class_<JFMFitState>(module,"JFMFitState")
+        .def_prop_ro("parameters",[](const JFMFitState& f){std::unordered_map<std::string,double> values;for(const auto& [name,p]:f.parameters)values[name]=p.value;return values;})
+        .def_ro("chi_squared",&JFMFitState::chiSquared).def_ro("accepted",&JFMFitState::accepted)
         .def_ro("restart_count",&JFMFitState::restartCount)
         .def_ro("recovery_strategy",&JFMFitState::recoveryStrategy)
         .def_ro("converged",&JFMFitState::converged)
