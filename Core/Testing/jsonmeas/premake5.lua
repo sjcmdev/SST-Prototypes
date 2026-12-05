@@ -25,7 +25,7 @@ local last=assert(source:find('    module.def("arrhenius_fit",',first,true))
 local generated=repo .. "/build/generated/jsonmeas"
 os.mkdir(generated)
 local file=assert(io.open(generated .. "/CapLabCvBinding.generated.hpp","wb"))
-file:write('using Json=nlohmann::json;\nNB_MODULE(sst_caplab,module) {\nmodule.attr("benchmark_leaf")=true;\n',source:sub(first,last-1),'\n}\n')
+file:write('#include "' .. repo .. '/Prototypes/CapLab/src/IO/ScientificPython.hpp"\nusing Json=nlohmann::json;\nnamespace Python=SST::Prototypes::CapLab::Python;\nNB_MODULE(sst_caplab,module) {\nmodule.attr("benchmark_leaf")=true;\n',source:sub(first,last-1),'\n}\n')
 file:close()
 project "CapLabJsonBench"
     kind "ConsoleApp"

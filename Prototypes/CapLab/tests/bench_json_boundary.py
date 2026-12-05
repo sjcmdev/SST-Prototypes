@@ -10,6 +10,7 @@ import jsonmeas_native as native
 from bench import measure
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'python'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'Core/ScientificRuntime/Python'))
 if not getattr(api,'benchmark_leaf',False):
     from caplab.analysis import analyze
     from caplab import execute
@@ -44,6 +45,12 @@ if case == 'fit':
              'cap.cv.decode': lambda: json.loads(raw),
              'cap.cv.full_fit': lambda: json.loads(api.cv_linear_fit(x.tolist(), y.tolist()))},
             inner=100, check=check, points=n, numeric_bytes=16*n, output_bytes=len(raw.encode()))
+    if hasattr(api, 'cv_fit'):
+        def typed_check(name, result):
+            assert result.as_dict() == expected
+        measure({'cap.cv.typed_fit': lambda: api.cv_fit(x, y),
+                 'cap.cv.typed_fit_aa': lambda: api.cv_fit(x, y)}, inner=100,
+                check=typed_check, points=n, numeric_bytes=16*n)
     m = dict(id=1, sample_id=2, area_m2=1e-6, kind='CVSweep', temperature_K=300,
              frequency_Hz=1000, names=['V', 'C'], units=['V', 'F'],
              source_rows=list(range(1,n+1)), row_ids=list(range(1,n+1)), columns=[xl,c.tolist()])
@@ -79,3 +86,12 @@ else:
              prefix+'.decode': lambda: json.loads(raw),
              prefix+'.full': lambda: execute(project, request)}, check=check,
             points=n, numeric_bytes=24*n, input_bytes=len(text.encode()), output_bytes=len(raw.encode()))
+    if hasattr(api, 'Session'):
+        session = api.Session.from_dict(project)
+        assert session.execute(request).ok
+        def live_check(name, result):
+            assert result.ok and 'project' not in result.details and 'workspace' not in result.details
+            assert session.to_dict() == reference
+        measure({prefix+'.live': lambda: session.execute(request),
+                 prefix+'.live_aa': lambda: session.execute(request)}, check=live_check,
+                points=n, numeric_bytes=24*n, project_snapshot_requested=False)

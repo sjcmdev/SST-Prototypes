@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 from collections import Counter
 import hashlib
 import json
@@ -18,6 +19,7 @@ RULES = {
     "text-number": r"\bstd\s*::\s*sto[fdl]+\s*\(",
     "packed-result": r"\bPack\s*\(|\bPJson\s*[({]",
     "json-api": r"\b\w+_json\s*\(",
+    "project-text": r"\b(?:toJson|fromJson)\s*\(",
     "python": r"\b(?:nb|py|nanobind|pybind11)\s*::|\bPyObject\b|\bPy[A-Z_]\w*\s*\(|\b(?:scoped_interpreter|PythonInterpreter)\b",
 }
 PATTERNS = {name: re.compile(pattern) for name, pattern in RULES.items()}
@@ -39,10 +41,30 @@ def inventory(root: Path, config: dict) -> list[dict]:
     paths = set()
     for directory in config["scan"]:
         paths.update(p for p in (root / directory).rglob("*")
-                     if p.suffix in {".cpp", ".hpp", ".h", ".cc", ".cxx"}
+                     if p.suffix in {".cpp", ".hpp", ".h", ".cc", ".cxx", ".py"}
                      and not any(part in {"Vendor", "vendor", "build", "_deps", "third_party"} for part in p.relative_to(root).parts))
     for path in sorted(paths):
         source = path.read_text(encoding="utf-8-sig")
+        if path.suffix == ".py":
+            tree = ast.parse(source, filename=str(path))
+            modules, functions = set(), set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    modules.update(n.asname or n.name for n in node.names if n.name == "json")
+                elif isinstance(node, ast.ImportFrom) and node.module == "json":
+                    functions.update(n.asname or n.name for n in node.names if n.name in {"dumps", "loads", "dump", "load"})
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                if ((isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                     and func.value.id in modules and func.attr in {"dumps", "loads", "dump", "load"})
+                    or (isinstance(func, ast.Name) and func.id in functions)):
+                    code = re.sub(r"\s+", " ", source.splitlines()[node.lineno - 1]).strip()
+                    hits.append({"file": path.relative_to(root).as_posix(), "rule": "python-json",
+                                 "line": node.lineno, "code": code,
+                                 "sha256": hashlib.sha256(code.encode()).hexdigest()})
+            continue
         clean = scrub(source)
         # Only nanobind declarations at an actual binding adapter are Python edges.
         binding = path.suffix in {".cpp", ".hpp", ".h"} and (
@@ -141,6 +163,19 @@ def self_test():
             adapter.unlink()
         file.write_text('namespace nb=nanobind; nb::class_<Model>(m,"Model");', encoding="utf-8")
         assert inventory(root, config), "nanobind outside binding adapters must still be flagged"
+        file.unlink()
+        python = root / "analysis.py"
+        python.write_text('import json as codec\nfrom json import loads as decode\n'
+                          '# codec.dumps(data)\ntext = "codec.loads(text)"\n'
+                          'result = decode(codec.dumps(data))\n', encoding="utf-8")
+        hits = inventory(root, config)
+        assert len(hits) == 2 and all(h["rule"] == "python-json" for h in hits), "Python aliases must be checked without comments/literals"
+        assert check(root, config), "embedded Python text transport must fail"
+        config["edges"] = [dict(h, reason="Self-test legacy interchange adapter") for h in hits]
+        assert not check(root, config)
+        python.unlink()
+        file.write_text('auto engine = Project::fromJson(project.toJson());', encoding="utf-8")
+        assert len([h for h in inventory(root, config) if h["rule"] == "project-text"]) == 2
     print("boundary-check self-test: PASS (deliberate bad patch rejected)")
 
 

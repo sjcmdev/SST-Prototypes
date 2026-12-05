@@ -1,4 +1,4 @@
-﻿"""AS preprocessing (PFS AS; PCF Page1_AS.plot_as_data) and SST-Physics fits.
+"""AS preprocessing (PFS AS; PCF Page1_AS.plot_as_data) and SST-Physics fits.
 Raw data always remains available. Default D is numpy.gradient(C, ln(f)),
 edge_order=1, including unequal spacing. Candidate approval belongs to the user.
 """
@@ -6,11 +6,10 @@ import math
 import numpy as np
 from scipy.signal import find_peaks, savgol_filter
 import sst_caplab as kernel
-import json
-from .analysis import column, positive, plot, curve, _standard_error
+from .analysis import column, positive, plot, curve, _standard_error, legacy_values
 
 
-def preprocess(m, smoothing=None):
+def preprocess_data(m, smoothing=None):
     if m['kind'] != 'FrequencySweep' or m['variant'] not in ('Cp_Rp', 'C_G'):
         raise ValueError('AS requires FrequencySweep with C and Cp/Rp or C/G')
     for name, unit in [('f', 'Hz'), ('C', 'F')]:
@@ -60,20 +59,20 @@ def preprocess(m, smoothing=None):
             diagnostic.append('Nonpositive Rp: G/omega unavailable at affected rows')
         g = np.divide(1., g, out=np.full_like(g, np.nan), where=g > 0)
     go = g/(2*math.pi*f)
-    return dict(frequency_Hz=f.tolist(), capacitance_F=c.tolist(), processed_capacitance_F=processed.tolist(),
-        D_F=d.tolist(), raw_D_F=raw.tolist(), row_ids=rows, smoothing=smooth,
+    return dict(frequency_Hz=f, capacitance_F=c, processed_capacitance_F=processed,
+        D_F=d, raw_D_F=raw, row_ids=rows, smoothing=smooth,
         G_over_omega_F=[float(v) if math.isfinite(v) else None for v in go], diagnostics=diagnostic,
         candidates=candidates)
 
 
-def analyze_as(m, options, cancelled=lambda: False, progress=lambda v: None):
+def analyze_as_data(m, options, cancelled=lambda: False, progress=lambda v: None):
     if cancelled():
         raise RuntimeError('Analysis cancelled')
     result = dict(type=options['type'], kernel_version=1, settings=options, inputs=[],
         status='valid', computed_status='valid', diagnostics=[], plots=[],
-        constants=json.loads(kernel.constants()))
+        constants=kernel.constants_data())
     if options['type'] == 'AS':
-        r = preprocess(m, options.get('smoothing'))
+        r = preprocess_data(m, options.get('smoothing'))
         result.update(r, inputs=[m], sample_id=m['sample_id'], model='AS-ln-frequency-gradient')
         f = r['frequency_Hz']; t = str(m.get('temperature_K'))+' K'
         result['plots'] = [plot('C-f '+t, 'Frequency (Hz)', 'Capacitance (F)', curve('raw '+t, f, r['capacitance_F'])),
@@ -103,11 +102,11 @@ def analyze_as(m, options, cancelled=lambda: False, progress=lambda v: None):
         for model in models:
             compat = model == 'ProPho-compat'
             rates = f if compat else [2*math.pi*v for v in f]
-            fit = json.loads(kernel.arrhenius_fit(t, rates, compat))
+            fit = kernel.fit_arrhenius(np.asarray(t, dtype=float), np.asarray(rates, dtype=float), compat).as_dict()
             x, y = np.asarray(fit['inverse_temperature_K']), np.asarray(fit['log_rate'])
             predicted = fit['slope']*x+fit['intercept']
             fit.update(model=model, prefactor_unit='Hz' if compat else 's^-1 K^-2',
-                sigma_cm2=None, residuals=(y-predicted).tolist(), point_ids=[p['id'] for p in points],
+                sigma_cm2=None, residuals=(y-predicted), point_ids=[p['id'] for p in points],
                 covariance_order=['E_a_eV', 'prefactor'], linear_covariance_order=['intercept', 'slope'],
                 covariance_scaling='relative residual variance; unavailable when dof=0')
             cov = fit['covariance']
@@ -135,3 +134,11 @@ def analyze_as(m, options, cancelled=lambda: False, progress=lambda v: None):
         raise RuntimeError('Analysis cancelled')
     progress(1.)
     return result
+
+
+def preprocess(m, smoothing=None):
+    return legacy_values(preprocess_data(m, smoothing))
+
+
+def analyze_as(m, options, cancelled=lambda: False, progress=lambda v: None):
+    return legacy_values(analyze_as_data(m, options, cancelled, progress))
