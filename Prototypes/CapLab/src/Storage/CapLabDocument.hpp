@@ -19,11 +19,12 @@ namespace SST::Prototypes::CapLab
 {
     namespace pl = sst::plotlab;
     using Json = nlohmann::json;
-    struct Sample { pl::Id id; std::string name; std::optional<double> area_m2; SampleMetadata metadata; };
+    struct Sample { pl::Id id; std::string name; std::optional<double> area_m2; SampleMetadata metadata, extensions; };
     struct FrequencySweep
     {
         pl::Id id, sample_id, frequency, capacitance, resistance;
         std::optional<double> temperature_K;
+        SampleMetadata extensions;
     };
     struct ImportProfile
     {
@@ -53,6 +54,7 @@ namespace SST::Prototypes::CapLab
     struct Project
     {
         Ref<pl::Project> engine = CreateRef<pl::Project>("CapLab");
+        SampleMetadata extensions;
         std::vector<Sample> samples;
         std::vector<FrequencySweep> sweeps;
         Json measurements = Json::array(), historical = Json::array(), imports = Json::array(), analyses = Json::array(), defects = Json::array(), circuits = Json::array(), comparisons = Json::array();
@@ -584,11 +586,20 @@ namespace SST::Prototypes::CapLab
     {
         Validate(p);
         Json samples = Json::array(), sweeps = Json::array();
-        for (const auto &s : p.samples) samples.push_back({{"id",s.id},{"name",s.name},{"area_m2",Nullable(s.area_m2)},{"metadata",SampleMetadataJson(s.metadata)}});
-        for (const auto &s : p.sweeps) sweeps.push_back({{"id",s.id},{"sample_id",s.sample_id},{"variant","Cp_Rp"},
-            {"frequency",s.frequency},{"capacitance",s.capacitance},{"resistance",s.resistance},{"temperature_K",Nullable(s.temperature_K)}});
+        for (const auto &s : p.samples) {
+            auto value=SampleMetadataJson(s.extensions);
+            value.update(Json{{"id",s.id},{"name",s.name},{"area_m2",Nullable(s.area_m2)},{"metadata",SampleMetadataJson(s.metadata)}});
+            samples.push_back(std::move(value));
+        }
+        for (const auto &s : p.sweeps) {
+            auto value=SampleMetadataJson(s.extensions);
+            value.update(Json{{"id",s.id},{"sample_id",s.sample_id},{"variant","Cp_Rp"},
+                {"frequency",s.frequency},{"capacitance",s.capacitance},{"resistance",s.resistance},{"temperature_K",Nullable(s.temperature_K)}});
+            sweeps.push_back(std::move(value));
+        }
         Json result{{"import_profiles",Json::parse(WriteImportProfiles(p.importProfiles))},{"circuits",p.circuits},{"schema_version",1},{"id",p.engine->id()},{"name",p.engine->name()},
             {"samples",samples},{"sweeps",sweeps},{"graph",p.graph},{"measurements",p.measurements},{"historical",p.historical},{"imports",p.imports},{"analyses",p.analyses},{"defects",p.defects}};
+        for(const auto& [key,value]:p.extensions)result.emplace(key,ImportExtensionJson(value));
         if (includeEngine) {
             auto engine=Json::parse(p.engine->toJson());
             for (auto &object:engine.at("objects")) if (object.contains("source")) object["source"]=SourceParameters(p,object.at("id"));
@@ -610,6 +621,8 @@ namespace SST::Prototypes::CapLab
     {
         if (j.at("schema_version") != 1) throw std::runtime_error("Unsupported CapLab schema; file will not be overwritten.");
         Project p;
+        p.extensions=ExtraFieldsFromJson(j,{"schema_version","id","name","engine","graph","samples","sweeps","measurements",
+            "historical","imports","analyses","defects","circuits","comparisons","import_profiles","import_history"});
         p.importProfiles=ReadImportProfiles(j.value("import_profiles",Json::object()).dump());
         for(const auto& r:j.value("import_history",Json::array()))p.importHistory.push_back(ImportRecordFromJson(r));
         auto engine=j.at("engine");
@@ -642,12 +655,13 @@ namespace SST::Prototypes::CapLab
         p.engine = CreateRef<pl::Project>(pl::Project::fromJson(engine.dump()));
         if (j.at("id") != p.engine->id() || j.at("name") != p.engine->name()) throw std::runtime_error("Project identity mismatch.");
         p.graph = j.at("graph").get<pl::Id>();
-        for (const auto &s : j.at("samples")) p.samples.push_back({s.at("id").get<pl::Id>(),s.at("name").get<std::string>(),Optional(s.at("area_m2")),SampleMetadataFromJson(s.value("metadata",Json::object()))});
+        for (const auto &s : j.at("samples")) p.samples.push_back({s.at("id").get<pl::Id>(),s.at("name").get<std::string>(),Optional(s.at("area_m2")),SampleMetadataFromJson(s.value("metadata",Json::object())),ExtraFieldsFromJson(s,{"id","name","area_m2","metadata"})});
         for (const auto &s : j.at("sweeps"))
         {
             if (s.at("variant") != "Cp_Rp") throw std::runtime_error("Unsupported sweep variant.");
             p.sweeps.push_back({s.at("id").get<pl::Id>(),s.at("sample_id").get<pl::Id>(),s.at("frequency").get<pl::Id>(),
-                s.at("capacitance").get<pl::Id>(),s.at("resistance").get<pl::Id>(),Optional(s.at("temperature_K"))});
+                s.at("capacitance").get<pl::Id>(),s.at("resistance").get<pl::Id>(),Optional(s.at("temperature_K")),
+                ExtraFieldsFromJson(s,{"id","sample_id","variant","frequency","capacitance","resistance","temperature_K"})});
         }
         p.measurements = j.value("measurements",Json::array());
         for(auto& m:p.measurements) {

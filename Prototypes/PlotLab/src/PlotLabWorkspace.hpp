@@ -1,6 +1,7 @@
 #include "TagPanel.hpp"
 #pragma once
 #include <sst/ui/Plot/Editor.hpp>
+#include <sst/ui/Plot/RangeSelector.hpp>
 #include "Core/JobSystem/JobSystem.hpp"
 #include "Core/Layer.hpp"
 #include "Core/Presentation/Panels/HostedWindows.hpp"
@@ -110,6 +111,13 @@ namespace SST::Prototypes::PlotLab
         pl::Id objectGraph = 0;
         Ref<TagPanel> tagPanel;
         void ObjectManager();
+        void AddRange(pl::Id layer,bool quickFit);
+        void RangeTools(pl::Id layer);
+        void RangeOverlay(pl::Id layer,const plot::PreviewMetrics&);
+        struct RangeCurvePreview {std::weak_ptr<const pl::ScientificResult> source;std::vector<double> x,y;};
+        struct RangeGesture {plot::RangeSelectorState selector;std::uint64_t token=0,controlToken=0;double submitted=0;bool pending=false,restored=false;std::map<pl::Id,RangeCurvePreview> curves;};
+        std::map<pl::Id,RangeGesture> rangeGestures;
+        std::uint64_t rangeGestureToken=1;
         void PlotToolbar();
         const char* PlotTypeDisabledReason(plot::SeriesKind) const;
         void PrepareLayout();

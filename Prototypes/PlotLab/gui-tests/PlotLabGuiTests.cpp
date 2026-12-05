@@ -29,6 +29,7 @@
 namespace SST { void SetupApplication(Application&); }
 namespace SST::Prototypes::PlotLab {
 struct WorkspaceTestAccess {
+    static void AddRange(WorkspacePanel& panel,pl::Id layer,bool fit=true) {panel.AddRange(layer,fit);}
     static Ref<Session> State(WorkspacePanel& panel) { return panel.state; }
     static void Select(WorkspacePanel& panel,pl::Id sheet,pl::Id column) { panel.SelectColumn(sheet,column,false,false); }
     static ImGuiID Dock(WorkspacePanel& panel) {return panel.contentDock;}
@@ -199,6 +200,30 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             ctx->PopupCloseAll();ctx->Yield(2);
         };
     };
+    add("TAGF-01_FolderTreePreviewUndoThemes",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto root=GuiTests::EvidenceDirectory()/"folder-input";
+        std::filesystem::create_directories(root/"after");std::filesystem::create_directories(root/"empty");
+        std::ofstream(root/"tags.yaml")<<"define: {Reading: {unit: K, use_as: temperature}}\nnames: ['{Device}_P{Reading}K_*dark']\ntags: {Stage: before}\nfiles: {'after/**': {Stage: after}}\n";
+        for(const auto& folder:{root,root/"after"})std::ofstream(folder/"a_P300K_+blueLED100_dark.dat")<<"X\tY\nV\tA\n1\t2\n3\t4\n";
+        doc.importUi.recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};
+        GuiTests::SetFileDialogAnswers({Path(root)});ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(4);
+        IM_CHECK_EQ(preview->items.size(),2u);IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK_EQ(preview->items[0].plan->unreadName,"+blueLED100_");
+        ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-01-dark-preview.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-01-light-preview.png");
+        ctx->ItemClick(Item(ctx,"Validate All"));ctx->Yield(3);doc.WaitImport();ctx->Yield(4);ctx->ItemClick(Item(ctx,"Import selected files"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(4);
+        IM_CHECK_NE(result->items[0].worksheet,0u);IM_CHECK_NE(doc.project->object(result->items[0].workbook).parent,doc.project->root());IM_CHECK_EQ(doc.undo->GetUndoDepth(),1u);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-01-light-imported.png");
+        IM_CHECK(doc.undo->Undo());IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK(doc.undo->Redo());ImGui::GetStyle()=style;ctx->Yield(3);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-01-dark-redo.png");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("TAGF-02_GroupConflictYaml",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto root=GuiTests::EvidenceDirectory()/"conflict-input";std::filesystem::create_directories(root);
+        std::ofstream(root/"tags.yaml")<<"define: {Reading: {unit: K, use_as: temperature}}\nnames: ['{Device}_{Reading}K']\n";
+        for(const auto* name:{"one_300K.dat","two_300K.dat"})std::ofstream(root/name)<<"Sensor: 301\nX\tY\nV\tA\n1\t2\n";
+        auto& recipe=doc.importUi.recipe;recipe.preambleLines=1;recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};pl::MetadataRule rule;rule.id="header-sensor";rule.field="Reading";rule.source=pl::MetadataSource::HeaderKey;rule.key="Sensor";rule.units="K";rule.numeric=true;recipe.variables.push_back(rule);
+        GuiTests::SetFileDialogAnswers({Path(root)});ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(4);
+        IM_CHECK_EQ(preview->items.size(),2u);IM_CHECK(preview->items[0].plan->conflictGroups==preview->items[1].plan->conflictGroups);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-02-dark-conflict.png");
+        ctx->ItemClick(Item(ctx,"Use candidate"));ctx->Yield(30);preview=doc.WaitImport();ctx->Yield(4);
+        for(const auto& item:preview->items)IM_CHECK(item.plan->ready());
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-02-light-resolved.png");ImGui::GetStyle()=style;IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("TAG-01_ManualEditUndoThemes",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;WorkspaceTestAccess::Tags(*f->panel,doc.project->root());ctx->Yield(5);ctx->SetRef("//###PlotLabTags");
         ObjectCapture(ctx,"TAG-01-dark-before.png");ctx->ItemInput(Item(ctx,"###Tag name"));ctx->KeyCharsReplace("Device code");ctx->ItemInput(ImHashStr("Value",0,UiWindow("Tags")->ID));ctx->KeyCharsReplace("001");ctx->ItemClick(Item(ctx,"Apply value"));ctx->Yield(5);
@@ -1837,6 +1862,46 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
 
 
+    add("GAD-20_RangeObjectLiveResizeAndUndo",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);auto& doc=*f->session->document;auto& w=doc.Workflow();const auto layer=pl::activeLayer(*doc.project,f->graph);
+        WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(6);const auto id=w.rangeId;
+        IM_CHECK_EQ(std::get<pl::Layer>(doc.project->object(layer).data).ranges.size(),1u);
+        IM_CHECK_NE(Item(ctx,"###From X []"),0u);IM_CHECK_NE(Item(ctx,"Save result"),0u);
+        auto range=pl::graphRange(*doc.project,layer,id);const auto lower=range.lower;const auto depth=doc.undo->GetUndoDepth();
+        range.lower+=.05;w.SetRange(layer,range,2020,false);range.lower+=.05;w.SetRange(layer,range,2020,true);
+        w.RunRange(layer,id);for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::PreviewReady);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        IM_CHECK(doc.undo->Undo());IM_CHECK_EQ(pl::graphRange(*doc.project,layer,id).lower,lower);IM_CHECK(doc.undo->Redo());ctx->Yield(4);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-20-range.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("GAD-21_AxisFitCapturesSpace",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& w=doc.Workflow();doc.SetValues(f->columns[1],std::vector<double>{100,1000,10000,100000});
+        const auto layer=pl::activeLayer(*doc.project,f->graph);auto object=doc.project->object(layer);std::get<pl::Layer>(object.data).spec.y.scale=plot::AxisScale::Log10;doc.Execute(doc.project->change("Log fixture",{object}));
+        FocusGraph(ctx,*f);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;w.SetRange(layer,range);ctx->Yield(3);
+        Choose(ctx,Item(ctx,"###Fit space"),"Axis scale (capture axes)");
+        for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK(w.rangePreview!=nullptr);IM_CHECK_LT(std::abs(w.rangePreview->items[0].result->parameters[1]-1),1e-10);
+        object=doc.project->object(layer);std::get<pl::Layer>(object.data).spec.y.scale=plot::AxisScale::Linear;doc.Execute(doc.project->change("Display only",{object}));
+        IM_CHECK(pl::graphRange(*doc.project,layer,w.rangeId).linearFit->logY);ctx->Yield(4);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-21-axis-space.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("GAD-22_SaveReportAndOpenAnalysis",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);auto& doc=*f->session->document;auto& w=doc.Workflow();const auto layer=pl::activeLayer(*doc.project,f->graph);
+        WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;w.SetRange(layer,range);ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,"Save result"));for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::Accepted);IM_CHECK(!w.rangeAnalysis.Status().outputWorksheets.empty());
+        ctx->ItemClick(Item(ctx,"Open in Analysis"));ctx->Yield(5);IM_CHECK(w.panel.open);IM_CHECK(w.panel.Recipe().settings.xFrom==range.lower);IM_CHECK_EQ(w.panel.Recipe().graphCurve,range.curves.front());
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-22-analysis.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("GAD-23_MasksGapsAndHysteresisBranch",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& w=doc.Workflow();doc.SetValues(f->columns[0],std::vector<double>{0,1,1,0});doc.SetValues(f->columns[1],std::vector<double>{1,3,13,11});
+        FocusGraph(ctx,*f);const auto layer=pl::activeLayer(*doc.project,f->graph);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(4);
+        auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=0;range.upper=1;w.SetRange(layer,range);w.RunRange(layer,range.id);
+        for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::Failed);
+        range.rowFrom=2;w.SetRange(layer,range);w.RunRange(layer,range.id);for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::PreviewReady);IM_CHECK_LT(std::abs(w.rangePreview->items[0].result->parameters[1]-2),1e-10);ctx->Yield(4);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-23-branch.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
     add("GAD-01_SmoothingMethodsKeepRows",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& workflow=doc.Workflow();
         pl::AnalysisRecipe recipe;recipe.id="GAD-01";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::Mean3;

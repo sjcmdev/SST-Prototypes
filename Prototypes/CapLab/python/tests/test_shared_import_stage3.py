@@ -31,7 +31,7 @@ def test_arbitrary_metadata_and_recorded_header_decision(tmp_path):
                    resolutions=[dict(path=str(source), field="temperature_K", rule="caplab.header/header", reason="Instrument header reviewed")])
     accepted = execute(before, dict(operation="import", path=str(source), options=options, measurement_profile=profile))
     assert accepted["ok"], accepted
-    metadata = [field for obj in accepted["project"]["engine"]["objects"] for field in obj.get("importMetadata", [])]
+    metadata = [field for obj in accepted["project"]["engine"]["objects"] for field in obj.get("tags", [])]
     assert any(field["name"] == "arbitrary_operator_key" and field["value"] == "sample" for field in metadata)
     assert any(field["name"] == "temperature_K" and field["value"] == 280 and field["resolution"] == "Instrument header reviewed" for field in metadata)
 
@@ -65,3 +65,31 @@ def test_automatic_profile_confirmation_cannot_hide_header_filename_conflict(tmp
     before = project()
     result = execute(before, dict(operation="import", path=str(source), options=options, measurement_profile=profile))
     assert not result["ok"] and result["project"] == before
+
+
+@pytest.mark.parametrize("field, value", [
+    ("source_columns", None), ("source_columns", [["bad"]]),
+    ("source_columns", [[True]]), ("source_columns", [[float("inf")]]),
+    ("source_column_rows", None), ("source_column_rows", [-1]),
+    ("source_column_rows", [1.5]), ("source_column_rows", [True]),
+])
+def test_invalid_parser_source_buffers_never_publish_project(tmp_path, monkeypatch, field, value):
+    import caplab
+
+    source = tmp_path / "source.dat"
+    source.write_text("100 1e-9 1e6\n1000 2e-9 1e6\n")
+    before = project()
+    parse = caplab.preview_data
+
+    def malformed_output(*args, **kwargs):
+        output = parse(*args, **kwargs)
+        measurements = ([m for sample in output["samples"] for m in sample["measurements"]]
+                        if "samples" in output else [output])
+        for measurement in measurements:
+            measurement[field] = value
+        return output
+
+    monkeypatch.setattr(caplab, "preview_data", malformed_output)
+    result = execute(before, dict(operation="import", path=str(source)))
+    assert not result["ok"] and result["project"] == before
+    assert result["error"]

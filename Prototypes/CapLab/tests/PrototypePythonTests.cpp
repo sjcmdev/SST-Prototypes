@@ -38,7 +38,22 @@ namespace SST::Prototypes::CapLab
             ASSERT_TRUE(commands->Execute(CommandID{"caplab.preview"},std::move(request)));
             bus->ProcessQueue(); jobs->Shutdown(); cold.OnUpdate(0);
             ASSERT_TRUE(cold.preview) << cold.status;
+            ASSERT_FALSE(cold.preview->samples.empty());
+            const auto& imported=cold.preview->samples.front().measurements.front();
+            ASSERT_TRUE(imported.sourceColumns);
+            EXPECT_FALSE(imported.metadata.contains("source_columns"));
+            EXPECT_FALSE(imported.metadata.contains("source_column_rows"));
+            const auto raw=imported.sourceColumns;
             ASSERT_TRUE(commands->Execute(CommandID{"caplab.import"})) << cold.status;
+            const auto id=cold.Document().project.measurements.front().at("id").get<pl::Id>();
+            EXPECT_EQ(cold.Document().project.sources.at(id).sourceColumns,raw);
+            EXPECT_EQ(AnalysisMeasurement(cold.Document().project,id).sourceColumns,raw);
+            EXPECT_EQ(CloneProject(cold.Document().project).sources.at(id).sourceColumns,raw);
+            ASSERT_TRUE(undo->Undo());
+            ASSERT_TRUE(undo->Redo());
+            EXPECT_EQ(cold.Document().project.sources.at(id).sourceColumns,raw);
+            const auto saved=Serialize(cold.Document().project);
+            EXPECT_EQ(Serialize(Parse(saved)),saved);
         }
         {
         PythonGilAcquireScope gil;

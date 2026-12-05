@@ -41,6 +41,14 @@ public:
     ~PlotWorkflow();
     AnalysisController analysis;
     AnalysisPanel panel;
+    AnalysisController rangeAnalysis;
+    pl::Id rangeLayer=0,rangeId=0;
+    bool rangeSaving=false;
+    std::shared_ptr<const AnalysisJobResult> rangePreview;
+    void SetRange(pl::Id layer,pl::GraphRange,std::uint64_t gesture=0,bool record=true);
+    JobId RunRange(pl::Id layer,pl::Id range,bool save=false);
+    const AnalysisStatus& PollRange();
+    void OpenRangeAnalysis(pl::Id layer,pl::Id range,pl::Id curve);
     pl::Id CreateMap(const pl::MapPlotRequest&);
     pl::Id CreateImage(pl::ImageGrid);
     JobId Export(ExportRequest);

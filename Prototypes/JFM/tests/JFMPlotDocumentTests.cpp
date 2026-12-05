@@ -879,7 +879,7 @@ TEST(JFMPlotDocumentTests, JFMX_OVL_NewMemberGetsMetadataBeforeMappedGroupValida
     JFMPlotDocument doc;const double x[]={1,2},y[]={3,4};doc.BeginFrame();
     plot::SeriesEntryView entry{"A###a",{x,y,2}};entry.group="sample";
     doc.SetSeries(entry,false,std::map<std::string,pl::SeriesMetadata>{{"T_K",{200,"K"}}});
-    pl::GroupRules rules;rules.metadata=pl::GroupMetadataColor{};pl::setGroupRules(doc.project,doc.layer,"sample",rules).apply(doc.project);
+    pl::GroupRules rules;rules.metadata=pl::GroupMetadataColor{"T_K","K"};pl::setGroupRules(doc.project,doc.layer,"sample",rules).apply(doc.project);
     entry.id="B###b";
     const auto id=doc.SetSeries(entry,false,std::map<std::string,pl::SeriesMetadata>{{"T_K",{300,"K"}}});doc.EndFrame({});
     EXPECT_EQ(doc.project.children(doc.layer).size(),2u);EXPECT_DOUBLE_EQ(std::get<pl::Plot>(doc.project.object(id).data).metadata.at("T_K").value,300);

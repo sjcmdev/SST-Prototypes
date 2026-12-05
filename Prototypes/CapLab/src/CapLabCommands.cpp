@@ -100,8 +100,10 @@ protected:
             bytes+=p->samples.capacity()*sizeof(Sample)+p->sweeps.capacity()*sizeof(FrequencySweep);
             for(const auto &sample:p->samples) {
                 bytes+=sample.name.capacity();
-                for(const auto& [key,value]:sample.metadata)bytes+=64+key.capacity()+value.storedBytes();
+                for(const auto* fields:{&sample.metadata,&sample.extensions})for(const auto& [key,value]:*fields)bytes+=64+key.capacity()+value.storedBytes();
             }
+            for(const auto& [key,value]:p->extensions)bytes+=64+key.capacity()+value.storedBytes();
+            for(const auto& sweep:p->sweeps)for(const auto& [key,value]:sweep.extensions)bytes+=64+key.capacity()+value.storedBytes();
             for(const auto &[id,source]:p->sources) {
                 bytes+=sizeof(source)+64+source.rows.capacity()*sizeof(std::size_t);
                 if(source.parserOptions)bytes+=source.parserOptions->storedBytes();
@@ -376,7 +378,7 @@ public:
                     const auto id=state.sourceDiff.measurementId;
                     if(accepted.recipe!=pl::ImportRecipe{})after.sources[id].measurementProfile=accepted.recipe;
                     const auto origin=SourceMetadata(after,id);const auto block=origin.value("block_index",std::size_t{0});
-                    auto object=after.engine->object(id);auto& metadata=std::get<pl::Worksheet>(object.data).importMetadata;
+                    auto object=after.engine->object(id);auto& metadata=object.tags;
                     auto reviewed=accepted.samples.at(0).measurements.at(block).metadataFields;
                     for(const auto& field:metadata)if(std::none_of(reviewed.begin(),reviewed.end(),[&](const auto& fresh){return fresh.name==field.name;}))reviewed.push_back(field);
                     metadata=std::move(reviewed);

@@ -5690,15 +5690,6 @@
         {
             "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
             "rule": "python",
-            "line": 20,
-            "code": "std::string PythonString(std::string_view value) {",
-            "sha256": "720edcacb4bdcc525048e3c1f26d935fa694b457c53754e38f5fe7c4aea4a55c",
-            "count": 1,
-            "reason": "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
             "line": 28,
             "code": "return nb::module_::import_(\"sst_plotlab.runtime\");",
             "sha256": "cf5357611101c696bc657c459f181bd10a942f59e1177f6e17b1e76707c8bd20",
@@ -5873,15 +5864,6 @@
             "line": 156,
             "code": "if(!PythonInterpreter::IsRuntimeInitialized())throw std::runtime_error(\"Embedded Python is unavailable\");",
             "sha256": "8ffe4e83f8808c7b64618169beb867a2071470841bb05c47c8e7ced1891bdb7f",
-            "count": 1,
-            "reason": "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 191,
-            "code": "RecordPython(\"project.by_id(\"+std::to_string(work->request.column)+\").set_values(\"+PythonString(work->request.source)+\", mode='python')\");",
-            "sha256": "0a7c5130ca9cadd9741ee4f492d380f53b93b070367c6f2297b358b3fdeaecf2",
             "count": 1,
             "reason": "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
         },
@@ -7454,15 +7436,6 @@
         {
             "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
             "rule": "python",
-            "line": 96,
-            "code": "nb::dict d;d[\"name\"]=r.name;d[\"version\"]=r.version;d[\"reference\"]=r.reference;d[\"preamble_lines\"]=r.preambleLines;d[\"timeout_s\"]=r.timeoutSeconds;",
-            "sha256": "d84b953e62861259fc5b2628cacd6300d9b8b33739baf7b8daa647c1b42d6a87",
-            "count": 1,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
             "line": 99,
             "code": "nb::list mapping;for(const auto& m:r.mapping){nb::dict c;c[\"source\"]=m.sourceName;c[\"name\"]=m.outputName;c[\"units\"]=m.units;c[\"role\"]=static_cast<int>(m.role);c[\"required\"]=m.required;c[\"numeric\"]=m.numeric;mapping.append(c);}d[\"mapping\"]=mapping;",
             "sha256": "752e1c0c8b99b2f739f70f3a13c74308a96e4c37c8b2fcde1d58cc6db0cd6c53",
@@ -7607,15 +7580,6 @@
         {
             "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
             "rule": "python",
-            "line": 147,
-            "code": "const auto& p=*item.plan;v[\"path\"]=p.path;v[\"fingerprint\"]=p.fingerprint;v[\"output_name\"]=p.outputName;v[\"recipe\"]=ImportRecipeDict(p.recipe);v[\"raw_preview\"]=nb::bytes(p.rawPreview.data(),p.rawPreview.size()).attr(\"decode\")(\"utf-8\",\"replace\");",
-            "sha256": "e9fa43752a758734c15de291ec57c72fc24890acb3293b72b8796044676edb9b",
-            "count": 1,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
             "line": 148,
             "code": "v[\"parsed\"]=ImportTable(p.parsedPreview,5);v[\"transformed\"]=p.table?ImportTable(*p.table,5):nb::dict();",
             "sha256": "8310266103e7b1f17a36aad428308053c773e62a05dd2ff5df3264a61a6e8c44",
@@ -7629,15 +7593,6 @@
             "code": "nb::dict ImportFailure(const std::exception& error) {nb::dict d,e;e[\"code\"]=\"validation\";e[\"message\"]=error.what();d[\"ok\"]=false;d[\"error\"]=e;return d;}",
             "sha256": "6194e82f865514c90adb6faf27a06366ed50de2aeae1817dc3b4ed999a73bf06",
             "count": 2,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 200,
-            "code": "pl::ImportHooks PythonImportHooks(const pl::ImportRecipe& recipe) {",
-            "sha256": "e07dacef58c31c16af796482af64c8a17913cb8a0bc382cfbab10823475c8f7a",
-            "count": 1,
             "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
         },
         {
@@ -7688,15 +7643,6 @@
         {
             "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
             "rule": "python",
-            "line": 214,
-            "code": "nb::gil_scoped_acquire gil;Runtime();table=ImportTableFrom(nb::cast<nb::dict>(RunImportHook(*r,pl::ImportStage::PostImport,nb::make_tuple(MoveImportTable(table)),c)));",
-            "sha256": "829961d1ec87f77b2db74b97e96e63fa2d9a627fa04dcc321732b5fa11eb84a8",
-            "count": 4,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
             "line": 217,
             "code": "nb::gil_scoped_acquire gil;Runtime();(void)RunImportHook(*r,pl::ImportStage::Validation,nb::make_tuple(ImportTable(table,0,c.tableOwner)),c);",
             "sha256": "5e6d04bbcfb2295a7ca21730c018192102cbd29247428df547811710bd343f08",
@@ -7710,114 +7656,6 @@
             "code": "nb::gil_scoped_acquire gil;Runtime();return nb::cast<std::string>(RunImportHook(*r,pl::ImportStage::Naming,nb::make_tuple(ImportTable(table,0,c.tableOwner),name),c));",
             "sha256": "e5d904904fc6b530f7099dd594df3849d1511c254dee3a571b965dbef58cbbf3",
             "count": 3,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 230,
-            "code": "nb::gil_scoped_acquire gil;Runtime();nb::dict presets;",
-            "sha256": "f2bca8999f877c4f24530203c98c5833afca598c2d74265bfcef4080dd0a0f97",
-            "count": 2,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 231,
-            "code": "for(const auto& [name,recipe]:recipes)presets[nb::str(name.c_str())]=ImportRecipeDict(recipe);",
-            "sha256": "308c64f80fa262f95be055ddb288da378504937ea74629b19bb21987cd03038a",
-            "count": 1,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 232,
-            "code": "nb::dict state;if(ui){state[\"recipe\"]=ImportRecipeDict(ui->recipe);nb::list paths;for(const auto& source:ui->paths)paths.append(PathString(source));state[\"paths\"]=paths;state[\"open\"]=ui->open;}",
-            "sha256": "2dd855d89315261d4fb0da9e95508c429a05adc799d1c07d2acfd1d74578d4d1",
-            "count": 2,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 233,
-            "code": "nb::dict accepted;if(history)for(const auto& [fingerprint,recipe]:*history)accepted[nb::str(fingerprint.c_str())]=ImportRecipeDict(*recipe);",
-            "sha256": "5309059c0199e7d5bce65f46ac934ee44ff7f322d7fdcf64bf157f27a1f8b47a",
-            "count": 2,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 234,
-            "code": "nb::module_::import_(\"sst_plotlab.importing\").attr(\"save_presets\")(PathString(path),presets,state,accepted);",
-            "sha256": "51a8eee14a882611abd5a2c8882ecde196a71e543949ac9b14f9a2dfae895e2e",
-            "count": 1,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 242,
-            "code": "nb::gil_scoped_acquire gil;Runtime();std::map<std::string,pl::ImportRecipe> recipes;",
-            "sha256": "8c033f801f41ed3b74faa3a88d31c85d590403e773f1f0489ad55a76ff59a575",
-            "count": 1,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 243,
-            "code": "auto bundle=nb::cast<nb::dict>(nb::module_::import_(\"sst_plotlab.importing\").attr(\"load_bundle\")(PathString(path)));",
-            "sha256": "6c006b7a9f48782130be7aae40e1ae724b346386ade39ee0d87ce159a8ae39d1",
-            "count": 3,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 244,
-            "code": "auto data=nb::cast<nb::dict>(bundle[\"presets\"]);",
-            "sha256": "ab73d96a145b7eb8cf4c7df46edcc002ce0dfa7878e56f8f762b009c98bad0b9",
-            "count": 2,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 245,
-            "code": "for(auto [key,value]:data){auto recipe=ImportRecipeFrom(nb::cast<nb::dict>(value));if(recipe.name!=nb::cast<std::string>(key))throw std::invalid_argument(\"Preset key/name mismatch\");recipes.emplace(recipe.name,std::move(recipe));}",
-            "sha256": "9153b1b0aafd9778a9d64f52e634f6fc41a6ba190f2019eff8d394fe5e60597b",
-            "count": 3,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 246,
-            "code": "if(history && bundle.contains(\"recipes\"))for(auto [key,value]:nb::cast<nb::dict>(bundle[\"recipes\"])) {",
-            "sha256": "d68bee8c5d8738baa8df21fc9077bc20f2be47a0f5e5ec760ac7bc3dfd27f037",
-            "count": 2,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 247,
-            "code": "auto recipe=ImportRecipeFrom(nb::cast<nb::dict>(value));auto fingerprint=nb::cast<std::string>(key);",
-            "sha256": "63c385c533097346518f85e1520b36de62ca766681f26428288cb7785be11231",
-            "count": 3,
-            "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 251,
-            "code": "if(ui && bundle.contains(\"ui\")){auto state=nb::cast<nb::dict>(bundle[\"ui\"]);ImportKeys(state,{\"recipe\",\"paths\",\"open\"});if(state.contains(\"recipe\")){ui->recipe=ImportRecipeFrom(nb::cast<nb::dict>(state[\"recipe\"]));for(const auto& source:ImportField<std::vector<std::string>>(state,\"paths\",{}))ui->paths.push_back(std::filesystem::u8path(source));ui->open=ImportField<bool>(state,\"open\",false);}}",
-            "sha256": "71f6e98708417ffde4f69e3cfb759700b58ab986b36e5735234d8de847686494",
-            "count": 4,
             "reason": "Nanobind import/runtime or import-preset file edge: typed arrays, metadata and recipes are converted directly at the Python call boundary."
         },
         {
@@ -8458,15 +8296,6 @@
             "sha256": "e533bf04d247c501a8c16d3463452b35cca5fa97dd2a7b9adba5925b138cc04b",
             "count": 1,
             "reason": "orp2 global plot defaults file edge: TextFileIO load/save only; runtime appearance edits remain typed."
-        },
-        {
-            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
-            "rule": "python",
-            "line": 191,
-            "code": "RecordPython(\"project.by_id(\"+std::to_string(id)+\").set_values(\"+PythonString(work->request.source)+\", mode='python')\");",
-            "sha256": "4f734464d42a38ce087956b3e6e4ebac56a8072ef94782e55daef5cd61327c2f",
-            "count": 1,
-            "reason": "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
         },
         {
             "file": "Core/PlotExport/PlotEditingPython.hpp",
@@ -9709,6 +9538,46 @@
             "code": "result[\"import_metadata\"]=MetadataPython(sheet->importLinks.size()==1?sheet->importLinks.front().metadata:o.tags);result[\"analysis_outdated\"]=sheet->analysisOutdated;nb::list links;",
             "sha256": "2acbb1ac06bc9ec8c6febefe2436d21c97c5f0b61441bebb8518170f087fc53b",
             "reason": "pltag1 nanobind output edge: converts the existing source MetadataField vector directly to Python objects; no text round trip."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/TagsYaml.cpp",
+            "rule": "text-yaml",
+            "line": 70,
+            "code": "auto fields=[&](const YAML::Node& tags) {",
+            "sha256": "c83ae5ae49bb29804c94c096a78c747d74e0fd2eabf37befe484a281adc2752f",
+            "reason": "Disk tags.yaml codec: parse only the real file edge into typed folder rules."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/TagsYaml.cpp",
+            "rule": "text-yaml",
+            "line": 93,
+            "code": "auto strings=[&](const YAML::Node& list,std::vector<std::string>& out) {",
+            "sha256": "8e4a10899c6a441d19ccf83e499cf1785372fb89d044f20fc1ddedd0adfd2fa7",
+            "reason": "Disk tags.yaml codec: parse only the real file edge into typed folder rules."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+            "rule": "python",
+            "line": 162,
+            "code": "const auto& p=*item.plan;v[\"name_pattern\"]=p.namePattern;v[\"unread_name\"]=p.unreadName;nb::dict groups;for(const auto& [field,group]:p.conflictGroups)groups[nb::str(field.c_str())]=group;v[\"conflict_groups\"]=groups;v[\"path\"]=p.path;v[\"fingerprint\"]=p.fingerprint;v[\"output_name\"]=p.outputName;v[\"recipe\"]=ImportRecipeDict(p.recipe);v[\"raw_preview\"]=nb::bytes(p.rawPreview.data(),p.rawPreview.size()).attr(\"decode\")(\"utf-8\",\"replace\");",
+            "sha256": "1462b5040b8ac0b85b04055115abf335e4016773b26e646db512a71d83c7a608",
+            "reason": "Nanobind response edge: typed folder preview fields converted directly to Python objects, without text round trips."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+            "rule": "python",
+            "line": 162,
+            "code": "const auto& p=*item.plan;v[\"name_pattern\"]=p.namePattern;v[\"unread_name\"]=p.unreadName;nb::dict groups;for(const auto& [field,group]:p.conflictGroups)groups[nb::str(field.c_str())]=group;v[\"conflict_groups\"]=groups;v[\"path\"]=p.path;v[\"fingerprint\"]=p.fingerprint;v[\"output_name\"]=p.outputName;v[\"recipe\"]=ImportRecipeDict(p.recipe);v[\"raw_preview\"]=nb::bytes(p.rawPreview.data(),p.rawPreview.size()).attr(\"decode\")(\"utf-8\",\"replace\");",
+            "sha256": "1462b5040b8ac0b85b04055115abf335e4016773b26e646db512a71d83c7a608",
+            "reason": "Nanobind response edge: typed folder preview fields converted directly to Python objects, without text round trips."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+            "rule": "python",
+            "line": 162,
+            "code": "const auto& p=*item.plan;v[\"name_pattern\"]=p.namePattern;v[\"unread_name\"]=p.unreadName;nb::dict groups;for(const auto& [field,group]:p.conflictGroups)groups[nb::str(field.c_str())]=group;v[\"conflict_groups\"]=groups;v[\"path\"]=p.path;v[\"fingerprint\"]=p.fingerprint;v[\"output_name\"]=p.outputName;v[\"recipe\"]=ImportRecipeDict(p.recipe);v[\"raw_preview\"]=nb::bytes(p.rawPreview.data(),p.rawPreview.size()).attr(\"decode\")(\"utf-8\",\"replace\");",
+            "sha256": "1462b5040b8ac0b85b04055115abf335e4016773b26e646db512a71d83c7a608",
+            "reason": "Nanobind response edge: typed folder preview fields converted directly to Python objects, without text round trips."
         }
     ],
     "known-debt": [
