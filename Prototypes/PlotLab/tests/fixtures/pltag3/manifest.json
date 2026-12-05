@@ -1,0 +1,51 @@
+[
+  {
+    "fixture": "as-raw.dat",
+    "source": "D:\\STUDIA\\Semiconductor-Studio\\Analiza-Danych\\A\\AS\\003_#250623_3H_A4_AS_Bias_0V_300K.dat",
+    "source_sha256": "6919de3ae75ab15a9ae34e587dd57df3c22b7789577587b89bd62dcaf03021dd",
+    "fixture_sha256": "c609f24eddd3332d5c92cb3e7c44743d19e0b524adcc881fbf38e7777d9cf3e2",
+    "physical_lines": 9
+  },
+  {
+    "fixture": "as-modified.dat",
+    "source": "D:\\STUDIA\\Semiconductor-Studio\\Analiza-Danych\\A\\AS\\modified\\003_#250623_3H_A4_AS_Bias_0V_300K_modified.dat",
+    "source_sha256": "b235e4971026611ba100e221f3b4fe4eae2a3a352d673e9d23d1a1f1b08c6b24",
+    "fixture_sha256": "a2b748e725cbbbd05995122ac34b13c78a8a6a168f5b0705f48e009f30546079",
+    "physical_lines": 9
+  },
+  {
+    "fixture": "dlcp-raw.dat",
+    "source": "D:\\STUDIA\\Semiconductor-Studio\\Analiza-Danych\\A\\CV_DLCP\\001_#250623_3H_A4_DL_1e5Hz_300K.dat",
+    "source_sha256": "a4e08f35ae967aeaa95be0c8132a7b3736ba4cf47cfc61662e7e909081c237c3",
+    "fixture_sha256": "ec1af8947b2d718e2952f2071c76e7dbb744de0e207c0909ca8a72ac2258a76e",
+    "physical_lines": 9
+  },
+  {
+    "fixture": "dlcp-contradiction.dat",
+    "source": "D:\\STUDIA\\Semiconductor-Studio\\Analiza-Danych\\A\\CV_DLCP\\modified\\001_#250623_3H_A4_DL_1e5Hz_300K_modified.dat",
+    "source_sha256": "11d8c90d2a188007e36808a883cb374b543138fe21e17ba1e1b0cf99cc1fb5ba",
+    "fixture_sha256": "ab763f88f9c09f5fe25c872ea6558954e4bfcd6b18529f0bc654ddaf3ffa1a64",
+    "physical_lines": 9
+  },
+  {
+    "fixture": "iv-existing-j.dat",
+    "source": "D:\\STUDIA\\Semiconductor-Studio\\Analiza-Danych\\C002\\IVT C002_Z015_6\\IV_C002_Z015_6_300,0K.dat",
+    "source_sha256": "531187c66f8ca62e45d85ce6e7c33dd9c5d5f95f5611aa2d56ca296001b76344",
+    "fixture_sha256": "8f467e3ac19343c4941310998e9cae16bd68cd0dbd40ce066413056ba2cbbabd",
+    "physical_lines": 9
+  },
+  {
+    "fixture": "suns-no-extension",
+    "source": "D:\\STUDIA\\Semiconductor-Studio\\Analiza-Danych\\R072_15.04\\R072\\SunsVoc\\Og002\\Og002-001-SunsVoc",
+    "source_sha256": "d202ef76d17a45daec0a44c9819840bd8911c4c19f49a2ef2dda0983b965b4a4",
+    "fixture_sha256": "714ca010009ce3425ba95563ee8a3729e46fc984d1d1d7619a58ebff91560fd7",
+    "physical_lines": 9
+  },
+  {
+    "fixture": "fit-parameters.csv",
+    "source": "D:\\STUDIA\\Semiconductor-Studio\\Analiza-Danych\\R072_15.04\\R072\\IV_temperaturowe_after_light\\Og021_after_light\\Analysis\\parameters.csv",
+    "source_sha256": "b45f8cbf8d69faa5d074141a7915592176c5e3d64ce42bd1a6e0e7a2f8b75d2f",
+    "fixture_sha256": "7069a9fc0d5f574f6079af6498f9931b7f5b502af080a9ad5a05d474f752524a",
+    "physical_lines": 9
+  }
+]

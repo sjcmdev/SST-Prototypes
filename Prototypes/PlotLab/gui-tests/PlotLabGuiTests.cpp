@@ -199,6 +199,53 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             ctx->PopupCloseAll();ctx->Yield(2);
         };
     };
+    add("REC-01_CandidatesConfirmationUndoThemes",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto root=GuiTests::EvidenceDirectory()/"recognition-input";std::filesystem::create_directories(root);
+        std::ofstream(root/"source.dat")<<"U\tI\nV\tA\n1\t.1\n2\t.1\n3\t.1\n4\t.08\n";
+        doc.importUi.recipe={};GuiTests::SetFileDialogAnswers({Path(root)});ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(5);
+        IM_CHECK_EQ(preview->items[0].plan->measurement.selected,"iv");IM_CHECK(!preview->items[0].plan->ready());IM_CHECK_EQ(doc.undo->GetUndoDepth(),0u);
+        ctx->ItemClick(Item(ctx,"Recognition evidence"));ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"REC-01-dark-candidates.png");
+        ctx->ItemClick(Item(ctx,"Confirm processing"));ctx->Yield(30);preview=doc.WaitImport();ctx->Yield(4);IM_CHECK(preview->items[0].plan->ready());
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->ScrollToItemY(Item(ctx,"Confirm processing"));ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"REC-01-light-confirmed.png");
+        ctx->ItemClick(Item(ctx,"Validate All"));ctx->Yield(3);doc.WaitImport();ctx->Yield(4);ctx->ItemClick(Item(ctx,"Import selected files"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(4);
+        IM_CHECK_NE(result->items[0].worksheet,0u);IM_CHECK_EQ(doc.undo->GetUndoDepth(),1u);IM_CHECK(doc.undo->Undo());IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK(doc.undo->Redo());
+        ImGui::GetStyle()=style;IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("REC-02_ContradictionGenericGroupThemes",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto root=GuiTests::EvidenceDirectory()/"contradiction-input";std::filesystem::create_directories(root);
+        for(const auto* name:{"one.dat","two.dat"})std::ofstream(root/name)<<"Frequency [Hz]\tCapacitance [F]\tConductance [S]\n.5\t1e16\t-1\n.4\t2e16\t-.9\n";
+        doc.importUi.recipe={};GuiTests::SetFileDialogAnswers({Path(root)});ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(5);
+        for(const auto& item:preview->items)IM_CHECK(item.plan->measurement.selected.empty());
+        ctx->ItemClick(Item(ctx,"Recognition evidence"));ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"REC-02-dark-contradiction.png");
+        ctx->ItemClick(Item(ctx,"Group profile"));ctx->Yield(2);ctx->ItemClick("//**/Generic Table");ctx->Yield(30);preview=doc.WaitImport();ctx->Yield(5);
+        for(const auto& item:preview->items){IM_CHECK_EQ(item.plan->measurement.selected,"generic");IM_CHECK(item.plan->ready());}
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"REC-02-light-generic.png");ImGui::GetStyle()=style;
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("TAGF-01_FolderTreePreviewUndoThemes",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto root=GuiTests::EvidenceDirectory()/"folder-input";
+        std::filesystem::create_directories(root/"after");std::filesystem::create_directories(root/"empty");
+        std::ofstream(root/"tags.yaml")<<"define: {Reading: {unit: K, use_as: temperature}}\nnames: ['{Device}_P{Reading}K_*dark']\ntags: {Stage: before}\nfiles: {'after/**': {Stage: after}}\n";
+        for(const auto& folder:{root,root/"after"})std::ofstream(folder/"a_P300K_+blueLED100_dark.dat")<<"X\tY\nV\tA\n1\t2\n3\t4\n";
+        doc.importUi.recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};
+        GuiTests::SetFileDialogAnswers({Path(root)});ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(4);
+        IM_CHECK_EQ(preview->items.size(),2u);IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK_EQ(preview->items[0].plan->unreadName,"+blueLED100_");
+        ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-01-dark-preview.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-01-light-preview.png");
+        ctx->ItemClick(Item(ctx,"Validate All"));ctx->Yield(3);doc.WaitImport();ctx->Yield(4);ctx->ItemClick(Item(ctx,"Import selected files"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(4);
+        IM_CHECK_NE(result->items[0].worksheet,0u);IM_CHECK_NE(doc.project->object(result->items[0].workbook).parent,doc.project->root());IM_CHECK_EQ(doc.undo->GetUndoDepth(),1u);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-01-light-imported.png");
+        IM_CHECK(doc.undo->Undo());IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK(doc.undo->Redo());ImGui::GetStyle()=style;ctx->Yield(3);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-01-dark-redo.png");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("TAGF-02_GroupConflictYaml",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto root=GuiTests::EvidenceDirectory()/"conflict-input";std::filesystem::create_directories(root);
+        std::ofstream(root/"tags.yaml")<<"define: {Reading: {unit: K, use_as: temperature}}\nnames: ['{Device}_{Reading}K']\n";
+        for(const auto* name:{"one_300K.dat","two_300K.dat"})std::ofstream(root/name)<<"Sensor: 301\nX\tY\nV\tA\n1\t2\n";
+        auto& recipe=doc.importUi.recipe;recipe.preambleLines=1;recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};pl::MetadataRule rule;rule.id="header-sensor";rule.field="Reading";rule.source=pl::MetadataSource::HeaderKey;rule.key="Sensor";rule.units="K";rule.numeric=true;recipe.variables.push_back(rule);
+        GuiTests::SetFileDialogAnswers({Path(root)});ctx->MenuClick("//##MainMenuBar/File/Import...");ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(4);
+        IM_CHECK_EQ(preview->items.size(),2u);IM_CHECK(preview->items[0].plan->conflictGroups==preview->items[1].plan->conflictGroups);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-02-dark-conflict.png");
+        ctx->ItemClick(Item(ctx,"Use candidate"));ctx->Yield(30);preview=doc.WaitImport();ctx->Yield(4);
+        for(const auto& item:preview->items)IM_CHECK(item.plan->ready());
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-02-light-resolved.png");ImGui::GetStyle()=style;IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("TAG-01_ManualEditUndoThemes",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;WorkspaceTestAccess::Tags(*f->panel,doc.project->root());ctx->Yield(5);ctx->SetRef("//###PlotLabTags");
         ObjectCapture(ctx,"TAG-01-dark-before.png");ctx->ItemInput(Item(ctx,"###Tag name"));ctx->KeyCharsReplace("Device code");ctx->ItemInput(ImHashStr("Value",0,UiWindow("Tags")->ID));ctx->KeyCharsReplace("001");ctx->ItemClick(Item(ctx,"Apply value"));ctx->Yield(5);
@@ -1874,6 +1921,46 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         range.rowFrom=2;w.SetRange(layer,range);w.RunRange(layer,range.id);for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
         IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::PreviewReady);IM_CHECK_LT(std::abs(w.rangePreview->items[0].result->parameters[1]-2),1e-10);ctx->Yield(4);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-23-branch.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("GAD-30_QuickFitFunctionsAndFixedParameters",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& w=doc.Workflow();doc.SetValues(f->columns[1],std::vector<double>{1,4,9,16});
+        FocusGraph(ctx,*f);const auto layer=pl::activeLayer(*doc.project,f->graph);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);
+        Choose(ctx,Item(ctx,"###Function"),"Polynomial (2-5)");ctx->Yield(4);auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;w.SetRange(layer,range);w.RunRange(layer,range.id);
+        for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK(w.rangePreview!=nullptr);IM_CHECK_LT(std::abs(w.rangePreview->items[0].result->parameters[2]-1),1e-10);
+        ctx->ItemOpen(Item(ctx,"Parameters / fixed"));ctx->Yield(3);IM_CHECK_NE(Item(ctx,"##fixed"),0u);ctx->ItemClick(Item(ctx,"##fixed"));ctx->Yield(3);IM_CHECK(pl::graphRange(*doc.project,layer,w.rangeId).linearFit->parameters[0].fixed);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-30-polynomial-fixed.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        Choose(ctx,Item(ctx,"###Function"),"Exponential + baseline");ctx->Yield(3);IM_CHECK_EQ(pl::graphRange(*doc.project,layer,w.rangeId).linearFit->operation,pl::ScientificOperation::ExponentialFit);
+        IM_CHECK_NE(Item(ctx,"###Initial guess from range"),0u);
+        Choose(ctx,Item(ctx,"###Function"),"Sigmoid (Boltzmann)");ctx->Yield(3);IM_CHECK_EQ(pl::graphRange(*doc.project,layer,w.rangeId).linearFit->operation,pl::ScientificOperation::BoltzmannFit);
+        Choose(ctx,Item(ctx,"###Function"),"User formula (NLFit)");ctx->Yield(3);IM_CHECK_NE(Item(ctx,"Load user formula..."),0u);
+    });
+    add("GAD-31_AllCurvesOneWorksheet",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& w=doc.Workflow();doc.AddSeries(f->graph,f->sheet,f->columns[0],f->columns[1]);
+        FocusGraph(ctx,*f);const auto layer=pl::activeLayer(*doc.project,f->graph);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);
+        ctx->ItemClick(Item(ctx,"All curves"));ctx->Yield(3);auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;w.SetRange(layer,range);ctx->Yield(3);
+        IM_CHECK_EQ(pl::graphRange(*doc.project,layer,range.id).curves.size(),2u);
+        ctx->ItemClick(Item(ctx,"Save result"));for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::Accepted);IM_CHECK_EQ(w.rangeAnalysis.Status().outputWorksheets.size(),1u);
+        const auto report=w.rangeAnalysis.Status().outputWorksheets[0];IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(report).data).rows.size(),2u);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-31-all-curves.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("GAD-32_FindPhysicalXYAndUndefined",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& w=doc.Workflow();FocusGraph(ctx,*f);const auto layer=pl::activeLayer(*doc.project,f->graph);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);
+        ctx->ItemClick(Item(ctx,"###Find X"));ctx->ItemClick(Item(ctx,"###Find Y"));ctx->Yield(3);
+        auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;range.linearFit->findXAtY=6.;range.linearFit->findYAtX=2.;w.SetRange(layer,range);w.RunRange(layer,range.id);
+        for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK(w.rangePreview!=nullptr);const auto& r=*w.rangePreview->items[0].result;IM_CHECK(r.foundX.value.has_value());IM_CHECK(r.foundY.value.has_value());IM_CHECK_LT(std::abs(*r.foundX.value-3),1e-10);IM_CHECK_LT(std::abs(*r.foundY.value-4),1e-10);
+        range.linearFit->findXAtY=100;w.SetRange(layer,range);w.RunRange(layer,range.id);for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK(!w.rangePreview->items[0].result->foundX.value);IM_CHECK(w.rangePreview->items[0].result->foundX.message.find("no crossing")!=std::string::npos);ctx->Yield(3);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-32-find-xy.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("GAD-33_SmoothingOperationAndDestination",true,[f](ImGuiTestContext* ctx) {
+        auto& w=f->session->document->Workflow();pl::AnalysisRecipe recipe;recipe.id="GAD-33";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::Mean3;
+        w.panel.SetRecipe(recipe);w.panel.open=true;ctx->Yield(4);Choose(ctx,Item(ctx,"###Method"),"Local polynomial (QR)");ctx->Yield(4);
+        IM_CHECK_EQ(w.panel.Recipe().settings.operation,pl::ScientificOperation::Mean3);IM_CHECK_EQ(w.panel.Recipe().settings.method,pl::AnalysisMethod::LocalPolynomial);
+        IM_CHECK_NE(Item(ctx,"###Operation"),0u);ctx->ItemOpen(Item(ctx,"Numeric results destination"));ctx->Yield(3);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-33-smoothing-labels.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
     add("GAD-01_SmoothingMethodsKeepRows",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& workflow=doc.Workflow();

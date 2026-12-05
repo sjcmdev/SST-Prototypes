@@ -53,10 +53,11 @@ namespace SST::Prototypes::CapLab
                     draft.sources[sheet].importColumns=imported.columns;
                     draft.sources[sheet].parserOptions=imported.parserOptions;draft.sources[sheet].profile=m.at("profile").get<std::string>();draft.sources[sheet].decimal=m.value("decimal",std::string("."))[0];
                     if(preview.recipe!=pl::ImportRecipe{})draft.sources[sheet].measurementProfile=preview.recipe;
-                    pl::Worksheet worksheet; worksheet.source = table.source;worksheet.importMetadata=table.metadata;
+                    pl::Worksheet worksheet; worksheet.source = table.source;
                     for (std::size_t r = 0; r < m.at("source_rows").size(); ++r) worksheet.rows.push_back(draft.engine->reserveId());
                     const auto rowIds = worksheet.rows;
                     std::vector<pl::Object> objects{{sheet,book,m.at("kind").get<std::string>(),0,std::move(worksheet)}};
+                    objects.front().tags=table.metadata;
                     Json cols = Json::array();
                     for (std::size_t c = 0; c < table.columns.size(); ++c)
                     {

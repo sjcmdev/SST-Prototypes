@@ -18,7 +18,7 @@ def test_no_hardcoded_tag_names_in_tag_paths():
     paths = [libraries / "PlotLab-Engine" / name for name in (
         "include/sst/plotlab/Tags.hpp", "src/Tags.cpp", "src/GroupRules.cpp", "src/GraphTemplates.cpp")]
     paths += [prototypes / "Prototypes/PlotLab/src" / name for name in (
-        "TagPanel.cpp", "TagsYaml.cpp", "TagsPython.hpp", "PlotLabWorkspace.cpp", "PlotWorkflowPanel.cpp")]
+        "FolderImport.cpp", "TagPanel.cpp", "TagsYaml.cpp", "TagsPython.hpp", "PlotLabWorkspace.cpp", "PlotWorkflowPanel.cpp")]
     for path in paths:
         text = path.read_text(encoding="utf-8-sig")
         assert "T_K" not in text, path

@@ -1,5 +1,6 @@
 #include "PlotLabWorkspace.hpp"
 #include "PlotWorkflow.hpp"
+#include "Core/Platform/NativeFileDialog.hpp"
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <algorithm>
@@ -60,13 +61,40 @@ void WorkspacePanel::RangeTools(pl::Id layer) {
                 if(w::Checkbox(p.object(id).name.c_str(),&selected)){if(selected)range.curves.push_back(id);else std::erase(range.curves,id);changed=true;}ImGui::PopID();}
             w::EndCombo();
         }
-        bool fit=range.linearFit.has_value();if(w::Checkbox("Quick linear fit",&fit)){range.linearFit=fit?std::optional(pl::RangeLinearFit{}):std::nullopt;changed=true;}
+        ImGui::SameLine();if(ImGui::SmallButton("All curves")){range.curves.clear();for(auto id:p.children(layer)){const auto& c=std::get<pl::Plot>(p.object(id).data);if(c.x && !plot::IsGrid(c.kind) && !plot::Is3D(c.kind))range.curves.push_back(id);}changed=true;}
+        bool fit=range.linearFit.has_value();if(w::Checkbox("Quick Fit",&fit)){range.linearFit=fit?std::optional(pl::RangeLinearFit{}):std::nullopt;changed=true;}
         if(range.linearFit) {
+            auto& settings=*range.linearFit;
+            const pl::ScientificOperation operations[]={pl::ScientificOperation::LinearFit,pl::ScientificOperation::PolynomialFit,pl::ScientificOperation::ExponentialFit,pl::ScientificOperation::BoltzmannFit,pl::ScientificOperation::UserFit};
+            const char* names[]={"Linear","Polynomial (2-5)","Exponential + baseline","Sigmoid (Boltzmann)","User formula (NLFit)"};
+            auto selected=std::find(std::begin(operations),std::end(operations),settings.operation)-std::begin(operations);int function=selected<int(std::size(operations))?int(selected):0;
+            if(w::Combo("Function",&function,names,int(std::size(names)),-1,"Uses the same Engine fit as Scientific analysis.")){settings.operation=operations[function];settings.parameters.clear();changed=true;}
+            if(settings.operation==pl::ScientificOperation::PolynomialFit && w::Int("Order",&settings.degree,1,2,5,"Polynomial order 2 through 5, in the chosen fit space.")){settings.parameters.clear();changed=true;}
             int space=range.linearFit->axisScale?1:0;
             if(w::Combo("Fit space",&space,"Data\0Axis scale (capture axes)\0",-1,"Capture linear/log10 axes explicitly; changing graph axes never changes this fit.")) {
-                Attempt([&]{range.linearFit=pl::captureRangeFit(spec,space!=0);changed=true;});
+                Attempt([&]{auto capture=pl::captureRangeFit(spec,space!=0);settings.axisScale=capture.axisScale;settings.logX=capture.logX;settings.logY=capture.logY;settings.parameters.clear();changed=true;});
             }
             ImGui::Text("Captured X: %s; Y: %s",range.linearFit->logX?"log10":"linear",range.linearFit->logY?"log10":"linear");
+            if(settings.axisScale)ImGui::TextWrapped("Apparent Fit: parameters and R2 use the captured axis space.");
+            if(settings.operation==pl::ScientificOperation::UserFit) {
+                ImGui::Text("Named user model: %s",settings.userModelId.c_str());
+                ImGui::BeginDisabled(!doc.PythonTrusted());
+                if(ImGui::Button("Load user formula..."))Attempt([&]{if(auto path=OpenFileDialog({"Named Python model","py"})){pl::AnalysisRecipe recipe;auto model=PythonBinding::LoadUserAnalysisModel(doc,path->Native(),recipe);settings.userModelId=recipe.settings.userModelId;settings.modelVersion=recipe.settings.modelVersion;settings.parameters=recipe.settings.parameters;workflow.panel.userModel=std::move(model);changed=true;}});
+                ImGui::EndDisabled();if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Trust the project in worksheet Python tools, then load the existing NLFit NamedModel file with parameter units and starts.");
+            }
+            if(!range.curves.empty()) {
+                const auto& curve=std::get<pl::Plot>(p.object(range.curves.front()).data);
+                pl::AnalysisSettings s;s.operation=settings.operation;s.degree=settings.degree;s.fitLogX=settings.logX;s.fitLogY=settings.logY;
+                auto parameters=settings.parameters;
+                if(parameters.empty())Attempt([&]{parameters=pl::defaultAnalysisParameters(s,std::get<pl::Column>(p.object(curve.x).data).units,std::get<pl::Column>(p.object(curve.y).data).units);});
+                if(settings.operation==pl::ScientificOperation::ExponentialFit || settings.operation==pl::ScientificOperation::BoltzmannFit)changed|=w::Checkbox("Initial guess from range",&settings.autoInitialGuess,"Estimate free parameters from included range points; fixed parameters keep their entered values.");
+                if(ImGui::CollapsingHeader("Parameters / fixed") && AnalysisParameterRows(parameters)){settings.parameters=std::move(parameters);changed=true;}
+                for(bool x:{true,false}) {auto& target=x?settings.findXAtY:settings.findYAtX;bool enabled=target.has_value();
+                    if(w::Checkbox(x?"Find X":"Find Y",&enabled,x?"First crossing in the fitted range, in physical X units. No crossing or flat fit is undefined.":"Evaluate Y inside the fitted range. Inputs and outputs use physical units, also for Apparent Fit.")){target=enabled?std::optional(0.):std::nullopt;changed=true;}
+                    if(target){const auto& unit=std::get<pl::Column>(p.object(x?curve.y:curve.x).data).units;changed|=w::LogValue(((x?"At Y [":"At X [")+unit+"]").c_str(),&*target,-100,100,"Physical value; drag mantissa/exponent, Ctrl+click for exact entry.");}
+                }
+            }
+            ImGui::TextWrapped(settings.combinedReport?"Save result: one worksheet, one row per chosen curve, parameters +/- errors with units.":"Legacy output: separate result workbooks per curve.");
         }
         if(changed || controlEnded)Attempt([&]{workflow.SetRange(layer,range,editing || controlEnded?gesture.controlToken:0,!editing);gesture.pending=true;});
         if(!workflow.rangeSaving && range.linearFit && !range.curves.empty() && (workflow.rangeAnalysis.Status().stage==AnalysisStage::Stale || gesture.pending && (!editing || ImGui::GetTime()-gesture.submitted>.06))) {

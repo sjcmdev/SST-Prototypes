@@ -49,12 +49,11 @@ void ImportPanel::OpenLinked(pl::Id sheet,pl::Id source) {
 }
 void ImportPanel::Changed() {replaceLocal=acceptGrid=false;generation=generations.Next();stale=true;refresh=true;due=ImGui::GetTime()+.25;auto& doc=*state.document;doc.CancelImport();doc.importUi={recipe,paths,open,{excluded.begin(),excluded.end()},recursive,focused,placement,refreshSheet,refreshSource};doc.importPresetsDirty=true;}
 void ImportPanel::AddSources(std::vector<std::filesystem::path> sources) {
-    std::vector<Path> inputs;for(const auto& path:sources)inputs.emplace_back(path);
-    for(const auto& entry:CollectMeasurementSources(inputs,recursive))if(std::find(paths.begin(),paths.end(),entry.source.path.Native())==paths.end())paths.push_back(entry.source.path.Native());
+    for(auto path:sources){path=std::filesystem::absolute(path).lexically_normal();if(std::find(paths.begin(),paths.end(),path)==paths.end())paths.push_back(std::move(path));}
 }
 void ImportPanel::Preview(bool validate) {
     replaceLocal=acceptGrid=false;
-    ImportRequest request;request.recipe=recipe;request.validate=validate;request.generation=generation;
+    ImportRequest request;request.recipe=recipe;request.validate=validate;request.recursive=recursive;request.generation=generation;
     request.placement=placement;request.refreshWorksheet=refreshSheet;request.refreshSource=refreshSource;
     if(refreshSheet)request.validate=true;
     for(const auto& path:paths)if(!excluded.contains(path))request.paths.push_back(path);
@@ -112,7 +111,7 @@ void ImportPanel::Render() {
             }
         }
         const char* destinations[]={"one sheet per file","one sheet / append columns","one sheet / append rows"};
-        ImGui::Text("%zu selected / %zu files | %s",paths.size()-excluded.size(),paths.size(),refreshSheet?"Re-import selected source":destinations[static_cast<int>(placement.mode)]);
+        ImGui::Text("%zu selected / %zu inputs | %s",paths.size()-excluded.size(),paths.size(),refreshSheet?"Re-import selected source":destinations[static_cast<int>(placement.mode)]);
         if(!paths.empty() && ImGui::BeginTable("inputs",4,ImGuiTableFlags_Borders|ImGuiTableFlags_Resizable|ImGuiTableFlags_ScrollX|ImGuiTableFlags_ScrollY,ImVec2(0,std::min(185.f,(ImGui::GetFrameHeight()+2*ImGui::GetStyle().CellPadding.y)*static_cast<float>(paths.size()+1)+ImGui::GetStyle().ScrollbarSize+2)))) {
             for(const auto* name:{"File","Use","Status / variables","Action"})ImGui::TableSetupColumn(name);ImGui::TableHeadersRow();
             for(std::size_t i=0;i<paths.size();++i){ImGui::PushID(static_cast<int>(i));ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
@@ -131,7 +130,7 @@ void ImportPanel::Render() {
         }
         if(ImGui::Button("Add files...")){auto selected=OpenFilesDialog({"Delimited data","csv,tsv,txt,dat"});std::vector<std::filesystem::path> sources;for(const auto& path:selected)sources.push_back(path.Native());AddSources(std::move(sources));if(!selected.empty())Changed();}
         ImGui::SameLine();if(ImGui::Button("Add folder...")){auto selected=PickFoldersDialog(false);std::vector<std::filesystem::path> sources;for(const auto& path:selected)sources.push_back(path.Native());AddSources(std::move(sources));if(!selected.empty())Changed();}
-        if(widgets::Checkbox("Recursive folders",&recursive,"Applies when adding a folder. Directory symlinks are not followed.")){doc.importUi.recursive=recursive;doc.importPresetsDirty=true;}
+        ImGui::TextUnformatted("Folders include subfolders; directory symlinks are not followed.");
         if(RenderImportProfiles(recipe,doc.importPresets,selectedPreset,message))Changed();
         if(!doc.ImportRecipeHistory().empty() && ImGui::CollapsingHeader("Accepted recipe history")) {
             const auto selectedFingerprint=pl::importRecipeFingerprint(recipe);
@@ -147,6 +146,8 @@ void ImportPanel::Render() {
             for(std::size_t c=0;c<table.columns.size();++c)recipe.mapping.push_back({table.names[c],table.names[c],table.columns[c].units,table.columns[c].role,true,table.columns[c].values.index()==0});Changed();
         }
         if(ImGui::CollapsingHeader("Column mapping",ImGuiTreeNodeFlags_DefaultOpen)) {
+            bool recognition=pl::measurementRecognitionEnabled(recipe.options.extra,!recipe.mapping.empty());
+            if(widgets::Checkbox("Recognition",&recognition,"Rank profiles by instrument, named columns, units and values. Ambiguous files require a choice; Generic Table is always available.")){recipe.options.extra["measurement.recognition"]=recognition?"1":"0";Changed();}
             ImGui::TextWrapped("Match exact source names, never positions. Required columns and units are checked for every input. Optional columns may be absent; conversion requires an explicit hook.");
             if(ImGui::Button("Add mapping")){recipe.mapping.emplace_back();Changed();}
             if(!recipe.mapping.empty() && ImGui::BeginTable("mapping",7,ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY,ImVec2(0,ImGui::GetFrameHeightWithSpacing()*static_cast<float>(std::min<std::size_t>(recipe.mapping.size()+1,8))+ImGui::GetStyle().ScrollbarSize))) {
@@ -188,7 +189,7 @@ void ImportPanel::Render() {
         ImGui::SameLine();ImGui::BeginDisabled(busy);if(ImGui::Button("Validate All")){Preview(true);stale=true;}ImGui::EndDisabled();
         ImGui::SameLine();
         const bool canImport=lastPreview && !stale && !busy && lastPreview->project==doc.project->id() && lastPreview->revision==doc.project->revision() &&
-            !lastPreview->items.empty() && lastPreview->validated && std::all_of(lastPreview->items.begin(),lastPreview->items.end(),[](const auto& item){return item.plan && item.plan->ready() && item.diagnostics.empty();});
+            !lastPreview->items.empty() && lastPreview->validated;
         const pl::ImportDiff* diff=lastPreview && !lastPreview->items.empty() && lastPreview->items.front().diff?&*lastPreview->items.front().diff:nullptr;
         const bool canApply=canImport && (!refreshSheet || (diff && diff->canApply && (!diff->localEdits || replaceLocal) && (!diff->gridChanged || acceptGrid)));
         ImGui::BeginDisabled(!canApply);if(ImGui::Button(refreshSheet?"Apply":"Import selected files") || (canApply && widgets::DialogAcceptShortcut())){doc.CommitImport(lastPreview,replaceLocal,acceptGrid);committing=true;stale=true;}ImGui::EndDisabled();
@@ -205,7 +206,15 @@ void ImportPanel::Render() {
 
         }
 
-        if(lastPreview)for(std::size_t i=0;i<lastPreview->items.size();++i){const auto& item=lastPreview->items[i];if(!item.plan)continue;const auto& p=*item.plan;if(focused<0 || static_cast<std::size_t>(focused)>=paths.size() || std::filesystem::u8path(p.path)!=paths[focused])continue;ImGui::PushID(static_cast<int>(i));
+        if(lastPreview && !lastPreview->folderRoots.empty()) {
+            ImGui::Text("Folder sources: %zu (errors stay visible; valid files import together)",lastPreview->items.size());
+            if(ImGui::BeginChild("##folder-files",ImVec2(0,100),ImGuiChildFlags_Borders)) {
+                ImGuiListClipper clipper;clipper.Begin(static_cast<int>(lastPreview->items.size()));
+                while(clipper.Step())for(int i=clipper.DisplayStart;i<clipper.DisplayEnd;++i)if(const auto& item=lastPreview->items[i];item.plan){ImGui::PushID(i);auto label=std::filesystem::u8path(item.plan->path).lexically_relative(lastPreview->folderRoots.front());if(ImGui::Selectable((utf8(label)+(item.plan->ready()?" [ready]":" [review]")+"##file").c_str(),selectedFolderFile==i))selectedFolderFile=i;ImGui::PopID();}
+            }ImGui::EndChild();
+            if(selectedFolderFile>=static_cast<int>(lastPreview->items.size()))selectedFolderFile=0;
+        }
+        if(lastPreview)for(std::size_t i=0;i<lastPreview->items.size();++i){const auto& item=lastPreview->items[i];if(!item.plan)continue;const auto& p=*item.plan;if(!lastPreview->folderRoots.empty() && i!=selectedFolderFile)continue;if(focused<0 || static_cast<std::size_t>(focused)>=paths.size() || (std::filesystem::u8path(p.path)!=paths[focused] && lastPreview->folderRoots.empty()))continue;ImGui::PushID(static_cast<int>(i));
             auto path=std::filesystem::u8path(p.path);auto relative=path.lexically_relative(doc.path.empty()?std::filesystem::current_path():doc.path.parent_path());
             if(ImGui::TreeNodeEx((utf8(relative.empty()?path.filename():relative)+" -> "+p.outputName).c_str(),ImGuiTreeNodeFlags_DefaultOpen)) {
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",p.path.c_str());ImGui::TextUnformatted(p.fingerprint.c_str());
@@ -215,6 +224,40 @@ void ImportPanel::Render() {
                 for(const auto& e:p.diagnostics)diagnostic(e);for(const auto& e:item.diagnostics)diagnostic(e);
                 for(auto stage:p.executedHooks){ImGui::Text("Executed: %s",pl::importStageNames[static_cast<unsigned>(stage)]);}
                 if(ImGui::TreeNode("Raw text")){ImGui::TextUnformatted(p.rawPreview.c_str());ImGui::TreePop();}
+                if(!p.measurement.candidates.empty()) {
+                    const auto& recognition=p.measurement;
+                    const auto candidate=std::find_if(recognition.candidates.begin(),recognition.candidates.end(),[&](const auto& c){return c.profile==recognition.selected;});
+                    const auto label=recognition.selected=="generic"?"Generic Table":candidate==recognition.candidates.end()?"Unrecognized":candidate->label.c_str();
+                    ImGui::Text("Measurement: %s%s",label,recognition.manual?" (owner choice)":"");
+                    if(widgets::BeginCombo("File profile",recognition.selected.empty()?"Choose / Generic Table":label,0,"Apply a profile only to the selected source. Source numeric values are preserved.")) {
+                        if(ImGui::Selectable("Generic Table")){recipe.options.extra["measurement.file."+p.path]="generic";Changed();}
+                        for(const auto& candidate:recognition.candidates)if(ImGui::Selectable(candidate.label.c_str())){recipe.options.extra["measurement.file."+p.path]=candidate.profile;Changed();}
+                        widgets::EndCombo();
+                    }
+                    if(widgets::BeginCombo("Group profile",recognition.selected.empty()?"Choose / Generic Table":label,0,"One choice for files with the same source column names and units. Per-file choices take priority.")) {
+                        auto choose=[&](const std::string& id){recipe.options.extra["measurement.group."+recognition.group]=id;Changed();};
+                        if(ImGui::Selectable("Generic Table"))choose("generic");
+                        for(const auto& candidate:recognition.candidates)if(ImGui::Selectable(candidate.label.c_str()))choose(candidate.profile);
+                        widgets::EndCombo();
+                    }
+                    if(!recognition.selected.empty() && recognition.selected!="generic") {
+                        ImGui::TextWrapped("Default processing: preserve source columns; I-V adds missing J from area role and current-limit markers; AS plots C(f); CV/DLCP keeps source units and profiles; Suns-Voc plots voltage versus Suns. One Undo includes the complete import.");
+                        bool confirmed=recognition.processingConfirmed;
+                        if(widgets::Checkbox("Confirm processing",&confirmed,"Saved with this import recipe. Later files use the same confirmed processing; existing result columns are preserved.")){recipe.options.extra["measurement.confirm."+recognition.selected]=confirmed?"1":"0";Changed();}
+                    }
+                    if(!recognition.instrument.empty()) {
+                        bool mask=recipe.options.extra.contains("measurement.mask."+recognition.instrument) && recipe.options.extra.at("measurement.mask."+recognition.instrument)=="1";
+                        if(widgets::Checkbox("Mask limit points",&mask,"Only enable after confirming that this instrument's plateau indicates compliance. Otherwise points are marked, never masked.")){recipe.options.extra["measurement.mask."+recognition.instrument]=mask?"1":"0";Changed();}
+                    }
+                    if(ImGui::TreeNode("Recognition evidence")) {
+                        for(const auto& candidate:recognition.candidates) {
+                            ImGui::Text("%s | %s",candidate.label.c_str(),candidate.contradiction?"Contradicting evidence":candidate.compatible?"Compatible":"Hints only");
+                            for(const auto& e:candidate.evidence)ImGui::TextWrapped("  %s",e.message.c_str());
+                        }ImGui::TreePop();
+                    }
+                }
+                if(!p.namePattern.empty())ImGui::TextWrapped("Name pattern: %s",p.namePattern.c_str());
+                if(!p.unreadName.empty())ImGui::TextWrapped("Unread name text: %s",p.unreadName.c_str());
                 if(RenderImportMetadata(p,recipe))Changed();
                 if(ImGui::TreeNode("Manual metadata override")) {
                     widgets::Text("Field",&overrideField);widgets::Checkbox("Numeric",&overrideNumeric);
@@ -230,7 +273,7 @@ void ImportPanel::Render() {
                 auto previous=lastValid.find(p.path);const auto table=p.table?p.table:previous==lastValid.end()?nullptr:previous->second;
                 if(table){if(table!=plottedTable){plotView.dataChanged=true;++plotView.dataRevision;plottedTable=table;}RenderImportPreviewPlot(*table,plotView,plotEditor);ImGui::TextUnformatted(p.table?"Transformed (first 5 rows)":"Last valid transformed preview (stale)");tablePreview("transformed",*table);}ImGui::TreePop();
             }ImGui::PopID();}
-        if(lastPreview)for(const auto& item:lastPreview->items)if(item.plan){for(const auto& e:item.plan->diagnostics)ImGui::TextWrapped("%s / %s: %s",utf8(std::filesystem::u8path(item.plan->path).filename()).c_str(),pl::importErrorNames[static_cast<unsigned>(e.code)],e.message.c_str());}
+        if(lastPreview && lastPreview->folderRoots.empty())for(const auto& item:lastPreview->items)if(item.plan){for(const auto& e:item.plan->diagnostics)ImGui::TextWrapped("%s / %s: %s",utf8(std::filesystem::u8path(item.plan->path).filename()).c_str(),pl::importErrorNames[static_cast<unsigned>(e.code)],e.message.c_str());}
         auto summary=busy?current:lastResult;
         if(committing && summary)for(const auto& item:summary->items){if(item.worksheet)ImGui::Text("Worksheet %llu%s",static_cast<unsigned long long>(item.worksheet),item.reused?" (existing result)":"");for(const auto& e:item.diagnostics)ImGui::TextWrapped("%s: %s",pl::importErrorNames[static_cast<unsigned>(e.code)],e.message.c_str());}
         if(!message.empty())ImGui::TextWrapped("%s",message.c_str());

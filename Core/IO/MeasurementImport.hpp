@@ -11,8 +11,8 @@ inline std::vector<ImportSourceEntry> CollectMeasurementSources(std::span<const 
     std::vector<ImportSourceEntry> sources;
     for(const auto& path:paths) {
         std::error_code error;const bool folder=std::filesystem::is_directory(path.Native(),error);
-        for(auto& entry:CollectSources(std::span<const Path>(&path,1),recursive,[&](const Path& p){return !folder || pl::CsvImporter{}.recognizes(p.Utf8(),"");})) {
-            if(!entry.error && !pl::CsvImporter{}.recognizes(entry.source.path.Utf8(),""))entry.error=StructuredError{ErrorCategory::Validation,Severity::Error,"Unsupported import source","Unsupported extension: "+entry.source.path.Utf8(),"Choose CSV, TSV, TXT or DAT.","Import","import.unsupported_source"};
+        for(auto& entry:CollectSources(std::span<const Path>(&path,1),recursive,[&](const Path& p){return !folder || p.Native().extension().empty() || pl::CsvImporter{}.recognizes(p.Utf8(),"");})) {
+            if(!entry.error && !entry.source.path.Native().extension().empty() && !pl::CsvImporter{}.recognizes(entry.source.path.Utf8(),""))entry.error=StructuredError{ErrorCategory::Validation,Severity::Error,"Unsupported import source","Unsupported extension: "+entry.source.path.Utf8(),"Choose CSV, TSV, TXT or DAT.","Import","import.unsupported_source"};
             if(std::none_of(sources.begin(),sources.end(),[&](const auto& previous){return previous.source.path==entry.source.path;}))sources.push_back(std::move(entry));
         }
     }
@@ -38,7 +38,7 @@ struct MeasurementImportItem {
     std::optional<pl::ImportDiff> diff;
 };
 
-class MeasurementImportJob final : public IJob {
+class MeasurementImportJob : public IJob {
 public:
     MeasurementImportRequest request;
     bool trusted = false;
@@ -47,25 +47,34 @@ public:
     std::unique_ptr<pl::Project> snapshot;
     std::optional<pl::Operation> operation;
     std::vector<MeasurementImportItem> items;
+    std::vector<pl::Operation> operations;
+    virtual std::vector<ImportSourceEntry> Sources(const pl::WorkContext&) {
+        std::vector<Path> paths;for(const auto& path:request.paths)paths.emplace_back(path);
+        return CollectMeasurementSources(paths,request.recursive);
+    }
+    virtual pl::ImportPlan Plan(const ImportSource& source,const pl::WorkContext& work) {
+        return pl::planImportFile(source.path.Native(),request.recipe,hooks,trusted,work,!request.validate && !request.publish);
+    }
+    virtual bool Review(const pl::WorkContext&) {return false;}
+    virtual bool Publish(const pl::WorkContext&) {return false;}
     std::string GetName() const override {return request.publish?"Import measurements":request.validate?"Validate all import sources":"Preview import sample";}
     std::string GetType() const override {return "plotlab.import";}
     bool UsesPythonRuntime() const override {return pl::hasImportHooks(request.recipe);}
     void Execute(JobContext& context) override {
         pl::WorkContext work{[&]{return context.IsCancellationRequested() || parentStop.stop_requested();},[&](double n){context.SetProgress(static_cast<float>(n),1);}};
-        std::vector<Path> paths;for(const auto& path:request.paths)paths.emplace_back(path);
-        auto sources=CollectMeasurementSources(paths,request.recursive);
+        auto sources=Sources(work);
         if(sources.empty())throw std::invalid_argument("No supported import sources selected");
         auto previews=PreviewSources<std::shared_ptr<const pl::ImportPlan>>(context,sources,[&](const ImportSource& source)->Result<std::shared_ptr<const pl::ImportPlan>> {
             work.check();
             for(const auto& accepted:request.accepted)if(std::filesystem::u8path(accepted->path)==source.path.Native() && accepted->fullyValidated)return accepted;
-            return std::make_shared<const pl::ImportPlan>(pl::planImportFile(source.path.Native(),request.recipe,hooks,trusted,work,!request.validate && !request.publish));
+            return std::make_shared<const pl::ImportPlan>(Plan(source,work));
         });
         for(auto& preview:previews) {
             MeasurementImportItem item;if(preview.value)item.plan=std::move(*preview.value);
             else {auto plan=std::make_shared<pl::ImportPlan>();plan->path=preview.source.path.Utf8();plan->recipe=request.recipe;plan->fullyValidated=false;plan->diagnostics.push_back({pl::ImportError::File,preview.error?preview.error->technicalDetails:"Import failed"});item.plan=std::move(plan);}
             items.push_back(std::move(item));
         }
-        if(snapshot && (request.validate || request.publish)) {
+        if(snapshot && (request.validate || request.publish) && !Review(work)) {
             if(request.refreshWorksheet) {
                 if(items.size()!=1)throw std::invalid_argument("Re-import reviews one source at a time");
                 if(items.front().plan->ready())items.front().diff=pl::diffImport(*snapshot,request.refreshWorksheet,request.refreshSource,*items.front().plan);
@@ -76,6 +85,7 @@ public:
             }
         }
         if(!request.publish)return;
+        if(Publish(work))return;
         bool ready=true;
         // Validate every selected source and list every error before constructing one transaction.
         for(auto& item:items) {

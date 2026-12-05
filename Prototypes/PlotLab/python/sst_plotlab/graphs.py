@@ -219,7 +219,15 @@ class Graph(GraphObject):
 
 class Layer(GraphObject):
     def set_range(self, *, range_id: int = 0, **settings: object) -> GraphRange:
-        """Store final range settings; x_range_x_units uses source X units, rows are zero-based."""
+        """Store final settings; range uses source X units, rows are zero-based.
+
+        Quick Fit operation: linear, polynomial (degree=2..5), exponential,
+        boltzmann, or user (the existing NamedModel / NLFit operation).
+        parameters uses the analysis parameter schema, including fixed starts.
+        axis_scale captures current axes; log_x/log_y can capture them explicitly.
+        find_x_at_y_y_units and find_y_at_x_x_units use physical coordinates.
+        New ranges save one combined report with one row per selected curve.
+        """
         result = checked(self._project._native.set_graph_range, self.id, dict(range_id=range_id, **settings))
         return GraphRange(self, result['result']['range_id'])
 
@@ -430,9 +438,11 @@ class GraphRange:
     def update(self, **settings: object) -> GraphRange:
         return self.layer.set_range(range_id=self.id, **settings)
 
-    def fit(self, *, save: bool = False) -> dict:
+    def fit(self, *, save: bool = False, model: object = None) -> dict:
         """Run the same Core command/job as Quick Fit; save recomputes an independent report."""
-        status = checked(self.layer._project._native.quick_fit_range, self.layer.id, self.id, save, True)['result']
+        status = checked(self.layer._project._native.quick_fit_range, self.layer.id, self.id, save, True,
+                         None if model is None else model.descriptor(),
+                         None if model is None else model.evaluate)['result']
         if status.stage in ('failed', 'stale', 'cancelled'):
             raise PlotLabError(status.message, status.error)
         return dict(stage=status.stage, job_id=status.job_id, exact=status.exact,
