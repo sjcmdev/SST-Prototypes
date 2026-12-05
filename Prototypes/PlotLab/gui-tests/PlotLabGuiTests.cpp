@@ -107,6 +107,38 @@ ImGuiID Item(ImGuiTestContext* ctx,const char* label) {
 void Choose(ImGuiTestContext* ctx,ImGuiTestRef combo,const char* choice) {
     ctx->ItemClick(combo);ctx->Yield();const auto item=Item(ctx,choice);IM_CHECK_NE(item,0u);ctx->ItemClick(item);
 }
+std::string UiText(ImGuiTestContext* ctx) {
+    std::string text;ImGuiID begin=0,end=0;
+    GuiTests::RunOnMainThread(ctx,[&] {
+        ImGuiContextHook hook{};hook.Type=ImGuiContextHookType_NewFramePost;
+        hook.Callback=[](ImGuiContext*,ImGuiContextHook*){ImGui::LogToBuffer(0);};
+        begin=ImGui::AddContextHook(GImGui,&hook);
+        hook.Type=ImGuiContextHookType_EndFramePre;hook.UserData=&text;
+        hook.Callback=[](ImGuiContext* g,ImGuiContextHook* h){*static_cast<std::string*>(h->UserData)=g->LogBuffer.c_str();ImGui::LogFinish();};
+        end=ImGui::AddContextHook(GImGui,&hook);
+    });ctx->Yield(2);
+    GuiTests::RunOnMainThread(ctx,[&]{ImGui::RemoveContextHook(GImGui,begin);ImGui::RemoveContextHook(GImGui,end);});
+    return text;
+}
+void CheckAnalysisWindow(ImGuiTestContext* ctx,const char* title,std::initializer_list<const char*> controls) {
+    const auto* window=UiWindow(title);IM_CHECK(window!=nullptr);
+    IM_CHECK_EQ(window->Flags&ImGuiWindowFlags_NoBackground,0);
+    auto background=ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);background.w=1;
+    const auto color=ImGui::ColorConvertFloat4ToU32(background);
+    IM_CHECK(std::any_of(window->DrawList->VtxBuffer.begin(),window->DrawList->VtxBuffer.end(),[&](const auto& v){return v.col==color;}));
+    IM_CHECK_LE(window->Size.x,ImGui::GetIO().DisplaySize.x);
+    ImGuiTestItemList items;ctx->GatherItems(&items,window->ID);
+    float left=0;
+    for(const auto* label:controls) {
+        const ImGuiTestItemInfo* info=nullptr;
+        for(const auto& item:items)if(std::string_view(item.DebugLabel)==label || (item.ParentID && item.ID==ImHashStr(label,0,item.ParentID))){info=&item;break;}
+        IM_CHECK(info!=nullptr);IM_CHECK(info->Window!=nullptr);
+        IM_CHECK_LT(std::abs(info->RectFull.Max.x-info->Window->WorkRect.Max.x),12.f);
+        if(left)IM_CHECK_LT(std::abs(info->RectFull.Min.x-left),1.f);
+        left=info->RectFull.Min.x;
+    }
+    ctx->MouseMoveToPos({window->Pos.x+window->Size.x*.5f,window->Pos.y+6});ctx->Yield(2);
+}
 
 ImGuiTable* WorksheetTable() {
     for(int i=0;i<GImGui->Tables.GetMapSize();++i) {
@@ -1927,11 +1959,14 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
     add("GAD-30_QuickFitFunctionsAndFixedParameters",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& w=doc.Workflow();doc.SetValues(f->columns[1],std::vector<double>{1,4,9,16});
+        for(int i=0;i<2;++i){auto object=doc.project->object(f->columns[i]);std::get<pl::Column>(object.data).units=i?"V":"s";doc.Execute(doc.project->change("Caption units",{object}));}
         FocusGraph(ctx,*f);const auto layer=pl::activeLayer(*doc.project,f->graph);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);
         Choose(ctx,Item(ctx,"###Function"),"Polynomial (2-5)");ctx->Yield(4);auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;w.SetRange(layer,range);w.RunRange(layer,range.id);
         for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
         IM_CHECK(w.rangePreview!=nullptr);IM_CHECK_LT(std::abs(w.rangePreview->items[0].result->parameters[2]-1),1e-10);
         ctx->ItemOpen(Item(ctx,"Parameters / fixed"));ctx->Yield(3);IM_CHECK_NE(Item(ctx,"##fixed"),0u);ctx->ItemClick(Item(ctx,"##fixed"));ctx->Yield(3);IM_CHECK(pl::graphRange(*doc.project,layer,w.rangeId).linearFit->parameters[0].fixed);
+        CheckAnalysisWindow(ctx,"###graph-range-",{"###First row","###Last row (0 = all)","###Curves","###Function","###Order","###Fit space"});
+        IM_CHECK(UiText(ctx).find("Y [V] vs X [s]; R\xC2\xB2 1")!=std::string::npos);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-30-polynomial-fixed.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
         Choose(ctx,Item(ctx,"###Function"),"Exponential + baseline");ctx->Yield(3);IM_CHECK_EQ(pl::graphRange(*doc.project,layer,w.rangeId).linearFit->operation,pl::ScientificOperation::ExponentialFit);
         IM_CHECK_NE(Item(ctx,"###Initial guess from range"),0u);
@@ -1946,6 +1981,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->ItemClick(Item(ctx,"Save result"));for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
         IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::Accepted);IM_CHECK_EQ(w.rangeAnalysis.Status().outputWorksheets.size(),1u);
         const auto report=w.rangeAnalysis.Status().outputWorksheets[0];IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(report).data).rows.size(),2u);
+        CheckAnalysisWindow(ctx,"###graph-range-",{"###First row","###Curves","###Function","###Fit space"});
+        IM_CHECK(UiText(ctx).find("Y [1] vs X [1]; R\xC2\xB2 1")!=std::string::npos);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-31-all-curves.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
     add("GAD-32_FindPhysicalXYAndUndefined",true,[f](ImGuiTestContext* ctx) {
@@ -1956,6 +1993,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(w.rangePreview!=nullptr);const auto& r=*w.rangePreview->items[0].result;IM_CHECK(r.foundX.value.has_value());IM_CHECK(r.foundY.value.has_value());IM_CHECK_LT(std::abs(*r.foundX.value-3),1e-10);IM_CHECK_LT(std::abs(*r.foundY.value-4),1e-10);
         range.linearFit->findXAtY=100;w.SetRange(layer,range);w.RunRange(layer,range.id);for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
         IM_CHECK(!w.rangePreview->items[0].result->foundX.value);IM_CHECK(w.rangePreview->items[0].result->foundX.message.find("no crossing")!=std::string::npos);ctx->Yield(3);
+        CheckAnalysisWindow(ctx,"###graph-range-",{"###First row","###Curves","###Function","###Fit space"});
+        IM_CHECK(UiText(ctx).find("Y [1] vs X [1]; R\xC2\xB2 1")!=std::string::npos);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-32-find-xy.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
     add("GAD-33_SmoothingOperationAndDestination",true,[f](ImGuiTestContext* ctx) {
@@ -1963,7 +2002,33 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         w.panel.SetRecipe(recipe);w.panel.open=true;ctx->Yield(4);Choose(ctx,Item(ctx,"###Method"),"Local polynomial (QR)");ctx->Yield(4);
         IM_CHECK_EQ(w.panel.Recipe().settings.operation,pl::ScientificOperation::Mean3);IM_CHECK_EQ(w.panel.Recipe().settings.method,pl::AnalysisMethod::LocalPolynomial);
         IM_CHECK_NE(Item(ctx,"###Operation"),0u);ctx->ItemOpen(Item(ctx,"Numeric results destination"));ctx->Yield(3);
+        CheckAnalysisWindow(ctx,"Scientific analysis",{"###Worksheet","###Physical X","###Signal Y","###Operation","###Method","###Window [points]","###Polynomial degree"});
+        const auto text=UiText(ctx);
+        IM_CHECK(text.find("R2:  vs )")==std::string::npos);
+        IM_CHECK(text.find("Accept destination: new column beside the source")!=std::string::npos);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-33-smoothing-labels.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("GAD-34_NoFitYetAndFailedCaption",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& w=doc.Workflow();
+        pl::AnalysisRecipe recipe;recipe.id="GAD-34";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.autoPreview=false;
+        w.panel.SetRecipe(recipe);w.panel.open=true;ctx->Yield(4);
+        CheckAnalysisWindow(ctx,"Scientific analysis",{"###Worksheet","###Physical X","###Signal Y","###Operation"});
+        IM_CHECK(UiText(ctx).find("No fit yet")!=std::string::npos);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-34-no-fit-yet.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        doc.SetValues(f->columns[0],std::vector<double>{1,1,1,1});ctx->ItemClick(Item(ctx,"Recalculate"));
+        for(int frame=0;frame<1000 && w.analysis.Poll().stage==AnalysisStage::Running;++frame)ctx->Yield();ctx->Yield(3);
+        IM_CHECK_EQ(w.analysis.Status().stage,AnalysisStage::Failed);
+        IM_CHECK(UiText(ctx).find("Fit failed:")!=std::string::npos);
+        w.panel.open=false;FocusGraph(ctx,*f);const auto layer=pl::activeLayer(*doc.project,f->graph);
+        pl::GraphRange range;range.id=doc.project->reserveId();range.name="Quick Fit";range.lower=1;range.upper=4;range.linearFit=pl::RangeLinearFit{};
+        w.SetRange(layer,range);ctx->Yield(4);
+        IM_CHECK(UiText(ctx).find("No fit yet")!=std::string::npos);
+        CheckAnalysisWindow(ctx,"###graph-range-",{"###First row","###Curves","###Function","###Fit space"});
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-34-quick-fit-empty.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        range.curves=doc.project->children(layer);w.SetRange(layer,range);w.RunRange(layer,range.id);
+        for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();ctx->Yield(3);
+        IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::Failed);
+        IM_CHECK(UiText(ctx).find("Fit failed:")!=std::string::npos);
     });
     add("GAD-01_SmoothingMethodsKeepRows",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& workflow=doc.Workflow();

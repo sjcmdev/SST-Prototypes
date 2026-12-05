@@ -43,9 +43,9 @@ bool AnalysisParameterRows(std::vector<pl::AnalysisParameter>& parameters,bool l
     const float nameWidth=std::max(5*em,std::accumulate(parameters.begin(),parameters.end(),0.f,[](float width,const auto& p){return std::max(width,ImGui::CalcTextSize((p.name+" ["+p.units+"]").c_str()).x);}));
     const float numeric=6*em,small=3.5f*em;
     const float required=nameWidth+numeric*4+small*2+14*ImGui::GetStyle().CellPadding.x;
-    if(ImGui::BeginTable("Parameters",7,ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_ScrollX|ImGuiTableFlags_SizingFixedFit,{0,height},required)) {
+    if(ImGui::BeginTable("Parameters",7,ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_ScrollX|ImGuiTableFlags_SizingFixedFit,{0,height},std::max(required,ImGui::GetContentRegionAvail().x))) {
         ImGui::TableSetupColumn("Name",ImGuiTableColumnFlags_WidthFixed,nameWidth);
-        ImGui::TableSetupColumn("Value",ImGuiTableColumnFlags_WidthFixed,numeric);
+        ImGui::TableSetupColumn("Value",ImGuiTableColumnFlags_WidthStretch,1);
         ImGui::TableSetupColumn("Fixed",ImGuiTableColumnFlags_WidthFixed,small);
         ImGui::TableSetupColumn("Shared",ImGuiTableColumnFlags_WidthFixed,small);
         ImGui::TableSetupColumn("Lower",ImGuiTableColumnFlags_WidthFixed,numeric);
@@ -64,6 +64,10 @@ bool AnalysisParameterRows(std::vector<pl::AnalysisParameter>& parameters,bool l
             ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);changed|=ImGui::DragScalar("##upper",ImGuiDataType_Double,&p.upper,.01f,nullptr,nullptr,"%.6g");ImGui::EndDisabled();ImGui::EndDisabled();ImGui::TableNextColumn();if(errors && errors->size()==parameters.size()){const auto j=static_cast<std::size_t>(&p-parameters.data());ImGui::Text("%.4g",(*errors)[j]);}else ImGui::TextUnformatted("--");ImGui::PopID();
         }ImGui::EndTable();
     }return changed;
+}
+void AnalysisFitStatus(const AnalysisStatus& status) {
+    if(status.stage==AnalysisStage::Failed)ImGui::TextWrapped("Fit failed: %s",status.message.empty()?"unavailable":status.message.c_str());
+    else if(!status.preview)ImGui::TextUnformatted("No fit yet");
 }
 void AnalysisPanel::Run(bool preview) {
     try {
@@ -267,6 +271,7 @@ void AnalysisPanel::Draw() {
         if(recipe.autoPreview){exactPending=ImGui::IsAnyItemActive();Run(exactPending);}
     }
     ImGui::BeginChild("Analysis reports",{0,0});
+    if(pl::isAnalysisFit(recipe.settings.operation))AnalysisFitStatus(status);
     if(status.preview && !status.preview->items.empty()) {
         const auto& result=*status.preview->items.front().result;
         ImGui::Text("Used: %zu   Skipped: %zu",result.usedPoints,result.excludedPoints);

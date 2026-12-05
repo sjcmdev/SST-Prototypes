@@ -2,6 +2,7 @@
 #include "PlotWorkflow.hpp"
 #include "Core/Platform/NativeFileDialog.hpp"
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
+#include <sst/ui/Plot/UiStyle.hpp>
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <algorithm>
 #include <cmath>
@@ -41,9 +42,12 @@ void WorkspacePanel::RangeTools(pl::Id layer) {
     if(workflow.rangeLayer!=layer)return;
     auto found=std::find_if(ranges.begin(),ranges.end(),[&](const auto& r){return r.id==workflow.rangeId;});
     if(found==ranges.end())return;
+    plot::CompactStyle compact("Initial guess from range");
     auto range=*found;ImGui::PushID(static_cast<int>(range.id));
-    ImGui::SetNextWindowSize({410,0},ImGuiCond_FirstUseEver);bool open=true;
-    if(ImGui::Begin((range.name+"###graph-range-"+std::to_string(range.id)).c_str(),&open,ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::SetNextWindowSize({650,700},ImGuiCond_FirstUseEver);bool open=true;
+    const auto display=ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowSizeConstraints({std::min(410.f,display.x),std::min(400.f,display.y)},display);
+    if(ImGui::Begin((range.name+"###graph-range-"+std::to_string(range.id)).c_str(),&open)) {
         bool changed=false,controlEnded=false,editing=false;auto& gesture=rangeGestures[range.id];
         const auto track=[&](bool edited){if(ImGui::IsItemActivated())gesture.controlToken=rangeGestureToken++;changed|=edited;editing|=ImGui::IsItemActive();controlEnded|=ImGui::IsItemDeactivatedAfterEdit();};
         ImGui::TextWrapped("Unweighted source data; plot offsets are ignored. Drag the orange grip or boundaries.");
@@ -61,7 +65,7 @@ void WorkspacePanel::RangeTools(pl::Id layer) {
                 if(w::Checkbox(p.object(id).name.c_str(),&selected)){if(selected)range.curves.push_back(id);else std::erase(range.curves,id);changed=true;}ImGui::PopID();}
             w::EndCombo();
         }
-        ImGui::SameLine();if(ImGui::SmallButton("All curves")){range.curves.clear();for(auto id:p.children(layer)){const auto& c=std::get<pl::Plot>(p.object(id).data);if(c.x && !plot::IsGrid(c.kind) && !plot::Is3D(c.kind))range.curves.push_back(id);}changed=true;}
+        if(ImGui::SmallButton("All curves")){range.curves.clear();for(auto id:p.children(layer)){const auto& c=std::get<pl::Plot>(p.object(id).data);if(c.x && !plot::IsGrid(c.kind) && !plot::Is3D(c.kind))range.curves.push_back(id);}changed=true;}
         bool fit=range.linearFit.has_value();if(w::Checkbox("Quick Fit",&fit)){range.linearFit=fit?std::optional(pl::RangeLinearFit{}):std::nullopt;changed=true;}
         if(range.linearFit) {
             auto& settings=*range.linearFit;
@@ -109,7 +113,8 @@ void WorkspacePanel::RangeTools(pl::Id layer) {
         ImGui::SameLine();if(ImGui::Button("Delete range"))Attempt([&]{doc.Execute(pl::removeGraphRange(p,layer,range.id));});
         ImGui::EndDisabled();
         if(workflow.rangeLayer==layer && workflow.rangeId==range.id){ImGui::TextWrapped("%s",workflow.rangeAnalysis.Status().message.c_str());
-            if(workflow.rangePreview)for(const auto& item:workflow.rangePreview->items)ImGui::TextWrapped("%s",pl::linearFitLabel(*item.result).c_str());}
+            if(workflow.rangePreview)for(const auto& item:workflow.rangePreview->items)ImGui::TextWrapped("%s",pl::linearFitLabel(*item.result).c_str());
+            if(range.linearFit)AnalysisFitStatus(workflow.rangeAnalysis.Status());}
     }ImGui::End();ImGui::PopID();
     if(!open){workflow.rangeLayer=0;workflow.rangeId=0;}
 }
