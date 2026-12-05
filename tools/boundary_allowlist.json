@@ -9709,6 +9709,30 @@
             "code": "result[\"import_metadata\"]=MetadataPython(sheet->importLinks.size()==1?sheet->importLinks.front().metadata:o.tags);result[\"analysis_outdated\"]=sheet->analysisOutdated;nb::list links;",
             "sha256": "2acbb1ac06bc9ec8c6febefe2436d21c97c5f0b61441bebb8518170f087fc53b",
             "reason": "pltag1 nanobind output edge: converts the existing source MetadataField vector directly to Python objects; no text round trip."
+        },
+        {
+            "file": "Core/Testing/jsonmeas/PythonBench.hpp",
+            "rule": "python",
+            "line": 9,
+            "code": "const auto gil = SST::PythonInterpreter::AcquireRuntimeGil();",
+            "sha256": "b1f422426e017da733a6410c952d549ce8f48e05d76a7d02db0c2ce4066c46de",
+            "reason": "jsonmeas1 benchmark harness (test-only): measures the embedded Python call cost it is meant to replace; never product code."
+        },
+        {
+            "file": "Core/Testing/jsonmeas/PythonBench.hpp",
+            "rule": "python",
+            "line": 10,
+            "code": "const auto result = PyRun_SimpleString(",
+            "sha256": "ba2defa92c7b8e7e5255608f85209b06427c075ae0f21e5b3a427623b68523a7",
+            "reason": "jsonmeas1 benchmark harness (test-only): measures the embedded Python call cost it is meant to replace; never product code."
+        },
+        {
+            "file": "Core/Testing/jsonmeas/PythonBench.hpp",
+            "rule": "python",
+            "line": 16,
+            "code": "SST::PythonInterpreter::ReleaseRuntimeGil(gil);",
+            "sha256": "c9a4a25ef733cd6ca7db7963107a87fea8b32af199184780ace48a2e4706d557",
+            "reason": "jsonmeas1 benchmark harness (test-only): measures the embedded Python call cost it is meant to replace; never product code."
         }
     ],
     "known-debt": [
