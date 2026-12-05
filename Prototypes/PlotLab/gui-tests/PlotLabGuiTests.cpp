@@ -1875,6 +1875,46 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::PreviewReady);IM_CHECK_LT(std::abs(w.rangePreview->items[0].result->parameters[1]-2),1e-10);ctx->Yield(4);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-23-branch.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
+    add("GAD-30_QuickFitFunctionsAndFixedParameters",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& w=doc.Workflow();doc.SetValues(f->columns[1],std::vector<double>{1,4,9,16});
+        FocusGraph(ctx,*f);const auto layer=pl::activeLayer(*doc.project,f->graph);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);
+        Choose(ctx,Item(ctx,"###Function"),"Polynomial (2-5)");ctx->Yield(4);auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;w.SetRange(layer,range);w.RunRange(layer,range.id);
+        for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK(w.rangePreview!=nullptr);IM_CHECK_LT(std::abs(w.rangePreview->items[0].result->parameters[2]-1),1e-10);
+        ctx->ItemOpen(Item(ctx,"Parameters / fixed"));ctx->Yield(3);IM_CHECK_NE(Item(ctx,"##fixed"),0u);ctx->ItemClick(Item(ctx,"##fixed"));ctx->Yield(3);IM_CHECK(pl::graphRange(*doc.project,layer,w.rangeId).linearFit->parameters[0].fixed);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-30-polynomial-fixed.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        Choose(ctx,Item(ctx,"###Function"),"Exponential + baseline");ctx->Yield(3);IM_CHECK_EQ(pl::graphRange(*doc.project,layer,w.rangeId).linearFit->operation,pl::ScientificOperation::ExponentialFit);
+        IM_CHECK_NE(Item(ctx,"###Initial guess from range"),0u);
+        Choose(ctx,Item(ctx,"###Function"),"Sigmoid (Boltzmann)");ctx->Yield(3);IM_CHECK_EQ(pl::graphRange(*doc.project,layer,w.rangeId).linearFit->operation,pl::ScientificOperation::BoltzmannFit);
+        Choose(ctx,Item(ctx,"###Function"),"User formula (NLFit)");ctx->Yield(3);IM_CHECK_NE(Item(ctx,"Load user formula..."),0u);
+    });
+    add("GAD-31_AllCurvesOneWorksheet",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& w=doc.Workflow();doc.AddSeries(f->graph,f->sheet,f->columns[0],f->columns[1]);
+        FocusGraph(ctx,*f);const auto layer=pl::activeLayer(*doc.project,f->graph);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);
+        ctx->ItemClick(Item(ctx,"All curves"));ctx->Yield(3);auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;w.SetRange(layer,range);ctx->Yield(3);
+        IM_CHECK_EQ(pl::graphRange(*doc.project,layer,range.id).curves.size(),2u);
+        ctx->ItemClick(Item(ctx,"Save result"));for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::Accepted);IM_CHECK_EQ(w.rangeAnalysis.Status().outputWorksheets.size(),1u);
+        const auto report=w.rangeAnalysis.Status().outputWorksheets[0];IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(report).data).rows.size(),2u);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-31-all-curves.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("GAD-32_FindPhysicalXYAndUndefined",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& w=doc.Workflow();FocusGraph(ctx,*f);const auto layer=pl::activeLayer(*doc.project,f->graph);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);
+        ctx->ItemClick(Item(ctx,"###Find X"));ctx->ItemClick(Item(ctx,"###Find Y"));ctx->Yield(3);
+        auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;range.linearFit->findXAtY=6.;range.linearFit->findYAtX=2.;w.SetRange(layer,range);w.RunRange(layer,range.id);
+        for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK(w.rangePreview!=nullptr);const auto& r=*w.rangePreview->items[0].result;IM_CHECK(r.foundX.value.has_value());IM_CHECK(r.foundY.value.has_value());IM_CHECK_LT(std::abs(*r.foundX.value-3),1e-10);IM_CHECK_LT(std::abs(*r.foundY.value-4),1e-10);
+        range.linearFit->findXAtY=100;w.SetRange(layer,range);w.RunRange(layer,range.id);for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK(!w.rangePreview->items[0].result->foundX.value);IM_CHECK(w.rangePreview->items[0].result->foundX.message.find("no crossing")!=std::string::npos);ctx->Yield(3);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-32-find-xy.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("GAD-33_SmoothingOperationAndDestination",true,[f](ImGuiTestContext* ctx) {
+        auto& w=f->session->document->Workflow();pl::AnalysisRecipe recipe;recipe.id="GAD-33";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::Mean3;
+        w.panel.SetRecipe(recipe);w.panel.open=true;ctx->Yield(4);Choose(ctx,Item(ctx,"###Method"),"Local polynomial (QR)");ctx->Yield(4);
+        IM_CHECK_EQ(w.panel.Recipe().settings.operation,pl::ScientificOperation::Mean3);IM_CHECK_EQ(w.panel.Recipe().settings.method,pl::AnalysisMethod::LocalPolynomial);
+        IM_CHECK_NE(Item(ctx,"###Operation"),0u);ctx->ItemOpen(Item(ctx,"Numeric results destination"));ctx->Yield(3);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-33-smoothing-labels.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
     add("GAD-01_SmoothingMethodsKeepRows",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& workflow=doc.Workflow();
         pl::AnalysisRecipe recipe;recipe.id="GAD-01";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::Mean3;
