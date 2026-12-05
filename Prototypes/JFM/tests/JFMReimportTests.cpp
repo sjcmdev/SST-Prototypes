@@ -105,24 +105,29 @@ TEST_F(ReimportFixture, StaleProjectAndSourceAreRejectedAndLegacyNeedsExplicitRe
     auto legacy=Preview();EXPECT_TRUE(legacy->items[0].diff.localEdits);EXPECT_FALSE(Apply(legacy));ASSERT_TRUE(Apply(legacy,true));
 }
 TEST(JFMImportCompatibility, OwnerReviewProjectReportsMissingSourcesAndMaterializesRelinkedCopy) {
-    const auto* path=std::getenv("SST_JFM_OWNER_PROJECT");const auto* data=std::getenv("SST_JFM_GUI_HZB");
-    if(!path || !data)GTEST_SKIP()<<"Set SST_JFM_OWNER_PROJECT and SST_JFM_GUI_HZB to the owner fixtures.";
+    const auto data=std::filesystem::path(__FILE__).parent_path()/"fixtures/compatibility";
+    const auto path=data/"synthetic.jfm.yaml";
     std::string original,error;ASSERT_TRUE(TextFileIO::Load(Path{path},original,error))<<error;
-    auto parsed=JFMProjectYamlSerializer::Deserialize(original);ASSERT_TRUE(parsed);const auto originalProject=parsed.Value();ASSERT_EQ(originalProject.characteristics.size(),16u);
+    auto parsed=JFMProjectYamlSerializer::Deserialize(original);ASSERT_TRUE(parsed);const auto originalProject=parsed.Value();ASSERT_EQ(originalProject.characteristics.size(),3u);
     auto bus=CreateRef<EventBus>();std::vector<JFMCharacteristicRecord> records;std::vector<std::string> warnings;
     auto subscription=bus->Subscribe<ProjectDataMaterializationCompleted>([&](const auto& event){records=event.characteristics;warnings=event.warnings;});
     JobContext context{[](float,float){},[](const std::string&){},[](const std::string&){},[](JobLogLevel,const std::string&){},[]{return false;}};
     MaterializeProjectDataJob missing(bus,originalProject,Path{"no-python-required"});missing.Execute(context);bus->ProcessQueue();
     const auto missingCount=std::count_if(originalProject.characteristics.begin(),originalProject.characteristics.end(),[](const auto& c){return !std::filesystem::exists(c.sourcePath.Native());});
-    EXPECT_EQ(warnings.size(),missingCount);EXPECT_EQ(records.size()+missingCount,16u);
+    EXPECT_EQ(warnings.size(),missingCount);EXPECT_EQ(records.size()+missingCount,3u);
     auto copy=originalProject;
     for(auto& c:copy.characteristics)c.sourcePath=Path::FromResolved(std::filesystem::path(data)/c.sourcePath.filename().Native());
     auto encoded=JFMProjectYamlSerializer::Serialize(copy);ASSERT_TRUE(encoded);auto reopened=JFMProjectYamlSerializer::Deserialize(*encoded);ASSERT_TRUE(reopened);
     MaterializeProjectDataJob materialize(bus,*reopened,Path{"no-python-required"});materialize.Execute(context);bus->ProcessQueue();
-    EXPECT_TRUE(warnings.empty());ASSERT_EQ(records.size(),16u);
+    EXPECT_TRUE(warnings.empty());ASSERT_EQ(records.size(),3u);
     for(std::size_t n=0;n<records.size();++n) {
         EXPECT_EQ(records[n].info.id,originalProject.characteristics[n].id);EXPECT_EQ(records[n].info.importOptions,originalProject.characteristics[n].importOptions);
         EXPECT_EQ(records[n].info.metadata,originalProject.characteristics[n].metadata);ASSERT_TRUE(records[n].data);EXPECT_GT(records[n].data->voltage.size(),10u);
+        ASSERT_EQ(records[n].data->voltage.size(),21u);
+        for(std::size_t row=0;row<21;++row) {
+            EXPECT_DOUBLE_EQ(records[n].data->voltage[row],static_cast<double>(row)/20);
+            EXPECT_DOUBLE_EQ(records[n].data->current[row],static_cast<double>(row*row+n+1)*1e-6);
+        }
     }
     std::string after;ASSERT_TRUE(TextFileIO::Load(Path{path},after,error));EXPECT_EQ(after,original);
 }

@@ -3,10 +3,15 @@
 #include "Domain/CapLabBundleImport.hpp"
 namespace SST::Prototypes::CapLab {
 TEST(CapLabProject, OpensPlmrg1SavedProjectWithoutLosingUnknownMetadataOrProfileOptions) {
-    const auto* path=std::getenv("SST_CAPLAB_PLMRG1_PROJECT");
-    if(!path)GTEST_SKIP()<<"Set SST_CAPLAB_PLMRG1_PROJECT to the project saved by the baseline build.";
+    const auto path=std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/plmrg1-synthetic.caplab.json";
     std::ifstream input(path);ASSERT_TRUE(input);const std::string original((std::istreambuf_iterator<char>(input)),{});
     auto p=Parse(original);ASSERT_EQ(p.sweeps.size(),1u);ASSERT_EQ(p.samples.size(),1u);
+    const auto& sweep=p.sweeps.front();
+    const auto values=[&](pl::Id id)->const auto& {return std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(id).data).values);};
+    EXPECT_EQ(values(sweep.frequency),(std::vector<double>{100,1000,10000}));
+    EXPECT_EQ(values(sweep.capacitance),(std::vector<double>{1e-9,9e-10,8e-10}));
+    EXPECT_EQ(values(sweep.resistance),(std::vector<double>{1e5,9e4,8e4}));
+    EXPECT_EQ(sweep.temperature_K,300);
     EXPECT_EQ(std::get<std::string>(p.samples[0].metadata.at("arbitrary_owner_key").value),"plmrg1 preserved");
     ASSERT_TRUE(p.importProfiles.contains("Owner baseline"));
     EXPECT_EQ(std::get<std::string>(p.importProfiles.at("Owner baseline").options.extensions.at("custom_owner_option").value),"keep");

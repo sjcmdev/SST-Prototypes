@@ -48,6 +48,8 @@ namespace SST::Prototypes::CapLab
                     const auto table = MeasurementTable(imported);
                     const auto sheet = draft.engine->reserveId();
                     draft.sources[sheet].provenance=std::make_shared<const Json>(m);
+                    draft.sources[sheet].sourceColumns=imported.sourceColumns;
+                    draft.sources[sheet].measurementSourceColumns=imported.sourceColumns;
                     draft.sources[sheet].importColumns=imported.columns;
                     draft.sources[sheet].parserOptions=imported.parserOptions;draft.sources[sheet].profile=m.at("profile").get<std::string>();draft.sources[sheet].decimal=m.value("decimal",std::string("."))[0];
                     if(preview.recipe!=pl::ImportRecipe{})draft.sources[sheet].measurementProfile=preview.recipe;

@@ -3,6 +3,7 @@
 #include "Storage/ImportOptions.hpp"
 #include "IO/ImportOptionsJson.hpp"
 #include "IO/SampleMetadataJson.hpp"
+#include "IO/SourceColumnDataJson.hpp"
 #include <sst/plotlab/ImportWorkflow.hpp>
 #include <sst/plotlab/edges/ImportMetadataJson.hpp>
 #include <sst/plotlab/edges/ImportRecipeJson.hpp>
@@ -17,6 +18,7 @@ struct ImportedMeasurement {
     ImportedMeasurement() = default;
     ImportedMeasurement(nlohmann::json);
     nlohmann::json metadata;
+    std::shared_ptr<const SourceColumnData> sourceColumns;
     std::optional<MeasurementImportOptions> parserOptions;
     std::vector<sst::plotlab::MetadataField> metadataFields;
     std::vector<std::shared_ptr<const std::vector<double>>> columns;
@@ -61,6 +63,8 @@ inline ImportedSample ImportSampleFromJson(const nlohmann::json& value) {
 }
 inline ImportedMeasurement ImportMeasurementFromJson(nlohmann::json value) {
     ImportedMeasurement result;
+    result.sourceColumns=SourceColumnsFromJson(value);
+    value.erase("source_columns");value.erase("source_column_rows");
     if(value.contains("parser_options")){result.parserOptions=ImportOptionsFromJson(value.at("parser_options"));value.erase("parser_options");}
     if(value.contains("shared_metadata")){result.metadataFields=sst::plotlab::edges::metadataFromJson(value.at("shared_metadata"));value.erase("shared_metadata");}
     for (const auto& column:value.value("columns",nlohmann::json::array())) {
@@ -90,6 +94,7 @@ inline ImportedMeasurement::ImportedMeasurement(nlohmann::json value) : Imported
 inline ImportData::ImportData(nlohmann::json value) : ImportData(ImportDataFromJson(std::move(value))) {}
 inline nlohmann::json ImportMeasurementJson(const ImportedMeasurement& value) {
     auto result=value.metadata;if(value.parserOptions)result["parser_options"]=ImportOptionsJson(*value.parserOptions);if(!value.metadataFields.empty())result["shared_metadata"]=sst::plotlab::edges::metadataJson(value.metadataFields);result["columns"]=nlohmann::json::array();
+    WriteSourceColumns(result,value.sourceColumns);
     for(const auto& column:value.columns) {
         auto numbers=nlohmann::json::array();for(double n:*column)numbers.push_back(std::isfinite(n)?nlohmann::json(n):nlohmann::json(nullptr));
         result["columns"].push_back(std::move(numbers));

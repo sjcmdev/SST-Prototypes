@@ -1,0 +1,52 @@
+schema_version: 5
+project:
+  id: synthetic-import
+  name: Synthetic import compatibility
+  metadata: {operator: "007"}
+characteristics:
+  - id: 17
+    name: Synthetic 220 K
+    parser: dat
+    source_path: missing-synthetic-sources/synthetic_220K.dat
+    source_record_key: "0"
+    temperature_K: 220
+    temperature_source: filename
+    metadata: {sample: synthetic, arbitrary_user_key: preserved}
+    import:
+      parser: dat
+      delimiter: ";"
+      decimal_separator: "."
+      temperature_extraction: filename
+      name_pattern: "{stem}"
+  - id: 18
+    name: Synthetic 280 K
+    parser: dat
+    source_path: missing-synthetic-sources/synthetic_280K.dat
+    source_record_key: "0"
+    temperature_K: 280
+    temperature_source: filename
+    metadata: {sample: synthetic, arbitrary_user_key: preserved}
+    import:
+      parser: dat
+      delimiter: ";"
+      decimal_separator: "."
+      temperature_extraction: filename
+      name_pattern: "{stem}"
+  - id: 19
+    name: Synthetic 340 K
+    parser: dat
+    source_path: missing-synthetic-sources/synthetic_340K.dat
+    source_record_key: "0"
+    temperature_K: 340
+    temperature_source: filename
+    metadata: {sample: synthetic, arbitrary_user_key: preserved}
+    import:
+      parser: dat
+      delimiter: ";"
+      decimal_separator: "."
+      temperature_extraction: filename
+      name_pattern: "{stem}"
+series:
+  - id: synthetic-series
+    name: Synthetic
+    characteristics: [17, 18, 19]

@@ -2,9 +2,75 @@
 #include "TestProject.hpp"
 #include "IO/PrototypeWorkflow.hpp"
 #include "CapLabCommands.hpp"
+#include "Domain/CapLabSourceOperations.hpp"
 #include "sst/plotlab/host/GraphExportUi.hpp"
 
 namespace SST::Prototypes::CapLab {
+TEST(CapLabTypedBoundary, OriginalSourceColumnsStaySharedAcrossPublicationSnapshotsAndFileEdges) {
+    auto measurement=FixturePreview();
+    measurement["kind"]="FrequencySweep";measurement["variant"]="Cp_Rp";
+    measurement["names"]={"f","C","Rp"};measurement["units"]={"Hz","F","Ohm"};
+    measurement["frequency_Hz"]=nullptr;
+    measurement["source_columns"]={{1.,nullptr,3.},{4.,5.,6.}};measurement["source_column_rows"]={1,2,3};
+    const Json bundle{{"samples",Json::array({{{"name","synthetic"},{"area_m2",nullptr},{"metadata",Json::object()},
+        {"measurements",Json::array({measurement})}}})},{"historical",Json::array()}};
+    const auto imported=ImportDataFromJson(bundle);
+    const auto raw=imported.samples[0].measurements[0].sourceColumns;
+    ASSERT_TRUE(raw);ASSERT_TRUE(raw->columns);ASSERT_TRUE(raw->rows);
+    EXPECT_FALSE(imported.samples[0].measurements[0].metadata.contains("source_columns"));
+    EXPECT_FALSE(imported.samples[0].measurements[0].metadata.contains("source_column_rows"));
+    EXPECT_EQ(ImportDataJson(imported),bundle);
+    Project p;BundleChange change(p,imported);
+    const auto id=p.measurements[0].at("id").get<pl::Id>();
+    EXPECT_EQ(p.sources.at(id).sourceColumns,raw);
+    EXPECT_FALSE(p.measurements[0].at("metadata").contains("source_columns"));
+    EXPECT_FALSE(p.sources.at(id).provenance->contains("source_columns"));
+    const auto snapshot=CloneProject(p);auto input=AnalysisMeasurement(p,id);
+    EXPECT_EQ(input.sourceColumns,raw);EXPECT_EQ(snapshot.sources.at(id).sourceColumns,raw);
+    auto record=Json{{"id",123},{"inputs",Json::array({MeasurementJson(input)})},
+        {"settings",{{"measurements",Json::array({MeasurementJson(input)})}}}};
+    const auto encodedRecord=record;ReadAnalysisInputs(p,record);
+    EXPECT_EQ(p.analysisInputs.at(123)[0].sourceColumns,raw);
+    EXPECT_FALSE(record["inputs"][0].contains("source_columns"));
+    EXPECT_FALSE(record["settings"]["measurements"][0].contains("source_columns"));
+    WriteAnalysisInputs(p,record);EXPECT_EQ(record,encodedRecord);p.analysisInputs.clear();
+    const auto text=Serialize(p);auto loaded=Parse(text);
+    EXPECT_EQ(Json::parse(Serialize(loaded)),Json::parse(text));
+    EXPECT_TRUE(SameSourceColumns(loaded.sources.at(id).sourceColumns,raw));
+    EXPECT_EQ(AnalysisMeasurement(loaded,id).sourceColumns,loaded.sources.at(id).sourceColumns);
+    auto metadataOnly=Json::parse(text);
+    for(auto& object:metadataOnly["engine"]["objects"])if(object["id"]==id)object["source"].erase("provenance");
+    const auto metadataOnlyProject=ProjectFromJson(metadataOnly);
+    EXPECT_TRUE(SameSourceColumns(metadataOnlyProject.sources.at(id).measurementSourceColumns,raw));
+    EXPECT_EQ(ProjectJson(metadataOnlyProject),metadataOnly);
+    auto provenanceOnly=Json::parse(text);
+    provenanceOnly["measurements"][0]["metadata"].erase("source_columns");
+    provenanceOnly["measurements"][0]["metadata"].erase("source_column_rows");
+    EXPECT_EQ(ProjectJson(ProjectFromJson(provenanceOnly)),provenanceOnly);
+    auto distinctCopies=Json::parse(text);distinctCopies["measurements"][0]["metadata"]["source_columns"][0][0]=42.;
+    EXPECT_EQ(ProjectJson(ProjectFromJson(distinctCopies)),distinctCopies);
+    change.Undo();EXPECT_TRUE(p.sources.empty());change.Redo();EXPECT_EQ(p.sources.at(id).sourceColumns,raw);
+    auto replacement=bundle;replacement["samples"][0]["measurements"][0]["source_columns"][0][0]=42.;
+    replacement["samples"][0]["measurements"][0]["sha256"]="changed synthetic source";
+    ReplaceMeasurement(p,id,ImportDataFromJson(replacement));
+    bool sameSample=false;EXPECT_FALSE(SameAnalysisMeasurement(p,input,sameSample));EXPECT_TRUE(sameSample);
+    EXPECT_DOUBLE_EQ(raw->columns->at(0)->at(0),1.);
+    EXPECT_EQ(snapshot.sources.at(id).sourceColumns,raw);
+    for(const auto& invalid:{Json{{"source_columns",nullptr}},Json{{"source_columns",{1}}},
+        Json{{"source_columns",{{"bad"}}}},Json{{"source_column_rows",{-1}}},Json{{"source_column_rows",{1.5}}}})
+        EXPECT_THROW(SourceColumnsFromJson(invalid),std::invalid_argument);
+    EXPECT_EQ(ImportMeasurementJson(ImportMeasurementFromJson(measurement)),measurement);
+    const auto single=ImportMeasurementFromJson(measurement);
+    Project legacy;ImportChange singleChange(legacy,single,300,CFTemplate{});
+    const auto legacyId=legacy.sweeps[0].id;
+    EXPECT_EQ(legacy.sources.at(legacyId).sourceColumns,single.sourceColumns);
+    EXPECT_EQ(AnalysisMeasurement(legacy,legacyId).sourceColumns,single.sourceColumns);
+    const auto legacySaved=Serialize(legacy);auto reopened=Parse(legacySaved);
+    EXPECT_TRUE(SameSourceColumns(reopened.sources.at(legacyId).sourceColumns,single.sourceColumns));
+    EXPECT_EQ(Serialize(reopened),legacySaved);
+    singleChange.Undo();EXPECT_TRUE(legacy.sources.empty());singleChange.Redo();
+    EXPECT_EQ(legacy.sources.at(legacyId).sourceColumns,single.sourceColumns);
+}
 TEST(CapLabTypedBoundary, SampleMetadataStaysTypedAcrossImportSnapshotsAndFileEdges) {
     const Json metadata{{"notes",std::string("wafer\0A",7)},{"future_tag",{{"nested",{nullptr,true,-5,1.25,"α"}}}},
         {"large_id",std::numeric_limits<std::uint64_t>::max()},{"empty",Json::object()}};

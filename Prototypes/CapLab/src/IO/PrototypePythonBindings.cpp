@@ -37,11 +37,12 @@ SST::Prototypes::CapLab::Json SourceDiffJson(const SST::Prototypes::CapLab::Impo
     if(!d.source.empty())return {{"measurement_id",d.measurementId},{"source",d.source},{"provenance_only",true}};
     Json cells=Json::array();
     auto value=[](const auto& v)->Json{if(!v)return nullptr;return std::visit([](const auto& n)->Json{return n;},*v);};
+    auto metadata=[&](const Project& p) {auto result=SourceMetadata(p,d.measurementId);if(const auto source=p.sources.find(d.measurementId);source!=p.sources.end())WriteSourceColumns(result,source->second.sourceColumns);return result;};
     for(const auto& cell:d.changes.cells)cells.push_back({{"column",d.names.at(cell.column)},{"unit",d.units.at(cell.column)},{"row_index",cell.row},{"before",value(cell.before)},{"after",value(cell.after)}});
     return {{"measurement_id",d.measurementId},{"old_rows",d.oldRows},{"new_rows",d.newRows},{"changed_cells",d.changes.changedCells},
         {"cell_changes",cells},{"cell_changes_truncated",d.changes.changedCells>cells.size()},{"grid_changed",d.changes.gridChanged},
         {"unchanged",d.changes.unchanged},{"local_edits",d.changes.localEdits},{"schema_changed",d.changes.schemaChanged},{"can_apply",d.changes.canApply},
-        {"old_sha256",d.oldSha256},{"new_sha256",d.newSha256},{"old_metadata",SourceMetadata(before,d.measurementId)},{"new_metadata",SourceMetadata(after,d.measurementId)}};
+        {"old_sha256",d.oldSha256},{"new_sha256",d.newSha256},{"old_metadata",metadata(before)},{"new_metadata",metadata(after)}};
 }
 SST::Prototypes::CapLab::ImportSourceDiff SourceDiffFromJson(const SST::Prototypes::CapLab::Json& j) {
     using namespace SST::Prototypes::CapLab;ImportSourceDiff d;d.measurementId=j.at("measurement_id");d.source=j.value("source",std::string{});

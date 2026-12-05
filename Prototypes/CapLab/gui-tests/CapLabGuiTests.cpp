@@ -36,8 +36,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         state->Start(Operation::New);state->ClearPreview();state->importOptions={};state->measurementProfile={};ctx->Yield(8);ctx->SetRef(panel->ImGuiName().c_str());body(ctx);
     };};
     add("IMP-45",[state,panel](ImGuiTestContext* ctx){
-        const auto* fixture=std::getenv("SST_CAPLAB_PLMRG1_PROJECT");IM_CHECK(fixture!=nullptr);if(!fixture)return;
-        const Path source{fixture};GuiTests::SetFileDialogAnswers({source});ctx->MenuClick("//##MainMenuBar/CapLab/Open project...");
+        const Path source{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/plmrg1-synthetic.caplab.json"};GuiTests::SetFileDialogAnswers({source});ctx->MenuClick("//##MainMenuBar/CapLab/Open project...");
         ctx->Yield(4);Wait(ctx,[&]{return state->activeJob==0 && state->Document().path==std::optional<Path>{source};});
         IM_CHECK_EQ(state->Document().project.sweeps.size(),1u);
         IM_CHECK_EQ(std::get<std::string>(state->Document().project.samples[0].metadata.at("arbitrary_owner_key").value),"plmrg1 preserved");

@@ -6,11 +6,13 @@
 #include <sst/plotlab/Extensions.hpp>
 #include "Storage/ImportOptions.hpp"
 #include "Storage/SampleMetadata.hpp"
+#include "Storage/SourceColumnData.hpp"
 
 namespace SST::Prototypes::CapLab {
 // Metadata retains the extensible import schema; numeric columns never enter it.
 struct AnalysisMeasurementData {
     nlohmann::json metadata;
+    std::shared_ptr<const SourceColumnData> sourceColumns;
     std::optional<SampleMetadata> sampleMetadata;
     std::vector<std::shared_ptr<const std::vector<double>>> columns;
     std::shared_ptr<const std::vector<sst::plotlab::Id>> rowIds;

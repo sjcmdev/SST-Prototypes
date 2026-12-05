@@ -168,6 +168,8 @@ namespace SST::Prototypes::CapLab
                 sweep = {sheet,book,cols.at(0),cols.at(1),cols.at(2),temperature};
                 source.measurementProfile=std::move(recipe);
                 source.importColumns=preview.columns;
+                source.sourceColumns=preview.sourceColumns;
+                source.storeSourceColumnsInProvenance=bool(preview.sourceColumns);
                 source.parserOptions=preview.parserOptions;source.profile="lab_as_cp_rp";source.decimal=preview.metadata.at("decimal").get<std::string>()[0];
                 source.rows=preview.metadata.at("source_rows").get<std::vector<std::size_t>>(); source.hasRows=true;
                 source.temperatures={{"temperature_K",temperature},{"temperature_header_K",Optional(preview.metadata.value("header_temperature_K",preview.metadata.at("temperature_K")))},

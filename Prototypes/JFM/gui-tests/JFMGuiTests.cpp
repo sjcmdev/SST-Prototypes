@@ -85,9 +85,12 @@ std::filesystem::path HzbDirectory() {
     if(!directory)throw std::runtime_error("Set SST_JFM_GUI_HZB to the 16 original HZB .dat files");
     return std::filesystem::u8path(directory);
 }
-std::vector<JFMCharacteristic> Hzb() {
+std::filesystem::path CompatibilityDirectory() {
+    return std::filesystem::path(__FILE__).parent_path().parent_path()/"tests/fixtures/compatibility";
+}
+std::vector<JFMCharacteristic> ImportFixtureCurves(const std::filesystem::path& directory) {
     std::vector<Path> paths;
-    for(auto& entry:std::filesystem::directory_iterator(HzbDirectory()))
+    for(auto& entry:std::filesystem::directory_iterator(directory))
         if(entry.path().extension()==".dat")paths.push_back(Path::FromResolved(entry.path()));
     std::sort(paths.begin(),paths.end(),[](const Path& a,const Path& b){return a.Native()<b.Native();});
     JFMImportOptions options;options.seriesLayout="single";
@@ -95,6 +98,7 @@ std::vector<JFMCharacteristic> Hzb() {
     if(!imported)throw std::runtime_error(imported.Error().userMessage);
     return std::move(imported.Value().characteristics);
 }
+std::vector<JFMCharacteristic> Hzb() {return ImportFixtureCurves(HzbDirectory());}
 ImGuiWindow* Window(const char* prefix) {
     for(auto* w:GImGui->Windows)
         if(w->Active && !(w->Flags&ImGuiWindowFlags_ChildWindow) && std::string_view(w->Name).find(prefix)!=std::string_view::npos)return w;
@@ -245,10 +249,10 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     f->settings->SetDefaultScriptsDirectory(Path::FromResolved(std::filesystem::current_path()/"scripts"));
     auto add=[&](const char* name,ImFuncPtr(ImGuiTestTestFunc) body,bool reset=true) {
         auto* test=IM_REGISTER_TEST(engine,"JFM",name);
-        test->TestFunc=[f,body,reset](ImGuiTestContext* ctx) {
+        test->TestFunc=[f,body,reset,compatibility=std::string_view(name)=="IMP-45"](ImGuiTestContext* ctx) {
             Wait(ctx,[&]{const auto selected=f->store->GetSelectedCharacteristicRecord();return selected && selected->data && !selected->data->voltage.empty() && !f->store->IsImportRunning();});
             if(reset) {
-                f->Reset(Hzb());ctx->Yield(6);
+                f->Reset(compatibility?ImportFixtureCurves(CompatibilityDirectory()):Hzb());ctx->Yield(6);
                 const auto restored=f->app.GetEditorLayer().GetWindows()->LoadLayout(f->initialLayout);
                 IM_CHECK(restored.HasValue());ctx->Yield(3);
             } else ctx->Yield(6);
@@ -772,23 +776,23 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->Yield(5);ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-41-domain-replayed.png");IM_CHECK(ctx->CaptureScreenshot());
     });
     add("IMP-45",[f](ImGuiTestContext* ctx) {
-        const auto* fixture=std::getenv("SST_JFM_OWNER_PROJECT");IM_CHECK(fixture!=nullptr);if(!fixture)return;
-        const Path original{fixture};std::string text,error;IM_CHECK(TextFileIO::Load(original,text,error));
+        const auto data=CompatibilityDirectory();
+        const Path original{data/"synthetic.jfm.yaml"};std::string text,error;IM_CHECK(TextFileIO::Load(original,text,error));
         auto project=JFMProjectYamlSerializer::Deserialize(text);IM_CHECK(project.HasValue());if(!project)return;
         GuiTests::SetFileDialogAnswers({original});ctx->MenuClick("//##MainMenuBar/File/Open Project...");
         Wait(ctx,[&]{return f->store->GetProjectPath()==std::optional<Path>{original};});
         const auto missing=std::count_if(project->characteristics.begin(),project->characteristics.end(),[](const auto& c){return !std::filesystem::exists(c.sourcePath.Native());});
-        ctx->LogInfo("Owner project: %zu missing source files",missing);
+        ctx->LogInfo("Synthetic project: %zu missing source files",missing);
         Wait(ctx,[&]{const auto record=f->store->GetSelectedCharacteristicRecord();return missing? !f->store->GetLastImportWarnings().empty() : record && record->data && !record->data->voltage.empty();});
-        IM_CHECK_EQ(f->store->GetProjectSnapshot().characteristics.size(),16u);
+        IM_CHECK_EQ(f->store->GetProjectSnapshot().characteristics.size(),3u);
         ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-45-original-sources.png");IM_CHECK(ctx->CaptureScreenshot());
-        for(auto& c:project->characteristics)c.sourcePath=Path::FromResolved(HzbDirectory()/c.sourcePath.filename().Native());
-        const Path copy{GuiTests::EvidenceDirectory()/"HZB-owner-copy.jfm.yaml"};auto encoded=JFMProjectYamlSerializer::Serialize(*project);IM_CHECK(encoded.HasValue());if(!encoded)return;IM_CHECK(TextFileIO::Save(copy,*encoded,error));
+        for(auto& c:project->characteristics)c.sourcePath=Path::FromResolved(data/c.sourcePath.filename().Native());
+        const Path copy{GuiTests::EvidenceDirectory()/"synthetic-copy.jfm.yaml"};auto encoded=JFMProjectYamlSerializer::Serialize(*project);IM_CHECK(encoded.HasValue());if(!encoded)return;IM_CHECK(TextFileIO::Save(copy,*encoded,error));
         GuiTests::SetFileDialogAnswers({copy});ctx->MenuClick("//##MainMenuBar/File/Open Project...");Wait(ctx,[&]{return f->store->GetProjectPath()==std::optional<Path>{copy};});
         f->project=f->store->GetActiveProjectHandle();f->id=project->characteristics.front().id;
         Wait(ctx,[&]{auto record=f->store->FindCharacteristicRecord(f->RefId());return record && record->data && !record->data->voltage.empty();});
         for(const auto& info:f->store->GetProjectSnapshot().characteristics){auto record=f->store->FindCharacteristicRecord({f->project,info.id});IM_CHECK(record && record->data && record->data->voltage.size()>10);}
-        f->Show(ctx,"Raw Plot");ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-45-materialized-owner-copy.png");IM_CHECK(ctx->CaptureScreenshot());
+        f->Show(ctx,"Raw Plot");ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-45-materialized-synthetic-copy.png");IM_CHECK(ctx->CaptureScreenshot());
         std::string after;IM_CHECK(TextFileIO::Load(original,after,error));IM_CHECK(after==text);
     });
     add("IMP-43",[f](ImGuiTestContext* ctx) {
@@ -930,7 +934,9 @@ int main(int argc,char** argv) {
         std::filesystem::path output;for(int i=1;i+1<argc;++i)if(std::string_view(argv[i])=="--output")output=std::filesystem::absolute(argv[i+1]);
         if(output.empty())return 2;std::filesystem::create_directories(output);
         JFMProject p;p.id="qa-startup";p.name="JFM startup fixture";JFMSeries series;series.id="startup-hzb";series.name="HZB";
-        for(auto& c:Hzb()) {c.info.id=p.characteristics.size()+1;series.characteristicIds.push_back(c.info.id);p.characteristics.push_back(std::move(c.info));}p.series.push_back(std::move(series));
+        bool compatibilityOnly=false;
+        for(int i=1;i+1<argc;++i)if(std::string_view(argv[i])=="--gui-tests")compatibilityOnly=std::string_view(argv[i+1])=="IMP-45";
+        for(auto& c:compatibilityOnly?ImportFixtureCurves(CompatibilityDirectory()):Hzb()) {c.info.id=p.characteristics.size()+1;series.characteristicIds.push_back(c.info.id);p.characteristics.push_back(std::move(c.info));}p.series.push_back(std::move(series));
         const auto serialized=JFMProjectYamlSerializer::Serialize(p);if(!serialized)throw std::runtime_error(serialized.Error().userMessage);
         const auto path=output/"startup.jfm.yaml";{std::ofstream file(path);file<<serialized.Value();if(!file)throw std::runtime_error("Cannot write startup fixture");}
         std::string pathArg=path.string();char openArg[]="--open";std::vector<char*> args(argv,argv+argc);args.push_back(openArg);args.push_back(pathArg.data());

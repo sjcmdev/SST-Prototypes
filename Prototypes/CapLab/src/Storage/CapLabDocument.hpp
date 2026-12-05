@@ -42,6 +42,10 @@ namespace SST::Prototypes::CapLab
         std::map<std::string,std::optional<double>> temperatures;
         std::map<std::string,std::uint64_t> integerTemperatures;
         std::shared_ptr<const Json> provenance;
+        std::shared_ptr<const SourceColumnData> sourceColumns;
+        // Legacy files can store distinct raw arrays in metadata and provenance.
+        std::shared_ptr<const SourceColumnData> measurementSourceColumns;
+        bool storeSourceColumnsInProvenance=false;
         std::vector<std::shared_ptr<const std::vector<double>>> importColumns;
         std::optional<pl::ImportRecipe> measurementProfile;
         std::shared_ptr<const pl::Parameters> encoded;
@@ -61,13 +65,14 @@ namespace SST::Prototypes::CapLab
     // These codecs are used only when reading/writing files or the Python schema.
     inline Json MeasurementHeaderFromJson(const Json &value) {
         Json header=Json::object();
-        for(const auto &[key,v]:value.items())if(key!="columns" && key!="row_ids" && key!="parser_options" && key!="sample_metadata")header[key]=v;
+        for(const auto &[key,v]:value.items())if(key!="columns" && key!="row_ids" && key!="parser_options" && key!="sample_metadata" && key!="source_columns" && key!="source_column_rows")header[key]=v;
         return header;
     }
     inline bool MatchesStoredMeasurement(const AnalysisMeasurementData &input, const Json &value) {
         if(!value.is_object() || MeasurementHeaderFromJson(value)!=input.metadata || !value.contains("columns") || !value.at("columns").is_array() || value.at("columns").size()!=input.columns.size())return false;
         if(input.sampleMetadata.has_value()!=value.contains("sample_metadata"))return false;
         if(input.sampleMetadata && *input.sampleMetadata!=SampleMetadataFromJson(value.at("sample_metadata")))return false;
+        if(!SameSourceColumns(input.sourceColumns,SourceColumnsFromJson(value)))return false;
         if(input.rowIds && (!value.contains("row_ids") || value.at("row_ids")!=Json(*input.rowIds)))return false;
         if(!input.rowIds && value.contains("row_ids"))return false;
         if(input.parserOptions.has_value()!=value.contains("parser_options"))return false;
@@ -85,6 +90,7 @@ namespace SST::Prototypes::CapLab
     inline AnalysisMeasurementData MeasurementFromJson(const Json &value) {
         if (value.is_null()) return {};
         AnalysisMeasurementData result; result.metadata=MeasurementHeaderFromJson(value);
+        result.sourceColumns=SourceColumnsFromJson(value);
         if(value.contains("sample_metadata"))result.sampleMetadata=SampleMetadataFromJson(value.at("sample_metadata"));
         if(value.contains("parser_options"))result.parserOptions=ImportOptionsFromJson(value.at("parser_options"));
         for (const auto &column:value.at("columns")) {
@@ -98,6 +104,7 @@ namespace SST::Prototypes::CapLab
     inline Json MeasurementJson(const AnalysisMeasurementData &value) {
         if (value.empty()) return nullptr;
         auto result=value.metadata; result["columns"]=Json::array();
+        WriteSourceColumns(result,value.sourceColumns);
         if(value.sampleMetadata)result["sample_metadata"]=SampleMetadataJson(*value.sampleMetadata);
         if(value.parserOptions)result["parser_options"]=ImportOptionsJson(*value.parserOptions);
         for (const auto &column:value.columns) result["columns"].push_back(*column);
@@ -110,12 +117,19 @@ namespace SST::Prototypes::CapLab
         const auto id=records.at(records.contains("id")?"id":"graph_id").get<pl::Id>();
         auto [stored,inserted]=p.analysisInputs.try_emplace(id);
         auto &inputs=stored->second;
-        if(inserted)for(const auto &value:records.at("inputs"))inputs.push_back(MeasurementFromJson(value));
+        if(inserted)for(const auto &value:records.at("inputs")) {
+            auto input=MeasurementFromJson(value);
+            if(value.contains("id"))if(const auto source=p.sources.find(value.at("id").get<pl::Id>());source!=p.sources.end()) {
+                if(SameSourceColumns(input.sourceColumns,source->second.measurementSourceColumns))input.sourceColumns=source->second.measurementSourceColumns;
+                else if(SameSourceColumns(input.sourceColumns,source->second.sourceColumns))input.sourceColumns=source->second.sourceColumns;
+            }
+            inputs.push_back(std::move(input));
+        }
         else {
             if(records.at("inputs").size()!=inputs.size())throw std::runtime_error("Conflicting analysis input snapshots.");
             for(std::size_t i=0;i<inputs.size();++i)if(!MatchesStoredMeasurement(inputs[i],records.at("inputs")[i]))throw std::runtime_error("Conflicting analysis input snapshots.");
         }
-        for(auto &value:records.at("inputs")) {value.erase("columns");value.erase("row_ids");value.erase("sample_metadata");}
+        for(auto &value:records.at("inputs")) {value.erase("columns");value.erase("row_ids");value.erase("sample_metadata");value.erase("source_columns");value.erase("source_column_rows");}
         if(records.contains("settings") && records.at("settings").is_object()) {
             auto &settings=records.at("settings");
             for(const char *key:{"measurements","point_inputs"})if(settings.contains(key) && settings.at(key).is_array()) {
@@ -554,8 +568,10 @@ namespace SST::Prototypes::CapLab
             if (source.hasRows && !encoded("source_rows")) result["source_rows"]=Json(source.rows).dump();
             for (const auto &[key,value]:source.temperatures) if (!encoded(key))
                 result[key]=source.integerTemperatures.contains(key) ? Json(source.integerTemperatures.at(key)).dump() : Nullable(value).dump();
-            if (source.provenance && !encoded("provenance")) {
-                auto metadata=*source.provenance;
+            if ((source.provenance || source.storeSourceColumnsInProvenance) && !encoded("provenance")) {
+                auto metadata=source.provenance?*source.provenance:Json{{"source",result.at("path")},{"sha256",result.at("sha256")},
+                    {"profile",source.profile},{"decimal",std::string(1,source.decimal)},{"temperature_K",Nullable(source.temperatures.at("temperature_K"))}};
+                WriteSourceColumns(metadata,source.sourceColumns);
                 if(source.parserOptions)metadata["parser_options"]=ImportOptionsJson(*source.parserOptions);
                 if(!source.importColumns.empty()) {ImportedMeasurement value;value.metadata=std::move(metadata);value.parserOptions=source.parserOptions;value.columns=source.importColumns;metadata=ImportMeasurementJson(value);}
                 result["provenance"]=metadata.dump();
@@ -580,6 +596,7 @@ namespace SST::Prototypes::CapLab
         }
         for(auto& measurement:result["measurements"]) {
             const auto found=p.sources.find(measurement.at("id").get<pl::Id>());
+            if(found!=p.sources.end())WriteSourceColumns(measurement["metadata"],found->second.measurementSourceColumns);
             if(found!=p.sources.end() && found->second.parserOptions)measurement["metadata"]["parser_options"]=ImportOptionsJson(*found->second.parserOptions);
         }
         if (!p.comparisons.empty()) result["comparisons"]=p.comparisons;
@@ -613,7 +630,7 @@ namespace SST::Prototypes::CapLab
             }
             if (fields.contains("provenance")) {
                 auto metadata=Json::parse(fields.at("provenance").get<std::string>());
-                auto imported=ImportMeasurementFromJson(std::move(metadata));source.importColumns=std::move(imported.columns);source.parserOptions=std::move(imported.parserOptions);
+                auto imported=ImportMeasurementFromJson(std::move(metadata));source.importColumns=std::move(imported.columns);source.parserOptions=std::move(imported.parserOptions);source.sourceColumns=std::move(imported.sourceColumns);
                 source.profile=imported.metadata.value("profile",std::string{});
                 const auto decimal=imported.metadata.value("decimal",std::string("."));if(decimal!="." && decimal!=",")throw std::runtime_error("Invalid source decimal.");source.decimal=decimal[0];
                 source.provenance=std::make_shared<const Json>(std::move(imported.metadata));fields.erase("provenance");
@@ -633,6 +650,12 @@ namespace SST::Prototypes::CapLab
                 s.at("capacitance").get<pl::Id>(),s.at("resistance").get<pl::Id>(),Optional(s.at("temperature_K"))});
         }
         p.measurements = j.value("measurements",Json::array());
+        for(auto& m:p.measurements) {
+            auto& metadata=m.at("metadata");auto raw=SourceColumnsFromJson(metadata);
+            auto& source=p.sources[m.at("id").get<pl::Id>()];
+            source.measurementSourceColumns=SameSourceColumns(raw,source.sourceColumns)?source.sourceColumns:std::move(raw);
+            metadata.erase("source_columns");metadata.erase("source_column_rows");
+        }
         for(auto& m:p.measurements)if(m.at("metadata").contains("parser_options")) {
             const auto id=m.at("id").get<pl::Id>();p.sources[id].parserOptions=ImportOptionsFromJson(m["metadata"]["parser_options"]);m["metadata"].erase("parser_options");
         }

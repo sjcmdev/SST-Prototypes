@@ -10,7 +10,9 @@ inline pl::Id AnalysisSample(const Json &a) {
 inline AnalysisMeasurementData AnalysisMeasurement(const Project &p, pl::Id id, bool includeData = true) {
     AnalysisMeasurementData result;
     std::vector<pl::Id> columns;
+    bool storedMeasurement=false;
     for (const auto &m:p.measurements) if (m.at("id")==id) {
+        storedMeasurement=true;
         result.metadata=m.at("metadata"); result.metadata["id"]=id;
         result.metadata["sample_id"]=m.at("sample_id");
         columns=m.at("columns").get<std::vector<pl::Id>>(); break;
@@ -22,7 +24,7 @@ inline AnalysisMeasurementData AnalysisMeasurement(const Project &p, pl::Id id, 
         columns={m.frequency,m.capacitance,m.resistance};break;
     }
     if (result.empty()) throw std::runtime_error("Missing analysis measurement.");
-    if(const auto source=p.sources.find(id);source!=p.sources.end())result.parserOptions=source->second.parserOptions;
+    if(const auto source=p.sources.find(id);source!=p.sources.end()) {result.parserOptions=source->second.parserOptions;result.sourceColumns=storedMeasurement?source->second.measurementSourceColumns:source->second.sourceColumns;}
     for (const auto &sample:p.samples) if(result.metadata.at("sample_id")==sample.id) {
         result.metadata["area_m2"]=Nullable(sample.area_m2);result.sampleMetadata=sample.metadata;
     }
@@ -39,7 +41,7 @@ inline AnalysisMeasurementData AnalysisMeasurement(const Project &p, pl::Id id, 
 inline bool SameAnalysisMeasurement(const Project &p, const AnalysisMeasurementData &input, bool &sameSample) {
     const auto current=AnalysisMeasurement(p,input.metadata.at("id").get<pl::Id>());
     sameSample=current.metadata.at("sample_id")==input.metadata.at("sample_id");
-    if (current.metadata!=input.metadata || current.sampleMetadata!=input.sampleMetadata || current.parserOptions!=input.parserOptions || !input.rowIds || *current.rowIds!=*input.rowIds || current.columns.size()!=input.columns.size()) return false;
+    if (current.metadata!=input.metadata || current.sampleMetadata!=input.sampleMetadata || current.parserOptions!=input.parserOptions || !SameSourceColumns(current.sourceColumns,input.sourceColumns) || !input.rowIds || *current.rowIds!=*input.rowIds || current.columns.size()!=input.columns.size()) return false;
     for(std::size_t i=0;i<current.columns.size();++i) if(*current.columns[i]!=*input.columns[i])return false;
     return true;
 }

@@ -109,6 +109,8 @@ inline ImportSourceDiff ReplaceMeasurement(Project &p, pl::Id id, const ImportDa
     }
     p.sources[id]=WorksheetSource{};
     p.sources[id].provenance=std::make_shared<const Json>(meta);
+    p.sources[id].sourceColumns=imported.sourceColumns;
+    p.sources[id].measurementSourceColumns=imported.sourceColumns;
     p.sources[id].importColumns=imported.columns;
     p.sources[id].parserOptions=imported.parserOptions;p.sources[id].profile=m.at("profile").get<std::string>();p.sources[id].decimal=m.value("decimal",std::string("."))[0];
     if(preview.recipe!=pl::ImportRecipe{})p.sources[id].measurementProfile=preview.recipe;

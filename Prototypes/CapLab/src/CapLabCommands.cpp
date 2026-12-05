@@ -106,6 +106,8 @@ protected:
                 bytes+=sizeof(source)+64+source.rows.capacity()*sizeof(std::size_t);
                 if(source.parserOptions)bytes+=source.parserOptions->storedBytes();
                 const auto peer=other.sources.find(id);
+                if(source.sourceColumns && (peer==other.sources.end() || source.sourceColumns!=peer->second.sourceColumns))bytes+=source.sourceColumns->storedBytes();
+                if(source.measurementSourceColumns && source.measurementSourceColumns!=source.sourceColumns && (peer==other.sources.end() || source.measurementSourceColumns!=peer->second.measurementSourceColumns))bytes+=source.measurementSourceColumns->storedBytes();
                 if(source.provenance && (peer==other.sources.end() || source.provenance!=peer->second.provenance))bytes+=JsonBytes(*source.provenance);
                 for(const auto& column:source.importColumns)if(peer==other.sources.end() || std::find(peer->second.importColumns.begin(),peer->second.importColumns.end(),column)==peer->second.importColumns.end())bytes+=column->capacity()*sizeof(double);
                 if(source.encoded && (peer==other.sources.end() || source.encoded!=peer->second.encoded))for(const auto &[key,value]:*source.encoded)bytes+=64+key.capacity()+value.capacity();
