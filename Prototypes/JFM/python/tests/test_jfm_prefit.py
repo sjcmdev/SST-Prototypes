@@ -291,3 +291,19 @@ def test_drobiazg_external_resistance_mapping(rs_ohm, rsh_ohm) -> None:
     junction = voltage-rs_ohm*current
     implicit = i0*np.expm1(junction/thermal)+junction/rsh_ohm-iph
     np.testing.assert_allclose(current, implicit, rtol=1.e-10, atol=1.e-13)
+
+
+@pytest.mark.parametrize("seed", [6, 7, 10, 14])
+def test_low_temperature_strong_shunt_prefit_stays_in_diode_basin(seed) -> None:
+    # HZB25 T191 dark fit: the diode shows only above ~0.73 V, the shunts carry the rest. With 0.5 % noise the
+    # block seeds used to send the refinement to an alpha ~ 60 power law that imitates the diode (16/100 seeds).
+    truth = {"I0": 1.32e-17, "A": 1.647, "Rs": 73.1, "Rsh": 2.83e4, "alpha": 2.372, "Rsh2": 1.84e4}
+    voltage = np.round(np.arange(.08, .935, .01), 2)
+    ideal = evaluate_current(voltage, 191., "SD-RsRsh-alpha-Rsh2", truth)
+    sigma = .005*np.abs(ideal) + 1.e-4*np.median(np.abs(ideal))
+    current = ideal + np.random.default_rng(seed).standard_normal(voltage.size)*sigma
+    found = {name: estimate["value"] for name, estimate in
+             prefit_characteristic(voltage, current, 191., "SD-RsRsh-alpha-Rsh2")["parameters"].items()}
+    assert .1 <= found["alpha"] <= 10.
+    assert abs(np.log10(found["I0"]/truth["I0"])) < 1.
+    assert found["Rs"] == pytest.approx(truth["Rs"], rel=.5)
