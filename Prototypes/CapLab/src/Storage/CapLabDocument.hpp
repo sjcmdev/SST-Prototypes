@@ -601,7 +601,7 @@ namespace SST::Prototypes::CapLab
             {"samples",samples},{"sweeps",sweeps},{"graph",p.graph},{"measurements",p.measurements},{"historical",p.historical},{"imports",p.imports},{"analyses",p.analyses},{"defects",p.defects}};
         for(const auto& [key,value]:p.extensions)result.emplace(key,ImportExtensionJson(value));
         if (includeEngine) {
-            auto engine=Json::parse(p.engine->toJson());
+            auto engine=p.engine->toJsonValue();
             for (auto &object:engine.at("objects")) if (object.contains("source")) object["source"]=SourceParameters(p,object.at("id"));
             result["engine"]=std::move(engine);
         }
@@ -652,7 +652,7 @@ namespace SST::Prototypes::CapLab
             if(!source.provenance && fields.contains("decimal")){const auto decimal=fields.at("decimal").get<std::string>();if(decimal!="." && decimal!=",")throw std::runtime_error("Invalid source decimal.");source.decimal=decimal[0];}
             p.sources.emplace(object.at("id").get<pl::Id>(),std::move(source));
         }
-        p.engine = CreateRef<pl::Project>(pl::Project::fromJson(engine.dump()));
+        p.engine = CreateRef<pl::Project>(pl::Project::fromJsonValue(engine));
         if (j.at("id") != p.engine->id() || j.at("name") != p.engine->name()) throw std::runtime_error("Project identity mismatch.");
         p.graph = j.at("graph").get<pl::Id>();
         for (const auto &s : j.at("samples")) p.samples.push_back({s.at("id").get<pl::Id>(),s.at("name").get<std::string>(),Optional(s.at("area_m2")),SampleMetadataFromJson(s.value("metadata",Json::object())),ExtraFieldsFromJson(s,{"id","name","area_m2","metadata"})});

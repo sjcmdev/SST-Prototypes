@@ -10,6 +10,22 @@ from caplab.analysis import analyze
 from test_m7_walter import options, sweep
 
 
+def test_legacy_arrays_remain_writable_and_typed_values_are_readonly():
+    omega = np.geomspace(1., 1e6, 8)
+    derivative = np.full(8, -1e-6)
+    args = (omega, derivative, 300., 1e8, .8, 0., 2e-6, False)
+    old = kernel.walter_spectrum(*args)
+    measurement = kernel.walter_measurement(*args, [-1e6, 1e6], None)
+    typed = kernel.walter_measurement_values(*args, [-1e6, 1e6], None)
+    expected = typed['energy_eV'].copy()
+    for key in ('energy_eV', 'field_factor_V_m_C', 'density_cm3_eV'):
+        assert old[key].flags.writeable and measurement[key].flags.writeable
+        assert not typed[key].flags.writeable
+    old['energy_eV'][0] += 1.
+    measurement['energy_eV'][0] += 2.
+    np.testing.assert_array_equal(typed['energy_eV'], expected)
+
+
 @pytest.mark.parametrize('compat', [False, True])
 @pytest.mark.parametrize('ef', [0., 2.])
 def test_bulk_matches_scalar_bits_and_quality_on_fixture_grids(compat, ef):
@@ -44,13 +60,13 @@ def test_bulk_matches_scalar_bits_and_quality_on_fixture_grids(compat, ef):
 
 def test_analysis_uses_one_spectrum_call_and_no_scalar_or_json_integral(monkeypatch):
     calls = []
-    original = kernel.walter_measurement
+    original = kernel.walter_measurement_values
     def bulk(*args):
         calls.append(len(args[0]))
         return original(*args)
     def unexpected(*args):
         pytest.fail('legacy scalar/JSON kernel called by analysis')
-    monkeypatch.setattr(kernel, 'walter_measurement', bulk)
+    monkeypatch.setattr(kernel, 'walter_measurement_values', bulk)
     monkeypatch.setattr(kernel, 'walter_spectrum', unexpected)
     monkeypatch.setattr(kernel, 'walter_point', unexpected)
     monkeypatch.setattr(kernel, 'walter_integral', unexpected)

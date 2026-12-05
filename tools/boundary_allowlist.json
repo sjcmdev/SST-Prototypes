@@ -3,7 +3,10 @@
         "Core",
         "Prototypes/CapLab/src",
         "Prototypes/JFM/src",
-        "Prototypes/PlotLab/src"
+        "Prototypes/PlotLab/src",
+        "Prototypes/CapLab/python/caplab",
+        "Prototypes/JFM/python",
+        "Prototypes/PlotLab/python"
     ],
     "edges": [
         {
@@ -133,15 +136,6 @@
             "code": "return json.attr(\"loads\")(result.dump());",
             "sha256": "8f3b066c7078111a5b34c6a37b8e9dd225494722ee74c280a82e8ed331578a74",
             "reason": "Campaign nanobind boundary: Python dict converts to typed Core command request; JSON does not cross the C++ command/job/UI path."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 546,
-            "code": "if(!nb::cast<bool>(paths.attr(\"__contains__\")(SST_IMPORT_PYTHON_ROOT)))paths.attr(\"append\")(SST_IMPORT_PYTHON_ROOT);",
-            "sha256": "9b7298e3bf133b7ccf6eae4f8959bcaef1a73b67a7bc0fde12a30bd536bdc49f",
-            "count": 3,
-            "reason": "Python binding edge: adds the compiled import package root to Python sys.path; no C++ data is serialized or transported."
         },
         {
             "file": "Core/App/Serialization/YamlConfigSerializer.cpp",
@@ -1523,27 +1517,9 @@
         {
             "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
             "rule": "text-json",
-            "line": 59,
-            "code": "const auto j = Json::parse(preview);",
-            "sha256": "6176ca8f3a134ca2b74b88953880b9fe5ea612afdc07330a7d698a033998c28b",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
             "line": 69,
             "code": "{\"dof\",f.degreesOfFreedom},{\"sum_squared_residuals\",f.chiSquared}}.dump();",
             "sha256": "9441ce1ac80c48ed47e5fdbd6bb1c98951ff3f4532b0d020dd5b8fb3caef366c",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 86,
-            "code": "{\"dof\",l.degreesOfFreedom},{\"sum_squared_residuals\",l.chiSquared},{\"inverse_temperature_K\",x},{\"log_rate\",y}}.dump();",
-            "sha256": "b0e500b30375743e3076d51d1ee96b50f2b8063ddd4b622bdeba533cc78adebf",
             "count": 1,
             "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
         },
@@ -1577,162 +1553,9 @@
         {
             "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
             "rule": "text-json",
-            "line": 107,
-            "code": "{\"kappa_eV_K\",sst::physics::k_B_over_q},{\"k_B_J_K\",sst::physics::k_B},{\"source\",\"CODATA 2022 / SI; SST-Physics constants.hpp\"}}.dump(); });",
-            "sha256": "e1f6d163f30f25741cf97539150b03bc7a53ca0c5733feb6c6360c090c7bf27e",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
             "line": 114,
             "code": "auto p=Parse(text); EditDefect(p,Json::parse(edit)); RefreshAnalyses(p); return Serialize(p);",
             "sha256": "84e8be1293fc0a5cc66eaa044af347c03c001516bb1a6338b89b15ff733e3e5a",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 124,
-            "code": "return preset.dump();",
-            "sha256": "079344cfdc5c15e30b6d7a269311d48035c7fb976419e14111449e66957b1cc4",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 140,
-            "code": "return out.dump();",
-            "sha256": "a2ff71b948f1e8cf29f8bea1933cefd03c0d6e5e27b3d53094403220d215d9ae",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 148,
-            "code": "const auto r=Json::parse(request); const std::string operation=r.at(\"operation\");",
-            "sha256": "1422e74cfcf35c36b454532ef6e9d5c0ecd52f830cb81ffd8744532417e0d079",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 154,
-            "code": "return Json{{\"ok\",false},{\"error\",{{\"code\",\"not_running\"},{\"message\",\"No cancellable operation with this operation_id\"}}}}.dump();",
-            "sha256": "4ae8ab207f11aadd7880527b5ba7a31c9adccf71f26a4d20561d1f73bce0312a",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 155,
-            "code": "return Json{{\"ok\",true},{\"error\",nullptr}}.dump();",
-            "sha256": "1d867be4975b7594af083465e1be846ac56bc7b4a4890fc546e4f5181bd8a191",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 173,
-            "code": "{\"error\",{{\"code\",result.Error().code},{\"message\",result.Error().technicalDetails}}}}.dump();",
-            "sha256": "75e42ff55393540413046a98ec3e38292d349e1c98c8585354bf26f66ad629c6",
-            "count": 2,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 181,
-            "code": "{\"error\",{{\"code\",state.failure->code},{\"message\",state.status}}}}.dump();",
-            "sha256": "749ff8c1a3449e68461647ce13c40784874c8091290425f4b0dad43288a728ba",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 183,
-            "code": "if (r.contains(\"view\")) state.plotView=pl::viewStateFromJson(r.at(\"view\").dump());",
-            "sha256": "0212b5a159a7f1422ac2045f5b48bd421e0f19863d5d8fc82b7f7de00d81829e",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 217,
-            "code": "if (!result) return Json{{\"ok\",false},{\"project\",Json::parse(project)},{\"error\",{{\"code\",result.Error().code},{\"message\",result.Error().technicalDetails}}}}.dump();",
-            "sha256": "2507d1f76ee26e7a489a3259087b6b10b23be7aa9c7c7e0702dba96651c50dcd",
-            "count": 2,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 238,
-            "code": "if (!state.sourceDraft) return Json{{\"ok\",false},{\"project\",Json::parse(project)},",
-            "sha256": "510ea570154afa779307d35a5f257662f569075114e067d86c85512a5969184a",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 274,
-            "code": "auto out=request.contains(\"view\") ? pl::viewStateFromJson(request.at(\"view\").dump()) : sst::ui::plot::PlotViewState{};",
-            "sha256": "57fd39516bcd688bd23ce3cf5bfe0d967ac7c878e8a4abf2c37032fbc6feabcd",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 342,
-            "code": "response.update(Json{{\"ok\",false},{\"project\",Json::parse(project)},",
-            "sha256": "14b69fad385cad2f1bde63ecd07389915602d3739989be58b21b532e907c8d90",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 344,
-            "code": "return response.dump();",
-            "sha256": "c4a8994cddcf43d2b60cf8de60222dbf8b8087919190e87ae8e5930e059bcc9d",
-            "count": 3,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 356,
-            "code": "response.update(Json{{\"ok\",false},{\"project\",Json::parse(project)},{\"error\",{{\"code\",\"caplab.import\"},{\"message\",state.status}}}});",
-            "sha256": "37b13278dfebbc1e7459cf37ff794831bbca4feb2475339e53287b98dc15e509",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 401,
-            "code": "return Json{{\"ok\",false},{\"project\",Json::parse(project)},",
-            "sha256": "dbc405e3592bedca41d226bbadcaa4124cc4a2152e9981774532ec67bc57c407",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 404,
-            "code": "response[\"draft\"]=state.analysisDraft ? Json{{\"base_project\",Json::parse(project)},",
-            "sha256": "45e9ea17fe53318956f27fd07aa8b1e205d271cf17ae8974ad8316e1253a182b",
             "count": 1,
             "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
         },
@@ -1756,33 +1579,6 @@
         },
         {
             "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 474,
-            "code": "const auto result=nb::module_::import_(\"caplab.exporter\").attr(\"export_json\")(data.dump(),path.Utf8(),cancel);",
-            "sha256": "b60eceb0747927c20fcfa97ac172466d18add71c06ea57aaff1926ddc7d81984",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 141,
-            "code": "}, nanobind::arg(\"temperature_K\") = 300.);",
-            "sha256": "3bad921800e6d525c57a318985c4bbe963de1ecaf4122196b8867fd7e263759f",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 145,
-            "code": "nanobind::gil_scoped_release release;",
-            "sha256": "b5083406e9062b253f1aa2c10da16c16be4d52aa6ae1b9cb2f78264b135b1ac1",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
             "rule": "python",
             "line": 439,
             "code": "if (Py_IsInitialized() || PyImport_AppendInittab(\"sst_caplab\", PyInit_sst_caplab) != 0)",
@@ -1800,87 +1596,6 @@
             "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
         },
         {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 448,
-            "code": "nanobind::gil_scoped_acquire gil;",
-            "sha256": "c938f47556d4a7aca68169fea8ab4e1db396ffc59dbe78d5bed30140a514a098",
-            "count": 2,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 451,
-            "code": "nb::module_::import_(\"sst_caplab\");",
-            "sha256": "2718bc400cdf561da04c368d573593625925d55c298cbcb8ac0d90fdf466136a",
-            "count": 2,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 452,
-            "code": "auto paths=nb::module_::import_(\"sys\").attr(\"path\");",
-            "sha256": "b8c0e41b7f007e6b91c0035365cb6a405e28b5dfce449368cc11c82ac4a35f20",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 457,
-            "code": "if (!nb::cast<bool>(paths.attr(\"__contains__\")(root))) paths.attr(\"insert\")(0,root);",
-            "sha256": "990d0fbe9810b7ea8c2a4b2de56c6a6749f4fb9e0734f964f6688f8289c83ff6",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 473,
-            "code": "if (!nb::cast<bool>(paths.attr(\"__contains__\")(SST_PLOT_EXPORT_PYTHON_ROOT))) paths.attr(\"append\")(SST_PLOT_EXPORT_PYTHON_ROOT);",
-            "sha256": "9ea00482ef5b45e2934f36312e6282491dd8b237295ff57cea434606d1f738dc",
-            "count": 2,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 474,
-            "code": "const auto result=nb::module_::import_(\"caplab.exporter\").attr(\"export_json\")(data.dump(),path.Utf8(),cancel);",
-            "sha256": "b60eceb0747927c20fcfa97ac172466d18add71c06ea57aaff1926ddc7d81984",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 516,
-            "code": "auto paths = nb::module_::import_(\"sys\").attr(\"path\");",
-            "sha256": "3e5ade51c3631186dc79a05af7ffa4b2415578b745483cbe13481f61a9c35b1f",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 521,
-            "code": "if (!nb::cast<bool>(paths.attr(\"__contains__\")(pythonRoot))) paths.attr(\"insert\")(0,pythonRoot);",
-            "sha256": "6aa4d8a1cef0720c591979e1a4fc0819c3305ddbd2897cc4bb1a90e332bb9d88",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 529,
-            "code": "catch (const nb::python_error &e)",
-            "sha256": "6a1018c2d8f73fb9a944e3d26db2e75f358b5c3aaff0b27a33ac05855f391ef5",
-            "count": 1,
-            "reason": "Public Python binding or file import/export adapter; F40 per-point binding granularity remains audit debt."
-        },
-        {
             "file": "Prototypes/CapLab/src/Presentation/CircuitDisplay.hpp",
             "rule": "text-stream",
             "line": 15,
@@ -1888,24 +1603,6 @@
             "sha256": "097c400e74e800dc50618154a94d3421603e11e463a81df5dc416006f2e154ab",
             "count": 2,
             "reason": "Human-readable engineering label only; no data transport."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Storage/CapLabDocument.hpp",
-            "rule": "text-json",
-            "line": 429,
-            "code": "auto parser=profile.parser; parser.extra[\"options\"]=profile.encodedOptions ? *profile.encodedOptions : profile.options.dump();",
-            "sha256": "2d920093f86ecb37f0794e2db6fc8c41146bb0883f2491ce367bf91ef9829517",
-            "count": 1,
-            "reason": "Project persistence codec; typed CloneProject is the in-process copy path."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Storage/CapLabDocument.hpp",
-            "rule": "text-json",
-            "line": 439,
-            "code": "auto options=Json::parse(encoded); parser.extra.erase(\"options\");",
-            "sha256": "1f380cfd40f5afa33e8cbfa22d3701ab24fbb9e5b0ca41a87b7df5e7af53077b",
-            "count": 1,
-            "reason": "Project persistence codec; typed CloneProject is the in-process copy path."
         },
         {
             "file": "Prototypes/CapLab/src/Storage/CapLabDocument.hpp",
@@ -1928,27 +1625,9 @@
         {
             "file": "Prototypes/CapLab/src/Storage/CapLabDocument.hpp",
             "rule": "text-json",
-            "line": 454,
-            "code": "if (source.provenance && !encoded(\"provenance\")) result[\"provenance\"]=source.provenance->dump();",
-            "sha256": "8b952b1974011befc6a9b205598e8011ad74f18ec8a039842ee08da5ee702f31",
-            "count": 1,
-            "reason": "Project persistence codec; typed CloneProject is the in-process copy path."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Storage/CapLabDocument.hpp",
-            "rule": "text-json",
             "line": 466,
             "code": "Json result{{\"import_profiles\",Json::parse(WriteImportProfiles(p.importProfiles))},{\"circuits\",p.circuits},{\"schema_version\",1},{\"id\",p.engine->id()},{\"name\",p.engine->name()},",
             "sha256": "2475a327999585ad2481a843403c2151775b342638382d574d247410019b8ef2",
-            "count": 1,
-            "reason": "Project persistence codec; typed CloneProject is the in-process copy path."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Storage/CapLabDocument.hpp",
-            "rule": "text-json",
-            "line": 469,
-            "code": "auto engine=Json::parse(p.engine->toJson());",
-            "sha256": "d01d18e02cf2ba0ae6786bd509f4823b73e03a45fbb222291755f17783304685",
             "count": 1,
             "reason": "Project persistence codec; typed CloneProject is the in-process copy path."
         },
@@ -1985,24 +1664,6 @@
             "line": 495,
             "code": "source.temperatures[key]=Optional(Json::parse(fields.at(key).get<std::string>())); fields.erase(key);",
             "sha256": "2fd0d1cd7e13ca2bfa81c15517cc0eb68983ec11c88d19a254d0a58671e8ce59",
-            "count": 1,
-            "reason": "Project persistence codec; typed CloneProject is the in-process copy path."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Storage/CapLabDocument.hpp",
-            "rule": "text-json",
-            "line": 498,
-            "code": "source.provenance=std::make_shared<const Json>(Json::parse(fields.at(\"provenance\").get<std::string>())); fields.erase(\"provenance\");",
-            "sha256": "96b65e43c8312afbce70a50d25ce53f3fb949c76d0e9e3afe6a00ffa546306df",
-            "count": 1,
-            "reason": "Project persistence codec; typed CloneProject is the in-process copy path."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Storage/CapLabDocument.hpp",
-            "rule": "text-json",
-            "line": 502,
-            "code": "p.engine = CreateRef<pl::Project>(pl::Project::fromJson(engine.dump()));",
-            "sha256": "51d64a547aeb402dfbce69a1e5c3329747a9e9b38abb203df41a9140dec84124",
             "count": 1,
             "reason": "Project persistence codec; typed CloneProject is the in-process copy path."
         },
@@ -4365,285 +4026,6 @@
             "reason": "Export-to-disk/Python plotting adapter."
         },
         {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 30,
-            "code": "nanobind::dict WalterSpectrumPython(sst::physics::WalterSpectrum result) {",
-            "sha256": "618eec8b4c82f9d9a464ad8cb7deda5f1d35ca5fabf01c4c97334b392c8ba199",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 34,
-            "code": "nb::capsule owner(owned,[](void *p) noexcept {delete static_cast<std::vector<double> *>(p);});",
-            "sha256": "db72ed701fd6a824ca0c79e5ac8dc0d74ee9dc80322ff27ad69673c97293c509",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 35,
-            "code": "return nb::ndarray<nb::numpy,double>(owned->data(),{owned->size()},owner);",
-            "sha256": "84f9fc6acfa26d886449d2716931ee37136c04a845df52790795b47923b25c4f",
-            "count": 2,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 37,
-            "code": "nb::dict out;",
-            "sha256": "15b638bf264a64cc8a9c30c9bea8f89903e6d2fc3c626e4987c85d6b08e92f91",
-            "count": 2,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 41,
-            "code": "out[\"quality\"]=nb::cast(std::move(result.quality));",
-            "sha256": "8c3b79bd30aa27ac50ba6c8823f66d7b1764d380c327c751867a627bae8c8e17",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 44,
-            "code": "nanobind::dict WalterIntegralPython(const sst::physics::WalterIntegral &r, double lo, double hi, bool compat) {",
-            "sha256": "5e41610da5f9442f9876ae231f9e874130a5fb885023420501d81b37e8fa439b",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 47,
-            "code": "out[\"density_cm3\"]=nb::cast(r.density_cm3); out[\"segments\"]=nb::cast(r.segments); out[\"gaps\"]=nb::cast(r.gaps);",
-            "sha256": "8a3662cf4734415edc0ad78c4652519e7ad94a7820c9d0f05d7ccaad4040e4b6",
-            "count": 3,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 48,
-            "code": "out[\"range_eV\"]=nb::cast(std::vector<double>{lo,hi}); out[\"semantics\"]=compat ? \"ProPho-minus-trapz\" : \"ascending-clipped-trapezoids\";",
-            "sha256": "7db01057eb584feef0a8fab18941c30fd2dbdfc0a8a3594f137cdbabf26f7191",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 51,
-            "code": "nanobind::object PythonValue(const SST::Prototypes::CapLab::Json &value) {",
-            "sha256": "2df0e93565d1bfb22e30021b5e5f8e35970925f89d217d716184c63be52f955d",
-            "count": 2,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 53,
-            "code": "if (value.is_null()) return nb::none();",
-            "sha256": "4d1a4cd4452b56f1483449a2970cd0372ee49f9a651bf49cc257736b663b9e58",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 54,
-            "code": "if (value.is_boolean()) return nb::bool_(value.get<bool>());",
-            "sha256": "b6808a3b584a491ebc870fd2b0461f84c3483d0bbe7941407408c172e0cb562d",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 55,
-            "code": "if (value.is_number_unsigned()) return nb::int_(value.get<std::uint64_t>());",
-            "sha256": "95cc7487997feeb2174f3d48c285da30642d008fad4f9460e3be1bb0806b2374",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 56,
-            "code": "if (value.is_number_integer()) return nb::int_(value.get<std::int64_t>());",
-            "sha256": "a60f38e9e93a81cb48b89a54bad50ac7484ce7f0110eeb97f9c699fdfd7fdf66",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 57,
-            "code": "if (value.is_number_float()) return nb::float_(value.get<double>());",
-            "sha256": "bb2ccaf2adfa69972c0cbb627acc710a070ad79bfa255395cc12e9a3f9af67e9",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 58,
-            "code": "if (value.is_string()) return nb::cast(value.get_ref<const std::string &>());",
-            "sha256": "786a178454ae178cb251e803010333668e0de92cacb0640db5833748c3303d95",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 60,
-            "code": "nb::list result;",
-            "sha256": "19d7e3202eefff6da68be6ae0dafd33327532de998a6f5416503c4e9b302fe17",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 61,
-            "code": "for (const auto &v : value) result.append(PythonValue(v));",
-            "sha256": "514687ef49c8b28565e4e26de695c5d9961340bec3a3779ee847e915b863867d",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 64,
-            "code": "nb::dict result;",
-            "sha256": "1945f4a79768a9f81aac6a5978b6875fc27d305d0a692f016d8756a47d626186",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 65,
-            "code": "for (const auto &[key,v] : value.items()) result[nb::str(key.c_str())]=PythonValue(v);",
-            "sha256": "83680debe0d0fce96da29f01403cbaf5c2f2af5538162889f140e41f29550420",
-            "count": 2,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 68,
-            "code": "SST::Prototypes::CapLab::Json AnalysisValue(nanobind::handle value) {",
-            "sha256": "d1f6da33e76a975271cad9bf3b0d08c8b5337f9e5b51f905734687fa83277d37",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 72,
-            "code": "if (nb::isinstance<nb::bool_>(value)) return nb::cast<bool>(value);",
-            "sha256": "ec72198927c39438b8bbfe31f3c87e901c221fef664f85c0bbf84ec2cae866c2",
-            "count": 3,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 73,
-            "code": "if (nb::isinstance<nb::int_>(value)) return nb::cast<bool>(value.attr(\"__lt__\")(0)) ? Json(nb::cast<std::int64_t>(value)) : Json(nb::cast<std::uint64_t>(value));",
-            "sha256": "680cc180392d15d371034150105ced76152a40959175d8ac3f7437652d766bec",
-            "count": 5,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 74,
-            "code": "if (nb::isinstance<nb::float_>(value)) {",
-            "sha256": "dc8fedf6724f78bdc8d16b8bf17495846e6f3e567823bdc5680f595fe18e44a4",
-            "count": 2,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 75,
-            "code": "const auto v=nb::cast<double>(value);",
-            "sha256": "68a1a6e0ef49bb3c47db07baff9e11a756a7c41721622cf4ab81f234e3842fad",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 79,
-            "code": "if (nb::isinstance<nb::str>(value)) return nb::cast<std::string>(value);",
-            "sha256": "f4cf9d674a203009a0e4b6fcdb227402c5b825d4581b14d1e8105578145b46ed",
-            "count": 3,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 80,
-            "code": "if (nb::isinstance<nb::dict>(value)) {",
-            "sha256": "054cc49f6118b6becf3e4eb5996c79803ebc4045dbd2e842f65ef19ff6dede8c",
-            "count": 2,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 82,
-            "code": "for (const auto &[key,v] : nb::borrow<nb::dict>(value)) result[nb::cast<std::string>(key)]=AnalysisValue(v);",
-            "sha256": "8a1e24c58ee621ff33d65694dcb013b520bf9820ea979a2937d18953fa407a08",
-            "count": 3,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 85,
-            "code": "if (!nb::isinstance<nb::list>(value) && !nb::isinstance<nb::tuple>(value)) throw std::runtime_error(\"Unsupported analysis output type\");",
-            "sha256": "3a869b4800b0de8434dca044a40b00575889148d82458d83dfae86d15e61853e",
-            "count": 4,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 87,
-            "code": "for (auto v : nb::borrow<nb::iterable>(value)) result.push_back(AnalysisValue(v));",
-            "sha256": "7f202506a26a5690cd0732b2d50f6b8430d5682c16a712f16381e5fe70f6fab3",
-            "count": 2,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 165,
-            "code": "using Array=nanobind::ndarray<nanobind::numpy,const double,nanobind::ndim<1>,nanobind::c_contig,nanobind::device::cpu>;",
-            "sha256": "72df34987e1d6658d10f3a9f8db64d3e9365cdc7a5a95dbebc3d7dae9dc3ca85",
-            "count": 5,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 176,
-            "code": "out[\"selected_indices\"]=nanobind::cast(std::move(result.selectedIndices));",
-            "sha256": "f8c39f244e9953e64d1b4726c83f43fb88fcd362fd79dc31672c59621698654b",
-            "count": 1,
-            "reason": "Python binding edge: typed Walter arrays/metadata and analysis argument/result conversion at nanobind boundary (perfis1; legacy Json DTO debt F12 remains outside this edge)."
-        },
-        {
             "file": "Prototypes/JFM/src/IO/JFMProjectBundleSerializer.cpp",
             "rule": "text-stream",
             "line": 449,
@@ -5040,33 +4422,6 @@
             "reason": "Nanobind-only PlotSession/edit/snapshot boundary. JSON/dict conversion occurs here; UI and engine edits use typed PlotEdit and Core Commands/Undo."
         },
         {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 256,
-            "code": "if (!result) return Json{{\"ok\",false},{\"error\",{{\"code\",result.Error().code},{\"message\",result.Error().technicalDetails}}}}.dump();",
-            "sha256": "831ef7a4e2ce526a328237af26eb31e8fa74335b26aed8e3a83a77b63051d748",
-            "count": 1,
-            "reason": "Nanobind-only PlotSession/edit/snapshot boundary. JSON/dict conversion occurs here; UI and engine edits use typed PlotEdit and Core Commands/Undo."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 513,
-            "code": "request.pythonSnapshot=[snapshot=graph.snapshot]() -> nanobind::object {",
-            "sha256": "180cb6f311f34db52a7511c098e27c2632254ad55fe320ce11b8ec65f127808e",
-            "count": 1,
-            "reason": "Nanobind-only PlotSession/edit/snapshot boundary. JSON/dict conversion occurs here; UI and engine edits use typed PlotEdit and Core Commands/Undo."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 514,
-            "code": "return nanobind::module_::import_(\"json\").attr(\"loads\")(nanobind::str(pl::SnapshotJson(*snapshot).c_str()));",
-            "sha256": "f3df2cf50068b01a17a4056a388f4189eefd5f5525fdf3171df9b5ea49988326",
-            "count": 2,
-            "reason": "Nanobind-only PlotSession/edit/snapshot boundary. JSON/dict conversion occurs here; UI and engine edits use typed PlotEdit and Core Commands/Undo."
-        },
-        {
             "file": "Prototypes/PlotLab/src/PlotLabDocument.cpp",
             "rule": "python",
             "line": 492,
@@ -5220,231 +4575,6 @@
             "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
         },
         {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 594,
-            "code": "std::vector<std::pair<nb::object,AnalysisMeasurementData>> inputs;",
-            "sha256": "b26e43dd90638e58be3a1534d4519e553a1674830a2f182cff95e91429723abb",
-            "count": 1,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 595,
-            "code": "auto pythonMeasurement=[&](const AnalysisMeasurementData &m)->nb::object {",
-            "sha256": "98421789f1149eaeff1b71cedb43581ac604aa0789265f80a59fe32b215930c3",
-            "count": 1,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 596,
-            "code": "if(m.empty())return nb::none();",
-            "sha256": "9765b0ec25d1e1107302239350651c97a2aecc11b80db4286c9fbffe64338d35",
-            "count": 1,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 597,
-            "code": "auto value=nb::cast<nb::dict>(PythonValue(m.metadata));nb::list columns;",
-            "sha256": "01543ee22fa794e48cd70a318c91e92d22ac59c4ab4f5afcac54fa6e01be2c90",
-            "count": 4,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 598,
-            "code": "for(const auto &c:m.columns)columns.append(nb::cast(*c));",
-            "sha256": "44771116306aa388e60fb189c090a63dc130731087c727587584221f4a400379",
-            "count": 1,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 599,
-            "code": "value[\"columns\"]=columns;if(m.rowIds)value[\"row_ids\"]=nb::cast(*m.rowIds);",
-            "sha256": "a6d67afa2108f70f6a053501f04d3c2a6985a8fa729f2a8fb6a7be105f647c99",
-            "count": 1,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 603,
-            "code": "auto settings=nb::cast<nb::dict>(PythonValue(options));",
-            "sha256": "39748db1f42254ca89f87cf5f87b2b525fab912ccc4c4c98aa54790aa20a7fbe",
-            "count": 3,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 604,
-            "code": "if(!measurements.empty()) {nb::list list;for(const auto &m:measurements)list.append(pythonMeasurement(m));settings[\"measurements\"]=list;}",
-            "sha256": "577d6fa673a6eec6c31246cb75f8ebed4898cd95125d6092a020dd3c6998cb1e",
-            "count": 1,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 605,
-            "code": "if(options.at(\"type\")==\"Arrhenius\") {nb::list list;for(const auto &m:pointInputs)list.append(pythonMeasurement(m));settings[\"point_inputs\"]=list;}",
-            "sha256": "f295ccfd6d912cca7bb825f6cc1abed84fd0de60d51e95dd014652bba8e75255",
-            "count": 1,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 607,
-            "code": "auto sources=nb::borrow<nb::list>(settings[\"source_analyses\"]);",
-            "sha256": "3ec99b1886c31d7e1ae7b9377b6cc8a8dfd38e87f8f59c699c19a4d01a954607",
-            "count": 2,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 610,
-            "code": "nb::list list;for(const auto &m:snapshots.at(id))list.append(pythonMeasurement(m));",
-            "sha256": "ad9f458728e62acea9e571113f20b2e3bc11febf7356ca66220d709ea2ca433e",
-            "count": 1,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 611,
-            "code": "nb::borrow<nb::dict>(sources[i])[\"inputs\"]=list;",
-            "sha256": "8ee7b626221bab5eed3b5aaa2bdafee819b023e97edf3d8bdd822c55ad4dba8c",
-            "count": 2,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 616,
-            "code": "const auto value=nb::cast<nb::dict>(nb::module_::import_(\"caplab.analysis\").attr(\"analyze\")(input,settings,width,cancel,progress));",
-            "sha256": "1862caed6cc9f7b81684818a647d9d2f53f8a0ac942999d35744f7e5d48e7988",
-            "count": 3,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 620,
-            "code": "const auto name=nb::cast<std::string>(key);",
-            "sha256": "9ba6bdc492b4d7b8c80ce3d6e3056d93b8ad7a4834bb3e74b1d4069e5ed32006",
-            "count": 1,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 629,
-            "code": "for(auto item:nb::borrow<nb::iterable>(value[\"inputs\"])) {",
-            "sha256": "11692f974f7e59287cf05508cee490973ad60c8caf91ee87497b68a6061d4bbe",
-            "count": 2,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 634,
-            "code": "auto values=[](nb::handle list) {std::vector<double> out;for(auto v:nb::borrow<nb::iterable>(list))out.push_back(v.is_none()?std::numeric_limits<double>::quiet_NaN():nb::cast<double>(v));return out;};",
-            "sha256": "0bbab9ccb9246abf5d9c9ba8c192fb6b3d2dc543b38013288eb9ebb56ad7bebe",
-            "count": 4,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 635,
-            "code": "for(auto item:nb::borrow<nb::iterable>(value[\"plots\"])) {",
-            "sha256": "ae5e23f925882a4e37722baf898b0209f7c932bd392977a7cc15b8805eedaf5b",
-            "count": 2,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 636,
-            "code": "const auto plot=nb::borrow<nb::dict>(item);AnalysisPlotData p;",
-            "sha256": "565c76acdca56ecc74e766ea293aa9622fe41d39b0c0743bf2b8ffbaa37bf913",
-            "count": 2,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 637,
-            "code": "p.name=nb::cast<std::string>(plot[\"name\"]);p.xLabel=nb::cast<std::string>(plot[\"x_label\"]);p.yLabel=nb::cast<std::string>(plot[\"y_label\"]);",
-            "sha256": "6cfe2af324ac0807eebc4cc5719d3d187e8376ff5d34efcc1f86336e9b5ab7fe",
-            "count": 3,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 638,
-            "code": "if(plot.contains(\"log_x\"))p.logX=nb::cast<bool>(plot[\"log_x\"]);if(plot.contains(\"log_y\"))p.logY=nb::cast<bool>(plot[\"log_y\"]);",
-            "sha256": "f9a92c65363028399251c14bde5223c1cb40c54babff4107ba7ab3d1676bb900",
-            "count": 2,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 639,
-            "code": "if(plot.contains(\"equal_aspect\"))p.equalAspect=nb::cast<bool>(plot[\"equal_aspect\"]);",
-            "sha256": "4f1122618921e6e31b9ec14f7df3296702f03f69b3f32ee6f925342609e6867b",
-            "count": 1,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 640,
-            "code": "for(auto item:nb::borrow<nb::iterable>(plot[\"curves\"])) {",
-            "sha256": "5a4911f51df2ba247df6d367db46eafee1225881362bb1e04e5353ff10b08d4d",
-            "count": 2,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 641,
-            "code": "const auto curve=nb::borrow<nb::dict>(item);AnalysisCurveData c;",
-            "sha256": "4b9c8b7d2b1250f44d17911da8222a8ddccda60d29c76fca9563788d26034a47",
-            "count": 2,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 642,
-            "code": "c.name=nb::cast<std::string>(curve[\"name\"]);c.x=values(curve[\"x\"]);c.y=values(curve[\"y\"]);",
-            "sha256": "ca0d0ce7c00ccb95b03d03acf3ed00bd6ac5de2b34624eefd1f69e3253e54ace",
-            "count": 1,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 643,
-            "code": "if(curve.contains(\"fit\"))c.fit=nb::cast<bool>(curve[\"fit\"]);if(curve.contains(\"candidates\"))c.candidates=nb::cast<bool>(curve[\"candidates\"]);",
-            "sha256": "1ca7d9458a6a4bd7b62b654665957ffa63897b6383fb7cda7cccfe00d7ada34d",
-            "count": 2,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
             "file": "Prototypes/CapLab/src/Presentation/CapLabISPanel.cpp",
             "rule": "text-json",
             "line": 108,
@@ -5470,24 +4600,6 @@
             "sha256": "00d762b1fa2a4a7a6ff3a38e0008a59f29aecf05bd022431c39afc05434e4127",
             "count": 1,
             "reason": "Display-only scalar temperature/bias labels; no data transport or parsing."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 645,
-            "code": "c.temperature_K=nb::cast<double>(curve[\"temperature_K\"]);",
-            "sha256": "d98e0c583a45a8d40bc347486073787fd23e2b6910e29bdb13958bdedeacf0e3",
-            "count": 1,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 646,
-            "code": "if(nb::isinstance<nb::int_>(curve[\"temperature_K\"]))c.integerTemperature=nb::cast<std::uint64_t>(curve[\"temperature_K\"]);",
-            "sha256": "d4a457ea70594d8afa4d781d30100201a871677523c74312c5a35184da2f5ba4",
-            "count": 3,
-            "reason": "Nanobind Python edge converts typed measurement columns, row IDs and plot results directly; file-schema measurement export remains at this edge."
         },
         {
             "file": "Prototypes/PlotLab/src/PlotLabDocument.cpp",
@@ -6379,42 +5491,6 @@
             "sha256": "4bfda5ebcdc25473ca3770eba3b7974d5d5785430e52e295d15deb9b3461da3f",
             "count": 2,
             "reason": "Python binding edge: public JSON/dict input/output adapts typed Core command/job results; no serialization enters the in-process operation."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 283,
-            "code": "return Json{{\"ok\",false},{\"project\",Json::parse(project)},{\"error\",SST::PythonBoundary::LegacyJobError(job,\"plot_failed\",state.status)}}.dump();",
-            "sha256": "6a22fc6f0d9f8ead01f548d66910387d21799a56824a35959c856ccc9779f782",
-            "count": 2,
-            "reason": "Python binding edge: preserves legacy code/message while attaching typed terminal metadata. JSON conversion stays at public Python input/output."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 328,
-            "code": "{\"error\",SST::PythonBoundary::LegacyJobError(jobs->GetJob(id),\"caplab.source\",state.status)}}.dump();",
-            "sha256": "83f095ff8d401ba1406f224632e8697a6f3c66e0bffe16ece462385b52d3fa37",
-            "count": 1,
-            "reason": "Python binding edge: preserves legacy code/message while attaching typed terminal metadata. JSON conversion stays at public Python input/output."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 406,
-            "code": "return Json{{\"ok\",false},{\"workspace\",state.WorkspaceJson()},{\"project\",Json::parse(project)},{\"error\",SST::PythonBoundary::LegacyJobError(job,operation+\"_failed\",state.status)}}.dump();",
-            "sha256": "cfb72d5b14306aab5a9ed4979860b1056ea26bcd5becfc8d6f2e057da488a6c0",
-            "count": 2,
-            "reason": "Python binding edge: preserves legacy code/message while attaching typed terminal metadata. JSON conversion stays at public Python input/output."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 491,
-            "code": "{\"error\",SST::PythonBoundary::LegacyJobError(job,operation==\"analyze\" ? \"analysis_failed\" : operation==\"fit\" ? \"fit_failed\" : (operation==\"walter\" || operation==\"integrate_saved_walter\") ? \"walter_failed\" : \"simulation_failed\",state.status)}}.dump();",
-            "sha256": "5fd2be8e0ef1b2388467304fe74c49fe81c106162caf6b1fd0352dc35fb03d1e",
-            "count": 1,
-            "reason": "Python binding edge: preserves legacy code/message while attaching typed terminal metadata. JSON conversion stays at public Python input/output."
         },
         {
             "file": "Prototypes/PlotLab/src/PlotLabExport.cpp",
@@ -9364,14 +8440,6 @@
             "reason": "plimp3 binding adapter: check embedded Python runtime before bounded DAT/SCAPS preview."
         },
         {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "text-json",
-            "line": 580,
-            "code": "return Json::parse(nb::cast<std::string>(result));",
-            "sha256": "47cbb0e3bd52b57a03eea8ff2cafd922d7c9134885d33056468fbbf501cf1b95",
-            "reason": "Existing export Python edge: retain one response conversion after removing the separate importer round trip."
-        },
-        {
             "file": "Prototypes/CapLab/src/Storage/CapLabDocument.hpp",
             "rule": "text-json",
             "line": 542,
@@ -9602,6 +8670,718 @@
             "code": "SST::PythonInterpreter::ReleaseRuntimeGil(gil);",
             "sha256": "c9a4a25ef733cd6ca7db7963107a87fea8b32af199184780ace48a2e4706d557",
             "reason": "jsonmeas1 benchmark harness (test-only): measures the embedded Python call cost it is meant to replace; never product code."
+        },
+        {
+            "file": "Core/IO/Hdf5/tests/test_interop.py",
+            "rule": "python-json",
+            "line": 18,
+            "code": "started = json.loads(session.start(json.dumps(request)))",
+            "sha256": "e47f6bf9923cecbe105aca4775087bb648abbfb48b037287241378984f3c1046",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Core/IO/Hdf5/tests/test_interop.py",
+            "rule": "python-json",
+            "line": 22,
+            "code": "state = json.loads(session.poll())",
+            "sha256": "1a3c06f152c5cc3e75d4bbda7c78e5ee07295b5080d39f043be6591350f0e36c",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Core/IO/Hdf5/tests/test_interop.py",
+            "rule": "python-json",
+            "line": 18,
+            "code": "started = json.loads(session.start(json.dumps(request)))",
+            "sha256": "e47f6bf9923cecbe105aca4775087bb648abbfb48b037287241378984f3c1046",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Core/IO/Hdf5/tests/test_interop.py",
+            "rule": "python-json",
+            "line": 85,
+            "code": "assert not json.loads(session.start('{\"operation\":\"delete\"}'))[\"ok\"]",
+            "sha256": "6513d723f1692c71065fd7bb22ba989963e3d5e6aafbe42a93092567cf590e9f",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Core/IO/Hdf5/tests/test_interop.py",
+            "rule": "python-json",
+            "line": 86,
+            "code": "assert json.loads(session.start(\"{\"))[\"error\"][\"code\"] == \"hdf5.invalid_request\"",
+            "sha256": "d2bc1134f435fefc0662c44a13d701e8afdc010a96eb2500a5d114bd706068cc",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Core/Testing/jsonmeas/bench.py",
+            "rule": "python-json",
+            "line": 38,
+            "code": "f.write(json.dumps(result, allow_nan=False) + '\\n')",
+            "sha256": "78331179f6d11e71c450002810e66f491c22f1d272e265bc1970f1f6e8afe38d",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Core/Testing/jsonmeas/run.py",
+            "rule": "python-json",
+            "line": 56,
+            "code": "f.write(json.dumps(dict(label=label,log_file=str(log_path),command=list(map(str,command)),exit_code=code,wall_s=time.time()-started))+'\\n')",
+            "sha256": "2ec3c56d7c39f33d8b420b3c0998087fafd4a153817b311005332229b8df6a4b",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Core/Testing/jsonmeas/run.py",
+            "rule": "python-json",
+            "line": 71,
+            "code": "f.write(json.dumps(dict(module=module,file=str(exe),sha256=hashlib.sha256(exe.read_bytes()).hexdigest()))+'\\n')",
+            "sha256": "df4d9747aa936d5a5da662515d449b0cc68ae57c2c06fd5f44796198c3288f95",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Core/Testing/jsonmeas/run.py",
+            "rule": "python-json",
+            "line": 53,
+            "code": "log.write((json.dumps(list(map(str,command)))+'\\n').encode());log.flush()",
+            "sha256": "6f12d6f1aa0dd87a21a91160c57cd1d72537b71f29d13dda6c9f19b4a1971191",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/CapLab/python/caplab/__init__.py",
+            "rule": "python-json",
+            "line": 27,
+            "code": "return json.dumps(preview_data(text, source, decimal, cancelled, progress,",
+            "sha256": "f5595ea2efc9301a815cb20d4f4a2a0fd42f8840a497715c01c652b646bd7bda",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/CapLab/python/caplab/__init__.py",
+            "rule": "python-json",
+            "line": 28,
+            "code": "json.loads(options_json) if options_json else None, provenance_only), allow_nan=False)",
+            "sha256": "12ca82788c7d5b4d65c6f4090d70b5c3698c5b9b97ca2f7fb2c4e6321d8a3940",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/CapLab/python/caplab/analysis.py",
+            "rule": "python-json",
+            "line": 356,
+            "code": "return json.dumps(analyze(json.loads(measurement_json), json.loads(options_json),",
+            "sha256": "3d7793325f203208444a15acaac056b1af83d22b5923afb66ea4774f2cb96401",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/CapLab/python/caplab/analysis.py",
+            "rule": "python-json",
+            "line": 356,
+            "code": "return json.dumps(analyze(json.loads(measurement_json), json.loads(options_json),",
+            "sha256": "3d7793325f203208444a15acaac056b1af83d22b5923afb66ea4774f2cb96401",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/CapLab/python/caplab/analysis.py",
+            "rule": "python-json",
+            "line": 356,
+            "code": "return json.dumps(analyze(json.loads(measurement_json), json.loads(options_json),",
+            "sha256": "3d7793325f203208444a15acaac056b1af83d22b5923afb66ea4774f2cb96401",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/CapLab/python/caplab/analysis.py",
+            "rule": "python-json",
+            "line": 357,
+            "code": "json.loads(xd_json) if xd_json else None, cancelled, progress), allow_nan=False)",
+            "sha256": "86ee6934bb59932d5239efc80f064823fb1a4f7efaa4ad29987e744edf211e61",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/CapLab/python/caplab/exporter.py",
+            "rule": "python-json",
+            "line": 172,
+            "code": "return json.dumps(export_data(json.loads(data_json), destination, cancelled))",
+            "sha256": "6245f63d4052d6dc7c1b453006d91187af30f6883d1fe5459d67636212e48b9f",
+            "reason": "Explicit import/export file codec or legacy file-export adapter; JSON is not used to call embedded Python."
+        },
+        {
+            "file": "Prototypes/CapLab/python/caplab/exporter.py",
+            "rule": "python-json",
+            "line": 172,
+            "code": "return json.dumps(export_data(json.loads(data_json), destination, cancelled))",
+            "sha256": "6245f63d4052d6dc7c1b453006d91187af30f6883d1fe5459d67636212e48b9f",
+            "reason": "Explicit import/export file codec or legacy file-export adapter; JSON is not used to call embedded Python."
+        },
+        {
+            "file": "Prototypes/CapLab/python/caplab/importers.py",
+            "rule": "python-json",
+            "line": 282,
+            "code": "data = json.loads(text.lstrip('\\ufeff'))",
+            "sha256": "b63fdfe732cc4f81b94a4137743a26bee155841c5750bd54919bc7248401d30b",
+            "reason": "Explicit import/export file codec or legacy file-export adapter; JSON is not used to call embedded Python."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
+            "rule": "text-json",
+            "line": 592,
+            "code": "{\"dof\",l.degreesOfFreedom},{\"sum_squared_residuals\",l.chiSquared},{\"inverse_temperature_K\",*fit.inverseTemperature},{\"log_rate\",*fit.logRate}}.dump();",
+            "sha256": "5b0b08b33e659460b9be2990cdf77470d077ee5b8b40c21ce6caf902286f6b16",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
+            "rule": "text-json",
+            "line": 634,
+            "code": "module.def(\"constants\",[constants]{return AnalysisValue(constants()).dump();});",
+            "sha256": "e16246cd42a491e0e9889552835dde56c5971075d1794d92acf457862d8beaf5",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
+            "rule": "text-json",
+            "line": 654,
+            "code": "module.def(\"compat_material\",[compatMaterial]{return AnalysisValue(compatMaterial()).dump();});",
+            "sha256": "9509f1568c812c4fa86e1ee219a38b701121d3049452648a9a47285e28bc0d6a",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
+            "rule": "text-json",
+            "line": 669,
+            "code": "module.def(\"materials\",[materials](double t){return AnalysisValue(materials(t)).dump();},nb::arg(\"temperature_K\")=300.);",
+            "sha256": "6bf9ce199daef4c7a41eb357988f8f550b7055215a46ae892029d8049b0d3217",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
+            "rule": "text-json",
+            "line": 678,
+            "code": "const auto original=Json::parse(project);session.state.Document().project=ProjectFromJson(original);",
+            "sha256": "43146afad3097b714509602ebd221b83ef7dddadf909b4f3f3d869ee8baf48dd",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
+            "rule": "text-json",
+            "line": 680,
+            "code": "} catch(const std::exception& e) {return Json{{\"ok\",false},{\"error\",{{\"code\",\"invalid_request\"},{\"message\",e.what()}}}}.dump();}",
+            "sha256": "d6e672ddff80e165e263d54274d61bfd28db853e273b2ea6019a676fd258b3ff",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/JFM/python/tests/test_jfm_import_recording.py",
+            "rule": "python-json",
+            "line": 27,
+            "code": "json.dumps(replay, allow_nan=False)",
+            "sha256": "0b7079c1ae174534d109d51509166530abe375ce9c85b7856413cf02e85ce4d4",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/JFM/python/tests/test_jfm_objective.py",
+            "rule": "python-json",
+            "line": 25,
+            "code": "json.dumps(result,allow_nan=False)",
+            "sha256": "c4e8c0c2afb9830672c0e95f3811456e98135f9c018c45ec67a6db0c3d09d938",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/JFM/python/tests/test_jfm_prefit.py",
+            "rule": "python-json",
+            "line": 246,
+            "code": "reference = json.loads((fixture / \"reference.json\").read_text())[\"phase9_reference\"][cell]",
+            "sha256": "3b8c3d7b2bb4878ba50e99a35b00ddd8ef579f21366c5df8eefff7852bb8600d",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/JFM/python/tests/test_scaps_gold1.py",
+            "rule": "python-json",
+            "line": 21,
+            "code": "REF=json.loads((FIX/'reference.json').read_text())",
+            "sha256": "2dcc6f64f64b8e7da914d4518a594c564e05d51522d2cccbce8a57bd273bb366",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/JFM/python/tests/test_scaps_gold1.py",
+            "rule": "python-json",
+            "line": 156,
+            "code": "Path(os.environ['GOLD1_RESULTS']).write_text(json.dumps(RESULTS,indent=2))",
+            "sha256": "c6cd15d98b6638d40bf38f3bf8641366c2ec359f3d4e08b66213b75ab78f417b",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/JFM/python/tests/test_scaps_gold1.py",
+            "rule": "python-json",
+            "line": 58,
+            "code": "for name,digest in json.loads((FIX/'SHA256.json').read_text())['fixtures'].items():",
+            "sha256": "05e12de58087222f3128192bd69c32473257e5aee55232749d7062bce4992a62",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/sst_plotlab/analysis.py",
+            "rule": "python-json",
+            "line": 228,
+            "code": "json.dump(recipe, stream, ensure_ascii=False, allow_nan=False, indent=2)",
+            "sha256": "8847dd85eb914ae5e411527d586e4abc6a47e867b565f4bdefb6f8d80530c710",
+            "reason": "PlotLab analysis recipe file read/write edge."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/sst_plotlab/analysis.py",
+            "rule": "python-json",
+            "line": 239,
+            "code": "recipe = _validate_recipe(json.load(stream))",
+            "sha256": "978546f4d73ab9d5e430888020d661e15954f85615e50503039fedf78d5ee0dc",
+            "reason": "PlotLab analysis recipe file read/write edge."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/sst_plotlab/importing.py",
+            "rule": "python-json",
+            "line": 79,
+            "code": "text = json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2)",
+            "sha256": "488c86f5955f50db2ef53a1494a591311bfa742b4a2c48462a72299faec16a6c",
+            "reason": "PlotLab explicit import-profile/trust settings file codec."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/sst_plotlab/importing.py",
+            "rule": "python-json",
+            "line": 108,
+            "code": "payload = json.load(stream, object_pairs_hook=_unique_object, parse_constant=_finite_constant)",
+            "sha256": "67eec8d777f8a58f59f114fbcc768488698d948ea41df3b06768d17ea0847d5b",
+            "reason": "PlotLab explicit import-profile/trust settings file codec."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/sst_plotlab/runtime.py",
+            "rule": "python-json",
+            "line": 354,
+            "code": "settings = json.loads(destination.read_text(encoding=\"utf-8\"))",
+            "sha256": "d6d698a229b03a6626468ac23e65327b44626147c2a30c8012f0ebe2c310945e",
+            "reason": "PlotLab explicit import-profile/trust settings file codec."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/sst_plotlab/runtime.py",
+            "rule": "python-json",
+            "line": 360,
+            "code": "temporary.write_text(json.dumps(settings, indent=2), encoding=\"utf-8\")",
+            "sha256": "e00041a431e5b5ea21498cbeef829359b160b6701788b34b07f190ccd9c8da85",
+            "reason": "PlotLab explicit import-profile/trust settings file codec."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/sst_plotlab/runtime.py",
+            "rule": "python-json",
+            "line": 345,
+            "code": "return json.loads(_trust_path().read_text(encoding=\"utf-8\")).get(name) == digest",
+            "sha256": "3a1398b7af4c5d626a4ea4824d895ee8e8a9c71abf07f5e58b25673fc7f27877",
+            "reason": "PlotLab explicit import-profile/trust settings file codec."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/analysis_methods_headless.py",
+            "rule": "python-json",
+            "line": 81,
+            "code": "statefile=Path(str(project)+'.analysis.json');state=json.loads(statefile.read_text(encoding='utf-8'))",
+            "sha256": "3ff62fb0789455e489b6177d05f95d4c496de9a7179dab82bef16f212391f377",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/analysis_methods_headless.py",
+            "rule": "python-json",
+            "line": 76,
+            "code": "legacy=run/'legacy-recipe.json';legacy.write_text(json.dumps(recipe),encoding='utf-8')",
+            "sha256": "d50bc3b129b2b8728360ea3219c61b365672902be8ad0f4fa16d383d064b9d24",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/analysis_methods_headless.py",
+            "rule": "python-json",
+            "line": 87,
+            "code": "statefile.write_text(json.dumps(state),encoding='utf-8')",
+            "sha256": "4d21bebb9c5c9198b3e82b2a111ce24fa29b60df97ab6c12910d169a70e7b5d5",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/export_headless.py",
+            "rule": "python-json",
+            "line": 59,
+            "code": "data = json.loads(reopened.project_json())",
+            "sha256": "f2beec423a117d922c5b4a0672e3706e536a705ff9466e8c90efc0ed7e3098ae",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/export_headless.py",
+            "rule": "python-json",
+            "line": 73,
+            "code": "batch_data = json.loads(project.read_text(encoding=\"utf-8\"))",
+            "sha256": "38999329291cc9fcfc9ef3a8fe32c39cedb90d722791918daf74a53687f16b7a",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/export_headless.py",
+            "rule": "python-json",
+            "line": 62,
+            "code": "source_session = _sst_plotlab.PlotSession(json.dumps(data))",
+            "sha256": "7d2e147bde1ad6c21c917da36cfeae2f3532d04e24a8eefbc1893322539215f0",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/export_headless.py",
+            "rule": "python-json",
+            "line": 76,
+            "code": "batch = _sst_plotlab.PlotSession(json.dumps(batch_data, ensure_ascii=False))",
+            "sha256": "a5091a9a86a6ae3d3a7467b54db1ef15aca7ecba05db6bfffbc8125e465e2780",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/export_headless.py",
+            "rule": "python-json",
+            "line": 39,
+            "code": "stored = next(obj[\"exportOptions\"] for obj in json.loads(reopened.project_json())[\"objects\"] if \"exportOptions\" in obj)",
+            "sha256": "f3c3f897265be2e1d34f8b112b55f6a182176cb92e892e3c32a7ec7e10f71dbe",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/folder_import_headless.py",
+            "rule": "python-json",
+            "line": 69,
+            "code": "(run / (root.name + \"-acceptance.json\")).write_text(json.dumps(summary, indent=2), encoding=\"utf-8\")",
+            "sha256": "62714a13d0e972c2fa0bfbba54b99f952315ed1c852f0f2467f816cd8e917694",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/folder_import_headless.py",
+            "rule": "python-json",
+            "line": 70,
+            "code": "print(\"pltag2 folder headless parity passed\", json.dumps(summary), flush=True)",
+            "sha256": "d735e630fcd282b441c7774921540c110351149908110808ed3816c491a79f34",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/folder_import_headless.py",
+            "rule": "python-json",
+            "line": 46,
+            "code": "(run / \"snapshot-before.json\").write_text(json.dumps(snapshot, indent=2), encoding=\"utf-8\")",
+            "sha256": "3c197e7eca89b922235d54d2488c484cb2ff9839f9a51a14f312dc586e8153ce",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/folder_import_headless.py",
+            "rule": "python-json",
+            "line": 47,
+            "code": "(run / \"snapshot-after.json\").write_text(json.dumps(reopened_snapshot, indent=2), encoding=\"utf-8\")",
+            "sha256": "b45a502482330dad62f0991dcd9c7b7a4be1937a603314de11d2444f32177075",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/formula_example.py",
+            "rule": "python-json",
+            "line": 5,
+            "code": "project = json.loads((root / \"examples/p6a-worksheet.plotlab\").read_text())",
+            "sha256": "5e407ad733f849a6116508d735d170cb48cb691611c7059bcae4b2be55a48e13",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/formula_example.py",
+            "rule": "python-json",
+            "line": 34,
+            "code": "(root / \"examples/p6b-formulas.plotlab\").write_text(json.dumps(command(\"snapshot\"),indent=2))",
+            "sha256": "d9f52ac9913934df597b9cd2aa6d2384076a20302f94761745bb453299b9d07c",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/friendly_headless.py",
+            "rule": "python-json",
+            "line": 90,
+            "code": "assert json.loads(json.dumps(result))[\"ok\"] is False",
+            "sha256": "41cd1f1cf3383019721a992c742bfd11e1c530cf63746650168ea3019b6469cc",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/friendly_headless.py",
+            "rule": "python-json",
+            "line": 90,
+            "code": "assert json.loads(json.dumps(result))[\"ok\"] is False",
+            "sha256": "41cd1f1cf3383019721a992c742bfd11e1c530cf63746650168ea3019b6469cc",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/groups_headless.py",
+            "rule": "python-json",
+            "line": 36,
+            "code": "json.dumps(s.group_command(layer,dict(action='state')),allow_nan=False)",
+            "sha256": "aa235c2f9e45221ba66fb087655b9b27940d464b01f24cce149314abbb13f9f3",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/import_headless.py",
+            "rule": "python-json",
+            "line": 39,
+            "code": "json.dumps(preview, allow_nan=False)",
+            "sha256": "83068278136444606f8cd638b8f360ec3970be84096b2c74940f7a48a530df7d",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/import_headless.py",
+            "rule": "python-json",
+            "line": 116,
+            "code": "Path(str(bad_project) + '.imports.json').write_text(json.dumps(tampered, allow_nan=False))",
+            "sha256": "cc9ade1833c473c1ae37584b8f3157b943d98d5d009ab1b09dc460f24fd55ebd",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/import_headless.py",
+            "rule": "python-json",
+            "line": 221,
+            "code": "(evidence / 'tmpl2-import-evidence.json').write_text(json.dumps(dict(fixture_sha256=fingerprints, status='passed',",
+            "sha256": "f95b3d1c481870788654e0451255a0d84804700cdb64bd1b4f02e475b7cbdb30",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/plotshould_headless.py",
+            "rule": "python-json",
+            "line": 131,
+            "code": "(root/'evidence.json').write_text(json.dumps(results,indent=2))",
+            "sha256": "5b2d8e004b824957a1fcadbfd4113da5cd10bd39f420b1b329ccbe4c915545fb",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/plotshould_headless.py",
+            "rule": "python-json",
+            "line": 129,
+            "code": "assert json.loads(project.read_text())['version']==14",
+            "sha256": "27589a5b24b28a3a09b20fd9415f5f55918544a4b529d47a5d8fc6131e407201",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/plotshould_headless.py",
+            "rule": "python-json",
+            "line": 47,
+            "code": "snapshot=_sst_plotlab.PlotSession(json.dumps(s.command(dict(action='snapshot'))['result'])).snapshot(owner_graph,[0,7,0,12])",
+            "sha256": "1dc57f882fa46466d5118c004bc664de042a2a8d3ef36ffdcb05bc5f1f95e18e",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/plotshould_headless.py",
+            "rule": "python-json",
+            "line": 64,
+            "code": "snapshot=_sst_plotlab.PlotSession(json.dumps(s.command(dict(action='snapshot'))['result'])).snapshot(graph,[0,12,0,1])",
+            "sha256": "33ad571740f978b2c9924e15f985a69b74969ae13ff6b95f73a43ae3ff54e61e",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/plotshould_headless.py",
+            "rule": "python-json",
+            "line": 70,
+            "code": "return _sst_plotlab.PlotSession(json.dumps(s.command(dict(action='snapshot'))['result'])).snapshot(graph,[2,10,0,1])",
+            "sha256": "0304c575979f29af2815f820e6c057f2db0ab909eb941b0caa06ed3fec1a5962",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/quick_fit_headless.py",
+            "rule": "python-json",
+            "line": 64,
+            "code": "json.dumps(r.fit(),allow_nan=False)",
+            "sha256": "81d67336006d0e70bb820efd5b307c6052c4c19514f9566141c37fa71dd3f7c6",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/quick_fit_rest_headless.py",
+            "rule": "python-json",
+            "line": 100,
+            "code": "json.dumps(r.fit(), allow_nan=False)",
+            "sha256": "99457830ca39befce6732273a4ca868a52b37ffb9a400ee8364d64c93ff1ab22",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/quick_fit_rest_headless.py",
+            "rule": "python-json",
+            "line": 52,
+            "code": "json.dumps(saved, allow_nan=False)",
+            "sha256": "bd5cd8f59fb010bc2201b4177c5b3155ff41d98c3a741d8d6a0571ec20774283",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/refresh_import_headless.py",
+            "rule": "python-json",
+            "line": 30,
+            "code": "json.dumps(response, allow_nan=False)",
+            "sha256": "b50c3ae174b9b6973e0b03d7f33e40134b2528c71a97c01ef5dc7120f5461373",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/shared_import_headless.py",
+            "rule": "python-json",
+            "line": 36,
+            "code": "manifest = json.loads(Path(os.environ.get(\"SST_HZB_MANIFEST\", \"D:/SJCM/01_SemiconductorStudio/tools/agents/runs/orgui1/import-manifest.json\")).read_text())",
+            "sha256": "7977cb7e43cecb2d4795e2cb364fc30feb4cd7b5c918d45a6d64bb0abcf841f6",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/shared_import_headless.py",
+            "rule": "python-json",
+            "line": 59,
+            "code": "json.dumps(result, allow_nan=False)",
+            "sha256": "e4c02d49e9798e4d683d7c6c353714ad650ff8e74483ff6e7cc4988c8ef9b539",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/should_headless.py",
+            "rule": "python-json",
+            "line": 198,
+            "code": "json.dumps(global_result, allow_nan=False)",
+            "sha256": "06f25617fef2eb00703b9466535e7ccca41797cdf0946aebd75ca0309cb09ee4",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/should_headless.py",
+            "rule": "python-json",
+            "line": 199,
+            "code": "(root / \"evidence.json\").write_text(json.dumps(dict(project=str(project), global_fit=summary,",
+            "sha256": "a089af91fcc4a0978388f168cbb6b71b293488431dd1a723b0c0ea40b51cc863",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/tags_headless.py",
+            "rule": "python-json",
+            "line": 66,
+            "code": "json.dumps(column.tags) # all public resolver output is JSON serializable",
+            "sha256": "0e1b29c0c37dea1d3c4a70b0ca0d3c3d252e031a323024d14ffd5811916e3475",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/test_formula_script.py",
+            "rule": "python-json",
+            "line": 10,
+            "code": "assert json.loads(run(script, json.dumps({str(id): [1, None, 3]}))) == dict(scale=2, offset=1)",
+            "sha256": "f04882e9808a63500c3fdc082f92b875a03023d95ae251de5b616b82449fc5e4",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/test_formula_script.py",
+            "rule": "python-json",
+            "line": 11,
+            "code": "assert json.loads(inputs_json(script)) == [id]",
+            "sha256": "84975fe7b9b23a21ee362a7cccac0f82d6e9e1d65637b048efb0fd4c650103cd",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/test_formula_script.py",
+            "rule": "python-json",
+            "line": 12,
+            "code": "assert json.loads(declared_json(script)) == [\"scale\", \"offset\"]",
+            "sha256": "d8d0c5094a71e9841b3da5bc29ba84cba59c2b782f47dd1246db89f128489662",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/test_formula_script.py",
+            "rule": "python-json",
+            "line": 24,
+            "code": "run(script, json.dumps({\"5\": [1, 2, 3]}))",
+            "sha256": "132e47d65ca55279f125092428459d4f44cd679954da4ec9e9b52170d26e7886",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/test_formula_script.py",
+            "rule": "python-json",
+            "line": 10,
+            "code": "assert json.loads(run(script, json.dumps({str(id): [1, None, 3]}))) == dict(scale=2, offset=1)",
+            "sha256": "f04882e9808a63500c3fdc082f92b875a03023d95ae251de5b616b82449fc5e4",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/test_plotgap_analysis.py",
+            "rule": "python-json",
+            "line": 46,
+            "code": "assert json.loads(path.read_text(encoding=\"utf-8\")) == original",
+            "sha256": "66e248fae641962f163eec4aa7d40c5f9f554af8cf2103f1ed063c65b5452c8d",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/test_plotgap_analysis.py",
+            "rule": "python-json",
+            "line": 132,
+            "code": "assert json.loads(json.dumps(result)) == fields",
+            "sha256": "42c83a8d12a2391b6df291b3b71be00cb6c996205d8b8c7be4bbb2fa34555968",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/test_plotgap_analysis.py",
+            "rule": "python-json",
+            "line": 132,
+            "code": "assert json.loads(json.dumps(result)) == fields",
+            "sha256": "42c83a8d12a2391b6df291b3b71be00cb6c996205d8b8c7be4bbb2fa34555968",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/test_plotgap_export.py",
+            "rule": "python-json",
+            "line": 19,
+            "code": "snapshot=json.loads((Path(directory)/\"snapshot.json\").read_text(encoding=\"utf-8\"))",
+            "sha256": "ffd2efa907b23cd9622daedb0d4b405783417c57f18291041967b03ee17afd44",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/workflow_headless.py",
+            "rule": "python-json",
+            "line": 181,
+            "code": "json.dumps(fitted,allow_nan=False)",
+            "sha256": "ce8286afd9ee8f3ba0c3383280dbf366f03c0c59ac164e348b22c78a3211eccc",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/workflow_headless.py",
+            "rule": "python-json",
+            "line": 182,
+            "code": "(root/'evidence.json').write_text(json.dumps(dict(fit=item,batch=batch,image=image),indent=2))",
+            "sha256": "0f34069ed4d29b3d1b08dc87c8f8e9e766f03dc9b73808478606296ad730ee27",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/tests/workflow_headless.py",
+            "rule": "python-json",
+            "line": 126,
+            "code": "assert any(ref['longName'] for ref in json.loads(semantic.read_text())['columns'])",
+            "sha256": "b6d85134fc52fddac3bbad4cc3bc163ce83151f35efb0986f83c7d593f21facb",
+            "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
+        },
+        {
+            "file": "Prototypes/CapLab/python/caplab/exporter.py",
+            "rule": "python-json",
+            "line": 26,
+            "code": "yield path, json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(\",\", \":\"))",
+            "sha256": "723c80c036921f32c6de14eb6edb4363e23cd080ea9af6af6c7ad41cf2ea469f",
+            "reason": "Explicit import/export file codec or legacy file-export adapter; JSON is not used to call embedded Python."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
+            "rule": "text-json",
+            "line": 708,
+            "code": "const auto r=Json::parse(request);if(r.at(\"operation\")==\"cancel\")return CancelRequest(r).dump();",
+            "sha256": "af4ce88f362a25b70cfc312825091cba2c83f9e577d066a03e3255187696cc83",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
+            "rule": "text-json",
+            "line": 708,
+            "code": "const auto r=Json::parse(request);if(r.at(\"operation\")==\"cancel\")return CancelRequest(r).dump();",
+            "sha256": "af4ce88f362a25b70cfc312825091cba2c83f9e577d066a03e3255187696cc83",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
+            "rule": "text-json",
+            "line": 711,
+            "code": "return ExecuteRequest(session,r,&original).dump();",
+            "sha256": "80fd2fa50ff7f178f89d248a10fdb77dbf17173eae42d978eaf3843a52730514",
+            "reason": "Explicit legacy JSON compatibility adapter over the live typed path; product callers use Session/arrays and native fits."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
+            "rule": "python",
+            "line": 120,
+            "code": "if (PyIndex_Check(value.ptr())) {",
+            "sha256": "31c97707ff7ebffac5c4200a8a14befc461ab7494a1057673709b4121772deb9",
+            "reason": "Binding-only CPython index protocol accepts NumPy integer scalars without text conversion."
+        },
+        {
+            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
+            "rule": "python",
+            "line": 121,
+            "code": "auto integer=nb::steal<nb::object>(PyNumber_Index(value.ptr()));",
+            "sha256": "b30d1f71fdeabc268b0792af920994b997a3752c369e2268187a2f29d63090ab",
+            "reason": "Binding-only CPython index protocol accepts NumPy integer scalars without text conversion."
         }
     ],
     "known-debt": [
@@ -9617,63 +9397,9 @@
         {
             "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
             "rule": "python",
-            "line": 476,
-            "code": "} catch (const nb::python_error &e) {context.ThrowIfCancellationRequested(); throw std::runtime_error(e.what());}",
-            "sha256": "a388b4f0a2625fc320d44bdfbb52ac4354128ae5264029ff9dd6cfce8a31f932",
-            "count": 1,
-            "reason": "F12: GUI analysis still transports measurement/options/results as JSON through Python."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
             "line": 485,
             "code": "if (!PythonInterpreter::IsRuntimeInitialized()) throw std::runtime_error(\"Embedded Python unavailable.\");",
             "sha256": "b23140d118ecc00bedda4474b6060831a71522871d2b7c3a49c4c7b6fd7b847a",
-            "count": 1,
-            "reason": "F12: GUI analysis still transports measurement/options/results as JSON through Python."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 487,
-            "code": "nanobind::gil_scoped_acquire gil;",
-            "sha256": "c938f47556d4a7aca68169fea8ab4e1db396ffc59dbe78d5bed30140a514a098",
-            "count": 1,
-            "reason": "F12: GUI analysis still transports measurement/options/results as JSON through Python."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 490,
-            "code": "nb::module_::import_(\"sst_caplab\");",
-            "sha256": "2718bc400cdf561da04c368d573593625925d55c298cbcb8ac0d90fdf466136a",
-            "count": 1,
-            "reason": "F12: GUI analysis still transports measurement/options/results as JSON through Python."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 491,
-            "code": "auto paths = nb::module_::import_(\"sys\").attr(\"path\");",
-            "sha256": "3e5ade51c3631186dc79a05af7ffa4b2415578b745483cbe13481f61a9c35b1f",
-            "count": 1,
-            "reason": "F12: GUI analysis still transports measurement/options/results as JSON through Python."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 496,
-            "code": "if (!nb::cast<bool>(paths.attr(\"__contains__\")(root))) paths.attr(\"insert\")(0,root);",
-            "sha256": "990d0fbe9810b7ea8c2a4b2de56c6a6749f4fb9e0734f964f6688f8289c83ff6",
-            "count": 1,
-            "reason": "F12: GUI analysis still transports measurement/options/results as JSON through Python."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp",
-            "rule": "python",
-            "line": 501,
-            "code": "} catch (const nb::python_error &e) { context.ThrowIfCancellationRequested(); throw std::runtime_error(e.what()); }",
-            "sha256": "63d14ed46a9e2036fdd5993224674e93d76131a7820262bef831d51ffa6185d4",
             "count": 1,
             "reason": "F12: GUI analysis still transports measurement/options/results as JSON through Python."
         },
@@ -9692,15 +9418,6 @@
             "line": 36,
             "code": "const auto json=Json::parse(text,nullptr,false);",
             "sha256": "aeaea3dfea6b6a9fecb35eb99151c359c657f9bb5762cfc51fe1eb1e9b1c5b51",
-            "count": 1,
-            "reason": "F26: legacy analysis stale-check/configuration text inside workflow."
-        },
-        {
-            "file": "Prototypes/CapLab/src/IO/PrototypeWorkflow.cpp",
-            "rule": "text-json",
-            "line": 342,
-            "code": "const auto id=key.dump();",
-            "sha256": "7c2419787e73a94e7d41218e1d499488e16bac74cda6b19fa3e23d123a3aa764",
             "count": 1,
             "reason": "F26: legacy analysis stale-check/configuration text inside workflow."
         },
@@ -9824,99 +9541,9 @@
         {
             "file": "Prototypes/CapLab/src/Presentation/CapLabProjectPanel.cpp",
             "rule": "text-json",
-            "line": 113,
-            "code": "return value.is_string() ? value.get<std::string>() : value.dump();",
-            "sha256": "2849a030532b826cbce1161028fe86c6f62795629f9895e4f9c89fc1a9bc7f17",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabProjectPanel.cpp",
-            "rule": "text-json",
             "line": 162,
             "code": "if (ImGui::TreeNode(\"Result / provenance\")) {ImGui::TextWrapped(\"%s\",a.dump(2).c_str()); ImGui::TreePop();}",
             "sha256": "e25c5ebec0b66aed6ee4f0972b41905b05037b807391568d7b9f2cce21dfff51",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 130,
-            "code": "ImGui::Text(\"Excluded source rows: %s\",options[\"exclude_rows\"].dump().c_str());",
-            "sha256": "b2ac933cd9c6b0d6a22169f5956996d70813169b49645e9cb60f78e807a86b1c",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 147,
-            "code": "const auto variables=Json::parse(variableRules,nullptr,false);",
-            "sha256": "4e668d4e56959e686662fa481ffdb96c8a91cd40bf061fd647c5f0502e8146ce",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 152,
-            "code": "} else ImGui::TextWrapped(\"Saved parser options: %s\",options.dump().c_str());",
-            "sha256": "90d2b520b9c9aa02c6cddfa069fa8fb021cb76591724745b9580c58c156cf7ec",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 181,
-            "code": "group.at(\"temperature_K\").dump().c_str(),group.at(\"frequency_Hz\").dump().c_str(),",
-            "sha256": "cdb91b8ca74711c8c3cdcd3c58d3e7c748dd2e97b132b400a3892a8b6d2d6b0e",
-            "count": 2,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 182,
-            "code": "group.at(\"bias_V\").dump().c_str(),group.at(\"sources\").size());",
-            "sha256": "3cb34ba9c778085204d6d692b875b932909f55ff7a64008547e2e0037ab5d5dc",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 206,
-            "code": "cell.at(\"row_index\").get<std::size_t>()+1,cell.at(\"before\").dump().c_str(),cell.at(\"after\").dump().c_str());",
-            "sha256": "828ca0029979336514d806a6d7b86884649680413b75fe61fe6cd85276913d62",
-            "count": 2,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 210,
-            "code": "ImGui::TextWrapped(\"Before: %s\",diff.at(\"old_metadata\").dump().c_str());",
-            "sha256": "0ca9841ee16b75ef6f3b553f328dde011de3814b5464a0d68705b8193bc313ca",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 211,
-            "code": "ImGui::TextWrapped(\"After: %s\",diff.at(\"new_metadata\").dump().c_str()); ImGui::TreePop();",
-            "sha256": "e03c89117990aa90d8c2e549d3cfbefe74858d01f6325c175ffb323a59fedb47",
-            "count": 1,
-            "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
-        },
-        {
-            "file": "Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
-            "rule": "text-json",
-            "line": 228,
-            "code": "ImGui::Text(\"%s; area=%s m2\",sample.at(\"name\").get<std::string>().c_str(),sample.at(\"area_m2\").dump().c_str());",
-            "sha256": "6d9d95bef579e67dd4ae7a4b9463b306b8f8b8795d32423a838d7af23e35476c",
             "count": 1,
             "reason": "F26: existing analysis/source JSON formatting or view codec in UI; no new occurrences allowed."
         },
@@ -10504,6 +10131,86 @@
             "sha256": "f5fcac1f5f4b6fea4d4bfb361705df7230446260fa4ef9dcddb13674ba60b1c8",
             "count": 2,
             "reason": "F33: embedded Python prefit bridge converts typed curves; retained until prefit migration."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+            "rule": "project-text",
+            "line": 677,
+            "code": "auto project = sst::plotlab::Project::fromJson(nb::cast<std::string>(json.attr(\"dumps\")(request[\"project\"])));",
+            "sha256": "c270ab5d284acef35af885d5bb3c9cced9c7981d56482b0f4968bc355fd68543",
+            "reason": "F12: existing PlotLab/JFM embedded Python text transport, newly covered by Python/project-text inventory; not fixed by CapLab part A."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/sst_plotlab/__init__.py",
+            "rule": "python-json",
+            "line": 96,
+            "code": "return json.loads(self._session.command_json(json.dumps(request, allow_nan=False)))",
+            "sha256": "c9489f78b9efe39ecb9513229f6e9f62215738bc9d0342b59da8a36be6322ee1",
+            "reason": "F12: existing PlotLab/JFM embedded Python text transport, newly covered by Python/project-text inventory; not fixed by CapLab part A."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/sst_plotlab/__init__.py",
+            "rule": "python-json",
+            "line": 96,
+            "code": "return json.loads(self._session.command_json(json.dumps(request, allow_nan=False)))",
+            "sha256": "c9489f78b9efe39ecb9513229f6e9f62215738bc9d0342b59da8a36be6322ee1",
+            "reason": "F12: existing PlotLab/JFM embedded Python text transport, newly covered by Python/project-text inventory; not fixed by CapLab part A."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/sst_plotlab/analysis.py",
+            "rule": "python-json",
+            "line": 214,
+            "code": "json.dumps(value, allow_nan=False)",
+            "sha256": "f21d16bae7b97371a3c9224e03bd26df180d8603825d827c5cc3ffb7ed39a4fa",
+            "reason": "F12: existing PlotLab/JFM embedded Python text transport, newly covered by Python/project-text inventory; not fixed by CapLab part A."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/sst_plotlab/formula_script.py",
+            "rule": "python-json",
+            "line": 50,
+            "code": "return json.dumps(declared(script))",
+            "sha256": "6bedde40aa4cdafc89132ccf2976365d83cb7507c087245e1cb2c1e995eedef6",
+            "reason": "F12: existing PlotLab/JFM embedded Python text transport, newly covered by Python/project-text inventory; not fixed by CapLab part A."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/sst_plotlab/formula_script.py",
+            "rule": "python-json",
+            "line": 57,
+            "code": "return json.dumps(inputs(script))",
+            "sha256": "00f7081008d796e034124aec2f71acde8a46bdaa20b4fe1313f7de0fa18632b1",
+            "reason": "F12: existing PlotLab/JFM embedded Python text transport, newly covered by Python/project-text inventory; not fixed by CapLab part A."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/sst_plotlab/formula_script.py",
+            "rule": "python-json",
+            "line": 96,
+            "code": "return json.dumps(run_typed(script, json.loads(data_json)), allow_nan=False)",
+            "sha256": "139f04f889cd44f80e6e88cb824b819caebcada7a3f41af91d314a0b10ad9dc4",
+            "reason": "F12: existing PlotLab/JFM embedded Python text transport, newly covered by Python/project-text inventory; not fixed by CapLab part A."
+        },
+        {
+            "file": "Prototypes/PlotLab/python/sst_plotlab/formula_script.py",
+            "rule": "python-json",
+            "line": 96,
+            "code": "return json.dumps(run_typed(script, json.loads(data_json)), allow_nan=False)",
+            "sha256": "139f04f889cd44f80e6e88cb824b819caebcada7a3f41af91d314a0b10ad9dc4",
+            "reason": "F12: existing PlotLab/JFM embedded Python text transport, newly covered by Python/project-text inventory; not fixed by CapLab part A."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/PlotLabDocument.cpp",
+            "rule": "project-text",
+            "line": 758,
+            "code": "} else if (action == \"snapshot\") result = Json::parse(project->toJson());",
+            "sha256": "97930245603d7b5a5023e01b9893d5ab2d48b209520c403844bcd0d97c0dcfc9",
+            "reason": "F12: existing PlotLab/JFM embedded Python text transport, newly covered by Python/project-text inventory; not fixed by CapLab part A."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/PlotLabDocument.cpp",
+            "rule": "project-text",
+            "line": 759,
+            "code": "else if (action == \"load_project\") doc.Open(CreateRef<pl::Project>(pl::Project::fromJson(request.at(\"project\").dump())), {});",
+            "sha256": "1365ea3ac7bf38a35f731fc1f9c22556193fa3cd0022e50927ed9847f7bffabb",
+            "reason": "F12: existing PlotLab/JFM embedded Python text transport, newly covered by Python/project-text inventory; not fixed by CapLab part A."
         }
     ]
 }

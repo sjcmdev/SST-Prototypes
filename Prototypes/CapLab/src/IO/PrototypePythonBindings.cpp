@@ -1,5 +1,7 @@
 #include "Core/ScientificRuntime/Python/OperationErrorJson.hpp"
 #include "IO/PrototypePythonBindings.hpp"
+#include "IO/PythonSession.hpp"
+#include <sst/plotlab/edges/ViewJson.hpp>
 #include "IO/ImportGroupsJson.hpp"
 #include "IO/ImportScript.hpp"
 #include "Core/Platform/ProcessRunner.hpp"
@@ -32,6 +34,10 @@
 #include <nanobind/stl/vector.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
+#include <nanobind/stl/unique_ptr.h>
+#include <nanobind/stl/map.h>
+#include <nanobind/stl/variant.h>
+#include "IO/ScientificPython.hpp"
 namespace {
 SST::Prototypes::CapLab::Json SourceDiffJson(const SST::Prototypes::CapLab::ImportSourceDiff& d,const SST::Prototypes::CapLab::Project& before,const SST::Prototypes::CapLab::Project& after) {
     using namespace SST::Prototypes::CapLab;
@@ -54,9 +60,7 @@ SST::Prototypes::CapLab::ImportSourceDiff SourceDiffFromJson(const SST::Prototyp
 nanobind::dict WalterSpectrumPython(sst::physics::WalterSpectrum result) {
     namespace nb=nanobind;
     auto array=[](std::vector<double> values) {
-        auto *owned=new std::vector<double>(std::move(values));
-        nb::capsule owner(owned,[](void *p) noexcept {delete static_cast<std::vector<double> *>(p);});
-        return nb::ndarray<nb::numpy,double>(owned->data(),{owned->size()},owner);
+        return SST::Prototypes::CapLab::Python::View(std::make_shared<const std::vector<double>>(std::move(values)));
     };
     nb::dict out;
     out["energy_eV"]=array(std::move(result.energy_eV));
@@ -89,9 +93,15 @@ nanobind::object PythonValue(const SST::Prototypes::CapLab::Json &value) {
     for (const auto &[key,v] : value.items()) result[nb::cast(key)]=PythonValue(v);
     return result;
 }
+template<class T> SST::Prototypes::CapLab::Json ArrayValue(const nanobind::ndarray<nanobind::numpy,const T,nanobind::c_contig,nanobind::device::cpu>& array,std::size_t axis,std::size_t& offset) {
+    using SST::Prototypes::CapLab::Json;
+    if(axis==array.ndim()) {const T value=array.data()[offset++];if constexpr(std::is_floating_point_v<T>)if(!std::isfinite(value))return nullptr;return value;}
+    auto result=Json::array();auto& values=result.get_ref<Json::array_t&>();values.reserve(array.shape(axis));
+    for(std::size_t i=0;i<array.shape(axis);++i)values.push_back(ArrayValue(array,axis+1,offset));return result;
+}
 SST::Prototypes::CapLab::Json AnalysisValue(nanobind::handle value) {
     namespace nb=nanobind;
-    using SST::Prototypes::CapLab::Json;
+    using namespace SST::Prototypes::CapLab;
     if (value.is_none()) return nullptr;
     if (nb::isinstance<nb::bool_>(value)) return nb::cast<bool>(value);
     if (nb::isinstance<nb::int_>(value)) return nb::cast<bool>(value.attr("__lt__")(0)) ? Json(nb::cast<std::int64_t>(value)) : Json(nb::cast<std::uint64_t>(value));
@@ -101,6 +111,17 @@ SST::Prototypes::CapLab::Json AnalysisValue(nanobind::handle value) {
         return v;
     }
     if (nb::isinstance<nb::str>(value)) return nb::cast<std::string>(value);
+    if (nb::isinstance<nb::ndarray<nb::ro>>(value)) {
+        const auto any=nb::cast<nb::ndarray<nb::ro>>(value);std::size_t offset=0;
+        if(any.dtype()==nb::dtype<std::uint64_t>())return ArrayValue(nb::cast<nb::ndarray<nb::numpy,const std::uint64_t,nb::c_contig,nb::device::cpu>>(value),0,offset);
+        if(any.dtype()==nb::dtype<std::int64_t>())return ArrayValue(nb::cast<nb::ndarray<nb::numpy,const std::int64_t,nb::c_contig,nb::device::cpu>>(value),0,offset);
+        return ArrayValue(nb::cast<nb::ndarray<nb::numpy,const double,nb::c_contig,nb::device::cpu>>(value),0,offset);
+    }
+    if (PyIndex_Check(value.ptr())) {
+        auto integer=nb::steal<nb::object>(PyNumber_Index(value.ptr()));
+        if(!integer.is_valid())throw nb::python_error();
+        return AnalysisValue(integer);
+    }
     if (nb::isinstance<nb::dict>(value)) {
         Json result=Json::object();
         for (const auto &[key,v] : nb::borrow<nb::dict>(value)) result[nb::cast<std::string>(key)]=AnalysisValue(v);
@@ -110,6 +131,51 @@ SST::Prototypes::CapLab::Json AnalysisValue(nanobind::handle value) {
     Json result=Json::array();
     for (auto v : nb::borrow<nb::iterable>(value)) result.push_back(AnalysisValue(v));
     return result;
+}
+nanobind::object BufferPythonValue(const SST::Prototypes::CapLab::Json& value) {
+    namespace nb=nanobind;using namespace SST::Prototypes::CapLab;
+    if(value.is_array()) {
+        if(!value.empty() && std::all_of(value.begin(),value.end(),[](const auto& v){return v.is_number() || v.is_null();})) {
+            if(std::all_of(value.begin(),value.end(),[](const auto& v){return v.is_number_unsigned();})) {
+                return nb::cast(Python::View(std::make_shared<const std::vector<std::uint64_t>>(value.get<std::vector<std::uint64_t>>())));
+            }
+            std::vector<double> numbers;numbers.reserve(value.size());
+            for(const auto& v:value)numbers.push_back(v.is_null()?std::numeric_limits<double>::quiet_NaN():v.template get<double>());
+            return nb::cast(Python::View(std::make_shared<const std::vector<double>>(std::move(numbers))));
+        }
+        nb::list out;for(const auto& v:value)out.append(BufferPythonValue(v));return out;
+    }
+    if(value.is_object()) {nb::dict out;for(const auto& [key,v]:value.items())out[nb::cast(key)]=BufferPythonValue(v);return out;}
+    return PythonValue(value);
+}
+nanobind::dict MeasurementPython(const SST::Prototypes::CapLab::AnalysisMeasurementData& m) {
+    namespace nb=nanobind;using namespace SST::Prototypes::CapLab;
+    auto value=nb::cast<nb::dict>(BufferPythonValue(m.metadata));nb::list columns;
+    if(m.sampleMetadata)value["sample_metadata"]=PythonValue(SampleMetadataJson(*m.sampleMetadata));
+    if(m.parserOptions)value["parser_options"]=PythonValue(ImportOptionsJson(*m.parserOptions));
+    for(const auto& c:m.columns)columns.append(Python::View(c));
+    value["columns"]=columns;if(m.rowIds)value["row_ids"]=Python::View(m.rowIds);
+    return value;
+}
+struct PythonCommandResult {
+    bool ok=false;
+    std::optional<SST::StructuredError> error;
+    SST::Prototypes::CapLab::Json details;
+};
+PythonCommandResult CommandResult(SST::Prototypes::CapLab::Json value) {
+    PythonCommandResult result;result.ok=value.at("ok");
+    if(value.contains("error") && !value.at("error").is_null()) {
+        const auto& e=value.at("error");SST::StructuredError error;
+        error.category=SST::ErrorCategory::Validation;
+        for(int category=0;category<=static_cast<int>(SST::ErrorCategory::UnsupportedVersion);++category)
+            if(e.value("category",std::string{})==SST::ErrorCategoryName(static_cast<SST::ErrorCategory>(category)))error.category=static_cast<SST::ErrorCategory>(category);
+        error.code=e.value("canonical_code",e.at("code").get<std::string>());error.userMessage=e.at("message");
+        error.technicalDetails=e.value("details",std::string{});error.suggestion=e.value("suggestion",std::string{});
+        error.fieldPath=e.value("field_path",std::string{});error.jobId=e.value("job_id",std::uint64_t{});error.runId=e.value("run_id",std::string{});
+        error.retryable=e.value("retryable",false);result.error=std::move(error);
+    }
+    for(const char* key:{"ok","error","project","workspace","draft","source_draft"})value.erase(key);
+    result.details=std::move(value);return result;
 }
 // A caller-supplied operation ID lets another Python thread send the Core cancel command.
 std::mutex runningMutex;
@@ -135,176 +201,60 @@ std::filesystem::path MaterialDataPath(const char *name = "caplab-materials.json
     }
     return std::filesystem::path(SST_CAPLAB_MATERIALS_JSON).parent_path()/name;
 }
+SST::Prototypes::CapLab::Json CancelRequest(const SST::Prototypes::CapLab::Json& r) {
+    using SST::Prototypes::CapLab::Json;const std::string id=r.at("operation_id");
+    std::lock_guard lock(runningMutex);const auto it=runningOperations.find(id);
+    if(it==runningOperations.end() || !it->second())
+        return Json{{"ok",false},{"error",{{"code","not_running"},{"message","No cancellable operation with this operation_id"}}}};
+    return Json{{"ok",true},{"error",nullptr}};
 }
-NB_MODULE(sst_caplab, module)
-{
-    SST::PlotEditingPython::Bind<SST::Prototypes::CapLab::CapLabWorkflow>(module);
+SST::Prototypes::CapLab::Json ExecuteRequest(SST::Prototypes::CapLab::PythonSession& session,const SST::Prototypes::CapLab::Json& r,const SST::Prototypes::CapLab::Json* legacyProject=nullptr) {
     using namespace SST::Prototypes::CapLab;
-    module.def("project_from_preview", [](const std::string &preview, std::optional<double> temperature)
-    {
-        Project project;
-        const auto j = ImportDataFromJson(Json::parse(preview));
-        if (j.bundle) { BundleChange change(project,j); }
-        else { ImportChange change(project,j.measurement,temperature,CFTemplate{}); }
-        return Serialize(project);
-    });
-    module.def("cv_linear_fit", [](const std::vector<double> &x, const std::vector<double> &y) {
-        const auto f = sst::math::weightedLinearFit(x,y,{},false);
-        if (f.status == sst::math::LinearFitStatus::InvalidInput || f.status == sst::math::LinearFitStatus::RankDeficient)
-            throw std::runtime_error("Invalid/rank deficient CV fit (constant V).");
-        return Json{{"slope",f.slope},{"intercept",f.intercept},{"covariance",f.covariance},
-            {"dof",f.degreesOfFreedom},{"sum_squared_residuals",f.chiSquared}}.dump();
-    });
-    module.def("arrhenius_fit", [](const std::vector<double> &t, const std::vector<double> &rate, bool compat) {
-        using namespace sst::physics;
-        const auto model = compat ? ArrheniusTransform::ProPhoLogFrequency : ArrheniusTransform::EmissionOverTemperatureSquared;
-        const auto f = fitArrhenius(t,rate,{},false,model);
-        const auto &l = f.linearFit;
-        if ((l.status != sst::math::LinearFitStatus::Success && l.status != sst::math::LinearFitStatus::InsufficientDegreesOfFreedom) ||
-            !std::isfinite(f.activationEnergyEv) || !std::isfinite(f.prefactor) || f.prefactor <= 0)
-            throw std::runtime_error("Arrhenius needs at least two distinct temperatures and finite positive rates.");
-        Json x=Json::array(), y=Json::array();
-        for (std::size_t i=0;i<t.size();++i) {
-            const auto v=transformArrhenius(t[i],rate[i],model); x.push_back(v.inverseTemperature); y.push_back(v.logRate);
-        }
-        return Json{{"E_a_eV",f.activationEnergyEv},{"prefactor",f.prefactor},{"slope",l.slope},{"intercept",l.intercept},
-            {"covariance",l.degreesOfFreedom ? Json(f.covariance) : Json(nullptr)},
-            {"linear_covariance",l.degreesOfFreedom ? Json(l.covariance) : Json(nullptr)},
-            {"dof",l.degreesOfFreedom},{"sum_squared_residuals",l.chiSquared},{"inverse_temperature_K",x},{"log_rate",y}}.dump();
-    });
-    module.def("walter_point", [](double omega, double t, double prefactor, double vb, double ef, double xd, double d, bool compat) {
-        try {
-            const auto p=sst::physics::walterPoint(omega,t,prefactor,vb,ef,xd,d,compat ? sst::physics::WalterModel::ProPhoCompat : sst::physics::WalterModel::LinearField1996);
-            return Json{{"energy_eV",p.energy_eV},{"field_factor_V_m_C",p.factor},{"density_cm3_eV",p.density_cm3_eV},{"quality","valid"}}.dump();
-        } catch (const std::domain_error &e) {
-            const double energy=sst::physics::k_B_over_q*t*(std::log(prefactor)+(compat ? 0 : 2*std::log(t))-std::log(omega));
-            return Json{{"energy_eV",energy},{"field_factor_V_m_C",nullptr},{"density_cm3_eV",nullptr},{"quality",e.what()}}.dump();
-        }
-    });
-    module.def("walter_integral", [](const std::vector<double> &e, const std::vector<std::optional<double>> &n, double lo, double hi, bool compat) {
-        std::vector<double> values; for (const auto &v : n) values.push_back(v.value_or(std::numeric_limits<double>::quiet_NaN()));
-        const auto r=sst::physics::integrateWalter(e,values,lo,hi,compat);
-        return Json{{"density_cm3",Nullable(r.density_cm3)},{"segments",r.segments},{"gaps",r.gaps},
-            {"range_eV",{lo,hi}},{"semantics",compat ? "ProPho-minus-trapz" : "ascending-clipped-trapezoids"}}.dump();
-    });
-    using Array=nanobind::ndarray<nanobind::numpy,const double,nanobind::ndim<1>,nanobind::c_contig,nanobind::device::cpu>;
-    module.def("walter_spectrum", [](Array omega, Array derivative, double t, double prefactor, double vb, double ef, double xd, bool compat) {
-        auto result=sst::physics::walterSpectrum({omega.data(),omega.size()},{derivative.data(),derivative.size()},
-            t,prefactor,vb,ef,xd,compat ? sst::physics::WalterModel::ProPhoCompat : sst::physics::WalterModel::LinearField1996);
-        return WalterSpectrumPython(std::move(result));
-    });
-    module.def("walter_measurement", [](Array omega, Array derivative, double t, double prefactor, double vb, double ef, double xd, bool compat,
-        std::array<double,2> energyRange, std::optional<std::array<double,2>> integrationRange) {
-        auto result=sst::physics::walterMeasurement({omega.data(),omega.size()},{derivative.data(),derivative.size()},
-            t,prefactor,vb,ef,xd,compat ? sst::physics::WalterModel::ProPhoCompat : sst::physics::WalterModel::LinearField1996,energyRange,integrationRange);
-        auto out=WalterSpectrumPython(std::move(result.spectrum));
-        out["selected_indices"]=nanobind::cast(std::move(result.selectedIndices));
-        out["integral"]=WalterIntegralPython(result.integral,result.integrationRange_eV[0],result.integrationRange_eV[1],compat);
-        return out;
-    });
-    module.def("walter_integral_values", [](Array energy, Array density, double lo, double hi, bool compat) {
-        const auto r=sst::physics::integrateWalter({energy.data(),energy.size()},{density.data(),density.size()},lo,hi,compat);
-        return WalterIntegralPython(r,lo,hi,compat);
-    });
-    module.def("compat_sigma", &sst::physics::proPhoCaptureCrossSection);
-    module.def("area_inverse_square", &sst::physics::areaInverseCapacitanceSquared);
-    module.def("capacitance_from_inverse_square", &sst::physics::capacitanceFromAreaInverseSquare);
-    module.def("constants", [] { return Json{{"q_C",sst::physics::q},{"eps0_F_m",sst::physics::eps0},
-        {"kappa_eV_K",sst::physics::k_B_over_q},{"k_B_J_K",sst::physics::k_B},{"source","CODATA 2022 / SI; SST-Physics constants.hpp"}}.dump(); });
-    module.def("width", &sst::physics::depletionWidth);
-    module.def("cv_density", &sst::physics::cvDensity);
-    module.def("dlcp_density", &sst::physics::dlcpDensity);
-    module.def("fermi_energy", &sst::physics::bulkFermiEnergy);
-    module.def("measurement", [](const std::string &text, pl::Id id) { return MeasurementJson(AnalysisMeasurement(Parse(text),id)).dump(); });
-    module.def("edit_defect", [](const std::string &text, const std::string &edit) {
-        auto p=Parse(text); EditDefect(p,Json::parse(edit)); RefreshAnalyses(p); return Serialize(p);
-    });
-    module.def("refresh", [](const std::string &text) { auto p=Parse(text); RefreshAnalyses(p); return Serialize(p); });
-    module.def("compat_material", [] {
-        std::ifstream stream(MaterialDataPath("caplab-propho-compat.json"));
-        if (!stream) throw std::runtime_error("Missing sourced material data file.");
-        Json data; stream >> data;
-        const auto &preset=data;
-        sst::physics::positiveCapacitanceInput(preset.at("eps_r").at("value").get<double>());
-        sst::physics::positiveCapacitanceInput(preset.at("N_ref_m3").at("value").get<double>());
-        return preset.dump();
-    });
-    module.def("materials", [](double temperature) {
-        Json out = Json::array();
-        sst::physics::MaterialLibrary library;
-        library.mergeProjectFile(MaterialDataPath());
-        for (const auto &m : library.list()) {
-            if (!m.eps_r) continue;
-            out.push_back({{"name",m.name},{"eps_r",m.eps_r->value},{"eps_source",m.eps_r->source},
-                {"Nc300_cm3",m.Nc300 ? Json(m.Nc300->value) : Json(nullptr)},
-                {"Nv300_cm3",m.Nv300 ? Json(m.Nv300->value) : Json(nullptr)},
-                {"Nc_m3",m.Nc300 ? Json(m.Nc(temperature)*1e6) : Json(nullptr)},
-                {"Nv_m3",m.Nv300 ? Json(m.Nv(temperature)*1e6) : Json(nullptr)},
-                {"Nc_source",m.Nc300 ? Json(m.Nc300->source) : Json(nullptr)},
-                {"Nv_source",m.Nv300 ? Json(m.Nv300->source) : Json(nullptr)}});
-        }
-        return out.dump();
-    }, nanobind::arg("temperature_K") = 300.);
-    module.def("empty_project",[]{return Serialize(Project{});});
-    module.def("import_history",[](const std::string& project){return ImportHistoryAsPython(Parse(project));});
-    module.def("execute", [](const std::string &project, const std::string &request) {
+    auto& state=session.state;const auto& jobs=session.jobs;const auto& bus=session.bus;const auto& commands=session.commands;
+    const bool legacy=legacyProject!=nullptr;const Json empty;const auto& original=legacy?*legacyProject:empty;
         using namespace SST;
         // Same Core command/job/main-thread acceptance path as the panel.
-        nanobind::gil_scoped_release release;
         Json response;
         try {
-            const auto r=Json::parse(request); const std::string operation=r.at("operation");
-            if (operation=="cancel") {
-                const std::string id=r.at("operation_id");
-                std::lock_guard lock(runningMutex);
-                const auto it=runningOperations.find(id);
-                if (it==runningOperations.end() || !it->second())
-                    return Json{{"ok",false},{"error",{{"code","not_running"},{"message","No cancellable operation with this operation_id"}}}}.dump();
-                return Json{{"ok",true},{"error",nullptr}}.dump();
-            }
+            const std::string operation=r.at("operation");
+            if (operation=="cancel")return CancelRequest(r);
             if (!SST::Threading::IsMainThread()) throw std::runtime_error("CapLab operations require the Core main thread; cancel may run from another thread");
             const std::string operationId=r.value("operation_id",std::string{});
             if (operationId.size()>128) throw std::runtime_error("operation_id exceeds 128 characters");
-            auto jobs=CreateRef<SST::JobSystem>(nullptr,1);
-            auto bus=CreateRef<SST::EventBus>(); auto undo=CreateRef<SST::UndoStack>();
-            auto commands=CreateRef<SST::CommandRegistry>();
-            CapLabWorkflow state(jobs,bus,undo); state.Document().project=Parse(project);
-            RegisterCommands(commands,bus,state);
-            if (r.contains("workspace")) state.RestoreWorkspace(r.at("workspace"));
+            if (legacy && r.contains("workspace")) state.RestoreWorkspace(r.at("workspace"));
             if (operation!="select" && r.contains("selection")) state.Select(r.at("selection"));
             const auto analysisCount=state.Document().project.analyses.size();
-            auto subscription=bus->Subscribe<DocumentRequested>([&](const auto &event) {state.Start(event.operation,event.target,event.sources,event.recursive);});
             if (operation=="plot_edit") {
                 const auto layer=r.at("layer_id").get<pl::Id>();
                 const auto edit=SST::PlotEditingPython::Decode(r.at("edit"),*state.Document().project.engine,layer);
                 const auto result=ExecuteCapLabPlotEdit(state,layer,edit);
-                if (!result) return Json{{"ok",false},{"error",{{"code",result.Error().code},{"message",result.Error().technicalDetails}}}}.dump();
+                if (!result) return Json{{"ok",false},{"error",{{"code",result.Error().code},{"message",result.Error().technicalDetails}}}};
             } else if (operation=="tree" || operation=="select") {
                 CommandContext context; context.Set("edit",operation=="tree" ? r.at("edit") : r.at("selection"));
                 const auto result=commands->Execute(CommandID{operation=="tree" ? "caplab.tree" : "caplab.select"},std::move(context));
-                if (!result) return Json{{"ok",false},{"project",ProjectJson(state.Document().project)},
-                    {"error",{{"code",result.Error().code},{"message",result.Error().technicalDetails}}}}.dump();
+                if (!result) return Json{{"ok",false},{"project",(legacy ? ProjectJson(state.Document().project) : Json(nullptr))},
+                    {"error",{{"code",result.Error().code},{"message",result.Error().technicalDetails}}}};
             } else if (operation=="new" || operation=="activate" || operation=="close" || operation=="close_decision" || operation=="workspace") {
                 CommandContext context; context.Set("request",r);
                 const auto result=commands->Execute(CommandID{"caplab.workspace"},std::move(context));
-                if (!result) return Json{{"ok",false},{"workspace",state.WorkspaceJson()},{"project",ProjectJson(state.Document().project)},
-                    {"error",{{"code",result.Error().code},{"message",result.Error().technicalDetails}}}}.dump();
-                if (state.activeJob) { jobs->Shutdown(); state.OnUpdate(0); }
-                if (state.failure) return Json{{"ok",false},{"workspace",state.WorkspaceJson()},{"project",ProjectJson(state.Document().project)},
-                    {"error",{{"code",state.failure->code},{"message",state.status}}}}.dump();
+                if (!result) return Json{{"ok",false},{"workspace",(legacy ? state.WorkspaceJson() : Json(nullptr))},{"project",(legacy ? ProjectJson(state.Document().project) : Json(nullptr))},
+                    {"error",{{"code",result.Error().code},{"message",result.Error().technicalDetails}}}};
+                if (state.activeJob) { session.Wait(); state.OnUpdate(0); }
+                if (state.failure) return Json{{"ok",false},{"workspace",(legacy ? state.WorkspaceJson() : Json(nullptr))},{"project",(legacy ? ProjectJson(state.Document().project) : Json(nullptr))},
+                    {"error",{{"code",state.failure->code},{"message",state.status}}}};
             } else if (operation=="plot") {
-                if (r.contains("view")) state.plotView=pl::viewStateFromJson(r.at("view").dump());
+                if (r.contains("view")) state.plotView=pl::decodeView(r.at("view"));
                 state.analysisOptions=r;
                 if (r.value("cancel",false)) (void)jobs->PauseAllJobs();
                 const auto result=commands->Execute(CommandID{"caplab.plot"});
                 if (!result) throw std::runtime_error(result.Error().technicalDetails);
                 bus->ProcessQueue(); const auto id=state.activeJob;
                 if (r.value("cancel",false)) {(void)commands->Execute(CommandID{"caplab.cancel"}); (void)jobs->ResumeAllJobs();}
-                {RunningOperation running(operationId,[&] {return bool(commands->Execute(CommandID{"caplab.cancel"}));}); jobs->Shutdown();}
+                {RunningOperation running(operationId,[&] {return bool(commands->Execute(CommandID{"caplab.cancel"}));}); session.Wait();}
                 state.OnUpdate(0);
                 const auto job=jobs->GetJob(id);
                 if (!job || job->status!=JobStatus::Completed || state.failure)
-                    return Json{{"ok",false},{"project",Json::parse(project)},{"error",SST::PythonBoundary::LegacyJobError(job,"plot_failed",state.status)}}.dump();
+                    return Json{{"ok",false},{"project",original},{"error",SST::PythonBoundary::LegacyJobError(job,"plot_failed",state.status)}};
                 response["graph_id"]=state.Document().project.graph;
 
             } else if (operation=="profile") {
@@ -322,19 +272,22 @@ NB_MODULE(sst_caplab, module)
             } else if (operation=="reimport" || operation=="relink" || operation=="accept_source") {
                 state.sourceMetadataConfirmed=r.value("confirm_metadata_conflicts",false);
                 if (operation=="accept_source") {
+                    if(legacy) {
                     const auto &draft=r.at("draft");
                     if (ProjectJson(state.Document().project)!=draft.at("base_project")) throw std::runtime_error("Stale source diff");
                     state.sourceDraft=ProjectFromJson(draft.at("project")); state.sourceDiff=SourceDiffFromJson(draft.at("diff"));
                     if(draft.at("diff").contains("import_preview"))state.sourceImported=ImportDataFromJson(draft.at("diff").at("import_preview"));
                     state.sourceReplaceLocal=r.value("replace_local",false);state.sourceAcceptGrid=r.value("accept_grid",false);
                     state.sourceRelink=draft.at("provenance_only"); state.sourceRevision=state.Document().revision;
+                    } else if(!state.sourceDraft) throw std::runtime_error("Missing source draft");
+                    state.sourceReplaceLocal=r.value("replace_local",false);state.sourceAcceptGrid=r.value("accept_grid",false);
                     if(!state.sourceRelink) {
                         auto checked=state.EditSnapshot();
                         state.sourceDiff=ReplaceMeasurement(checked,state.sourceDiff.measurementId,state.sourceImported.value());
                         state.sourceDraft=std::move(checked);
                     }
                     const auto result=commands->Execute(CommandID{"caplab.accept_source"});
-                    if (!result) return Json{{"ok",false},{"project",Json::parse(project)},{"error",{{"code",result.Error().code},{"message",result.Error().technicalDetails}}}}.dump();
+                    if (!result) return Json{{"ok",false},{"project",original},{"error",{{"code",result.Error().code},{"message",result.Error().technicalDetails}}}};
                 } else {
                     state.sourceMeasurement=r.at("measurement_id").get<pl::Id>();
                     if (operation=="reimport" && !r.contains("path") && SourceMetadata(state.Document().project,state.sourceMeasurement).at("source").get<std::string>().empty())
@@ -353,13 +306,15 @@ NB_MODULE(sst_caplab, module)
                     const auto id=state.activeJob;
                     if (!id) throw std::runtime_error(state.status);
                     if (r.value("cancel",false)) {(void)commands->Execute(CommandID{"caplab.cancel"}); (void)jobs->ResumeAllJobs();}
-                    {RunningOperation running(operationId,[&] {return bool(commands->Execute(CommandID{"caplab.cancel"}));}); jobs->Shutdown();}
+                    {RunningOperation running(operationId,[&] {return bool(commands->Execute(CommandID{"caplab.cancel"}));}); session.Wait();}
                     state.OnUpdate(0);
-                    if (!state.sourceDraft) return Json{{"ok",false},{"project",Json::parse(project)},
-                        {"error",SST::PythonBoundary::LegacyJobError(jobs->GetJob(id),"caplab.source",state.status)}}.dump();
-                    response["source_draft"]={{"base_project",ProjectJson(state.Document().project)},{"project",ProjectJson(*state.sourceDraft)},
+                    if (!state.sourceDraft) return Json{{"ok",false},{"project",original},
+                        {"error",SST::PythonBoundary::LegacyJobError(jobs->GetJob(id),"caplab.source",state.status)}};
+                    if(legacy) {
+                    response["source_draft"]={{"base_project",(legacy ? ProjectJson(state.Document().project) : Json(nullptr))},{"project",ProjectJson(*state.sourceDraft)},
                         {"diff",SourceDiffJson(state.sourceDiff,state.Document().project,*state.sourceDraft)},{"provenance_only",state.sourceRelink}};
                     if(state.sourceImported)response["source_draft"]["diff"]["import_preview"]=ImportDataJson(*state.sourceImported);
+                    }
                 }
             } else if (operation=="export" || operation=="save" || operation=="save_as" || operation=="open" || operation=="import" || operation=="preview") {
                 const auto path=r.contains("path") ? Path::FromResolved(std::filesystem::u8path(r.at("path").get<std::string>())) : Path{};
@@ -394,7 +349,7 @@ NB_MODULE(sst_caplab, module)
                         }
                         const auto b=(request.contains("ranges") ? request.at("ranges") : request.at("view").at("ranges")).get<std::vector<double>>();
                         if (b.size()!=4) throw std::runtime_error("Plot export requires four resolved preview ranges");
-                        auto out=request.contains("view") ? pl::viewStateFromJson(request.at("view").dump()) : sst::ui::plot::PlotViewState{};
+                        auto out=request.contains("view") ? pl::decodeView(request.at("view")) : sst::ui::plot::PlotViewState{};
                         out.viewport=sst::ui::plot::Bounds{b[0],b[1],b[2],b[3]};
                         for (const auto& v : request.value("visibility",Json::array())) {
                             const auto id=v.at("plot_id").get<pl::Id>();
@@ -437,17 +392,17 @@ NB_MODULE(sst_caplab, module)
                         const auto job=jobs->GetJob(id);if(!job || (job->status!=JobStatus::Queued && job->status!=JobStatus::Running))break;
                         PlotRaster::Pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     }
-                    jobs->Shutdown();
+                    session.Wait();
                 }
                 state.OnUpdate(0);
                 const auto job=jobs->GetJob(id);
                 if ((!job && state.failure) || (job && job->status!=JobStatus::Completed))
-                    return Json{{"ok",false},{"workspace",state.WorkspaceJson()},{"project",Json::parse(project)},{"error",SST::PythonBoundary::LegacyJobError(job,operation+"_failed",state.status)}}.dump();
+                    return Json{{"ok",false},{"workspace",(legacy ? state.WorkspaceJson() : Json(nullptr))},{"project",original},{"error",SST::PythonBoundary::LegacyJobError(job,operation+"_failed",state.status)}};
                 state.importTargetSample=r.value("target_sample_id",pl::Id{0});
                 response["target_sample_name"]=r.value("target_sample_name",std::string{});
-                response["groups"]=ImportGroupsJson(state.ImportGroups(true));
+                response["groups"]=ImportGroupsJson(state.ImportGroups(legacy));
                 response["sources"]=Json::array();
-                for (const auto &item : state.sourcePreviews) {
+                if(legacy) for (const auto &item : state.sourcePreviews) {
                     Json error=nullptr;
                     if (item.error) error={{"code",item.error->code},{"message",item.error->technicalDetails}};
                     response["sources"].push_back({{"source_id",item.source.path.Utf8()},{"path",item.source.path.Utf8()},
@@ -467,9 +422,9 @@ NB_MODULE(sst_caplab, module)
                             if (!found) throw std::runtime_error("Unknown source_id");
                         }
                     } else for (const auto &item : state.sourcePreviews) if (item.error) {
-                        response.update(Json{{"ok",false},{"project",Json::parse(project)},
+                        response.update(Json{{"ok",false},{"project",original},
                             {"error",{{"code","import_failed"},{"message",item.error->technicalDetails}}}});
-                        return response.dump();
+                        return response;
                     }
                     // A filename is a suggestion; headless callers confirm metadata through options.
                     for (int i=0;i<static_cast<int>(state.sourcePreviews.size());++i) {
@@ -485,11 +440,11 @@ NB_MODULE(sst_caplab, module)
                     if (r.contains("target_sample_name")) context.Set("target_sample_name",r.at("target_sample_name").get<std::string>());
                     const auto imported=commands->Execute(CommandID{"caplab.import"},std::move(context));
                     if (!imported) {
-                        response.update(Json{{"ok",false},{"project",Json::parse(project)},{"error",{{"code","caplab.import"},{"message",state.status}}}});
-                        return response.dump();
+                        response.update(Json{{"ok",false},{"project",original},{"error",{{"code","caplab.import"},{"message",state.status}}}});
+                        return response;
                     }
                 }
-                response["export"]=state.graphExport.graphs.empty() ? state.exportResult : GraphExportJson(state.graphExport);
+                response["export"]=state.graphExport.graphs.empty() ? state.exportResult : (legacy ? GraphExportJson(state.graphExport) : Json(nullptr));
             } else if (operation=="edit_defect" || operation=="area" || operation=="delete_measurement") {
                 CommandContext context;
                 std::string command="caplab.defect";
@@ -502,10 +457,12 @@ NB_MODULE(sst_caplab, module)
                 const auto result=commands->Execute(SST::CommandID{"caplab.circuit"},std::move(context));
                 if (!result) throw std::runtime_error(result.Error().technicalDetails);
             } else if (operation=="accept_fit" || operation=="accept_preview") {
+                if(legacy) {
                 const auto &draft=r.at("draft");
                 if (ProjectJson(state.Document().project)!=draft.at("base_project")) throw std::runtime_error("Stale fit draft");
                 state.analysisDraft=ProjectFromJson(draft.at("project"));
                 state.analysisRevision=state.Document().revision;
+                } else if(!state.analysisDraft) throw std::runtime_error("Missing analysis draft");
                 const auto result=commands->Execute(SST::CommandID{"caplab.accept_analysis"});
                 if (!result) throw std::runtime_error(result.Error().technicalDetails);
             } else if (operation=="simulate" || operation=="fit" || operation=="walter" || operation=="integrate_saved_walter" || operation=="analyze") {
@@ -525,23 +482,251 @@ NB_MODULE(sst_caplab, module)
                     RunningOperation running(operationId,[&] {
                         return bool(commands->Execute(SST::CommandID{"caplab.cancel"}));
                     });
-                    jobs->Shutdown();
+                    session.Wait();
                 }
                 state.OnUpdate(0);
                 const auto job=jobs->GetJob(id);
                 if (!job || job->status!=SST::JobStatus::Completed || (!state.analysisDraft && state.Document().project.analyses.size()!=analysisCount+1))
-                    return Json{{"ok",false},{"project",Json::parse(project)},
-                        {"error",SST::PythonBoundary::LegacyJobError(job,operation=="analyze" ? "analysis_failed" : operation=="fit" ? "fit_failed" : (operation=="walter" || operation=="integrate_saved_walter") ? "walter_failed" : "simulation_failed",state.status)}}.dump();
+                    return Json{{"ok",false},{"project",original},
+                        {"error",SST::PythonBoundary::LegacyJobError(job,operation=="analyze" ? "analysis_failed" : operation=="fit" ? "fit_failed" : (operation=="walter" || operation=="integrate_saved_walter") ? "walter_failed" : "simulation_failed",state.status)}};
             } else throw std::runtime_error("Unknown CapLab operation");
-            response["draft"]=state.analysisDraft ? Json{{"base_project",Json::parse(project)},
+            if(legacy) response["draft"]=state.analysisDraft ? Json{{"base_project",original},
                 {"project",ProjectJson(*state.analysisDraft)}} : Json(nullptr);
-            response["workspace"]=state.WorkspaceJson();
+            if(legacy) response["workspace"]=(legacy ? state.WorkspaceJson() : Json(nullptr));
             response["selection"]=state.SelectionJson();
-            response.update(Json{{"ok",true},{"project",ProjectJson(state.Document().project)},{"error",nullptr}});
+            response["ok"]=true;response["error"]=nullptr;
+            if(legacy)response["project"]=ProjectJson(state.Document().project);
+            response["has_analysis_draft"]=state.analysisDraft.has_value();
+            response["has_source_draft"]=state.sourceDraft.has_value();
         } catch (const std::exception &e) {
+            if(SST::Threading::IsMainThread() && state.activeJob) {(void)jobs->RequestCancel(state.activeJob);(void)jobs->ResumeAllJobs();session.Wait();state.OnUpdate(0);}
             response={{"ok",false},{"error",{{"code","invalid_request"},{"message",e.what()}}}};
         }
-        return response.dump();
+        return response;
+}
+}
+NB_MODULE(sst_caplab, module)
+{
+    SST::PlotEditingPython::Bind<SST::Prototypes::CapLab::CapLabWorkflow>(module);
+    using namespace SST::Prototypes::CapLab;
+    Python::BindScientific(module);
+    namespace nb=nanobind;
+    nb::class_<SST::StructuredError>(module,"OperationError")
+        .def_ro("code",&SST::StructuredError::code).def_ro("message",&SST::StructuredError::userMessage)
+        .def_ro("details",&SST::StructuredError::technicalDetails).def_ro("suggestion",&SST::StructuredError::suggestion)
+        .def_ro("field_path",&SST::StructuredError::fieldPath).def_ro("job_id",&SST::StructuredError::jobId)
+        .def_prop_ro("category",[](const SST::StructuredError& e){return SST::ErrorCategoryName(e.category);})
+        .def_ro("retryable",&SST::StructuredError::retryable);
+    nb::class_<PythonCommandResult>(module,"CommandResult")
+        .def_ro("ok",&PythonCommandResult::ok).def_ro("error",&PythonCommandResult::error)
+        .def_prop_ro("details",[](const PythonCommandResult& r){return BufferPythonValue(r.details);});
+    nb::class_<AnalysisMeasurementData>(module,"Measurement")
+        .def_prop_ro("id",[](const AnalysisMeasurementData& m){return m.metadata.at("id").get<pl::Id>();})
+        .def_prop_ro("sample_id",[](const AnalysisMeasurementData& m){return m.metadata.at("sample_id").get<pl::Id>();})
+        .def_prop_ro("names",[](const AnalysisMeasurementData& m){return m.metadata.at("names").get<std::vector<std::string>>();})
+        .def_prop_ro("units",[](const AnalysisMeasurementData& m){return m.metadata.at("units").get<std::vector<std::string>>();})
+        .def_prop_ro("columns",[](const AnalysisMeasurementData& m){nb::list out;for(const auto& c:m.columns)out.append(Python::View(c));return out;})
+        .def_prop_ro("row_ids",[](const AnalysisMeasurementData& m){return m.rowIds?nb::cast(Python::View(m.rowIds)):nb::none();})
+        .def_prop_ro("metadata",[](const AnalysisMeasurementData& m){return BufferPythonValue(m.metadata);});
+    nb::class_<AnalysisResult>(module,"AnalysisResult")
+        .def_prop_ro("id",[](const AnalysisResult& r){return r.record.at("id").get<pl::Id>();})
+        .def_prop_ro("type",[](const AnalysisResult& r){return r.record.at("type").get<std::string>();})
+        .def_prop_ro("model",[](const AnalysisResult& r){return r.record.at("model").get<std::string>();})
+        .def_prop_ro("status",[](const AnalysisResult& r){return r.record.at("status").get<std::string>();})
+        .def_ro("inputs",&AnalysisResult::inputs)
+        .def_prop_ro("values",[](const AnalysisResult& r){return BufferPythonValue(r.record);})
+        .def("as_dict",[](const AnalysisResult& r){return PythonValue(r.record);});
+    nb::class_<ImportedMeasurement>(module,"ImportedMeasurement")
+        .def_prop_ro("metadata",[](const ImportedMeasurement& m){return BufferPythonValue(m.metadata);})
+        .def_prop_ro("columns",[](const ImportedMeasurement& m){nb::list out;for(const auto& c:m.columns)out.append(Python::View(c));return out;});
+    nb::class_<ImportedSample>(module,"ImportedSample")
+        .def_ro("name",&ImportedSample::name).def_ro("area_m2",&ImportedSample::areaM2).def_ro("measurements",&ImportedSample::measurements);
+    nb::class_<ImportData>(module,"ImportPreview")
+        .def_ro("bundle",&ImportData::bundle).def_ro("fully_validated",&ImportData::fullyValidated)
+        .def_ro("measurement",&ImportData::measurement).def_ro("samples",&ImportData::samples)
+        .def_prop_ro("metadata",[](const ImportData& p){return BufferPythonValue(p.metadata);});
+    nb::class_<SST::ImportPreviewItem<ImportData>>(module,"ImportSource")
+        .def_prop_ro("source_id",[](const SST::ImportPreviewItem<ImportData>& s){return s.source.path.Utf8();})
+        .def_prop_ro("root",[](const SST::ImportPreviewItem<ImportData>& s){return s.source.root.Utf8();})
+        .def_ro("preview",&SST::ImportPreviewItem<ImportData>::value).def_ro("error",&SST::ImportPreviewItem<ImportData>::error);
+    nb::class_<pl::ImportCellDiff>(module,"ImportCellDiff")
+        .def_ro("row",&pl::ImportCellDiff::row).def_ro("column",&pl::ImportCellDiff::column)
+        .def_ro("before",&pl::ImportCellDiff::before).def_ro("after",&pl::ImportCellDiff::after);
+    nb::class_<pl::ImportDiff>(module,"ImportDiff")
+        .def_ro("unchanged",&pl::ImportDiff::unchanged).def_ro("schema_changed",&pl::ImportDiff::schemaChanged)
+        .def_ro("grid_changed",&pl::ImportDiff::gridChanged).def_ro("local_edits",&pl::ImportDiff::localEdits)
+        .def_ro("metadata_changed",&pl::ImportDiff::metadataChanged).def_ro("can_apply",&pl::ImportDiff::canApply)
+        .def_ro("changed_cells",&pl::ImportDiff::changedCells).def_ro("cells",&pl::ImportDiff::cells);
+    nb::class_<ImportSourceDiff>(module,"SourceDiff")
+        .def_ro("measurement_id",&ImportSourceDiff::measurementId).def_ro("old_rows",&ImportSourceDiff::oldRows)
+        .def_ro("new_rows",&ImportSourceDiff::newRows).def_ro("source",&ImportSourceDiff::source)
+        .def_ro("names",&ImportSourceDiff::names).def_ro("units",&ImportSourceDiff::units)
+        .def_ro("old_sha256",&ImportSourceDiff::oldSha256).def_ro("new_sha256",&ImportSourceDiff::newSha256)
+        .def_ro("changes",&ImportSourceDiff::changes);
+    nb::class_<PythonSession>(module,"Session")
+        .def(nb::init<>())
+        .def_static("from_dict",[](nb::dict project){auto session=std::make_unique<PythonSession>();session->state.Document().project=ProjectFromJson(AnalysisValue(project));return session;})
+        .def("to_dict",[](const PythonSession& s){PythonSession::RequireMainThread();return PythonValue(ProjectJson(s.state.Document().project));})
+        .def("execute",[](PythonSession& s,nb::dict request){
+            const auto r=AnalysisValue(request);Json response;
+            {nb::gil_scoped_release release;response=ExecuteRequest(s,r);if(SST::Threading::IsMainThread())s.bus->ProcessQueue();}
+            return CommandResult(std::move(response));
+        })
+        .def("undo",&PythonSession::Undo)
+        .def("redo",&PythonSession::Redo)
+        .def("measurement",[](const PythonSession& s,pl::Id id){PythonSession::RequireMainThread();return AnalysisMeasurement(s.state.Document().project,id);})
+        .def("column",[](const PythonSession& s,pl::Id id){
+            PythonSession::RequireMainThread();const auto object=s.state.Document().project.engine->objects().at(id);
+            auto values=std::shared_ptr<const std::vector<double>>(object,&std::get<std::vector<double>>(std::get<pl::Column>(object->data).values));
+            return Python::View(std::move(values));
+        })
+        .def("analysis",[](const PythonSession& s,pl::Id id){
+            PythonSession::RequireMainThread();const auto& p=s.state.analysisDraft?*s.state.analysisDraft:s.state.Document().project;
+            for(const auto& record:p.analyses)if(record.at("id")==id) {AnalysisResult r;r.record=record;r.inputs=p.analysisInputs.at(id);return r;}
+            throw std::invalid_argument("Missing analysis result");
+        })
+        .def_prop_ro("analysis_ids",[](const PythonSession& s){PythonSession::RequireMainThread();const auto& p=s.state.analysisDraft?*s.state.analysisDraft:s.state.Document().project;std::vector<pl::Id> ids;for(const auto& a:p.analyses)ids.push_back(a.at("id"));return ids;})
+        .def_prop_ro("sources",[](const PythonSession& s){PythonSession::RequireMainThread();return s.state.sourcePreviews;})
+        .def_prop_ro("source_diff",[](const PythonSession& s)->std::optional<ImportSourceDiff>{PythonSession::RequireMainThread();if(!s.state.sourceDraft)return {};return s.state.sourceDiff;})
+        .def_prop_ro("project_ids",[](const PythonSession& s){PythonSession::RequireMainThread();std::vector<std::uint64_t> ids;for(const auto& d:s.state.workspace.projects)ids.push_back(d.handle);return ids;})
+        .def_prop_ro("project_id",[](const PythonSession& s){PythonSession::RequireMainThread();return s.state.workspace.active;})
+        .def_prop_ro("revision",[](const PythonSession& s){PythonSession::RequireMainThread();return s.state.Document().revision;});
+    module.def("project_from_preview", [](const std::string &preview, std::optional<double> temperature)
+    {
+        Project project;
+        const auto j = ImportDataFromJson(Json::parse(preview));
+        if (j.bundle) { BundleChange change(project,j); }
+        else { ImportChange change(project,j.measurement,temperature,CFTemplate{}); }
+        return Serialize(project);
+    });
+    module.def("project_from_preview_dict", [](nb::dict preview,std::optional<double> temperature) {
+        Project project;const auto imported=ImportDataFromJson(AnalysisValue(preview));
+        if(imported.bundle){BundleChange change(project,imported);}else{ImportChange change(project,imported.measurement,temperature,CFTemplate{});}
+        return PythonValue(ProjectJson(project));
+    });
+    module.def("cv_linear_fit", [](const std::vector<double> &x, const std::vector<double> &y) {
+        try {
+        const auto f=Python::FitCv(x,y).linear;
+        return Json{{"slope",f.slope},{"intercept",f.intercept},{"covariance",f.covariance},
+            {"dof",f.degreesOfFreedom},{"sum_squared_residuals",f.chiSquared}}.dump();
+        } catch(const std::invalid_argument& e){throw std::runtime_error(e.what());}
+    });
+    module.def("arrhenius_fit", [](const std::vector<double> &t, const std::vector<double> &rate, bool compat) {
+        try {
+        const auto fit=Python::FitArrhenius(t,rate,compat);const auto& f=fit.fit;const auto& l=f.linearFit;
+        return Json{{"E_a_eV",f.activationEnergyEv},{"prefactor",f.prefactor},{"slope",l.slope},{"intercept",l.intercept},
+            {"covariance",l.degreesOfFreedom ? Json(f.covariance) : Json(nullptr)},
+            {"linear_covariance",l.degreesOfFreedom ? Json(l.covariance) : Json(nullptr)},
+            {"dof",l.degreesOfFreedom},{"sum_squared_residuals",l.chiSquared},{"inverse_temperature_K",*fit.inverseTemperature},{"log_rate",*fit.logRate}}.dump();
+        } catch(const std::invalid_argument& e){throw std::runtime_error(e.what());}
+    });
+    module.def("walter_point", [](double omega, double t, double prefactor, double vb, double ef, double xd, double d, bool compat) {
+        try {
+            const auto p=sst::physics::walterPoint(omega,t,prefactor,vb,ef,xd,d,compat ? sst::physics::WalterModel::ProPhoCompat : sst::physics::WalterModel::LinearField1996);
+            return Json{{"energy_eV",p.energy_eV},{"field_factor_V_m_C",p.factor},{"density_cm3_eV",p.density_cm3_eV},{"quality","valid"}}.dump();
+        } catch (const std::domain_error &e) {
+            const double energy=sst::physics::k_B_over_q*t*(std::log(prefactor)+(compat ? 0 : 2*std::log(t))-std::log(omega));
+            return Json{{"energy_eV",energy},{"field_factor_V_m_C",nullptr},{"density_cm3_eV",nullptr},{"quality",e.what()}}.dump();
+        }
+    });
+    module.def("walter_integral", [](const std::vector<double> &e, const std::vector<std::optional<double>> &n, double lo, double hi, bool compat) {
+        std::vector<double> values; for (const auto &v : n) values.push_back(v.value_or(std::numeric_limits<double>::quiet_NaN()));
+        const auto r=sst::physics::integrateWalter(e,values,lo,hi,compat);
+        return Json{{"density_cm3",Nullable(r.density_cm3)},{"segments",r.segments},{"gaps",r.gaps},
+            {"range_eV",{lo,hi}},{"semantics",compat ? "ProPho-minus-trapz" : "ascending-clipped-trapezoids"}}.dump();
+    });
+    using Array=nanobind::ndarray<nanobind::numpy,const double,nanobind::ndim<1>,nanobind::c_contig,nanobind::device::cpu>;
+    module.def("walter_spectrum", [](Array omega, Array derivative, double t, double prefactor, double vb, double ef, double xd, bool compat) {
+        auto result=sst::physics::walterSpectrum({omega.data(),omega.size()},{derivative.data(),derivative.size()},
+            t,prefactor,vb,ef,xd,compat ? sst::physics::WalterModel::ProPhoCompat : sst::physics::WalterModel::LinearField1996);
+        auto out=WalterSpectrumPython(std::move(result));
+        for(const char* key:{"energy_eV","field_factor_V_m_C","density_cm3_eV"})out[key]=out[key].attr("copy")();
+        return out;
+    });
+    const auto walterMeasurement=[](Array omega, Array derivative, double t, double prefactor, double vb, double ef, double xd, bool compat,
+        std::array<double,2> energyRange, std::optional<std::array<double,2>> integrationRange) {
+        auto result=sst::physics::walterMeasurement({omega.data(),omega.size()},{derivative.data(),derivative.size()},
+            t,prefactor,vb,ef,xd,compat ? sst::physics::WalterModel::ProPhoCompat : sst::physics::WalterModel::LinearField1996,energyRange,integrationRange);
+        auto out=WalterSpectrumPython(std::move(result.spectrum));
+        out["selected_indices"]=Python::View(std::make_shared<const std::vector<std::size_t>>(std::move(result.selectedIndices)));
+        out["integral"]=WalterIntegralPython(result.integral,result.integrationRange_eV[0],result.integrationRange_eV[1],compat);
+        return out;
+    };
+    module.def("walter_measurement_values",walterMeasurement);
+    module.def("walter_measurement",[walterMeasurement](Array omega,Array derivative,double t,double prefactor,double vb,double ef,double xd,bool compat,
+        std::array<double,2> range,std::optional<std::array<double,2>> integration) {
+        auto out=walterMeasurement(omega,derivative,t,prefactor,vb,ef,xd,compat,range,integration);
+        for(const char* key:{"energy_eV","field_factor_V_m_C","density_cm3_eV"})out[key]=out[key].attr("copy")();
+        out["selected_indices"]=out["selected_indices"].attr("tolist")();return out;
+    });
+    module.def("walter_integral_values", [](Array energy, Array density, double lo, double hi, bool compat) {
+        const auto r=sst::physics::integrateWalter({energy.data(),energy.size()},{density.data(),density.size()},lo,hi,compat);
+        return WalterIntegralPython(r,lo,hi,compat);
+    });
+    module.def("compat_sigma", &sst::physics::proPhoCaptureCrossSection);
+    module.def("area_inverse_square", &sst::physics::areaInverseCapacitanceSquared);
+    module.def("capacitance_from_inverse_square", &sst::physics::capacitanceFromAreaInverseSquare);
+    const auto constants=[] {nb::dict out;out["q_C"]=sst::physics::q;out["eps0_F_m"]=sst::physics::eps0;
+        out["kappa_eV_K"]=sst::physics::k_B_over_q;out["k_B_J_K"]=sst::physics::k_B;out["source"]="CODATA 2022 / SI; SST-Physics constants.hpp";return out;};
+    module.def("constants_data",constants);
+    module.def("constants",[constants]{return AnalysisValue(constants()).dump();});
+    module.def("width", &sst::physics::depletionWidth);
+    module.def("cv_density", &sst::physics::cvDensity);
+    module.def("dlcp_density", &sst::physics::dlcpDensity);
+    module.def("fermi_energy", &sst::physics::bulkFermiEnergy);
+    module.def("measurement", [](const std::string &text, pl::Id id) { return MeasurementJson(AnalysisMeasurement(Parse(text),id)).dump(); });
+    module.def("edit_defect", [](const std::string &text, const std::string &edit) {
+        auto p=Parse(text); EditDefect(p,Json::parse(edit)); RefreshAnalyses(p); return Serialize(p);
+    });
+    module.def("refresh", [](const std::string &text) { auto p=Parse(text); RefreshAnalyses(p); return Serialize(p); });
+    const auto compatMaterial=[] {
+        std::ifstream stream(MaterialDataPath("caplab-propho-compat.json"));
+        if (!stream) throw std::runtime_error("Missing sourced material data file.");
+        Json data; stream >> data;
+        const auto &preset=data;
+        sst::physics::positiveCapacitanceInput(preset.at("eps_r").at("value").get<double>());
+        sst::physics::positiveCapacitanceInput(preset.at("N_ref_m3").at("value").get<double>());
+        return PythonValue(preset);
+    };
+    module.def("compat_material_data",compatMaterial);
+    module.def("compat_material",[compatMaterial]{return AnalysisValue(compatMaterial()).dump();});
+    const auto materials=[](double temperature) {
+        nb::list out;
+        sst::physics::MaterialLibrary library;
+        library.mergeProjectFile(MaterialDataPath());
+        for (const auto &m : library.list()) {
+            if (!m.eps_r) continue;
+            nb::dict value;value["name"]=m.name;value["eps_r"]=m.eps_r->value;value["eps_source"]=m.eps_r->source;
+            value["Nc300_cm3"]=m.Nc300?nb::cast(m.Nc300->value):nb::none();value["Nv300_cm3"]=m.Nv300?nb::cast(m.Nv300->value):nb::none();
+            value["Nc_m3"]=m.Nc300?nb::cast(m.Nc(temperature)*1e6):nb::none();value["Nv_m3"]=m.Nv300?nb::cast(m.Nv(temperature)*1e6):nb::none();
+            value["Nc_source"]=m.Nc300?nb::cast(m.Nc300->source):nb::none();value["Nv_source"]=m.Nv300?nb::cast(m.Nv300->source):nb::none();out.append(value);
+        }
+        return out;
+    };
+    module.def("materials_data",materials,nb::arg("temperature_K")=300.);
+    module.def("materials",[materials](double t){return AnalysisValue(materials(t)).dump();},nb::arg("temperature_K")=300.);
+    module.def("empty_project",[]{return Serialize(Project{});});
+    module.def("empty_project_dict",[]{return PythonValue(ProjectJson(Project{}));});
+    module.def("import_history",[](const std::string& project){return ImportHistoryAsPython(Parse(project));});
+    module.def("import_history_dict",[](nb::dict project){return ImportHistoryAsPython(ProjectFromJson(AnalysisValue(project)));});
+    module.def("execute", [](const std::string& project,const std::string& request) {
+        nanobind::gil_scoped_release release;
+        try {
+            const auto r=Json::parse(request);if(r.at("operation")=="cancel")return CancelRequest(r).dump();
+            PythonSession session;
+            const auto original=Json::parse(project);session.state.Document().project=ProjectFromJson(original);
+            return ExecuteRequest(session,r,&original).dump();
+        } catch(const std::exception& e) {return Json{{"ok",false},{"error",{{"code","invalid_request"},{"message",e.what()}}}}.dump();}
+    });
+    module.def("execute_dict", [](nanobind::dict project,nanobind::dict request) {
+        Json response;
+        try {
+            const auto r=AnalysisValue(request),original=AnalysisValue(project);
+            if(r.at("operation")=="cancel") {nanobind::gil_scoped_release release;response=CancelRequest(r);}
+            else {PythonSession session;session.state.Document().project=ProjectFromJson(original);
+                nanobind::gil_scoped_release release;response=ExecuteRequest(session,r,&original);}
+        } catch(const std::exception& e){response={{"ok",false},{"error",{{"code","invalid_request"},{"message",e.what()}}}};}
+        return PythonValue(response);
     });
     module.def("roundtrip", [](const std::string &text) { return Serialize(Parse(text)); });
 }
@@ -592,24 +777,25 @@ namespace SST::Prototypes::CapLab
             const auto local=executable.Value().parent_path().Join("python");
             const std::string root=FileSystem::Exists(local.Join("caplab").Native()) ? local.Utf8() : SST_PROTOTYPE_PYTHON_ROOT;
             if (!nb::cast<bool>(paths.attr("__contains__")(root))) paths.attr("insert")(0,root);
-            Json data=ProjectJson(project,false); data["measurement_data"]=Json::array();
-            for (const auto &m : project.measurements) data["measurement_data"].push_back(MeasurementJson(AnalysisMeasurement(project,m.at("id").get<pl::Id>())));
+            auto data=nb::cast<nb::dict>(BufferPythonValue(ProjectJson(project,false)));nb::list measurements;
+            for (const auto &m : project.measurements) measurements.append(MeasurementPython(AnalysisMeasurement(project,m.at("id").get<pl::Id>())));
             for (const auto &m : project.sweeps) {
-                auto measurement=MeasurementJson(AnalysisMeasurement(project,m.id));
-                measurement["provenance"]=SourceParameters(project,m.id);
+                auto measurement=MeasurementPython(AnalysisMeasurement(project,m.id));
+                measurement["provenance"]=nb::cast(SourceParameters(project,m.id));
                 for (const auto cid : project.engine->children(m.id)) if (cid!=m.frequency && cid!=m.capacitance && cid!=m.resistance) {
                     const auto &object=project.engine->object(cid);
                     if (const auto *column=std::get_if<pl::Column>(&object.data)) {
-                        measurement["names"].push_back(object.name); measurement["units"].push_back(column->units);
-                        measurement["columns"].push_back(std::get<std::vector<double>>(column->values));
+                        nb::borrow<nb::list>(measurement["names"]).append(nb::cast(object.name));nb::borrow<nb::list>(measurement["units"]).append(nb::cast(column->units));
+                        nb::borrow<nb::list>(measurement["columns"]).append(Python::View(std::shared_ptr<const std::vector<double>>(project.engine->objects().at(cid),&std::get<std::vector<double>>(column->values))));
                     }
                 }
-                data["measurement_data"].push_back(std::move(measurement));
+                measurements.append(measurement);
             }
+            data["measurement_data"]=measurements;
             std::function<bool()> cancel=[&] {return context.IsCancellationRequested();};
             if (!nb::cast<bool>(paths.attr("__contains__")(SST_PLOT_EXPORT_PYTHON_ROOT))) paths.attr("append")(SST_PLOT_EXPORT_PYTHON_ROOT);
-            const auto result=nb::module_::import_("caplab.exporter").attr("export_json")(data.dump(),path.Utf8(),cancel);
-            return Json::parse(nb::cast<std::string>(result));
+            const auto result=nb::module_::import_("caplab.exporter").attr("export_data")(data,path.Utf8(),cancel);
+            return AnalysisValue(result);
         } catch (const nb::python_error &e) {context.ThrowIfCancellationRequested(); throw std::runtime_error(e.what());}
 #else
         (void)project; (void)path; (void)context;
@@ -637,11 +823,7 @@ namespace SST::Prototypes::CapLab
             std::vector<std::pair<nb::object,AnalysisMeasurementData>> inputs;
             auto pythonMeasurement=[&](const AnalysisMeasurementData &m)->nb::object {
                 if(m.empty())return nb::none();
-                auto value=nb::cast<nb::dict>(PythonValue(m.metadata));nb::list columns;
-                if(m.sampleMetadata)value["sample_metadata"]=PythonValue(SampleMetadataJson(*m.sampleMetadata));
-                if(m.parserOptions)value["parser_options"]=PythonValue(ImportOptionsJson(*m.parserOptions));
-                for(const auto &c:m.columns)columns.append(nb::cast(*c));
-                value["columns"]=columns;if(m.rowIds)value["row_ids"]=nb::cast(*m.rowIds);
+                auto value=MeasurementPython(m);
                 inputs.emplace_back(value,m);return value;
             };
             const auto input=pythonMeasurement(measurement),width=pythonMeasurement(xd);
@@ -658,7 +840,7 @@ namespace SST::Prototypes::CapLab
             }
             const std::function<bool()> cancel = [&] { return context.IsCancellationRequested(); };
             const std::function<void(double)> progress = [&](double v) { context.SetProgress(float(v),1); };
-            const auto value=nb::cast<nb::dict>(nb::module_::import_("caplab.analysis").attr("analyze")(input,settings,width,cancel,progress));
+            const auto value=nb::cast<nb::dict>(nb::module_::import_("caplab.analysis").attr("analyze_data")(input,settings,width,cancel,progress));
             AnalysisResult result;
             result.record=Json::object();
             for(const auto &[key,v]:value) {
@@ -676,7 +858,10 @@ namespace SST::Prototypes::CapLab
                 if(found==inputs.end())throw std::runtime_error("Analysis returned an unknown input snapshot");
                 result.inputs.push_back(found->second);
             }
-            auto values=[](nb::handle list) {std::vector<double> out;for(auto v:nb::borrow<nb::iterable>(list))out.push_back(v.is_none()?std::numeric_limits<double>::quiet_NaN():nb::cast<double>(v));return out;};
+            auto values=[](nb::handle list) {
+                if(nb::isinstance<nb::ndarray<nb::ro>>(list)){const auto array=nb::cast<Python::Array>(list);return std::vector<double>(array.data(),array.data()+array.size());}
+                std::vector<double> out;for(auto v:nb::borrow<nb::iterable>(list))out.push_back(v.is_none()?std::numeric_limits<double>::quiet_NaN():nb::cast<double>(v));return out;
+            };
             for(auto item:nb::borrow<nb::iterable>(value["plots"])) {
                 const auto plot=nb::borrow<nb::dict>(item);AnalysisPlotData p;
                 p.name=nb::cast<std::string>(plot["name"]);p.xLabel=nb::cast<std::string>(plot["x_label"]);p.yLabel=nb::cast<std::string>(plot["y_label"]);

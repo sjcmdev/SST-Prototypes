@@ -5,8 +5,25 @@
 #include "Domain/CapLabSourceOperations.hpp"
 #include "sst/plotlab/host/GraphExportUi.hpp"
 #include "IO/ImportGroupsJson.hpp"
+#include "IO/PythonSession.hpp"
 
 namespace SST::Prototypes::CapLab {
+TEST(CapLabTypedBoundary, LiveHistoryDeliversQueuedDocumentEvents) {
+    Threading::SetMainThread();PythonSession session;session.state.Document().project=FixtureProject();
+    int delivered=0;auto listener=session.bus->Subscribe<DocumentChanged>([&](const auto&){++delivered;});
+    CommandContext edit;edit.Set("edit",Json{{"action","rename_sample"},{"sample_id",session.state.Document().project.samples.front().id},{"name","Live history"}});
+    ASSERT_TRUE(session.commands->Execute(CommandID{"caplab.tree"},std::move(edit)));
+    EXPECT_EQ(delivered,0);
+    ASSERT_TRUE(session.Undo());EXPECT_EQ(delivered,2);
+    ASSERT_TRUE(session.Redo());EXPECT_EQ(delivered,3);
+}
+TEST(CapLabTypedBoundary, EngineFileDomUsesTheSameCodecAndValidation) {
+    const auto project=FixtureProject();const auto encoded=project.engine->toJsonValue();
+    EXPECT_EQ(pl::Project::fromJsonValue(encoded).toJsonValue(),encoded);
+    EXPECT_EQ(ProjectFromJson(ProjectJson(project)).engine->toJsonValue(),encoded);
+    auto invalid=encoded;invalid["version"]=pl::Project::formatVersion+1;
+    EXPECT_THROW(pl::Project::fromJsonValue(invalid),std::runtime_error);
+}
 TEST(CapLabTypedBoundary, ConfirmedPhysicalMetadataMustBeNumericBeforeGrouping) {
     auto profile=Json{{"schema_version",2},{"index_base",0},{"name","Physical metadata"},
         {"variables",Json::array({{{"id","user.temperature"},{"field","temperature_K"},{"token",1},

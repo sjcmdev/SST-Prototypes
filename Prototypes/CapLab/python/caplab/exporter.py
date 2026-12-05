@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import math
+import numpy as np
 
 
 def cells(value, path=""):
@@ -11,10 +13,16 @@ def cells(value, path=""):
     if isinstance(value, dict) and value:
         for key, child in value.items():
             yield from cells(child, path+"/"+key.replace("~", "~0").replace("/", "~1"))
-    elif isinstance(value, list) and value:
+    elif isinstance(value, (list, np.ndarray)) and len(value):
         for i, child in enumerate(value):
             yield from cells(child, path+"/"+str(i))
     else:
+        if isinstance(value, np.generic):
+            value = value.item()
+        if isinstance(value, float) and not math.isfinite(value):
+            value = None  # Native nullable numeric buffers use NaN for missing cells.
+        if isinstance(value, np.ndarray):
+            value = []
         yield path, json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
@@ -37,15 +45,15 @@ def lab_results(data):
                     str(sample_id) if sample_id is not None else "", samples.get(sample_id, "")]
         def record(values, section, index=""):
             for key, value in values.items():
-                if key in units and not isinstance(value, (dict, list)):
+                if key in units and not isinstance(value, (dict, list, np.ndarray)):
                     rows.append(identity + [section, str(index), key, value, units[key]])
             if "prefactor" in values:
                 rows.append(identity + [section, str(index), "prefactor", values["prefactor"], values["prefactor_unit"]])
             for i, value in enumerate(values.get("coefficients", [])):
                 rows.append(identity + [section, str(index), "C"+str(i), value, values["coefficient_units"][i]])
-            arrays = {k: v for k, v in values.items() if k in units and isinstance(v, list)}
+            arrays = {k: v for k, v in values.items() if k in units and isinstance(v, (list, np.ndarray))}
             for key, values_list in arrays.items():
-                ids = values.get("row_ids", list(range(1, len(values_list)+1)))
+                ids = values.get("row_ids", range(1, len(values_list)+1))
                 for i, (row_id, value) in enumerate(zip(ids, values_list)):
                     quality = values.get("quality", [])
                     # Null values remain blank; status/quality never turns an invalid result into zero.
@@ -65,13 +73,12 @@ def lab_results(data):
             rows.append(identity + ["parameters", value["element"]+"."+value["field"], "fitted", value["fitted"], value["unit"]])
     return rows
 
-def export_json(data_json, destination, cancelled=lambda: False):
+def export_data(data, destination, cancelled=lambda: False):
     """CSV/XLSX include values, explicit-unit field names, models and full provenance.
 
     CSV uses JSON-pointer/value_json rows. XLSX adds normal measurement tables
     with names/units and stable row IDs; Metadata contains the same lossless rows.
     """
-    data = json.loads(data_json)
     path = Path(destination)
     format = path.suffix.lower()
     if format not in (".csv", ".xlsx"):
@@ -126,6 +133,10 @@ def export_json(data_json, destination, cancelled=lambda: False):
                             raise RuntimeError("Export cancelled")
                         node = SubElement(body, "row")
                         for value in row:
+                            if isinstance(value, np.generic):
+                                value = value.item()
+                            if isinstance(value, float) and not math.isfinite(value):
+                                value = None
                             cell = SubElement(node, "c")
                             if value is None:
                                 continue
@@ -163,5 +174,10 @@ def export_json(data_json, destination, cancelled=lambda: False):
             os.unlink(result_temporary)
         if os.path.exists(temporary):
             os.unlink(temporary)
-    return json.dumps(dict(format=format[1:], path=str(path), metadata_rows=len(rows), result_rows=len(results)-1,
-                           results_path=str(readable) if readable is not None else str(path)+"#Results"))
+    return dict(format=format[1:], path=str(path), metadata_rows=len(rows), result_rows=len(results)-1,
+                           results_path=str(readable) if readable is not None else str(path)+"#Results")
+
+
+def export_json(data_json, destination, cancelled=lambda: False):
+    """Legacy interchange adapter over the same file exporter."""
+    return json.dumps(export_data(json.loads(data_json), destination, cancelled))
