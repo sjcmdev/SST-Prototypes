@@ -31,7 +31,7 @@ def test_arbitrary_metadata_and_recorded_header_decision(tmp_path):
                    resolutions=[dict(path=str(source), field="temperature_K", rule="caplab.header/header", reason="Instrument header reviewed")])
     accepted = execute(before, dict(operation="import", path=str(source), options=options, measurement_profile=profile))
     assert accepted["ok"], accepted
-    metadata = [field for obj in accepted["project"]["engine"]["objects"] for field in obj.get("importMetadata", [])]
+    metadata = [field for obj in accepted["project"]["engine"]["objects"] for field in obj.get("tags", [])]
     assert any(field["name"] == "arbitrary_operator_key" and field["value"] == "sample" for field in metadata)
     assert any(field["name"] == "temperature_K" and field["value"] == 280 and field["resolution"] == "Instrument header reviewed" for field in metadata)
 

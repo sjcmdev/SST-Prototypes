@@ -15,8 +15,9 @@ TEST(CapLabProject, OpensPlmrg1SavedProjectWithoutLosingUnknownMetadataOrProfile
     EXPECT_EQ(std::get<std::string>(p.samples[0].metadata.at("arbitrary_owner_key").value),"plmrg1 preserved");
     ASSERT_TRUE(p.importProfiles.contains("Owner baseline"));
     EXPECT_EQ(std::get<std::string>(p.importProfiles.at("Owner baseline").options.extensions.at("custom_owner_option").value),"keep");
-    const auto saved=Serialize(p);EXPECT_EQ(Json::parse(saved),Json::parse(original));
-    EXPECT_EQ(Json::parse(Serialize(Parse(saved))),Json::parse(original));
+    auto expected=Json::parse(original);expected["engine"]["version"]=pl::Project::formatVersion;
+    const auto saved=Serialize(p);EXPECT_EQ(Json::parse(saved),expected);
+    EXPECT_EQ(Json::parse(Serialize(Parse(saved))),expected);
     std::ifstream unchanged(path);EXPECT_EQ(std::string((std::istreambuf_iterator<char>(unchanged)),{}),original);
 }
 TEST(CapLabProject, PFSI2AndRoundtripPreserveAllDataAndIDs) {
