@@ -178,3 +178,6 @@ project "PlotLab"
 
 project "PlotLab"
     postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/../SST-Libraries/PlotLab-Host/python/sst_plot_export" "%{cfg.targetdir}/python/sst_plot_export"' }
+
+project "PlotLabTests"
+    files { _SST_ROOT .. "/Prototypes/PlotLab/src/GraphRangeUi.cpp" }

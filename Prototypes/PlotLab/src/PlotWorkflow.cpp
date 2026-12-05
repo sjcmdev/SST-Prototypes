@@ -1,5 +1,6 @@
 #include "PlotWorkflow.hpp"
 #include "PlotLabExport.hpp"
+#include "WorksheetPython.hpp"
 #include <sst/plotlab/host/PlotExport.hpp>
 #include <sst/plotlab/host/PlotRaster.hpp>
 #include "Core/Threading/ThreadAffinity.hpp"
@@ -8,6 +9,38 @@
 #include <thread>
 
 namespace SST::Prototypes::PlotLab {
+void PlotWorkflow::SetRange(pl::Id layer,pl::GraphRange range,std::uint64_t gesture,bool record) {
+    if(!range.id)range.id=doc.project->reserveId();
+    doc.Execute(pl::setGraphRange(*doc.project,layer,range),gesture,layer);
+    rangeLayer=layer;rangeId=range.id;
+    if(record) {
+        std::string curves="[";for(auto id:range.curves){if(curves.size()>1)curves+=", ";curves+=std::to_string(id);}curves+="]";
+        doc.RecordPython("project.by_id("+std::to_string(layer)+").set_range(range_id="+std::to_string(range.id)+", name="+PythonString(range.name)+", x_range_x_units=("+pl::fullPrecision(range.lower)+", "+pl::fullPrecision(range.upper)+"), curve_ids="+curves+", row_from="+std::to_string(range.rowFrom)+", row_to="+std::to_string(range.rowTo)+", visible="+(range.visible?"True":"False")+", quick_fit="+(range.linearFit?"True":"False")+", axis_scale="+(range.linearFit && range.linearFit->axisScale?"True":"False")+", log_x="+(range.linearFit && range.linearFit->logX?"True":"False")+", log_y="+(range.linearFit && range.linearFit->logY?"True":"False")+")");
+    }
+}
+JobId PlotWorkflow::RunRange(pl::Id layer,pl::Id id,bool save) {
+    const auto& range=pl::graphRange(*doc.project,layer,id);
+    std::vector<std::pair<std::string,pl::AnalysisRecipe>> recipes;
+    const auto prefix=save?"quick-save-"+std::to_string(doc.project->reserveId()):"range-live-"+std::to_string(id);
+    for(auto curve:range.curves){auto key=prefix+"-"+std::to_string(curve);recipes.emplace_back(key,pl::graphRangeRecipe(*doc.project,layer,id,curve,key));}
+    auto job=rangeAnalysis.SubmitBatch(std::move(recipes),{},!save);
+    if(rangeLayer!=layer || rangeId!=id)rangePreview.reset();
+    if(save)doc.RecordPython("next(r for r in project.by_id("+std::to_string(layer)+").ranges if r.id == "+std::to_string(id)+").fit(save=True)");
+    rangeLayer=layer;rangeId=id;rangeSaving=save;return job;
+}
+const AnalysisStatus& PlotWorkflow::PollRange() {
+    const auto& status=rangeAnalysis.Poll();
+    if(status.stage==AnalysisStage::PreviewReady) {
+        rangePreview=status.preview;
+        if(rangeSaving){rangeAnalysis.Accept();rangeSaving=false;}
+    }
+    if(status.stage==AnalysisStage::Failed || status.stage==AnalysisStage::Stale || status.stage==AnalysisStage::Cancelled)rangeSaving=false;
+    return rangeAnalysis.Status();
+}
+void PlotWorkflow::OpenRangeAnalysis(pl::Id layer,pl::Id id,pl::Id curve) {
+    auto recipe=pl::graphRangeRecipe(*doc.project,layer,id,curve,"range-analysis-"+std::to_string(doc.project->reserveId()));
+    panel.SetRecipe(std::move(recipe));panel.open=true;doc.workflowDirty=true;
+}
 plot::PlotViewState CapturePublicationView(const plot::PlotViewState& v) {
     // Only publication state crosses to a worker; contour/axis caches can contain large source-derived arrays.
     return plot::CapturePlotView(v);
@@ -78,7 +111,7 @@ BatchPlotPreview PreviewBatchPlot(const pl::Project& source,const pl::BatchPlotP
     const auto graph=NewGraph(*project,ids);
     return {std::move(project),graph};
 }
-PlotWorkflow::PlotWorkflow(Document& d,Ref<JobSystem> pool):analysis(d,pool),panel(analysis),doc(d),jobs(std::move(pool)) {
+PlotWorkflow::PlotWorkflow(Document& d,Ref<JobSystem> pool):analysis(d,pool),panel(analysis),rangeAnalysis(d,pool),doc(d),jobs(std::move(pool)) {
     panel.SetRecipe(doc.workflowState.recipe);panel.open=doc.workflowState.analysisOpen;
     panel.previewView=doc.workflowState.previewView;panel.residualView=doc.workflowState.residualView;
     if(!doc.commands->HasCommand(CommandID{"plotlab.export.file"})) {

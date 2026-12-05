@@ -218,6 +218,16 @@ class Graph(GraphObject):
 
 
 class Layer(GraphObject):
+    def set_range(self, *, range_id: int = 0, **settings: object) -> GraphRange:
+        """Store final range settings; x_range_x_units uses source X units, rows are zero-based."""
+        result = checked(self._project._native.set_graph_range, self.id, dict(range_id=range_id, **settings))
+        return GraphRange(self, result['result']['range_id'])
+
+    @property
+    def ranges(self) -> list[GraphRange]:
+        values = checked(self._project._native.graph_ranges, self.id)['result']
+        return [GraphRange(self, value['range_id']) for value in values]
+
     @property
     def curves(self) -> Curves:
         return Curves(self)
@@ -402,3 +412,31 @@ class Legend:
     @text.setter
     def text(self, value: str) -> None:
         self._edit(text=value)
+
+
+class GraphRange:
+    """A persistent graph range shared by graph tools. No mouse events are recorded."""
+    def __init__(self, layer: Layer, range_id: int):
+        self.layer, self.id = layer, range_id
+
+    @property
+    def settings(self) -> dict:
+        ranges = checked(self.layer._project._native.graph_ranges, self.layer.id)['result']
+        for value in ranges:
+            if value['range_id'] == self.id:
+                return dict(value)
+        raise PlotLabError('Unknown graph range ID', 'invalid_input')
+
+    def update(self, **settings: object) -> GraphRange:
+        return self.layer.set_range(range_id=self.id, **settings)
+
+    def fit(self, *, save: bool = False) -> dict:
+        """Run the same Core command/job as Quick Fit; save recomputes an independent report."""
+        status = checked(self.layer._project._native.quick_fit_range, self.layer.id, self.id, save, True)['result']
+        if status.stage in ('failed', 'stale', 'cancelled'):
+            raise PlotLabError(status.message, status.error)
+        return dict(stage=status.stage, job_id=status.job_id, exact=status.exact,
+                    items=list(status.items), worksheet_ids=list(status.worksheet_ids))
+
+    def remove(self) -> None:
+        checked(self.layer._project._native.remove_graph_range, self.layer.id, self.id)

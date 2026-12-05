@@ -49,10 +49,12 @@ AnalysisSource CaptureAnalysisSource(const pl::Project& project,const pl::Analys
         }
     }
     source.excluded.resize(sheet.rows.size());
+    const pl::Plot* curve=recipe.graphCurve?&std::get<pl::Plot>(project.object(recipe.graphCurve).data):nullptr;
+    if(curve && (curve->worksheet!=recipe.worksheet || curve->x!=recipe.xColumn || curve->y!=recipe.yColumn))throw std::invalid_argument("Graph curve sources changed");
     std::set<std::size_t> visible;
     if(recipe.excludeFiltered && !sheet.filters.empty())visible.insert(sheet.visibleRows.begin(),sheet.visibleRows.end());
     for(std::size_t i=0;i<sheet.rows.size();++i) {
-        const auto row=sheet.rows[i];source.excluded[i]=sheet.masks.contains(row) || Column(source.x).masks.contains(row) ||
+        const auto row=sheet.rows[i];source.excluded[i]=(curve && !curve->mask.empty() && curve->mask.at(i)) || sheet.masks.contains(row) || Column(source.x).masks.contains(row) ||
             Column(source.y).masks.contains(row) || (source.sigma && Column(source.sigma).masks.contains(row)) ||
             (recipe.excludeFiltered && !sheet.filters.empty() && !visible.contains(i));
     }
@@ -179,6 +181,8 @@ void AnalysisController::UpdateReports() {
                 if(old.name=="Objective" || old.name=="Global objective")value=r.objective;if(old.name=="R squared")value=r.rSquared;
                 if(old.name=="Degrees of freedom" || old.name=="Global degrees of freedom")value=r.degreesOfFreedom;
                 if(old.name=="Used points")value=static_cast<double>(r.usedPoints);if(old.name=="Excluded points")value=static_cast<double>(r.excludedPoints);
+                if(old.name=="Skipped points (masks/gaps)")value=static_cast<double>(r.skippedPoints);
+                if(old.name=="X-intercept (fit coordinates)")value=pl::linearXIntercept(r).value_or(std::numeric_limits<double>::quiet_NaN());
                 if(value){auto updated=old;std::get<pl::Column>(updated.data).values=std::vector<double>{*value};updates.push_back(std::move(updated));}
             }
         }
