@@ -8,6 +8,7 @@ namespace SST::GuiTests {
 // Register tests against the real application after its normal setup has completed.
 int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
         const std::function<void(ImGuiTestEngine*, Application&)>& registerTests);
+void RegisterAppearanceTest(ImGuiTestEngine*, Application&, const char* suite);
 void PostSwap();
 void FatalError(const char* message);
 const std::filesystem::path& EvidenceDirectory();
