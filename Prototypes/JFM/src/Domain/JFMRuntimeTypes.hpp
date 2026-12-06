@@ -28,6 +28,8 @@ struct JFMRuntimeRun {
     std::vector<double> starts;
     double projectedGradient = std::numeric_limits<double>::quiet_NaN();
     std::string buildHash, toolchain;
+    std::string backend = "cpu-vm", fallbackReason;
+    double gpuCompileMs = 0, gpuRunMs = 0;
     int iterationLimit = 0, samples = 0;
     std::shared_ptr<const JFMMonteCarloResult> population;
     std::string populationFile;

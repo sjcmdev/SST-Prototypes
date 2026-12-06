@@ -83,7 +83,8 @@ void WriteJFMRuntimeProject(YAML::Node& root,const JFMProject& project) {
         n["characteristic_id"]=run.characteristicId;
         n["objective"]=int(run.objective);n["noise"]=int(run.noise);n["acceptance_version"]=1;n["solver_version"]="policy425/runtime-v1";
         n["input_fingerprint"]=run.inputFingerprint;n["row_ids"]=run.rowIds;n["starts"]=run.starts;
-        n["build_sha256"]=run.buildHash;n["toolchain"]=run.toolchain;n["backend"]="cpu-vm";n["fp"]="fp64/strict";n["rng_version"]=2;n["ad_version"]=1;
+        n["build_sha256"]=run.buildHash;n["toolchain"]=run.toolchain;n["backend"]=run.backend;n["fp"]="fp64/strict";n["rng_version"]=2;n["ad_version"]=1;
+        n["fallback_reason"]=run.fallbackReason;n["gpu_compile_ms"]=run.gpuCompileMs;n["gpu_run_ms"]=run.gpuRunMs;
         n["projected_gradient"]=run.projectedGradient;n["iteration_limit"]=run.iterationLimit;n["samples"]=run.samples;
         n["parameters"]=YAML::Node(YAML::NodeType::Sequence);for(double p:run.parameters)n["parameters"].push_back(p);
         n["chi_squared"]=run.chiSquared;n["iterations"]=run.iterations;
@@ -151,7 +152,10 @@ void ReadJFMRuntimeProject(const YAML::Node& root,JFMProject& project) {
         r.objective=enumeration<ObjectiveMode>(n["objective"],2);r.noise=enumeration<NoiseAssumption>(n["noise"],3);
         r.inputFingerprint=n["input_fingerprint"].as<std::uint64_t>();bounded(n["row_ids"],Limits::points);bounded(n["starts"],Limits::parameters);
         r.rowIds=n["row_ids"].as<std::vector<std::uint64_t>>();r.starts=n["starts"].as<std::vector<double>>();
-        if(n["backend"].as<std::string>()!="cpu-vm"||n["fp"].as<std::string>()!="fp64/strict"||n["rng_version"].as<int>()!=2||n["ad_version"].as<int>()!=1)throw std::runtime_error("unknown runtime execution version");
+        r.backend=n["backend"].as<std::string>();r.fallbackReason=n["fallback_reason"].as<std::string>("");
+        r.gpuCompileMs=n["gpu_compile_ms"].as<double>(0);r.gpuRunMs=n["gpu_run_ms"].as<double>(0);
+        if(r.fallbackReason.size()>16384||!std::isfinite(r.gpuCompileMs)||r.gpuCompileMs<0||!std::isfinite(r.gpuRunMs)||r.gpuRunMs<0)throw std::runtime_error("invalid runtime backend diagnostics");
+        if((r.backend!="cpu-vm"&&r.backend!="nvrtc-fp64-v1")||n["fp"].as<std::string>()!="fp64/strict"||n["rng_version"].as<int>()!=2||n["ad_version"].as<int>()!=1)throw std::runtime_error("unknown runtime execution version");
         r.buildHash=n["build_sha256"].as<std::string>();r.toolchain=n["toolchain"].as<std::string>();r.projectedGradient=n["projected_gradient"].as<double>();
         r.iterationLimit=n["iteration_limit"].as<int>();r.samples=n["samples"].as<int>();
         bounded(n["parameters"],Limits::parameters);for(const auto& p:n["parameters"])r.parameters.push_back(p.as<double>());

@@ -218,6 +218,7 @@ void RegisterJFMModelTests(ImGuiTestEngine* engine,Application& app) {
         ctx->ItemClick("Fit model");auto& s=f->docs->Session(f->project);f->Wait(ctx,[&]{return bool(s.result);});
         if(ctx->IsError())return;
         const auto run=s.result->fit.id;const auto revision=s.result->fit.revision;
+        IM_CHECK_EQ(s.result->fit.backend,std::string("nvrtc-fp64-v1"));
         GuiTests::RunOnMainThread(ctx,[&]{auto draft=*s.draft;draft.layout.push_back({NodeId(1),15,25});IM_CHECK(f->docs->Edit({f->project,draft}).HasValue());});
         const auto compileJob=s.compileJob;ctx->Yield(5);IM_CHECK_EQ(s.compileJob,compileJob);
         f->Text(ctx,"V / R - Iph + 1e-4[A]");f->Ready(ctx);

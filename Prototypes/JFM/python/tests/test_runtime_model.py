@@ -4,7 +4,6 @@ import numpy as np
 import pytest
 import sst_jfm as native
 
-
 def request(samples=0):
     definition = native.runtime_jfm_definition(4)  # Drobiazg SD0Iph, unchanged.
     parameters = definition.parameters
@@ -67,3 +66,20 @@ def test_starts_array_survives_request_mutation():
     original = starts.copy()
     r.starts = np.zeros_like(starts)
     np.testing.assert_array_equal(starts, original)
+
+
+def test_gpu_typed_job_parity_provenance_and_fallback():
+    r = request(96)
+    cpu = native.runtime_submit_native(r).wait()
+    r.prefer_gpu = True
+    gpu = native.runtime_submit_native(r).wait()
+    assert gpu.fit.backend == 'nvrtc-fp64-v1', gpu.fit.fallback_reason
+    np.testing.assert_allclose(gpu.fit.parameters, cpu.fit.parameters, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(gpu.monte_carlo.parameters, cpu.monte_carlo.parameters, rtol=1e-9, atol=1e-12)
+    assert gpu.fit.revision == cpu.fit.revision == 9
+    assert gpu.monte_carlo.sample(0).used_gpu
+    assert gpu.fit.gpu_compile_ms >= 0 and gpu.fit.gpu_run_ms > 0
+    r.iterations, r.samples = 1001, 0
+    fallback = native.runtime_submit_native(r).wait()
+    assert fallback.fit.backend == 'cpu-vm'
+    assert 'watchdog budget' in fallback.fit.fallback_reason

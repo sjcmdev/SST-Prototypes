@@ -60,15 +60,17 @@ struct JFMModelEdit {
     std::uint64_t gesture = 0;
 };
 // Shared by both authoring views. Tick also runs while their panels are hidden.
+class JFMUserSettingsStore;
 class JFMModelDocuments final {
     Ref<JFMWorkspaceStore> store;
     Ref<JobSystem> jobs;
     Ref<CommandRegistry> commands;
+    Ref<JFMUserSettingsStore> settings;
     std::map<ProjectHandle, JFMModelSession> sessions;
     std::uint64_t nextGesture = 0;
     void Schedule(ProjectHandle, JFMModelSession&, bool compile);
 public:
-    JFMModelDocuments(Ref<JFMWorkspaceStore>, Ref<JobSystem>, Ref<CommandRegistry>);
+    JFMModelDocuments(Ref<JFMWorkspaceStore>, Ref<JobSystem>, Ref<CommandRegistry>, Ref<JFMUserSettingsStore> = {});
     ~JFMModelDocuments();
     void OnUpdate(float);
     JFMModelSession& Session(ProjectHandle);

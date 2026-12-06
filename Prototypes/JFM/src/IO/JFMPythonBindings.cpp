@@ -979,6 +979,7 @@ NB_MODULE(sst_jfm, module)
     nb::class_<JFMRuntimeFitRequest>(module,"RuntimeFitRequest").def(nb::init<>()).def_rw("model",&JFMRuntimeFitRequest::revision)
         .def_rw("data",&JFMRuntimeFitRequest::data).def_rw("run_id",&JFMRuntimeFitRequest::runId).def_rw("objective",&JFMRuntimeFitRequest::objective)
         .def_rw("noise",&JFMRuntimeFitRequest::noise).def_rw("iterations",&JFMRuntimeFitRequest::iterations).def_rw("samples",&JFMRuntimeFitRequest::samples)
+        .def_rw("prefer_gpu",&JFMRuntimeFitRequest::preferGpu)
         .def_rw("seed",&JFMRuntimeFitRequest::seed).def_prop_rw("starts",[](const JFMRuntimeFitRequest&r){
             // The request is mutable; an array must survive replacing its starts.
             auto* values=new std::vector<double>(r.starts);
@@ -986,6 +987,8 @@ NB_MODULE(sst_jfm, module)
         },
             [](JFMRuntimeFitRequest&r,nb::handle a){r.starts=pyNumbers(a);});
     nb::class_<JFMRuntimeRun>(module,"RuntimeRun").def_ro("run_id",&JFMRuntimeRun::id).def_ro("model_id",&JFMRuntimeRun::modelId)
+        .def_ro("backend",&JFMRuntimeRun::backend).def_ro("fallback_reason",&JFMRuntimeRun::fallbackReason)
+        .def_ro("gpu_compile_ms",&JFMRuntimeRun::gpuCompileMs).def_ro("gpu_run_ms",&JFMRuntimeRun::gpuRunMs)
         .def_ro("revision",&JFMRuntimeRun::revision).def_ro("acceptance",&JFMRuntimeRun::acceptance).def_ro("chi_squared",&JFMRuntimeRun::chiSquared)
         .def_prop_ro("parameters",[](const JFMRuntimeRun&r){return pyArray(r.parameters,nb::cast(&r,nb::rv_policy::reference));});
     nb::class_<JFMRuntimeResult>(module,"RuntimeResult").def_ro("fit",&JFMRuntimeResult::fit).def_ro("monte_carlo",&JFMRuntimeResult::monteCarlo)

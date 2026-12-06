@@ -1,4 +1,5 @@
 #include "Analysis/JFMRuntimeFit.hpp"
+#include "Analysis/JFMRuntimeGpu.hpp"
 #include "Analysis/JFMMonteCarloStatistics.hpp"
 #include "Analysis/Solver/solver/lm_policy425.hpp"
 #include "Core/JobSystem/JobContext.hpp"
@@ -106,9 +107,9 @@ void validate(const JFMRuntimeFitRequest& r) {
     for(double x:r.data->sigma)if(!(x>0)||!std::isfinite(x))throw ModelError(ErrorCode::Domain,{},"sigma must be finite and positive");
     if(r.samples && r.data->sigma.empty()&&r.noise!=NoiseAssumption::Deterministic)throw ModelError(ErrorCode::Domain,{},"MC requires explicit fixed sigma");
 }
-JFMRuntimeRun fit(Objective425& o,const GpuParamLayout& l) {
+JFMRuntimeRun fit(Objective425& o,const GpuParamLayout& l,const lm::Result* gpu=nullptr) {
     double start[8]{};for(std::size_t c=0;c<o.free.size();++c)start[c]=o.request.starts[o.indices[c]];
-    const auto solved=lm::fit_variant<ObjectiveRef,false>(GpuModelType::SD0,l,start,nullptr,nullptr,static_cast<int>(o.measured.size()),o.request.iterations,{&o});
+    const auto solved=gpu?*gpu:lm::fit_variant<ObjectiveRef,false>(GpuModelType::SD0,l,start,nullptr,nullptr,static_cast<int>(o.measured.size()),o.request.iterations,{&o});
     if(o.cancelled())throw ModelError(ErrorCode::Cancelled,{},"runtime fit cancelled");
     double h[64],g[8];const double chi=o(GpuModelType::SD0,l,solved.p,nullptr,nullptr,0,h,g,true,true);
     if(o.cancelled())throw ModelError(ErrorCode::Cancelled,{},"runtime fit cancelled before assessment");
@@ -134,12 +135,23 @@ std::uint64_t JFMRuntimeInputFingerprint(const JFMRuntimeData& data) {
 std::shared_ptr<const JFMRuntimeResult> RunJFMRuntime(const JFMRuntimeFitRequest& r,JobContext* context,std::stop_token stop) {
     validate(r);Objective425 o(r,context,stop);
     GpuParamLayout l;l.n_free=static_cast<int>(o.free.size());l.n_total=l.n_free;l.dof=static_cast<int>(o.measured.size())-l.n_free;
-    l.objective=r.objective==ObjectiveMode::LogLegacyV1?JfmObjective::LogLegacy:JfmObjective::SignedSigma;
+    l.objective=r.objective==ObjectiveMode::LogLegacyV1?JfmObjective::LogLegacy:r.objective==ObjectiveMode::IscShiftV1?JfmObjective::IscShift:JfmObjective::SignedSigma;
     for(int c=0;c<l.n_free;++c) {
         const auto& p=o.model.parameters()[o.indices[c]];l.free_to_total[c]=c;
         l.fixed_values[c]=r.starts[o.indices[c]];l.min_bounds[c]=p.lower;l.max_bounds[c]=p.upper;
     }
-    auto out=std::make_shared<JFMRuntimeResult>();out->fit=fit(o,l);
+    l.shift=o.shift;
+    JFMRuntimeGpuCompilation compilation;std::optional<JFMRuntimeGpuBatch> gpu;
+    if(r.preferGpu) {
+        compilation.reason=JFMRuntimeGpuLimit(r);
+        if(compilation.reason.empty())compilation=PrepareJFMRuntimeGpu(*r.revision,stop);
+        if(compilation.kernel)try {gpu=FitJFMRuntimeGpu(*compilation.kernel,r,l,[&]{return o.cancelled();});}
+        catch(const ModelError& e){if(e.code==ErrorCode::Cancelled)throw;compilation.reason=e.what();}
+        catch(const std::exception& e){compilation.reason=e.what();}
+    }
+    auto out=std::make_shared<JFMRuntimeResult>();out->fit=fit(o,l,gpu?&gpu->baseline:nullptr);
+    out->fit.backend=gpu?"nvrtc-fp64-v1":"cpu-vm";out->fit.fallbackReason=compilation.reason;
+    out->fit.gpuCompileMs=compilation.milliseconds;out->fit.gpuRunMs=gpu?gpu->milliseconds:0;
     out->fit.input=r.data;out->fit.characteristicId=r.characteristicId;
     // Typed byte fingerprint is provenance only, never a transport or a security digest.
     out->fit.inputFingerprint=JFMRuntimeInputFingerprint(*r.data);out->fit.rowIds=r.data->rowIds;out->fit.starts=r.starts;
@@ -159,7 +171,7 @@ std::shared_ptr<const JFMRuntimeResult> RunJFMRuntime(const JFMRuntimeFitRequest
       for(int s=int(c*32);s<std::min(r.samples,int((c+1)*32));++s) {
         if(worker.cancelled())throw ModelError(ErrorCode::Cancelled,{},"runtime MC cancelled");
         for(std::size_t i=0;i<worker.measured.size();++i)worker.measured[i]=mc.idealCurrent[i]+(r.noise==NoiseAssumption::Deterministic?0:r.data->sigma[i]*lm::normal(r.seed,s,static_cast<int>(i)));
-        auto draw=fit(worker,l);JFMMonteCarloSample sample;sample.parameters=std::move(draw.parameters);
+        auto draw=fit(worker,l,gpu?&gpu->draws[s]:nullptr);JFMMonteCarloSample sample;sample.parameters=std::move(draw.parameters);sample.usedGpu=gpu.has_value();
         sample.converged=draw.acceptance.validity==ErrorCode::Ok;sample.accepted=draw.acceptance.quality==Quality::Accepted;
         sample.solverConverged=draw.acceptance.solverStatus==SolverStatus::Stationary;sample.flatDirections=draw.acceptance.identifiability==Identifiability::Flat;
         sample.lmStatus=draw.acceptance.solverStatus==SolverStatus::Stationary?1:draw.acceptance.solverStatus==SolverStatus::MaxIterations?0:draw.acceptance.solverStatus==SolverStatus::Invalid?2:3;

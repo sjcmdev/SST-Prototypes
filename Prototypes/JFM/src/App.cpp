@@ -218,7 +218,7 @@ namespace SST
 				settings,
 				runtime.commandRegistry,
 				ResolveJFMPythonRoot(*runtime.config)});
-        auto models=CreateRef<JFMModelDocuments>(workspace,runtime.jobSystem.lock(),runtime.commandRegistry.lock());
+        auto models=CreateRef<JFMModelDocuments>(workspace,runtime.jobSystem.lock(),runtime.commandRegistry.lock(),settings);
 		application.InsertLayerBefore(LayerId::ImGui, CreateUnique<JFMDomainLayer>(workspace,application.GetEventBusRef(),models));
 		RegisterJFMEditor(application, workspace, settings, importDialog,models);
         application.InsertLayerBefore(LayerId::ImGui, CreateUnique<JFMProjectSessionLayer>(workspace,

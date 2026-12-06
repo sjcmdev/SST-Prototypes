@@ -189,6 +189,7 @@ project "JFMTests"
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMFitEngine.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMFitEngine.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMRuntimeFit.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMRuntimeGpu.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMModelFormula.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMModelNodes.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/App/JFMModelDocument.cpp",
@@ -329,6 +330,12 @@ project "JFMTests"
 
 for _, target in ipairs(_OPTIONS["gui-tests"] and {"JFM", "JFMTests", "JFMGuiTests"} or {"JFM", "JFMTests"}) do
     project(target)
+    if jfmCudaAvailable then
+        files { jfmSolverRoot .. "/gpu/runtime_kernel.cuh", _SST_ROOT .. "/Prototypes/JFM/scripts/bundle_runtime_gpu.py" }
+        includedirs { _SST_ROOT .. "/build/generated" }
+        defines { 'SST_JFM_NVRTC_DLL=L"' .. jfmCudaPath:gsub("\\", "/") .. '/bin/nvrtc64_120_0.dll"' }
+        prebuildcommands { '"' .. _SST_PYTHON_CONFIG_EXE .. '" "' .. _SST_ROOT .. '/Prototypes/JFM/scripts/bundle_runtime_gpu.py" "' .. _SST_ROOT .. '/build/generated/jfm_runtime_headers.hpp"' }
+    end
     defines { 'SST_IMPORT_PYTHON_ROOT="' .. _SST_ROOT .. '/Core/ScientificRuntime/Python"' }
     postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/Core/ScientificRuntime/Python/sst_import_metadata" "%{cfg.targetdir}/python/sst_import_metadata"' }
     sst_link_plotlab()

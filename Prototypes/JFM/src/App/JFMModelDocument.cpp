@@ -1,4 +1,6 @@
 #include "App/JFMModelDocument.hpp"
+#include "Analysis/JFMRuntimeGpu.hpp"
+#include "App/JFMUserSettings.hpp"
 #include "Core/JobSystem/JobContext.hpp"
 #include <algorithm>
 #include <chrono>
@@ -76,14 +78,15 @@ class CompileJob final : public IJob {
     std::string runId;
     Ref<const JFMRuntimeData> frozen;
     bool coarse;
+    bool warmGpu;
     std::shared_ptr<const JFMRuntimeRevision> lastValid;
 public:
     CompileJob(JFMModelDraft d,Ref<JFMModelCompileSlot> s,std::uint64_t g,
         Ref<const JFMCharacteristicData> v,CharacteristicId id,double t,
         std::shared_ptr<const JFMRuntimeRevision> p={},std::vector<double> values={},std::string run={},Ref<const JFMRuntimeData> input={},bool cheap=false,
-        std::shared_ptr<const JFMRuntimeRevision> fallback={})
+        std::shared_ptr<const JFMRuntimeRevision> fallback={},bool gpu=false)
         :draft(std::move(d)),slot(std::move(s)),generation(g),data(std::move(v)),characteristic(id),temperature(t),
-         pinned(std::move(p)),parameters(std::move(values)),runId(std::move(run)),frozen(std::move(input)),coarse(cheap),lastValid(std::move(fallback)){}
+         pinned(std::move(p)),parameters(std::move(values)),runId(std::move(run)),frozen(std::move(input)),coarse(cheap),warmGpu(gpu),lastValid(std::move(fallback)){}
     std::string GetName() const override{return "Compile fit model and preview";}
     std::string GetType() const override{return "jfm.model.compile";}
     void Execute(JobContext& context) override {
@@ -138,7 +141,10 @@ public:
             }
         }
         context.ThrowIfCancellationRequested();
+        const auto gpuRevision=warmGpu&&!out->diagnostic&&!pinned&&!coarse&&runId.empty()?out->revision:nullptr;
         slot->Publish(generation,std::move(out));
+        // Publish the CPU preview first; NVRTC warms the semantic cache on this worker.
+        if(gpuRevision)(void)PrepareJFMRuntimeGpu(*gpuRevision,context.GetStopToken());
     }
 };
 bool running(const Ref<JobSystem>& jobs,JobId id) {
@@ -150,8 +156,8 @@ void JFMModelCompileSlot::Publish(std::uint64_t expected,std::shared_ptr<const J
     std::scoped_lock lock(mutex);if(expected==generation)result=std::move(value);
 }
 std::shared_ptr<const JFMModelCompilation> JFMModelCompileSlot::Snapshot() const {std::scoped_lock lock(mutex);return result;}
-JFMModelDocuments::JFMModelDocuments(Ref<JFMWorkspaceStore> s,Ref<JobSystem> j,Ref<CommandRegistry> c)
-    :store(std::move(s)),jobs(std::move(j)),commands(std::move(c)) {
+JFMModelDocuments::JFMModelDocuments(Ref<JFMWorkspaceStore> s,Ref<JobSystem> j,Ref<CommandRegistry> c,Ref<JFMUserSettingsStore> preferences)
+    :store(std::move(s)),jobs(std::move(j)),commands(std::move(c)),settings(std::move(preferences)) {
     if(!commands->HasCommand(CommandID("jfm.model.edit"))) {
         CommandMeta meta;meta.id=CommandID("jfm.model.edit");meta.name="Edit fit model";meta.category="JFM";
         meta.flags=CommandFlags::Undoable|CommandFlags::HiddenFromPalette;
@@ -200,7 +206,7 @@ void JFMModelDocuments::Schedule(ProjectHandle project,JFMModelSession& s,bool c
     if(s.compileJob)(void)jobs->RequestCancel(s.compileJob);
     const auto generation=s.compile->Invalidate();s.compiling=true;
     s.compileJob=jobs->SubmitAfter(CreateRef<CompileJob>(*s.draft,s.compile,generation,s.data,s.characteristic,
-        s.temperatureK,compile?nullptr:s.valid,std::vector<double>{},std::string{},nullptr,s.gesture,s.valid),Time::Milliseconds(75),JobPriority::High);
+        s.temperatureK,compile?nullptr:s.valid,std::vector<double>{},std::string{},nullptr,s.gesture,s.valid,settings&&settings->GetSnapshot().fitMonteCarlo.preferGpu),Time::Milliseconds(75),JobPriority::High);
     if(!s.compileJob){s.compiling=false;s.status="Compile job rejected";}
 }
 void JFMModelDocuments::OnUpdate(float) {
@@ -286,7 +292,7 @@ Result<void> JFMModelDocuments::Run(ProjectHandle project,bool mc) {
     if(s.draft->sigmaA>0)data->sigma.assign(data->measured.size(),s.draft->sigmaA);
     auto submission=std::make_shared<JFMRuntimeSubmission>();submission->slot=s.run;
     auto& r=submission->request;r.revision=s.valid;r.data=std::move(data);r.generation=s.run->Invalidate();
-    r.characteristicId=s.characteristic;
+    r.characteristicId=s.characteristic;r.preferGpu=settings&&settings->GetSnapshot().fitMonteCarlo.preferGpu;
     for(const auto& p:s.valid->compiled->parameters())r.starts.push_back(p.value);
     r.runId="runtime-"+std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
     r.samples=mc?s.draft->samples:0;r.noise=s.draft->sigmaA>0?NoiseAssumption::KnownIndependentGaussian:NoiseAssumption::Estimated;

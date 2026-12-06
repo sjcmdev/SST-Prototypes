@@ -19,6 +19,7 @@ struct JFMRuntimeFitRequest {
     std::string runId;
     std::uint64_t generation = 0, seed = 42;
     int iterations = 300, samples = 0;
+    bool preferGpu = false;
     std::uint64_t characteristicId = 0;
 };
 struct JFMRuntimeResult {
