@@ -333,7 +333,19 @@ for _, target in ipairs(_OPTIONS["gui-tests"] and {"JFM", "JFMTests", "JFMGuiTes
     if jfmCudaAvailable then
         files { jfmSolverRoot .. "/gpu/runtime_kernel.cuh", _SST_ROOT .. "/Prototypes/JFM/scripts/bundle_runtime_gpu.py" }
         includedirs { _SST_ROOT .. "/build/generated" }
-        defines { 'SST_JFM_NVRTC_DLL=L"' .. jfmCudaPath:gsub("\\", "/") .. '/bin/nvrtc64_120_0.dll"' }
+        local nvrtc = os.matchfiles(path.join(jfmCudaPath, "bin/nvrtc64_*.dll"))
+        local compiler = "nvrtc-unavailable.dll"
+        for _, dll in ipairs(nvrtc) do
+            if path.getbasename(dll):match("^nvrtc64_%d+_%d+$") then compiler = path.getname(dll) end
+        end
+        defines { 'SST_JFM_NVRTC_DLL=L"' .. compiler .. '"' }
+        for _, pattern in ipairs({"nvrtc64_*.dll", "nvrtc-builtins64_*.dll"}) do
+            for _, dll in ipairs(os.matchfiles(path.join(jfmCudaPath, "bin/" .. pattern))) do
+                if path.getname(dll) == compiler or path.getbasename(dll):match("^nvrtc%-builtins64_%d+$") then
+                    postbuildcommands { '{COPYFILE} "' .. dll .. '" "%{cfg.targetdir}"' }
+                end
+            end
+        end
         prebuildcommands { '"' .. _SST_PYTHON_CONFIG_EXE .. '" "' .. _SST_ROOT .. '/Prototypes/JFM/scripts/bundle_runtime_gpu.py" "' .. _SST_ROOT .. '/build/generated/jfm_runtime_headers.hpp"' }
     end
     defines { 'SST_IMPORT_PYTHON_ROOT="' .. _SST_ROOT .. '/Core/ScientificRuntime/Python"' }

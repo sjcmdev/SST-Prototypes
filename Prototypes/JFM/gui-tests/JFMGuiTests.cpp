@@ -1,6 +1,5 @@
 #include "Core/IO/TextFileIO.hpp"
 #include "Core/Testing/GuiTestHarness.hpp"
-void RegisterJFMModelTests(ImGuiTestEngine*, SST::Application&);
 #include "Core/Testing/GuiTestFileDialogs.hpp"
 #include "Core/App/Application.hpp"
 #include "Core/Presentation/EditorLayer.hpp"
@@ -47,6 +46,7 @@ void RegisterJFMModelTests(ImGuiTestEngine*, SST::Application&);
 
 namespace SST { void SetupApplication(Application&); }
 namespace SST::Prototypes::JFM {
+void RegisterJFMModelTests(ImGuiTestEngine*, SST::Application&, Ref<JFMUserSettingsStore>);
 // Reuse the existing test seam; application code and its normal setup stay unchanged.
 struct JFMPlotSessionTestAccess {
     static void CloseImport(JFMImportDialogPanel& p) { p.m_Open=false;p.m_PreviewOpen=false; }
@@ -961,7 +961,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         Wait(ctx,[&]{auto curve=f->store->GetFitCurve(f->RefId());return curve && curve!=before;});
         IM_CHECK(f->store->GetFitState(f->RefId())->status=="completed");
     });
-    RegisterJFMModelTests(engine,app);
+    RegisterJFMModelTests(engine,app,f->settings);
 }
 }
 int main(int argc,char** argv) {

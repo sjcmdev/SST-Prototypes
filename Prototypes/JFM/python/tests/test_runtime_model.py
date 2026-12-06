@@ -72,6 +72,7 @@ def test_gpu_typed_job_parity_provenance_and_fallback():
     r = request(96)
     cpu = native.runtime_submit_native(r).wait()
     r.prefer_gpu = True
+    r.force_gpu = True
     gpu = native.runtime_submit_native(r).wait()
     assert gpu.fit.backend == 'nvrtc-fp64-v1', gpu.fit.fallback_reason
     np.testing.assert_allclose(gpu.fit.parameters, cpu.fit.parameters, rtol=1e-10, atol=1e-12)

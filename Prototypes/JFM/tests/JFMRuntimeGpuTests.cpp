@@ -93,13 +93,27 @@ TEST_F(JFMRuntimeGpuTest, CacheIdentityPinningCancellationAndFallback) {
     r.samples=0;
     r.iterations=1001;auto fallback=RunJFMRuntime(r);EXPECT_EQ(fallback->fit.backend,"cpu-vm");EXPECT_FALSE(fallback->fit.fallbackReason.empty());
 }
+TEST(JFMRuntimeBackend, AvailabilityIsReportedWithoutSkipping) {
+    auto r=request(7,1);r.preferGpu=true;
+    const auto compilation=PrepareJFMRuntimeGpu(*r.revision);
+    const auto result=RunJFMRuntime(r);
+    if(compilation.kernel) {
+        EXPECT_EQ(result->fit.backend,"nvrtc-fp64-v1")<<result->fit.fallbackReason;
+        EXPECT_TRUE(result->fit.fallbackReason.empty());
+    } else {
+        EXPECT_TRUE(!gpuQueryDevice().available||compilation.reason.starts_with("NVRTC unavailable")||compilation.reason=="CUDA/NVRTC is not built")<<compilation.reason;
+        EXPECT_EQ(result->fit.backend,"cpu-vm");
+        EXPECT_FALSE(result->fit.fallbackReason.empty());
+        EXPECT_EQ(result->fit.fallbackReason,compilation.reason);
+    }
+}
 TEST_F(JFMRuntimeGpuTest, IndependentTwentyThousandMcPerNoiseDarkLightNonlinear) {
     constexpr int n=20000;
     auto jobs=SST::CreateRef<SST::JobSystem>(SST::Ref<SST::EventBus>{},23);SST::CommandRegistry commands;ASSERT_TRUE(RegisterJFMRuntimeCommand(commands,jobs));
     for(int block:{3,7,9})for(double percent:{.5,1.,3.,5.}) {
-        auto r=request(block,percent);r.samples=n;r.seed=42;
+        auto r=request(block,percent);r.samples=n;r.seed=202612061;
         auto start=std::chrono::steady_clock::now();auto cpu=pooled(r,*jobs,commands);const auto cpuMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-        r.preferGpu=true;r.seed=314159;start=std::chrono::steady_clock::now();auto gpu=pooled(r,*jobs,commands);const auto gpuMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        r.preferGpu=true;r.forceGpu=true;r.seed=202612062;start=std::chrono::steady_clock::now();auto gpu=pooled(r,*jobs,commands);const auto gpuMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         ASSERT_EQ(gpu->fit.backend,"nvrtc-fp64-v1")<<gpu->fit.fallbackReason;
         int stationary=0,reference=0;for(int s=0;s<n;++s){stationary+=gpu->monteCarlo.samples[s].solverConverged;reference+=cpu->monteCarlo.samples[s].solverConverged;}
         EXPECT_GE(stationary,int(.99*n));EXPECT_GE(reference,int(.99*n));
@@ -170,17 +184,43 @@ TEST_F(JFMRuntimeGpuTest, EndToEndTimingsAgainstBuiltinAndCorePool) {
         for(size_t j=0;j<r.revision->compiled->parameters().size();++j){const auto& p=r.revision->compiled->parameters()[j];builtin.layout.fixed_values[unsigned(p.id)]=r.starts[j];if(j<2){builtin.layout.min_bounds[j]=p.lower;builtin.layout.max_bounds[j]=p.upper;}}
         for(size_t i=0;i<r.data->measured.size();++i)builtin.voltages.push_back(r.data->inputs[i*2]);
         for(int rep=0;rep<5;++rep)for(int mode=0;mode<2;++mode) {
-            r.samples=mode?20000:0;r.preferGpu=true;builtin.n_samples=mode?20000:1;builtin.generate_noise=mode!=0;
-            auto runtime=[&]{const auto start=std::chrono::steady_clock::now();auto result=pooled(r,*jobs,commands);ASSERT_EQ(result->fit.backend,"nvrtc-fp64-v1")<<result->fit.fallbackReason;
+            r.samples=mode?20000:0;r.preferGpu=true;r.forceGpu=true;builtin.n_samples=mode?20000:1;builtin.generate_noise=mode!=0;
+            auto runtime=[&]{r.preferGpu=true;r.forceGpu=true;const auto start=std::chrono::steady_clock::now();auto result=pooled(r,*jobs,commands);ASSERT_EQ(result->fit.backend,"nvrtc-fp64-v1")<<result->fit.fallbackReason;
                 const int stationary=mode?int(std::count_if(result->monteCarlo.samples.begin(),result->monteCarlo.samples.end(),[](const auto& s){return s.solverConverged;})):int(result->fit.acceptance.solverStatus==SolverStatus::Stationary);
                 std::cout<<"GPU_TIMING block="<<block<<" rep="<<rep<<" samples="<<r.samples<<" backend=runtime_gpu ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<<" stationary="<<stationary<<std::endl;};
             auto reference=[&]{const auto start=std::chrono::steady_clock::now();auto result=gpuRunMonteCarlo(builtin);ASSERT_TRUE(result.success)<<result.message;
                 const int stationary=int(std::count_if(result.results.begin(),result.results.end(),[](const auto& s){return s.solver_converged!=0;}));
                 std::cout<<"GPU_TIMING block="<<block<<" rep="<<rep<<" samples="<<r.samples<<" backend=builtin_gpu ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<<" stationary="<<stationary<<std::endl;};
-            if(rep%2){reference();runtime();}else{runtime();reference();}
-            r.preferGpu=false;const auto start=std::chrono::steady_clock::now();auto result=pooled(r,*jobs,commands);ASSERT_TRUE(result);
-            std::cout<<"GPU_TIMING block="<<block<<" rep="<<rep<<" samples="<<r.samples<<" backend=cpu_pool23 ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<<std::endl;
+            auto cpu=[&]{r.preferGpu=mode!=0;r.forceGpu=false;const auto start=std::chrono::steady_clock::now();auto result=pooled(r,*jobs,commands);ASSERT_TRUE(result);
+                if(mode&&gpuQueryDevice().name=="NVIDIA GeForce RTX 4060"){EXPECT_EQ(result->fit.backend,"cpu-vm");EXPECT_FALSE(result->fit.fallbackReason.empty());}
+                std::cout<<"GPU_TIMING block="<<block<<" rep="<<rep<<" samples="<<r.samples<<" backend="<<(mode?"selected_cpu":"cpu_pool23")<<" ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<<std::endl;};
+            if(rep%2){cpu();reference();runtime();}else{runtime();reference();cpu();}
         }
+    }
+    jobs->Shutdown();
+}
+TEST_F(JFMRuntimeGpuTest, CpuThresholdPreservesDrawsAndThirtyThousandCrossover) {
+    auto jobs=SST::CreateRef<SST::JobSystem>(SST::Ref<SST::EventBus>{},23);SST::CommandRegistry commands;
+    ASSERT_TRUE(RegisterJFMRuntimeCommand(commands,jobs));
+    for(int block:{3,7,9}) {
+        auto r=request(block,1);r.samples=64;r.seed=202612063;r.preferGpu=true;
+        const auto reason=JFMRuntimeGpuPreferenceReason(r,23);
+        if(gpuQueryDevice().name=="NVIDIA GeForce RTX 4060")EXPECT_FALSE(reason.empty());
+        EXPECT_TRUE(JFMRuntimeGpuPreferenceReason(r,22).empty());
+        r.forceGpu=true;EXPECT_TRUE(JFMRuntimeGpuPreferenceReason(r,23).empty());r.forceGpu=false;
+        auto selected=pooled(r,*jobs,commands);r.preferGpu=false;auto cpu=pooled(r,*jobs,commands);
+        if(!reason.empty()) {
+            EXPECT_EQ(selected->fit.backend,"cpu-vm");EXPECT_EQ(selected->fit.fallbackReason,reason);
+            EXPECT_EQ(selected->fit.parameters,cpu->fit.parameters);
+            for(int s=0;s<r.samples;++s){EXPECT_EQ(selected->monteCarlo.samples[s].parameters,cpu->monteCarlo.samples[s].parameters);EXPECT_EQ(selected->monteCarlo.samples[s].solverConverged,cpu->monteCarlo.samples[s].solverConverged);}
+        }
+        r.samples=30000;r.forceGpu=true;
+        auto start=std::chrono::steady_clock::now();cpu=pooled(r,*jobs,commands);
+        const auto cpuMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        r.preferGpu=true;start=std::chrono::steady_clock::now();auto gpu=pooled(r,*jobs,commands);
+        const auto gpuMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        EXPECT_EQ(gpu->fit.backend,"nvrtc-fp64-v1")<<gpu->fit.fallbackReason;
+        std::cout<<"GPU_CROSSOVER block="<<block<<" samples=30000 cpu_ms="<<cpuMs<<" gpu_ms="<<gpuMs<<std::endl;
     }
     jobs->Shutdown();
 }

@@ -6,6 +6,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #if JFM_CUDA_AVAILABLE
 #include <cuda.h>
@@ -101,6 +102,21 @@ std::string JFMRuntimeGpuLimit(const JFMRuntimeFitRequest& request) {
         return "GPU watchdog budget: 512 points, 1000 iterations, 2^20 instruction-points per fit; using CPU";
     return {};
 }
+std::string JFMRuntimeGpuPreferenceReason(const JFMRuntimeFitRequest& r,std::size_t workers) {
+    if(r.forceGpu||!r.samples||r.samples>30000||workers<23||r.data->measured.size()>41)return {};
+    const auto& model=*r.revision->compiled;
+    if(std::count_if(model.parameters().begin(),model.parameters().end(),[](const auto& p){return p.free;})!=2)return {};
+    for(const auto& p:model.parameters())if(p.free&&p.name!="I0"&&p.name!="A")return {};
+    const auto code=model.instructions();
+    if(code.back().op!=Op::Primitive)return {};
+    const auto block=std::uint32_t(code.back().primitive);
+    if(block!=0x4a460003u&&block!=0x4a460007u&&block!=0x4a460009u)return {};
+    for(std::size_t i=0;i+1<code.size();++i)if(code[i].op!=Op::Input&&code[i].op!=Op::Parameter&&code[i].op!=Op::Constant)return {};
+    const auto device=gpuQueryDevice();
+    if(!device.available||device.name!="NVIDIA GeForce RTX 4060")return {};
+    // modelrt3b: no GPU crossover at 20k/30k on this device with the Core pool23.
+    return "CPU selected: RTX 4060 runtime MC is slower than Core pool23 for dark/light/nonlinear-shunt, N <= 30000, <= 41 points, 2 free parameters";
+}
 #if JFM_CUDA_AVAILABLE
 namespace {
 // Optional libraries are loaded by absolute path; no imported project can supply code.
@@ -121,8 +137,12 @@ struct Api {
       try {
         wchar_t system[MAX_PATH];GetSystemDirectoryW(system,MAX_PATH);
         driver=LoadLibraryExW((std::wstring(system)+L"/nvcuda.dll").c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
-        compiler=LoadLibraryExW(SST_JFM_NVRTC_DLL,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if(!driver||!compiler)throw std::runtime_error("CUDA driver or NVRTC is unavailable");
+        if(!driver)throw std::runtime_error("CUDA driver unavailable: Win32 error "+std::to_string(GetLastError()));
+        wchar_t executable[32768];const auto length=GetModuleFileNameW(nullptr,executable,std::size(executable));
+        if(!length||length==std::size(executable))throw std::runtime_error("Cannot locate application for NVRTC loading");
+        const auto compilerPath=std::filesystem::path(executable).parent_path()/SST_JFM_NVRTC_DLL;
+        compiler=LoadLibraryExW(compilerPath.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if(!compiler){const auto error=GetLastError();throw std::runtime_error("NVRTC unavailable: "+compilerPath.string()+"; Win32 error "+std::to_string(error));}
 #define SST_GPU_STRING_IMPL(name) #name
 #define SST_GPU_STRING(name) SST_GPU_STRING_IMPL(name)
 #define DRIVER(name) name=reinterpret_cast<decltype(name)>(GetProcAddress(driver,SST_GPU_STRING(name)));if(!name)throw std::runtime_error("CUDA API unavailable: " #name);

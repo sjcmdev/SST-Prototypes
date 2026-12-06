@@ -131,7 +131,7 @@ void ModelFormulaPanel::RenderContent() {
     if(session.result) {
         const auto& r=session.result->fit;
         ImGui::Text("Backend: %s",r.backend.c_str());
-        if(!r.fallbackReason.empty())ImGui::TextWrapped("CPU fallback: %s",r.fallbackReason.c_str());
+        if(!r.fallbackReason.empty())ImGui::TextWrapped("Backend reason: %s",r.fallbackReason.c_str());
         ImGui::Text("Run r%llu: chi2 %.6g, iterations %d, quality %s",r.revision,r.chiSquared,r.iterations,quality(r.acceptance.quality));
         ImGui::Text("MC: %zu samples",session.result->monteCarlo.samples.size());
     }

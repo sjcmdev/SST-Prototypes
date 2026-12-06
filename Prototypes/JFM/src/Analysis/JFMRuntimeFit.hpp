@@ -20,6 +20,7 @@ struct JFMRuntimeFitRequest {
     std::uint64_t generation = 0, seed = 42;
     int iterations = 300, samples = 0;
     bool preferGpu = false;
+    bool forceGpu = false; // Explicit profiling override; safety limits and availability still apply.
     std::uint64_t characteristicId = 0;
 };
 struct JFMRuntimeResult {

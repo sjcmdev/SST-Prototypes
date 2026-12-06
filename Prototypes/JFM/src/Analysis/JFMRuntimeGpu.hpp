@@ -16,6 +16,7 @@ struct JFMRuntimeGpuCompilation {
 JFMRuntimeGpuCompilation PrepareJFMRuntimeGpu(const JFMRuntimeRevision&, std::stop_token = {});
 std::string JFMRuntimeGpuSource(const sst::math::model::CompiledModel&);
 std::string JFMRuntimeGpuLimit(const JFMRuntimeFitRequest&);
+std::string JFMRuntimeGpuPreferenceReason(const JFMRuntimeFitRequest&, std::size_t workers);
 struct JFMRuntimeGpuBatch {
     lm::Result baseline;
     std::vector<lm::Result> draws;

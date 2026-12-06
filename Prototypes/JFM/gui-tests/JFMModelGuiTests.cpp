@@ -6,6 +6,9 @@
 #include "Presentation/Panels/ModelFormulaPanel.hpp"
 #include "Presentation/Panels/RawPlotPanel.hpp"
 #include "IO/JFMProjectBundleSerializer.hpp"
+#include "Analysis/JFMRuntimeGpu.hpp"
+#include "Analysis/Solver/gpu/gpu_backend.hpp"
+#include "App/JFMUserSettings.hpp"
 #include <imgui_internal.h>
 #include <imgui_te_engine.h>
 #include <imgui_te_context.h>
@@ -78,7 +81,8 @@ struct Fixture {
     }
 };
 }
-void RegisterJFMModelTests(ImGuiTestEngine* engine,Application& app) {
+namespace SST::Prototypes::JFM {
+void RegisterJFMModelTests(ImGuiTestEngine* engine,Application& app,Ref<JFMUserSettingsStore> settings) {
     auto f=std::make_shared<Fixture>(Fixture{app});
     for(const auto& entry:app.GetEditorLayer().PanelsForTesting()) {
         if(auto panel=std::dynamic_pointer_cast<ModelFormulaPanel>(entry.panel))f->panel=panel;
@@ -214,11 +218,26 @@ void RegisterJFMModelTests(ImGuiTestEngine* engine,Application& app) {
         }
         ImGui::GetStyle()=previous;
     });
-    add("MRT-UI-06",[f](ImGuiTestContext* ctx){
+    add("MRT-UI-06",[f,settings](ImGuiTestContext* ctx){
+        // Earlier GUI fixtures explicitly select CPU; this case owns its backend setting.
+        GuiTests::RunOnMainThread(ctx,[&]{auto config=settings->GetSnapshot().fitMonteCarlo;config.preferGpu=true;settings->SetFitMonteCarloSettings(config);});
         ctx->ItemClick("Fit model");auto& s=f->docs->Session(f->project);f->Wait(ctx,[&]{return bool(s.result);});
         if(ctx->IsError())return;
         const auto run=s.result->fit.id;const auto revision=s.result->fit.revision;
-        IM_CHECK_EQ(s.result->fit.backend,std::string("nvrtc-fp64-v1"));
+        const auto compilation=PrepareJFMRuntimeGpu(*s.valid);
+        ctx->LogInfo("backend=%s reason=%s probe=%s",s.result->fit.backend.c_str(),s.result->fit.fallbackReason.c_str(),compilation.reason.c_str());
+        if(compilation.kernel)IM_CHECK_EQ(s.result->fit.backend,std::string("nvrtc-fp64-v1"));
+        else {
+            IM_CHECK(!gpuQueryDevice().available||compilation.reason.starts_with("NVRTC unavailable")||compilation.reason=="CUDA/NVRTC is not built");
+            IM_CHECK_EQ(s.result->fit.backend,std::string("cpu-vm"));
+            IM_CHECK(!s.result->fit.fallbackReason.empty());
+            IM_CHECK_EQ(s.result->fit.fallbackReason,compilation.reason);
+        }
+        GuiTests::RunOnMainThread(ctx,[]{ImGui::LogToBuffer();});ctx->Yield(2);
+        std::string rendered;
+        GuiTests::RunOnMainThread(ctx,[&]{rendered=GImGui->LogBuffer.c_str();ImGui::LogFinish();});
+        IM_CHECK(rendered.find("Backend: "+s.result->fit.backend)!=std::string::npos);
+        if(!compilation.kernel)IM_CHECK(rendered.find("Backend reason: "+s.result->fit.fallbackReason)!=std::string::npos);
         GuiTests::RunOnMainThread(ctx,[&]{auto draft=*s.draft;draft.layout.push_back({NodeId(1),15,25});IM_CHECK(f->docs->Edit({f->project,draft}).HasValue());});
         const auto compileJob=s.compileJob;ctx->Yield(5);IM_CHECK_EQ(s.compileJob,compileJob);
         f->Text(ctx,"V / R - Iph + 1e-4[A]");f->Ready(ctx);
@@ -243,4 +262,5 @@ void RegisterJFMModelTests(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(f->docs->Session(f->project).draft->revision!=revision);
         f->Capture(ctx,"modelrt2a-older-run.png");
     });
+}
 }

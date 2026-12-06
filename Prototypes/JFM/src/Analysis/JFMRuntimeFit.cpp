@@ -5,6 +5,7 @@
 #include "Core/JobSystem/JobContext.hpp"
 #include "Core/JobSystem/ParallelFor.hpp"
 #include "Core/BuildInfo.hpp"
+#include "Core/Logging/Logger.hpp"
 #include <sst/physics/jfm_model.hpp>
 #include <sst/physics/coupled_diode.hpp>
 #include <algorithm>
@@ -143,12 +144,16 @@ std::shared_ptr<const JFMRuntimeResult> RunJFMRuntime(const JFMRuntimeFitRequest
     l.shift=o.shift;
     JFMRuntimeGpuCompilation compilation;std::optional<JFMRuntimeGpuBatch> gpu;
     if(r.preferGpu) {
+        auto workers=context?context->GetWorkerCount():1;
+        if(ParallelWorkerBudget)workers=std::min(workers,ParallelWorkerBudget);
         compilation.reason=JFMRuntimeGpuLimit(r);
+        if(compilation.reason.empty())compilation.reason=JFMRuntimeGpuPreferenceReason(r,workers);
         if(compilation.reason.empty())compilation=PrepareJFMRuntimeGpu(*r.revision,stop);
         if(compilation.kernel)try {gpu=FitJFMRuntimeGpu(*compilation.kernel,r,l,[&]{return o.cancelled();});}
         catch(const ModelError& e){if(e.code==ErrorCode::Cancelled)throw;compilation.reason=e.what();}
         catch(const std::exception& e){compilation.reason=e.what();}
-    }
+    } else compilation.reason="CPU selected: GPU preference is disabled";
+    DS_LOG_INFO("JFM runtime backend={} reason={}",gpu?"nvrtc-fp64-v1":"cpu-vm",compilation.reason);
     auto out=std::make_shared<JFMRuntimeResult>();out->fit=fit(o,l,gpu?&gpu->baseline:nullptr);
     out->fit.backend=gpu?"nvrtc-fp64-v1":"cpu-vm";out->fit.fallbackReason=compilation.reason;
     out->fit.gpuCompileMs=compilation.milliseconds;out->fit.gpuRunMs=gpu?gpu->milliseconds:0;

@@ -71,6 +71,12 @@ TEST(JFMRuntimeFit, SignedRecoverySigmaAndFourAxes) {
     model.definition.outputSignature={volt};wrong.revision=CompileJFMRuntime(model);
     try {RunJFMRuntime(wrong);FAIL();}catch(const ModelError& e){EXPECT_EQ(e.code,ErrorCode::Dimension);}
 }
+TEST(JFMRuntimeFit, ExplicitCpuSelectionHasVisibleProvenance) {
+    auto r=linearRequest();r.preferGpu=false;
+    const auto out=RunJFMRuntime(r);
+    EXPECT_EQ(out->fit.backend,"cpu-vm");
+    EXPECT_EQ(out->fit.fallbackReason,"CPU selected: GPU preference is disabled");
+}
 TEST(JFMRuntimeFit, RankBoundsLegacyNoiseAndIterationBudget) {
     auto r=linearRequest(true);auto out=RunJFMRuntime(r);EXPECT_EQ(out->fit.acceptance.identifiability,Identifiability::Flat);EXPECT_EQ(out->fit.acceptance.quality,Quality::Undetermined);
     r=linearRequest();auto model=r.revision->model;model.definition.parameters[0].upper=1.9;r.revision=CompileJFMRuntime(model);

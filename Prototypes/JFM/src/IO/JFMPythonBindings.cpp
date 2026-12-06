@@ -980,6 +980,7 @@ NB_MODULE(sst_jfm, module)
         .def_rw("data",&JFMRuntimeFitRequest::data).def_rw("run_id",&JFMRuntimeFitRequest::runId).def_rw("objective",&JFMRuntimeFitRequest::objective)
         .def_rw("noise",&JFMRuntimeFitRequest::noise).def_rw("iterations",&JFMRuntimeFitRequest::iterations).def_rw("samples",&JFMRuntimeFitRequest::samples)
         .def_rw("prefer_gpu",&JFMRuntimeFitRequest::preferGpu)
+        .def_rw("force_gpu",&JFMRuntimeFitRequest::forceGpu)
         .def_rw("seed",&JFMRuntimeFitRequest::seed).def_prop_rw("starts",[](const JFMRuntimeFitRequest&r){
             // The request is mutable; an array must survive replacing its starts.
             auto* values=new std::vector<double>(r.starts);
