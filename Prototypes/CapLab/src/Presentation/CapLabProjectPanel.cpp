@@ -1,4 +1,4 @@
-﻿#include "Core/dspch.hpp"
+#include "Core/dspch.hpp"
 #include "Presentation/CapLabPrototypePanel.hpp"
 #include "Presentation/SelectionLabel.hpp"
 #include "Domain/CapLabProjectTree.hpp"
@@ -108,15 +108,13 @@ void CapLabPrototypePanel::RenderTree() {
                     }
                     ImGui::TreePop();
                 }
-                for (const auto &[label,kind,items]:{std::tuple{"Defects","defect",&p.defects},{"Analyses","analysis",&p.analyses}}) {
-                    if (ImGui::TreeNode(label)) {
-                        for (const auto &v:*items) if ((items==&p.analyses ? AnalysisSample(v) : v.at("sample_id").get<pl::Id>())==sample.id) {
-                            const auto id=v.at("id").get<pl::Id>();
-                            item(kind,id,items==&p.analyses ? v.at("type").get<std::string>()+" / "+v.at("status").get<std::string>()+" ["+std::to_string(id)+"]" : v.at("name").get<std::string>(),
-                                id==doc.selectedDefect || id==doc.selectedAnalysis || id==doc.selectedCircuit);
-                        }
-                        ImGui::TreePop();
-                    }
+                if(ImGui::TreeNode("Defects")) {
+                    for(const auto& v:p.defects)if(v.sample_id==sample.id){const auto id=v.id;item("defect",id,v.name,id==doc.selectedDefect);}
+                    ImGui::TreePop();
+                }
+                if(ImGui::TreeNode("Analyses")) {
+                    for(const auto& v:p.analyses)if(AnalysisSample(v)==sample.id)item("analysis",v.id,v.type+" / "+v.status+" ["+std::to_string(v.id)+"]",v.id==doc.selectedAnalysis);
+                    ImGui::TreePop();
                 }
                 if(ImGui::TreeNode("Circuits")) {
                     for(const auto& c:p.circuits)if(c.sample_id==sample.id)item("circuit",c.id,c.name,c.id==doc.selectedCircuit);
@@ -180,9 +178,9 @@ void CapLabPrototypePanel::RenderTree() {
         }
         if (ImGui::Button("Merge all measurements")) edit={{"action","merge_samples"},{"sample_id",sample.id},{"target_sample_id",moveTarget}};
         ImGui::EndDisabled();
-        for (const auto &a:p.analyses) if (a.at("id")==doc.selectedAnalysis) {
-            ImGui::TextWrapped("Accepted result: %s",a.at("status").get<std::string>().c_str());
-            if (ImGui::TreeNode("Result / provenance")) {ImGui::TextWrapped("%s",a.dump(2).c_str()); ImGui::TreePop();}
+        for (const auto &a:p.analyses) if (a.id==doc.selectedAnalysis) {
+            ImGui::TextWrapped("Accepted result: %s",a.status.c_str());
+            if (ImGui::TreeNode("Result / provenance")) {ImGui::TextWrapped("%s",RecordFieldJson(a).dump(2).c_str()); ImGui::TreePop();}
         }
     } else {detailsSample=0; ImGui::TextWrapped("Select a sample, measurement or result. Ctrl+click selects measurements to move together.");}
     if (!edit.is_null()) {

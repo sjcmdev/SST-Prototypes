@@ -531,12 +531,12 @@ NB_MODULE(sst_caplab, module)
         .def_prop_ro("row_ids",[](const AnalysisMeasurementData& m){return m.rowIds?nb::cast(Python::View(m.rowIds)):nb::none();})
         .def_prop_ro("metadata",[](const AnalysisMeasurementData& m){return Python::RecordPython(m.metadata);});
     nb::class_<AnalysisResult>(module,"AnalysisResult")
-        .def_prop_ro("id",[](const AnalysisResult& r){return r.record.at("id").get<pl::Id>();})
-        .def_prop_ro("type",[](const AnalysisResult& r){return r.record.at("type").get<std::string>();})
-        .def_prop_ro("model",[](const AnalysisResult& r){return r.record.at("model").get<std::string>();})
-        .def_prop_ro("status",[](const AnalysisResult& r){return r.record.at("status").get<std::string>();})
+        .def_prop_ro("id",[](const AnalysisResult& r){return r.record.id;})
+        .def_prop_ro("type",[](const AnalysisResult& r){return r.record.type;})
+        .def_prop_ro("model",[](const AnalysisResult& r){return r.record.model;})
+        .def_prop_ro("status",[](const AnalysisResult& r){return r.record.status;})
         .def_ro("inputs",&AnalysisResult::inputs)
-        .def_prop_ro("values",[](const AnalysisResult& r){auto out=nb::cast<nb::dict>(BufferPythonValue(r.record));if(r.circuitData.circuit)out["circuit"]=Python::RecordPython(*r.circuitData.circuit);if(r.circuitData.initial)out["initial_circuit"]=Python::RecordPython(*r.circuitData.initial);return out;})
+        .def_prop_ro("values",[](const AnalysisResult& r){auto out=nb::cast<nb::dict>(Python::RecordPython(r.record));if(r.circuitData.circuit)out["circuit"]=Python::RecordPython(*r.circuitData.circuit);if(r.circuitData.initial)out["initial_circuit"]=Python::RecordPython(*r.circuitData.initial);return out;})
         .def("as_dict",[](const AnalysisResult& r){return PythonValue(AnalysisRecordJson(r));});
     nb::class_<ImportedMeasurement>(module,"ImportedMeasurement")
         .def_prop_ro("metadata",[](const ImportedMeasurement& m){return Python::RecordPython(m.metadata);})
@@ -584,10 +584,10 @@ NB_MODULE(sst_caplab, module)
         })
         .def("analysis",[](const PythonSession& s,pl::Id id){
             PythonSession::RequireMainThread();const auto& p=s.state.analysisDraft?*s.state.analysisDraft:s.state.Document().project;
-            for(const auto& record:p.analyses)if(record.at("id")==id) {AnalysisResult r;r.record=record;r.inputs=p.analysisInputs.at(id);if(const auto c=p.analysisCircuits.find(id);c!=p.analysisCircuits.end())r.circuitData=c->second;return r;}
+            for(const auto& record:p.analyses)if(record.id==id) {AnalysisResult r;r.record=record;r.inputs=p.analysisInputs.at(id);if(const auto c=p.analysisCircuits.find(id);c!=p.analysisCircuits.end())r.circuitData=c->second;return r;}
             throw std::invalid_argument("Missing analysis result");
         })
-        .def_prop_ro("analysis_ids",[](const PythonSession& s){PythonSession::RequireMainThread();const auto& p=s.state.analysisDraft?*s.state.analysisDraft:s.state.Document().project;std::vector<pl::Id> ids;for(const auto& a:p.analyses)ids.push_back(a.at("id"));return ids;})
+        .def_prop_ro("analysis_ids",[](const PythonSession& s){PythonSession::RequireMainThread();const auto& p=s.state.analysisDraft?*s.state.analysisDraft:s.state.Document().project;std::vector<pl::Id> ids;for(const auto& a:p.analyses)ids.push_back(a.id);return ids;})
         .def_prop_ro("sources",[](const PythonSession& s){PythonSession::RequireMainThread();return s.state.sourcePreviews;})
         .def_prop_ro("source_diff",[](const PythonSession& s)->std::optional<ImportSourceDiff>{PythonSession::RequireMainThread();if(!s.state.sourceDraft)return {};return s.state.sourceDiff;})
         .def_prop_ro("project_ids",[](const PythonSession& s){PythonSession::RequireMainThread();std::vector<std::uint64_t> ids;for(const auto& d:s.state.workspace.projects)ids.push_back(d.handle);return ids;})
@@ -804,7 +804,7 @@ namespace SST::Prototypes::CapLab
         throw std::runtime_error("Embedded Python unavailable for export.");
 #endif
     }
-    AnalysisResult ReadAnalysis(const AnalysisMeasurementData &measurement, const Json &options, const AnalysisMeasurementData &xd,
+    AnalysisResult ReadAnalysis(const AnalysisMeasurementData &measurement, const AnalysisSettings &options, const AnalysisMeasurementData &xd,
         const std::vector<AnalysisMeasurementData> &measurements, const std::vector<AnalysisMeasurementData> &pointInputs,
         const std::map<pl::Id,std::vector<AnalysisMeasurementData>> &snapshots, JobContext &context)
     {
@@ -829,13 +829,13 @@ namespace SST::Prototypes::CapLab
                 inputs.emplace_back(value,m);return value;
             };
             const auto input=pythonMeasurement(measurement),width=pythonMeasurement(xd);
-            auto settings=nb::cast<nb::dict>(PythonValue(options));
+            auto settings=nb::cast<nb::dict>(Python::RecordPython(options));
             if(!measurements.empty()) {nb::list list;for(const auto &m:measurements)list.append(pythonMeasurement(m));settings["measurements"]=list;}
-            if(options.at("type")=="Arrhenius") {nb::list list;for(const auto &m:pointInputs)list.append(pythonMeasurement(m));settings["point_inputs"]=list;}
+            if(options.type=="Arrhenius") {nb::list list;for(const auto &m:pointInputs)list.append(pythonMeasurement(m));settings["point_inputs"]=list;}
             if(options.contains("source_analyses")) {
                 auto sources=nb::borrow<nb::list>(settings["source_analyses"]);
-                for(std::size_t i=0;i<options.at("source_analyses").size();++i) {
-                    const auto id=options.at("source_analyses")[i].at("id").get<pl::Id>();
+                for(std::size_t i=0;i<options.source_analyses.size();++i) {
+                    const auto id=options.source_analyses[i].id;
                     nb::list list;for(const auto &m:snapshots.at(id))list.append(pythonMeasurement(m));
                     nb::borrow<nb::dict>(sources[i])["inputs"]=list;
                 }
@@ -844,17 +844,14 @@ namespace SST::Prototypes::CapLab
             const std::function<void(double)> progress = [&](double v) { context.SetProgress(float(v),1); };
             const auto value=nb::cast<nb::dict>(nb::module_::import_("caplab.analysis").attr("analyze_data")(input,settings,width,cancel,progress));
             AnalysisResult result;
-            result.record=Json::object();
-            for(const auto &[key,v]:value) {
-                const auto name=nb::cast<std::string>(key);
-                if(name=="settings") {
-                    auto saved=options;
-                    if(!measurements.empty()) {saved["measurements"]=Json::array();for(const auto &m:measurements)saved["measurements"].push_back(MeasurementMetadataJson(m.metadata));}
-                    if(options.at("type")=="Arrhenius") {saved["point_inputs"]=Json::array();for(const auto &m:pointInputs)saved["point_inputs"].push_back(MeasurementMetadataJson(m.metadata));}
-                    result.record[name]=std::move(saved);
-                } else if(name=="source_analyses")result.record[name]=options.at(name);
-                else if(name!="inputs" && name!="plots")result.record[name]=AnalysisValue(v);
-            }
+            auto record=nb::cast<nb::dict>(value.attr("copy")());record.attr("pop")("inputs");record.attr("pop")("plots");
+            record.attr("pop")("settings");
+            if(record.contains("source_analyses"))record.attr("pop")("source_analyses");
+            result.record=Python::RecordFromPython<AnalysisRecord>(record);
+            result.record.settings=options;result.record.include("settings");
+            if(options.contains("source_analyses")){result.record.source_analyses=options.source_analyses;result.record.include("source_analyses");}
+            if(!measurements.empty()) {auto& saved=result.record.settings;saved.measurements.clear();for(const auto& m:measurements)saved.measurements.push_back(m.metadata);saved.include("measurements");}
+            if(options.type=="Arrhenius") {auto& saved=result.record.settings;saved.point_inputs.clear();for(const auto& m:pointInputs)saved.point_inputs.push_back(m.metadata);saved.include("point_inputs");}
             for(auto item:nb::borrow<nb::iterable>(value["inputs"])) {
                 auto found=std::find_if(inputs.begin(),inputs.end(),[&](const auto &known){return known.first.is(item);});
                 if(found==inputs.end())throw std::runtime_error("Analysis returned an unknown input snapshot");

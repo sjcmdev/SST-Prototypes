@@ -2,7 +2,7 @@
 #include <memory>
 #include <optional>
 #include <vector>
-#include <nlohmann/json.hpp>
+#include "Storage/AnalysisRecord.hpp"
 #include "Storage/MeasurementMetadata.hpp"
 #include "Storage/CircuitData.hpp"
 #include <sst/plotlab/Extensions.hpp>
@@ -35,7 +35,7 @@ struct AnalysisPlotData {
     std::vector<AnalysisCurveData> curves;
 };
 struct AnalysisResult {
-    nlohmann::json record;
+    AnalysisRecord record;
     AnalysisCircuitData circuitData;
     std::vector<AnalysisMeasurementData> inputs;
     std::vector<AnalysisPlotData> plots;

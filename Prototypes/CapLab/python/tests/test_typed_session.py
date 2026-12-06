@@ -204,3 +204,44 @@ def test_wrong_thread_request_does_not_cancel_the_live_job(monkeypatch):
         result = session.execute(dict(operation='analyze', settings=dict(type='AS', measurement_id=mid)))
         check.result(timeout=5)
     assert result.ok
+
+
+def test_analysis_buffers_share_native_owner_and_outlive_session():
+    session = session_fixture()
+    sample = session.to_dict()['samples'][0]['id']
+    result = session.execute(dict(operation='edit_circuit', edit=dict(
+        action='create', sample_id=sample, name='native', topology='R0-C0')))
+    assert result.ok, result.details
+    circuit = session.to_dict()['circuits'][-1]['id']
+    result = session.execute(dict(operation='simulate', settings=dict(
+        circuit_id=circuit, temperature_K=300., bias_V=0., frequency_Hz=[1., 10., 100.])))
+    assert result.ok, result.details
+    aid = session.analysis_ids[-1]
+    analysis = session.analysis(aid)
+    values = analysis.values['model_ReZ_Ohm']
+    expected = analysis.as_dict()['model_ReZ_Ohm']
+    assert isinstance(values, np.ndarray) and values.dtype == np.float64
+    assert not values.flags.writeable
+    assert np.shares_memory(values, session.analysis(aid).values['model_ReZ_Ohm'])
+    assert session.undo() and aid not in session.analysis_ids
+    assert session.redo() and aid in session.analysis_ids
+    np.testing.assert_array_equal(values, session.analysis(aid).values['model_ReZ_Ohm'])
+    assert session.execute(dict(operation='new')).ok
+    del analysis, session
+    gc.collect()
+    np.testing.assert_array_equal(values, expected)
+
+
+def test_legacy_null_smoothing_and_constant_source_survive_native_analysis():
+    session = session_fixture()
+    mid = session.to_dict()['sweeps'][0]['id']
+    result = session.execute(dict(operation='analyze', settings=dict(
+        type='AS', measurement_id=mid, smoothing=None,
+        constants=dict(source='legacy calibration'))))
+    assert result.ok, result.details
+    saved = session.to_dict()
+    settings = saved['analyses'][-1]['settings']
+    assert settings['smoothing'] is None
+    assert settings['constants']['source'] == 'legacy calibration'
+    assert session.analysis(session.analysis_ids[-1]).values['settings']['constants']['source'] == 'legacy calibration'
+    assert native.Session.from_dict(saved).to_dict() == saved

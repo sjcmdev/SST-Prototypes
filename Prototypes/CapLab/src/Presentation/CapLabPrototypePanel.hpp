@@ -46,7 +46,7 @@ private:
     int asMapView=0, asMapGrid=0, asMapPoints=101;
     double asMapMinHz=100, asMapMaxHz=1e6;
     std::string compareFilter;
-    void RenderISTabs(Project& project, const Json& analysis, sst::ui::plot::PlotViewState& viewState);
+    void RenderISTabs(Project& project, const AnalysisRecord& analysis, sst::ui::plot::PlotViewState& viewState);
     std::uint64_t shownProject = 0;
     View view;
     std::map<pl::Id, double> areaDraft;

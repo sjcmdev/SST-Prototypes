@@ -1,4 +1,4 @@
-﻿#include "Domain/CapLabBundleImport.hpp"
+#include "Domain/CapLabBundleImport.hpp"
 #include "Domain/CapLabSourceOperations.hpp"
 #include "CapLabCommands.hpp"
 #include "sst/plotlab/host/PlotEditing.hpp"
@@ -84,8 +84,8 @@ std::size_t JsonBytes(const Json &j) {
 class ProjectCommand : public ICommand {
 protected:
     Project before,after;
-    static auto Collections(Project& p) {return std::tie(p.measurements,p.historical,p.imports,p.analyses,p.defects,p.circuits,p.comparisons);}
-    std::array<Json,7> forward,backward;
+    static auto Collections(Project& p) {return std::tie(p.measurements,p.historical,p.imports,p.defects,p.circuits,p.comparisons);}
+    std::array<Json,6> forward,backward;
     std::size_t bytes=sizeof(ProjectCommand);
     void Compact() {
         // The Undo DOM is a retained legacy codec; live records stay typed.
@@ -98,7 +98,7 @@ protected:
                 old=std::decay_t<decltype(old)>{};next=std::decay_t<decltype(next)>{};
                 bytes+=JsonBytes(forward[I])+JsonBytes(backward[I]);
             }(),...);
-        }(std::make_index_sequence<7>{});
+        }(std::make_index_sequence<6>{});
         for(const auto *p:{&before,&after}) {
             const auto &other=p==&before?after:before;
             bytes+=p->samples.capacity()*sizeof(Sample)+p->sweeps.capacity()*sizeof(FrequencySweep);
@@ -117,6 +117,21 @@ protected:
                 if(source.provenance && (peer==other.sources.end() || source.provenance!=peer->second.provenance))bytes+=RecordBytes(*source.provenance);
                 for(const auto& column:source.importColumns)if(peer==other.sources.end() || std::find(peer->second.importColumns.begin(),peer->second.importColumns.end(),column)==peer->second.importColumns.end())bytes+=column->capacity()*sizeof(double);
                 if(source.encoded && (peer==other.sources.end() || source.encoded!=peer->second.encoded))for(const auto &[key,value]:*source.encoded)bytes+=64+key.capacity()+value.capacity();
+            }
+            for(const auto& a:p->analyses) {
+                const auto peer=std::find_if(other.analyses.begin(),other.analyses.end(),[&](const auto& v){return v.id==a.id;});
+                if(peer==other.analyses.end() || *peer!=a)bytes+=RecordBytes(a);
+            }
+            for(const auto& [id,inputs]:p->analysisInputs) {
+                bytes+=64+inputs.capacity()*sizeof(AnalysisMeasurementData);
+                const auto peer=other.analysisInputs.find(id);
+                for(std::size_t i=0;i<inputs.size();++i) {
+                    const auto& input=inputs[i];const auto* previous=peer!=other.analysisInputs.end() && i<peer->second.size()?&peer->second[i]:nullptr;
+                    bytes+=RecordBytes(input.metadata);
+                    if(input.rowIds && (!previous || input.rowIds!=previous->rowIds))bytes+=input.rowIds->capacity()*sizeof(pl::Id);
+                    for(const auto& column:input.columns)if(!previous || std::find(previous->columns.begin(),previous->columns.end(),column)==previous->columns.end())bytes+=column->capacity()*sizeof(double);
+                    if(input.sourceColumns && (!previous || input.sourceColumns!=previous->sourceColumns))bytes+=input.sourceColumns->storedBytes();
+                }
             }
             for(const auto& [id,data]:p->analysisCircuits) {
                 bytes+=sizeof(data)+64;
@@ -146,7 +161,7 @@ protected:
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             ([&] {if(!patches[I].empty())ReadRecordField(RecordFieldJson(std::get<I>(currentCollections)).patch(patches[I]),std::get<I>(nextCollections));}(),...);
             ([&] {if(patches[I].empty())std::swap(std::get<I>(nextCollections),std::get<I>(currentCollections));}(),...);
-        }(std::make_index_sequence<7>{});
+        }(std::make_index_sequence<6>{});
         current=std::move(next);
     }
 public:

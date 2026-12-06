@@ -94,13 +94,14 @@ namespace SST::Prototypes::CapLab
         else if (operation == Operation::Analyze)
         {
             auto p = std::move(input);
+            AnalysisSettings options;ReadRecordField(analysisOptions,options);
             AnalysisMeasurementData measurement;
             std::vector<AnalysisMeasurementData> measurements,pointInputs;
             if (analysisOptions.at("type")=="WalterSaved") {
                 bool found=false;
                 for (const auto &h : p.historical) if (h.at("sample_id")==analysisOptions.at("sample_id")) {
                     if (found) throw std::runtime_error("Ambiguous historical Walter record");
-                    analysisOptions["historical"]=h; found=true;
+                    options.historical=SampleMetadataFromJson(h);options.include("historical"); found=true;
                 }
                 if (!found) throw std::runtime_error("Missing historical Walter record");
             } else if (analysisOptions.at("type")=="Walter") {
@@ -113,31 +114,31 @@ namespace SST::Prototypes::CapLab
                 }
                 if (ids.empty()) throw std::runtime_error("Select Walter measurements");
                 measurement=measurements.front();
-                analysisOptions["source_analyses"]=Json::array();
+                options.source_analyses.clear();options.include("source_analyses");
                 for (const auto *key : {"cv_fit_id","arrhenius_fit_id","dlcp_fit_id"}) if (analysisOptions.contains(key)) {
                     bool found=false;
-                    for (const auto &a : p.analyses) if (a.at("id")==analysisOptions.at(key)) {
-                        if (a.at("status")!="valid" || a.at("type")!=(std::string(key)=="cv_fit_id" ? "CV" : std::string(key)=="dlcp_fit_id" ? "DLCPPolynomial" : "Arrhenius"))
+                    for (const auto &a : p.analyses) if (a.id==analysisOptions.at(key).get<pl::Id>()) {
+                        if (a.status!="valid" || a.type!=(std::string(key)=="cv_fit_id" ? "CV" : std::string(key)=="dlcp_fit_id" ? "DLCPPolynomial" : "Arrhenius"))
                             throw std::runtime_error("Stale/invalid Walter source analysis");
-                        analysisOptions["source_analyses"].push_back(a); found=true;
+                        options.source_analyses.push_back(a); found=true;
                     }
                     if (!found) throw std::runtime_error("Missing Walter source analysis");
                 }
             } else if (analysisOptions.at("type")=="Arrhenius") {
                 bool found=false;
-                for (const auto &d : p.defects) if (d.at("id")==analysisOptions.at("defect_id")) { analysisOptions["defect"]=d; found=true; }
+                for (const auto &d : p.defects) if (d.id==analysisOptions.at("defect_id")) { options.defect=d;options.include("defect"); found=true; }
                 if (!found) throw std::runtime_error("Missing defect.");
                 std::set<pl::Id> seen;
-                for (const auto &point : analysisOptions.at("defect").at("points"))
-                    if (point.at("enabled").get<bool>() && !point.at("measurement_id").is_null()) {
-                        const auto id=point.at("measurement_id").get<pl::Id>();
+                for (const auto &point : options.defect.points)
+                    if (point.enabled && point.measurement_id.has_value()) {
+                        const auto id=point.measurement_id.value();
                         const auto m=AnalysisMeasurement(p,id);
                         const auto &rows=*m.rowIds;
-                        const auto row=std::find(rows.begin(),rows.end(),point.at("row_id").get<pl::Id>());
+                        const auto row=std::find(rows.begin(),rows.end(),point.row_id.value());
                         const auto names=m.metadata.names;
                         const auto f=std::find(names.begin(),names.end(),"f");
-                        if (row==rows.end() || f==names.end() || Nullable(m.metadata.temperature_K)!=point.at("temperature_K") ||
-                            m.columns.at(std::distance(names.begin(),f))->at(std::distance(rows.begin(),row))!=point.at("frequency_Hz"))
+                        if (row==rows.end() || f==names.end() || m.metadata.temperature_K!=point.temperature_K ||
+                            m.columns.at(std::distance(names.begin(),f))->at(std::distance(rows.begin(),row))!=point.frequency_Hz.value())
                             throw std::runtime_error("Point input changed; reassign the point before fitting.");
                         if (seen.insert(id).second) pointInputs.push_back(m);
                     }
@@ -146,26 +147,26 @@ namespace SST::Prototypes::CapLab
             AnalysisMeasurementData xd;
             if (analysisOptions.at("type")=="Walter" && analysisOptions.value("xd_source",std::string("CV"))=="CV" &&
                 !analysisOptions.contains("xd_measurement_id") && analysisOptions.contains("cv_fit_id"))
-                for (const auto &a : analysisOptions.at("source_analyses")) if (a.at("type")=="CV") {
-                    analysisOptions["xd_measurement_id"]=a.at("inputs").at(0).at("id");
+                for (const auto &a : options.source_analyses) if (a.type=="CV") {
+                    options.xd_measurement_id=a.inputs.at(0).id;options.include("xd_measurement_id");
                     if (!analysisOptions.contains("material")) {
-                        analysisOptions["material"]="project"; analysisOptions["project_material"]=a.at("material");
+                        options.material="project"; options.project_material=a.material;options.include("material");options.include("project_material");
                     }
                 }
             if (analysisOptions.at("type")=="Walter" && analysisOptions.value("xd_source",std::string("CV"))=="DLCP" && analysisOptions.contains("dlcp_fit_id"))
-                for (const auto &a : analysisOptions.at("source_analyses")) if (a.at("type")=="DLCPPolynomial")
-                    analysisOptions["xd_measurement_id"]=a.at("inputs").at(0).at("id");
-            if (analysisOptions.contains("xd_measurement_id")) xd = AnalysisMeasurement(p,analysisOptions.at("xd_measurement_id").get<pl::Id>());
+                for (const auto &a : options.source_analyses) if (a.type=="DLCPPolynomial") {
+                    options.xd_measurement_id=a.inputs.at(0).id;options.include("xd_measurement_id");}
+            if (options.contains("xd_measurement_id")) xd = AnalysisMeasurement(p,options.xd_measurement_id);
             AnalysisResult result;
             if (analysisOptions.at("type")=="Circuit") {
                 const auto it=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.id==analysisOptions.at("circuit_id");});
                 if (it==p.circuits.end()) throw std::runtime_error("Missing circuit");
                 if (analysisOptions.value("fit",false)) {
-                    result=FitIS(measurement,*it,analysisOptions,context);
+                    result=FitIS(measurement,*it,options,context);
                     *it=*result.circuitData.circuit;
                     RefreshAnalyses(p);
                 } else {
-                    result=SimulateIS(measurement,*it,analysisOptions,context);
+                    result=SimulateIS(measurement,*it,options,context);
                     if (measurement.empty()) {
                         auto overlay=[&](pl::Id id) {
                             context.ThrowIfCancellationRequested();
@@ -178,8 +179,8 @@ namespace SST::Prototypes::CapLab
                         for (const auto &m : p.measurements) overlay(m.id);
                     }
                 }
-            } else result = ReadAnalysis(measurement,analysisOptions,xd,measurements,pointInputs,p.analysisInputs,context);
-            result.record["input_revision"] = analysisOptions.at("input_revision");
+            } else result = ReadAnalysis(measurement,options,xd,measurements,pointInputs,p.analysisInputs,context);
+            result.record.input_revision=options.input_revision;result.record.include("input_revision");
             AppendAnalysis(p,std::move(result)); opened = std::move(p);
         }
         else if (operation == Operation::Save)
@@ -642,16 +643,16 @@ void CapLabWorkflow::ReconcileSelection() {
         try {d.selectedSample=AnalysisMeasurement(p,d.selectedMeasurement).metadata.sample_id;}
         catch (const std::exception &) {d.selectedMeasurement=0; if (d.selectionKind=="measurement") p.graph=0;}
     }
-    auto exists=[&](const Json &items,pl::Id id) {return std::any_of(items.begin(),items.end(),[&](const auto &v) {return v.at("id")==id;});};
+    auto exists=[&](const auto &items,pl::Id id) {return std::any_of(items.begin(),items.end(),[&](const auto &v) {return v.id==id;});};
     if (!exists(p.defects,d.selectedDefect)) d.selectedDefect=0;
     if (std::none_of(p.circuits.begin(),p.circuits.end(),[&](const auto& c){return c.id==d.selectedCircuit;})) d.selectedCircuit=0;
-    if (!exists(p.analyses,d.selectedAnalysis)) d.selectedAnalysis=0;
-    if (d.selectionKind=="analysis") for (const auto &a:p.analyses) if (a.at("id")==d.selectedAnalysis) d.selectedSample=AnalysisSample(a);
+    if (std::none_of(p.analyses.begin(),p.analyses.end(),[&](const auto& a){return a.id==d.selectedAnalysis;})) d.selectedAnalysis=0;
+    if (d.selectionKind=="analysis") for (const auto &a:p.analyses) if (a.id==d.selectedAnalysis) d.selectedSample=AnalysisSample(a);
     if (d.selectionKind=="circuit") for (const auto &c:p.circuits) if (c.id==d.selectedCircuit) d.selectedSample=c.sample_id;
-    if (d.selectionKind=="defect") for (const auto &v:p.defects) if (v.at("id")==d.selectedDefect) d.selectedSample=v.at("sample_id");
+    if (d.selectionKind=="defect") for (const auto &v:p.defects) if (v.id==d.selectedDefect) d.selectedSample=v.sample_id;
     if (d.selectedMeasurement && AnalysisMeasurement(p,d.selectedMeasurement).metadata.sample_id!=d.selectedSample) d.selectedMeasurement=0;
     for (const auto &c:p.circuits) if (c.id==d.selectedCircuit && c.sample_id!=d.selectedSample) d.selectedCircuit=0;
-    for (const auto &v:p.defects) if (v.at("id")==d.selectedDefect && v.at("sample_id")!=d.selectedSample) d.selectedDefect=0;
+    for (const auto &v:p.defects) if (v.id==d.selectedDefect && v.sample_id!=d.selectedSample) d.selectedDefect=0;
     if (importTargetSample && std::none_of(p.samples.begin(),p.samples.end(),[&](const auto &s) {return s.id==importTargetSample;})) importTargetSample=0;
     if (SelectionJson()!=before) ++d.selectionRevision;
 }
@@ -667,7 +668,7 @@ void CapLabWorkflow::Select(const Json &request) {
     } else if (kind=="measurement") {
         sample=AnalysisMeasurement(p,id).metadata.sample_id; measurement=id;
         for (auto it=p.analyses.rbegin();it!=p.analyses.rend();++it)
-            for (const auto &input:it->at("inputs")) if (input.at("id")==id && !graph && !it->at("graphs").empty()) graph=it->at("graphs").at(0);
+            for (const auto &input:it->inputs) if (input.id==id && !graph && !it->graphs.empty()) graph=it->graphs.at(0);
         if (!graph) for (const auto &[oid,o]:p.engine->objects()) if (const auto *plot=std::get_if<pl::Plot>(&o->data); plot && plot->worksheet==id) graph=p.engine->object(o->parent).parent;
         if (!graph) {
             std::vector<pl::Id> columns;
@@ -688,27 +689,27 @@ void CapLabWorkflow::Select(const Json &request) {
     } else if(kind=="circuit") {
         for(const auto& c:p.circuits)if(c.id==id){sample=c.sample_id;circuit=id;}
     } else {
-        const auto &items=kind=="defect" ? p.defects : kind=="analysis" ? p.analyses : throw std::runtime_error("Unknown selection kind.");
-        for (const auto &item:items) if (item.at("id")==id) {
-            if (kind=="analysis") {
+        if(kind=="analysis") {
+            for(const auto& item:p.analyses)if(item.id==id) {
                 analysis=id;
-                if (const auto c=p.analysisCircuits.find(id);c!=p.analysisCircuits.end() && c->second.circuit)circuit=c->second.circuit->id;
-                if (item.contains("defect")) defect=item.at("defect").at("id");
-                if (item.contains("sample_id")) sample=item.at("sample_id");
-                else if (item.contains("defect")) sample=item.at("defect").at("sample_id");
-                else sample=item.at("inputs").at(0).at("sample_id");
-                if (!item.at("graphs").empty()) graph=item.at("graphs").at(0);
-                if (!item.at("inputs").empty()) measurement=item.at("inputs").at(0).at("id");
-            } else {sample=item.at("sample_id"); if (kind=="defect") defect=id; else circuit=id;}
-        }
+                if(const auto c=p.analysisCircuits.find(id);c!=p.analysisCircuits.end() && c->second.circuit)circuit=c->second.circuit->id;
+                if(item.contains("defect"))defect=item.defect.id;
+                sample=AnalysisSample(item);
+                if(!item.graphs.empty())graph=item.graphs.front();
+                if(!item.inputs.empty())measurement=item.inputs.front().id;
+            }
+        } else if(kind=="defect") {
+            for(const auto& item:p.defects)if(item.id==id){sample=item.sample_id;defect=id;}
+        } else throw std::runtime_error("Unknown selection kind.");
     }
+
     if (kind!="clear" && !sample) throw std::runtime_error("Missing selection ID.");
     if (kind=="sample" || kind=="circuit" || kind=="defect") {
         for (auto it=p.analyses.rbegin();it!=p.analyses.rend();++it) {
             const bool matches=kind=="sample" ? AnalysisSample(*it)==sample : kind=="circuit" ?
-                p.analysisCircuits.contains(it->at("id").get<pl::Id>()) && p.analysisCircuits.at(it->at("id").get<pl::Id>()).circuit->id==id :
-                it->contains("defect") && it->at("defect").at("id")==id;
-            if (matches && !it->at("graphs").empty()) {graph=it->at("graphs").at(0); break;}
+                p.analysisCircuits.contains(it->id) && p.analysisCircuits.at(it->id).circuit->id==id :
+                it->contains("defect") && it->defect.id==id;
+            if (matches && !it->graphs.empty()) {graph=it->graphs.at(0); break;}
         }
     }
     const bool sameSample=d.selectedSample==sample;

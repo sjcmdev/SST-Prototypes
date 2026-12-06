@@ -1,20 +1,48 @@
 #pragma once
-#include "Storage/MeasurementMetadata.hpp"
+#include "Storage/AnalysisRecord.hpp"
 #include "IO/SampleMetadataJson.hpp"
 
 namespace SST::Prototypes::CapLab {
 template<class T> void ReadRecordField(const nlohmann::json& j,T& out);
 template<class T> nlohmann::json RecordFieldJson(const T& value);
+// Legacy numeric arrays may contain integer tokens; retain their spelling at the file edge.
+template<class T> void RememberArrayIntegers(const nlohmann::json& j,const T& value,const std::string& path,std::set<std::string>& fields) {
+    if constexpr(std::is_floating_point_v<T>) {if(j.is_number_integer())fields.insert(path);}
+    else if constexpr(std::is_same_v<T,AnalysisNumbers>) {if(value)RememberArrayIntegers(j,*value,path,fields);}
+    else if constexpr(std::is_same_v<T,AnalysisCovariance>) {if(value)std::visit([&](const auto& v){RememberArrayIntegers(j,v,path,fields);},*value);}
+    else if constexpr(std::is_same_v<T,std::vector<double>> || std::is_same_v<T,std::vector<AnalysisNumbers>>) {
+        for(std::size_t i=0;i<value.size();++i)if(j[i].is_array() || j[i].is_number_integer())RememberArrayIntegers(j[i],value[i],path+"/"+std::to_string(i),fields);
+    }
+}
+inline void RestoreArrayIntegers(nlohmann::json& value,const std::string& path,const std::set<std::string>& fields) {
+    if(value.is_array())for(std::size_t i=0;i<value.size();++i)RestoreArrayIntegers(value[i],path+"/"+std::to_string(i),fields);
+    else if(value.is_number_float() && fields.contains(path)) {
+        const auto n=value.get<double>();
+        if(std::trunc(n)==n && n>=static_cast<double>((std::numeric_limits<std::int64_t>::min)()) && n<static_cast<double>((std::numeric_limits<std::int64_t>::max)()))value=static_cast<std::int64_t>(n);
+    }
+}
 template<class T> void ReadRecordField(const nlohmann::json& j,T& out) {
     out=T{};
-    if constexpr(std::is_same_v<T,nlohmann::json>)out=j;
+    if constexpr(std::is_same_v<T,AnalysisNumbers>) {
+        if(!j.is_array())throw std::invalid_argument("Expected numeric analysis array.");
+        auto values=std::make_shared<std::vector<double>>();values->reserve(j.size());
+        for(const auto& v:j) {if(!v.is_null() && !v.is_number())throw std::invalid_argument("Expected numeric analysis value.");values->push_back(v.is_null()?std::numeric_limits<double>::quiet_NaN():v.get<double>());}
+        out=std::move(values);
+    } else if constexpr(std::is_same_v<T,std::variant<AnalysisNumbers,std::vector<AnalysisNumbers>>>) {
+        if(!j.is_array())throw std::invalid_argument("Expected covariance array.");
+        if(!j.empty() && j.front().is_array()){std::vector<AnalysisNumbers> v;ReadRecordField(j,v);out=std::move(v);}
+        else {AnalysisNumbers v;ReadRecordField(j,v);out=std::move(v);}
+    } else if constexpr(std::is_same_v<T,std::variant<std::string,AnalysisDiagnostic>>) {
+        if(j.is_string())out=j.get<std::string>();else {AnalysisDiagnostic v;ReadRecordField(j,v);out=std::move(v);}
+    } else if constexpr(std::is_same_v<T,nlohmann::json>)out=j;
     else if constexpr(std::is_base_of_v<RecordFields,T>) {
         if(!j.is_object())throw std::invalid_argument("Expected record object.");
         out.fields([&](const char* key,auto& field) {
-            if(j.contains(key)){ReadRecordField(j.at(key),field);out.include(key);if(j.at(key).is_number_integer())out.integerFields.insert(key);out.extensions.erase(key);}
+            if(j.contains(key)){ReadRecordField(j.at(key),field);out.include(key);RememberArrayIntegers(j.at(key),field,key,out.integerFields);if(j.at(key).is_number_integer())out.integerFields.insert(key);out.extensions.erase(key);}
         });
         for(const auto& [key,v]:j.items())if(!out.present.contains(key))out.extensions.emplace(key,ImportExtensionFromJson(v));
     } else if constexpr(requires {typename T::element_type;}) {
+        if(j.is_null()){out.reset();return;}
         auto value=std::make_shared<std::remove_const_t<typename T::element_type>>();ReadRecordField(j,*value);out=std::move(value);
     } else if constexpr(requires {typename T::value_type; out.has_value();}) {
         if(j.is_null())out.reset();else {out.emplace();ReadRecordField(j,*out);}
@@ -45,9 +73,12 @@ template<class T> nlohmann::json RecordFieldJson(const T& value) {
         auto out=SampleMetadataJson(value.extensions);
         value.fields([&](const char* key,const auto& field){if(value.contains(key)) {
             auto v=RecordFieldJson(field);
+            const std::string prefix=std::string(key)+"/";
+            const auto integers=value.integerFields.lower_bound(prefix);
+            if(integers!=value.integerFields.end() && integers->starts_with(prefix))RestoreArrayIntegers(v,key,value.integerFields);
             if(value.integerFields.contains(key) && v.is_number_float()) {
                 const auto n=v.get<double>();
-                if(n>=static_cast<double>((std::numeric_limits<std::int64_t>::min)()) && n<static_cast<double>((std::numeric_limits<std::int64_t>::max)()))v=static_cast<std::int64_t>(n);
+                if(std::trunc(n)==n && n>=static_cast<double>((std::numeric_limits<std::int64_t>::min)()) && n<static_cast<double>((std::numeric_limits<std::int64_t>::max)()))v=static_cast<std::int64_t>(n);
             }
             out[key]=std::move(v);
         }});
@@ -61,6 +92,8 @@ template<class T> nlohmann::json RecordFieldJson(const T& value) {
     } else if constexpr(std::is_same_v<T,HistoricalSource>)return std::visit([](const auto& v){return RecordFieldJson(v);},value);
     else if constexpr(std::is_same_v<T,sst::plotlab::MetadataValue>)return std::visit([](const auto& v){return nlohmann::json(v);},value);
     else if constexpr(std::is_same_v<T,ImportExtensionValue>)return ImportExtensionJson(value);
+    else if constexpr(requires {std::variant_size<T>::value;})return std::visit([](const auto& v){return RecordFieldJson(v);},value);
+    else if constexpr(std::is_floating_point_v<T>)return std::isfinite(value)?nlohmann::json(value):nlohmann::json(nullptr);
     else return value;
 }
 inline MeasurementMetadata MeasurementMetadataFromJson(const nlohmann::json& j) {

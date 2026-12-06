@@ -8,26 +8,26 @@
 #include <sst/plotlab/GraphSnapshot.hpp>
 
 namespace SST::Prototypes::CapLab {
-inline std::string CompareStatus(const Project &p, const Json &record) {
-    for (const auto &input:p.analysisInputs.at(record.at("graph_id").get<pl::Id>())) {
+inline std::string CompareStatus(const Project &p, const ComparisonRecord &record) {
+    for (const auto &input:p.analysisInputs.at(record.graph_id)) {
         try {bool sameSample=false;if (!SameAnalysisMeasurement(p,input,sameSample)) return "stale";}
         catch (const std::exception &) {return "missing_input";}
     }
-    for (const auto &id:record.at("analysis_ids")) {
-        auto found=std::find_if(p.analyses.begin(),p.analyses.end(),[&](const auto &a) {return a.at("id")==id;});
+    for (const auto &id:record.analysis_ids) {
+        auto found=std::find_if(p.analyses.begin(),p.analyses.end(),[&](const auto &a) {return a.id==id;});
         if (found==p.analyses.end()) return "missing_input";
-        if (found->at("status")!="valid") return found->at("status");
+        if (found->status!="valid") return found->status;
     }
     return "valid";
 }
 inline void RefreshComparisonLabels(Project &p) {
     std::vector<pl::Object> changed;
     for (auto &record:p.comparisons) {
-        const auto status=CompareStatus(p,record), previous=record.value("status",std::string("valid"));
-        record["status"]=status;
+        const auto status=CompareStatus(p,record), previous=(record.contains("status")?record.status:std::string("valid"));
+        record.status=status;record.include("status");
         if (status==previous) continue;
         const auto suffix=" ["+previous+"]";
-        for (auto layer:p.engine->children(record.at("graph_id"))) for (auto id:p.engine->children(layer)) {
+        for (auto layer:p.engine->children(record.graph_id)) for (auto id:p.engine->children(layer)) {
             auto object=p.engine->object(id);
             if (previous!="valid" && object.name.ends_with(suffix)) object.name.resize(object.name.size()-suffix.size());
             if (status!="valid") object.name+=" ["+status+"]";
@@ -103,7 +103,7 @@ inline void BuildCompareGraph(Project &p, const Json &request, const std::option
     if (type=="AS C(f,T)" || type=="AS G/omega(f,T)") {BuildASMapGraph(p,request); return;}
     AnalysisPlotData spec;spec.name=request.value("name",request.value("measurement_ids",Json::array()).empty() ? std::string("Stored results comparison") : type+" comparison");
     bool hasAxes=false;
-    Json record{{"inputs",Json::array()},{"analysis_ids",Json::array()}};
+    ComparisonRecord record;record.present={"inputs","analysis_ids","graph_id"};
     std::vector<AnalysisMeasurementData> snapshots;
     struct Curve {std::string sample; double temperature; pl::Id id; AnalysisCurveData data; sst::ui::plot::Color color;};
     std::vector<Curve> curves;
@@ -113,15 +113,15 @@ inline void BuildCompareGraph(Project &p, const Json &request, const std::option
             throw std::runtime_error("Incompatible comparison axes; select graphs with the same quantities and scales.");
         spec.xLabel=x;spec.yLabel=y;spec.logX=logX;spec.logY=logY;spec.equalAspect=equal;hasAxes=true;
     };
-    auto append=[&](pl::Id sample,Json temperature,pl::Id id,AnalysisCurveData curve,const std::string &suffix,pl::Id source=0) {
+    auto append=[&](pl::Id sample,std::optional<double> temperature,pl::Id id,AnalysisCurveData curve,const std::string &suffix,pl::Id source=0) {
         const auto s=std::find_if(p.samples.begin(),p.samples.end(),[&](const auto &s) {return s.id==sample;});
         if (s==p.samples.end()) throw std::runtime_error("Missing comparison sample.");
         std::string label=s->name;
-        if (temperature.is_number()) {char text[40]; std::snprintf(text,sizeof(text),", %.6g K",temperature.get<double>()); label+=text;}
+        if (temperature.has_value()) {char text[40]; std::snprintf(text,sizeof(text),", %.6g K",temperature.value()); label+=text;}
         curve.name=label+(source ? " / "+suffix : "");
-        curve.temperature_K=Optional(temperature);
-        if(temperature.is_number_integer())curve.integerTemperature=temperature.get<std::uint64_t>();
-        auto color=SampleTemperatureColor(sample,Optional(temperature));
+        curve.temperature_K=temperature;
+        
+        auto color=SampleTemperatureColor(sample,temperature);
         const auto colors=request.value("source_colors",Json::object());
         if (!colors.is_object()) throw std::runtime_error("source_colors must map source IDs to RGBA arrays.");
         if (colors.contains(std::to_string(source ? source : id))) {
@@ -129,13 +129,13 @@ inline void BuildCompareGraph(Project &p, const Json &request, const std::option
             color=colors.at(std::to_string(source ? source : id)).get<sst::ui::plot::Color>();
             for (auto channel:color) if (!std::isfinite(channel) || channel<0 || channel>1) throw std::runtime_error("RGBA channels must be finite and between 0 and 1.");
         }
-        curves.push_back({s->name,temperature.is_number() ? temperature.get<double>() : -1.,id,std::move(curve),color});
+        curves.push_back({s->name,temperature.has_value() ? temperature.value() : -1.,id,std::move(curve),color});
     };
     for (const auto &value:request.value("measurement_ids",Json::array())) {
         const auto id=value.get<pl::Id>();
         if (!seen.insert(id).second) throw std::runtime_error("Duplicate measurement_id.");
         const auto m=AnalysisMeasurement(p,id);
-        record["inputs"].push_back(MeasurementMetadataJson(m.metadata));snapshots.push_back(m);
+        record.inputs.push_back(m.metadata);snapshots.push_back(m);
         auto column=[&](const char *name) {
             const auto names=m.metadata.names;
             const auto it=std::find(names.begin(),names.end(),name);
@@ -195,24 +195,23 @@ inline void BuildCompareGraph(Project &p, const Json &request, const std::option
         AnalysisCurveData curve;curve.x=std::move(x);curve.y=std::move(y);
         append(m.metadata.sample_id,m.metadata.temperature_K,id,std::move(curve),type);
     }
-    Json sourceGraphs=request.value("graph_ids",Json::array());
+    auto sourceGraphs=request.value("graph_ids",std::vector<pl::Id>{});
     seen.clear();
     for (const auto &value:request.value("analysis_ids",Json::array())) {
         const auto id=value.get<pl::Id>();
         if (!seen.insert(id).second) throw std::runtime_error("Duplicate analysis_id.");
-        const auto found=std::find_if(p.analyses.begin(),p.analyses.end(),[&](const auto &a) {return a.at("id")==id;});
+        const auto found=std::find_if(p.analyses.begin(),p.analyses.end(),[&](const auto &a) {return a.id==id;});
         if (found==p.analyses.end()) throw std::runtime_error("Missing analysis_id.");
-        sourceGraphs.push_back(found->at("graphs").at(request.value("plot_index",std::size_t{0})));
+        sourceGraphs.push_back(found->graphs.at(request.value("plot_index",std::size_t{0})));
     }
     seen.clear();
-    for (const auto &value:sourceGraphs) {
-        const auto id=value.get<pl::Id>();
+    for (const auto id:sourceGraphs) {
         if (!seen.insert(id).second) throw std::runtime_error("Duplicate graph_id.");
         if (!std::holds_alternative<pl::Graph>(p.engine->object(id).data)) throw std::runtime_error("Expected graph_id.");
         const auto layers=p.engine->children(id);
         if (layers.size()!=1) throw std::runtime_error("Comparison requires one XY layer.");
         const auto &source=std::get<pl::Layer>(p.engine->object(layers[0]).data).spec;
-        const auto analysis=std::find_if(p.analyses.begin(),p.analyses.end(),[&](const auto &a) {return std::find(a.at("graphs").begin(),a.at("graphs").end(),Json(id))!=a.at("graphs").end();});
+        const auto analysis=std::find_if(p.analyses.begin(),p.analyses.end(),[&](const auto &a) {return std::find(a.graphs.begin(),a.graphs.end(),id)!=a.graphs.end();});
         if (analysis==p.analyses.end()) throw std::runtime_error("Select an analysis graph for graph_ids; raw data use measurement_ids.");
         if ((source.x.scale!=sst::ui::plot::AxisScale::Linear && source.x.scale!=sst::ui::plot::AxisScale::Log10) ||
             (source.y.scale!=sst::ui::plot::AxisScale::Linear && source.y.scale!=sst::ui::plot::AxisScale::Log10)) throw std::runtime_error("Unsupported comparison scale.");
@@ -223,9 +222,9 @@ inline void BuildCompareGraph(Project &p, const Json &request, const std::option
             const auto it=legacy.find(value); return it==legacy.end() ? value : it->second;
         };
         axes(label(source.x.label),label(source.y.label),source.x.scale==sst::ui::plot::AxisScale::Log10,source.y.scale==sst::ui::plot::AxisScale::Log10,source.equalAspect);
-        record["analysis_ids"].push_back(analysis->at("id"));
-        Json t=nullptr;
-        if (!analysis->at("inputs").empty()) t=analysis->at("inputs").at(0).value("temperature_K",Json(nullptr));
+        record.analysis_ids.push_back(analysis->id);
+        std::optional<double> t;
+        if (!analysis->inputs.empty()) t=analysis->inputs.at(0).temperature_K;
         std::size_t curveIndex=0;
         for (auto plot:p.engine->children(layers[0])) {
             const auto entry=p.engine->series(plot);
@@ -235,11 +234,11 @@ inline void BuildCompareGraph(Project &p, const Json &request, const std::option
             AnalysisCurveData curve;curve.x=std::move(x);curve.y=std::move(y);
             curve.fit=entry.kind==sst::ui::plot::SeriesKind::Line;curve.candidates=entry.kind==sst::ui::plot::SeriesKind::Scatter;
             auto temperature=t;
-            if (analysis->at("type")=="Walter" && curveIndex<analysis->at("spectra").size()) temperature=analysis->at("spectra").at(curveIndex).value("temperature_K",Json(nullptr));
+            if (analysis->type=="Walter" && curveIndex<analysis->spectra.size()) temperature=analysis->spectra.at(curveIndex).temperature_K;
             const auto sheet=std::get<pl::Plot>(p.engine->object(plot).data).worksheet;
             const auto metadata=p.sources.find(sheet);
-            if (metadata!=p.sources.end() && metadata->second.temperatures.contains("temperature_K")) temperature=Nullable(metadata->second.temperatures.at("temperature_K"));
-            append(AnalysisSample(*analysis),temperature,plot,std::move(curve),p.engine->object(plot).name+" / "+analysis->at("status").get<std::string>(),id);
+            if (metadata!=p.sources.end() && metadata->second.temperatures.contains("temperature_K")) temperature=metadata->second.temperatures.at("temperature_K");
+            append(AnalysisSample(*analysis),temperature,plot,std::move(curve),p.engine->object(plot).name+" / "+analysis->status,id);
             ++curveIndex;
         }
     }
@@ -260,7 +259,7 @@ inline void BuildCompareGraph(Project &p, const Json &request, const std::option
         styles.push_back(std::move(object));
     }
     p.engine->change("Comparison styles",std::move(styles)).apply(*p.engine);
-    record["graph_id"]=p.graph; p.analysisInputs[p.graph]=std::move(snapshots); p.comparisons.push_back(std::move(record));
+    record.graph_id=p.graph; p.analysisInputs[p.graph]=std::move(snapshots); p.comparisons.push_back(std::move(record));
     Validate(p);
 }
 }

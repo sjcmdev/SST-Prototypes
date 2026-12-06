@@ -1,3 +1,4 @@
+#include "TestProject.hpp"
 #include <gtest/gtest.h>
 #include <imgui_internal.h>
 #include "Presentation/CircuitDisplay.hpp"

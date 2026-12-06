@@ -462,9 +462,9 @@ void CapLabPrototypePanel::RenderBrowser() {
             };
             for (const auto &m:p.sweeps) if (m.sample_id==sample.id) measurement(m.id);
             for (const auto &m:p.measurements) if (m.sample_id==sample.id) measurement(m.id);
-            for (const auto &a:p.analyses) if (AnalysisSample(a)==sample.id) for (const auto &g:a.at("graphs")) {
-                const auto id=g.get<pl::Id>(); graphs.insert(id);
-                choose(id,sample.name+" / "+p.engine->object(id).name+" / "+a.at("status").get<std::string>(),compareGraphs);
+            for (const auto &a:p.analyses) if (AnalysisSample(a)==sample.id) for (const auto &g:a.graphs) {
+                const auto id=g; graphs.insert(id);
+                choose(id,sample.name+" / "+p.engine->object(id).name+" / "+a.status,compareGraphs);
             }
         }
         std::erase_if(compareMeasurements,[&](auto id) {return !measurements.contains(id);});
@@ -545,15 +545,15 @@ void CapLabPrototypePanel::RenderPlot() {
     if (project.graph) {
         if (!state->analysisDraft) RenderExport();
         else ImGui::TextUnformatted("Preview plot; accepted results remain in the project tree.");
-        for (const auto &a:project.analyses) if (std::find(a.at("graphs").begin(),a.at("graphs").end(),Json(project.graph))!=a.at("graphs").end())
-            ImGui::Text("%s result: %s",state->analysisDraft ? "Preview" : "Accepted",a.at("status").get<std::string>().c_str());
-        for (const auto &c:project.comparisons) if (c.at("graph_id")==project.graph) {
+        for (const auto &a:project.analyses) if (std::find(a.graphs.begin(),a.graphs.end(),project.graph)!=a.graphs.end())
+            ImGui::Text("%s result: %s",state->analysisDraft ? "Preview" : "Accepted",a.status.c_str());
+        for (const auto &c:project.comparisons) if (c.graph_id==project.graph) {
             ImGui::Text("Stored comparison: %s",CompareStatus(project,c).c_str());
-            for (const auto &d:c.value("diagnostics",Json::array())) ImGui::TextWrapped("%s",d.get<std::string>().c_str());
+            for (const auto &d:c.diagnostics) ImGui::TextWrapped("%s",d.c_str());
         }
-        for (const auto& a : project.analyses) if (a.at("type")=="Circuit") {
-            const auto& graphs=a.at("graphs");
-            if (std::find(graphs.begin(),graphs.end(),Json(project.graph))!=graphs.end()) {
+        for (const auto& a : project.analyses) if (a.type=="Circuit") {
+            const auto& graphs=a.graphs;
+            if (std::find(graphs.begin(),graphs.end(),project.graph)!=graphs.end()) {
                 RenderISTabs(project,a,state->view);
                 state->graphViews[project.graph]=state->view;
                 if (!state->analysisDraft) state->StoreGraphView(project.graph,state->view);
@@ -595,9 +595,9 @@ void CapLabPrototypePanel::RenderPlot() {
         } catch (const std::exception& e) {state->status=e.what();ImGui::TextWrapped("%s",e.what());}
         ImGui::PopID();
         if (state->view.picked && state->view.picked->series==0) {
-            for (const auto &a : project.analyses) if (a.at("type")=="AS" && a.at("status")=="valid" &&
-                a.at("graphs").at(1)==project.graph && state->view.picked->point<a.at("candidates").size())
-                {state->pendingCandidate=a.at("candidates").at(state->view.picked->point); state->pendingCandidate["analysis_id"]=a.at("id");}
+            for (const auto &a : project.analyses) if (a.type=="AS" && a.status=="valid" &&
+                a.graphs.at(1)==project.graph && state->view.picked->point<a.candidates.size())
+                {state->pendingCandidate=RecordFieldJson(a.candidates.at(state->view.picked->point)); state->pendingCandidate["analysis_id"]=a.id;}
             state->view.picked.reset();
         }
         state->graphViews[project.graph]=state->view;
