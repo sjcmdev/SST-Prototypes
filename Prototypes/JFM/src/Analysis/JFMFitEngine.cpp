@@ -377,7 +377,10 @@ namespace SST::Prototypes::JFM
             for(int j=0;j<layout.n_free;++j) {
                 const std::string name(ParameterNames[layout.free_to_total[j]]);
                 auto& p=out.parameters[name];const auto& source=numeric.parameters[j];
-                p.deltaChiSquared=lm::profileDelta95;
+                p.deltaChiSquared=lm::profileDelta99;p.confidence=lm::profileConfidence;
+                p.nuisanceBoundary=source.nuisanceBoundary;
+                if(std::isfinite(source.interval68[0]) && std::isfinite(source.interval68[1]))p.profileInterval68=source.interval68;
+                if(std::isfinite(source.interval95[0]) && std::isfinite(source.interval95[1]))p.profileInterval95=source.interval95;
                 out.parameterNames.push_back(name);out.singularValues.push_back(numeric.singularValues[j]);
                 p.classification=static_cast<JFMParameterClass>(source.classification);
                 if(std::isfinite(source.relativeCrb))p.relativeCrb=source.relativeCrb;
@@ -391,9 +394,9 @@ namespace SST::Prototypes::JFM
                     numeric.lowerMinimum?"profile found a lower objective; accepted minimum is unreliable" :
                     numeric.profileFailed?"nuisance refit did not converge; profile unresolved" :
                     !p.profiled?"Fisher relative CRB <= 0.5; local two-sided screening" :
-                    p.lowerClosed && p.upperClosed?"95% profile closed on both sides" :
-                    p.lowerClosed || p.upperClosed?"95% profile closed on one side; other side reaches physical/search bound" :
-                    "95% profile open on both sides in the physical/search range";
+                    p.lowerClosed && p.upperClosed?"pilotc1-calibrated profile closed on both sides; empirical worst-group confidence; chi-square(1) nominal 99%, independent coverage pending" :
+                    p.lowerClosed || p.upperClosed?"pilotc1-calibrated profile closed on one side; other side reaches physical/search bound" :
+                    "pilotc1-calibrated profile open on both sides in the physical/search range";
                 for(int k=0;k<layout.n_free;++k)if(k!=j) {
                     double correlation=0;bool sharedNull=false;
                     const double a=numeric.parameters[j].relativeCrb,b=numeric.parameters[k].relativeCrb;
@@ -634,7 +637,8 @@ namespace SST::Prototypes::JFM
 		const FitData source = BuildFitData(characteristic, prefit, settings);
         if (const auto error = ValidateData(source); !error.empty())
             return MakeError(error);
-        if (settings.monteCarloSamples <= 0 || !std::isfinite(settings.monteCarloNoisePercent) || settings.monteCarloNoisePercent < 0.0)
+        if (settings.monteCarloSamples <= 0 || !std::isfinite(settings.monteCarloNoisePercent) || settings.monteCarloNoisePercent < 0.0
+            || !std::isfinite(settings.sigmaAbsolute) || settings.sigmaAbsolute < 0)
             return MakeError("Invalid Monte Carlo sample count or noise percent.");
         // Full parameter samples are consumed by scatter plots and the Python API.
         // Bound them at 64 MiB; counters aggregate during fitting, with no S x N scratch.
@@ -643,7 +647,7 @@ namespace SST::Prototypes::JFM
             return MakeError("Monte Carlo parameter results exceed the 64 MiB memory budget; reduce the sample count to at most " + std::to_string(sampleLimit) + ".");
         output.state.objective = ObjectiveSummary(source, characteristic);
         output.result.currentUnit = output.state.objective.currentUnit;
-        output.result.confidenceAvailable = settings.monteCarloNoisePercent > 0.0 || source.objective.sigma_abs > 0;
+        output.result.confidenceAvailable = settings.monteCarloNoisePercent > 0.0 || settings.sigmaAbsolute > 0;
         output.result.voltage = characteristic.data->voltage;
         {
             int outside=static_cast<int>(source.voltage.size());
@@ -678,7 +682,8 @@ namespace SST::Prototypes::JFM
         const double factor = std::clamp(settings.monteCarloNoisePercent, 0.0, 100.0) / 100.0;
 		output.result.currentSigma.resize(output.result.idealCurrent.size());
 		for (std::size_t index = 0; index < output.result.idealCurrent.size(); ++index)
-			output.result.currentSigma[index] = std::abs(output.result.idealCurrent[index] * factor) + source.objective.sigma_abs;
+            // Generation follows the instrument recipe; the observed stabilizer belongs only to estimator weights.
+			output.result.currentSigma[index] = std::abs(output.result.idealCurrent[index] * factor) + settings.sigmaAbsolute;
 
         output.result.noiseSeed=settings.monteCarloSeed;
         output.result.noiseAmplitude.resize(output.result.voltage.size());

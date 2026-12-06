@@ -942,8 +942,8 @@ TEST(JFMObjectiveTests, StatisticalMonteCarloHandlesZeroCrossingAndAbsoluteNoise
     auto automatic=options;automatic.sigmaAbsolute=0;
     auto withFloor=RunJFMMonteCarlo(record,*record.info.prefit,fit,automatic);
     ASSERT_TRUE(withFloor);EXPECT_GT(withFloor->state.objective.sigmaAbsolute,0);
-    EXPECT_TRUE(withFloor->result.confidenceAvailable);
-    EXPECT_NE(withFloor->result.noisyCurrent[0],withFloor->result.idealCurrent[0]);
+    EXPECT_FALSE(withFloor->result.confidenceAvailable);
+    EXPECT_EQ(withFloor->result.noisyCurrent[0],withFloor->result.idealCurrent[0]);
     for(auto &s:result->result.samples) {
         EXPECT_TRUE(std::isfinite(s.objectiveChiSquared));
         EXPECT_DOUBLE_EQ(s.reducedChiSquared,s.chiSquared/5);

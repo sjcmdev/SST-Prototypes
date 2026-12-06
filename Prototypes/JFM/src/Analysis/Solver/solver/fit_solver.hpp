@@ -104,7 +104,12 @@ JFM_HD inline bool finiteResult(const Result& r, int n) {
 
 JFM_HD inline void keepBetter(FitOutcome& out, const Result& candidate, int n) {
     const int work=out.result.iterations+candidate.iterations;
-    if (finiteResult(candidate,n) && (!finiteResult(out.result,n) || candidate.chi<out.result.chi))
+    // fitdiag4 polish gaps up to 5.9e-11: 1e-12 relative to chi-square covers roundoff, not a new basin.
+    const double tolerance=1e-12*fmax(1.,fmax(fabs(out.result.chi),fabs(candidate.chi)));
+    const bool tie=fabs(candidate.chi-out.result.chi)<=tolerance;
+    if (finiteResult(candidate,n) && (!finiteResult(out.result,n)
+        || (tie && candidate.status==1 && out.result.status!=1)
+        || (candidate.chi<out.result.chi && !(tie && out.result.status==1 && candidate.status!=1))))
         out.result=candidate;
     out.result.iterations=work;
 }
@@ -188,14 +193,13 @@ JFM_HD inline FitOutcome finishSample(FitOutcome out, GpuModelType model, const 
     if (!useLm || out.result.status != 1) {
         out.fallback = useLm;
         auto nm = gpu3b_nm::fit(model, l, config, v, y, nullptr, nullptr, count, seed, perturbPercent, 0, sample, true);
-        const int work = useLm ? out.result.iterations : 0;
-        if (!useLm || nm.chi <= out.result.chi) out.result = nm;
+        if (!useLm) out.result=nm;
+        else keepBetter(out,nm,l.n_free);
         // NM and LM fallback share the same terminal stationarity refinement.
         if (isfinite(nm.chi)) {
             auto polish = fit_variant(model, l, nm.p, v, y, count, config.max_iter < 300 ? config.max_iter : 300);
-            if (polish.chi <= out.result.chi) out.result = polish;
-            out.result.iterations = work + nm.iterations + polish.iterations;
-        } else out.result.iterations += work;
+            keepBetter(out,polish,l.n_free);
+        }
     }
     // Keep the full recovery budget even if a local start revives the disabled branch.
     bool disabledShunt = nonlinearShuntDisabled(l, out.result.p);
@@ -220,6 +224,18 @@ JFM_HD inline FitOutcome finishSample(FitOutcome out, GpuModelType model, const 
     }
     if(config.check_minimum)
         checkMinimum(out,model,l,config,v,y,count,checkpoint,context);
+    // Only failed draws spend the longer warm budgets; deterministic probes and noise counters stay intact.
+    if(config.check_minimum && out.minimumStatus==JfmMinimumStatus::Failed && config.max_iter>=300) {
+        const int budgets[]={300,1500,2500};
+        for(int budget : budgets) {
+#if !defined(__CUDA_ARCH__)
+            if(checkpoint)checkpoint(context);
+#endif
+            keepBetter(out,fit_variant(model,l,out.result.p,v,y,count,budget),l.n_free);
+            checkMinimum(out,model,l,config,v,y,count,checkpoint,context);
+            if(out.minimumStatus==JfmMinimumStatus::Passed)break;
+        }
+    }
     out.flat = flatDirections(model, l, out.result.p, v, y, count);
     return out;
 }

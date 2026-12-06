@@ -3,11 +3,36 @@
 #include "Analysis/JFMMonteCarloStatistics.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMCampaignJobs.hpp"
+#include "IO/JFMDeterminabilityYaml.hpp"
 #include <limits>
 #include <fstream>
 
 namespace SST::Prototypes::JFM
 {
+    TEST(JFMMonteCarloStatisticsTests, NuisanceLrIntervalsRemainSeparateFromMcSpreadAndPersist) {
+        JFMMonteCarloResult r;r.parameterNames={"alpha"};r.freeParameterCount=1;
+        r.voltage={.1,.2};r.idealCurrent={1e-8,2e-8};r.parameterLowerBounds={.1};r.parameterUpperBounds={10};r.parameterFree={true};
+        r.pointMinimumStatus=JFMMinimumStatus::Passed;r.estimatorParity=true;
+        JFMParameterDeterminability p;p.classification=JFMParameterClass::Determined;p.nuisanceBoundary=true;
+        p.confidence=.99;p.deltaChiSquared=6.6348966010212145;p.profileInterval68=std::array<double,2>{1.2,2.8};p.profileInterval95=std::array<double,2>{.9,3.2};
+        r.determinability={p};
+        for(double value:{1.9,2.,2.1}) {JFMMonteCarloSample s;s.parameters={value};s.converged=s.solverConverged=true;s.minimumStatus=JFMMinimumStatus::Passed;r.samples.push_back(s);}
+        auto q=CalculateJFMUncertainty(r);ASSERT_EQ(q.size(),1);EXPECT_EQ(q[0].interval68,p.profileInterval68);EXPECT_EQ(q[0].interval95,p.profileInterval95);
+        EXPECT_TRUE(q[0].profileLikelihood);EXPECT_EQ(q[0].sampleCount,3);EXPECT_EQ(q[0].finiteCount,3);EXPECT_NEAR(q[0].standardDeviation,.1,1e-14);
+        EXPECT_GT(q[0].quantiles[1],1.9);EXPECT_LT(q[0].quantiles[3],2.1);
+        JFMDeterminability diagnostics;diagnostics.parameters["alpha"]=p;
+        EXPECT_EQ(ReadJFMDeterminability(JFMDeterminabilityNode(diagnostics)).parameters.at("alpha"),p);
+        const auto file=Path::FromResolved(std::filesystem::temp_directory_path()/"fitfix5-lr.h5");
+        ASSERT_TRUE(SaveJFMMonteCarloHdf5(file,r));const auto restored=ReadJFMMonteCarloHdf5(file);ASSERT_TRUE(restored);
+        EXPECT_EQ(restored->determinability,r.determinability);EXPECT_EQ(restored->uncertainty[0].interval95,p.profileInterval95);EXPECT_TRUE(restored->uncertainty[0].profileLikelihood);
+        std::filesystem::remove(file.Native());
+        r.determinability[0].profileInterval68.reset();q=CalculateJFMUncertainty(r);
+        EXPECT_FALSE(q[0].interval68);EXPECT_EQ(q[0].interval95,p.profileInterval95);EXPECT_EQ(q[0].sampleCount,3);EXPECT_EQ(q[0].intervalUnavailableReason,"nuisance_profile_unavailable");
+        r.samples[0].minimumStatus=JFMMinimumStatus::Failed;q=CalculateJFMUncertainty(r);
+        EXPECT_FALSE(q[0].interval95);EXPECT_EQ(q[0].sampleCount,3);EXPECT_EQ(q[0].finiteCount,3);
+        r.determinability[0].classification=JFMParameterClass::NotDeterminable;q=CalculateJFMUncertainty(r);EXPECT_FALSE(q[0].interval95);EXPECT_EQ(q[0].sampleCount,3);
+    }
+
     TEST(JFMMonteCarloStatisticsTests, ParameterClassesMaskIntervalsAndSurviveHdf5) {
         JFMMonteCarloResult r;r.parameterNames={"A","Rsh","alpha","I0"};r.freeParameterCount=4;
         r.voltage={.1,.2};r.idealCurrent={1e-8,2e-8};r.pointMinimumStatus=JFMMinimumStatus::Passed;r.estimatorParity=true;

@@ -5,6 +5,7 @@
 #include "solver/fit_solver.hpp"
 #include "fixtures/Fitfix2DisabledShunt.hpp"
 #include "fixtures/Fitfix3Minimum.hpp"
+#include "fixtures/Fitfix5.hpp"
 #include <climits>
 #include <algorithm>
 #include <atomic>
@@ -352,6 +353,23 @@ TEST(JFMGpuBatch, ProfileNegativeMinimumFixturesMatchCpu) {
         l.point_sigma=f.sigma.data();const auto cpu=lm::fitSample(q.model_type,l,q.nm_config,f.v.data(),f.y.data(),int(f.v.size()),0,0,0,true);
         const auto& g=gpu.results[0];EXPECT_EQ(g.minimumStatus,cpu.minimumStatus);EXPECT_DOUBLE_EQ(g.objective_chi2,cpu.result.chi);EXPECT_EQ(g.iterations,cpu.result.iterations);
         for(int j=0;j<f.n;++j)EXPECT_DOUBLE_EQ(g.best_free_params[j],cpu.result.p[j]);
+    }
+}
+
+TEST(JFMGpuBatch, Fitdiag4TenDrawsMatchSharedCpuSelectionAndRetries) {
+    ASSERT_TRUE(gpuQueryDevice().available);
+    for(const auto& f:fitfix5::draws()) {
+        SCOPED_TRACE(std::to_string(f.cell)+"/"+std::to_string(f.replica)+"/"+std::to_string(f.draw));
+        GpuMonteCarloRequest q;q.model_type=GpuModelType::SDRsRshAlphaRsh2Iph;
+        q.generate_noise=false;q.n_samples=1;q.voltages=f.v;q.true_current=f.y;q.sigma=f.sigma;
+        auto& l=q.layout;l.n_total=l.n_free=7;l.T=f.T;l.dof=int(f.v.size())-7;l.objective=JfmObjective::SignedSigma;
+        for(int j=0;j<7;++j){l.free_to_total[j]=j;l.fixed_values[j]=f.start[j];l.min_bounds[j]=f.lo[j];l.max_bounds[j]=f.hi[j];}
+        q.nm_config.max_iter=1500;q.nm_config.recovery=JfmRecovery::HybridV1;q.nm_config.reduced_chi2_tol=-1;
+        const auto gpu=gpuRunMonteCarlo(q);ASSERT_TRUE(gpu.success)<<gpu.message;ASSERT_EQ(gpu.results.size(),1);
+        l.point_sigma=f.sigma.data();const auto cpu=lm::fitSample(q.model_type,l,q.nm_config,f.v.data(),f.y.data(),int(f.v.size()),0,0,0,true);
+        const auto& g=gpu.results[0];EXPECT_EQ(g.minimumStatus,JfmMinimumStatus::Passed);EXPECT_EQ(g.minimumStatus,cpu.minimumStatus);
+        EXPECT_DOUBLE_EQ(g.objective_chi2,cpu.result.chi);EXPECT_EQ(g.iterations,cpu.result.iterations);
+        for(int j=0;j<7;++j)EXPECT_DOUBLE_EQ(g.best_free_params[j],cpu.result.p[j]);
     }
 }
 }

@@ -20,6 +20,9 @@ inline YAML::Node JFMDeterminabilityNode(const JFMDeterminability& value) {
         entry["class"]=static_cast<int>(p.classification);entry["reason"]=p.reason;
         entry["fixed"]=p.fixed;entry["profiled"]=p.profiled;entry["conductance"]=p.conductance;
         entry["confidence"]=p.confidence;entry["delta_chi_squared"]=p.deltaChiSquared;
+        entry["nuisance_boundary"]=p.nuisanceBoundary;
+        if(p.profileInterval68)entry["profile_interval68"]=std::vector<double>(p.profileInterval68->begin(),p.profileInterval68->end());
+        if(p.profileInterval95)entry["profile_interval95"]=std::vector<double>(p.profileInterval95->begin(),p.profileInterval95->end());
         entry["coupling_partners"]=p.couplingPartners;
         if(p.relativeCrb)entry["relative_crb"]=*p.relativeCrb;
         if(p.lower)entry["lower"]=*p.lower;
@@ -56,6 +59,15 @@ inline JFMDeterminability ReadJFMDeterminability(const YAML::Node& node) {
         p.classification=static_cast<JFMParameterClass>(classification);p.reason=n["reason"].as<std::string>();
         p.fixed=n["fixed"].as<bool>();p.profiled=n["profiled"].as<bool>();p.conductance=n["conductance"].as<bool>();
         p.confidence=n["confidence"].as<double>();p.deltaChiSquared=n["delta_chi_squared"].as<double>();
+        p.nuisanceBoundary=n["nuisance_boundary"] && n["nuisance_boundary"].as<bool>();
+        const auto interval=[&](const char* key)->std::optional<std::array<double,2>> {
+            if(!n[key])return {};
+            const auto v=n[key].as<std::vector<double>>();
+            if(v.size()!=2 || !std::isfinite(v[0]) || !std::isfinite(v[1]) || v[0]>v[1] || (p.conductance && v[0]<0))
+                throw std::runtime_error("Invalid nuisance profile interval.");
+            return std::array<double,2>{v[0],v[1]};
+        };
+        p.profileInterval68=interval("profile_interval68");p.profileInterval95=interval("profile_interval95");
         if(!(p.confidence>0 && p.confidence<1) || !(p.deltaChiSquared>0) || !std::isfinite(p.deltaChiSquared))throw std::runtime_error("Invalid profile confidence.");
         p.relativeCrb=optional(n["relative_crb"]);p.lower=optional(n["lower"]);p.upper=optional(n["upper"]);
         if((p.relativeCrb && *p.relativeCrb<0) || (p.lower && p.upper && *p.lower>*p.upper)

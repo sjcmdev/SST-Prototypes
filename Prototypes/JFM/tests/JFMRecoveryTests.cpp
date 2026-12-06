@@ -4,6 +4,7 @@
 #include <vector>
 #include "fixtures/Fitfix2DisabledShunt.hpp"
 #include "fixtures/Fitfix3Minimum.hpp"
+#include "fixtures/Fitfix5.hpp"
 
 namespace {
 GpuParamLayout recoveryLayout() {
@@ -67,10 +68,10 @@ TEST(JFMRecovery, StartsRespectBoundsAndFreeMask) {
     }
 }
 
-TEST(JFMRecovery, StrictSelectionRejectsTiesAndNonfiniteAndSumsWork) {
+TEST(JFMRecovery, StationarySelectionRejectsNonfiniteAndSumsWork) {
     lm::FitOutcome out;out.result.chi=2;out.result.p[0]=4;out.result.status=3;out.result.iterations=7;
     auto candidate=out.result;candidate.p[0]=5;candidate.status=1;candidate.iterations=3;
-    lm::keepBetter(out,candidate,1);EXPECT_EQ(out.result.p[0],4);EXPECT_EQ(out.result.status,3);EXPECT_EQ(out.result.iterations,10);
+    lm::keepBetter(out,candidate,1);EXPECT_EQ(out.result.p[0],5);EXPECT_EQ(out.result.status,1);EXPECT_EQ(out.result.iterations,10);
     candidate.chi=1;candidate.p[0]=std::numeric_limits<double>::quiet_NaN();
     lm::keepBetter(out,candidate,1);EXPECT_EQ(out.result.chi,2);
     candidate.p[0]=5;candidate.chi=std::numeric_limits<double>::infinity();
@@ -126,5 +127,25 @@ TEST(JFMRecovery, ProfileNegativeFixturesReachLowerObjectiveWithoutTruthStarts) 
         // A warm stationary control must preserve its objective; finite nonstationary results remain present.
         if(f.cell==4 || f.cell==0)EXPECT_EQ(fit.result.status,1);
         EXPECT_NE(fit.minimumStatus,JfmMinimumStatus::Unchecked);
+    }
+}
+
+TEST(JFMRecovery, Fitdiag4TenDrawsKeepStationaryTiesAndRecoverWithoutRemovingDraws) {
+    const auto fixtures=fitfix5::draws();ASSERT_EQ(fixtures.size(),10);
+    for(const auto& f:fixtures) {
+        SCOPED_TRACE(std::to_string(f.cell)+"/"+std::to_string(f.replica)+"/"+std::to_string(f.draw));
+        GpuParamLayout l;l.n_total=l.n_free=7;l.T=f.T;l.dof=int(f.v.size())-7;
+        l.objective=JfmObjective::SignedSigma;l.point_sigma=f.sigma.data();
+        for(int j=0;j<7;++j){l.free_to_total[j]=j;l.fixed_values[j]=f.start[j];l.min_bounds[j]=f.lo[j];l.max_bounds[j]=f.hi[j];}
+        lm::FitOutcome old;std::copy_n(f.p.data(),7,old.result.p);old.result.chi=f.oldChi;old.result.status=f.oldStatus;
+        auto polished=old.result;polished.chi=f.newChi;polished.status=1;polished.iterations=3;
+        auto selection=old;lm::keepBetter(selection,polished,7);
+        EXPECT_EQ(selection.result.status,1);EXPECT_EQ(selection.result.chi,f.newChi);EXPECT_EQ(selection.result.iterations,3);
+        polished.chi=f.oldChi+1e-8*std::max(1.,std::abs(f.oldChi));selection=old;
+        lm::keepBetter(selection,polished,7);EXPECT_EQ(selection.result.chi,f.oldChi);EXPECT_EQ(selection.result.status,f.oldStatus);
+        GpuNmConfig config;config.max_iter=1500;config.recovery=JfmRecovery::HybridV1;
+        const auto recovered=lm::finishSample(old,GpuModelType::SDRsRshAlphaRsh2Iph,l,config,f.v.data(),f.y.data(),int(f.v.size()),0,f.draw,0,true);
+        EXPECT_EQ(recovered.minimumStatus,JfmMinimumStatus::Passed);EXPECT_EQ(recovered.result.status,1);
+        EXPECT_LE(recovered.result.chi,f.oldChi+1e-9*std::max(1.,std::abs(f.oldChi)));
     }
 }

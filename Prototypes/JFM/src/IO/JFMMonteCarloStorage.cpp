@@ -48,7 +48,7 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
         }
         // Old readers must reject counter mappings instead of silently replaying different noise.
         if(!result.noisePointIndices.empty())attributes["schema"]="jfm.mc.4";
-        if(!result.determinability.empty())attributes["schema"]="jfm.mc.5";
+        if(!result.determinability.empty())attributes["schema"]="jfm.mc.6";
         attributes["point_minimum_status"]=std::to_string(static_cast<int>(result.pointMinimumStatus));
         attributes["estimator_parity"]=result.estimatorParity?"1":"0";
         for (std::size_t i=0; i<parameters; ++i) attributes["parameter_"+std::to_string(i)] = result.parameterNames[i];
@@ -81,16 +81,22 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
         attributes["has_restart_count"]="1";
         std::vector<sst::hdf5::Dataset> datasets;
         std::vector<double> classification;
+        std::vector<double> profileIntervals;
         if(!result.determinability.empty()) {
             if(result.determinability.size()!=parameters)throw std::runtime_error("Invalid determinability dimensions.");
             for(std::size_t j=0;j<parameters;++j) {
                 const auto& p=result.determinability[j];const auto key="determinability_"+std::to_string(j)+"_";
                 classification.insert(classification.end(),{double(p.classification),p.relativeCrb.value_or(NAN),double(p.fixed),double(p.profiled),double(p.conductance),
                     p.lower.value_or(NAN),p.upper.value_or(NAN),p.confidence,p.deltaChiSquared});
+                profileIntervals.insert(profileIntervals.end(),{double(p.nuisanceBoundary),
+                    p.profileInterval68?(*p.profileInterval68)[0]:NAN,p.profileInterval68?(*p.profileInterval68)[1]:NAN,
+                    p.profileInterval95?(*p.profileInterval95)[0]:NAN,p.profileInterval95?(*p.profileInterval95)[1]:NAN});
                 attributes[key+"reason"]=p.reason;attributes[key+"partners"]=std::to_string(p.couplingPartners.size());
                 for(std::size_t k=0;k<p.couplingPartners.size();++k)attributes[key+"partner_"+std::to_string(k)]=p.couplingPartners[k];
             }
             datasets.push_back({"/determinability",{parameters,9},classification,"parameter class and profile coordinates",{},{},0});
+            datasets.push_back({"/profile_intervals",{parameters,5},profileIntervals,"nuisance boundary; LR68/LR95 in summary coordinate",{},{},0});
+            attributes["has_profile_intervals"]="1";
         }
         attributes["has_minimum_status"]="1";
         datasets.push_back({"/minimum_status",{minima.size()},{},"minimum check status",{},{},0,minima});
@@ -135,7 +141,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
     try {
         auto table=sst::hdf5::read(file.Native(),"/samples");
         const auto& a=table.fileAttributes;
-        if (a.at("schema")!="jfm.mc.1" && a.at("schema")!="jfm.mc.2" && a.at("schema")!="jfm.mc.3" && a.at("schema")!="jfm.mc.4" && a.at("schema")!="jfm.mc.5") throw std::runtime_error("Unsupported MC sample schema.");
+        if (a.at("schema")!="jfm.mc.1" && a.at("schema")!="jfm.mc.2" && a.at("schema")!="jfm.mc.3" && a.at("schema")!="jfm.mc.4" && a.at("schema")!="jfm.mc.5" && a.at("schema")!="jfm.mc.6") throw std::runtime_error("Unsupported MC sample schema.");
         const auto parameters=std::stoull(a.at("parameter_count"));
         if (!parameters || parameters>8 || table.shape.size()!=2 || table.shape[1]!=parameters+SampleFields
             || table.shape[0]>64*1024*1024/sizeof(JFMMonteCarloSample)) throw std::runtime_error("Invalid MC table dimensions.");
@@ -157,7 +163,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
         if(a.at("schema")=="jfm.mc.4" && (!a.contains("has_noise_point_indices") || a.at("has_noise_point_indices")!="1"))
             throw std::runtime_error("Missing full-curve noise counter mapping.");
         for (std::size_t i=0;i<parameters;++i) result.parameterNames.push_back(a.at("parameter_"+std::to_string(i)));
-        if(a.at("schema")=="jfm.mc.5") {
+        if(a.at("schema")=="jfm.mc.5" || a.at("schema")=="jfm.mc.6") {
             const auto data=sst::hdf5::read(file.Native(),"/determinability");
             if(data.shape!=sst::hdf5::Shape{parameters,9})throw std::runtime_error("Invalid determinability dimensions.");
             for(std::size_t j=0;j<parameters;++j) {
@@ -180,6 +186,21 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
             }
         }
         auto read=[&](const char* id) { return sst::hdf5::read(file.Native(),id).values; };
+        if(a.contains("has_profile_intervals") && a.at("has_profile_intervals")=="1") {
+            const auto data=sst::hdf5::read(file.Native(),"/profile_intervals");
+            if(result.determinability.size()!=parameters || data.shape!=sst::hdf5::Shape{parameters,5})throw std::runtime_error("Invalid profile interval dimensions.");
+            for(std::size_t j=0;j<parameters;++j) {
+                auto& p=result.determinability[j];const auto* v=data.values.data()+5*j;
+                if(v[0]!=0 && v[0]!=1)throw std::runtime_error("Invalid nuisance boundary flag.");
+                p.nuisanceBoundary=v[0]!=0;
+                for(int level=0;level<2;++level) {
+                    const double lo=v[1+2*level],hi=v[2+2*level];
+                    if(std::isnan(lo) && std::isnan(hi))continue;
+                    if(!std::isfinite(lo) || !std::isfinite(hi) || lo>hi || (p.conductance && lo<0))throw std::runtime_error("Invalid nuisance profile interval.");
+                    (level==0?p.profileInterval68:p.profileInterval95)=std::array<double,2>{lo,hi};
+                }
+            }
+        }
         result.voltage=read("/voltage"); result.idealCurrent=read("/ideal_current");
         if (a.at("has_sigma")=="1") result.currentSigma=read("/sigma");
         if (!a.at("noise_seed").empty()) { result.noiseSeed=std::stoull(a.at("noise_seed")); result.noiseAmplitude=read("/noise_amplitude"); }
@@ -261,7 +282,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
             const auto& summaries=result.uncertainty.empty()?calculated:result.uncertainty;
             std::string error;
             if(!TextFileIO::Save(file,[&](FILE* stream) {
-                if(std::fprintf(stream,"parameter\tcoordinate\tquality\tdraws\tfinite\tlower_bound\tupper_bound\tnon_stationary\tmean\tsd_spread\tp025\tp16\tp50\tp84\tp975\tphysical_lower_bound\tR_lower_limit_p975_spread\tminimum_status\tinterval68_low\tinterval68_high\tinterval95_low\tinterval95_high\tinterval_unavailable_reason\n")<0)return false;
+                if(std::fprintf(stream,"parameter\tcoordinate\tquality\tdraws\tfinite\tlower_bound\tupper_bound\tnon_stationary\tmean\tsd_spread\tp025\tp16\tp50\tp84\tp975\tphysical_lower_bound\tR_lower_limit_p975_spread\tminimum_status\tinterval68_low\tinterval68_high\tinterval95_low\tinterval95_high\tinterval_unavailable_reason\tinterval_method\n")<0)return false;
                 for(std::size_t j=0;j<summaries.size();++j) {
                     const auto& s=summaries[j];
                     if(std::fprintf(stream,"%s\t%s\t%s\t%zu\t%zu\t%zu\t%zu\t%zu\t%.17g\t%.17g",result.parameterNames[j].c_str(),s.conductance?"1/R":"physical",JFMUncertaintyQualityName(s.quality),
@@ -274,7 +295,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
                         if(interval) {if(std::fprintf(stream,"\t%.17g\t%.17g",(*interval)[0],(*interval)[1])<0)return false;}
                         else if(std::fprintf(stream,"\tunavailable\tunavailable")<0)return false;
                     }
-                    if(std::fprintf(stream,"\t%s",s.intervalUnavailableReason.c_str())<0)return false;
+                    if(std::fprintf(stream,"\t%s\t%s",s.intervalUnavailableReason.c_str(),s.profileLikelihood?"profile_likelihood":"mc_percentile")<0)return false;
                     if(std::fputc('\n',stream)==EOF)return false;
                 }
                 return true;

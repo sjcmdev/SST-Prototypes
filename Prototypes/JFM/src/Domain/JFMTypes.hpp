@@ -175,6 +175,8 @@ namespace SST::Prototypes::JFM
         bool lowerClosed = false, upperClosed = false;
         std::optional<double> lower, upper; // Profile crossings in theta, or G/G2 for shunts; never a search bound.
         double confidence = .95, deltaChiSquared = 3.841458820694124;
+        bool nuisanceBoundary = false;
+        std::optional<std::array<double,2>> profileInterval68, profileInterval95; // Nuisance-refitted LR, nominal delta=1/3.841458820694124.
         std::string reason = "diagnostics unavailable; refit this curve";
         std::vector<std::string> couplingPartners;
         bool operator==(const JFMParameterDeterminability&) const = default;
@@ -276,7 +278,8 @@ namespace SST::Prototypes::JFM
     struct JFMParameterUncertainty
     {
         JFMMinimumStatus minimumStatus = JFMMinimumStatus::Unchecked;
-        std::optional<std::array<double, 2>> interval68, interval95; // MC percentile interval in the summary coordinate.
+        std::optional<std::array<double, 2>> interval68, interval95; // Reported CI in the summary coordinate; quantiles below remain MC spread.
+        bool profileLikelihood = false;
         std::string intervalUnavailableReason;
         std::size_t sampleCount = 0, finiteCount = 0;
         std::size_t lowerBoundCount = 0, upperBoundCount = 0, nonStationaryCount = 0;

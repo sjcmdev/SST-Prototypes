@@ -11,7 +11,9 @@ enum class ParameterClass { Determined, OneSidedLimit, NotDeterminable, FitUnrel
 struct ParameterDiagnostic {
     ParameterClass classification=ParameterClass::FitUnreliable;
     double relativeCrb=inf, lower=NAN, upper=NAN;
-    bool profiled=false, lowerClosed=false, upperClosed=false;
+    bool profiled=false, lowerClosed=false, upperClosed=false, physicalLower=false;
+    bool nuisanceBoundary=false;
+    std::array<double,2> interval68={NAN,NAN}, interval95={NAN,NAN};
 };
 struct Determinability {
     std::array<ParameterDiagnostic,8> parameters;
@@ -20,10 +22,111 @@ struct Determinability {
     int profileSolves=0;
     bool lowerMinimum=false, profileFailed=false, supported=false;
 };
-constexpr double profileDelta95=3.841458820694124; // chi-square(1), pointwise 95%; pilot coverage is a separate gate.
+constexpr double profileDelta95=3.841458820694124; // Nominal chi-square(1) 95%; boundary coverage remains a separate gate.
+// fitdiag4 cells4..7, pilotc1 seeds0..63: conservative null candidate, not independent certification.
+constexpr double profileDelta99=6.6348966010212145;
+// Minimum empirical coverage across the twelve fitted truth-null groups (64/cell); not a population guarantee.
+constexpr double profileConfidence=61./64.;
 inline bool profileStationary(const Result& result) {
     // At a nuisance bound, parameter motion can persist after chi-square has settled below the endpoint resolution.
     return result.status==1 || result.chi<=1e-12 || (result.gradient<=1e-6 && result.relative_change<=1e-12);
+}
+
+inline ParameterDiagnostic profileParameter(GpuModelType model, const GpuParamLayout& layout,
+    const double* accepted, const double* v, const double* y, int count, double reference,
+    int j, double relativeCrb, double absoluteInformation, double threshold, int budget,
+    Determinability& out, void (*checkpoint)(void*), void* context) {
+    const int n=layout.n_free, physical=layout.free_to_total[j];
+    const bool conductance=physical==3 || physical==5;
+    const double centre=conductance?1/accepted[j]:accepted[j];
+    const double lo=conductance?0:layout.min_bounds[j];
+    const double hi=conductance?1/layout.min_bounds[j]:layout.max_bounds[j];
+    const double sd=std::abs(centre)*relativeCrb;
+    ParameterDiagnostic diagnostic;diagnostic.relativeCrb=relativeCrb;
+    diagnostic.profiled=true;
+    auto constrained=layout;constrained.n_free=0;
+    for(int q=0;q<n;++q)if(q!=j) {
+        const int z=constrained.n_free++;
+        constrained.free_to_total[z]=layout.free_to_total[q];
+        constrained.min_bounds[z]=layout.min_bounds[q];constrained.max_bounds[z]=layout.max_bounds[q];
+    }
+    constrained.dof=layout.dof+1;
+    double nuisance[8]={};
+    // Each side begins at the accepted minimum, then reuses its previous nuisance solution.
+    for(int side=0;side<2;++side) {
+        for(int q=0,z=0;q<n;++q)if(q!=j)nuisance[z++]=accepted[q];
+        const double bound=side==0?lo:hi;
+        const bool logarithmic=!conductance && centre>0 && lo>0 && hi/lo>100;
+        const auto coordinate=[&](double value) {return logarithmic?std::log(value):value;};
+        const auto physicalValue=[&](double value) {return logarithmic?std::exp(value):value;};
+        const double start=coordinate(centre),end=coordinate(bound);
+        const double zeroScale=centre==0 && absoluteInformation>0 ? .5/std::sqrt(absoluteInformation):0;
+        // Start on the Fisher scale so twelve bisections also resolve tightly determined nuisance-coupled parameters.
+        double step=logarithmic?(isfinite(relativeCrb) && relativeCrb>0?std::min(.25,relativeCrb*.5):.25):
+            isfinite(sd) && sd>0?sd*.5:std::max(std::abs(centre)*.25,zeroScale);
+        if(absoluteInformation==0)step=std::abs(end-start);
+        if(!(step>0))step=std::max((hi-lo)*1e-6,1e-30);
+        double inside=start,outside=start;
+        bool closed=false,failed=false;
+        const auto solveAt=[&](double value) {
+            if(checkpoint)checkpoint(context);
+            constrained.fixed_values[physical]=conductance?(value==0?inf:1/value):value;
+            auto result=fit_variant(model,constrained,nuisance,v,y,count,budget);
+            ++out.profileSolves;
+            // A stationary continuation can enter a worse basin: verify every putative crossing from the accepted fit.
+            if(!profileStationary(result) || result.chi-reference>=threshold) {
+                double initial[8];for(int q=0,z=0;q<n;++q)if(q!=j)initial[z++]=accepted[q];
+                auto retry=fit_variant(model,constrained,initial,v,y,count,budget);
+                ++out.profileSolves;
+                if(retry.chi<result.chi || (profileStationary(retry) && retry.chi<=result.chi+1e-9*std::max(1.,std::abs(result.chi))))result=retry;
+            }
+            if(!profileStationary(result)) {
+                GpuNmConfig config;config.max_iter=budget;config.check_minimum=false;
+                auto recovery=fitSample(model,constrained,config,v,y,count,0,0,0,false,checkpoint,context);
+                ++out.profileSolves;
+                if(recovery.result.chi<=result.chi+1e-9*std::max(1.,std::abs(result.chi)))result=recovery.result;
+            }
+            if(isfinite(result.chi)) {
+                const double delta=result.chi-reference;
+                out.minimumProfileDelta=std::min(out.minimumProfileDelta,delta);
+                out.lowerMinimum|=delta < -1e-9*std::max(1.,std::abs(reference));
+            }
+            if(!profileStationary(result) || !isfinite(result.chi)) {failed=true;return inf;}
+            std::copy_n(result.p,constrained.n_free,nuisance);
+            return result.chi-reference;
+        };
+        // Finite search limits are never reported as a measured crossing.
+        for(int scan=0;scan<96;++scan) {
+            outside=side==0?std::max(end,start-step):std::min(end,start+step);
+            const double delta=solveAt(outside==end?bound:physicalValue(outside));
+            if(failed || out.lowerMinimum)break;
+            if(delta>=threshold) {closed=true;break;}
+            inside=outside;
+            if(outside==end)break;
+            step*=2;
+        }
+        if(!closed && inside!=end && !out.lowerMinimum)failed=true;
+        if(closed) {
+            for(int refine=0;refine<12;++refine) {
+                const double middle=(inside+outside)/2;
+                const double delta=solveAt(physicalValue(middle));
+                if(failed || out.lowerMinimum)break;
+                if(delta>=threshold)outside=middle;else inside=middle;
+            }
+            if(!failed) {
+                if(side==0) {diagnostic.lowerClosed=true;diagnostic.lower=physicalValue(outside);}
+                else {diagnostic.upperClosed=true;diagnostic.upper=physicalValue(outside);}
+            }
+        }
+        if(!closed && !failed && inside==end && side==0 && lo==0) {
+            diagnostic.lower=0;diagnostic.physicalLower=true;
+        }
+        out.profileFailed|=failed;
+        if(failed || out.lowerMinimum)break;
+    }
+    diagnostic.classification=diagnostic.lowerClosed && diagnostic.upperClosed ? ParameterClass::Determined :
+        diagnostic.lowerClosed || diagnostic.upperClosed ? ParameterClass::OneSidedLimit:ParameterClass::NotDeterminable;
+    return diagnostic;
 }
 
 inline Determinability determinability(GpuModelType model, const GpuParamLayout& layout,
@@ -95,89 +198,32 @@ inline Determinability determinability(GpuModelType model, const GpuParamLayout&
         const double hi=conductance?1/layout.min_bounds[j]:layout.max_bounds[j];
         const double sd=std::abs(centre)*diagnostic.relativeCrb;
         const bool nearBound=centre-lo<=2*sd || hi-centre<=2*sd;
-        if(diagnostic.relativeCrb<=.5 && !nearBound) {
+        if(!conductance && physical!=4 && diagnostic.relativeCrb<=.5 && !nearBound) {
             diagnostic.classification=ParameterClass::Determined;
             continue;
         }
-        diagnostic.profiled=true;
-        auto constrained=layout;constrained.n_free=0;
-        for(int q=0;q<n;++q)if(q!=j) {
-            const int z=constrained.n_free++;
-            constrained.free_to_total[z]=layout.free_to_total[q];
-            constrained.min_bounds[z]=layout.min_bounds[q];constrained.max_bounds[z]=layout.max_bounds[q];
-        }
-        constrained.dof=layout.dof+1;
-        double nuisance[8]={};
-        // Each side begins at the accepted minimum, then reuses its previous nuisance solution.
-        for(int side=0;side<2;++side) {
-            for(int q=0,z=0;q<n;++q)if(q!=j)nuisance[z++]=accepted[q];
-            const double bound=side==0?lo:hi;
-            const bool logarithmic=!conductance && centre>0 && lo>0 && hi/lo>100;
-            const auto coordinate=[&](double value) {return logarithmic?std::log(value):value;};
-            const auto physicalValue=[&](double value) {return logarithmic?std::exp(value):value;};
-            const double start=coordinate(centre),end=coordinate(bound);
-            const double zeroScale=centre==0 && absoluteInformation[j]>0 ? .5/std::sqrt(absoluteInformation[j]):0;
-            double step=logarithmic?.25:std::max({std::abs(centre)*.25,isfinite(sd)?sd*.5:0.,zeroScale});
-            if(absoluteInformation[j]==0)step=std::abs(end-start);
-            if(!(step>0))step=std::max((hi-lo)*1e-6,1e-30);
-            double inside=start,outside=start;
-            bool closed=false,failed=false;
-            const auto solveAt=[&](double value) {
-                if(checkpoint)checkpoint(context);
-                constrained.fixed_values[physical]=conductance?(value==0?inf:1/value):value;
-                auto result=fit_variant(model,constrained,nuisance,v,y,count,budget);
-                ++out.profileSolves;
-                // Retry from the accepted minimum if continuation stalls or enters a different basin.
-                if(!profileStationary(result)) {
-                    double initial[8];for(int q=0,z=0;q<n;++q)if(q!=j)initial[z++]=accepted[q];
-                    auto retry=fit_variant(model,constrained,initial,v,y,count,budget);
-                    ++out.profileSolves;
-                    if(retry.chi<result.chi || (profileStationary(retry) && retry.chi<=result.chi+1e-9*std::max(1.,std::abs(result.chi))))result=retry;
-                }
-                if(!profileStationary(result)) {
-                    GpuNmConfig config;config.max_iter=budget;config.check_minimum=false;
-                    auto recovery=fitSample(model,constrained,config,v,y,count,0,0,0,false,checkpoint,context);
-                    ++out.profileSolves;
-                    if(recovery.result.chi<=result.chi+1e-9*std::max(1.,std::abs(result.chi)))result=recovery.result;
-                }
-                if(isfinite(result.chi)) {
-                    const double delta=result.chi-reference;
-                    out.minimumProfileDelta=std::min(out.minimumProfileDelta,delta);
-                    out.lowerMinimum|=delta < -1e-9*std::max(1.,std::abs(reference));
-                }
-                if(!profileStationary(result) || !isfinite(result.chi)) {failed=true;return inf;}
-                std::copy_n(result.p,constrained.n_free,nuisance);
-                return result.chi-reference;
-            };
-            // Finite search limits are never reported as a measured crossing.
-            for(int scan=0;scan<96;++scan) {
-                outside=side==0?std::max(end,start-step):std::min(end,start+step);
-                const double delta=solveAt(outside==end?bound:physicalValue(outside));
-                if(failed || out.lowerMinimum)break;
-                if(delta>=profileDelta95) {closed=true;break;}
-                inside=outside;
-                if(outside==end)break;
-                step*=2;
-            }
-            if(!closed && inside!=end && !out.lowerMinimum)failed=true;
-            if(closed) {
-                for(int refine=0;refine<12;++refine) {
-                    const double middle=(inside+outside)/2;
-                    const double delta=solveAt(physicalValue(middle));
-                    if(failed || out.lowerMinimum)break;
-                    if(delta>=profileDelta95)outside=middle;else inside=middle;
-                }
-                if(!failed) {
-                    if(side==0) {diagnostic.lowerClosed=true;diagnostic.lower=physicalValue(outside);}
-                    else {diagnostic.upperClosed=true;diagnostic.upper=physicalValue(outside);}
-                }
-            }
-            out.profileFailed|=failed;
-            if(failed || out.lowerMinimum)break;
-        }
-        diagnostic.classification=diagnostic.lowerClosed && diagnostic.upperClosed ? ParameterClass::Determined :
-            diagnostic.lowerClosed || diagnostic.upperClosed ? ParameterClass::OneSidedLimit:ParameterClass::NotDeterminable;
+        diagnostic=profileParameter(model,layout,accepted,v,y,count,reference,j,diagnostic.relativeCrb,
+            absoluteInformation[j],profileDelta99,budget,out,checkpoint,context);
         if(out.profileFailed || out.lowerMinimum)break;
+    }
+    if(!out.lowerMinimum && !out.profileFailed)for(int j=0;j<n;++j) {
+        auto& diagnostic=out.parameters[j];
+        if(diagnostic.classification!=ParameterClass::Determined)continue;
+        for(int k=0;k<n;++k)if(k!=j && (layout.free_to_total[k]==3 || layout.free_to_total[k]==5)
+            && out.parameters[k].profiled && out.parameters[k].physicalLower)diagnostic.nuisanceBoundary=true;
+        if(!diagnostic.nuisanceBoundary)continue;
+        for(int level=0;level<2;++level) {
+            Determinability intervalDiagnostic;
+            auto interval=profileParameter(model,layout,accepted,v,y,count,reference,j,diagnostic.relativeCrb,
+                absoluteInformation[j],level==0?1.:profileDelta95,budget,intervalDiagnostic,checkpoint,context);
+            out.profileSolves+=intervalDiagnostic.profileSolves;
+            out.minimumProfileDelta=std::min(out.minimumProfileDelta,intervalDiagnostic.minimumProfileDelta);
+            out.lowerMinimum|=intervalDiagnostic.lowerMinimum;
+            auto& endpoints=level==0?diagnostic.interval68:diagnostic.interval95;
+            if(!out.lowerMinimum && !intervalDiagnostic.profileFailed && (interval.lowerClosed || interval.physicalLower) && interval.upperClosed)
+                endpoints={interval.lower,interval.upper};
+        }
+        if(out.lowerMinimum || out.profileFailed)break;
     }
     // A lower constrained objective is evidence about the fit, never about identifiability.
     if(out.lowerMinimum || out.profileFailed)for(int j=0;j<n;++j)out.parameters[j].classification=ParameterClass::FitUnreliable;

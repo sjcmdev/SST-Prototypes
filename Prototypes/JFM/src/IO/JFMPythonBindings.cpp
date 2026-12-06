@@ -424,7 +424,7 @@ nlohmann::json HeadlessFitJson(const JFMHeadlessFitResult& value) {
         for(const auto& q:mc.uncertainty)quality.push_back({{"quality",JFMUncertaintyQualityName(q.quality)},{"draws",q.sampleCount},{"finite",q.finiteCount},
             {"lower_bound",q.lowerBoundCount},{"upper_bound",q.upperBoundCount},{"non_stationary",q.nonStationaryCount},{"conductance",q.conductance},
             {"mean",q.mean},{"sd",q.standardDeviation},{"quantiles",q.quantiles},{"resistance_lower_limit",q.resistanceLowerLimit?Json(*q.resistanceLowerLimit):Json(nullptr)},
-            {"minimum_status",JFMMinimumStatusName(q.minimumStatus)},{"interval68",q.interval68?Json(*q.interval68):Json(nullptr)},
+            {"profile_likelihood",q.profileLikelihood},{"minimum_status",JFMMinimumStatusName(q.minimumStatus)},{"interval68",q.interval68?Json(*q.interval68):Json(nullptr)},
             {"interval95",q.interval95?Json(*q.interval95):Json(nullptr)},{"interval_unavailable_reason",q.intervalUnavailableReason}});
         Json noisy=Json::array();for(std::size_t i=0;i<mc.samples.size();++i)for(double v:JFMMonteCarloNoisyCurve(mc,i))noisy.push_back(v);
         result={{"ok",true},{"samples",std::move(samples)},{"uncertainty",std::move(quality)},{"parameter_names",mc.parameterNames},{"voltage_V",mc.voltage},
@@ -439,7 +439,7 @@ nlohmann::json HeadlessFitJson(const JFMHeadlessFitResult& value) {
         {"classification",JFMParameterClassName(p.classification)},{"reason",p.reason},{"profiled",p.profiled},{"fixed",p.fixed},
         {"conductance",p.conductance},{"relative_crb",p.relativeCrb?Json(*p.relativeCrb):Json(nullptr)},
         {"lower",p.lower?Json(*p.lower):Json(nullptr)},{"upper",p.upper?Json(*p.upper):Json(nullptr)},
-        {"confidence",p.confidence},{"delta_chi_squared",p.deltaChiSquared},{"coupling_partners",p.couplingPartners}};
+        {"nuisance_boundary",p.nuisanceBoundary},{"profile_interval68",p.profileInterval68?Json(*p.profileInterval68):Json(nullptr)},{"profile_interval95",p.profileInterval95?Json(*p.profileInterval95):Json(nullptr)},{"confidence",p.confidence},{"delta_chi_squared",p.deltaChiSquared},{"coupling_partners",p.couplingPartners}};
     result["determinability"]=std::move(classification);
     if(value.exportJob){result["export_job_id"]=value.exportJob;result["export_ok"]=value.exportOk;}
     if(value.exportError)result["sample_export_error"]=PythonBoundary::Failure(*value.exportError)["error"];
@@ -642,7 +642,7 @@ nb::dict pyFitResult(const JFMHeadlessFitResult& value,bool density,bool include
             d["sd"]=std::isfinite(q.standardDeviation)?nb::object(nb::float_(q.standardDeviation)):nb::none();
             nb::list quantiles;for(double n:q.quantiles)quantiles.append(std::isfinite(n)?nb::object(nb::float_(n)):nb::none());
             d["quantiles"]=quantiles;d["resistance_lower_limit"]=nb::cast(q.resistanceLowerLimit);
-            d["minimum_status"]=JFMMinimumStatusName(q.minimumStatus);d["interval68"]=nb::cast(q.interval68);d["interval95"]=nb::cast(q.interval95);
+            d["profile_likelihood"]=q.profileLikelihood;d["minimum_status"]=JFMMinimumStatusName(q.minimumStatus);d["interval68"]=nb::cast(q.interval68);d["interval95"]=nb::cast(q.interval95);
             d["interval_unavailable_reason"]=q.intervalUnavailableReason;quality.append(d);
         }
         out["ok"]=true;out["samples"]=samples;out["uncertainty"]=quality;out["parameter_names"]=names;
@@ -857,6 +857,8 @@ NB_MODULE(sst_jfm, module)
         .def_ro("lower",&JFMParameterDeterminability::lower).def_ro("upper",&JFMParameterDeterminability::upper)
         .def_ro("lower_closed",&JFMParameterDeterminability::lowerClosed).def_ro("upper_closed",&JFMParameterDeterminability::upperClosed)
         .def_ro("confidence",&JFMParameterDeterminability::confidence).def_ro("delta_chi_squared",&JFMParameterDeterminability::deltaChiSquared)
+        .def_ro("nuisance_boundary",&JFMParameterDeterminability::nuisanceBoundary)
+        .def_ro("profile_interval68",&JFMParameterDeterminability::profileInterval68).def_ro("profile_interval95",&JFMParameterDeterminability::profileInterval95)
         .def_ro("reason",&JFMParameterDeterminability::reason).def_ro("coupling_partners",&JFMParameterDeterminability::couplingPartners);
     nb::class_<JFMDeterminability>(module,"FitDeterminability")
         .def_ro("parameters",&JFMDeterminability::parameters).def_ro("parameter_names",&JFMDeterminability::parameterNames)
@@ -873,6 +875,7 @@ NB_MODULE(sst_jfm, module)
         .def_ro("resistance_lower_limit",&JFMParameterUncertainty::resistanceLowerLimit)
         .def_ro("minimum_status",&JFMParameterUncertainty::minimumStatus)
         .def_ro("interval68",&JFMParameterUncertainty::interval68).def_ro("interval95",&JFMParameterUncertainty::interval95)
+        .def_ro("profile_likelihood",&JFMParameterUncertainty::profileLikelihood)
         .def_ro("interval_unavailable_reason",&JFMParameterUncertainty::intervalUnavailableReason);
     nb::class_<JFMParameterSolverSetting>(module,"ParameterSolverSetting")
         .def(nb::init<>()).def_rw("minimum",&JFMParameterSolverSetting::minimum).def_rw("maximum",&JFMParameterSolverSetting::maximum)

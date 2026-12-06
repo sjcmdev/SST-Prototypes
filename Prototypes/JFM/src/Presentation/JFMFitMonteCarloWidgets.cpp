@@ -246,7 +246,7 @@ namespace SST::Prototypes::JFM
                 fit.objective.sigmaRelative,fit.objective.sigmaAbsolute,fit.objective.currentUnit.c_str());
             if(p) {
                 if(p->relativeCrb)ImGui::Text("Local relative CRB: %.3g",*p->relativeCrb);
-                if(p->profiled)ImGui::Text("Profile %.1f%%; delta chi2 = %.6g (pointwise asymptotic)",100*p->confidence,p->deltaChiSquared);
+                if(p->profiled)ImGui::Text("Profile %.1f%%; delta chi2 = %.6g (reference level; independent coverage pending)",100*p->confidence,p->deltaChiSquared);
                 for(const auto& partner:p->couplingPartners)ImGui::Text("Coupled: %s",partner.c_str());
             }
             if(fit.determinability.shuntSum)ImGui::Text("Determined combination G+G2 = %.6g",*fit.determinability.shuntSum);
@@ -256,7 +256,7 @@ namespace SST::Prototypes::JFM
 
     void RenderJFMUncertainty(const JFMMonteCarloResult& result,const JFMCharacteristicInfo* characteristic) {
         ImGui::TextUnformatted("MC spread (not calibrated CI); shunts: G >= 0");
-        ImGui::Text("Point minimum check: %s; reported intervals: MC percentiles",JFMMinimumStatusName(result.pointMinimumStatus));
+        ImGui::Text("Point minimum check: %s; boundary nuisance: LR intervals (nominal levels)",JFMMinimumStatusName(result.pointMinimumStatus));
         if(result.uncertainty.empty()) {ImGui::TextDisabled("Quality unavailable: legacy result without bounds");return;}
         if(ImGui::BeginTable("##uncertainty",9,ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_RowBg|ImGuiTableFlags_ScrollX,
             ImVec2(0,(ImGui::GetTextLineHeightWithSpacing()+2*ImGui::GetStyle().CellPadding.y)*(result.uncertainty.size()+1)+ImGui::GetStyle().ScrollbarSize))) {
@@ -280,7 +280,10 @@ namespace SST::Prototypes::JFM
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("1/G(p97.5): empirical one-sided spread limit in resistance units, not a calibrated confidence limit.");
                 for(const auto& interval:{s.interval68,s.interval95}) {
                     ImGui::TableNextColumn();
-                    if(determined && interval)ImGui::Text("[%.3g, %.3g]",(*interval)[0],(*interval)[1]);
+                    if(determined && interval) {
+                        ImGui::Text("[%.3g, %.3g] %s",(*interval)[0],(*interval)[1],s.profileLikelihood?"LR":"MC");
+                        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",s.profileLikelihood?"Nuisance-refitted likelihood ratio, nominal delta chi2 = 1 / 3.84146; boundary coverage requires calibration.":"Monte Carlo percentile; empirical spread is shown separately.");
+                    }
                     else {ImGui::TextUnformatted("unavailable");if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",s.intervalUnavailableReason.c_str());}
                 }
             }
