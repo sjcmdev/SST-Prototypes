@@ -213,16 +213,16 @@ TEST(CapLabIS, CircuitCommandsPersistenceUndoAndLateJobRejection) {
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.analyze"})); bus->ProcessQueue();
     w.jobs->Shutdown(); w.OnUpdate(0);
     ASSERT_EQ(w.Document().project.analyses.size(),1) << w.status;
-    EXPECT_EQ(w.Document().project.analyses[0]["status"],"valid");
-    EXPECT_EQ(*w.Document().project.analysisCircuits.at(w.Document().project.analyses[0].at("id").get<pl::Id>()).circuit,w.Document().project.circuits[0]);
+    EXPECT_EQ(w.Document().project.analyses[0].status,"valid");
+    EXPECT_EQ(*w.Document().project.analysisCircuits.at(w.Document().project.analyses[0].id).circuit,w.Document().project.circuits[0]);
     const auto analyzed=Serialize(w.Document().project);
     EXPECT_EQ(Serialize(Parse(analyzed)),analyzed);
     ASSERT_TRUE(undo->Undo()); EXPECT_TRUE(w.Document().project.analyses.empty());
     ASSERT_TRUE(undo->Redo()); EXPECT_EQ(Serialize(w.Document().project),analyzed);
     schematic["elements"][0]["value"]=200.;
     ASSERT_TRUE(edit({{"action","replace"},{"circuit_id",cid},{"schematic",schematic}}));
-    EXPECT_EQ(w.Document().project.analyses[0]["status"],"stale");
-    ASSERT_TRUE(edit({{"action","delete"},{"circuit_id",cid}})); EXPECT_EQ(w.Document().project.analyses[0]["status"],"missing_input");
+    EXPECT_EQ(w.Document().project.analyses[0].status,"stale");
+    ASSERT_TRUE(edit({{"action","delete"},{"circuit_id",cid}})); EXPECT_EQ(w.Document().project.analyses[0].status,"missing_input");
     ASSERT_TRUE(undo->Undo()); EXPECT_EQ(w.Document().project.circuits.size(),1);
 }
 }
@@ -329,7 +329,7 @@ TEST(CapLabISFit, DraftRequiresAcceptanceUndoRedoStaleAndCancel) {
     ASSERT_TRUE(w.analysisDraft) << w.status; EXPECT_EQ(Serialize(w.Document().project),before);
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.accept_analysis"})) << w.status;
     const auto accepted=Serialize(w.Document().project); EXPECT_NE(accepted,before);
-    EXPECT_EQ(w.Document().project.analyses.back()["status"],"valid");
+    EXPECT_EQ(w.Document().project.analyses.back().status,"valid");
     ASSERT_TRUE(undo->Undo()); EXPECT_EQ(Serialize(w.Document().project),before);
     ASSERT_TRUE(undo->Redo()); EXPECT_EQ(Serialize(w.Document().project),accepted);
     EXPECT_EQ(Serialize(Parse(accepted)),accepted);

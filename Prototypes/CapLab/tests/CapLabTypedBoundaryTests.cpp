@@ -396,17 +396,17 @@ TEST(CapLabTypedBoundary, AnalysisInputsStayTypedAcrossSaveLoadCloneAndFreshness
     Json circuit{{"id",p.engine->reserveId()},{"sample_id",p.samples[0].id},{"name","R"},{"schematic",CircuitJson(ccui::importString("R0"))}};
     p.circuits.push_back(CircuitRecordFromJson(circuit));auto result=SimulateIS(m,circuit,{{"temperature_K",100.},{"bias_V",0.}},context);
     ASSERT_EQ(result.inputs.size(),1u);EXPECT_EQ(result.inputs[0].columns[0],m.columns[0]);ASSERT_FALSE(result.plots.empty());
-    AppendAnalysis(p,std::move(result));const auto id=p.analyses[0].at("id").get<pl::Id>();
-    EXPECT_FALSE(p.analyses[0]["inputs"][0].contains("columns"));EXPECT_EQ(p.analysisInputs.at(id)[0].columns[0],m.columns[0]);
-    p.analyses[0]["settings"]["extension"]={{"measurements",Json::array({{{"id",p.sweeps[0].id},{"columns",{{42.}}},{"row_ids",{7u}}}})}};
+    AppendAnalysis(p,std::move(result));const auto id=p.analyses[0].id;
+    EXPECT_FALSE(p.analyses[0].inputs[0].contains("columns"));EXPECT_EQ(p.analysisInputs.at(id)[0].columns[0],m.columns[0]);
+    p.analyses[0].settings.extensions["extension"]=ImportExtensionFromJson({{"measurements",Json::array({{{"id",p.sweeps[0].id},{"columns",{{42.}}},{"row_ids",{7u}}}})}});
     const auto text=Serialize(p);auto loaded=Parse(text);EXPECT_EQ(Serialize(loaded),text);
-    EXPECT_EQ(loaded.analyses[0]["settings"]["extension"],p.analyses[0]["settings"]["extension"]);EXPECT_EQ(Serialize(CloneProject(p)),text);
+    EXPECT_EQ(loaded.analyses[0].settings.extensions.at("extension"),p.analyses[0].settings.extensions.at("extension"));EXPECT_EQ(Serialize(CloneProject(p)),text);
     bool sameSample=false;EXPECT_TRUE(SameAnalysisMeasurement(loaded,loaded.analysisInputs.at(id)[0],sameSample));EXPECT_TRUE(sameSample);
     EXPECT_EQ(Json::parse(text)["analyses"][0]["inputs"][0],MeasurementJson(m));
     auto conflict=Json::parse(text);auto source=conflict["analyses"][0];source["inputs"][0]["columns"][0][0]=42.;
     conflict["analyses"][0]["source_analyses"]=Json::array({source});
     EXPECT_THROW(ProjectFromJson(conflict),std::runtime_error);
-    loaded.samples[0].area_m2=2e-6;RefreshAnalyses(loaded);EXPECT_EQ(loaded.analyses[0]["status"],"stale");
+    loaded.samples[0].area_m2=2e-6;RefreshAnalyses(loaded);EXPECT_EQ(loaded.analyses[0].status,"stale");
 }
 }
 
@@ -446,14 +446,14 @@ TEST(CapLabTypedBoundary, CircuitSnapshotsAreTypedSharedAndLossless) {
     auto result=SimulateIS(AnalysisMeasurement(p,p.sweeps[0].id),c,{{"temperature_K",100.},{"bias_V",0.}},context);
     ASSERT_TRUE(result.circuitData.circuit);EXPECT_FALSE(result.record.contains("circuit"));
     const auto owner=result.circuitData.circuit;
-    AppendAnalysis(p,std::move(result));const auto aid=p.analyses.back().at("id").get<pl::Id>();
+    AppendAnalysis(p,std::move(result));const auto aid=p.analyses.back().id;
     EXPECT_EQ(p.analysisCircuits.at(aid).circuit,owner);
     auto copy=CloneProject(p);EXPECT_EQ(copy.analysisCircuits.at(aid).circuit,owner);
     const auto text=Serialize(p);const auto loaded=Parse(text);
     EXPECT_EQ(Serialize(loaded),text);EXPECT_EQ(RecordFieldJson(*loaded.analysisCircuits.at(aid).circuit).dump(),encoded.dump());
     EXPECT_EQ(RecordFieldJson(loaded.circuits[0]).dump(),encoded.dump());
     p.circuits[0].schematic.elements[0].value*=2;RefreshAnalyses(p);
-    EXPECT_EQ(p.analyses[0].at("status"),"stale");EXPECT_EQ(*owner,c);
+    EXPECT_EQ(p.analyses[0].status,"stale");EXPECT_EQ(*owner,c);
     auto invalid=encoded;invalid["schematic"]["elements"][0]["value_unit"]="F";
     EXPECT_THROW(CircuitRecordFromJson(invalid),std::runtime_error);
     invalid=encoded;invalid["schematic"].erase("nodes");
@@ -472,4 +472,35 @@ TEST(CapLabTypedBoundary, TemperatureColorUsesTypedPhysicalIdentity) {
         EXPECT_EQ(SampleTemperatureColor(3,temperature),sst::ui::plot::ScientificColor(hash));
     }
     EXPECT_EQ(SampleTemperatureColor(3,std::nullopt),SampleTemperatureColor(3,{}));
+}
+
+namespace SST::Prototypes::CapLab {
+TEST(CapLabTypedBoundary, AnalysisRecordBuffersRoundTripWithoutRuntimeDom) {
+    const Json file{{"id",42u},{"type","Circuit"},{"temperature_K",300},
+        {"model_ReZ_Ohm",{1.,nullptr,3.}},{"model_ImZ_Ohm",{0.,0.,0.}},
+        {"covariance",{{1.,0.},{0.,2.}}},{"future",{{"flag",true}}},
+        {"settings",{{"frequency_Hz",{1.,10.,100.}},{"as_bias_V",nullptr}}}};
+    AnalysisRecord native;ReadRecordField(file,native);
+    EXPECT_EQ(RecordFieldJson(native),file);
+    ASSERT_TRUE(native.model_ReZ_Ohm);EXPECT_TRUE(std::isnan(native.model_ReZ_Ohm->at(1)));
+    const auto copy=native;EXPECT_EQ(copy.model_ReZ_Ohm,native.model_ReZ_Ohm);
+    AnalysisRecord restored;ReadRecordField(RecordFieldJson(native),restored);
+    EXPECT_EQ(native,restored);EXPECT_EQ(RecordFieldJson(restored).at("temperature_K").type(),Json(300).type());
+    EXPECT_THROW(ReadRecordField(Json{{"model_ReZ_Ohm",{"bad"}}},restored),std::invalid_argument);
+}
+}
+
+namespace SST::Prototypes::CapLab {
+TEST(CapLabTypedBoundary, LegacyAnalysisIntegerArraysAndMissingFieldsRemainExplicit) {
+    const Json file{{"temperature_K",300},{"frequency_Hz",{1,10.,100}},{"covariance",{{1,0.},{0.,2}}},
+        {"settings",{{"smoothing",nullptr},{"constants",{{"q_C",1.602e-19},{"source",nullptr},{"owner_note","preserve"}}},{"dlcp_fit",nullptr},{"range_V",{-1,1}},{"frequency_Hz",{1,10,100}}}}};
+    AnalysisRecord native;ReadRecordField(file,native);
+    EXPECT_EQ(RecordFieldJson(native).dump(),file.dump());
+    native.temperature_K=300.5;native.frequency_Hz=std::make_shared<const std::vector<double>>(std::initializer_list<double>{1.5,10.,100.});
+    const auto edited=RecordFieldJson(native);EXPECT_DOUBLE_EQ(edited.at("temperature_K").get<double>(),300.5);EXPECT_DOUBLE_EQ(edited.at("frequency_Hz")[0].get<double>(),1.5);
+    auto p=FixtureProject();DefectRecord defect;defect.id=p.engine->reserveId();defect.sample_id=p.samples[0].id;defect.name="D";
+    defect.present={"id","sample_id","name"};p.defects.push_back(defect);
+    EXPECT_THROW(Validate(p),std::runtime_error);
+    p.defects[0].include("points");EXPECT_NO_THROW(Validate(p));
+}
 }

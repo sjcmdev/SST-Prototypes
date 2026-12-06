@@ -84,26 +84,26 @@ void CapLabPrototypePanel::RenderAnalysis() {
         const bool calculate=ImGui::Button("Preview CV / DLCP");
         if (materialChoice>=0) PreviewAfterEdit(options,calculate);
         for (const auto &a : p.analyses) {
-            if ((a.at("type")!="CV" && a.at("type")!="DLCPPolynomial") || a.at("inputs").at(0).at("id")!=selected) continue;
-            ImGui::PushID(static_cast<int>(a.at("id").get<pl::Id>()));
-            if (ImGui::TreeNode((a.at("model").get<std::string>()+" / "+a.at("status").get<std::string>()).c_str())) {
-                for (const auto &d : a.at("diagnostics")) ImGui::TextWrapped("%s",d.get<std::string>().c_str());
+            if ((a.type!="CV" && a.type!="DLCPPolynomial") || a.inputs.at(0).id!=selected) continue;
+            ImGui::PushID(static_cast<int>(a.id));
+            if (ImGui::TreeNode((a.model+" / "+a.status).c_str())) {
+                for (const auto &d : a.diagnostics) ImGui::TextWrapped("%s",AnalysisDiagnosticMessage(d).c_str());
                 if (a.contains("V_b_V")) {
-                    ImGui::TextWrapped("V_b: %s V",WithStandardError(a,"V_b_V","V_b_standard_error_V").c_str());
-                    ImGui::TextWrapped("N: %s m^-3; E_F: %s eV",WithStandardError(a,"N_m3","N_standard_error_m3").c_str(),a.at("E_F_eV").dump().c_str());
+                    ImGui::TextWrapped("V_b: %s V",WithStandardError(a.V_b_V,a.V_b_standard_error_V).c_str());
+                    ImGui::TextWrapped("N: %s m^-3; E_F: %s eV",WithStandardError(a.N_m3,a.N_standard_error_m3).c_str(),PhysicalText(a.E_F_eV).c_str());
                 }
-                if (a.contains("x_d_fit")) ImGui::TextWrapped("CV fit x_d at %s V: %s m",a.at("x_d_fit").at("bias_V").dump().c_str(),WithStandardError(a.at("x_d_fit"),"value_m","standard_error_m").c_str());
-                if (a.contains("groups")) for (const auto& group : a.at("groups")) {
-                    ImGui::TextWrapped("DLCP at %s V: x_e: %s m; N_DL: %s m^-3",group.at("bias_V").dump().c_str(),
-                        WithStandardError(group,"x_e_m","x_e_standard_error_m").c_str(),WithStandardError(group,"N_DL_m3","N_DL_standard_error_m3").c_str());
+                if (a.contains("x_d_fit")) ImGui::TextWrapped("CV fit x_d at %s V: %s m",PhysicalText(a.x_d_fit.bias_V).c_str(),WithStandardError(a.x_d_fit.value_m,a.x_d_fit.standard_error_m).c_str());
+                if (a.contains("groups")) for (const auto& group : a.groups) {
+                    ImGui::TextWrapped("DLCP at %s V: x_e: %s m; N_DL: %s m^-3",PhysicalText(group.bias_V).c_str(),
+                        WithStandardError(group.x_e_m,group.x_e_standard_error_m).c_str(),WithStandardError(group.N_DL_m3,group.N_DL_standard_error_m3).c_str());
                 }
-                ImGui::TextWrapped("Selected x_d: %s m",WithStandardError(a.at("x_d"),"value_m","standard_error_m").c_str());
+                ImGui::TextWrapped("Selected x_d: %s m",WithStandardError(a.x_d.value_m,a.x_d.standard_error_m).c_str());
                 ImGui::TextWrapped("SE: residual covariance only; area, material and calibration held fixed. Null SE is unavailable.");
                 if (ImGui::TreeNode("Coefficients / covariance / residuals / provenance")) {
-                    auto detail=a; detail.erase("inputs"); ImGui::TextWrapped("%s",detail.dump(2).c_str()); ImGui::TreePop();
+                    auto detail=RecordFieldJson(a); detail.erase("inputs"); ImGui::TextWrapped("%s",detail.dump(2).c_str()); ImGui::TreePop();
                 }
-                for (const auto &g : a.at("graphs")) {
-                    const auto id=g.get<pl::Id>();
+                for (const auto &g : a.graphs) {
+                    const auto id=g;
                     if (ImGui::Button((p.engine->object(id).name+"##"+std::to_string(id)).c_str())) { p.graph=id; state->view={}; state->Document().Changed(); }
                 }
                 ImGui::TreePop();

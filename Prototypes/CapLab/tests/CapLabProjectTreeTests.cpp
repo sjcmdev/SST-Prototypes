@@ -114,7 +114,7 @@ TEST_F(TreeFixture, DeletingCircuitInvalidatesAcceptedResultAndUndoRestoresIt) {
     JobContext context({}, {}, {}, {}, [] {return false;});
     AppendAnalysis(p,SimulateIS(AnalysisMeasurementData{},p.circuits[0],{{"frequency_Hz",{1.,10.,100.}},
         {"temperature_K",300.},{"bias_V",0.}},context));
-    state.Select({{"kind","analysis"},{"id",p.analyses[0].at("id")}});
+    state.Select({{"kind","analysis"},{"id",p.analyses[0].id}});
     EXPECT_EQ(state.Document().selectedCircuit,cid);
     ASSERT_TRUE(Edit({{"action","create_sample"},{"name","empty"}}));
     state.Select({{"kind","sample"},{"id",p.samples.back().id}});
@@ -123,9 +123,9 @@ TEST_F(TreeFixture, DeletingCircuitInvalidatesAcceptedResultAndUndoRestoresIt) {
     EXPECT_NE(p.graph,0);
     ASSERT_TRUE(Edit({{"action","delete_circuit"},{"circuit_id",cid}}));
     EXPECT_TRUE(p.circuits.empty()); EXPECT_EQ(state.Document().selectedCircuit,0);
-    EXPECT_EQ(p.analyses[0].at("status"),"missing_input");
+    EXPECT_EQ(p.analyses[0].status,"missing_input");
     ASSERT_TRUE(undo->Undo()); EXPECT_EQ(p.circuits.size(),1); EXPECT_EQ(p.circuits[0].id,cid);
-    EXPECT_EQ(p.analyses[0].at("status"),"valid");
+    EXPECT_EQ(p.analyses[0].status,"valid");
 }
 TEST_F(TreeFixture, TreeAndModuleWindowsShareSelectionWithoutIdConflicts) {
     const auto oldGui=ImGui::GetCurrentContext(); const auto oldPlot=ImPlot::GetCurrentContext();

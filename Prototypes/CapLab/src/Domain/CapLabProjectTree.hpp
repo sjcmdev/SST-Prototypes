@@ -43,13 +43,13 @@ inline void MoveMeasurements(Project &p, const std::vector<pl::Id> &ids, pl::Id 
         detach(h.at("data"));
     }
     // Keep the original IDs and measured values when a point leaves its defect's sample.
-    for (auto &d:p.defects) for (auto &point:d.at("points"))
-        if (!point.at("measurement_id").is_null() && d.at("sample_id")!=target &&
-            std::find(ids.begin(),ids.end(),point.at("measurement_id").get<pl::Id>())!=ids.end()) {
-            point["provenance"]=point.at("provenance").get<std::string>()+"; measurement moved: "+point.at("measurement_id").dump();
-            point["moved_from"]={{"measurement_id",point.at("measurement_id")},{"row_id",point.at("row_id")},{"sample_id",d.at("sample_id")}};
-            point["enabled"]=false;
-            point["measurement_id"]=nullptr; point["row_id"]=nullptr;
+    for (auto &d:p.defects) for (auto &point:d.points)
+        if (!!point.measurement_id && d.sample_id!=target &&
+            std::find(ids.begin(),ids.end(),*point.measurement_id)!=ids.end()) {
+            point.provenance=point.provenance+"; measurement moved: "+std::to_string(*point.measurement_id);
+            DefectMovedFrom origin;origin.measurement_id=*point.measurement_id;origin.row_id=point.row_id.value_or(0);origin.sample_id=d.sample_id;origin.present={"measurement_id","row_id","sample_id"};point.moved_from=std::move(origin);point.include("moved_from");
+            point.enabled=false;
+            point.measurement_id.reset(); point.row_id.reset();
         }
 }
 inline void DuplicateSample(Project &p, pl::Id source, const std::string &name) {
@@ -67,10 +67,10 @@ inline void DuplicateSample(Project &p, pl::Id source, const std::string &name) 
     };
     collect(source);
     for (const auto &a:p.analyses) if (AnalysisSample(a)==source) {
-        reserve(a.at("id")); for (const auto &g:a.at("graphs")) collect(g.get<pl::Id>());
+        reserve(a.id); for (const auto &g:a.graphs) collect(g);
     }
-    for (const auto &d:p.defects) if (d.at("sample_id")==source) {
-        reserve(d.at("id")); for (const auto &point:d.at("points")) reserve(point.at("id"));
+    for (const auto &d:p.defects) if (d.sample_id==source) {
+        reserve(d.id); for (const auto &point:d.points) reserve(point.id);
     }
     for (const auto &c:p.circuits) if (c.sample_id==source) reserve(c.id);
     for (const auto &h:p.historical) if (h.at("sample_id")==source) {
@@ -152,9 +152,11 @@ inline void DuplicateSample(Project &p, pl::Id source, const std::string &name) 
         }
         p.analysisCircuits[mapped(id)]=std::move(snapshot);
     }
-    for (auto *items:{&p.defects,&p.analyses,&p.historical}) {
+    const auto defects=p.defects;for(auto d:defects)if(d.sample_id==source){RemapAnalysisRecord(d,mapped);p.defects.push_back(std::move(d));}
+    const auto analyses=p.analyses;for(auto a:analyses)if(AnalysisSample(a)==source){RemapAnalysisRecord(a,mapped);p.analyses.push_back(std::move(a));}
+    for (auto *items:{&p.historical}) {
         const auto original=*items;
-        for (auto item:original) if ((items==&p.analyses ? AnalysisSample(item) : item.at("sample_id").get<pl::Id>())==source) {
+        for (auto item:original) if (item.at("sample_id").get<pl::Id>()==source) {
             remap(item,""); items->push_back(std::move(item));
         }
     }
@@ -164,10 +166,10 @@ inline void EditProjectTree(Project &p, const Json &edit) {
     const std::string action=edit.at("action");
     if (action=="move_measurements") MoveMeasurements(p,edit.at("measurement_ids").get<std::vector<pl::Id>>(),edit.at("target_sample_id"));
     else if (action=="delete_analysis") {
-        for (const auto &a:p.analyses) if (a.at("id")==edit.at("analysis_id"))
-            for (const auto &g:a.at("graphs")) if (g==p.graph) p.graph=0;
+        for (const auto &a:p.analyses) if (a.id==edit.at("analysis_id"))
+            for (const auto &g:a.graphs) if (g==p.graph) p.graph=0;
         const auto count=p.analyses.size();
-        p.analyses.erase(std::remove_if(p.analyses.begin(),p.analyses.end(),[&](const auto &a) {return a.at("id")==edit.at("analysis_id");}),p.analyses.end());
+        p.analyses.erase(std::remove_if(p.analyses.begin(),p.analyses.end(),[&](const auto &a) {return a.id==edit.at("analysis_id");}),p.analyses.end());
         if (count==p.analyses.size()) throw std::runtime_error("Missing analysis_id.");
     } else if (action=="delete_circuit") {CircuitEdit request;request.action=CircuitEditAction::Delete;request.circuit_id=edit.at("circuit_id");EditCircuit(p,request);}
     else if (action=="create_sample") {
@@ -203,18 +205,20 @@ inline void EditProjectTree(Project &p, const Json &edit) {
             for (const auto &m:p.measurements) if (m.sample_id==id) measurements.push_back(m.id);
             for (const auto &m:p.sweeps) if (m.sample_id==id) measurements.push_back(m.id);
             for(auto& c:p.circuits)if(c.sample_id==id)c.sample_id=target;
-            for (auto *items:{&p.defects}) for (auto &item:*items) if (item.at("sample_id")==id) item["sample_id"]=target;
+            for(auto& item:p.defects)if(item.sample_id==id)item.sample_id=target;
             if (!measurements.empty()) MoveMeasurements(p,measurements,target);
             // Preserve source metadata and historical records under their original identity.
         } else if (action=="delete_sample") {
             for (const auto &a:p.analyses) if (AnalysisSample(a)==id)
-                for (const auto &g:a.at("graphs")) if (g==p.graph) p.graph=0;
+                for (const auto &g:a.graphs) if (g==p.graph) p.graph=0;
             std::vector<pl::Id> measurements;
             for (const auto &m:p.measurements) if (m.sample_id==id) measurements.push_back(m.id);
             for (const auto &m:p.sweeps) if (m.sample_id==id) measurements.push_back(m.id);
             for (auto mid:measurements) DeleteMeasurement(p,mid);
-            for (auto *items:{&p.defects,&p.historical,&p.analyses})
-                items->erase(std::remove_if(items->begin(),items->end(),[&](const auto &item) {return (items==&p.analyses ? AnalysisSample(item) : item.at("sample_id").template get<pl::Id>())==id;}),items->end());
+            for (auto *items:{&p.historical})
+                items->erase(std::remove_if(items->begin(),items->end(),[&](const auto &item) {return item.at("sample_id").template get<pl::Id>()==id;}),items->end());
+            std::erase_if(p.defects,[&](const auto& d){return d.sample_id==id;});
+            std::erase_if(p.analyses,[&](const auto& a){return AnalysisSample(a)==id;});
             std::erase_if(p.circuits,[&](const auto& c){return c.sample_id==id;});
             std::erase_if(p.samples,[&](const auto &s) {return s.id==id;});
         } else throw std::runtime_error("Unknown tree action.");
@@ -226,7 +230,12 @@ inline void EditProjectTree(Project &p, const Json &edit) {
         if(r.contains("inputs") && (r.contains("id") || r.contains("graph_id")))retained.insert(r.at(r.contains("id")?"id":"graph_id").get<pl::Id>());
         for(const auto &[key,value]:r.items())if(key!="inputs")retain(value);
     };
-    retain(p.analyses);retain(p.comparisons);
+    std::function<void(const AnalysisRecord&)> retainAnalysis=[&](const AnalysisRecord& a) {
+        retained.insert(a.id);for(const auto& source:a.source_analyses)retainAnalysis(source);
+        for(const auto& source:a.settings.source_analyses)retainAnalysis(source);
+        if(a.settings.dlcp_fit)retainAnalysis(*a.settings.dlcp_fit);
+    };
+    for(const auto& a:p.analyses)retainAnalysis(a);for(const auto& comparison:p.comparisons)retained.insert(comparison.graph_id);
     std::erase_if(p.analysisInputs,[&](const auto &entry){return !retained.contains(entry.first);});
     std::erase_if(p.analysisCircuits,[&](const auto &entry){return !retained.contains(entry.first);});
     RefreshAnalyses(p); Validate(p);

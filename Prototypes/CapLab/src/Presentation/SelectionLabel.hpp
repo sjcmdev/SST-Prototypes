@@ -3,13 +3,11 @@
 #include <cstdio>
 
 namespace SST::Prototypes::CapLab {
-inline std::string WithStandardError(const Json& result, const char* value, const char* error) {
-    if (!result.contains(value) || !result.at(value).is_number()) return "unavailable";
-    char number[64]; std::snprintf(number,sizeof(number),"%.6g",result.at(value).get<double>());
-    std::string text=number;
-    if (!result.contains(error) || !result.at(error).is_number()) return text+" (SE unavailable)";
-    std::snprintf(number,sizeof(number),"%.3g",result.at(error).get<double>());
-    return text+" +/- "+number+" (SE)";
+inline std::string WithStandardError(std::optional<double> value,std::optional<double> error) {
+    if(!value)return "unavailable";
+    char number[64];std::snprintf(number,sizeof(number),"%.6g",*value);std::string text=number;
+    if(!error)return text+" (SE unavailable)";
+    std::snprintf(number,sizeof(number),"%.3g",*error);return text+" +/- "+number+" (SE)";
 }
 
 inline std::string MeasurementSourceName(std::string source) {
@@ -30,7 +28,7 @@ inline std::string SelectionLabel(const Project &p, pl::Id id,
         }
         return s.name;
     }
-    for (const auto &d : p.defects) if (d.at("id") == id) return d.at("name").get<std::string>();
+    for (const auto &d : p.defects) if (d.id == id) return d.name;
     std::string name;
     std::optional<double> temperature;
     bool integerTemperature=false;

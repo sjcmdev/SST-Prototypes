@@ -10038,6 +10038,46 @@
             "code": "if(j.dump().size()>1024*1024)throw std::runtime_error(\"Oversized circuit JSON\");",
             "sha256": "880fb830d43d20cd1cb0e33a9e45a86c47ac1316bf62528ee58d0fdcd99a6a1f",
             "reason": "File/legacy codec enforces the 1 MiB input boundary before decoding. Native circuit validation and algorithms never format JSON."
+        },
+        {
+            "file": "Prototypes/CapLab/src/Presentation/CapLabASPanel.cpp",
+            "rule": "text-json",
+            "line": 72,
+            "code": "if (point.contains(\"moved_from\")) ImGui::TextWrapped(\"Measurement moved; point disabled. Original IDs: %s\",RecordFieldJson(point.moved_from).dump().c_str());",
+            "sha256": "73fe469e80b88706b0e639c78ce60f0207ef6f921c373c92437e97712df920a7",
+            "reason": "Explicit user-visible diagnostic/provenance debug view; typed records are formatted only when the details widget is open, never passed to another module."
+        },
+        {
+            "file": "Prototypes/CapLab/src/Presentation/CapLabASPanel.cpp",
+            "rule": "text-json",
+            "line": 112,
+            "code": "if (ImGui::TreeNode(\"AS / fit details and provenance\")) {auto detail=RecordFieldJson(a); detail.erase(\"inputs\"); ImGui::TextWrapped(\"%s\",detail.dump(2).c_str()); ImGui::TreePop();}",
+            "sha256": "823b459ab37c0fdf1f9a0d66250b9fd25316ce1aefd49474eba6e9c70c9700a0",
+            "reason": "Explicit user-visible diagnostic/provenance debug view; typed records are formatted only when the details widget is open, never passed to another module."
+        },
+        {
+            "file": "Prototypes/CapLab/src/Presentation/CapLabCVPanel.cpp",
+            "rule": "text-json",
+            "line": 103,
+            "code": "auto detail=RecordFieldJson(a); detail.erase(\"inputs\"); ImGui::TextWrapped(\"%s\",detail.dump(2).c_str()); ImGui::TreePop();",
+            "sha256": "b4a19a229f770643b8e611f3aad3841a4a5c23091efc79f514fbd0d2daa47610",
+            "reason": "Explicit user-visible diagnostic/provenance debug view; typed records are formatted only when the details widget is open, never passed to another module."
+        },
+        {
+            "file": "Prototypes/CapLab/src/Presentation/CapLabProjectPanel.cpp",
+            "rule": "text-json",
+            "line": 183,
+            "code": "if (ImGui::TreeNode(\"Result / provenance\")) {ImGui::TextWrapped(\"%s\",RecordFieldJson(a).dump(2).c_str()); ImGui::TreePop();}",
+            "sha256": "312e76f7d7282137ed89aedcdefe7797053909f574dcb14d455a7f901e48e82f",
+            "reason": "Explicit user-visible diagnostic/provenance debug view; typed records are formatted only when the details widget is open, never passed to another module."
+        },
+        {
+            "file": "Prototypes/CapLab/src/Presentation/CapLabWalterPanel.cpp",
+            "rule": "text-json",
+            "line": 110,
+            "code": "if (ImGui::TreeNode(\"Parameters / invalid points / provenance\")) {auto detail=RecordFieldJson(a); detail.erase(\"settings\"); detail.erase(\"historical\"); ImGui::TextWrapped(\"%s\",detail.dump(2).c_str()); ImGui::TreePop();}",
+            "sha256": "669bdae8ca09cd96e891c8a45fc8e7ce86a87a7b18ec4c8a939c01a78fd73c18",
+            "reason": "Explicit user-visible diagnostic/provenance debug view; typed records are formatted only when the details widget is open, never passed to another module."
         }
     ],
     "known-debt": [

@@ -1,12 +1,13 @@
 #pragma once
 #include "IO/ScientificPython.hpp"
-#include "Storage/MeasurementMetadata.hpp"
+#include "Storage/AnalysisRecord.hpp"
 #include <nanobind/stl/variant.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/map.h>
 
 namespace SST::Prototypes::CapLab::Python {
+namespace nb = nanobind;
 inline nb::object ExtensionPython(const ImportExtensionValue& value) {
     return std::visit([](const auto& v)->nb::object {
         using T=std::decay_t<decltype(v)>;
@@ -41,13 +42,17 @@ template<class T> nb::object RecordPython(const T& value) {
         nb::dict out;for(const auto& [key,item]:value.extensions)out[nb::cast(key)]=ExtensionPython(item);
         value.fields([&](const char* key,const auto& field){if(value.contains(key)) {
             auto v=RecordPython(field);
-            if(value.integerFields.contains(key) && nb::isinstance<nb::float_>(v)) {
+            if(value.integerFields.contains(key) && nb::isinstance<nb::float_>(v) && std::trunc(nb::cast<double>(v))==nb::cast<double>(v)) {
                 auto integer=nb::steal<nb::object>(PyNumber_Long(v.ptr()));
                 if(!integer.is_valid())throw nb::python_error();v=std::move(integer);
             }
             out[key]=std::move(v);
         }});return out;
-    } else if constexpr(requires {typename T::element_type;})return value?nb::cast(View(value)):nb::none();
+    } else if constexpr(requires {typename T::element_type;}) {
+        if(!value)return nb::none();
+        if constexpr(std::is_base_of_v<RecordFields,typename T::element_type>)return RecordPython(*value);
+        else return nb::cast(View(value));
+    }
     else if constexpr(requires {value.has_value();})return value?RecordPython(*value):nb::none();
     else if constexpr(requires {typename T::mapped_type;}) {
         nb::dict out;for(const auto& [key,v]:value)out[nb::cast(key)]=RecordPython(v);return out;
@@ -56,16 +61,36 @@ template<class T> nb::object RecordPython(const T& value) {
         else {nb::list out;for(const auto& v:value)out.append(RecordPython(v));return out;}
     } else if constexpr(std::is_same_v<T,HistoricalSource>)return std::visit([](const auto& v){return RecordPython(v);},value);
     else if constexpr(std::is_same_v<T,ImportExtensionValue>)return ExtensionPython(value);
+    else if constexpr(requires {std::variant_size<T>::value;})return std::visit([](const auto& v){return RecordPython(v);},value);
     else return nb::cast(value);
 }
 template<class T> void ReadPythonField(nb::handle value,T& out) {
     out=T{};
-    if constexpr(std::is_base_of_v<RecordFields,T>) {
+    if constexpr(std::is_same_v<T,AnalysisNumbers>) {
+        auto values=std::make_shared<std::vector<double>>();
+        if(nb::isinstance<nb::ndarray<nb::ro>>(value)) {
+            const auto array=nb::cast<Array>(value);values->assign(array.data(),array.data()+array.size());
+        } else for(auto v:nb::borrow<nb::iterable>(value)) {
+            if(nb::isinstance<nb::bool_>(v))throw std::invalid_argument("Boolean analysis value.");
+            values->push_back(v.is_none()?std::numeric_limits<double>::quiet_NaN():nb::cast<double>(v));
+        }
+        for(double v:*values)if(std::isinf(v))throw std::invalid_argument("Infinite analysis value.");
+        out=std::move(values);
+    } else if constexpr(std::is_same_v<T,std::variant<AnalysisNumbers,std::vector<AnalysisNumbers>>>) {
+        auto sequence=nb::borrow<nb::object>(value);
+        bool nested=false;
+        if(nb::len(sequence)) {auto first=sequence[nb::int_(0)];nested=nb::isinstance<nb::list>(first) || nb::isinstance<nb::tuple>(first) || (nb::isinstance<nb::ndarray<nb::ro>>(first) && nb::cast<nb::ndarray<nb::ro>>(first).ndim()>0);}
+        if(nested){std::vector<AnalysisNumbers> v;ReadPythonField(value,v);out=std::move(v);}
+        else {AnalysisNumbers v;ReadPythonField(value,v);out=std::move(v);}
+    } else if constexpr(std::is_same_v<T,std::variant<std::string,AnalysisDiagnostic>>) {
+        if(nb::isinstance<nb::str>(value))out=nb::cast<std::string>(value);else {AnalysisDiagnostic v;ReadPythonField(value,v);out=std::move(v);}
+    } else if constexpr(std::is_base_of_v<RecordFields,T>) {
         if(!nb::isinstance<nb::dict>(value))throw std::invalid_argument("Expected record dictionary.");
-        auto dict=nb::dict(nb::borrow<nb::dict>(value));
-        out.fields([&](const char* key,auto& field){if(dict.contains(key)){ReadPythonField(dict[key],field);out.include(key);if(nb::isinstance<nb::int_>(dict[key]) && !nb::isinstance<nb::bool_>(dict[key]))out.integerFields.insert(key);dict.attr("pop")(key);}});
+        auto dict=nb::cast<nb::dict>(value.attr("copy")());
+        out.fields([&](const char* key,auto& field){if(dict.contains(key)){try {ReadPythonField(dict[key],field);} catch(const std::exception& e){throw std::invalid_argument(std::string(key)+": "+e.what());}out.include(key);if(nb::isinstance<nb::int_>(dict[key]) && !nb::isinstance<nb::bool_>(dict[key]))out.integerFields.insert(key);dict.attr("pop")(key);}});
         for(const auto& [key,item]:dict)out.extensions.emplace(nb::cast<std::string>(key),ExtensionFromPython(item));
     } else if constexpr(requires {typename T::element_type;}) {
+        if(value.is_none()){out.reset();return;}
         auto data=std::make_shared<std::remove_const_t<typename T::element_type>>();ReadPythonField(value,*data);out=std::move(data);
     } else if constexpr(requires {typename T::value_type;out.has_value();}) {
         if(value.is_none())out.reset();else{out.emplace();ReadPythonField(value,*out);}

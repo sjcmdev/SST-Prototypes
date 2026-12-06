@@ -1,4 +1,4 @@
-﻿#include "sst/plotlab/host/PlotEditing.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
 #include "sst/plotlab/host/GraphExportUi.hpp"
 #include "Presentation/CapLabPrototypePanel.hpp"
 #include "Domain/CapLabAnalysis.hpp"
@@ -63,10 +63,10 @@ void CapLabPrototypePanel::RenderIS() {
         if (selected!=p.circuits.end()) {
             auto d=CircuitDocument(selected->schematic);
             circuitEditor.uncertainties.clear();
-            for (const auto& a : p.analyses) if (a.at("type")=="Circuit" && a.at("status")=="valid" &&
-                a.contains("parameters") && p.analysisCircuits.contains(a.at("id").get<pl::Id>()) && *p.analysisCircuits.at(a.at("id").get<pl::Id>()).circuit==*selected)
-                for (const auto& v : a.at("parameters")) if (v.contains("sigma") && !v.at("sigma").is_null())
-                    circuitEditor.uncertainties[v.at("element").get<std::string>()+"."+v.at("field").get<std::string>()]=v.at("sigma");
+            for (const auto& a : p.analyses) if (a.type=="Circuit" && a.status=="valid" &&
+                a.contains("parameters") && p.analysisCircuits.contains(a.id) && *p.analysisCircuits.at(a.id).circuit==*selected)
+                for (const auto& v : a.parameters) if (v.contains("sigma") && v.sigma.has_value())
+                    circuitEditor.uncertainties[v.element+"."+v.field]=*v.sigma;
             bool changed=circuitEditor.properties(d);
             ImGui::BeginChild("Circuit editor",ImVec2(0,std::max(340.f,ImGui::GetContentRegionAvail().y*.8f)),ImGuiChildFlags_Borders);
             try {changed |= circuitEditor.draw(d);}
@@ -184,15 +184,15 @@ void CapLabPrototypePanel::RenderIS() {
             auto &draft=*state->analysisDraft;
             const auto &a=draft.analyses.back();
             if (a.contains("score")) {
-                ImGui::Text("Draft score %.9g -> %.9g / %s",a.at("initial_score").get<double>(),a.at("score").get<double>(),a.at("stop_status").get<std::string>().c_str());
-                ImGui::TextWrapped("Uncertainty: %s",a.value("covariance_status",std::string("unavailable in saved fit")).c_str());
-                const auto fittedCircuit=CircuitDocument(draft.analysisCircuits.at(a.at("id").get<pl::Id>()).circuit->schematic);
-                for (const auto &v : a.at("parameters")) {
-                    std::string unit=v.at("unit");
-                    if (v.at("field")=="value") for (const auto& e : fittedCircuit.elements)
-                        if (e.name==v.at("element").get<std::string>()) unit=ElementUnit(e);
-                    ImGui::Text("%s.%s: %s -> %s%s",v.at("element").get<std::string>().c_str(),v.at("field").get<std::string>().c_str(),
-                        Engineering(v.at("start"),unit).c_str(),(Engineering(v.at("fitted"),unit)+(v.contains("sigma") && !v.at("sigma").is_null() ? " \u00b1 "+Engineering(v.at("sigma"),unit) : "")).c_str(),v.at("free").get<bool>() ? "" : " (fixed)");
+                ImGui::Text("Draft score %.9g -> %.9g / %s",a.initial_score,a.score,a.stop_status.c_str());
+                ImGui::TextWrapped("Uncertainty: %s",(a.contains("covariance_status")?a.covariance_status:std::string("unavailable in saved fit")).c_str());
+                const auto fittedCircuit=CircuitDocument(draft.analysisCircuits.at(a.id).circuit->schematic);
+                for (const auto &v : a.parameters) {
+                    std::string unit=v.unit;
+                    if (v.field=="value") for (const auto& e : fittedCircuit.elements)
+                        if (e.name==v.element) unit=ElementUnit(e);
+                    ImGui::Text("%s.%s: %s -> %s%s",v.element.c_str(),v.field.c_str(),
+                        Engineering(v.start,unit).c_str(),(Engineering(v.fitted,unit)+(v.contains("sigma") && v.sigma.has_value() ? " \u00b1 "+Engineering(*v.sigma,unit) : "")).c_str(),v.free ? "" : " (fixed)");
                 }
                 ImGui::PushID("Draft plots");
                 RenderISTabs(draft,a,fitView);
@@ -203,20 +203,20 @@ void CapLabPrototypePanel::RenderIS() {
                 ImGui::SameLine(); if (ImGui::Button("Discard fit draft")) (void)commands->Execute(CommandID{"caplab.cancel"});
             }
         }
-        for (const auto &a : p.analyses) if (a.at("type")=="Circuit" && AnalysisSample(a)==state->Document().selectedSample) {
-            ImGui::PushID(std::to_string(a.at("id").get<pl::Id>()).c_str());
-            ImGui::Text("IS %llu: %s / T=%s K / bias=%s V",a.at("id").get<pl::Id>(),a.at("status").get<std::string>().c_str(),a.at("temperature_K").dump().c_str(),a.at("bias_V").dump().c_str());
-            if (a.contains("score")) ImGui::Text("Score %.9g / %s",a.at("score").get<double>(),a.at("stop_status").get<std::string>().c_str());
+        for (const auto &a : p.analyses) if (a.type=="Circuit" && AnalysisSample(a)==state->Document().selectedSample) {
+            ImGui::PushID(std::to_string(a.id).c_str());
+            ImGui::Text("IS %llu: %s / T=%s K / bias=%s V",a.id,a.status.c_str(),PhysicalText(a.temperature_K).c_str(),PhysicalText(a.bias_V).c_str());
+            if (a.contains("score")) ImGui::Text("Score %.9g / %s",a.score,a.stop_status.c_str());
             if (ImGui::TreeNode("Open IS view")) {
-            for (const auto &g : a.at("graphs")) {
-                const auto id=g.get<pl::Id>();
+            for (const auto &g : a.graphs) {
+                const auto id=g;
                 ImGui::PushID(std::to_string(id).c_str());
                 if (ImGui::Button(p.engine->object(id).name.c_str())) {p.graph=id; state->view={};}
                 ImGui::PopID();
             }
             ImGui::TreePop();
             }
-            for (const auto &d : a.at("diagnostics")) ImGui::TextWrapped("%s: %s",d.at("code").get<std::string>().c_str(),d.at("message").get<std::string>().c_str());
+            for (const auto &d : a.diagnostics) ImGui::TextWrapped("%s",AnalysisDiagnosticMessage(d).c_str());
             ImGui::PopID();
         }
     } catch (const std::exception &e) {state->status=e.what();}
@@ -225,21 +225,21 @@ void CapLabPrototypePanel::RenderIS() {
 }
 
 namespace SST::Prototypes::CapLab {
-void CapLabPrototypePanel::RenderISTabs(Project& project, const Json& analysis, sst::ui::plot::PlotViewState& viewState) {
-    const auto& graphs=analysis.at("graphs");
+void CapLabPrototypePanel::RenderISTabs(Project& project, const AnalysisRecord& analysis, sst::ui::plot::PlotViewState& viewState) {
+    const auto& graphs=analysis.graphs;
     if (graphs.size()<5) return;
-    const auto analysisId=analysis.at("id").get<pl::Id>();
+    const auto analysisId=analysis.id;
     ImGui::PushID(std::to_string(state->workspace.active).c_str());
     ImGui::PushID(std::to_string(analysisId).c_str());
     const auto current=project.engine->object(project.graph).name;
     const bool selectTab=isPlotAnalysis!=analysisId || isPlotGraph!=project.graph;
     isPlotAnalysis=analysisId;
-    const auto sample=SelectionLabel(project,analysis.at("sample_id"));
-    const bool modelOnly=analysis.value("grid_source",std::string("measurement"))=="model";
-    const auto measurement=modelOnly ? pl::Id{0} : analysis.at("inputs").at(0).at("id").get<pl::Id>();
+    const auto sample=SelectionLabel(project,analysis.sample_id);
+    const bool modelOnly=(analysis.contains("grid_source")?analysis.grid_source:std::string("measurement"))=="model";
+    const auto measurement=modelOnly ? pl::Id{0} : analysis.inputs.at(0).id;
     bool refitPlot=false;
     auto render=[&](std::size_t index, float height) {
-        const auto graph=graphs.at(index).get<pl::Id>();
+        const auto graph=graphs.at(index);
         const auto layer=project.engine->children(graph).at(0);
         auto spec=std::get<pl::Layer>(project.engine->object(layer).data).spec;
         std::vector<sst::ui::plot::SeriesEntryView> series;
@@ -250,7 +250,7 @@ void CapLabPrototypePanel::RenderISTabs(Project& project, const Json& analysis, 
         }
         // The two residual components share frequency and units, so overlay them.
         if (index==5 && !series.empty()) {
-            const auto other=project.engine->children(graphs.at(6).get<pl::Id>()).at(0);
+            const auto other=project.engine->children(graphs.at(6)).at(0);
             series.front().id="Re residual###"+sst::ui::plot::SeriesKey(series.front().id);
             for (auto id : project.engine->children(other)) {
                 auto entry=project.engine->series(id); entry.id="Im residual###"+entry.id;entry.style.legend=false;
@@ -259,13 +259,13 @@ void CapLabPrototypePanel::RenderISTabs(Project& project, const Json& analysis, 
         }
         std::vector<double> x,y;
         if (residualOverlay && index<3 && !modelOnly) {
-            const auto& re=analysis.at("residual_ReZ_Ohm");
-            const auto& im=analysis.at("residual_ImZ_Ohm");
+            const auto& re=AnalysisValues(analysis.residual_ReZ_Ohm);
+            const auto& im=AnalysisValues(analysis.residual_ImZ_Ohm);
             for (std::size_t i=0;i<re.size();++i) {
-                const bool valid=!re[i].is_null() && !im[i].is_null();
-                const double r=valid ? re[i].get<double>() : std::numeric_limits<double>::quiet_NaN();
-                const double j=valid ? im[i].get<double>() : r;
-                x.push_back(index==0 ? r : analysis.at("frequency_Hz").at(i).get<double>());
+                const bool valid=std::isfinite(re[i]) && std::isfinite(im[i]);
+                const double r=valid ? re[i] : std::numeric_limits<double>::quiet_NaN();
+                const double j=valid ? im[i] : r;
+                x.push_back(index==0 ? r : AnalysisValues(analysis.frequency_Hz).at(i));
                 y.push_back(index==0 ? -j : index==1 ? std::hypot(r,j) : std::atan2(j,r)*180/std::acos(-1.));
             }
             auto entry=series.front(); entry.id=index==0 ? "residual (model - measured)" : index==1 ? "|delta Z| (model - measured)" : "arg(delta Z) (model - measured)";
@@ -311,7 +311,7 @@ void CapLabPrototypePanel::RenderISTabs(Project& project, const Json& analysis, 
             const bool selected=tab.index==0 ? current=="Nyquist" : tab.index==1 ? current.starts_with("Bode") :
                 tab.index==5 ? current.ends_with("residual") : current==tab.label;
             if (ImGui::BeginTabItem(tab.label,nullptr,selectTab && selected ? ImGuiTabItemFlags_SetSelected : 0)) {
-                const auto graph=graphs.at(tab.index).get<pl::Id>();
+                const auto graph=graphs.at(tab.index);
                 if (isPlotGraph!=graph) {
                     if (&project==&state->Document().project) {
                         state->ShowGraph(graph); viewState=state->GraphView(graph);
@@ -323,7 +323,7 @@ void CapLabPrototypePanel::RenderISTabs(Project& project, const Json& analysis, 
                 auto measurementLabel=modelOnly ? std::string("Model only") : SelectionLabel(project,measurement);
                 if (const auto temperature=measurementLabel.rfind(", T = "); temperature!=std::string::npos) measurementLabel.resize(temperature);
                 const std::string title=(measurementLabel==sample ? measurementLabel : sample+" / "+measurementLabel)+
-                    ", T = "+analysis.at("temperature_K").dump()+" K \u2014 "+tab.label;
+                    ", T = "+PhysicalText(analysis.temperature_K)+" K \u2014 "+tab.label;
                 if (&project==&state->Document().project) {
                     auto window=GetState();
                     if (window.shortName!=title) {window.shortName=title; window.longName=title; ApplyState(window);}

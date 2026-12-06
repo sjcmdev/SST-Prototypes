@@ -41,10 +41,11 @@ inline Json ResultFixtureJson(const AnalysisResult &result) {
     return out;
 }
 inline AnalysisResult ResultFromFixture(const Json &j) {
-    AnalysisResult result;result.record=j;
-    if(j.contains("circuit")) {result.circuitData.circuit=std::make_shared<const CircuitRecord>(CircuitRecordFromJson(j.at("circuit")));result.record.erase("circuit");}
-    if(j.contains("initial_circuit")) {result.circuitData.initial=std::make_shared<const CircuitRecord>(CircuitRecordFromJson(j.at("initial_circuit")));result.record.erase("initial_circuit");}
-result.record.erase("inputs");result.record.erase("plots");
+    AnalysisResult result;auto record=j;
+    if(j.contains("circuit")) {result.circuitData.circuit=std::make_shared<const CircuitRecord>(CircuitRecordFromJson(j.at("circuit")));record.erase("circuit");}
+    if(j.contains("initial_circuit")) {result.circuitData.initial=std::make_shared<const CircuitRecord>(CircuitRecordFromJson(j.at("initial_circuit")));record.erase("initial_circuit");}
+record.erase("inputs");record.erase("plots");
+    ReadRecordField(record,result.record);
     for(const auto &m:j.at("inputs"))result.inputs.push_back(MeasurementFromJson(m));
     for(const auto &p:j.at("plots")) {
         AnalysisPlotData plot;plot.name=p.at("name");plot.xLabel=p.at("x_label");plot.yLabel=p.at("y_label");
@@ -62,12 +63,18 @@ result.record.erase("inputs");result.record.erase("plots");
 }
 // Legacy interchange adapters; internal callers keep CircuitRecord.
 inline AnalysisResult SimulateIS(const AnalysisMeasurementData& m,const Json& c,const Json& s,JobContext& context,bool plots=true) {
-    return SimulateIS(m,CircuitRecordFromJson(c),s,context,plots);
+    AnalysisSettings settings;ReadRecordField(s,settings);return SimulateIS(m,CircuitRecordFromJson(c),settings,context,plots);
 }
 inline AnalysisResult FitIS(const AnalysisMeasurementData& m,const Json& c,const Json& s,JobContext& context,const ISEvaluationObserver& observer={}) {
-    return FitIS(m,CircuitRecordFromJson(c),s,context,observer);
+    AnalysisSettings settings;ReadRecordField(s,settings);return FitIS(m,CircuitRecordFromJson(c),settings,context,observer);
 }
 
+inline AnalysisResult SimulateIS(const AnalysisMeasurementData& m,const CircuitRecord& c,const Json& s,JobContext& context,bool plots=true) {
+    AnalysisSettings settings;ReadRecordField(s,settings);return SimulateIS(m,c,settings,context,plots);
+}
+inline AnalysisResult FitIS(const AnalysisMeasurementData& m,const CircuitRecord& c,const Json& s,JobContext& context,const ISEvaluationObserver& observer={}) {
+    AnalysisSettings settings;ReadRecordField(s,settings);return FitIS(m,c,settings,context,observer);
+}
 inline void EditCircuit(Project& p,const Json& j){EditCircuit(p,CircuitEditFromJson(j));}
 inline Json SimulateIS(const Json &m,const Json &c,const Json &settings,JobContext &context,bool plots=true) {
     return ResultFixtureJson(SimulateIS(MeasurementFromJson(m),c,settings,context,plots));

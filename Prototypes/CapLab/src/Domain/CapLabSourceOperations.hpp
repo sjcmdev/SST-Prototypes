@@ -141,10 +141,11 @@ inline ImportSourceDiff ReplaceMeasurement(Project &p, pl::Id id, const ImportDa
     }
     if (gridChanged) {
         // Changed grids never silently bind approved defect points to different rows.
-        for (auto &d:p.defects) for (auto &point:d.at("points")) if (point.at("measurement_id")==id) {
-            point["previous_measurement_id"]=id; point["previous_row_id"]=point.at("row_id");
-            point["measurement_id"]=nullptr; point["row_id"]=nullptr; point["enabled"]=false;
-            point["origin"]="reimport_unresolved";
+        for (auto &d:p.defects) for (auto &point:d.points) if (point.measurement_id==id) {
+            point.extensions["previous_measurement_id"]={id};
+            point.extensions["previous_row_id"]=point.row_id?ImportExtensionValue{*point.row_id}:ImportExtensionValue{};
+            point.measurement_id.reset(); point.row_id.reset(); point.enabled=false;
+            point.extensions["origin"]={std::string("reimport_unresolved")};
         }
         std::function<void(Json&)> unresolve=[&](Json &v) {
             if (v.is_array()) {for (auto &item:v) unresolve(item);}
@@ -171,7 +172,7 @@ inline void RelinkSource(Project &p, pl::Id id, const ImportData &imported) {
         }
     };
     for (auto &m:p.measurements) RelinkMeasurementMetadata(m.metadata,old,replacement);
-    relink(p.analyses); relink(p.imports); relink(p.historical); relink(p.comparisons);
+    for(auto& a:p.analyses)RelinkAnalysisRecord(a,old,replacement); relink(p.imports); relink(p.historical); for(auto& c:p.comparisons){auto visit=[&](std::string_view key,auto& field){using T=std::decay_t<decltype(field)>;if constexpr(std::is_same_v<T,std::string>)if(key=="source" && field==old)field=replacement;};VisitAnalysisValue(c,"",visit);}
     for (auto &[record,inputs]:p.analysisInputs) for (auto &input:inputs) RelinkMeasurementMetadata(input.metadata,old,replacement);
     std::vector<pl::Object> objects;
     for (const auto &[key,value]:p.engine->objects()) if (const auto *sheet=std::get_if<pl::Worksheet>(&value->data)) {

@@ -58,7 +58,10 @@ namespace SST::Prototypes::CapLab
         std::vector<Sample> samples;
         std::vector<FrequencySweep> sweeps;
         std::vector<MeasurementRecord> measurements;
-        Json historical = Json::array(), imports = Json::array(), analyses = Json::array(), defects = Json::array(), comparisons = Json::array();
+        Json historical = Json::array(), imports = Json::array();
+        std::vector<DefectRecord> defects;
+        std::vector<ComparisonRecord> comparisons;
+        std::vector<AnalysisRecord> analyses;
         std::vector<CircuitRecord> circuits;
         std::map<pl::Id,AnalysisCircuitData> analysisCircuits;
         std::map<pl::Id,std::vector<AnalysisMeasurementData>> analysisInputs;
@@ -355,30 +358,25 @@ namespace SST::Prototypes::CapLab
             };
             check(data);
         }
+        auto require=[](const RecordFields& record,std::initializer_list<const char*> keys) {
+            for(const auto* key:keys)if(!record.contains(key))throw std::runtime_error(std::string("Missing record field: ")+key);
+        };
         std::set<pl::Id> defectIds, pointIds;
-        for (const auto &d : p.defects) {
-            const auto id=d.at("id").get<pl::Id>();
-            if (!id || !defectIds.insert(id).second || p.engine->objects().contains(id) || historicalIds.contains(id) ||
-                !samples.contains(d.at("sample_id").get<pl::Id>()) || d.at("name").get<std::string>().empty() || !d.at("points").is_array())
-                throw std::runtime_error("Invalid defect.");
-            for (const auto &point : d.at("points")) {
-                const auto pid=point.at("id").get<pl::Id>();
-                if (!pid || !pointIds.insert(pid).second || p.engine->objects().contains(pid) || historicalIds.contains(pid)) throw std::runtime_error("Invalid point ID.");
-                if (point.at("temperature_K").is_null() || point.at("frequency_Hz").is_null()) throw std::runtime_error("Missing point T/f.");
-                Optional(point.at("temperature_K")); Optional(point.at("frequency_Hz"));
-                point.at("enabled").get<bool>();
-                if (point.at("provenance").get<std::string>().empty()) throw std::runtime_error("Missing point provenance.");
-                if (point.at("measurement_id").is_null()) {
-                    if (!point.at("row_id").is_null()) throw std::runtime_error("Orphan point row.");
-                } else {
-                    const auto mid=point.at("measurement_id").get<pl::Id>();
-                    for (const auto &m : p.measurements) if (m.id==mid && m.sample_id!=d.at("sample_id")) throw std::runtime_error("Cross-sample defect point.");
-                    for (const auto &m : p.sweeps) if (m.id==mid && m.sample_id!=d.at("sample_id")) throw std::runtime_error("Cross-sample defect point.");
-                    // Missing measurements remain referenced, never rebound to another row.
-                    if (sweeps.contains(mid)) {
-                        const auto &rows=std::get<pl::Worksheet>(p.engine->object(mid).data).rows;
-                        if (point.at("row_id").is_null() || std::find(rows.begin(),rows.end(),point.at("row_id").get<pl::Id>())==rows.end()) throw std::runtime_error("Invalid defect row.");
-                    }
+        for(const auto& d:p.defects) {
+            require(d,{"id","sample_id","name","points"});
+            if(!d.id || !defectIds.insert(d.id).second || p.engine->objects().contains(d.id) || historicalIds.contains(d.id) || !samples.contains(d.sample_id) || d.name.empty())throw std::runtime_error("Invalid defect identity/sample.");
+            for(const auto& point:d.points) {
+                require(point,{"id","measurement_id","row_id","temperature_K","frequency_Hz","enabled","provenance"});
+                if(!point.id || !pointIds.insert(point.id).second || p.engine->objects().contains(point.id) || historicalIds.contains(point.id))throw std::runtime_error("Invalid point ID.");
+                if(!point.temperature_K || !point.frequency_Hz)throw std::runtime_error("Missing point T/f.");
+                for(auto v:{point.temperature_K,point.frequency_Hz})if(!std::isfinite(*v) || *v<=0)throw std::runtime_error("Expected positive finite metadata.");
+                if(!point.contains("enabled") || point.provenance.empty())throw std::runtime_error("Missing point provenance.");
+                if(!point.measurement_id){if(point.row_id)throw std::runtime_error("Orphan point row.");}
+                else {
+                    const auto mid=*point.measurement_id;
+                    for(const auto& m:p.measurements)if(m.id==mid && m.sample_id!=d.sample_id)throw std::runtime_error("Cross-sample defect point.");
+                    for(const auto& m:p.sweeps)if(m.id==mid && m.sample_id!=d.sample_id)throw std::runtime_error("Cross-sample defect point.");
+                    if(sweeps.contains(mid)){const auto& rows=std::get<pl::Worksheet>(p.engine->object(mid).data).rows;if(!point.row_id || std::find(rows.begin(),rows.end(),*point.row_id)==rows.end())throw std::runtime_error("Invalid defect row.");}
                 }
             }
         }
@@ -392,166 +390,120 @@ namespace SST::Prototypes::CapLab
             (void)CircuitDocument(c.schematic);
         }
         std::set<pl::Id> analysisIds;
-        for (const auto &a : p.analyses) {
-            const auto id=a.at("id").get<pl::Id>();
-            if (!id || !analysisIds.insert(id).second || p.engine->objects().contains(id) || historicalIds.contains(id) || defectIds.contains(id) || pointIds.contains(id) || circuitIds.contains(id))
-                throw std::runtime_error("Invalid analysis identity.");
-            const std::string status=a.at("status");
-            if (status!="valid" && status!="conditional" && status!="invalid" && status!="stale" && status!="missing_input")
-                throw std::runtime_error("Invalid analysis status.");
-            if (a.at("kernel_version")!=1 || (a.at("type")!="CV" && a.at("type")!="DLCPPolynomial" && a.at("type")!="AS" && a.at("type")!="Arrhenius" && a.at("type")!="Circuit" && a.at("type")!="Walter" && a.at("type")!="WalterSaved") ||
-                !a.at("inputs").is_array() || (a.at("inputs").empty() && a.at("type")!="Arrhenius" && a.at("type")!="WalterSaved" &&
-                    !(a.at("type")=="Circuit" && a.value("grid_source",std::string("measurement"))=="model")) || !a.at("settings").is_object())
-                throw std::runtime_error("Invalid analysis contract.");
-            if (a.at("type")=="Walter" || a.at("type")=="WalterSaved") {
-                if (!samples.contains(a.at("sample_id").get<pl::Id>()) ||
-                    (a.at("model")!="Walter1996-linear-field" && a.at("model")!="ProPho-compat") ||
-                    !a.at("spectra").is_array() || a.at("spectra").empty()) throw std::runtime_error("Invalid Walter result");
-                if (a.at("type")=="Walter") {
-                    if (!Optional(a.at("V_b_V")) || !Optional(a.at(a.at("model")=="ProPho-compat" ? "B_s_1" : "zeta_s_1_K_2")) ||
-                        !a.at("E_F_eV").is_number() || !std::isfinite(a.at("E_F_eV").get<double>()) || !a.at("source_analyses").is_array()) throw std::runtime_error("Invalid Walter parameters/sources");
-                    for (const auto &source : a.at("source_analyses"))
-                        if (!source.at("id").is_number_unsigned() || (source.at("type")!="CV" && source.at("type")!="Arrhenius" && source.at("type")!="DLCPPolynomial") || source.at("status")!="valid") throw std::runtime_error("Invalid Walter source snapshot");
-                } else if (a.at("compatibility")!="saved-spectrum-integral-only" || a.at("historical").at("sample_id")!=a.at("sample_id")) throw std::runtime_error("Invalid historical Walter scope");
-                for (const auto &s : a.at("spectra")) {
-                    const auto n=s.at("energy_eV").size();
-                    if (n<2 || s.at("density_cm3_eV").size()!=n || s.at("quality").size()!=n) throw std::runtime_error("Unequal Walter arrays");
-                    for (std::size_t i=0;i<n;++i) {
-                        if (!s.at("energy_eV").at(i).is_number() || !std::isfinite(s.at("energy_eV").at(i).get<double>())) throw std::runtime_error("Invalid Walter energy");
-                        const auto &v=s.at("density_cm3_eV").at(i);
-                        if (!s.at("quality").at(i).is_string() || s.at("quality").at(i).get<std::string>().empty()) throw std::runtime_error("Missing Walter quality reason");
-                        if ((!v.is_null() && (!v.is_number() || !std::isfinite(v.get<double>()))) || (v.is_null() && s.at("quality").at(i)=="valid")) throw std::runtime_error("Invalid Walter quality/value");
+        auto positive=[](std::optional<double> v) {return v && std::isfinite(*v) && *v>0;};
+        auto finiteArray=[](const AnalysisNumbers& values) {if(!values)throw std::runtime_error("Missing analysis array.");for(double v:*values)if(!std::isfinite(v))throw std::runtime_error("Invalid analysis value.");};
+        auto covariance=[](const AnalysisCovariance& v) {if(v)std::visit([](const auto& data) {
+            using T=std::decay_t<decltype(data)>;
+            if constexpr(std::is_same_v<T,AnalysisNumbers>) {for(double v:AnalysisValues(data))if(std::isinf(v))throw std::runtime_error("Invalid covariance.");}
+            else for(const auto& row:data)for(double v:AnalysisValues(row))if(!std::isfinite(v))throw std::runtime_error("Nonfinite covariance.");
+        },*v);};
+        for (const auto& a:p.analyses) {
+            const auto id=a.id;
+            require(a,{"id","status","kernel_version","type","inputs","settings","graphs"});
+            if(!id || !analysisIds.insert(id).second || p.engine->objects().contains(id) || historicalIds.contains(id) || defectIds.contains(id) || pointIds.contains(id) || circuitIds.contains(id))throw std::runtime_error("Invalid analysis identity.");
+            if(a.status!="valid" && a.status!="conditional" && a.status!="invalid" && a.status!="stale" && a.status!="missing_input")throw std::runtime_error("Invalid analysis status.");
+            if(a.kernel_version!=1 || (a.type!="CV" && a.type!="DLCPPolynomial" && a.type!="AS" && a.type!="Arrhenius" && a.type!="Circuit" && a.type!="Walter" && a.type!="WalterSaved") ||
+                (a.inputs.empty() && a.type!="Arrhenius" && a.type!="WalterSaved" && !(a.type=="Circuit" && a.grid_source=="model")))throw std::runtime_error("Invalid analysis contract.");
+            if(a.type=="Walter" || a.type=="WalterSaved") {
+                require(a,{"sample_id","model","spectra"});
+                if(!samples.contains(a.sample_id) || (a.model!="Walter1996-linear-field" && a.model!="ProPho-compat") || a.spectra.empty())throw std::runtime_error("Invalid Walter result");
+                if(a.type=="Walter") {
+                    if(!positive(a.V_b_V) || !positive(a.model=="ProPho-compat"?a.B_s_1:a.zeta_s_1_K_2) || !a.E_F_eV || !std::isfinite(*a.E_F_eV) || !a.contains("source_analyses"))throw std::runtime_error("Invalid Walter parameters/sources");
+                    for(const auto& source:a.source_analyses)if(!source.contains("id") || (source.type!="CV" && source.type!="Arrhenius" && source.type!="DLCPPolynomial") || source.status!="valid")throw std::runtime_error("Invalid Walter source snapshot");
+                } else if(a.compatibility!="saved-spectrum-integral-only" || !a.historical.contains("sample_id") || std::get<std::uint64_t>(a.historical.at("sample_id").value)!=a.sample_id)throw std::runtime_error("Invalid historical Walter scope");
+                for(const auto& spectrum:a.spectra) {
+                    require(spectrum,{"energy_eV","density_cm3_eV","quality","integral"});require(spectrum.integral,{"range_eV","semantics","density_cm3"});
+                    const auto n=AnalysisValues(spectrum.energy_eV).size();finiteArray(spectrum.energy_eV);
+                    if(n<2 || AnalysisValues(spectrum.density_cm3_eV).size()!=n || spectrum.quality.size()!=n)throw std::runtime_error("Unequal Walter arrays");
+                    for(std::size_t i=0;i<n;++i) {
+                        const auto v=spectrum.density_cm3_eV->at(i);
+                        if(spectrum.quality[i].empty())throw std::runtime_error("Missing Walter quality reason");
+                        if(std::isinf(v) || (std::isnan(v) && spectrum.quality[i]=="valid"))throw std::runtime_error("Invalid Walter quality/value");
                     }
-                    const auto &integral=s.at("integral");
-                    const auto &range=integral.at("range_eV");
-                    if (!range.is_array() || range.size()!=2 || !range.at(0).is_number() || !range.at(1).is_number() ||
-                        !std::isfinite(range.at(0).get<double>()) || !std::isfinite(range.at(1).get<double>()) || range.at(0)>=range.at(1) ||
-                        (integral.at("semantics")!="ProPho-minus-trapz" && integral.at("semantics")!="ascending-clipped-trapezoids")) throw std::runtime_error("Invalid Walter integration metadata");
-                    const auto &v=integral.at("density_cm3");
-                    if (!v.is_null() && (!v.is_number() || !std::isfinite(v.get<double>()))) throw std::runtime_error("Invalid Walter integral");
-                    if (a.at("type")=="Walter") {
-                        const auto &xd=s.at("x_d");
-                        if (xd.at("value_m").is_null()) throw std::runtime_error("Missing Walter width");
-                        Optional(xd.at("value_m"));
-                        if ((xd.at("source")!="CV" && xd.at("source")!="DLCP" && xd.at("source")!="manual") ||
-                            (xd.at("policy")!="block" && xd.at("policy")!="linear" && xd.at("policy")!="nearest")) throw std::runtime_error("Invalid Walter width source/policy");
-                        if (s.at("row_ids").size()!=n || s.at("frequency_Hz").size()!=n || s.at("D_c_F_m2").size()!=n || s.at("field_factor_V_m_C").size()!=n) throw std::runtime_error("Unequal Walter provenance arrays");
+                    const auto& integral=spectrum.integral;const auto& range=integral.range_eV;
+                    if(range.size()!=2 || !std::isfinite(range[0]) || !std::isfinite(range[1]) || range[0]>=range[1] || (integral.semantics!="ProPho-minus-trapz" && integral.semantics!="ascending-clipped-trapezoids") || (integral.density_cm3 && !std::isfinite(*integral.density_cm3)))throw std::runtime_error("Invalid Walter integration metadata");
+                    if(a.type=="Walter") {
+                        if(!positive(spectrum.x_d.value_m) || (spectrum.x_d.source!="CV" && spectrum.x_d.source!="DLCP" && spectrum.x_d.source!="manual") || (spectrum.x_d.policy!="block" && spectrum.x_d.policy!="linear" && spectrum.x_d.policy!="nearest"))throw std::runtime_error("Invalid Walter width source/policy");
+                        if(spectrum.row_ids.size()!=n || AnalysisValues(spectrum.frequency_Hz).size()!=n || AnalysisValues(spectrum.D_c_F_m2).size()!=n || AnalysisValues(spectrum.field_factor_V_m_C).size()!=n)throw std::runtime_error("Unequal Walter provenance arrays");
                     }
                 }
             }
-            if (a.at("type")=="Circuit") {
+            if(a.type=="Circuit") {
+                require(a,{"sample_id","model","frequency_Hz","row_ids","diagnostics","temperature_K","bias_V"});
                 const auto snapshot=p.analysisCircuits.find(id);
-                if(snapshot==p.analysisCircuits.end() || !snapshot->second.circuit ||
-                    (a.at("model")=="CircuitCore-AC-fit" && !snapshot->second.initial))throw std::runtime_error("Missing analysis circuit snapshot");
-                const auto n=a.at("frequency_Hz").size();
-                const auto grid=a.value("grid_source",std::string("measurement"));
-                const bool modelOnly=grid=="model";
-                if ((grid!="model" && grid!="measurement") || (modelOnly && a.at("model")=="CircuitCore-AC-fit") ||
-                    !samples.contains(a.at("sample_id").get<pl::Id>()) || n==0 || n>1201 || a.at("row_ids").size()!=(modelOnly ? 0 : n) ||
-                    (a.at("model")!="CircuitCore-AC" && a.at("model")!="CircuitCore-AC-fit") || !a.at("diagnostics").is_array()) throw std::runtime_error("Invalid circuit result");
-                if (a.at("model")=="CircuitCore-AC-fit") {
-                    for (const char *key : {"score","initial_score","Z_floor_Ohm"}) {
-                        const double value=a.at(key).get<double>();
-                        if (!std::isfinite(value) || value<0 || (std::string(key)=="Z_floor_Ohm" && value==0)) throw std::runtime_error("Invalid IS fit score/floor");
-                    }
-                    if ((a.at("weighting")!="modulus_floor" && a.at("weighting")!="sigma_Ohm") ||
-                        (a.at("stop_status")!="score_tolerance" && a.at("stop_status")!="max_iterations") ||
-                        (!a.at("covariance").is_null() && !a.at("covariance").is_array()) || !a.at("parameters").is_array() || a.at("parameters").empty() ||
-                        a.at("scale_Ohm").size()!=n || a.at("iterations").get<int>()<0 || a.at("invalid_evaluations").get<int>()<0)
-                        throw std::runtime_error("Invalid IS fit metadata");
-                    for (const auto &value : a.at("scale_Ohm")) if (value.is_null() || !Optional(value)) throw std::runtime_error("Invalid IS weighting scale");
-                    (void)CircuitDocument(p.analysisCircuits.at(id).initial->schematic);
-                    if (p.analysisCircuits.at(id).initial->id!=p.analysisCircuits.at(id).circuit->id) throw std::runtime_error("Mismatched IS fit circuit");
-                    std::set<std::pair<std::string,std::string>> parameters;
-                    bool hasFree=false;
-                    for (const auto &v : a.at("parameters")) {
-                        const std::string name=v.at("element"), field=v.at("field");
-                        const bool free=v.at("free"); hasFree |= free;
-                        const double start=v.at("start"), fitted=v.at("fitted"), lo=v.at("min"), hi=v.at("max");
-                        if (!std::isfinite(start) || !std::isfinite(fitted) || !std::isfinite(lo) || !std::isfinite(hi) ||
-                            lo>hi || start<lo || start>hi || fitted<lo || fitted>hi || (free && lo==hi) || (!free && start!=fitted) ||
-                            !parameters.emplace(name,field).second || v.at("unit").get<std::string>().empty()) throw std::runtime_error("Invalid IS fitted parameter");
-                        if (v.contains("sigma") && !v.at("sigma").is_null() &&
-                            (!free || !v.at("sigma").is_number() || !std::isfinite(v.at("sigma").get<double>()) || v.at("sigma").get<double>()<0))
-                            throw std::runtime_error("Invalid IS parameter uncertainty");
+                if(snapshot==p.analysisCircuits.end() || !snapshot->second.circuit || (a.model=="CircuitCore-AC-fit" && !snapshot->second.initial))throw std::runtime_error("Missing analysis circuit snapshot");
+                const auto& frequencies=AnalysisValues(a.frequency_Hz);const auto n=frequencies.size();
+                const auto grid=a.contains("grid_source")?a.grid_source:"measurement";const bool modelOnly=grid=="model";
+                if((grid!="model" && grid!="measurement") || (modelOnly && a.model=="CircuitCore-AC-fit") || !samples.contains(a.sample_id) || n==0 || n>1201 || a.row_ids.size()!=(modelOnly?0:n) || (a.model!="CircuitCore-AC" && a.model!="CircuitCore-AC-fit") || !a.contains("diagnostics"))throw std::runtime_error("Invalid circuit result");
+                if(a.model=="CircuitCore-AC-fit") {
+                    require(a,{"score","initial_score","Z_floor_Ohm","weighting","stop_status","covariance","parameters","scale_Ohm","iterations","invalid_evaluations"});
+                    if(!std::isfinite(a.score) || a.score<0 || !std::isfinite(a.initial_score) || a.initial_score<0 || !std::isfinite(a.Z_floor_Ohm) || a.Z_floor_Ohm<=0)throw std::runtime_error("Invalid IS fit score/floor");
+                    if((a.weighting!="modulus_floor" && a.weighting!="sigma_Ohm") || (a.stop_status!="score_tolerance" && a.stop_status!="max_iterations") || a.parameters.empty() || AnalysisValues(a.scale_Ohm).size()!=n || a.iterations<0 || a.invalid_evaluations<0)throw std::runtime_error("Invalid IS fit metadata");
+                    for(double v:AnalysisValues(a.scale_Ohm))if(!std::isfinite(v) || v<=0)throw std::runtime_error("Invalid IS weighting scale");
+                    (void)CircuitDocument(snapshot->second.initial->schematic);
+                    if(snapshot->second.initial->id!=snapshot->second.circuit->id)throw std::runtime_error("Mismatched IS fit circuit");
+                    std::set<std::pair<std::string,std::string>> parameters;std::size_t freeCount=0;
+                    for(const auto& v:a.parameters) {
+                        require(v,{"element","field","free","start","fitted","min","max","unit"});
+                        freeCount+=v.free;
+                        if(!std::isfinite(v.start) || !std::isfinite(v.fitted) || !std::isfinite(v.min) || !std::isfinite(v.max) || v.min>v.max || v.start<v.min || v.start>v.max || v.fitted<v.min || v.fitted>v.max || (v.free && v.min==v.max) || (!v.free && v.start!=v.fitted) || !parameters.emplace(v.element,v.field).second || v.unit.empty())throw std::runtime_error("Invalid IS fitted parameter");
+                        if(v.sigma && (!v.free || !std::isfinite(*v.sigma) || *v.sigma<0))throw std::runtime_error("Invalid IS parameter uncertainty");
                         bool found=false;
-                        for (const auto &e : p.analysisCircuits.at(id).circuit->schematic.elements) if (e.name==name) {
-                            found=true;
-                            if (CircuitParameter(e,field)!=v.at("fitted")) throw std::runtime_error("IS fitted parameter differs from schematic");
-                            const auto unit=field=="value" ? e.value_unit : field=="secondary" ? e.secondary_unit : CircuitParameterUnits().at(field);
-                            if (v.at("unit")!=unit) throw std::runtime_error("Invalid IS fit parameter unit");
-                            for (const auto &initial : p.analysisCircuits.at(id).initial->schematic.elements)
-                                if (initial.name==name && CircuitParameter(initial,field)!=v.at("start")) throw std::runtime_error("Invalid IS fit start");
+                        for(const auto& e:snapshot->second.circuit->schematic.elements)if(e.name==v.element) {
+                            found=true;if(CircuitParameter(e,v.field)!=v.fitted)throw std::runtime_error("IS fitted parameter differs from schematic");
+                            const auto unit=v.field=="value"?e.value_unit:v.field=="secondary"?e.secondary_unit:CircuitParameterUnits().at(v.field);
+                            if(v.unit!=unit)throw std::runtime_error("Invalid IS fit parameter unit");
+                            for(const auto& initial:snapshot->second.initial->schematic.elements)if(initial.name==v.element && CircuitParameter(initial,v.field)!=v.start)throw std::runtime_error("Invalid IS fit start");
                         }
-                        if (!found) throw std::runtime_error("Missing IS fitted element");
+                        if(!found)throw std::runtime_error("Missing IS fitted element");
                     }
-                    if (!hasFree) throw std::runtime_error("No free IS fit parameters");
-                    if (!a.at("covariance").is_null()) {
-                        std::size_t count=0;
-                        for (const auto& v : a.at("parameters")) if (v.at("free").get<bool>()) ++count;
-                        const auto& covariance=a.at("covariance");
-                        if (covariance.size()!=count) throw std::runtime_error("Invalid covariance dimension");
-                        for (std::size_t i=0;i<count;++i) {
-                            if (!covariance[i].is_array() || covariance[i].size()!=count) throw std::runtime_error("Invalid covariance row");
-                            for (const auto& v : covariance[i]) if (!v.is_number() || !std::isfinite(v.get<double>())) throw std::runtime_error("Nonfinite covariance");
-                            if (covariance[i][i].get<double>()<0) throw std::runtime_error("Negative covariance variance");
-                        }
+                    if(!freeCount)throw std::runtime_error("No free IS fit parameters");
+                    if(a.covariance) {
+                        const auto* rows=std::get_if<std::vector<AnalysisNumbers>>(&*a.covariance);
+                        if(!rows || rows->size()!=freeCount)throw std::runtime_error("Invalid covariance dimension");
+                        for(std::size_t i=0;i<rows->size();++i) {const auto& row=AnalysisValues(rows->at(i));if(row.size()!=freeCount)throw std::runtime_error("Invalid covariance row");for(double v:row)if(!std::isfinite(v))throw std::runtime_error("Nonfinite covariance");if(row[i]<0)throw std::runtime_error("Negative covariance variance");}
                     }
                 }
-                Optional(a.at("temperature_K"));
-                if (a.at("temperature_K").is_null() || !std::isfinite(a.at("bias_V").get<double>())) throw std::runtime_error("Invalid IS T/bias");
-                (void)CircuitDocument(p.analysisCircuits.at(id).circuit->schematic);
-                for (const auto *key : {"measured_ReZ_Ohm","measured_ImZ_Ohm","model_ReZ_Ohm","model_ImZ_Ohm","residual_ReZ_Ohm","residual_ImZ_Ohm"}) {
-                    const auto size=modelOnly && !std::string_view(key).starts_with("model_") ? 0 : n;
-                    if (!a.at(key).is_array() || a.at(key).size()!=size) throw std::runtime_error("Unequal circuit columns");
-                    for (const auto &v : a.at(key)) if (!v.is_null() && (!v.is_number() || !std::isfinite(v.get<double>()))) throw std::runtime_error("Invalid IS value");
+                if(!positive(a.temperature_K) || !a.bias_V || !std::isfinite(*a.bias_V))throw std::runtime_error("Invalid IS T/bias");
+                (void)CircuitDocument(snapshot->second.circuit->schematic);
+                for(const auto* values:{&a.measured_ReZ_Ohm,&a.measured_ImZ_Ohm,&a.model_ReZ_Ohm,&a.model_ImZ_Ohm,&a.residual_ReZ_Ohm,&a.residual_ImZ_Ohm}) {
+                    const bool model=values==&a.model_ReZ_Ohm || values==&a.model_ImZ_Ohm;
+                    if(!*values || (*values)->size()!=((modelOnly && !model)?0:n))throw std::runtime_error("Unequal circuit columns");
+                    for(double v:**values)if(std::isinf(v))throw std::runtime_error("Invalid IS value");
                 }
-                for (const auto &f : a.at("frequency_Hz")) if (f.is_null() || !f.is_number() || !std::isfinite(f.get<double>()) || f.get<double>()<=0) throw std::runtime_error("Invalid IS frequency");
+                for(double f:frequencies)if(!std::isfinite(f) || f<=0)throw std::runtime_error("Invalid IS frequency");
             }
-            if (a.at("type")=="AS" || a.at("type")=="Arrhenius") {
-                if (!samples.contains(a.at("sample_id").get<pl::Id>())) throw std::runtime_error("Invalid AS sample.");
-                auto finiteArray=[](const Json &values) {
-                    if (!values.is_array()) throw std::runtime_error("Expected AS array.");
-                    for (const auto &value : values) if (!value.is_number() || !std::isfinite(value.get<double>())) throw std::runtime_error("Invalid AS value.");
-                };
-                if (a.at("type")=="AS") {
-                    const auto n=a.at("frequency_Hz").size();
-                    for (const auto *key : {"frequency_Hz","capacitance_F","processed_capacitance_F","D_F","raw_D_F"}) {
-                        finiteArray(a.at(key)); if (a.at(key).size()!=n) throw std::runtime_error("Unequal AS columns.");
-                    }
-                    if (n<2 || a.at("row_ids").size()!=n || !a.at("smoothing").is_object() || !a.at("candidates").is_array()) throw std::runtime_error("Invalid AS preprocessing.");
-                    for (const auto &c : a.at("candidates")) {
-                        if (c.at("frequency_Hz").is_null()) throw std::runtime_error("Missing candidate frequency.");
-                        Optional(c.at("frequency_Hz"));
-                        if (std::find(a.at("row_ids").begin(),a.at("row_ids").end(),c.at("row_id"))==a.at("row_ids").end()) throw std::runtime_error("Invalid candidate row.");
-                    }
+            if(a.type=="AS" || a.type=="Arrhenius") {
+                if(!samples.contains(a.sample_id))throw std::runtime_error("Invalid AS sample.");
+                if(a.type=="AS") {
+                    require(a,{"row_ids","smoothing","candidates"});
+                    const auto n=AnalysisValues(a.frequency_Hz).size();
+                    for(const auto* values:{&a.frequency_Hz,&a.capacitance_F,&a.processed_capacitance_F,&a.D_F,&a.raw_D_F}){finiteArray(*values);if((*values)->size()!=n)throw std::runtime_error("Unequal AS columns.");}
+                    if(n<2 || a.row_ids.size()!=n || !a.contains("smoothing") || !a.contains("candidates"))throw std::runtime_error("Invalid AS preprocessing.");
+                    for(const auto& c:a.candidates)if(!std::isfinite(c.frequency_Hz) || c.frequency_Hz<=0 || std::find(a.row_ids.begin(),a.row_ids.end(),c.row_id)==a.row_ids.end())throw std::runtime_error("Invalid candidate row/frequency.");
                 } else {
-                    if (!a.at("defect").is_object() || !a.at("fits").is_array() || a.at("fits").empty()) throw std::runtime_error("Invalid Arrhenius result.");
-                    for (const auto &fit : a.at("fits")) {
-                        if (fit.at("model")!="omega-T2" && fit.at("model")!="ProPho-compat") throw std::runtime_error("Invalid Arrhenius model.");
-                        if (!std::isfinite(fit.at("E_a_eV").get<double>()) || fit.at("prefactor").is_null()) throw std::runtime_error("Invalid Arrhenius parameter.");
-                        Optional(fit.at("prefactor")); finiteArray(fit.at("residuals"));
-                        if (fit.at("dof").get<int>()==0 && (!fit.at("covariance").is_null() || !fit.at("linear_covariance").is_null())) throw std::runtime_error("Unavailable covariance must be null.");
+                    if(!a.contains("defect") || a.fits.empty())throw std::runtime_error("Invalid Arrhenius result.");
+                    for(const auto& fit:a.fits) {
+                        require(fit,{"model","E_a_eV","prefactor","residuals","dof","covariance","linear_covariance"});
+                        if((fit.model!="omega-T2" && fit.model!="ProPho-compat") || !std::isfinite(fit.E_a_eV) || !std::isfinite(fit.prefactor) || fit.prefactor<=0)throw std::runtime_error("Invalid Arrhenius parameter.");
+                        finiteArray(fit.residuals);if(fit.dof==0 && (fit.covariance || fit.linear_covariance))throw std::runtime_error("Unavailable covariance must be null.");
                     }
                 }
             }
-            if (a.at("type")=="CV" || a.at("type")=="DLCPPolynomial") {
-            const auto &xd=a.at("x_d"); Optional(xd.at("value_m"));
-            if (xd.at("source")!="manual" && xd.at("source")!="CV" && xd.at("source")!="DLCP") throw std::runtime_error("Invalid x_d source.");
-            if (xd.at("policy")!="block" && xd.at("policy")!="linear" && xd.at("policy")!="nearest") throw std::runtime_error("Invalid x_d policy.");
+            if(a.type=="CV" || a.type=="DLCPPolynomial") {
+                require(a,{"x_d"});require(a.x_d,{"value_m","source","policy"});
+                if(a.x_d.value_m && !positive(a.x_d.value_m))throw std::runtime_error("Invalid x_d value.");
+                if((a.x_d.source!="manual" && a.x_d.source!="CV" && a.x_d.source!="DLCP") || (a.x_d.policy!="block" && a.x_d.policy!="linear" && a.x_d.policy!="nearest"))throw std::runtime_error("Invalid x_d source/policy.");
             }
-            for (const auto &g : a.at("graphs"))
-                if (!std::holds_alternative<pl::Graph>(p.engine->object(g.get<pl::Id>()).data)) throw std::runtime_error("Invalid analysis graph.");
+            covariance(a.covariance);
+            for(auto graph:a.graphs)if(!std::holds_alternative<pl::Graph>(p.engine->object(graph).data))throw std::runtime_error("Invalid analysis graph.");
         }
         if (p.graph && !std::holds_alternative<pl::Graph>(p.engine->object(p.graph).data))
             throw std::runtime_error("Invalid graph reference.");
         std::set<pl::Id> comparisons;
-        for (const auto &c:p.comparisons) {
-            const auto id=c.at("graph_id").get<pl::Id>();
-            if (!comparisons.insert(id).second || !std::holds_alternative<pl::Graph>(p.engine->object(id).data) ||
-                !c.at("inputs").is_array() || !c.at("analysis_ids").is_array()) throw std::runtime_error("Invalid comparison graph.");
-            for (const auto &input:c.at("inputs")) if (!input.at("id").is_number_unsigned()) throw std::runtime_error("Invalid comparison input ID.");
-            for (const auto &source:c.at("analysis_ids")) if (!source.is_number_unsigned()) throw std::runtime_error("Invalid comparison analysis ID.");
+        for(const auto& c:p.comparisons) {
+            if(!comparisons.insert(c.graph_id).second || !std::holds_alternative<pl::Graph>(p.engine->object(c.graph_id).data) || !c.contains("inputs") || !c.contains("analysis_ids"))throw std::runtime_error("Invalid comparison graph.");
+            for(const auto& input:c.inputs)if(!input.contains("id"))throw std::runtime_error("Invalid comparison input ID.");
         }
     }
     inline std::string WriteImportProfiles(const std::map<std::string,ImportProfile> &value)
@@ -614,7 +566,7 @@ namespace SST::Prototypes::CapLab
             sweeps.push_back(std::move(value));
         }
         Json result{{"import_profiles",Json::parse(WriteImportProfiles(p.importProfiles))},{"circuits",RecordFieldJson(p.circuits)},{"schema_version",1},{"id",p.engine->id()},{"name",p.engine->name()},
-            {"samples",samples},{"sweeps",sweeps},{"graph",p.graph},{"measurements",RecordFieldJson(p.measurements)},{"historical",p.historical},{"imports",p.imports},{"analyses",p.analyses},{"defects",p.defects}};
+            {"samples",samples},{"sweeps",sweeps},{"graph",p.graph},{"measurements",RecordFieldJson(p.measurements)},{"historical",p.historical},{"imports",p.imports},{"analyses",RecordFieldJson(p.analyses)},{"defects",RecordFieldJson(p.defects)}};
         for(const auto& [key,value]:p.extensions)result.emplace(key,ImportExtensionJson(value));
         if (includeEngine) {
             auto engine=p.engine->toJsonValue();
@@ -626,7 +578,7 @@ namespace SST::Prototypes::CapLab
             if(found!=p.sources.end())WriteSourceColumns(measurement["metadata"],found->second.measurementSourceColumns);
             if(found!=p.sources.end() && found->second.parserOptions)measurement["metadata"]["parser_options"]=ImportOptionsJson(*found->second.parserOptions);
         }
-        if (!p.comparisons.empty()) result["comparisons"]=p.comparisons;
+        if (!p.comparisons.empty()) result["comparisons"]=RecordFieldJson(p.comparisons);
         if(!p.importHistory.empty()) {result["import_history"]=Json::array();for(const auto& r:p.importHistory)result["import_history"].push_back(ImportRecordJson(r));}
         WriteAnalysisInputs(p,result["analyses"]);
         if (result.contains("comparisons")) WriteAnalysisInputs(p,result["comparisons"]);
@@ -689,11 +641,11 @@ namespace SST::Prototypes::CapLab
         }
         p.historical = j.value("historical",Json::array());
         p.imports = j.value("imports",Json::array());
-        p.analyses = j.value("analyses",Json::array());
-        p.defects = j.value("defects",Json::array());
+        auto analyses = j.value("analyses",Json::array());
+        ReadRecordField(j.value("defects",Json::array()),p.defects);
         for(const auto& c:j.value("circuits",Json::array()))p.circuits.push_back(CircuitRecordFromJson(c));
-        p.comparisons = j.value("comparisons",Json::array());
-        ReadAnalysisInputs(p,p.analyses); ReadAnalysisInputs(p,p.comparisons);
+        auto comparisons = j.value("comparisons",Json::array());
+        ReadAnalysisInputs(p,analyses);ReadRecordField(analyses,p.analyses); ReadAnalysisInputs(p,comparisons);ReadRecordField(comparisons,p.comparisons);
         Validate(p);
         return p;
     }
