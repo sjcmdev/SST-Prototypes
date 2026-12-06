@@ -59,7 +59,7 @@ TEST(CapLabSources, RelinkKeepsTypedAnalysisSnapshotsFreshAndSharesValues) {
     AppendAnalysis(p,SimulateIS(measurement,circuit,{{"temperature_K",200.},{"bias_V",0.}},context));
     const auto aid=p.analyses[0].id;
     const auto column=p.analysisInputs.at(aid)[0].columns[0];
-    ImportData moved;moved.metadata={{"source","moved/cf_100K_7.dat"},{"sha256",SourceMetadata(p,mid).sha256}};
+    ImportData moved;moved.metadata.source="moved/cf_100K_7.dat";moved.metadata.sha256=SourceMetadata(p,mid).sha256;moved.metadata.present={"source","sha256"};
     RelinkSource(p,mid,moved);
     RefreshAnalyses(p);
     EXPECT_EQ(p.analyses[0].status,"valid");

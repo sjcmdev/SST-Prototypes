@@ -93,9 +93,9 @@ void CapLabPrototypePanel::RenderWalter() {
     options["energy_range_eV"]={elo,ehi}; options["integration_range_eV"]={ilo,ihi}; options["measurement_ids"]=selected;
     const bool calculate=ImGui::Button("Preview Walter");
     if (!selected.empty()) PreviewAfterEdit(options,calculate);
-    for (const auto &h : p.historical) if (h.at("sample_id")==sample) {
-        if (ImGui::Button(("Integrate saved ProPho slice##"+h.at("sample_id").dump()).c_str())) {
-            state->analysisOptions={{"type","WalterSaved"},{"sample_id",h.at("sample_id")}};
+    for (const auto &h : p.historical) if (h.sample_id==sample) {
+        if (ImGui::Button(("Integrate saved ProPho slice##"+std::to_string(h.sample_id)).c_str())) {
+            state->analysisOptions={{"type","WalterSaved"},{"sample_id",h.sample_id}};
             (void)commands->Execute(CommandID{"caplab.analyze"});
         }
     }

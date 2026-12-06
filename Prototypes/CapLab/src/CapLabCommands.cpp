@@ -331,7 +331,7 @@ public:
                 if (preview.bundle) { BundleChange change(draft,accepted); }
                 else { ImportChange change(draft,accepted.measurement,temperature,CFTemplate{},accepted.recipe!=pl::ImportRecipe{}?std::optional<pl::ImportRecipe>{accepted.recipe}:std::nullopt); }
                 if (target) {
-                    if (preview.bundle && !preview.metadata.value("historical",Json::array()).empty())
+                    if (preview.bundle && !preview.metadata.historical.empty())
                         throw std::runtime_error("Historical bundles retain their own samples; move measurements explicitly after import.");
                     std::vector<pl::Id> measurements;
                     for (const auto &m:draft.measurements) if (!original.contains(m.sample_id)) measurements.push_back(m.id);

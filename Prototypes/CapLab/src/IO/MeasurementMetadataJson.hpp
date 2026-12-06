@@ -5,7 +5,19 @@
 namespace SST::Prototypes::CapLab {
 template<class T> void ReadRecordField(const nlohmann::json& j,T& out);
 template<class T> nlohmann::json RecordFieldJson(const T& value);
+inline bool HistoricalNonfiniteJson(const nlohmann::json& value) {
+    return value.is_object() && value.contains("value") && value.at("value").is_null() && value.value("reason",std::string{})=="historical_nonfinite";
+}
 // Legacy numeric arrays may contain integer tokens; retain their spelling at the file edge.
+template<class T> void RememberArrayMarkers(const nlohmann::json& j,const T& value,const std::string& path,std::map<std::string,ImportExtensionValue>& markers) {
+    if constexpr(std::is_same_v<T,AnalysisNumbers>) {if(value)RememberArrayMarkers(j,*value,path,markers);}
+    else if constexpr(std::is_same_v<T,std::vector<double>> || std::is_same_v<T,std::vector<AnalysisNumbers>>) {
+        for(std::size_t i=0;i<value.size();++i) {
+            if(j[i].is_object())markers.emplace(path+"/"+std::to_string(i),ImportExtensionFromJson(j[i]));
+            else if(j[i].is_array())RememberArrayMarkers(j[i],value[i],path+"/"+std::to_string(i),markers);
+        }
+    }
+}
 template<class T> void RememberArrayIntegers(const nlohmann::json& j,const T& value,const std::string& path,std::set<std::string>& fields) {
     if constexpr(std::is_floating_point_v<T>) {if(j.is_number_integer())fields.insert(path);}
     else if constexpr(std::is_same_v<T,AnalysisNumbers>) {if(value)RememberArrayIntegers(j,*value,path,fields);}
@@ -24,9 +36,10 @@ inline void RestoreArrayIntegers(nlohmann::json& value,const std::string& path,c
 template<class T> void ReadRecordField(const nlohmann::json& j,T& out) {
     out=T{};
     if constexpr(std::is_same_v<T,AnalysisNumbers>) {
+        if(j.is_null()){out.reset();return;}
         if(!j.is_array())throw std::invalid_argument("Expected numeric analysis array.");
         auto values=std::make_shared<std::vector<double>>();values->reserve(j.size());
-        for(const auto& v:j) {if(!v.is_null() && !v.is_number())throw std::invalid_argument("Expected numeric analysis value.");values->push_back(v.is_null()?std::numeric_limits<double>::quiet_NaN():v.get<double>());}
+        for(const auto& v:j) {const bool marker=HistoricalNonfiniteJson(v);if(!v.is_null() && !v.is_number() && !marker)throw std::invalid_argument("Expected numeric analysis value.");values->push_back(v.is_null() || marker?std::numeric_limits<double>::quiet_NaN():v.get<double>());}
         out=std::move(values);
     } else if constexpr(std::is_same_v<T,std::variant<AnalysisNumbers,std::vector<AnalysisNumbers>>>) {
         if(!j.is_array())throw std::invalid_argument("Expected covariance array.");
@@ -38,7 +51,12 @@ template<class T> void ReadRecordField(const nlohmann::json& j,T& out) {
     else if constexpr(std::is_base_of_v<RecordFields,T>) {
         if(!j.is_object())throw std::invalid_argument("Expected record object.");
         out.fields([&](const char* key,auto& field) {
-            if(j.contains(key)){ReadRecordField(j.at(key),field);out.include(key);RememberArrayIntegers(j.at(key),field,key,out.integerFields);if(j.at(key).is_number_integer())out.integerFields.insert(key);out.extensions.erase(key);}
+            if constexpr(std::is_same_v<T,HistoricalPoint> && std::is_same_v<std::decay_t<decltype(field)>,std::optional<double>>) {
+                if(j.contains(key) && HistoricalNonfiniteJson(j.at(key))) {
+                    field.reset();out.include(key);out.arrayMarkers.emplace(key,ImportExtensionFromJson(j.at(key)));return;
+                }
+            }
+            if(j.contains(key)){ReadRecordField(j.at(key),field);out.include(key);RememberArrayIntegers(j.at(key),field,key,out.integerFields);RememberArrayMarkers(j.at(key),field,RecordFields::MarkerKey(key),out.arrayMarkers);if(j.at(key).is_number_integer())out.integerFields.insert(key);out.extensions.erase(key);}
         });
         for(const auto& [key,v]:j.items())if(!out.present.contains(key))out.extensions.emplace(key,ImportExtensionFromJson(v));
     } else if constexpr(requires {typename T::element_type;}) {
@@ -82,6 +100,7 @@ template<class T> nlohmann::json RecordFieldJson(const T& value) {
             }
             out[key]=std::move(v);
         }});
+        for(const auto& [path,marker]:value.arrayMarkers) {const auto pointer=nlohmann::json::json_pointer("/"+path);if(out.contains(pointer) && out.at(pointer).is_null())out[pointer]=ImportExtensionJson(marker);}
         return out;
     } else if constexpr(requires {typename T::element_type;})return value?RecordFieldJson(*value):nlohmann::json(nullptr);
     else if constexpr(requires {value.has_value();})return value?RecordFieldJson(*value):nlohmann::json(nullptr);

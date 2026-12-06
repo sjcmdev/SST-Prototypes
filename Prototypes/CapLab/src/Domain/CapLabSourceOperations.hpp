@@ -48,7 +48,7 @@ inline ImportData ReviewedImport(ImportData preview, bool confirmed) {
     return preview;
 }
 inline ImportSourceDiff ReplaceMeasurement(Project &p, pl::Id id, const ImportData &preview) {
-    if (preview.samples.size()!=1 || !preview.metadata.at("historical").empty())
+    if (preview.samples.size()!=1 || !preview.metadata.historical.empty())
         throw std::runtime_error("Re-import requires one source sample, without historical results.");
     auto old=AnalysisMeasurement(p,id);
     const auto origin=SourceMetadata(p,id);
@@ -147,14 +147,11 @@ inline ImportSourceDiff ReplaceMeasurement(Project &p, pl::Id id, const ImportDa
             point.measurement_id.reset(); point.row_id.reset(); point.enabled=false;
             point.extensions["origin"]={std::string("reimport_unresolved")};
         }
-        std::function<void(Json&)> unresolve=[&](Json &v) {
-            if (v.is_array()) {for (auto &item:v) unresolve(item);}
-            else if (v.is_object()) {
-                if (v.value("measurement_id",Json(nullptr))==id && v.contains("row_id")) {v["row_id"]=nullptr; v["reference_status"]="unresolved";}
-                for (auto &[key,item]:v.items()) unresolve(item);
+        for(auto& h:p.historical)HistoricalReferences(h.data,[&](auto& value) {
+            if constexpr(requires {value.row_id;})if(value.measurement_id==id && value.contains("row_id")) {
+                value.row_id.reset();value.reference_status="unresolved";value.include("reference_status");
             }
-        };
-        unresolve(p.historical);
+        });
     }
     RefreshAnalyses(p); Validate(p);
     return diff;
@@ -162,14 +159,15 @@ inline ImportSourceDiff ReplaceMeasurement(Project &p, pl::Id id, const ImportDa
 inline void RelinkSource(Project &p, pl::Id id, const ImportData &imported) {
     const auto& preview=imported.metadata;
     const auto origin=SourceMetadata(p,id);
-    if (preview.at("sha256")!=origin.sha256) throw std::runtime_error("Relink requires the same source hash; use re-import for changed data.");
-    const auto old=origin.source, replacement=preview.at("source").get<std::string>();
-    std::function<void(Json&)> relink=[&](Json &v) {
-        if (v.is_array()) {for (auto &item:v) relink(item);}
-        else if (v.is_object()) {
-            if (v.contains("source") && v.at("source")==old) v["source"]=replacement;
-            for (auto &[key,item]:v.items()) relink(item);
-        }
+    if (preview.sha256!=origin.sha256) throw std::runtime_error("Relink requires the same source hash; use re-import for changed data.");
+    const auto old=origin.source, replacement=preview.source;
+    auto relink=[&](auto& records) {
+        auto visit=[&](std::string_view key,auto& field) {
+            using T=std::decay_t<decltype(field)>;
+            if constexpr(std::is_same_v<T,std::string>) {if(key=="source" && field==old)field=replacement;}
+            else if constexpr(std::is_same_v<T,ImportExtensionValue>)if(key=="source")if(auto* text=std::get_if<std::string>(&field.value);text && *text==old)*text=replacement;
+        };
+        VisitAnalysisValue(records,"",visit);
     };
     for (auto &m:p.measurements) RelinkMeasurementMetadata(m.metadata,old,replacement);
     for(auto& a:p.analyses)RelinkAnalysisRecord(a,old,replacement); relink(p.imports); relink(p.historical); for(auto& c:p.comparisons){auto visit=[&](std::string_view key,auto& field){using T=std::decay_t<decltype(field)>;if constexpr(std::is_same_v<T,std::string>)if(key=="source" && field==old)field=replacement;};VisitAnalysisValue(c,"",visit);}

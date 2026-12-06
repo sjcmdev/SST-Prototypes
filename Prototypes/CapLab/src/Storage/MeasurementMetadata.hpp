@@ -4,15 +4,20 @@
 #include <string_view>
 #include <charconv>
 #include <memory>
+#include <cmath>
 
 namespace SST::Prototypes::CapLab {
 // Presence is separate from nullable values so old files keep missing/null fields.
 struct RecordFields {
     std::set<std::string> present,integerFields;
     SampleMetadata extensions;
+    std::map<std::string,ImportExtensionValue> arrayMarkers;
     bool contains(std::string_view key) const { return present.contains(std::string(key)) || extensions.contains(std::string(key)); }
     void include(std::string key) { present.insert(std::move(key)); }
-    bool operator==(const RecordFields& other) const {return present==other.present && extensions==other.extensions;}
+    bool operator==(const RecordFields& other) const {return present==other.present && extensions==other.extensions && arrayMarkers==other.arrayMarkers;}
+    static std::string MarkerKey(std::string_view key) {
+        std::string out;for(char c:key) {if(c=='~')out+="~0";else if(c=='/')out+="~1";else out+=c;}return out;
+    }
 };
 inline std::string PhysicalText(std::optional<double> value,bool integer=false) {
     if(!value)return "null";
@@ -26,6 +31,7 @@ template<class T> std::size_t RecordBytes(const T& value) {
     std::size_t bytes=sizeof(T);
     if constexpr(std::is_base_of_v<RecordFields,T>) {
         value.fields([&](const char*,const auto& field){bytes+=RecordBytes(field);});
+        for(const auto& [key,v]:value.arrayMarkers)bytes+=64+key.capacity()+v.storedBytes();
         for(const auto& key:value.present)bytes+=64+key.capacity();
         for(const auto& key:value.integerFields)bytes+=64+key.capacity();
         for(const auto& [key,v]:value.extensions)bytes+=64+key.capacity()+v.storedBytes();
@@ -67,17 +73,44 @@ struct MetadataConflict : RecordFields {
     CAPLAB_RECORD_FIELDS(CAPLAB_CONFLICT_FIELDS)
     bool operator==(const MetadataConflict&) const = default;
 };
+template<class T> bool SameMetadataField(const T& a,const T& b) {return a==b;}
+template<class T> bool SameMetadataField(const std::shared_ptr<const std::vector<T>>& a,const std::shared_ptr<const std::vector<T>>& b) {
+    if(a==b)return true;
+    if(!a || !b || a->size()!=b->size())return false;
+    for(std::size_t i=0;i<a->size();++i)if((*a)[i]!=(*b)[i]) {
+        if constexpr(std::is_floating_point_v<T>) {if(std::isnan((*a)[i]) && std::isnan((*b)[i]))continue;}
+        return false;
+    }
+    return true;
+}
+struct HistoricalMeasurementRecord : RecordFields {
+    using Numbers=std::shared_ptr<const std::vector<double>>;
+    Numbers freq,Cp,Rp,dC,mins_Hz,W_um,N,A_V,coeff_a,coeff_b,coeff_c,W_um_CV,N_CV,inverse_C2,inverse_C2_derivative;
+    template<class F> void fields(F&& f) {
+        f("freq",freq);f("Cp",Cp);f("Rp",Rp);f("dC",dC);f("mins_Hz",mins_Hz);f("W_um",W_um);f("N",N);f("A_V",A_V);
+        f("coeff_a",coeff_a);f("coeff_b",coeff_b);f("coeff_c",coeff_c);f("W_um_CV",W_um_CV);f("N_CV",N_CV);
+        f("1/C^2",inverse_C2);f("d1/C^2/dV",inverse_C2_derivative);
+    }
+    template<class F> void fields(F&& f) const {
+        f("freq",freq);f("Cp",Cp);f("Rp",Rp);f("dC",dC);f("mins_Hz",mins_Hz);f("W_um",W_um);f("N",N);f("A_V",A_V);
+        f("coeff_a",coeff_a);f("coeff_b",coeff_b);f("coeff_c",coeff_c);f("W_um_CV",W_um_CV);f("N_CV",N_CV);
+        f("1/C^2",inverse_C2);f("d1/C^2/dV",inverse_C2_derivative);
+    }
+    bool operator==(const HistoricalMeasurementRecord& o) const {
+        return RecordFields::operator==(o) && SameMetadataField(freq,o.freq) && SameMetadataField(Cp,o.Cp) && SameMetadataField(Rp,o.Rp) &&
+            SameMetadataField(dC,o.dC) && SameMetadataField(mins_Hz,o.mins_Hz) && SameMetadataField(W_um,o.W_um) && SameMetadataField(N,o.N) &&
+            SameMetadataField(A_V,o.A_V) && SameMetadataField(coeff_a,o.coeff_a) && SameMetadataField(coeff_b,o.coeff_b) && SameMetadataField(coeff_c,o.coeff_c) &&
+            SameMetadataField(W_um_CV,o.W_um_CV) && SameMetadataField(N_CV,o.N_CV) && SameMetadataField(inverse_C2,o.inverse_C2) && SameMetadataField(inverse_C2_derivative,o.inverse_C2_derivative);
+    }
+};
 struct HistoricalMeasurementSource : RecordFields {
     std::string status;
-    SampleMetadata record;
+    HistoricalMeasurementRecord record;
 #define CAPLAB_HISTORICAL_SOURCE_FIELDS(F) F(status) F(record)
     CAPLAB_RECORD_FIELDS(CAPLAB_HISTORICAL_SOURCE_FIELDS)
     bool operator==(const HistoricalMeasurementSource&) const = default;
 };
-template<class T> bool SameMetadataField(const T& a,const T& b) {return a==b;}
-template<class T> bool SameMetadataField(const std::shared_ptr<const std::vector<T>>& a,const std::shared_ptr<const std::vector<T>>& b) {
-    return a==b || (a && b && *a==*b);
-}
+
 using HistoricalSource=std::variant<std::string,HistoricalMeasurementSource>;
 struct MeasurementMetadata : RecordFields {
     sst::plotlab::Id id=0,sample_id=0;
@@ -171,7 +204,7 @@ template<class F> void VisitExtensionValue(ImportExtensionValue& value,std::stri
 template<class F> void VisitMeasurementExtensions(MeasurementMetadata& metadata,F&& visit) {
     auto fields=[&](SampleMetadata& values){for(auto& [key,value]:values)VisitExtensionValue(value,key,visit);};
     fields(metadata.extensions);
-    if(metadata.historical_source)if(auto* source=std::get_if<HistoricalMeasurementSource>(&*metadata.historical_source)){fields(source->record);fields(source->extensions);}
+    if(metadata.historical_source)if(auto* source=std::get_if<HistoricalMeasurementSource>(&*metadata.historical_source)){fields(source->record.extensions);fields(source->extensions);}
     for(auto* groups:{&metadata.groups,&metadata.sweep_segments})if(*groups)for(auto& group:**groups)fields(group.extensions);
     for(auto& quality:metadata.quality)fields(quality.extensions);
     for(auto& conflict:metadata.metadata_conflicts)fields(conflict.extensions);

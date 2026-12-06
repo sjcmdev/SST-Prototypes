@@ -10078,6 +10078,14 @@
             "code": "if (ImGui::TreeNode(\"Parameters / invalid points / provenance\")) {auto detail=RecordFieldJson(a); detail.erase(\"settings\"); detail.erase(\"historical\"); ImGui::TextWrapped(\"%s\",detail.dump(2).c_str()); ImGui::TreePop();}",
             "sha256": "669bdae8ca09cd96e891c8a45fc8e7ce86a87a7b18ec4c8a939c01a78fd73c18",
             "reason": "Explicit user-visible diagnostic/provenance debug view; typed records are formatted only when the details widget is open, never passed to another module."
+        },
+        {
+            "file": "Prototypes/CapLab/python/caplab/exporter.py",
+            "rule": "python-json",
+            "line": 94,
+            "code": "return json.dumps(nullable(value), ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(\",\", \":\"))",
+            "sha256": "6fac19f7c3372b2e750838314c41a374528621b91a9944fdb2301f08a061c83f",
+            "reason": "External CSV/XLSX file export: encode legacy string-valued provenance/profile fields only while preparing file cells; C++ passes typed records and NumPy buffers."
         }
     ],
     "known-debt": [

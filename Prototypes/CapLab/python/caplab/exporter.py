@@ -8,14 +8,20 @@ import math
 import numpy as np
 
 
-def cells(value, path=""):
+def _pointer_key(key):
+    return key.replace("~", "~0").replace("/", "~1")
+
+
+def cells(value, path="", markers=None):
     """Lossless JSON-pointer rows, including empty containers and explicit nulls."""
+    if markers and path in markers:
+        value = markers[path]
     if isinstance(value, dict) and value:
         for key, child in value.items():
-            yield from cells(child, path+"/"+key.replace("~", "~0").replace("/", "~1"))
+            yield from cells(child, path+"/"+_pointer_key(key), markers)
     elif isinstance(value, (list, np.ndarray)) and len(value):
         for i, child in enumerate(value):
-            yield from cells(child, path+"/"+str(i))
+            yield from cells(child, path+"/"+str(i), markers)
     else:
         if isinstance(value, np.generic):
             value = value.item()
@@ -73,7 +79,7 @@ def lab_results(data):
             rows.append(identity + ["parameters", value["element"]+"."+value["field"], "fitted", value["fitted"], value["unit"]])
     return rows
 
-def export_data(data, destination, cancelled=lambda: False):
+def export_data(data, destination, cancelled=lambda: False, markers=None):
     """CSV/XLSX include values, explicit-unit field names, models and full provenance.
 
     CSV uses JSON-pointer/value_json rows. XLSX adds normal measurement tables
@@ -83,7 +89,23 @@ def export_data(data, destination, cancelled=lambda: False):
     format = path.suffix.lower()
     if format not in (".csv", ".xlsx"):
         raise ValueError("Choose CSV or XLSX data export")
-    rows = list(cells(data))
+    def encoded(value, path):
+        def nullable(v, current=path):
+            if markers and current in markers: v = markers[current]
+            if isinstance(v, dict): return {k: nullable(x, current+"/"+_pointer_key(k)) for k, x in v.items()}
+            if isinstance(v, (list, tuple, np.ndarray)): return [nullable(x, current+"/"+str(i)) for i, x in enumerate(v)]
+            if isinstance(v, np.generic): v = v.item()
+            return None if isinstance(v, float) and not math.isfinite(v) else v
+        return json.dumps(nullable(value), ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    for name, profile in data.get("import_profiles", {}).items():
+        extra = profile.get("extra", {})
+        for key in ("options", "measurement_profile"):
+            if key in extra and not isinstance(extra[key], str): extra[key] = encoded(extra[key], "/import_profiles/"+_pointer_key(name)+"/extra/"+key)
+    for index, measurement in enumerate(data.get("measurement_data", [])):
+        provenance = measurement.get("provenance", {})
+        for key in ("source_rows", "temperature_K", "temperature_header_K", "temperature_filename_K", "provenance", "measurement_profile"):
+            if key in provenance and not isinstance(provenance[key], str): provenance[key] = encoded(provenance[key], "/measurement_data/"+str(index)+"/provenance/"+key)
+    rows = list(cells(data, markers=markers))
     results = lab_results(data)
     readable = path.with_suffix(".results.csv") if format == ".csv" else None
     result_temporary = None

@@ -26,6 +26,6 @@ inline AnalysisSettings Settings() {
 inline Project ProjectWithCV() {
     const auto m=Measurement();ImportedMeasurement imported;imported.metadata=m.metadata;imported.columns=m.columns;
     ImportedSample sample;sample.name="Synthetic CV";sample.areaM2=1e-6;sample.measurements.push_back(std::move(imported));
-    ImportData data;data.metadata={{"historical",Json::array()}};data.bundle=true;data.samples.push_back(std::move(sample));Project p;BundleChange change(p,data);return p;
+    ImportData data;data.metadata.include("historical");data.bundle=true;data.samples.push_back(std::move(sample));Project p;BundleChange change(p,data);return p;
 }
 }

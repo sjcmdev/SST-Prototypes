@@ -122,7 +122,7 @@ void CapLabPrototypePanel::RenderImport() {
                     unit == "F" ? std::vector<std::string>{"F","nF","pF"} : unit == "S" ? std::vector<std::string>{"S","mS","uS"} :
                     unit == "V" ? std::vector<std::string>{"V","mV"} : unit == "Ohm" ? std::vector<std::string>{"Ohm","kOhm"} : std::vector<std::string>{"K"};
                 if (unitChoice[i] >= static_cast<int>(choices.size())) unitChoice[i]=0;
-                auto unitLabel = [](const std::string &value) { return value == "Ohm" ? "Ω" : value == "kOhm" ? "kΩ" : value.c_str(); };
+                auto unitLabel = [](const std::string &value) { return value == "Ohm" ? "ÃƒÅ½Ã‚Â©" : value == "kOhm" ? "kÃƒÅ½Ã‚Â©" : value.c_str(); };
                 if (sst::ui::widgets::BeginCombo("Input unit", unitLabel(choices[unitChoice[i]]))) {
                     for (std::size_t u=0;u<choices.size();++u) if (ImGui::Selectable(unitLabel(choices[u]),unitChoice[i] == static_cast<int>(u))) unitChoice[i]=static_cast<int>(u);
                     sst::ui::widgets::EndCombo();
@@ -248,8 +248,8 @@ void CapLabPrototypePanel::RenderImport() {
         if(!imported.fullyValidated) ImGui::TextWrapped("Sample only; Validate All reads the complete source and bundle before import.");
         if (imported.bundle) {
             ImGui::SeparatorText("Import preview");
-            ImGui::TextWrapped("%s",preview.at("source").get<std::string>().c_str());
-            if (preview.contains("base_dir")) ImGui::TextWrapped("Base directory: %s",preview.at("base_dir").get<std::string>().c_str());
+            ImGui::TextWrapped("%s",preview.source.c_str());
+            if (preview.contains("base_dir")) ImGui::TextWrapped("Base directory: %s",preview.base_dir.c_str());
             if (ImGui::BeginChild("manifest-measurements", ImVec2(0, 300), ImGuiChildFlags_Borders)) {
             for (const auto &sample : imported.samples) {
                 ImGui::TextUnformatted(sample.name.c_str());
@@ -277,14 +277,14 @@ void CapLabPrototypePanel::RenderImport() {
             }
             }
             ImGui::EndChild();
-            if (!preview.at("historical").empty()) ImGui::TextUnformatted("Saved ProPho fits, results and selections will be imported as historical.");
+            if (!preview.historical.empty()) ImGui::TextUnformatted("Saved ProPho fits, results and selections will be imported as historical.");
             ImGui::TextWrapped("To correct metadata, mapping or units, change import fields and read preview again. Filename values are suggestions only.");
             auto previousOptions=state->importOptions,comparisonOptions=options;
             if(selectedProfile!=11 && !previousOptions.excludeRows)previousOptions.excludeRows.emplace();
             if(selectedProfile!=11 && !comparisonOptions.excludeRows)comparisonOptions.excludeRows.emplace();
-            const bool settingsChanged = previousOptions != comparisonOptions || preview.value("decimal",std::string(1,state->decimal)) != std::string(1,state->decimal);
+            const bool settingsChanged = previousOptions != comparisonOptions || preview.decimal.value_or(std::string(1,state->decimal)) != std::string(1,state->decimal);
             if (ImGui::Button("Refresh preview with current fields")) {
-                const Path source{preview.at("source").get<std::string>()};
+                const Path source{preview.source};
                 state->importOptions = options; state->Start(Operation::Preview,{},state->previewInputs.empty() ? std::vector<Path>{source} : state->previewInputs,state->previewRecursive);
             }
             ImGui::BeginDisabled(settingsChanged);
@@ -296,7 +296,7 @@ void CapLabPrototypePanel::RenderImport() {
         const auto& legacy=imported.measurement.metadata;
         ImGui::SeparatorText("Import preview: lab Cp/Rp (SI)");
         ImGui::TextWrapped("%s", legacy.source.c_str());
-        ImGui::TextUnformatted("Columns: f [Hz], Cp [F], Rp [Ω]; additional columns kept as source data.");
+        ImGui::TextUnformatted("Columns: f [Hz], Cp [F], Rp [ÃƒÅ½Ã‚Â©]; additional columns kept as source data.");
         ImGui::Text("Header T: %s K; filename suggestion: %s K", PhysicalText(legacy.temperature_K).c_str(),
             PhysicalText(legacy.suggested_temperature_K).c_str());
         ImGui::TextUnformatted("Confirm temperature below; filename is only a suggestion.");
@@ -308,7 +308,7 @@ void CapLabPrototypePanel::RenderImport() {
         const auto& columns = imported.measurement.columns;
         ImGui::Text("%zu points; %zu columns", columns[0]->size(), columns.size());
         if (ImGui::BeginTable("preview", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY, ImVec2(0, 150))) {
-            for (auto name : {"Source row", "f (Hz)", "Cp (F)", "Rp (Ω)"}) ImGui::TableSetupColumn(name);
+            for (auto name : {"Source row", "f (Hz)", "Cp (F)", "Rp (ÃƒÅ½Ã‚Â©)"}) ImGui::TableSetupColumn(name);
             ImGui::TableHeadersRow();
             ImGuiListClipper clipper; clipper.Begin(static_cast<int>(columns[0]->size()));
             while (clipper.Step()) for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {

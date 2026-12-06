@@ -127,7 +127,7 @@ inline void RefreshAnalyses(Project &p) {
         }
         if (a.contains("historical")) {
             bool found=false;
-            for (const auto &h : p.historical) if (h.at("sample_id")==std::get<std::uint64_t>(a.historical.at("sample_id").value)) {found=true; stale |= SampleMetadataFromJson(h)!=a.historical;}
+            for (const auto &h : p.historical) if (h.sample_id==a.historical.sample_id) {found=true; stale |= h!=a.historical;}
             missing |= !found;
         }
         a.status = missing ? "missing_input" : stale ? "stale" : a.computed_status;

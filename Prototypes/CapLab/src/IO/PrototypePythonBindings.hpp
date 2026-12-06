@@ -1,6 +1,7 @@
 #pragma once
 #include "Storage/CapLabDocument.hpp"
 #include "Storage/ImportData.hpp"
+#include "Storage/DataExportResult.hpp"
 #include "Core/JobSystem/JobContext.hpp"
 #include <sst/plotlab/GraphSnapshot.hpp>
 namespace SST::Prototypes::CapLab {
@@ -9,7 +10,7 @@ struct GraphExportResult { bool batch = false; std::vector<GraphExport> graphs; 
 void ExportGraphs(const GraphExportResult &, double dpi, JobContext &);
 Json GraphExportJson(const GraphExportResult &);
 void RegisterPrototypePythonModule();
-Json ExportData(const Project &, const Path &, JobContext &);
+DataExportResult ExportData(const Project &, const Path &, JobContext &);
 AnalysisResult ReadAnalysis(const AnalysisMeasurementData &measurement, const AnalysisSettings &options, const AnalysisMeasurementData &xd,
     const std::vector<AnalysisMeasurementData> &measurements, const std::vector<AnalysisMeasurementData> &pointInputs,
     const std::map<pl::Id,std::vector<AnalysisMeasurementData>> &snapshots, JobContext &context);

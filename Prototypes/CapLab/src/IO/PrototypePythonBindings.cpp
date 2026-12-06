@@ -41,6 +41,7 @@
 #include <nanobind/stl/variant.h>
 #include "IO/ScientificPython.hpp"
 #include "IO/RecordPython.hpp"
+#include "IO/ImportOptionsPython.hpp"
 namespace {
 SST::Prototypes::CapLab::Json SourceDiffJson(const SST::Prototypes::CapLab::ImportSourceDiff& d,const SST::Prototypes::CapLab::Project& before,const SST::Prototypes::CapLab::Project& after) {
     using namespace SST::Prototypes::CapLab;
@@ -154,12 +155,133 @@ nanobind::object BufferPythonValue(const SST::Prototypes::CapLab::Json& value) {
 nanobind::dict MeasurementPython(const SST::Prototypes::CapLab::AnalysisMeasurementData& m) {
     namespace nb=nanobind;using namespace SST::Prototypes::CapLab;
     auto value=nb::cast<nb::dict>(Python::RecordPython(m.metadata));nb::list columns;
-    if(m.sampleMetadata)value["sample_metadata"]=PythonValue(SampleMetadataJson(*m.sampleMetadata));
-    if(m.parserOptions)value["parser_options"]=PythonValue(ImportOptionsJson(*m.parserOptions));
+    if(m.sampleMetadata)value["sample_metadata"]=Python::RecordPython(*m.sampleMetadata);
+    if(m.parserOptions)value["parser_options"]=Python::ImportOptionsPython(*m.parserOptions);
     for(const auto& c:m.columns)columns.append(Python::View(c));
     value["columns"]=columns;if(m.rowIds)value["row_ids"]=Python::View(m.rowIds);
     return value;
 }
+nanobind::dict RecipePython(const sst::plotlab::ImportRecipe& r) {
+    namespace nb=nanobind;using namespace SST::Prototypes::CapLab;
+    nb::dict out;out["schema_version"]=r.schemaVersion;out["index_base"]=0;out["encoding"]=r.encoding;
+    out["name"]=r.name;out["version"]=r.version;out["reference"]=r.reference;
+    out["preamble_lines"]=r.preambleLines;out["timeout_s"]=r.timeoutSeconds;
+    out["delimiter"]=r.options.delimiter?std::string(1,r.options.delimiter):"";out["decimal"]=r.options.decimal?std::string(1,r.options.decimal):"";
+    out["header"]=static_cast<int>(r.options.header);out["units_row"]=static_cast<int>(r.options.units);out["extra"]=nb::cast(r.options.extra);
+    nb::list mapping,variables,resolutions;nb::dict hooks;
+    for(const auto& m:r.mapping) {nb::dict v;v["source"]=m.sourceName;v["name"]=m.outputName;v["units"]=m.units;v["role"]=static_cast<int>(m.role);v["required"]=m.required;v["numeric"]=m.numeric;mapping.append(v);}
+    for(std::size_t i=0;i<r.hooks.size();++i) {const auto& h=r.hooks[i];nb::dict v;v["source"]=h.source;v["reference"]=h.reference;v["version"]=h.version;v["numbers"]=nb::cast(h.numbers);v["strings"]=nb::cast(h.strings);hooks[sst::plotlab::importStageNames[i]]=v;}
+    for(const auto& rule:r.variables) {
+        nb::dict v;v["id"]=rule.id;v["field"]=rule.field;v["delimiter"]=rule.delimiter;v["prefix"]=rule.prefix;v["suffix"]=rule.suffix;
+        v["key"]=rule.key;v["units"]=rule.units;v["source"]=static_cast<int>(rule.source);v["token"]=rule.token;v["start"]=rule.start;
+        v["length"]=rule.length;v["line"]=rule.line;v["numeric"]=rule.numeric;v["required"]=rule.required;v["confirm"]=rule.confirm;variables.append(v);
+    }
+    for(const auto& resolution:r.resolutions) {nb::dict v;v["path"]=resolution.path;v["field"]=resolution.field;v["rule"]=resolution.rule;v["reason"]=resolution.reason;v["manual"]=Python::RecordPython(resolution.manual);resolutions.append(v);}
+    out["mapping"]=mapping;out["hooks"]=hooks;out["variables"]=variables;out["resolutions"]=resolutions;return out;
+}
+void SourceColumnsPython(nanobind::dict out,const std::shared_ptr<const SST::Prototypes::CapLab::SourceColumnData>& source) {
+    namespace nb=nanobind;using namespace SST::Prototypes::CapLab;
+    if(!source)return;
+    if(source->columns) {nb::list columns;for(const auto& c:*source->columns)columns.append(Python::View(c));out["source_columns"]=columns;}
+    if(source->rows)out["source_column_rows"]=Python::Copy<std::size_t>(*source->rows);
+}
+nanobind::dict SourceExportPython(const SST::Prototypes::CapLab::Project& p,sst::plotlab::Id id) {
+    namespace nb=nanobind;using namespace SST::Prototypes::CapLab;
+    auto out=nb::cast<nb::dict>(nb::cast(std::get<pl::Worksheet>(p.engine->object(id).data).source));
+    const auto found=p.sources.find(id);if(found==p.sources.end())return out;
+    const auto& source=found->second;
+    if(source.measurementProfile)out["measurement_profile"]=RecipePython(*source.measurementProfile);
+    if(source.hasRows)out["source_rows"]=Python::Copy<std::size_t>(source.rows);
+    for(const auto& [key,v]:source.temperatures)out[nb::cast(key)]=source.integerTemperatures.contains(key)?nb::cast(source.integerTemperatures.at(key)):Python::RecordPython(v);
+    if(source.provenance || source.storeSourceColumnsInProvenance) {
+        nb::dict metadata;
+        if(source.provenance)metadata=nb::cast<nb::dict>(Python::RecordPython(*source.provenance));
+        else {metadata["source"]=out["path"];metadata["sha256"]=out["sha256"];metadata["profile"]=source.profile;metadata["decimal"]=std::string(1,source.decimal);metadata["temperature_K"]=Python::RecordPython(source.temperatures.at("temperature_K"));}
+        SourceColumnsPython(metadata,source.sourceColumns);
+        if(source.parserOptions)metadata["parser_options"]=Python::ImportOptionsPython(*source.parserOptions);
+        if(!source.importColumns.empty()) {nb::list columns;for(const auto& c:source.importColumns)columns.append(Python::View(c));metadata["columns"]=columns;}
+        out["provenance"]=metadata;
+    }
+    // Already encoded file fields are retained verbatim; new values stay typed until export.
+    if(source.encoded)for(const auto& [key,value]:*source.encoded)out[nb::cast(key)]=value;
+    return out;
+}
+nanobind::dict MeasurementExportPython(const SST::Prototypes::CapLab::AnalysisMeasurementData& m) {
+    auto out=MeasurementPython(m);SourceColumnsPython(out,m.sourceColumns);return out;
+}
+nanobind::dict AnalysisExportPython(const SST::Prototypes::CapLab::Project& p,const SST::Prototypes::CapLab::AnalysisRecord& a) {
+    namespace nb=nanobind;using namespace SST::Prototypes::CapLab;
+    auto out=nb::cast<nb::dict>(Python::RecordPython(a));
+    if(const auto c=p.analysisCircuits.find(a.id);c!=p.analysisCircuits.end()) {
+        if(c->second.circuit)out["circuit"]=Python::RecordPython(*c->second.circuit);
+        if(c->second.initial)out["initial_circuit"]=Python::RecordPython(*c->second.initial);
+    }
+    const auto stored=p.analysisInputs.find(a.id);
+    if(stored!=p.analysisInputs.end()) {nb::list inputs;for(const auto& m:stored->second)inputs.append(MeasurementExportPython(m));out["inputs"]=inputs;}
+    if(a.contains("settings")) {
+        auto settings=nb::borrow<nb::dict>(out["settings"]);
+        auto restore=[&](const char* key,const auto& headers) {
+            if(stored==p.analysisInputs.end() || !settings.contains(key))return;
+            auto list=nb::borrow<nb::list>(settings[key]);
+            for(std::size_t i=0;i<headers.size();++i)for(const auto& input:stored->second)if(headers[i]==input.metadata){list[i]=MeasurementExportPython(input);break;}
+        };
+        restore("measurements",a.settings.measurements);restore("point_inputs",a.settings.point_inputs);
+        if(a.settings.contains("source_analyses")){nb::list sources;for(const auto& source:a.settings.source_analyses)sources.append(AnalysisExportPython(p,source));settings["source_analyses"]=sources;}
+    }
+    if(a.contains("source_analyses")){nb::list sources;for(const auto& source:a.source_analyses)sources.append(AnalysisExportPython(p,source));out["source_analyses"]=sources;}
+    return out;
+}
+template<class T> void CollectExportMarkers(const T& value,const std::string& path,nanobind::dict& out) {
+    using namespace SST::Prototypes::CapLab;
+    if constexpr(std::is_base_of_v<RecordFields,T>) {
+        for(const auto& [key,marker]:value.arrayMarkers)out[nanobind::cast(path+"/"+key)]=Python::ExtensionPython(marker);
+        value.fields([&](const char* key,const auto& field){if(value.contains(key))CollectExportMarkers(field,path+"/"+RecordFields::MarkerKey(key),out);});
+    } else if constexpr(requires {typename T::element_type;}) {
+        if constexpr(std::is_base_of_v<RecordFields,typename T::element_type>)if(value)CollectExportMarkers(*value,path,out);
+    } else if constexpr(requires {value.has_value();}) {if(value)CollectExportMarkers(*value,path,out);}
+    else if constexpr(requires {std::variant_size<T>::value;})std::visit([&](const auto& item){CollectExportMarkers(item,path,out);},value);
+    else if constexpr(requires {typename T::value_type;value.capacity();} && !std::is_same_v<T,std::string>) {
+        if constexpr(!std::is_arithmetic_v<typename T::value_type>)for(std::size_t i=0;i<value.size();++i)CollectExportMarkers(value[i],path+"/"+std::to_string(i),out);
+    }
+}
+nanobind::dict ProjectExportPython(const SST::Prototypes::CapLab::Project& p) {
+    namespace nb=nanobind;using namespace SST::Prototypes::CapLab;
+    Validate(p);auto out=nb::cast<nb::dict>(Python::RecordPython(p.extensions));
+    out["schema_version"]=1;out["id"]=p.engine->id();out["name"]=p.engine->name();out["graph"]=p.graph;
+    nb::list samples,sweeps,measurements,analyses,comparisons,history;nb::dict profiles;
+    for(const auto& s:p.samples) {auto v=nb::cast<nb::dict>(Python::RecordPython(s.extensions));v["id"]=s.id;v["name"]=s.name;v["area_m2"]=Python::RecordPython(s.area_m2);v["metadata"]=Python::RecordPython(s.metadata);samples.append(v);}
+    for(const auto& s:p.sweeps) {auto v=nb::cast<nb::dict>(Python::RecordPython(s.extensions));v["id"]=s.id;v["sample_id"]=s.sample_id;v["variant"]="Cp_Rp";v["frequency"]=s.frequency;v["capacitance"]=s.capacitance;v["resistance"]=s.resistance;v["temperature_K"]=Python::RecordPython(s.temperature_K);sweeps.append(v);}
+    for(const auto& m:p.measurements) {
+        auto v=nb::cast<nb::dict>(Python::RecordPython(m));auto metadata=nb::borrow<nb::dict>(v["metadata"]);
+        if(const auto source=p.sources.find(m.id);source!=p.sources.end()){SourceColumnsPython(metadata,source->second.measurementSourceColumns);if(source->second.parserOptions)metadata["parser_options"]=Python::ImportOptionsPython(*source->second.parserOptions);}
+        measurements.append(v);
+    }
+    for(const auto& a:p.analyses)analyses.append(AnalysisExportPython(p,a));
+    for(const auto& c:p.comparisons) {
+        auto v=nb::cast<nb::dict>(Python::RecordPython(c));
+        if(const auto stored=p.analysisInputs.find(c.graph_id);stored!=p.analysisInputs.end()){nb::list inputs;for(const auto& m:stored->second)inputs.append(MeasurementExportPython(m));v["inputs"]=inputs;}
+        comparisons.append(v);
+    }
+    for(const auto& [name,profile]:p.importProfiles) {
+        const auto& parser=profile.parser;nb::dict v,extra=nb::cast<nb::dict>(nb::cast(parser.extra));
+        extra["options"]=profile.encodedOptions?nb::cast(*profile.encodedOptions):nb::cast(Python::ImportOptionsPython(profile.options));
+        if(profile.measurementProfile!=pl::ImportRecipe{})extra["measurement_profile"]=RecipePython(profile.measurementProfile);
+        v["delimiter"]=std::string(1,parser.delimiter);v["decimal"]=std::string(1,parser.decimal);v["header"]=static_cast<int>(parser.header);v["units"]=static_cast<int>(parser.units);v["extra"]=extra;profiles[nb::cast(name)]=v;
+    }
+    for(const auto& r:p.importHistory) {
+        nb::dict v;v["operation"]=r.refreshMeasurement?"reimport":"import";v["path"]=r.path;v["decimal"]=std::string(1,r.decimal);
+        v["options"]=Python::ImportOptionsPython(r.options);v["measurement_profile"]=RecipePython(r.recipe);v["confirm_metadata_conflicts"]=r.confirmMetadata;
+        if(r.temperatureK)v["temperature_override_K"]=*r.temperatureK;if(r.targetSample)v["target_sample_id"]=r.targetSample;
+        if(!r.targetSampleName.empty())v["target_sample_name"]=r.targetSampleName;
+        if(r.refreshMeasurement){v["measurement_id"]=r.refreshMeasurement;v["replace_local"]=r.replaceLocal;v["accept_grid"]=r.acceptGrid;}history.append(v);
+    }
+    out["samples"]=samples;out["sweeps"]=sweeps;out["measurements"]=measurements;out["analyses"]=analyses;
+    out["historical"]=Python::RecordPython(p.historical);out["imports"]=Python::RecordPython(p.imports);out["defects"]=Python::RecordPython(p.defects);
+    out["circuits"]=Python::RecordPython(p.circuits);out["import_profiles"]=profiles;
+    if(!p.comparisons.empty())out["comparisons"]=comparisons;if(!p.importHistory.empty())out["import_history"]=history;
+    return out;
+}
+
 struct PythonCommandResult {
     bool ok=false;
     std::optional<SST::StructuredError> error;
@@ -439,7 +561,7 @@ SST::Prototypes::CapLab::Json ExecuteRequest(SST::Prototypes::CapLab::PythonSess
                         return response;
                     }
                 }
-                response["export"]=state.graphExport.graphs.empty() ? state.exportResult : (legacy ? GraphExportJson(state.graphExport) : Json(nullptr));
+                response["export"]=state.graphExport.graphs.empty() ? RecordFieldJson(state.exportResult) : (legacy ? GraphExportJson(state.graphExport) : Json(nullptr));
             } else if (operation=="edit_defect" || operation=="area" || operation=="delete_measurement") {
                 CommandContext context;
                 std::string command="caplab.defect";
@@ -543,7 +665,7 @@ NB_MODULE(sst_caplab, module)
     nb::class_<ImportData>(module,"ImportPreview")
         .def_ro("bundle",&ImportData::bundle).def_ro("fully_validated",&ImportData::fullyValidated)
         .def_ro("measurement",&ImportData::measurement).def_ro("samples",&ImportData::samples)
-        .def_prop_ro("metadata",[](const ImportData& p){return BufferPythonValue(p.metadata);});
+        .def_prop_ro("metadata",[](const ImportData& p){return Python::RecordPython(p.metadata);});
     nb::class_<SST::ImportPreviewItem<ImportData>>(module,"ImportSource")
         .def_prop_ro("source_id",[](const SST::ImportPreviewItem<ImportData>& s){return s.source.path.Utf8();})
         .def_prop_ro("root",[](const SST::ImportPreviewItem<ImportData>& s){return s.source.root.Utf8();})
@@ -831,7 +953,7 @@ namespace SST::Prototypes::CapLab
         registered = true;
 #endif
     }
-    Json ExportData(const Project &project, const Path &path, JobContext &context)
+    DataExportResult ExportData(const Project &project, const Path &path, JobContext &context)
     {
 #if DS_PYTHON_CAPI_AVAILABLE
         if (!PythonInterpreter::IsRuntimeInitialized()) throw std::runtime_error("Embedded Python unavailable for export.");
@@ -846,11 +968,20 @@ namespace SST::Prototypes::CapLab
             const auto local=executable.Value().parent_path().Join("python");
             const std::string root=FileSystem::Exists(local.Join("caplab").Native()) ? local.Utf8() : SST_PROTOTYPE_PYTHON_ROOT;
             if (!nb::cast<bool>(paths.attr("__contains__")(root))) paths.attr("insert")(0,root);
-            auto data=nb::cast<nb::dict>(BufferPythonValue(ProjectJson(project,false)));nb::list measurements;
-            for (const auto &m : project.measurements) measurements.append(MeasurementPython(AnalysisMeasurement(project,m.id)));
+            auto data=ProjectExportPython(project);nb::list measurements;nb::dict markers;
+            for(const auto& m:project.measurements) {
+                const auto input=AnalysisMeasurement(project,m.id);
+                CollectExportMarkers(input.metadata,"/measurement_data/"+std::to_string(nb::len(measurements)),markers);
+                measurements.append(MeasurementPython(input));
+            }
             for (const auto &m : project.sweeps) {
-                auto measurement=MeasurementPython(AnalysisMeasurement(project,m.id));
-                measurement["provenance"]=nb::cast(SourceParameters(project,m.id));
+                const auto input=AnalysisMeasurement(project,m.id);
+                const auto prefix="/measurement_data/"+std::to_string(nb::len(measurements));
+                CollectExportMarkers(input.metadata,prefix,markers);
+                if(const auto stored=project.sources.find(m.id);stored!=project.sources.end() && stored->second.provenance)
+                    CollectExportMarkers(*stored->second.provenance,prefix+"/provenance/provenance",markers);
+                auto measurement=MeasurementPython(input);
+                measurement["provenance"]=SourceExportPython(project,m.id);
                 for (const auto cid : project.engine->children(m.id)) if (cid!=m.frequency && cid!=m.capacitance && cid!=m.resistance) {
                     const auto &object=project.engine->object(cid);
                     if (const auto *column=std::get_if<pl::Column>(&object.data)) {
@@ -863,8 +994,11 @@ namespace SST::Prototypes::CapLab
             data["measurement_data"]=measurements;
             std::function<bool()> cancel=[&] {return context.IsCancellationRequested();};
             if (!nb::cast<bool>(paths.attr("__contains__")(SST_PLOT_EXPORT_PYTHON_ROOT))) paths.attr("append")(SST_PLOT_EXPORT_PYTHON_ROOT);
-            const auto result=nb::module_::import_("caplab.exporter").attr("export_data")(data,path.Utf8(),cancel);
-            return AnalysisValue(result);
+            CollectExportMarkers(project.measurements,"/measurements",markers);CollectExportMarkers(project.comparisons,"/comparisons",markers);
+            CollectExportMarkers(project.historical,"/historical",markers);CollectExportMarkers(project.imports,"/imports",markers);
+            CollectExportMarkers(project.analyses,"/analyses",markers);CollectExportMarkers(project.defects,"/defects",markers);
+            const auto result=nb::module_::import_("caplab.exporter").attr("export_data")(data,path.Utf8(),cancel,markers);
+            return Python::RecordFromPython<DataExportResult>(result);
         } catch (const nb::python_error &e) {context.ThrowIfCancellationRequested(); throw std::runtime_error(e.what());}
 #else
         (void)project; (void)path; (void)context;
@@ -915,7 +1049,9 @@ namespace SST::Prototypes::CapLab
             auto record=nb::cast<nb::dict>(value.attr("copy")());record.attr("pop")("inputs");record.attr("pop")("plots");
             record.attr("pop")("settings");
             if(record.contains("source_analyses"))record.attr("pop")("source_analyses");
+            if(record.contains("historical"))record.attr("pop")("historical");
             result.record=Python::RecordFromPython<AnalysisRecord>(record);
+            if(options.contains("historical")){result.record.historical=options.historical;result.record.include("historical");}
             result.record.settings=options;result.record.include("settings");
             if(options.contains("source_analyses")){result.record.source_analyses=options.source_analyses;result.record.include("source_analyses");}
             if(!measurements.empty()) {auto& saved=result.record.settings;saved.measurements.clear();for(const auto& m:measurements)saved.measurements.push_back(m.metadata);saved.include("measurements");}
@@ -978,9 +1114,10 @@ namespace SST::Prototypes::CapLab
             const std::function<void(const std::string&,const std::string&)> observe=[&](const std::string& path,const std::string& bytes){
                 context.ThrowIfCancellationRequested();files.push_back({path,pl::importFingerprint(bytes)});
             };
-            nb::dict result=nb::cast<nb::dict>(parser.attr("preview_data")(text,source.Utf8(),std::string(1,decimal),cancel,progress,PythonValue(ImportOptionsJson(options)),provenanceOnly,observe));
+            auto parsed=parser.attr("preview_data")(text,source.Utf8(),std::string(1,decimal),cancel,progress,Python::ImportOptionsPython(options),provenanceOnly,observe);
+            nb::dict result=nb::cast<nb::dict>(parsed.attr("copy")());
             auto measurement=[](nb::handle value) {
-                auto dict=nb::dict(nb::borrow<nb::dict>(value)); ImportedMeasurement m;
+                auto dict=nb::cast<nb::dict>(value.attr("copy")()); ImportedMeasurement m;
                 auto columns=[](nb::handle input) {
                     if(!nb::isinstance<nb::list>(input) && !nb::isinstance<nb::tuple>(input))throw std::invalid_argument("Source columns must be an array.");
                     std::vector<std::shared_ptr<const std::vector<double>>> result;
@@ -1015,19 +1152,23 @@ namespace SST::Prototypes::CapLab
                     }
                     m.sourceColumns=std::make_shared<const SourceColumnData>(std::move(data));
                 }
-            if(dict.contains("parser_options")){m.parserOptions=ImportOptionsFromJson(AnalysisValue(dict["parser_options"]));dict.attr("pop")("parser_options");}
+            if(dict.contains("parser_options")){m.parserOptions=Python::ImportOptionsFromPython(dict["parser_options"]);dict.attr("pop")("parser_options");}
             m.metadata=Python::RecordFromPython<MeasurementMetadata>(dict);return m;
             };
             ImportData imported;imported.bundle=result.contains("samples");
             if(imported.bundle) {
                 for(auto value:nb::borrow<nb::iterable>(result["samples"])) {
-                    auto sample=nb::dict(nb::borrow<nb::dict>(value));std::vector<ImportedMeasurement> measurements;
+                    auto sample=nb::cast<nb::dict>(value.attr("copy")());std::vector<ImportedMeasurement> measurements;
                     for(auto m:nb::borrow<nb::iterable>(sample["measurements"]))measurements.push_back(measurement(m));
-                    sample.attr("pop")("measurements");auto item=ImportSampleFromJson(AnalysisValue(sample));
+                    sample.attr("pop")("measurements");ImportedSample item;
+                    Python::ReadPythonField(sample["name"],item.name);Python::ReadPythonField(sample["area_m2"],item.areaM2);
+                    item.metadata=Python::RecordFromPython<SampleMetadata>(sample["metadata"]);
+                    sample.attr("pop")("name");sample.attr("pop")("area_m2");sample.attr("pop")("metadata");
+                    item.extensions=Python::RecordFromPython<SampleMetadata>(sample);
                     item.measurements=std::move(measurements);imported.samples.push_back(std::move(item));
                 }
-                result.attr("pop")("samples");imported.metadata=AnalysisValue(result);
-            } else if(provenanceOnly) imported.metadata=AnalysisValue(result);
+                result.attr("pop")("samples");imported.metadata=Python::RecordFromPython<ImportProvenance>(result);
+            } else if(provenanceOnly) imported.metadata=Python::RecordFromPython<ImportProvenance>(result);
             else imported.measurement=measurement(result);
             imported.constituentFiles=std::move(files);
             return imported;

@@ -58,7 +58,8 @@ namespace SST::Prototypes::CapLab
         std::vector<Sample> samples;
         std::vector<FrequencySweep> sweeps;
         std::vector<MeasurementRecord> measurements;
-        Json historical = Json::array(), imports = Json::array();
+        std::vector<HistoricalRecord> historical;
+        std::vector<ImportProvenance> imports;
         std::vector<DefectRecord> defects;
         std::vector<ComparisonRecord> comparisons;
         std::vector<AnalysisRecord> analyses;
@@ -315,48 +316,38 @@ namespace SST::Prototypes::CapLab
         std::set<pl::Id> historicalIds;
         for (const auto &h : p.historical)
         {
-            const auto sample = h.at("sample_id").get<pl::Id>();
-            if (h.at("status") != "historical" || !samples.contains(sample))
-                throw std::runtime_error("Invalid historical result.");
-            std::set<pl::Id> inputs, references;
-            for (const auto &m : p.measurements) if (m.sample_id == sample) inputs.insert(m.id);
-            // Historical snapshots may reference removed domain inputs retained by saved plots.
-            for (const auto &[id, object] : p.engine->objects())
-                if (object->parent==sample && std::holds_alternative<pl::Worksheet>(object->data)) inputs.insert(id);
-            references = inputs;
-            const auto &data = h.at("data");
-            auto entities = [&](const Json &items) {
-                if (!items.is_array()) return;
-                for (const auto &item : items)
-                {
-                    const auto id = item.at("id").get<pl::Id>();
-                    if (!historicalIds.insert(id).second || p.engine->objects().contains(id) || item.at("status") != "historical")
-                        throw std::runtime_error("Invalid historical entity.");
-                    references.insert(id);
+            const auto sample=h.sample_id;
+            if(!h.contains("data") || !h.contains("sample_id") || h.status!="historical" || !samples.contains(sample))throw std::runtime_error("Invalid historical result.");
+            std::set<pl::Id> inputs,references;
+            for(const auto& m:p.measurements)if(m.sample_id==sample)inputs.insert(m.id);
+            for(const auto& [id,object]:p.engine->objects())if(object->parent==sample && std::holds_alternative<pl::Worksheet>(object->data))inputs.insert(id);
+            references=inputs;
+            const auto& data=h.data;
+            auto entities=[&](const auto& items) {
+                if(items)for(const auto& item:*items) {
+                    if(!item.contains("id") || !historicalIds.insert(item.id).second || p.engine->objects().contains(item.id) || item.status!="historical")throw std::runtime_error("Invalid historical entity.");
+                    references.insert(item.id);
                 }
             };
-            entities(data.value("defects",Json::array()));
-            if (data.contains("walter") && data.at("walter").is_object()) entities(data.at("walter").value("fits",Json::array()));
-            auto reference = [&](const Json &value,const std::set<pl::Id> &allowed) {
-                if (!value.is_null() && (!value.is_number_unsigned() || !allowed.contains(value.get<pl::Id>())))
-                    throw std::runtime_error("Invalid historical reference.");
+            entities(data.defects);if(data.walter)entities(data.walter->fits);
+            auto reference=[&](std::optional<pl::Id> id,const auto& allowed) {
+                if(id && !allowed.contains(*id))throw std::runtime_error("Invalid historical reference.");
             };
-            std::function<void(const Json &)> check = [&](const Json &value) {
-                if (value.is_array()) { for (const auto &v : value) check(v); return; }
-                if (!value.is_object()) return;
-                if (value.contains("measurement_id")) reference(value.at("measurement_id"),inputs);
-                if (value.contains("row_id") && !value.at("row_id").is_null())
-                {
-                    if (value.at("measurement_id").is_null()) throw std::runtime_error("Orphan historical row.");
-                    const auto &rows = std::get<pl::Worksheet>(p.engine->object(value.at("measurement_id").get<pl::Id>()).data).rows;
-                    if (std::find(rows.begin(),rows.end(),value.at("row_id").get<pl::Id>()) == rows.end()) throw std::runtime_error("Invalid historical row.");
+            HistoricalReferences(data,[&](const auto& value) {
+                reference(value.measurement_id,inputs);
+                if constexpr(requires {value.row_id;})if(value.row_id) {
+                    if(!value.measurement_id)throw std::runtime_error("Orphan historical row.");
+                    const auto& rows=std::get<pl::Worksheet>(p.engine->object(*value.measurement_id).data).rows;
+                    if(std::find(rows.begin(),rows.end(),*value.row_id)==rows.end())throw std::runtime_error("Invalid historical row.");
                 }
-                if (value.contains("selections")) for (const auto &[key,id] : value.at("selections").items()) reference(id,references);
-                if (value.contains("plot_browser_settings") && value.at("plot_browser_settings").is_object())
-                    for (const auto &[key,ids] : value.at("plot_browser_settings").items()) for (const auto &id : ids) reference(id,references);
-                for (const auto &[key,v] : value.items()) check(v);
-            };
-            check(data);
+            });
+            for(const auto& [key,id]:data.selections)reference(id,references);
+            if(data.walter)for(const auto& [key,id]:data.walter->selections)reference(id,references);
+            if(data.plot_browser_settings)for(const auto& [key,ids]:*data.plot_browser_settings)if(ids)for(const auto& value:*ids) {
+                if(std::holds_alternative<std::monostate>(value.value))continue;
+                const auto* id=std::get_if<std::uint64_t>(&value.value);
+                if(!id)throw std::runtime_error("Invalid historical reference.");reference(*id,references);
+            }
         }
         auto require=[](const RecordFields& record,std::initializer_list<const char*> keys) {
             for(const auto* key:keys)if(!record.contains(key))throw std::runtime_error(std::string("Missing record field: ")+key);
@@ -410,7 +401,7 @@ namespace SST::Prototypes::CapLab
                 if(a.type=="Walter") {
                     if(!positive(a.V_b_V) || !positive(a.model=="ProPho-compat"?a.B_s_1:a.zeta_s_1_K_2) || !a.E_F_eV || !std::isfinite(*a.E_F_eV) || !a.contains("source_analyses"))throw std::runtime_error("Invalid Walter parameters/sources");
                     for(const auto& source:a.source_analyses)if(!source.contains("id") || (source.type!="CV" && source.type!="Arrhenius" && source.type!="DLCPPolynomial") || source.status!="valid")throw std::runtime_error("Invalid Walter source snapshot");
-                } else if(a.compatibility!="saved-spectrum-integral-only" || !a.historical.contains("sample_id") || std::get<std::uint64_t>(a.historical.at("sample_id").value)!=a.sample_id)throw std::runtime_error("Invalid historical Walter scope");
+                } else if(a.compatibility!="saved-spectrum-integral-only" || !a.historical.contains("sample_id") || a.historical.sample_id!=a.sample_id)throw std::runtime_error("Invalid historical Walter scope");
                 for(const auto& spectrum:a.spectra) {
                     require(spectrum,{"energy_eV","density_cm3_eV","quality","integral"});require(spectrum.integral,{"range_eV","semantics","density_cm3"});
                     const auto n=AnalysisValues(spectrum.energy_eV).size();finiteArray(spectrum.energy_eV);
@@ -566,7 +557,7 @@ namespace SST::Prototypes::CapLab
             sweeps.push_back(std::move(value));
         }
         Json result{{"import_profiles",Json::parse(WriteImportProfiles(p.importProfiles))},{"circuits",RecordFieldJson(p.circuits)},{"schema_version",1},{"id",p.engine->id()},{"name",p.engine->name()},
-            {"samples",samples},{"sweeps",sweeps},{"graph",p.graph},{"measurements",RecordFieldJson(p.measurements)},{"historical",p.historical},{"imports",p.imports},{"analyses",RecordFieldJson(p.analyses)},{"defects",RecordFieldJson(p.defects)}};
+            {"samples",samples},{"sweeps",sweeps},{"graph",p.graph},{"measurements",RecordFieldJson(p.measurements)},{"historical",RecordFieldJson(p.historical)},{"imports",RecordFieldJson(p.imports)},{"analyses",RecordFieldJson(p.analyses)},{"defects",RecordFieldJson(p.defects)}};
         for(const auto& [key,value]:p.extensions)result.emplace(key,ImportExtensionJson(value));
         if (includeEngine) {
             auto engine=p.engine->toJsonValue();
@@ -639,8 +630,8 @@ namespace SST::Prototypes::CapLab
             if(metadata.contains("parser_options")){source.parserOptions=ImportOptionsFromJson(metadata.at("parser_options"));metadata.erase("parser_options");}
             MeasurementRecord record;ReadRecordField(m,record);p.measurements.push_back(std::move(record));
         }
-        p.historical = j.value("historical",Json::array());
-        p.imports = j.value("imports",Json::array());
+        ReadRecordField(j.value("historical",Json::array()),p.historical);
+        ReadRecordField(j.value("imports",Json::array()),p.imports);
         auto analyses = j.value("analyses",Json::array());
         ReadRecordField(j.value("defects",Json::array()),p.defects);
         for(const auto& c:j.value("circuits",Json::array()))p.circuits.push_back(CircuitRecordFromJson(c));

@@ -19,28 +19,23 @@ inline void MoveMeasurements(Project &p, const std::vector<pl::Id> &ids, pl::Id 
         for (auto &m:p.sweeps) if (m.id==id) m.sample_id=target;
     }
     auto change=p.engine->change("Move measurements",std::move(objects)); change.apply(*p.engine);
-    for (auto &h:p.historical) if (h.at("sample_id")!=target) {
-        auto moved=[&](const Json &value) {return value.is_number_unsigned() && std::find(ids.begin(),ids.end(),value.get<pl::Id>())!=ids.end();};
-        auto remember=[&](const Json &id,const Json &row) {
-            if (!h.contains("moved_references")) h["moved_references"]=Json::array();
-            h["moved_references"].push_back({{"original_measurement_id",id},{"original_row_id",row},{"target_sample_id",target}});
+    for(auto& h:p.historical)if(h.sample_id!=target) {
+        auto moved=[&](std::optional<pl::Id> id){return id && std::find(ids.begin(),ids.end(),*id)!=ids.end();};
+        auto remember=[&](pl::Id id,std::optional<pl::Id> row) {
+            HistoricalMovedReference ref;ref.original_measurement_id=id;ref.original_row_id=row;ref.target_sample_id=target;
+            ref.present={"original_measurement_id","original_row_id","target_sample_id"};h.moved_references.push_back(std::move(ref));h.include("moved_references");
         };
-        std::function<void(Json&)> detach=[&](Json &value) {
-            if (value.is_array()) {for (auto &v:value) detach(v); return;}
-            if (!value.is_object()) return;
-            if (value.contains("measurement_id") && moved(value.at("measurement_id"))) {
-                remember(value.at("measurement_id"),value.value("row_id",Json(nullptr)));
-                value["measurement_id"]=nullptr;
-                if (value.contains("row_id")) value["row_id"]=nullptr;
+        HistoricalReferences(h.data,[&](auto& value) {
+            if(moved(value.measurement_id)) {
+                std::optional<pl::Id> row;
+                if constexpr(requires {value.row_id;}){row=value.row_id;value.row_id.reset();}
+                remember(*value.measurement_id,row);value.measurement_id.reset();
             }
-            if (value.contains("selections")) for (auto &[key,id]:value.at("selections").items())
-                if (moved(id)) {remember(id,nullptr); id=nullptr;}
-            if (value.contains("plot_browser_settings") && value.at("plot_browser_settings").is_object())
-                for (auto &[key,entries]:value.at("plot_browser_settings").items()) for (auto &id:entries)
-                    if (moved(id)) {remember(id,nullptr); id=nullptr;}
-            for (auto &[key,v]:value.items()) detach(v);
-        };
-        detach(h.at("data"));
+        });
+        auto detach=[&](auto& selections){for(auto& [key,id]:selections)if(moved(id)){remember(*id,{});id.reset();}};
+        detach(h.data.selections);if(h.data.walter)detach(h.data.walter->selections);
+        if(h.data.plot_browser_settings)for(auto& [key,entries]:*h.data.plot_browser_settings)if(entries)for(auto& v:*entries)
+            if(auto* id=std::get_if<std::uint64_t>(&v.value);id && moved(*id)){remember(*id,{});v={};}
     }
     // Keep the original IDs and measured values when a point leaves its defect's sample.
     for (auto &d:p.defects) for (auto &point:d.points)
@@ -73,18 +68,11 @@ inline void DuplicateSample(Project &p, pl::Id source, const std::string &name) 
         reserve(d.id); for (const auto &point:d.points) reserve(point.id);
     }
     for (const auto &c:p.circuits) if (c.sample_id==source) reserve(c.id);
-    for (const auto &h:p.historical) if (h.at("sample_id")==source) {
-        const auto &data=h.at("data");
-        for (const auto &d:data.value("defects",Json::array())) reserve(d.at("id"));
-        if (data.contains("walter") && data.at("walter").is_object())
-            for (const auto &f:data.at("walter").value("fits",Json::array())) reserve(f.at("id"));
+    for(const auto& h:p.historical)if(h.sample_id==source) {
+        if(h.data.defects)for(const auto& d:*h.data.defects)reserve(d.id);
+        if(h.data.walter && h.data.walter->fits)for(const auto& f:*h.data.walter->fits)reserve(f.id);
     }
-    auto mapped=[&](pl::Id id) {return ids.contains(id) ? ids.at(id) : id;};
-    std::function<void(Json&,std::string)> remap=[&](Json &j,std::string key) {
-        if (j.is_object()) { for (auto &[k,v]:j.items()) remap(v,key=="selections" || key=="plot_browser_settings" ? key : k); }
-        else if (j.is_array()) { for (auto &v:j) remap(v,key); }
-        else if (j.is_number_unsigned() && (key=="id" || key.ends_with("_id") || key.ends_with("_ids") || key=="graphs" || key=="columns" || key=="selections" || key=="plot_browser_settings")) j=mapped(j.get<pl::Id>());
-    };
+    auto mapped=[&](pl::Id id){return ids.contains(id)?ids.at(id):id;};
     const auto snapshots=p.analysisInputs;
     for(const auto &[oldId,inputs]:snapshots) if(ids.contains(oldId)) {
         auto remapped=inputs;
@@ -156,8 +144,8 @@ inline void DuplicateSample(Project &p, pl::Id source, const std::string &name) 
     const auto analyses=p.analyses;for(auto a:analyses)if(AnalysisSample(a)==source){RemapAnalysisRecord(a,mapped);p.analyses.push_back(std::move(a));}
     for (auto *items:{&p.historical}) {
         const auto original=*items;
-        for (auto item:original) if (item.at("sample_id").get<pl::Id>()==source) {
-            remap(item,""); items->push_back(std::move(item));
+        for (auto item:original) if (item.sample_id==source) {
+            RemapAnalysisRecord(item,mapped); items->push_back(std::move(item));
         }
     }
 
@@ -216,7 +204,7 @@ inline void EditProjectTree(Project &p, const Json &edit) {
             for (const auto &m:p.sweeps) if (m.sample_id==id) measurements.push_back(m.id);
             for (auto mid:measurements) DeleteMeasurement(p,mid);
             for (auto *items:{&p.historical})
-                items->erase(std::remove_if(items->begin(),items->end(),[&](const auto &item) {return item.at("sample_id").template get<pl::Id>()==id;}),items->end());
+                items->erase(std::remove_if(items->begin(),items->end(),[&](const auto &item) {return item.sample_id==id;}),items->end());
             std::erase_if(p.defects,[&](const auto& d){return d.sample_id==id;});
             std::erase_if(p.analyses,[&](const auto& a){return AnalysisSample(a)==id;});
             std::erase_if(p.circuits,[&](const auto& c){return c.sample_id==id;});

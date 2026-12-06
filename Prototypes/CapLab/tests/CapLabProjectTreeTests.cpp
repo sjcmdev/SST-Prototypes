@@ -83,17 +83,17 @@ TEST_F(TreeFixture, SaveAfterUndoDoesNotReuseDiscardedIdentityOnReopen) {
 TEST_F(TreeFixture, MovingHistoricalMeasurementPreservesOriginalReferencesWithoutRebinding) {
     auto &p=state.Document().project; const auto source=p.samples[0].id, mid=p.sweeps[0].id;
     const auto row=MeasurementJson(AnalysisMeasurement(p,mid)).at("row_ids").at(0);
-    p.historical.push_back({{"sample_id",source},{"status","historical"},{"data",{
-        {"selections",{{"AS",mid}}},{"points",Json::array({Json{{"measurement_id",mid},{"row_id",row}}})}}}});
+    HistoricalRecord historical;ReadRecordField(Json{{"sample_id",source},{"status","historical"},{"data",{
+        {"selections",{{"AS",mid}}},{"points",Json::array({Json{{"measurement_id",mid},{"row_id",row}}})}}}},historical);p.historical.push_back(std::move(historical));
     ASSERT_TRUE(Edit({{"action","create_sample"},{"name","target"}}));
     const auto target=p.samples.back().id;
     ASSERT_TRUE(Edit({{"action","move_measurements"},{"measurement_ids",{mid}},{"target_sample_id",target}}));
-    EXPECT_TRUE(p.historical[0].at("data").at("selections").at("AS").is_null());
-    EXPECT_TRUE(p.historical[0].at("data").at("points")[0].at("measurement_id").is_null());
-    EXPECT_EQ(p.historical[0].at("moved_references")[0].at("original_measurement_id"),mid);
+    EXPECT_TRUE(!p.historical[0].data.selections.at("AS"));
+    EXPECT_TRUE(!p.historical[0].data.points[0].measurement_id);
+    EXPECT_EQ(p.historical[0].moved_references[0].original_measurement_id,mid);
     EXPECT_NO_THROW(Parse(Serialize(p)));
     ASSERT_TRUE(undo->Undo());
-    EXPECT_EQ(p.historical[0].at("data").at("points")[0].at("row_id"),row);
+    EXPECT_EQ(p.historical[0].data.points[0].row_id,row.get<pl::Id>());
 }
 TEST_F(TreeFixture, SelectionSurvivesProjectSwitchAndDoesNotRebindAfterDelete) {
     const auto first=state.workspace.active, mid=state.Document().project.sweeps[0].id;

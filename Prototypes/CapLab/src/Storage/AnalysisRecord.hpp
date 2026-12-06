@@ -1,5 +1,5 @@
 #pragma once
-#include "Storage/MeasurementMetadata.hpp"
+#include "Storage/HistoricalRecord.hpp"
 #include <variant>
 
 namespace SST::Prototypes::CapLab {
@@ -346,7 +346,7 @@ struct AnalysisSettings : RecordFields {
     std::vector<MeasurementMetadata> point_inputs{};
     std::vector<AnalysisRecord> source_analyses{};
     std::shared_ptr<const AnalysisRecord> dlcp_fit{};
-    SampleMetadata historical{};
+    HistoricalRecord historical{};
 #define CAPLAB_ANALYSISSETTINGS_FIELDS(F) F(cv_range) F(type) F(material) F(reference_band) F(xd_source) F(xd_policy) F(xd_description) F(model) F(parameter_source) F(emission_source) F(gamma_source) F(measurement_id) F(sample_id) F(circuit_id) F(defect_id) F(xd_measurement_id) F(cv_fit_id) F(arrhenius_fit_id) F(dlcp_fit_id) F(input_revision) F(measurement_ids) F(excluded_row_ids) F(range_V) F(range_amplitude_V) F(temperature_range_K) F(frequency_range_Hz) F(energy_range_eV) F(integration_range_eV) F(frequency_Hz) F(sigma_Ohm) F(models) F(as_bias_V) F(xd_manual_m) F(V_b_V) F(E_F_eV) F(B_s_1) F(zeta_s_1_K_2) F(temperature_K) F(bias_V) F(gamma_cm_2_s_K_2) F(Z_floor_Ohm) F(score_tolerance) F(frequency_min_Hz) F(frequency_max_Hz) F(degree) F(max_iterations) F(fit) F(smoothing) F(project_material) F(frequency_sweep) F(constants) F(parameters) F(defect) F(measurements) F(point_inputs) F(source_analyses) F(dlcp_fit) F(historical)
     CAPLAB_RECORD_FIELDS(CAPLAB_ANALYSISSETTINGS_FIELDS)
     bool operator==(const AnalysisSettings& other) const {
@@ -428,7 +428,7 @@ struct AnalysisRecord : RecordFields {
     std::vector<AnalysisSpectrum> spectra{};
     std::vector<AnalysisCandidate> candidates{};
     DefectRecord defect{};
-    SampleMetadata historical{};
+    HistoricalRecord historical{};
     std::vector<AnalysisRecord> source_analyses{};
     AnalysisCovariance covariance{};
     std::vector<AnalysisFitParameter> parameters{};
@@ -482,7 +482,7 @@ template<class T,class F> void VisitAnalysisValue(T& value,std::string_view key,
         }
     } else if constexpr(requires {value.has_value();}) {if(value)VisitAnalysisValue(*value,key,visit);}
     else if constexpr(std::is_same_v<T,ImportExtensionValue>)VisitExtensionValue(value,key,visit);
-    else if constexpr(requires {typename T::mapped_type;})for(auto& [name,item]:value)VisitAnalysisValue(item,name,visit);
+    else if constexpr(requires {typename T::mapped_type;})for(auto& [name,item]:value)VisitAnalysisValue(item,key=="selections" || key=="plot_browser_settings"?key:std::string_view(name),visit);
     else if constexpr(requires {typename T::value_type;value.capacity();} && !std::is_same_v<T,std::string>)for(auto& item:value)VisitAnalysisValue(item,key,visit);
     else if constexpr(requires {std::variant_size<T>::value;})std::visit([&](auto& item){VisitAnalysisValue(item,key,visit);},value);
     else visit(key,value);

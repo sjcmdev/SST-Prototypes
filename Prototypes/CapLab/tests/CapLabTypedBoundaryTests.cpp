@@ -503,4 +503,54 @@ TEST(CapLabTypedBoundary, LegacyAnalysisIntegerArraysAndMissingFieldsRemainExpli
     EXPECT_THROW(Validate(p),std::runtime_error);
     p.defects[0].include("points");EXPECT_NO_THROW(Validate(p));
 }
+TEST(CapLabTypedBoundary, HistoricalBuffersKeepLegacyTokensMarkersAndImmutableSnapshots) {
+    const Json file{{"sample_id",7u},{"status","historical"},{"future",{{"flag",true}}},
+        {"data",{{"defects",nullptr},{"walter",{{"fits",nullptr},{"saved_temps",{300,310.}},
+            {"dist_for_integration",{{"E_w",{1,2.}},{"N_T",{3.,{{"value",nullptr},{"reason","historical_nonfinite"}}}},
+                {"measurement_id",9u}}},{"selections",{{"fits",nullptr},{"as_for_int",9u}}}}}}}};
+    HistoricalRecord native;ReadRecordField(file,native);
+    EXPECT_EQ(RecordFieldJson(native).dump(),file.dump());
+    const auto copy=native;
+    EXPECT_EQ(copy.data.walter->dist_for_integration->E_w,native.data.walter->dist_for_integration->E_w);
+    EXPECT_TRUE(std::isnan(native.data.walter->dist_for_integration->N_T->at(1)));
+    native.source_data=std::make_shared<const HistoricalData>(native.data);native.include("source_data");
+    const auto snapshot=native.source_data;
+    RemapAnalysisRecord(native,[](Id id){return id+100;});
+    EXPECT_EQ(native.sample_id,107u);
+    EXPECT_EQ(native.data.walter->selections.at("as_for_int"),109u);
+    EXPECT_EQ(native.data.walter->dist_for_integration->measurement_id,109u);
+    EXPECT_EQ(native.source_data->walter->dist_for_integration->E_w,snapshot->walter->dist_for_integration->E_w);
+    EXPECT_EQ(snapshot->walter->dist_for_integration->measurement_id,9u);
+    EXPECT_EQ(RecordFieldJson(native.source_data).at("walter").at("saved_temps").dump(),"[300,310.0]");
+    auto invalid=file;invalid["data"]["walter"]["dist_for_integration"]["E_w"]={true};
+    EXPECT_THROW(ReadRecordField(invalid,native),std::invalid_argument);
+}
+TEST(CapLabTypedBoundary, HistoricalNonfinitePointCoordinatesStayLossless) {
+    const Json marker{{"value",nullptr},{"reason","historical_nonfinite"}};
+    const Json preview{{"samples",Json::array({{{"name","legacy"},{"area_m2",nullptr},
+        {"metadata",Json::object()},{"measurements",Json::array()}}})},
+        {"historical",Json::array({{{"sample_index",0},{"status","historical"},{"data",{
+            {"defects",Json::array({{{"ft_points",{{marker,500.},{300.,marker}}}}})}}}}})}};
+    Project project;BundleChange change(project,ImportDataFromJson(preview));
+    const auto& points=project.historical[0].data.defects->at(0).points;
+    ASSERT_EQ(points.size(),2u);EXPECT_FALSE(points[0].temperature_K);EXPECT_FALSE(points[1].frequency_Hz);
+    EXPECT_FALSE(points[0].measurement_id);EXPECT_FALSE(points[1].measurement_id);
+    const auto encoded=RecordFieldJson(project.historical[0]);
+    EXPECT_EQ(encoded["data"]["defects"][0]["points"][0]["temperature_K"],marker);
+    EXPECT_EQ(encoded["data"]["defects"][0]["points"][1]["frequency_Hz"],marker);
+    const auto saved=Serialize(project);EXPECT_EQ(Serialize(Parse(saved)),saved);
+    HistoricalRecord decoded;ReadRecordField(encoded,decoded);EXPECT_EQ(decoded,project.historical[0]);
+}
+TEST(CapLabTypedBoundary, HistoricalMeasurementRawArraysUseSharedBuffersAndKeepLegacyKeys) {
+    const Json marker{{"value",nullptr},{"reason","historical_nonfinite"}};
+    const Json header{{"historical_source",{{"status","historical"},{"record",{
+        {"freq",{100,1000.}},{"1/C^2",{marker,3.}},{"d1/C^2/dV",{5.,marker}},{"owner_note","keep"}}}}}};
+    const auto metadata=MeasurementMetadataFromJson(header);const auto copy=metadata;
+    const auto& original=std::get<HistoricalMeasurementSource>(*metadata.historical_source).record;
+    const auto& shared=std::get<HistoricalMeasurementSource>(*copy.historical_source).record;
+    ASSERT_TRUE(original.freq);EXPECT_EQ(shared.freq,original.freq);EXPECT_EQ(shared.inverse_C2,original.inverse_C2);
+    EXPECT_TRUE(std::isnan(original.inverse_C2->at(0)));EXPECT_TRUE(std::isnan(original.inverse_C2_derivative->at(1)));
+    EXPECT_EQ(MeasurementMetadataJson(metadata).dump(),header.dump());
+    EXPECT_EQ(metadata,MeasurementMetadataFromJson(MeasurementMetadataJson(metadata)));
+}
 }

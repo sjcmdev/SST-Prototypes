@@ -81,53 +81,86 @@ namespace SST::Prototypes::CapLab
                     }
                 }
             }
-            for (auto h : preview.metadata.at("historical"))
+            for (auto h : preview.metadata.historical)
             {
-                const auto si = h.at("sample_index").get<std::size_t>();
-                h["sample_id"] = sampleIds.at(si); h.erase("sample_index");
-                auto &refs = legacy.at(si);
-                auto &data = h.at("data");
-                h["source_data"] = data;
-                for (const auto &key : {"defects","fits"})
-                {
-                    auto &items = std::string(key) == "fits" ? data["walter"]["fits"] : data["defects"];
-                    if (items.is_array()) for (auto &item : items)
-                    {
-                        auto id = draft.engine->reserveId(); item["id"] = id; refs[key].push_back(id);
-                        item["status"] = "historical"; item["model"] = "ProPho-compat";
-                    }
+                const auto si=h.sample_index;
+                h.sample_id=sampleIds.at(si);h.include("sample_id");h.present.erase("sample_index");
+                auto& refs=legacy.at(si);auto& data=h.data;
+                h.source_data=std::make_shared<const HistoricalData>(data);h.include("source_data");
+                data.present.insert({"defects","walter"});if(!data.walter)data.walter.emplace();
+                data.walter->present.insert({"fits","dist"});
+                if(data.defects)for(auto& item:*data.defects) {
+                    item.id=draft.engine->reserveId();refs["defects"].push_back(item.id);
+                    item.status="historical";item.model="ProPho-compat";item.present.insert({"id","status","model"});
                 }
-                Resolve(data,refs);
-                if (data["defects"].is_array()) for (auto &defect : data["defects"])
-                {
-                    Json points = Json::array();
-                    for (const auto &pair : defect.value("ft_points",Json::array()))
-                    {
-                        Json point{{"temperature_K",pair.at(0)},{"frequency_Hz",pair.at(1)},
-                            {"origin","historical"},{"measurement_id",nullptr},{"row_id",nullptr}};
-                        std::vector<std::pair<pl::Id,pl::Id>> matches;
-                        for (const auto &measurement : draft.measurements)
-                        {
-                            const auto &meta = measurement.metadata;
-                            if (measurement.sample_id != sampleIds[si] || meta.kind != "FrequencySweep" ||
-                                Nullable(meta.temperature_K) != pair.at(0)) continue;
-                            auto mid = measurement.id;
-                            const auto &freq = std::get<std::vector<double>>(std::get<pl::Column>(draft.engine->object(measurement.columns.at(0)).data).values);
-                            const auto &rowIds = std::get<pl::Worksheet>(draft.engine->object(mid).data).rows;
-                            for (std::size_t i = 0; i < freq.size(); ++i)
-                                if (freq[i] == pair.at(1).get<double>()) matches.emplace_back(mid,rowIds[i]);
+                if(data.walter && data.walter->fits)for(auto& item:*data.walter->fits) {
+                    item.id=draft.engine->reserveId();refs["fits"].push_back(item.id);
+                    item.status="historical";item.model="ProPho-compat";item.present.insert({"id","status","model"});
+                }
+                HistoricalReferences(data,[&](auto& value) {
+                    using T=std::decay_t<decltype(value)>;
+                    if constexpr(std::is_same_v<T,HistoricalFit>)Resolve(value,"dl_idx",value.dl_idx,refs["dl_data"]);
+                    if constexpr(std::is_same_v<T,HistoricalSpectrum>) {
+                        if((value.contains("E_w") && value.contains("N_T"))) {
+                            value.status="historical";value.model="ProPho-compat";value.present.insert({"status","model"});
                         }
-                        if (matches.size() == 1) { point["measurement_id"] = matches[0].first; point["row_id"] = matches[0].second; }
-                        point["reference_status"] = matches.size() == 1 ? "resolved" : "unresolved";
-                        points.push_back(std::move(point));
+                        Resolve(value,"as_idx",value.as_idx,refs["as_data"]);
                     }
-                    defect.erase("ft_points"); defect["points"] = points;
+                });
+                if(data.walter) {
+                    auto& w=*data.walter;
+                    if(w.contains("saved_coeff")){w.status="historical";w.model="ProPho-compat";w.present.insert({"status","model"});}
+                    if(w.contains("saved_idx")) {
+                        for(const auto& [key,v]:w.saved_idx)w.selections[key]=v.empty()?std::nullopt:Reference(v.front(),refs[key=="as_for_int"?"as_data":key]);
+                        w.saved_idx.clear();w.present.erase("saved_idx");w.include("selections");
+                    }
                 }
-                if (data["walter"].is_object()) data["walter"]["status"] = "historical";
-                if (data["walter"]["dist"].is_array()) for (auto &result : data["walter"]["dist"]) result["status"] = "historical";
+                if(data.plot_browser_settings)for(auto& [key,v]:*data.plot_browser_settings) {
+                    std::vector<ImportExtensionValue> resolved;
+                    if(v && !v->empty())if(const auto* indices=std::get_if<ImportExtensionValue::Array>(&v->front().value))
+                        for(const auto& index:*indices) {
+                            const auto id=Reference(index,refs[key=="dlcp_cv"?"dl_data":key]);
+                            resolved.push_back(id?ImportExtensionValue{*id}:ImportExtensionValue{});
+                        }
+                    v=std::move(resolved);
+                }
+                if(data.defects)for(auto& defect:*data.defects) {
+                    defect.points.clear();
+                    for(const auto& pair:defect.ft_points) {
+                        if(!pair || pair->size()<2)throw std::runtime_error("Invalid historical point.");
+                        HistoricalPoint point;point.temperature_K=(*pair)[0];point.frequency_Hz=(*pair)[1];point.origin="historical";
+                        point.present={"temperature_K","frequency_Hz","origin","measurement_id","row_id","reference_status"};
+                        const auto index=defect.points.size();const auto prefix="ft_points/"+std::to_string(index)+"/";
+                        if(std::isnan(*point.temperature_K) && !defect.arrayMarkers.contains(prefix+"0"))point.temperature_K.reset();
+                        if(std::isnan(*point.frequency_Hz) && !defect.arrayMarkers.contains(prefix+"1"))point.frequency_Hz.reset();
+                        std::vector<std::pair<pl::Id,pl::Id>> matches;
+                        for(const auto& measurement:draft.measurements) {
+                            const auto& meta=measurement.metadata;
+                            if(measurement.sample_id!=sampleIds[si] || meta.kind!="FrequencySweep" || meta.temperature_K!=point.temperature_K)continue;
+                            const auto& freq=std::get<std::vector<double>>(std::get<pl::Column>(draft.engine->object(measurement.columns.at(0)).data).values);
+                            const auto& rows=std::get<pl::Worksheet>(draft.engine->object(measurement.id).data).rows;
+                            for(std::size_t i=0;i<freq.size();++i)if(freq[i]==point.frequency_Hz)matches.emplace_back(measurement.id,rows[i]);
+                        }
+                        if(matches.size()==1){point.measurement_id=matches[0].first;point.row_id=matches[0].second;}
+                        point.reference_status=matches.size()==1?"resolved":"unresolved";
+                        // Keep the original integer spelling of legacy temperature/frequency tokens.
+                        if(defect.integerFields.contains("ft_points/"+std::to_string(index)+"/0"))point.integerFields.insert("temperature_K");
+                        if(defect.integerFields.contains("ft_points/"+std::to_string(index)+"/1"))point.integerFields.insert("frequency_Hz");
+                        auto retain=[&](const char* coordinate,const char* key,auto& value) {
+                            if(const auto marker=defect.arrayMarkers.find(prefix+coordinate);marker!=defect.arrayMarkers.end()) {
+                                value.reset();point.arrayMarkers.emplace(key,marker->second);
+                            }
+                        };
+                        retain("0","temperature_K",point.temperature_K);retain("1","frequency_Hz",point.frequency_Hz);
+                        defect.points.push_back(std::move(point));
+                    }
+                    defect.ft_points.clear();defect.present.erase("ft_points");defect.include("points");
+                    std::erase_if(defect.arrayMarkers,[](const auto& entry){return entry.first.starts_with("ft_points/");});
+                }
+                if(data.walter) {data.walter->status="historical";data.walter->include("status");}
                 draft.historical.push_back(std::move(h));
             }
-            auto origin = preview.metadata; origin.erase("historical");
+            auto origin=preview.metadata;origin.historical.clear();origin.present.erase("historical");
             draft.imports.push_back(std::move(origin));
             Validate(draft);
             after = draft;
@@ -139,44 +172,19 @@ namespace SST::Prototypes::CapLab
         Project &target;
         // Existing engine operations belong to an instance, so retain it across Undo/Redo.
         Project before, after;
-        static Json Reference(const Json &index, const std::vector<pl::Id> &ids)
-        {
-            if (!index.is_number_integer()) return nullptr;
-            const auto i = index.get<long long>();
-            return i >= 0 && static_cast<std::size_t>(i) < ids.size() ? Json(ids[i]) : Json(nullptr);
+        static std::optional<pl::Id> Reference(const ImportExtensionValue& index,const std::vector<pl::Id>& ids) {
+            return std::visit([&](const auto& i)->std::optional<pl::Id> {
+                using T=std::decay_t<decltype(i)>;
+                if constexpr(std::is_same_v<T,std::int64_t> || std::is_same_v<T,std::uint64_t>)
+                    if(i>=0 && static_cast<std::uint64_t>(i)<ids.size())return ids[static_cast<std::size_t>(i)];
+                return {};
+            },index.value);
         }
-        static void Resolve(Json &value, std::map<std::string,std::vector<pl::Id>> &refs)
-        {
-            if (value.is_array()) { for (auto &v : value) Resolve(v,refs); return; }
-            if (!value.is_object()) return;
-            if ((value.contains("E_w") && value.contains("N_T")) || value.contains("saved_coeff"))
-            { value["status"] = "historical"; value["model"] = "ProPho-compat"; }
-            for (const auto &[key,collection] : {std::pair{"dl_idx","dl_data"},std::pair{"as_idx","as_data"}})
-                if (value.contains(key))
-                {
-                    value["measurement_id"] = Reference(value.at(key),refs[collection]);
-                    if (value["measurement_id"].is_null()) value["input_status"] = "missing_input";
-                    value.erase(key);
-                }
-            if (value.contains("saved_idx"))
-            {
-                Json selections = Json::object();
-                for (const auto &[key,v] : value.at("saved_idx").items())
-                {
-                    const std::string collection = key == "as_for_int" ? "as_data" : key;
-                    selections[key] = v.is_array() && !v.empty() ? Reference(v.at(0),refs[collection]) : Json(nullptr);
-                }
-                value["selections"] = selections; value.erase("saved_idx");
-            }
-            if (value.contains("plot_browser_settings") && value["plot_browser_settings"].is_object())
-                for (auto &[key,v] : value["plot_browser_settings"].items())
-                {
-                    Json ids = Json::array();
-                    if (v.is_array() && !v.empty() && v.at(0).is_array())
-                        for (const auto &i : v.at(0)) ids.push_back(Reference(i,refs[key == "dlcp_cv" ? "dl_data" : key]));
-                    v = ids;
-                }
-            for (auto &[key,v] : value.items()) Resolve(v,refs);
+        template<class T> static void Resolve(T& value,const char* key,ImportExtensionValue& index,const std::vector<pl::Id>& ids) {
+            if(!value.contains(key))return;
+            value.measurement_id=Reference(index,ids);value.include("measurement_id");
+            if(!value.measurement_id){value.input_status="missing_input";value.include("input_status");}
+            index={};value.present.erase(key);
         }
     };
 }

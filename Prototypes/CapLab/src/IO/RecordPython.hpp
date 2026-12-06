@@ -8,6 +8,11 @@
 
 namespace SST::Prototypes::CapLab::Python {
 namespace nb = nanobind;
+inline bool HistoricalNonfinitePython(nb::handle value) {
+    if(!nb::isinstance<nb::dict>(value))return false;
+    const auto dict=nb::borrow<nb::dict>(value);
+    return dict.contains("value") && dict["value"].is_none() && dict.contains("reason") && nb::cast<std::string>(dict["reason"])=="historical_nonfinite";
+}
 inline nb::object ExtensionPython(const ImportExtensionValue& value) {
     return std::visit([](const auto& v)->nb::object {
         using T=std::decay_t<decltype(v)>;
@@ -64,22 +69,37 @@ template<class T> nb::object RecordPython(const T& value) {
     else if constexpr(requires {std::variant_size<T>::value;})return std::visit([](const auto& v){return RecordPython(v);},value);
     else return nb::cast(value);
 }
+template<class T> void RememberPythonArray(nb::handle input,const T& value,const std::string& path,RecordFields& record,const std::string& markerPath) {
+    if constexpr(std::is_same_v<T,AnalysisNumbers>) {if(value)RememberPythonArray(input,*value,path,record,markerPath);}
+    else if constexpr(std::is_same_v<T,std::vector<double>> || std::is_same_v<T,std::vector<AnalysisNumbers>>) {
+        if(nb::isinstance<nb::ndarray<nb::ro>>(input))return;
+        auto sequence=nb::borrow<nb::object>(input);
+        for(std::size_t i=0;i<value.size();++i) {
+            auto item=sequence[i];
+            if(nb::isinstance<nb::int_>(item) && !nb::isinstance<nb::bool_>(item))record.integerFields.insert(path+"/"+std::to_string(i));
+            else if(nb::isinstance<nb::dict>(item))record.arrayMarkers.emplace(markerPath+"/"+std::to_string(i),ExtensionFromPython(item));
+            else if(nb::isinstance<nb::list>(item) || nb::isinstance<nb::tuple>(item))RememberPythonArray(item,value[i],path+"/"+std::to_string(i),record,markerPath+"/"+std::to_string(i));
+        }
+    }
+}
 template<class T> void ReadPythonField(nb::handle value,T& out) {
     out=T{};
     if constexpr(std::is_same_v<T,AnalysisNumbers>) {
+        if(value.is_none()){out.reset();return;}
         auto values=std::make_shared<std::vector<double>>();
         if(nb::isinstance<nb::ndarray<nb::ro>>(value)) {
             const auto array=nb::cast<Array>(value);values->assign(array.data(),array.data()+array.size());
         } else for(auto v:nb::borrow<nb::iterable>(value)) {
             if(nb::isinstance<nb::bool_>(v))throw std::invalid_argument("Boolean analysis value.");
-            values->push_back(v.is_none()?std::numeric_limits<double>::quiet_NaN():nb::cast<double>(v));
+            const bool marker=HistoricalNonfinitePython(v);
+            values->push_back(v.is_none() || marker?std::numeric_limits<double>::quiet_NaN():nb::cast<double>(v));
         }
         for(double v:*values)if(std::isinf(v))throw std::invalid_argument("Infinite analysis value.");
         out=std::move(values);
     } else if constexpr(std::is_same_v<T,std::variant<AnalysisNumbers,std::vector<AnalysisNumbers>>>) {
         auto sequence=nb::borrow<nb::object>(value);
         bool nested=false;
-        if(nb::len(sequence)) {auto first=sequence[nb::int_(0)];nested=nb::isinstance<nb::list>(first) || nb::isinstance<nb::tuple>(first) || (nb::isinstance<nb::ndarray<nb::ro>>(first) && nb::cast<nb::ndarray<nb::ro>>(first).ndim()>0);}
+        if(nb::len(sequence)) {auto first=sequence[std::size_t(0)];nested=nb::isinstance<nb::list>(first) || nb::isinstance<nb::tuple>(first) || (nb::isinstance<nb::ndarray<nb::ro>>(first) && nb::cast<nb::ndarray<nb::ro>>(first).ndim()>0);}
         if(nested){std::vector<AnalysisNumbers> v;ReadPythonField(value,v);out=std::move(v);}
         else {AnalysisNumbers v;ReadPythonField(value,v);out=std::move(v);}
     } else if constexpr(std::is_same_v<T,std::variant<std::string,AnalysisDiagnostic>>) {
@@ -87,7 +107,13 @@ template<class T> void ReadPythonField(nb::handle value,T& out) {
     } else if constexpr(std::is_base_of_v<RecordFields,T>) {
         if(!nb::isinstance<nb::dict>(value))throw std::invalid_argument("Expected record dictionary.");
         auto dict=nb::cast<nb::dict>(value.attr("copy")());
-        out.fields([&](const char* key,auto& field){if(dict.contains(key)){try {ReadPythonField(dict[key],field);} catch(const std::exception& e){throw std::invalid_argument(std::string(key)+": "+e.what());}out.include(key);if(nb::isinstance<nb::int_>(dict[key]) && !nb::isinstance<nb::bool_>(dict[key]))out.integerFields.insert(key);dict.attr("pop")(key);}});
+        out.fields([&](const char* key,auto& field){if(dict.contains(key)){
+            if constexpr(std::is_same_v<T,HistoricalPoint> && std::is_same_v<std::decay_t<decltype(field)>,std::optional<double>>) {
+                if(HistoricalNonfinitePython(dict[key])) {
+                    field.reset();out.include(key);out.arrayMarkers.emplace(key,ExtensionFromPython(dict[key]));dict.attr("pop")(key);return;
+                }
+            }
+            try {ReadPythonField(dict[key],field);} catch(const std::exception& e){throw std::invalid_argument(std::string(key)+": "+e.what());}out.include(key);RememberPythonArray(dict[key],field,key,out,RecordFields::MarkerKey(key));if(nb::isinstance<nb::int_>(dict[key]) && !nb::isinstance<nb::bool_>(dict[key]))out.integerFields.insert(key);dict.attr("pop")(key);}});
         for(const auto& [key,item]:dict)out.extensions.emplace(nb::cast<std::string>(key),ExtensionFromPython(item));
     } else if constexpr(requires {typename T::element_type;}) {
         if(value.is_none()){out.reset();return;}

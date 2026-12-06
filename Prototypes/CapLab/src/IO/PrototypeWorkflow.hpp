@@ -13,6 +13,7 @@
 #include "IO/LabASImporter.hpp"
 #include "Storage/ImportDiff.hpp"
 #include "Storage/ImportGroups.hpp"
+#include "Storage/DataExportResult.hpp"
 #include <sst/plotlab/GraphSnapshot.hpp>
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 namespace SST::Prototypes::CapLab
@@ -30,7 +31,7 @@ namespace SST::Prototypes::CapLab
         Operation operation;
         Project input;
         Path path;
-        Json preview;
+        DataExportResult exportResult;
         ImportSourceDiff sourceDiff;
         std::optional<ImportData> imported;
         std::vector<Path> sources;
@@ -115,7 +116,7 @@ namespace SST::Prototypes::CapLab
         PreviewGeneration cvGeneration;
         std::optional<sst::ui::plot::PlotViewState> plotView;
         bool analysisQueued = false;
-        Json exportResult;
+        DataExportResult exportResult;
         GraphExportResult graphExport;
         std::optional<Project> analysisDraft;
         std::uint64_t analysisRevision = 0;

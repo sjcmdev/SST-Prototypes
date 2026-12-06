@@ -39,7 +39,7 @@ def analyze_walter_data(m, options, xd_measurement, cancelled, progress):
         lo, hi = _range(options, 'integration_range_eV', w['saved_integration_range'])
         integral = kernel.walter_integral_values(np.asarray(energy, dtype=float), np.asarray(density, dtype=float), lo, hi, True)
         result['spectra'] = [dict(energy_eV=energy, density_cm3_eV=density,
-            quality=['valid' if v is not None else 'historical_nonfinite' for v in density],
+            quality=['valid' if v is not None and math.isfinite(v) else 'historical_nonfinite' for v in density],
             integral=integral, saved_selection=w.get('selections', w.get('saved_idx')),
             measurement_id=spectrum.get('measurement_id'), saved_range_eV=w['saved_integration_range'])]
         result['diagnostics'].append('Historical slice replay only; full ProPho spectrum reconstruction unsupported')

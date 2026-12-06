@@ -57,7 +57,7 @@ namespace SST::Prototypes::CapLab
                     }
                     const bool deferred=sampleOnly && operation!=Operation::Reimport && (parserOptions.profile.value_or("")=="propho_json" || source.path.extension().Utf8()==".json");
                     ImportData value;
-                    if(deferred) {value.bundle=true;value.metadata={{"source",source.path.Utf8()},{"historical",Json::array()},{"raw_preview",content.substr(0,4096)}};}
+                    if(deferred) {value.bundle=true;value.metadata.source=source.path.Utf8();value.metadata.raw_preview=content.substr(0,4096);value.metadata.present={"source","historical","raw_preview"};}
                     else value=importer->preview(content,source.path,decimal,parserOptions,context);
                     value.recipe=measurementProfile;
                     if(value.bundle)for(auto& sample:value.samples)for(auto& m:sample.measurements)PrepareImportMetadata(m,measurementProfile);
@@ -113,9 +113,9 @@ namespace SST::Prototypes::CapLab
             std::vector<AnalysisMeasurementData> measurements,pointInputs;
             if (analysisOptions.at("type")=="WalterSaved") {
                 bool found=false;
-                for (const auto &h : p.historical) if (h.at("sample_id")==analysisOptions.at("sample_id")) {
+                for (const auto &h : p.historical) if (h.sample_id==analysisOptions.at("sample_id").get<pl::Id>()) {
                     if (found) throw std::runtime_error("Ambiguous historical Walter record");
-                    options.historical=SampleMetadataFromJson(h);options.include("historical"); found=true;
+                    options.historical=h;options.include("historical"); found=true;
                 }
                 if (!found) throw std::runtime_error("Missing historical Walter record");
             } else if (analysisOptions.at("type")=="Walter") {
@@ -215,7 +215,7 @@ namespace SST::Prototypes::CapLab
         {
             const auto format=path.Native().extension().string();
             if (format==".csv" || format==".xlsx") {
-                preview=ExportData(input,path,context);
+                exportResult=ExportData(input,path,context);
             } else {
             if (format.empty() || !sst::ui::plot::IsGraphExportFormat(format.substr(1))) throw std::runtime_error("Choose CSV, XLSX or a supported graph image format.");
             if (!snapshot && snapshots.empty()) throw std::runtime_error("No current graph snapshot.");
@@ -452,7 +452,7 @@ namespace SST::Prototypes::CapLab
         else if (job->status == JobStatus::Completed)
         {
             status = "Completed.";
-            if (pending->operation == Operation::Export) {status = "Exported."; exportResult=std::move(pending->preview); graphExport=std::move(pending->graphExport);}
+            if (pending->operation == Operation::Export) {status = "Exported."; exportResult=std::move(pending->exportResult); graphExport=std::move(pending->graphExport);}
             else if ((pending->cvSettings && !cvGeneration.IsCurrent(pendingCVGeneration)) || document.revision != pendingRevision ||
                 ((pending->cvSettings || pending->analysisOptions.value("preview",false)) && document.selectionRevision!=pendingSelectionRevision) ||
                 (pending->operation==Operation::Preview && !previewGeneration.IsCurrent(pendingGeneration))) status = "Stale revision: result discarded.";

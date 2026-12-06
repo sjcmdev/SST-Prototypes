@@ -245,3 +245,123 @@ def test_legacy_null_smoothing_and_constant_source_survive_native_analysis():
     assert settings['constants']['source'] == 'legacy calibration'
     assert session.analysis(session.analysis_ids[-1]).values['settings']['constants']['source'] == 'legacy calibration'
     assert native.Session.from_dict(saved).to_dict() == saved
+
+
+def test_export_receives_shared_native_arrays_and_typed_provenance(tmp_path, monkeypatch):
+    import caplab.exporter as exporter
+    session = native.Session()
+    assert session.execute(dict(operation='import', path=str(FIXTURE.parent / 'cf_100K_7.dat'),
+                                options=dict(profile='lab_as_cp_rp', temperature_K=100.))).ok
+    mid = session.to_dict()['measurements'][0]['id']
+    assert session.execute(dict(operation='analyze', settings=dict(type='AS', measurement_id=mid))).ok
+    measurement = session.measurement(mid)
+    analysis = session.analysis(session.analysis_ids[-1])
+    original = exporter.export_data
+    observed = []
+
+    def capture(data, *args, **kwargs):
+        measured = data['measurement_data'][0]
+        assert np.shares_memory(measured['columns'][0], measurement.columns[0])
+        assert np.shares_memory(data['analyses'][0]['D_F'], analysis.values['D_F'])
+        assert not measured['columns'][0].flags.writeable
+        assert isinstance(data['measurements'][0]['metadata']['source_columns'][0], np.ndarray)
+        assert np.shares_memory(data['analyses'][0]['inputs'][0]['source_columns'][0],
+                                data['measurements'][0]['metadata']['source_columns'][0])
+        assert isinstance(measured['parser_options'], dict)
+        observed.append(data)
+        return original(data, *args, **kwargs)
+
+    monkeypatch.setattr(exporter, 'export_data', capture)
+    result = session.execute(dict(operation='export', path=str(tmp_path / 'native.csv')))
+    assert result.ok, result.details
+    assert observed and (tmp_path / 'native.results.csv').is_file()
+    assert result.details['export']['result_rows'] > 0
+
+
+def test_import_binding_keeps_parser_dictionaries_and_unknown_sample_metadata(tmp_path, monkeypatch):
+    import caplab
+    import copy
+    path = tmp_path / 'bundle.json'
+    path.write_text(json.dumps(dict(samples=[dict(name='typed', area=None, as_data=[dict(
+        freq=[100., 1000., 10000.], Cp=[3e-9, 2e-9, 1e-9], Rp=[1e6, 1e6, 1e6], temp_K=100.)], dl_data=[],
+                                                  defects=[], walter={})])))
+    original = caplab.preview_data
+    observed = []
+
+    def capture(*args, **kwargs):
+        assert isinstance(args[5], dict)
+        data = original(*args, **kwargs)
+        data['samples'][0]['metadata']['large_owner_id'] = 2**64 - 1
+        data['samples'][0]['future_sample_tag'] = dict(flag=True)
+        data['samples'][0]['measurements'][0]['parser_options'] = dict(
+            profile='lab_as_cp_rp', temperature_K=None, future_option=dict(owner='keep'),
+            custom_variables=[dict(name='lab', source='stem', token_index=0,
+                                   substring_start=0, substring_length=-1)])
+        observed.append((data, copy.deepcopy(data)))
+        return data
+
+    monkeypatch.setattr(caplab, 'preview_data', capture)
+    session = native.Session()
+    result = session.execute(dict(operation='import', path=str(path), options=dict(profile='propho_json')))
+    assert result.ok, result.details
+    sample = session.to_dict()['samples'][0]
+    assert sample['metadata']['large_owner_id'] == 2**64 - 1
+    assert sample['future_sample_tag'] == dict(flag=True)
+    assert observed and all(a == b for a, b in observed)
+    assert session.to_dict()['measurements'][0]['metadata']['parser_options'] == observed[0][0]['samples'][0]['measurements'][0]['parser_options']
+    mid = session.to_dict()['measurements'][0]['id']
+    raw = session.measurement(mid).metadata['historical_source']['record']['freq']
+    assert isinstance(raw, np.ndarray) and not raw.flags.writeable
+    assert np.shares_memory(raw, session.measurement(mid).metadata['historical_source']['record']['freq'])
+
+
+def test_export_retains_historical_nonfinite_provenance(tmp_path):
+    import csv
+    source = tmp_path / 'raw-project.json'
+    source.write_text(json.dumps(dict(samples=[dict(name='raw', area=None, as_data=[dict(
+        freq=[100., 1000., 10000.], Cp=[3e-9, 2e-9, 1e-9], Rp=[1e6, 1e6, 1e6], temp_K=100.)],
+        dl_data=[], defects=[], walter={})])))
+    imported = native.Session()
+    result = imported.execute(dict(operation='import', path=str(source), options=dict(profile='propho_json')))
+    assert result.ok, result.details
+    project = imported.to_dict()
+    marker = dict(value=None, reason='historical_nonfinite')
+    project['historical'] = [dict(sample_id=project['samples'][0]['id'], status='historical', data=dict(
+        walter=dict(dist_for_integration=dict(E_w=[1., 2.], N_T=[3., marker]))))]
+    raw = project['measurements'][0]['metadata']['historical_source']['record']
+    raw['freq'] = [1., marker]
+    raw['1/C^2'] = [marker, 4.]
+    session = native.Session.from_dict(project)
+    path = tmp_path / 'historical.csv'
+    result = session.execute(dict(operation='export', path=str(path)))
+    assert result.ok, result.details
+    with path.open(newline='', encoding='utf-8') as stream:
+        rows = dict(list(csv.reader(stream))[1:])
+    prefix = '/historical/0/data/walter/dist_for_integration/N_T/1/'
+    assert json.loads(rows[prefix + 'reason']) == 'historical_nonfinite'
+    assert json.loads(rows[prefix + 'value']) is None
+    for prefix in ('/measurement_data/0/historical_source/record/1~1C^2/0/',
+                   '/measurements/0/metadata/historical_source/record/1~1C^2/0/'):
+        assert json.loads(rows[prefix + 'reason']) == 'historical_nonfinite'
+        assert json.loads(rows[prefix + 'value']) is None
+
+
+def test_large_analysis_lists_survive_native_read_and_legacy_snapshot(tmp_path):
+    n = 1024
+    frequencies = np.arange(100., 100. + n)
+    capacitance = 1e-9 + 1e-12 * np.sin(np.arange(n) * .001)
+    source = tmp_path / 'large-as.json'
+    source.write_text(json.dumps(dict(samples=[dict(name='large', area=None, as_data=[dict(
+        freq=frequencies.tolist(), Cp=capacitance.tolist(), Rp=[1e5] * n, temp_K=100.)],
+        dl_data=[], defects=[], walter={})])))
+    session = native.Session()
+    result = session.execute(dict(operation='import', path=str(source), options=dict(profile='propho_json')))
+    assert result.ok, result.details
+    mid = session.to_dict()['measurements'][0]['id']
+    result = session.execute(dict(operation='analyze', settings=dict(type='AS', measurement_id=mid)))
+    assert result.ok, result.details
+    snapshot = session.to_dict()
+    saved = snapshot['analyses'][-1]
+    assert len(saved['D_F']) == n
+    np.testing.assert_array_equal(saved['frequency_Hz'], frequencies)
+    assert session.to_dict() == snapshot

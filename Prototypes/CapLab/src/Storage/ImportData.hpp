@@ -33,7 +33,7 @@ struct ImportedSample {
 struct ImportData {
     ImportData() = default;
     ImportData(nlohmann::json);
-    nlohmann::json metadata;
+    ImportProvenance metadata;
     std::vector<ImportedSample> samples;
     ImportedMeasurement measurement;
     bool bundle = false, fullyValidated = true;
@@ -87,7 +87,7 @@ inline ImportData ImportDataFromJson(nlohmann::json value) {
             for(auto& m:s.at("measurements"))sample.measurements.push_back(ImportMeasurementFromJson(std::move(m)));
             result.samples.push_back(std::move(sample));
         }
-        value.erase("samples");result.metadata=std::move(value);
+        value.erase("samples");ReadRecordField(value,result.metadata);
     } else {result.measurement=ImportMeasurementFromJson(std::move(value));}
     return result;
 }
@@ -103,7 +103,7 @@ inline nlohmann::json ImportMeasurementJson(const ImportedMeasurement& value) {
     return result;
 }
 inline nlohmann::json ImportDataJson(const ImportData& value) {
-    auto result=value.bundle?value.metadata:ImportMeasurementJson(value.measurement);
+    auto result=value.bundle?RecordFieldJson(value.metadata):ImportMeasurementJson(value.measurement);
     if(value.recipe!=sst::plotlab::ImportRecipe{})result["shared_profile"]=sst::plotlab::edges::importRecipeJson(value.recipe);
     if(!value.path.empty()) {
         result["prepared_source"]={{"path",value.path},{"fingerprint",value.fingerprint}};
