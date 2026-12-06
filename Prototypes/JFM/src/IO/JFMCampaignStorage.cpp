@@ -113,10 +113,11 @@ Result<Ref<const JFMMonteCarloResult>> ReadJFMCampaignSamples(const JFMRunRecord
         if(run.status==JFMRunStatus::Completed && run.input && next!=run.input->settings.monteCarloSamples)
             throw std::runtime_error("Completed Run has incomplete sample coverage.");
         static std::mutex mutex;
-        static std::map<std::string,WeakRef<const JFMMonteCarloResult>> cache;
+        static std::map<std::pair<std::string,std::string>,WeakRef<const JFMMonteCarloResult>> cache;
         std::scoped_lock lock(mutex);
         std::erase_if(cache,[](const auto& entry){return entry.second.expired();});
-        auto& cached=cache[key];if(auto result=cached.lock())return result;
+        const auto unit=run.input?JFMCampaignCurrentUnit(run.input->characteristic):run.summary.objective.currentUnit;
+        auto& cached=cache[{unit,key}];if(auto result=cached.lock())return result;
         JFMMonteCarloResult combined;
         for(const auto& c:chunks) {
             auto loaded=ReadJFMCampaignChunk(c);if(!loaded)return loaded.Error();
@@ -134,6 +135,7 @@ Result<Ref<const JFMMonteCarloResult>> ReadJFMCampaignSamples(const JFMRunRecord
                 combined.samples.insert(combined.samples.end(),std::make_move_iterator(loaded->samples.begin()),std::make_move_iterator(loaded->samples.end()));
             }
         }
+        combined.currentUnit=unit;
         combined.uncertainty=CalculateJFMUncertainty(combined);
         Ref<const JFMMonteCarloResult> result=CreateRef<const JFMMonteCarloResult>(std::move(combined));cached=result;return result;
     }catch(const std::exception& e){return MakeOperationError(ErrorCategory::IO,e.what(),"JFM campaign","jfm.campaign.samples");}

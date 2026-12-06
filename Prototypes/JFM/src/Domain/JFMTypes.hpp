@@ -265,6 +265,7 @@ namespace SST::Prototypes::JFM
 		std::optional<std::uint64_t> firstSampleId; // Present only in campaign chunk schema jfm.mc.3.
 		int noiseRecipeVersion = 2; // HDF5 without a version uses the historical v1 recipe.
 		std::vector<double> noiseAmplitude;
+        std::string currentUnit; // Runtime metadata comes from the objective/project manifest, not numeric HDF5 datasets.
 	};
 
 	struct JFMMonteCarloBundleRecord

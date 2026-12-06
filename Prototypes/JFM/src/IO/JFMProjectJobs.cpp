@@ -235,7 +235,7 @@ namespace SST::Prototypes::JFM
             const bool binary=FileSystem::Exists(file.Native());
             if (binary || FileSystem::Exists((directory/Path("parameters.tsv")).Native())) {
                 auto loaded=binary ? ReadJFMMonteCarloHdf5(file) : ReadJFMMonteCarloTsv(directory);
-                if (loaded) { samples.push_back({info.id,CreateRef<const JFMMonteCarloResult>(std::move(*loaded))}); info.monteCarlo->sampleSaveStatus="saved"; }
+                if (loaded) { loaded->currentUnit=info.monteCarlo->objective.currentUnit; samples.push_back({info.id,CreateRef<const JFMMonteCarloResult>(std::move(*loaded))}); info.monteCarlo->sampleSaveStatus="saved"; }
                 else { info.monteCarlo->sampleSaveStatus="failed"; info.monteCarlo->sampleSaveError=loaded.Error().technicalDetails; }
                 info.monteCarlo->outputPath=directory;
             } else if (info.monteCarlo->sampleSaveStatus=="saved" || info.monteCarlo->sampleSaveStatus=="pending") {

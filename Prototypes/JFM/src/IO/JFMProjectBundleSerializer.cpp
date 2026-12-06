@@ -727,6 +727,7 @@ namespace SST::Prototypes::JFM
                 if (result) {
                     result->freeParameterCount = ReadOr<int>(files, "free_parameter_count", result->freeParameterCount);
                     result->confidenceAvailable = ReadOr<bool>(files, "confidence_available", info.monteCarlo ? info.monteCarlo->noisePercent > 0.0 : result->confidenceAvailable);
+                    result->currentUnit=info.monteCarlo?info.monteCarlo->objective.currentUnit:std::string{};
                     result->uncertainty=CalculateJFMUncertainty(*result);
                     snapshot.monteCarloResults.push_back(JFMMonteCarloBundleRecord{id, CreateRef<const JFMMonteCarloResult>(std::move(result).Value())});
                 }

@@ -2,6 +2,7 @@
 #include <nlohmann/json.hpp>
 #include <memory>
 #include "IO/JFMPlotExport.hpp"
+#include "IO/JFMCampaignJobs.hpp"
 #include <filesystem>
 #include "Domain/JFMTypes.hpp"
 #include "App/JFMUserSettings.hpp"
@@ -24,7 +25,8 @@ namespace SST::Prototypes::JFM
     };
     Result<JFMHeadlessFitResult> RunJFMTypedFit(JFMCharacteristicRecord record, const JFMFitMonteCarloSettings& settings,
         const Path& outputDirectory = {}, const Path& exportDirectory = {});
-    // JSON adapters are private to the Python boundary and its contract tests.
+    // Explicit legacy/interchange codecs; embedded Python calls the typed functions directly.
+    Result<JFMCampaignResponse> RunJFMTypedCampaign(JFMCampaignRequest request);
     nlohmann::json RunJFMFitRequest(const nlohmann::json &request);
     nlohmann::json RunJFMCampaignRequest(const nlohmann::json &request);
     void ConfigureJFMCampaignServices(Ref<JFMWorkspaceStore> store, Path pythonRoot, Path outputRoot);

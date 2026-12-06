@@ -560,6 +560,7 @@ namespace SST::Prototypes::JFM
         if (settings.monteCarloSamples > sampleLimit)
             return MakeError("Monte Carlo parameter results exceed the 64 MiB memory budget; reduce the sample count to at most " + std::to_string(sampleLimit) + ".");
         output.state.objective = ObjectiveSummary(source, characteristic);
+        output.result.currentUnit = output.state.objective.currentUnit;
         output.result.confidenceAvailable = settings.monteCarloNoisePercent > 0.0 || source.objective.sigma_abs > 0;
         output.result.voltage = source.voltage;
 		output.result.idealCurrent = EvaluateCurve(*model, output.result.voltage, *characteristic.info.temperatureK, fitValues);
