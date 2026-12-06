@@ -328,6 +328,23 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         for(auto id:{a,b})IM_CHECK_EQ(std::get<pl::Column>(doc.project->object(id).data).comments,*settings.comments);
         FocusSheet(ctx,*f);ObjectCapture(ctx,"PST-03-reopen.png");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
+    add("WIN-01_TileVerticalOwnerState",false,[f](ImGuiTestContext* ctx) {
+        const auto fixture=std::filesystem::path(__FILE__).parent_path()/"fixtures/window-owner";
+        f->session->document->Open(fixture/"project.plotlab");
+        f->session->RefreshWindows();ctx->Yield(6);
+        WorkspaceTestAccess::PreserveLayout(*f->panel);
+        GuiTests::RunOnMainThread(ctx,[&]{ImGui::LoadIniSettingsFromDisk((fixture/"layout.ini").string().c_str());});
+        ctx->Yield(8);
+        auto* explorer=UiWindow("Project Explorer");IM_CHECK(explorer!=nullptr);
+        const auto dock=explorer->DockId;
+        ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(6);
+        IM_CHECK_EQ(explorer->DockId,dock);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+        ObjectCapture(ctx,"WIN-01-tile-vertical-dark.png");
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);
+        ObjectCapture(ctx,"WIN-01-tile-vertical-light.png");ImGui::GetStyle()=style;
+    });
+
     add("SEL-01_TwoBooksThreeSheets",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;
         const auto book=p.object(f->sheet).parent,otherBook=doc.Create(p.root(),1,"Second book");

@@ -16,8 +16,7 @@ namespace SST
     struct ImGuiLayout;
     struct WindowSnapshot
     {
-        struct DockNode { std::uint32_t id,parent,children[2]; int flags,axis; float x,y,width,height,refX,refY; };
-        std::vector<DockNode> dockTree;
+        Ref<const ImGuiLayout> arrangement;
         struct Item { Entry entry; WindowState state; };
         std::vector<Item> items;
         bool locked = false;
@@ -117,7 +116,12 @@ namespace SST
         bool m_BuildZonesRequested = false;
         std::optional<WindowAction> m_ArrangeRequested;
         std::string m_LoadBuiltinRequested;
-        std::vector<WindowSnapshot::DockNode> m_RestoreDockTree;
+        Ref<const ImGuiLayout> m_RestoreArrangement;
+        std::vector<WindowRequest> m_LayoutRequests;
+        std::uint32_t m_LayoutHook = 0;
+        bool m_ApplyingLayout = false;
+        Ref<const ImGuiLayout> CaptureArrangement() const;
+        void CollapseDockSubtree(std::uint32_t root, const std::vector<Ref<EditorWindow>>& windows);
         std::array<std::uint32_t, 4> m_ZoneNodes{};
         std::array<bool, 3> m_ZonePinned{true, true, true};
         std::array<bool, 3> m_ZoneCollapsed{};
@@ -125,6 +129,7 @@ namespace SST
         WindowId m_SlideOut = 0;
         std::map<WindowId, DockZone> m_AutoHidden;
         Result<void> ArrangeDocuments(WindowAction action);
+        Result<void> ArrangeDockedWindows(WindowAction action, const std::vector<Ref<EditorWindow>>& windows, std::uint32_t region);
         std::optional<WindowRequest> m_PendingClose;
         WindowId m_RenameId = 0;
         WindowId m_RenameOpenId = 0;

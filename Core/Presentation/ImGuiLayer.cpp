@@ -364,6 +364,14 @@ namespace SST
 		ImPlot::CreateContext();
 		ImPlot3D::CreateContext();
 		ImGuiIO &io = ImGui::GetIO();
+		io.ConfigErrorRecovery = true;
+		io.ConfigErrorRecoveryEnableDebugLog = true;
+#if !defined(DS_DEBUG) && !defined(SST_GUI_TESTS)
+		io.ConfigErrorRecoveryEnableAssert = false;
+#endif
+		GImGui->ErrorCallback = [](ImGuiContext*, void*, const char* message) {
+			DS_LOG_ERROR("Recoverable ImGui error: {}", message);
+		};
 		io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 		io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
 		io.ConfigWindowsResizeFromEdges = true;

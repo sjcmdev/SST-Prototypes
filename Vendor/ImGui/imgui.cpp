@@ -18197,7 +18197,15 @@ void ImGui::DockContextBuildAddWindowsToNodes(ImGuiContext* ctx, ImGuiID root_id
             continue;
 
         ImGuiDockNode* node = DockContextFindNodeByID(ctx, window->DockId);
-        IM_ASSERT(node != NULL);   // This should have been called after DockContextBuildNodesFromSettings()
+        if (node == NULL)
+        {
+            // SST: an orphaned DockId can safely recover as a floating window, keeping its content.
+            IM_ASSERT_USER_ERROR(node != NULL, "DockId refers to a removed dock node; window restored as floating");
+            SetWindowDock(window, 0, ImGuiCond_Always);
+            if (ImGuiWindowSettings* settings = FindWindowSettingsByWindow(window))
+                settings->DockId = 0;
+            continue;
+        }
         if (root_id == 0 || DockNodeGetRootNode(node)->ID == root_id)
             DockNodeAddWindow(node, window, true);
     }
