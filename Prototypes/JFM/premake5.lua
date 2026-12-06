@@ -11,6 +11,13 @@ if jfmCudaAvailable then
     filter { "files:**.cu" }
         buildmessage "NVCC: %{file.relpath}"
         buildoutputs { "$(IntDir)%{file.basename}.obj" }
+        buildinputs {
+            jfmSolverRoot .. "/solver/lm_core.hpp",
+            jfmSolverRoot .. "/solver/lm_shared_math.hpp",
+            _SST_ROOT .. "/../SST-Libraries/SST-Math/include/sst/math/detail/jfm_scalar_math.hpp",
+            _SST_ROOT .. "/../SST-Libraries/SST-Physics/include/sst/physics/detail/jfm_diode_kernel.hpp",
+            _SST_ROOT .. "/../SST-Libraries/SST-Physics/include/sst/physics/constants.hpp"
+        }
 
     filter { "files:**.cu", "configurations:Debug" }
         buildcommands {
