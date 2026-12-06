@@ -66,7 +66,7 @@ namespace SST::Prototypes::PlotLab
             {"export_data", "Export worksheet data...", "File"}, {"image_map", "Import calibrated image...", "File"},
             {"undo", "Undo", "Edit", "Ctrl+Z"}, {"redo", "Redo", "Edit", "Ctrl+Y"},
             {"copy_format", "Copy Format", "Edit", "Ctrl+Shift+C"}, {"paste_format", "Paste Format (all)", "Edit", "Ctrl+Shift+V"},
-            {"cut", "Cut", "Edit", "Ctrl+X"}, {"copy", "Copy", "Edit", "Ctrl+C"}, {"paste", "Paste", "Edit", "Ctrl+V"}, {"clear", "Delete", "Edit", "Delete"},
+            {"cut", "Cut", "Edit", "Ctrl+X"}, {"copy", "Copy", "Edit", "Ctrl+C"}, {"paste", "Paste", "Edit", "Ctrl+V"}, {"paste_special", "Paste Special...", "Column"}, {"clear", "Delete", "Edit", "Delete"},
             {"explorer", "Project Explorer", "View"}, {"object_manager", "Object Manager", "View"}, {"plot_toolbar", "2D Graphs Toolbar", "View"},
             {"python_console", "Python Console", "View"}, {"python_script", "Python Script", "View"}, {"python_history", "History as Python", "View"},
             {"add_layer", "Add Layer", "Graph"}, {"map", "Heatmap / 3D gallery...", "Plot"}, {"templates", "Graph templates / batch...", "Graph"},
@@ -411,6 +411,7 @@ namespace SST::Prototypes::PlotLab
         contentsRows.clear();contentsSelection.clear();moveDialog=viewDialog=contentsFocused=false;noteGestures.clear();
         rename = remove = metadata = exportGraph = operationsSheet = contextColumn = copySource = copyDestination = 0;
         metadataColumns.clear();removeColumns.clear();copyColumns.clear();
+        pasteSpecialOpen=false;columnPaste={};pastePreview.clear();pasteError.clear();
         targetGraph = sheetChoice = xChoice = errorChoice = 0;
         graphDialog = false;
         pendingColumnPlot.reset();
@@ -849,6 +850,7 @@ namespace SST::Prototypes::PlotLab
         }
         else if (action == "copy") CopySelection(sheet);
         else if (action == "paste") PasteSelection(sheet, ImGui::GetClipboardText());
+        else if (action == "paste_special") BeginPasteSpecial();
         else if (action == "clear") {
             const auto& selection = sheetViews[sheet];
             if (selection.row && p.selection().worksheet != sheet) throw std::invalid_argument("Selection belongs to another worksheet.");
@@ -1065,6 +1067,8 @@ namespace SST::Prototypes::PlotLab
     void WorkspacePanel::CopySelection(pl::Id sheet)
     {
         const auto& p = *state->document->project; const auto& v = sheetViews[sheet];
+        const auto& selected=p.selectedColumns();
+        state->document->columnClipboard=p.copyColumns(selected.empty()?std::vector<pl::Id>(v.columns.begin(),v.columns.end()):selected);
         const auto& rows = std::get<pl::Worksheet>(p.object(sheet).data).rows;
         std::string text;
         bool firstRow = true;
@@ -1267,6 +1271,7 @@ namespace SST::Prototypes::PlotLab
             CopySelection(sheet);if(action==A::Cut)doc.ClearCells(sheet,selected,view.row?p.selection().rows:std::vector<pl::Id>{});return;
         }
         if(action==A::Paste){PasteSelection(sheet,ImGui::GetClipboardText());return;}
+        if(action==A::PasteSpecial){BeginPasteSpecial();return;}
         if(action==A::Clear){doc.ClearCells(sheet,selected);return;}
         if(action==A::Delete){remove=selected.front();removeColumns=selected;return;}
         if(action==A::CopyTo){copySource=sheet;copyColumns=selected;copyDestination=0;return;}
@@ -1304,7 +1309,7 @@ namespace SST::Prototypes::PlotLab
         bool left=false,right=false,unselected=false;
         for(auto id:columns){if(selected.contains(id))left|=unselected;else unselected=true;}
         unselected=false;for(auto it=columns.rbegin();it!=columns.rend();++it){if(selected.contains(*it))right|=unselected;else unselected=true;}
-        const auto choice=sst::ui::worksheet::ColumnMenu({true,true,true,left,right});
+        const auto choice=sst::ui::worksheet::ColumnMenu({true,true,true,left,right,true});
         if(choice.action!=sst::ui::worksheet::ColumnAction::None)Attempt([&]{ColumnAction(sheet,choice);});
         if(ImGui::BeginMenu("Header rows")){HeaderMenu(sheet);ImGui::EndMenu();}
     }
@@ -2323,6 +2328,7 @@ namespace SST::Prototypes::PlotLab
         auto &doc = *state->document;
         const auto dialogProject = doc.project;
         auto &p = *dialogProject;
+        PasteSpecialControls();
         if(insertSheet && !Exists(p,insertSheet,2))insertSheet=0;
         const char* insertTitle=insertRows?"Add rows":"Add columns";
         if(insertSheet && !ImGui::IsPopupOpen(insertTitle)) ImGui::OpenPopup(insertTitle);

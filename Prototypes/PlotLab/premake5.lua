@@ -166,7 +166,7 @@ project "PlotLabTests"
     files { _SST_ROOT .. "/Prototypes/PlotLab/src/FolderImport.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/ImportWorkflow.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/ImportPanel.cpp",
         _SST_ROOT .. "/Prototypes/PlotLab/src/PlotLabDocument.cpp",
         _SST_ROOT .. "/Prototypes/PlotLab/src/PlotPythonHistory.cpp",
-        _SST_ROOT .. "/Prototypes/PlotLab/src/WorksheetRuntime.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/WorksheetPythonUi.cpp",
+        _SST_ROOT .. "/Prototypes/PlotLab/src/WorksheetRuntime.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/WorksheetPythonUi.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/ColumnPasteUi.cpp",
             _SST_ROOT .. "/Prototypes/PlotLab/src/PlotLabWorkspace.cpp", _SST_ROOT .. "/Prototypes/PlotLab/src/FolderContents.cpp", _SST_ROOT .. "/Vendor/ImGui/misc/cpp/imgui_stdlib.cpp" }
 for _, target in ipairs { "PlotLab", "PlotLabTests" } do
     project(target)

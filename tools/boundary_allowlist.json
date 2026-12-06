@@ -9067,8 +9067,8 @@
             "file": "Prototypes/PlotLab/python/tests/plotshould_headless.py",
             "rule": "python-json",
             "line": 129,
-            "code": "assert json.loads(project.read_text())['version']==15",
-            "sha256": "0667fb3c09121f2b5743c1ca0658620099ae9bf80c5a71ac44609a1f2dd51203",
+            "code": "assert json.loads(project.read_text())['version']==16",
+            "sha256": "c78a8355c7bfb2d99b1c50a749b3ea21abc621ddadde2af05845b9d4fa8ce72b",
             "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
         },
         {

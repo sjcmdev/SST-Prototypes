@@ -216,7 +216,7 @@ namespace SST::Prototypes::PlotLab
             project->unsubscribe(*this);
         }
         undo->Clear();
-        project = std::move(next);
+        project = std::move(next);columnClipboard.reset();
         project->setBeforeFormulaRunner([](const std::string& script,const pl::Project::FormulaInputs& data) {
 #if DS_PYTHON_CAPI_AVAILABLE
             if(!PythonInterpreter::IsRuntimeInitialized()) throw std::runtime_error("Embedded Python is unavailable");
@@ -791,6 +791,8 @@ namespace SST::Prototypes::PlotLab
                 const auto result=WaitPython(SubmitPython(std::move(python)));if(!result.ok)throw std::runtime_error(result.error);return;
             }
             auto& f=values->formula;f.variables.clear();f.scriptInputs.clear();
+            const auto& previous=std::get<pl::Column>(project->object(values->column).data).formula;
+            if(f.scriptBindings.empty() && previous)f.scriptBindings=previous->scriptBindings;
             if(!f.beforeScript.empty()) {
 #if DS_PYTHON_CAPI_AVAILABLE
                 if(!PythonInterpreter::IsRuntimeInitialized())throw std::invalid_argument("Embedded Python is unavailable");
@@ -798,10 +800,12 @@ namespace SST::Prototypes::PlotLab
                 auto validator=nanobind::module_::import_("sst_plotlab.formula_script");
                 f.variables=nanobind::cast<std::vector<std::string>>(validator.attr("declared")(f.beforeScript));
                 f.scriptInputs=nanobind::cast<std::vector<pl::Id>>(validator.attr("inputs")(f.beforeScript));
+                std::erase_if(f.scriptBindings,[&](const auto& binding){return std::find(f.scriptInputs.begin(),f.scriptInputs.end(),binding.first)==f.scriptInputs.end();});
+                for(auto& id:f.scriptInputs)if(const auto binding=f.scriptBindings.find(id);binding!=f.scriptBindings.end())id=binding->second;
 #else
                 throw std::invalid_argument("Embedded Python is unavailable");
 #endif
-            }
+            } else f.scriptBindings.clear();
         }
         Execute(project->worksheetEdit(request));
         if(const auto* values=std::get_if<pl::SetColumnValues>(&request))RecordPython("project.by_id("+std::to_string(values->column)+").set_values("+PythonString(values->formula.expression)+", mode='origin')");

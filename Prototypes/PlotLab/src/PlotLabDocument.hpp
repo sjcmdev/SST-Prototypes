@@ -114,6 +114,7 @@ namespace SST::Prototypes::PlotLab
         void Execute(pl::Operation, std::uint64_t gesture = 0, pl::Id layer = 0, bool undoable = true, std::function<void()> changed = {});
         void EditPlot(pl::Id layer, const plot::PlotEdit&, std::function<void()> changed = {});
         void WorksheetCommand(pl::WorksheetEdit);
+        std::shared_ptr<const pl::ColumnClipboard> columnClipboard;
         DataResult WorksheetCommand(pl::DataRequest, bool wait = true);
         DataResult DataStatus();
         DataResult TagCommand(pl::TagEdit, bool wait = true);

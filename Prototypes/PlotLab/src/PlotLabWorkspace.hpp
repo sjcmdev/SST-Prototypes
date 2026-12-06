@@ -243,6 +243,12 @@ namespace SST::Prototypes::PlotLab
         void HeaderMenu(pl::Id);
         void MaskSelection(pl::Id, bool);
         void FillSelection(pl::Id, bool);
+        bool pasteSpecialOpen = false;
+        pl::PasteSpecial columnPaste;
+        std::uint64_t pastePreviewRevision = ~std::uint64_t{};
+        std::string pastePreview, pasteError;
+        void BeginPasteSpecial();
+        void PasteSpecialControls();
         void CopySelection(pl::Id);
         void PasteSelection(pl::Id, const char*);
         void PlotSelection(pl::Id, plot::SeriesKind);

@@ -1213,3 +1213,20 @@ TEST_F(WorksheetUi, SharedColumnSelectionRoleMenuToolbarAndNativePython) {
     ASSERT_TRUE(result.ok)<<result.error;
     for(auto id:p.selectedColumns())EXPECT_EQ(std::get<pl::Column>(p.object(id).data).role,pl::Role::Label);
 }
+
+TEST_F(WorksheetUi, PasteSpecialBeforeFormulaBindingsSurviveEditorApply) {
+    EnsureWorksheetPython();auto& p=*doc->project;
+    pl::Formula source;source.expression="scale*i";source.beforeScript="scale = mean(col("+std::to_string(columns[0]) + "))";
+    doc->WorksheetCommand(pl::SetColumnValues{columns[1],source});p.recompute().wait();
+    const auto target=doc->Create(p.object(sheet).parent,2,"Paste target");doc->GrowRows(target,5);
+    const auto x=doc->AddColumn(target),y=doc->AddColumn(target);doc->SetValues(x,std::vector<double>(5,10));
+    pl::ColumnPasteFields fields{true,false,false,false,false,false,false};
+    doc->WorksheetCommand(pl::PasteSpecial{p.copyColumns({columns[1]}),{y},fields});p.recompute().wait();
+    const auto first=[&]{return std::get<std::vector<double>>(std::get<pl::Column>(p.object(y).data).values()).front();};EXPECT_EQ(first(),10);
+    source.expression="scale*i+1";doc->WorksheetCommand(pl::SetColumnValues{y,source});p.recompute().wait();EXPECT_EQ(first(),11);
+    const auto& formula=*std::get<pl::Column>(p.object(y).data).formula;
+    EXPECT_EQ(formula.scriptInputs,(std::vector<pl::Id>{x}));EXPECT_EQ(formula.scriptBindings.at(columns[0]),x);
+    ASSERT_TRUE(undo->Undo());p.recompute().wait();EXPECT_EQ(first(),10);
+    source.beforeScript.clear();source.expression="i";doc->WorksheetCommand(pl::SetColumnValues{y,source});p.recompute().wait();EXPECT_EQ(first(),1);
+    EXPECT_TRUE(std::get<pl::Column>(p.object(y).data).formula->scriptBindings.empty());
+}

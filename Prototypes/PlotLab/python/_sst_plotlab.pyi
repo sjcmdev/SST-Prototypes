@@ -145,7 +145,22 @@ class ColumnMapping:
     label: int | None
     z: int | None
 
+class ColumnClipboard:
+    size: int
+
+class ColumnPasteFields:
+    def __init__(self) -> None: ...
+    formula: bool
+    comments: bool
+    units: bool
+    long_name: bool
+    set_as: bool
+    display_format: bool
+    values: bool
+
 class WorksheetSession:
+    def copy_columns(self, columns: list[int]) -> ColumnClipboard: ...
+    def paste_special(self, clipboard: ColumnClipboard, columns: list[int], fields: ColumnPasteFields, keep_source_links: bool = False) -> None: ...
     selected_columns: list[int]
     def select_columns(self, columns: list[int], add: bool = False) -> None: ...
     def set_column_roles(self, columns: list[int], role: ColumnRole) -> None: ...

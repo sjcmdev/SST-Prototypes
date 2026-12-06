@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     sheet: Sheet
 
 def __getattr__(name):
-    if name in {"ColumnRole", "BatchPreview", "BatchPreviewSeries", "BatchPlotOptions", "BatchPlotInput", "BatchPlotPlan", "BatchPlotStatus", "BatchItemStage", "ReaderStatus", "ReaderPoint", "ReaderReadout", "TagComparison", "TagFilter", "SavedTagView", "FolderItemKind", "FolderItem"}:
+    if name in {"ColumnClipboard", "ColumnPasteFields", "ColumnRole", "BatchPreview", "BatchPreviewSeries", "BatchPlotOptions", "BatchPlotInput", "BatchPlotPlan", "BatchPlotStatus", "BatchItemStage", "ReaderStatus", "ReaderPoint", "ReaderReadout", "TagComparison", "TagFilter", "SavedTagView", "FolderItemKind", "FolderItem"}:
         import _sst_plotlab
         return getattr(_sst_plotlab, name)
     if name == "plot":
@@ -32,7 +32,7 @@ from .worksheet import PlotLabError
 
 __all__ = ["export_graph", "project", "books", "sheets", "sheet", "graphs", "plot",
            "Graph", "Layer", "Curve", "Axis", "Legend", "GraphRange", "PlotLabError",
-           "ReaderStatus", "ReaderPoint", "ReaderReadout", "ColumnRole"]
+           "ReaderStatus", "ReaderPoint", "ReaderReadout", "ColumnRole", "ColumnClipboard", "ColumnPasteFields"]
 
 
 class WorksheetSession:

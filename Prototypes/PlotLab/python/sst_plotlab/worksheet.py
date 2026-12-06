@@ -89,6 +89,23 @@ class Project:
             ids.append(column.id)
         return ids
 
+    def copy_columns(self, columns=None):
+        ids = list(self._native.selected_columns) if columns is None else self._column_ids(columns)
+        return self._native.copy_columns(ids)
+
+    def paste_special(self, clipboard, columns=None, *, formula=True, comments=True, units=True,
+                      long_name=True, set_as=True, display_format=True, values=False, keep_source_links=False):
+        from _sst_plotlab import ColumnPasteFields
+        fields = ColumnPasteFields()
+        fields.formula, fields.comments, fields.units = formula, comments, units
+        fields.long_name, fields.set_as, fields.display_format = long_name, set_as, display_format
+        fields.values = values
+        ids = list(self._native.selected_columns) if columns is None else self._column_ids(columns)
+        try:
+            self._native.paste_special(clipboard, ids, fields, keep_source_links)
+        except (ValueError, IndexError, RuntimeError) as error:
+            raise PlotLabError(str(error), "plot.column.paste") from error
+
     def set_as(self, role, columns=None):
         from _sst_plotlab import ColumnRole
         roles = {"None": ColumnRole.None_, "X": ColumnRole.X, "Y": ColumnRole.Y,
@@ -208,7 +225,10 @@ class Project:
 
     def by_id(self, id):
         """Resolve a stable ID (also used by History as Python)."""
-        return self._wrap(id)
+        token = f"id:{id}"
+        bound = self._bindings.get(token, id)
+        self._references[token] = bound
+        return self._wrap(bound)
 
     def _wrap(self, id):
         from .graphs import Graph, Layer, Curve

@@ -55,8 +55,12 @@ struct WorkspaceTestAccess {
     static const auto& ContentsSelection(const WorkspacePanel& panel) {return panel.contentsSelection;}
     static const auto& ContentsRows(const WorkspacePanel& panel) {return panel.contentsRows;}
     static void Columns(WorkspacePanel& panel,pl::Id sheet,const std::vector<pl::Id>& columns) {panel.sheetViews[sheet].columns={columns.begin(),columns.end()};panel.state->document->project->selectColumns(columns);}
+    static void PasteSpecial(WorkspacePanel& panel){panel.BeginPasteSpecial();}
+    static void Copy(WorkspacePanel& panel,pl::Id sheet){panel.CopySelection(sheet);}
+    static const auto& PasteError(const WorkspacePanel& panel){return panel.pasteError;}
+    static const auto& PasteRequest(const WorkspacePanel& panel){return panel.columnPaste;}
     static void ClearDialogs(WorkspacePanel& panel) {
-        panel.pendingColumnPlot.reset();
+        panel.pendingColumnPlot.reset();panel.pasteSpecialOpen=false;panel.columnPaste={};
         panel.tagPanel.reset();
         panel.metadata=panel.remove=panel.copySource=panel.operationsSheet=0;
         panel.valuesDialog=false;panel.insertSheet=0;
@@ -276,6 +280,54 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         };
     };
 
+    add("PST-01_FieldMaskComments",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        pl::ColumnSettings settings;settings.column=f->columns[1];settings.comments="Calibration checked at 300 K";settings.units="A";settings.longName="Photocurrent";
+        doc.WorksheetCommand(settings);doc.WorksheetCommand(pl::HeaderVisibility{f->sheet,"Comments",false});
+        WorkspaceTestAccess::Copy(*f->panel,f->sheet);const auto target=doc.AddColumn(f->sheet);doc.SetValues(target,std::vector<double>{10,20,30,40});
+        WorkspaceTestAccess::Select(*f->panel,f->sheet,target);ctx->Yield(3);
+        ctx->MenuClick("//##MainMenuBar/Column/Paste Special...");ctx->Yield(3);
+        IM_CHECK(!WorkspaceTestAccess::PasteRequest(*f->panel).fields.values);
+        for(const char* label:{"Formula","Units","Long Name","Set As","Display format"})ctx->ItemClick(Item(ctx,label));ctx->Yield(3);
+        IM_CHECK(WorkspaceTestAccess::PasteError(*f->panel).empty());
+        ObjectCapture(ctx,"PST-01-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"PST-01-light.png");ImGui::GetStyle()=style;
+        const auto depth=doc.undo->GetUndoDepth();ctx->ItemClick(Item(ctx,"Apply"));ctx->Yield(3);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        const auto& column=std::get<pl::Column>(p.object(target).data);IM_CHECK_EQ(column.comments,*settings.comments);IM_CHECK(column.units.empty());IM_CHECK(column.longName.empty());
+        IM_CHECK_EQ(std::get<std::vector<double>>(column.values())[0],10);
+        IM_CHECK(std::get<pl::Worksheet>(p.object(f->sheet).data).hiddenHeaders==std::vector<std::string>{"Comments"});IM_CHECK(doc.undo->Undo());
+        IM_CHECK(std::get<pl::Column>(p.object(target).data).comments.empty());IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("PST-02_RebindCycleMissing",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;pl::Formula formula;formula.expression="col(A)*2";
+        doc.WorksheetCommand(pl::SetColumnValues{f->columns[1],formula});p.recompute().wait();WorkspaceTestAccess::Copy(*f->panel,f->sheet);
+        const auto sheet=doc.Create(p.object(f->sheet).parent,2,"Counterpart sheet");doc.GrowRows(sheet,4);const auto x=doc.AddColumn(sheet),y=doc.AddColumn(sheet);
+        doc.SetValues(x,std::vector<double>{10,20,30,40});doc.SetValues(y,std::vector<double>{1,1,1,1});doc.Rename(x,"Local X");
+        f->session->Show(sheet);ctx->Yield(4);WorkspaceTestAccess::Select(*f->panel,sheet,y);WorkspaceTestAccess::PasteSpecial(*f->panel);ctx->Yield(3);
+        IM_CHECK(WorkspaceTestAccess::PasteError(*f->panel).empty());IM_CHECK(UiText(ctx).find("Local X")!=std::string::npos);
+        ObjectCapture(ctx,"PST-02-rebind-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"PST-02-rebind-light.png");ImGui::GetStyle()=style;
+        ctx->ItemClick(Item(ctx,"Apply"));ctx->Yield(3);p.recompute().wait();IM_CHECK_EQ(std::get<pl::Column>(p.object(y).data).formula->bindings.at("col(A)"),x);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(2);WorkspaceTestAccess::Select(*f->panel,sheet,x);WorkspaceTestAccess::PasteSpecial(*f->panel);ctx->Yield(3);
+        const auto depth=doc.undo->GetUndoDepth(),revision=p.revision();IM_CHECK(WorkspaceTestAccess::PasteError(*f->panel).find("cycle")!=std::string::npos);
+        ObjectCapture(ctx,"PST-02-cycle.png");ctx->ItemClick(Item(ctx,"Keep source links"));ctx->Yield(3);IM_CHECK(WorkspaceTestAccess::PasteError(*f->panel).empty());
+        ctx->ItemClick(Item(ctx,"Apply"));ctx->Yield(3);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);IM_CHECK_GT(p.revision(),revision);
+        IM_CHECK_EQ(std::get<pl::Column>(p.object(x).data).formula->bindings.at("col(A)"),f->columns[0]);IM_CHECK(doc.undo->Undo());
+        const auto last=doc.AddColumn(f->sheet);doc.SetValues(last,std::vector<double>{1,2,3,4});formula.expression="col(C)";
+        doc.WorksheetCommand(pl::SetColumnValues{f->columns[1],formula});p.recompute().wait();WorkspaceTestAccess::Columns(*f->panel,f->sheet,{f->columns[1]});WorkspaceTestAccess::Copy(*f->panel,f->sheet);
+        WorkspaceTestAccess::Columns(*f->panel,sheet,{y});WorkspaceTestAccess::PasteSpecial(*f->panel);ctx->Yield(3);IM_CHECK(WorkspaceTestAccess::PasteError(*f->panel).find("Missing counterpart")!=std::string::npos);
+        ObjectCapture(ctx,"PST-02-missing.png");ctx->ItemClick(Item(ctx,"Cancel"));ctx->Yield(2);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("PST-03_OneToManyUndoReopen",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;pl::ColumnSettings settings;settings.column=f->columns[1];settings.comments="One command, two targets";settings.longName="Repeated signal";doc.WorksheetCommand(settings);
+        WorkspaceTestAccess::Copy(*f->panel,f->sheet);const auto a=doc.AddColumn(f->sheet),b=doc.AddColumn(f->sheet);
+        WorkspaceTestAccess::Columns(*f->panel,f->sheet,{b,a});WorkspaceTestAccess::PasteSpecial(*f->panel);ctx->Yield(3);
+        IM_CHECK(WorkspaceTestAccess::PasteError(*f->panel).empty());ObjectCapture(ctx,"PST-03-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"PST-03-light.png");ImGui::GetStyle()=style;
+        const auto depth=doc.undo->GetUndoDepth();ctx->ItemClick(Item(ctx,"Apply"));ctx->Yield(3);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        for(auto id:{a,b})IM_CHECK_EQ(std::get<pl::Column>(p.object(id).data).comments,*settings.comments);
+        IM_CHECK(doc.undo->Undo());for(auto id:{a,b})IM_CHECK(std::get<pl::Column>(p.object(id).data).comments.empty());IM_CHECK(doc.undo->Redo());
+        const auto path=GuiTests::EvidenceDirectory()/"paste-special.plotlab";doc.Save(path);doc.Open(path);f->session->RefreshWindows();ctx->Yield(4);
+        for(auto id:{a,b})IM_CHECK_EQ(std::get<pl::Column>(doc.project->object(id).data).comments,*settings.comments);
+        FocusSheet(ctx,*f);ObjectCapture(ctx,"PST-03-reopen.png");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("SEL-01_TwoBooksThreeSheets",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;
         const auto book=p.object(f->sheet).parent,otherBook=doc.Create(p.root(),1,"Second book");
