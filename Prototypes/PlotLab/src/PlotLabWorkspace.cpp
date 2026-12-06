@@ -1553,7 +1553,7 @@ namespace SST::Prototypes::PlotLab
             });
             if (ImGui::MenuItem("Unhide Columns")) Attempt([&]{ColumnAction(id,{sst::ui::worksheet::ColumnAction::Unhide});});
             if (ImGui::MenuItem("Add text column")) Attempt([&] { doc.AddColumn(id, true); });
-            if (ImGui::MenuItem("Recalculate")) (void)p.recompute();
+            if (ImGui::MenuItem("Recalculate")) Attempt([&]{doc.Recalculate();});
             if (ImGui::MenuItem("Data operations...")) operationsSheet = id;
             if (ImGui::BeginMenu("Header rows")) { HeaderMenu(id); ImGui::EndMenu(); }
             ImGui::EndPopup();
@@ -1641,7 +1641,11 @@ namespace SST::Prototypes::PlotLab
                         ImGui::SetNextItemWidth(-1);
                         const bool formulaHeader = label == "F(x)" && !parameter;
                         const bool pythonHeader=formulaHeader && col.formula && col.formula->language==pl::FormulaLanguage::Python;
-                        if(pythonHeader)PythonHeader(column);
+                        if(formulaHeader && col.producer) {
+                            ImGui::TextUnformatted(p.recomputeInfo(column).stale?"Manual: stale":"Manual: clean");
+                            if(ImGui::IsItemHovered())ImGui::SetTooltip("Double-click to edit linked analysis settings or Recalculate.");
+                        }
+                        else if(pythonHeader)PythonHeader(column);
                         else if (ImGui::InputText("##header", &text, ImGuiInputTextFlags_EnterReturnsTrue)) Attempt([&] {
                             if (formulaHeader) {
                                 if (text.empty()) { if (col.formula) doc.Execute(p.detach(column)); }
@@ -1662,7 +1666,7 @@ namespace SST::Prototypes::PlotLab
                             else update.comments = text;
                             doc.Execute(p.change("Column header", {std::move(o)}));
                         });
-                        if (formulaHeader && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) { EditColumn(column); valuesDialog = true; }
+                        if (formulaHeader && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {if(col.producer)doc.Workflow().panel.OpenLinked(column);else {EditColumn(column);valuesDialog = true;}}
                     }
                     ImGui::PopID();
                 }
@@ -2595,7 +2599,7 @@ namespace SST::Prototypes::PlotLab
                 if (ImGui::Button("OK") || sst::ui::widgets::DialogAcceptShortcut()) Attempt([&] { apply(); close(); });
                 ImGui::SameLine(); if (ImGui::Button("Apply")) Attempt(apply);
                 ImGui::SameLine(); if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) close();
-                ImGui::SameLine(); if (ImGui::Button("Recalculate now")) (void)p.recompute();
+                ImGui::SameLine(); if (ImGui::Button("Recalculate now")) Attempt([&]{doc.Recalculate();});
                 ImGui::SameLine();
                 ImGui::BeginDisabled(!std::get<pl::Column>(current->data).formula.has_value());
                 if (ImGui::Button("Detach formula")) Attempt([&] { doc.Execute(p.detach(metadata)); });

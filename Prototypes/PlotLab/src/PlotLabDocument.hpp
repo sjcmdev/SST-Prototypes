@@ -161,6 +161,10 @@ namespace SST::Prototypes::PlotLab
         void RecordPython(std::string);
         void GrowRows(pl::Id, std::size_t);
         void SetValues(pl::Id, pl::Values);
+        JobId Recalculate(bool wait = false);
+        void CancelRecalculation();
+        void UpdateDerived(pl::Id,const pl::AnalysisRecipe&,std::uint64_t gesture = 0);
+        pl::Id Derive(pl::AnalysisRecipe);
         void SetMasks(pl::Id, const std::vector<bool>&);
         pl::Id SaveScript(std::string name, std::string source, pl::Id id=0);
         void BeginPythonGroup(std::string);
@@ -214,7 +218,8 @@ namespace SST::Prototypes::PlotLab
         std::unique_ptr<PlotWorkflow> workflow;
         bool ownsDataJobs = false;
         Ref<IJob> dataWork;
-        JobId dataJob = 0;
+        JobId dataJob = 0, recomputeJob = 0;
+        pl::RecomputeJob recomputeWork;
         DataResult dataResult;
         bool pythonTrusted = true;
         std::uint64_t pythonSession=0;

@@ -11,7 +11,12 @@ class AnalysisPanel {
 public:
     explicit AnalysisPanel(AnalysisController& controller):controller(controller) {}
     void Draw();
-    void SetRecipe(pl::AnalysisRecipe value) {recipe=std::move(value);exactPending=false;++stateRevision;}
+    void OpenLinked(pl::Id output) {
+        const auto& col=std::get<pl::Column>(controller.document.project->object(output).data);
+        if(!col.producer)throw std::invalid_argument("Select a linked analysis output");
+        recipe=col.producer->recipe;linkedOutput=output;open=true;exactPending=false;++stateRevision;
+    }
+    void SetRecipe(pl::AnalysisRecipe value) {linkedOutput=0;recipe=std::move(value);exactPending=false;++stateRevision;}
     std::uint64_t StateRevision() const {return stateRevision;}
     void OpenBatch() {batchOpen=true;}
     void OpenGlobal() {
@@ -28,6 +33,8 @@ private:
     pl::AnalysisRecipe recipe;
     std::string message;
     bool exactPending=false;
+    pl::Id linkedOutput=0;
+    std::uint64_t settingsGesture=1ull<<48;
     std::uint64_t stateRevision=0;
     bool batchOpen=false,batchCurves=false,batchChecked=false,globalMode=false;
     std::uint64_t checkedProjectRevision=0,checkedSettingsRevision=0;

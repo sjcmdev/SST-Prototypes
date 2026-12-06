@@ -86,14 +86,31 @@ void AnalysisPanel::Draw() {
     ImGui::SetNextWindowSizeConstraints({std::min(900.f,display.x),std::min(500.f,display.y)},display);
     if(!ImGui::Begin("Scientific analysis",&open)) {ImGui::End();ImGui::PopID();return;}
     controller.Poll();bool changed=false;auto& project=*controller.document.project;
+    if(linkedOutput && !project.objects().contains(linkedOutput))linkedOutput=0;
     const float layoutWidth=ImGui::GetContentRegionAvail().x;
     if(!ImGui::BeginTable("Analysis layout",2,ImGuiTableFlags_Resizable|ImGuiTableFlags_SizingStretchProp)){ImGui::End();ImGui::PopID();return;}
     ImGui::TableSetupColumn("Settings",ImGuiTableColumnFlags_WidthStretch,static_cast<float>(recipe.settingsFraction));ImGui::TableSetupColumn("Preview",ImGuiTableColumnFlags_WidthStretch,static_cast<float>(1-recipe.settingsFraction));
     ImGui::TableNextRow();ImGui::TableNextColumn();const double fraction=std::clamp(double(ImGui::GetContentRegionAvail().x/layoutWidth),.1,.9);if(std::abs(fraction-recipe.settingsFraction)>.01){recipe.settingsFraction=fraction;++stateRevision;}ImGui::BeginChild("Analysis settings",{0,0});
+    if(w::BeginCombo("Linked output",linkedOutput?project.object(linkedOutput).name.c_str():"New analysis",0,"Edit a saved Manual operation; its output IDs stay unchanged.")) {
+        if(ImGui::Selectable("New analysis",!linkedOutput)){linkedOutput=0;++stateRevision;}
+        for(const auto& [id,o]:project.objects())if(const auto* col=std::get_if<pl::Column>(&o->data);col && col->producer)
+            for(const auto& out:col->producer->outputs)if(out.column==id && out.channel==pl::DerivedChannel::Values) {
+                ImGui::PushID(static_cast<int>(id));if(ImGui::Selectable(o->name.c_str(),linkedOutput==id))OpenLinked(id);ImGui::PopID();
+            }
+        w::EndCombo();
+    }
     auto picker=[&](const char* label,pl::Id& selected,bool sheet) {
         if(SourcePicker(project,label,selected,sheet?std::nullopt:std::optional<pl::Id>{recipe.worksheet})){changed=true;if(sheet || &selected!=&recipe.sigmaColumn)recipe.graphCurve=0;if(sheet)recipe.xColumn=recipe.yColumn=recipe.sigmaColumn=0;}
     };
-    picker("Worksheet",recipe.worksheet,true);picker("Physical X",recipe.xColumn,false);picker("Signal Y",recipe.yColumn,false);
+    ImGui::BeginDisabled(linkedOutput!=0);picker("Worksheet",recipe.worksheet,true);ImGui::EndDisabled();
+    picker("Physical X",recipe.xColumn,false);
+    if(linkedOutput) {
+        const auto saved=std::get<pl::Column>(project.object(linkedOutput).data).producer;
+        ImGui::BeginDisabled(recipe.xColumn==saved->recipe.xColumn);
+        if(ImGui::Button("Change X"))try {controller.document.UpdateDerived(linkedOutput,recipe);message.clear();}catch(const std::exception& e){message=e.what();}
+        ImGui::EndDisabled();if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Explicitly replace the saved X dependency after worksheet, row count and units validation.");
+    }
+    ImGui::BeginDisabled(linkedOutput!=0);picker("Signal Y",recipe.yColumn,false);
     const char* names[]={"Linear fit","Exponential + baseline","Gaussian + baseline","User model","Interpolate","Smoothing","Smoothing","Constant baseline","Linear baseline","Derivative dY/dX","Cumulative integral","Peak locations / FWHM","Extrapolate (linear endpoints)","Multi-peak fit","Polynomial fit","Sine fit","Cosine fit","Logarithmic fit","Power fit","Lorentzian fit","FFT","Taylor expansion of fitted function","Sigmoid (Boltzmann)"};
     const auto selected=static_cast<int>(recipe.settings.operation);
     if(w::BeginCombo("Operation",names[selected],0,"Choose an operation; its Method list contains only applicable methods.")) {
@@ -103,6 +120,7 @@ void AnalysisPanel::Draw() {
             }
         }w::EndCombo();
     }
+    ImGui::EndDisabled();
     auto units=[&](pl::Id id) {auto it=project.objects().find(id);return it!=project.objects().end() && std::holds_alternative<pl::Column>(it->second->data)?std::get<pl::Column>(it->second->data).units:std::string{};};
     if(recipe.settings.operation==pl::ScientificOperation::Taylor){int model=static_cast<int>(recipe.settings.taylorModel);if(w::BeginCombo("Fitted function",names[std::clamp(model,0,static_cast<int>(std::size(names))-1)])){for(int i=0;i<static_cast<int>(std::size(names));++i){const auto candidate=static_cast<pl::ScientificOperation>(i);if(!pl::isAnalysisFit(candidate) || candidate==pl::ScientificOperation::Taylor || candidate==pl::ScientificOperation::MultiPeakFit || candidate==pl::ScientificOperation::BoltzmannFit)continue;if(ImGui::Selectable(names[i],i==model)){recipe.settings.taylorModel=candidate;recipe.settings.parameters.clear();changed=true;}}w::EndCombo();}changed|=w::Int("Order",&recipe.settings.order,1,0,32,"Taylor order about x0, from the fitted built-in function.");changed|=w::Double("x0",&recipe.settings.x0,.01f,"%.8g","Expansion centre in X units.");}
     if((recipe.settings.operation==pl::ScientificOperation::PolynomialFit || (recipe.settings.operation==pl::ScientificOperation::Taylor && recipe.settings.taylorModel==pl::ScientificOperation::PolynomialFit)) && w::Int("Degree",&recipe.settings.degree,1,0,64,"Polynomial degree; coefficients a0 + a1 X + ... in ascending order.")){recipe.settings.parameters.clear();changed=true;}
@@ -191,12 +209,13 @@ void AnalysisPanel::Draw() {
             if(w::Int("Window [points]",&s.smoothingWindow,2,3,10001,"Odd number; local windows never cross masked or empty rows.")){if(s.smoothingWindow%2==0)++s.smoothingWindow;changed=true;}
         }
         if(s.method==pl::AnalysisMethod::LocalPolynomial)changed|=w::Int("Polynomial degree",&s.degree,1,0,3,"Centred/scaled least squares solved by Householder QR.");
-        if(smoothing){changed|=w::Checkbox("Use ln(X)",&s.logX,"Positive X only; output retains the original physical X.");changed|=w::Checkbox("Use ln(Y)",&s.logY,"Positive Y only; result is transformed back to Y units.");changed|=w::Checkbox("Difference column",&s.difference,"Original minus smoothed in Y units.");}
+        if(smoothing){changed|=w::Checkbox("Use ln(X)",&s.logX,"Positive X only; output retains the original physical X.");changed|=w::Checkbox("Use ln(Y)",&s.logY,"Positive Y only; result is transformed back to Y units.");ImGui::BeginDisabled(linkedOutput!=0);changed|=w::Checkbox("Difference column",&s.difference,"Original minus smoothed in Y units; create a new analysis to change the saved output columns.");ImGui::EndDisabled();}
         if(op==pl::ScientificOperation::Differentiate && s.method==pl::AnalysisMethod::LocalPolynomial)changed|=w::Int("Derivative order",&s.derivativeOrder,1,1,2);
         if(op==pl::ScientificOperation::Integrate) {
             int baseline=static_cast<int>(s.integralBaseline);if(w::Combo("Baseline",&baseline,"None\0Line between range ends\0")){s.integralBaseline=static_cast<pl::IntegralBaseline>(baseline);changed=true;}
             changed|=w::Checkbox("Absolute area",&s.absoluteArea,"Integrate |Y - baseline|, splitting intervals at zero crossings.");
-            picker("Y uncertainty",recipe.sigmaColumn,false);
+            ImGui::BeginDisabled(linkedOutput!=0);picker("Y uncertainty",recipe.sigmaColumn,false);ImGui::EndDisabled();
+            if(linkedOutput && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Create a new analysis to change its uncertainty input and output columns.");
             ImGui::TextWrapped("Independent point errors; a worksheet Y-error column is used automatically when no explicit column is selected.");
         }
         ImGui::EndDisabled();
@@ -227,7 +246,7 @@ void AnalysisPanel::Draw() {
             }
         }
     }
-    if(ImGui::CollapsingHeader("Numeric results destination")){
+    if(!linkedOutput && ImGui::CollapsingHeader("Numeric results destination")){
         if(!recipe.combinedFitReport)changed|=w::Checkbox("Curve and residual columns",&recipe.publishCurves,"Accept creates named X, Analysis and Residual columns. Off publishes scalar reports only.");
         const auto folder=project.objects().find(recipe.destinationFolder);const char* caption=folder==project.objects().end()?"Project root":folder->second->name.c_str();
         if(w::BeginCombo("Destination folder",caption)){if(ImGui::Selectable("Project root",!recipe.destinationFolder)){recipe.destinationFolder=0;changed=true;}for(const auto& [id,o]:project.objects())if(std::holds_alternative<pl::Folder>(o->data)){ImGui::PushID(static_cast<int>(id));if(ImGui::Selectable(o->name.c_str(),recipe.destinationFolder==id)){recipe.destinationFolder=id;changed=true;}ImGui::PopID();}w::EndCombo();}
@@ -247,32 +266,44 @@ void AnalysisPanel::Draw() {
         changed|=w::Double("Box X fraction",&d.boxX);changed|=w::Double("Box Y fraction",&d.boxY);
     }
     changed|=w::Checkbox("Exclude filtered rows",&recipe.excludeFiltered,"Exclude filtered rows as well as masked/nonfinite samples.");
-    if(w::Checkbox("Auto preview",&recipe.autoPreview,"Recalculate while editing; exact result replaces the coarse preview after release.")) {++stateRevision;if(recipe.autoPreview)changed=true;else exactPending=false;}
-    if(w::Checkbox("Show residuals",&recipe.showResiduals,"Show Y minus model in Y units; the fit report also contains sigma-normalized residuals."))++stateRevision;
+    if(!linkedOutput && w::Checkbox("Auto preview",&recipe.autoPreview,"Recalculate while editing; exact result replaces the coarse preview after release.")) {++stateRevision;if(recipe.autoPreview)changed=true;else exactPending=false;}
+    if(!linkedOutput && w::Checkbox("Show residuals",&recipe.showResiduals,"Show Y minus model in Y units; the fit report also contains sigma-normalized residuals."))++stateRevision;
     if(changed)++stateRevision;
-    if(changed && recipe.autoPreview) {exactPending=ImGui::IsAnyItemActive();Run(exactPending);}
+    if(changed && linkedOutput)try {
+        auto next=recipe;const auto saved=std::get<pl::Column>(project.object(linkedOutput).data).producer;
+        next.xColumn=saved->recipe.xColumn;
+        if(next.settings!=saved->recipe.settings || next.excludeFiltered!=saved->recipe.excludeFiltered)controller.document.UpdateDerived(linkedOutput,next,settingsGesture);
+    } catch(const std::exception& e){message=e.what();}
+    if(!ImGui::IsAnyItemActive())++settingsGesture;
+    if(linkedOutput)ImGui::TextUnformatted("Recalculation: Manual; last result stays visible until Recalculate.");
+    if(changed && !linkedOutput && recipe.autoPreview) {exactPending=ImGui::IsAnyItemActive();Run(exactPending);}
     if(exactPending && !ImGui::IsAnyItemActive()) {exactPending=false;Run(false);}
     ImGui::EndChild();ImGui::TableNextColumn();
     const bool valid=recipe.worksheet && recipe.xColumn && recipe.yColumn;
-    ImGui::BeginDisabled(!valid);if(ImGui::Button("Recalculate"))Run(false);ImGui::EndDisabled();
+    ImGui::BeginDisabled(!valid);if(ImGui::Button("Recalculate")){if(linkedOutput)try{controller.document.Recalculate();message.clear();}catch(const std::exception& e){message=e.what();}else Run(false);}ImGui::EndDisabled();
     if(!valid && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Choose a worksheet, physical X and signal Y first.");
-    ImGui::SameLine();const auto& status=controller.Status();const bool canAccept=status.stage==AnalysisStage::PreviewReady && status.exact;
+    ImGui::SameLine();const auto& status=controller.Status();const bool canAccept=!linkedOutput && status.stage==AnalysisStage::PreviewReady && status.exact;
     ImGui::BeginDisabled(!canAccept);if(ImGui::Button("Accept")) {try{controller.Accept();message.clear();}catch(const std::exception& e){message=e.what();}}ImGui::EndDisabled();
-    if(!canAccept && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Wait for an exact successful result. Preview is never saved.");
-    ImGui::SameLine();ImGui::BeginDisabled(status.stage!=AnalysisStage::Running);if(ImGui::Button("Cancel"))controller.Cancel();ImGui::EndDisabled();
+    if(!canAccept && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip(linkedOutput?"Use Recalculate to update the saved output columns.":"Wait for an exact successful result. Preview is never saved.");
+    ImGui::SameLine();ImGui::BeginDisabled(linkedOutput?project.recomputeInfo(linkedOutput).state!=pl::RecomputeState::Running:status.stage!=AnalysisStage::Running);if(ImGui::Button("Cancel")){if(linkedOutput)controller.document.CancelRecalculation();else controller.Cancel();}ImGui::EndDisabled();
     if(status.stage!=AnalysisStage::Running && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("No analysis job is running.");
     ImGui::SameLine();if(ImGui::Button("Batch..."))OpenBatch();
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Apply these versioned settings to explicitly mapped worksheets, with a per-input report and one Accept undo.");
-    ImGui::TextUnformatted(message.empty()?controller.Status().message.c_str():message.c_str());
+    if(linkedOutput) {
+        const auto& info=project.recomputeInfo(linkedOutput);const char* states[]={"Clean","Stale","Running","Failed","Blocked"};
+        ImGui::Text("Manual result: %s%s",states[static_cast<unsigned>(info.state)],info.stale?" (last values retained)":"");
+        if(!info.diagnostic.empty())ImGui::TextWrapped("%s",info.diagnostic.c_str());
+    }
+    ImGui::TextUnformatted(linkedOutput?message.c_str():message.empty()?controller.Status().message.c_str():message.c_str());
     if(status.stage==AnalysisStage::Running)ImGui::ProgressBar(status.progress,{0,ImGui::GetTextLineHeight()},"Analysis");
-    if(recipe.combinedFitReport)ImGui::TextWrapped("Accept destination: one result worksheet, one row per curve with parameters, standard errors and units.");else if(smoothing && recipe.settings.methodVersion==2)ImGui::TextWrapped("Accept destination: new column beside the source in the same worksheet; X, row IDs and masks retained.");else ImGui::TextWrapped("Accept destination: new analysis workbook / %s + Fit report (parameters +/- errors, chi-squared, R-squared, DoF).",recipe.publishCurves?"curve and residual columns":"scalar reports only");
+    if(linkedOutput)ImGui::TextUnformatted("Recalculate updates these columns. Ctrl+Z restores results.");else if(recipe.combinedFitReport)ImGui::TextWrapped("Accept destination: one result worksheet, one row per curve with parameters, standard errors and units.");else if(smoothing && recipe.settings.methodVersion==2)ImGui::TextWrapped("Accept destination: new column beside the source in the same worksheet; X, row IDs and masks retained.");else ImGui::TextWrapped("Accept destination: new analysis workbook / %s + Fit report (parameters +/- errors, chi-squared, R-squared, DoF).",recipe.publishCurves?"curve and residual columns":"scalar reports only");
     if(DrawPreview()) {
         ++stateRevision;
-        if(recipe.autoPreview){exactPending=ImGui::IsAnyItemActive();Run(exactPending);}
+        if(!linkedOutput && recipe.autoPreview){exactPending=ImGui::IsAnyItemActive();Run(exactPending);}
     }
     ImGui::BeginChild("Analysis reports",{0,0});
     if(pl::isAnalysisFit(recipe.settings.operation))AnalysisFitStatus(status);
-    if(status.preview && !status.preview->items.empty()) {
+    if(!linkedOutput && status.preview && !status.preview->items.empty()) {
         const auto& result=*status.preview->items.front().result;
         ImGui::Text("Used: %zu   Skipped: %zu",result.usedPoints,result.excludedPoints);
         ImGui::Text("Method: %s v%u",result.methodId.c_str(),result.methodVersion);
@@ -377,6 +408,18 @@ void AnalysisPanel::DrawGlobal() {
     ImGui::TextWrapped("%s",message.c_str());
 }
 bool AnalysisPanel::DrawPreview() {
+    if(linkedOutput) {
+        const auto& p=*controller.document.project;const auto& col=std::get<pl::Column>(p.object(linkedOutput).data);const auto node=col.producer;
+        pl::Id x=node->recipe.xColumn;for(const auto& out:node->outputs)if(out.channel==pl::DerivedChannel::X)x=out.column;
+        const auto& xc=std::get<pl::Column>(p.object(x).data);const auto& xv=std::get<std::vector<double>>(xc.values());const auto& yv=std::get<std::vector<double>>(col.values());
+        plot::PlotSpec spec;spec.x.label=p.object(x).name;spec.x.unit=xc.units;spec.y.label=p.object(linkedOutput).name;spec.y.unit=col.units;
+        plot::SeriesEntryView view;view.id=p.object(linkedOutput).name;view.data={xv.data(),yv.data(),std::min(xv.size(),yv.size())};
+        auto mask=pl::gridMask(p,p.object(linkedOutput).parent,std::span(&linkedOutput,1));if(!mask.empty())view.data.mask=mask.data();
+        previewView.dataChanged|=previewView.dataRevision!=p.revision();previewView.dataRevision=p.revision();
+        plot::PreviewMetrics metrics;metrics.interactive=true;
+        plot::RenderPlot("Linked result",spec,&view,1,previewView,metrics,{-1,std::max(120.f,ImGui::GetContentRegionAvail().y*.7f)});
+        return false;
+    }
     bool parametersChanged=false;
     const auto& status=controller.Status();std::vector<sst::ui::plot::SeriesEntryView> series;
     const bool changed=drawnPreview.lock()!=status.preview;

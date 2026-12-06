@@ -1,4 +1,5 @@
 #include "ColumnSelectionPython.hpp"
+#include "DerivedPython.hpp"
 #include "Core/ScientificRuntime/Python/PythonSource.hpp"
 #include "WorksheetPython.hpp"
 #include "ImportMetadataPython.hpp"
@@ -29,6 +30,10 @@ std::string PythonString(std::string_view value) {return SST::PythonSource::Stri
 
 namespace {
 using Objects=std::map<pl::Id,std::shared_ptr<const pl::Object>>;
+bool HasStaleAnalysis(const pl::Project& p) {
+    for(const auto& [id,o]:p.objects())if(const auto* col=std::get_if<pl::Column>(&o->data);col && col->producer && p.recomputeInfo(id).stale)return true;
+    return false;
+}
 struct FormulaView { const Objects* objects; pl::Id activeSheet; bool excludeMasked=false, excludeFiltered=false; pl::Project* snapshot=nullptr; };
 #if DS_PYTHON_CAPI_AVAILABLE
 namespace nb=nanobind;
@@ -574,7 +579,7 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
         .def("info",[](FormulaView& v,pl::Id id){return Info(*v.objects,id);})
         .def("ids",[](FormulaView& v,int type,pl::Id parent){return Ids(*v.objects,type,parent);})
         .def("values",[](FormulaView& v,pl::Id id)->nb::object {
-            if(v.snapshot && std::get<pl::Column>(v.objects->at(id)->data).formula){nb::gil_scoped_release release;v.snapshot->recompute().wait();}
+            if(v.snapshot && !HasStaleAnalysis(*v.snapshot) && std::get<pl::Column>(v.objects->at(id)->data).formula){nb::gil_scoped_release release;v.snapshot->recompute().wait();}
             const auto& o=*v.objects->at(id);const auto& c=std::get<pl::Column>(o.data);
             if((!v.excludeMasked && !v.excludeFiltered) || c.values().index()!=0)return Values(*v.objects,id);
             const auto& sheet=std::get<pl::Worksheet>(v.objects->at(o.parent)->data);
@@ -590,13 +595,14 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
         .def_ro("ok",&PythonResult::ok).def_ro("running",&PythonResult::running).def_ro("output",&PythonResult::output).def_ro("error",&PythonResult::error).def_ro("line",&PythonResult::line).def_ro("row",&PythonResult::row).def_ro("preview",&PythonResult::preview)
         .def_prop_ro("error_code",[](const PythonResult& r){const char* codes[]={"","execution","cancelled","timeout","conflict"};return codes[static_cast<unsigned>(r.errorCode)];});
     BindColumnSelectionPython(module,cls);
+    BindDerivedPython(module,cls);
     cls.def_rw("active_sheet",&Document::activeSheet)
         .def_prop_ro("project_id",[](Document& d){return d.project->id();})
         .def_prop_ro("trusted",&Document::PythonTrusted).def("trust",&Document::TrustPython)
         .def("info",[](Document& d,pl::Id id){return Info(d.project->objects(),id);})
         .def("ids",[](Document& d,int type,pl::Id parent){return Ids(d.project->objects(),type,parent);})
         .def("values",[](Document& d,pl::Id id){
-            if(d.PythonTrusted() && std::get<pl::Column>(d.project->object(id).data).formula){nb::gil_scoped_release release;d.project->recompute().wait();}
+            if(d.PythonTrusted() && !HasStaleAnalysis(*d.project) && std::get<pl::Column>(d.project->object(id).data).formula){nb::gil_scoped_release release;d.project->recompute().wait();}
             else d.project->pollRecompute();return Values(d.project->objects(),id);
         })
         .def("rows",[](Document& d,pl::Id id){return Rows(d.project->objects(),id);})
@@ -636,7 +642,7 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
             if(mode=="origin"){d.SetColumnValues(id,std::move(f));return PythonResult{false,true};}
             if(mode!="python")throw std::invalid_argument("Formula mode must be python or origin");PythonRequest r;r.action=PythonAction::Formula;r.source=source;r.column=id;r.worksheet=d.project->object(id).parent;r.formula=std::move(f);auto result=d.WaitPython(d.SubmitPython(std::move(r)));if(!result.ok)throw std::runtime_error(result.error);return result;
         })
-        .def("recompute",[](Document& d){nb::gil_scoped_release release;d.project->recompute().wait();})
+        .def("recompute",[](Document& d){nb::gil_scoped_release release;d.Recalculate(true);})
         .def("complete",[](Document& d,const std::string& source,pl::Id sheet,bool console){PythonRequest r;r.action=PythonAction::Completion;r.source=source;r.worksheet=sheet;r.consoleSession=console?1:0;auto result=d.WaitPython(d.SubmitPython(std::move(r)));std::vector<std::tuple<std::string,std::string,std::string>> out;for(auto& c:result.completions)out.emplace_back(c.insert,c.signature,c.documentation);return out;},nb::arg("source"),nb::arg("worksheet_id"),nb::arg("console")=false)
         .def("save_script",&Document::SaveScript,nb::arg("name"),nb::arg("source"),nb::arg("id")=0)
         .def("set_script_parameters",[](Document& d,pl::Id id,const std::map<std::string,double>& parameters){for(const auto& [name,value]:parameters)if(name.empty()||!std::isfinite(value))throw std::invalid_argument("Expected named finite parameters");auto object=d.project->object(id);std::get<pl::Script>(object.data).parameters=parameters;d.Execute(d.project->change("Set script parameters",{std::move(object)}));})
