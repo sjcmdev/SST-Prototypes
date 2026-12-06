@@ -8,6 +8,7 @@
 #include "Core/Undo/UndoStack.hpp"
 #include "Domain/CapLabImport.hpp"
 #include "Domain/CapLabAnalysis.hpp"
+#include "Domain/CapLabCV.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "IO/LabASImporter.hpp"
 #include "Storage/ImportDiff.hpp"
@@ -16,7 +17,7 @@
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 namespace SST::Prototypes::CapLab
 {
-    enum class Operation { Preview, PreviewFolder, Open, OpenOrImport, Save, SaveAs, New, Close, Export, Analyze, Plot, Reimport, Relink };
+    enum class Operation { Preview, PreviewFolder, Open, OpenOrImport, Save, SaveAs, New, Close, Export, Analyze, Plot, Reimport, Relink, SuggestCV, AnalyzeCV };
     struct DocumentRequested : BusEvent { Operation operation = Operation::Preview; Path target; std::vector<Path> sources; bool recursive = false; };
     struct DocumentChanged : BusEvent { pl::Id project; std::uint64_t revision; };
     class DocumentJob final : public IJob
@@ -36,6 +37,8 @@ namespace SST::Prototypes::CapLab
         bool recursive = false, sampleOnly = true;
         std::vector<ImportPreviewItem<ImportData>> sourcePreviews;
         Json analysisOptions;
+        std::optional<AnalysisSettings> cvSettings;
+        std::optional<CVRangeProposal> cvProposal;
         std::optional<sst::ui::plot::PlotViewState> plotView;
         pl::Id measurementId=0;
         std::shared_ptr<const LabASImporter> importer = std::make_shared<LabASImporter>();
@@ -59,6 +62,8 @@ namespace SST::Prototypes::CapLab
             : Layer("CapLabWorkflow"), jobs(std::move(jobs)), bus(std::move(bus)), undo(std::move(undo))
         { (void)workspace.Open(CapLabDocument{}); if(this->undo)this->undo->SetLimits(CapLabDocument::UndoSteps,CapLabDocument::UndoBytes); }
         void Start(Operation operation, Path target = {}, std::vector<Path> sources = {}, bool recursive = false);
+        Result<void> RequestCV(AnalysisSettings settings,bool suggest);
+        Result<void> PreviewCV(std::size_t candidate);
         void SelectPreview(int index);
         void ClearPreview();
         void OnUpdate(float) override;
@@ -104,6 +109,10 @@ namespace SST::Prototypes::CapLab
         std::string status;
         std::optional<StructuredError> failure;
         Json analysisOptions = Json::object();
+        std::optional<AnalysisSettings> cvSettings;
+        std::optional<CVRangeProposal> cvProposal;
+        std::uint64_t cvProposalRevision=0,cvProposalSelectionRevision=0;
+        PreviewGeneration cvGeneration;
         std::optional<sst::ui::plot::PlotViewState> plotView;
         bool analysisQueued = false;
         Json exportResult;
@@ -132,7 +141,7 @@ namespace SST::Prototypes::CapLab
         std::string exportFormat = "png";
     private:
         Ref<DocumentJob> pending;
-        std::uint64_t pendingRevision = 0;
+        std::uint64_t pendingRevision = 0,pendingCVGeneration=0;
         std::uint64_t pendingGeneration = 0;
         std::uint64_t pendingProject = 0;
         std::uint64_t pendingSelectionRevision = 0;

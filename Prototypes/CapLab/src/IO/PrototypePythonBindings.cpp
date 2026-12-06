@@ -1,6 +1,7 @@
 #include "Core/ScientificRuntime/Python/OperationErrorJson.hpp"
 #include "IO/PrototypePythonBindings.hpp"
 #include "IO/PythonSession.hpp"
+#include "IO/CapLabMaterials.hpp"
 #include <sst/plotlab/edges/ViewJson.hpp>
 #include "IO/ImportGroupsJson.hpp"
 #include "IO/ImportScript.hpp"
@@ -195,14 +196,6 @@ struct RunningOperation {
         if (!id.empty()) {std::lock_guard lock(runningMutex); runningOperations.erase(id);}
     }
 };
-std::filesystem::path MaterialDataPath(const char *name = "caplab-materials.json") {
-    const auto exe=SST::Platform::CurrentExecutablePath();
-    if (exe) {
-        const auto local=exe.Value().parent_path().Join(name).Native();
-        if (std::filesystem::exists(local)) return local;
-    }
-    return std::filesystem::path(SST_CAPLAB_MATERIALS_JSON).parent_path()/name;
-}
 SST::Prototypes::CapLab::Json CancelRequest(const SST::Prototypes::CapLab::Json& r) {
     using SST::Prototypes::CapLab::Json;const std::string id=r.at("operation_id");
     std::lock_guard lock(runningMutex);const auto it=runningOperations.find(id);
@@ -535,6 +528,10 @@ NB_MODULE(sst_caplab, module)
         .def_prop_ro("type",[](const AnalysisResult& r){return r.record.type;})
         .def_prop_ro("model",[](const AnalysisResult& r){return r.record.model;})
         .def_prop_ro("status",[](const AnalysisResult& r){return r.record.status;})
+        .def_prop_ro("cv_settings",[](const AnalysisResult& r){return r.record.settings;})
+        .def_prop_ro("cv_quality",[](const AnalysisResult& r){return r.record.cv_quality;})
+        .def_prop_ro("N_m3",[](const AnalysisResult& r){return r.record.N_m3;})
+        .def_prop_ro("V_b_V",[](const AnalysisResult& r){return r.record.V_b_V;})
         .def_ro("inputs",&AnalysisResult::inputs)
         .def_prop_ro("values",[](const AnalysisResult& r){auto out=nb::cast<nb::dict>(Python::RecordPython(r.record));if(r.circuitData.circuit)out["circuit"]=Python::RecordPython(*r.circuitData.circuit);if(r.circuitData.initial)out["initial_circuit"]=Python::RecordPython(*r.circuitData.initial);return out;})
         .def("as_dict",[](const AnalysisResult& r){return PythonValue(AnalysisRecordJson(r));});
@@ -565,6 +562,63 @@ NB_MODULE(sst_caplab, module)
         .def_ro("names",&ImportSourceDiff::names).def_ro("units",&ImportSourceDiff::units)
         .def_ro("old_sha256",&ImportSourceDiff::oldSha256).def_ro("new_sha256",&ImportSourceDiff::newSha256)
         .def_ro("changes",&ImportSourceDiff::changes);
+    module.def("analyze_cv_data",[](nb::dict input,nb::dict settings,nb::object width,std::function<bool()> cancel,std::function<void(double)> progress){
+        auto measurement=[](nb::dict value) {
+            AnalysisMeasurementData m;auto metadata=nb::cast<nb::dict>(value.attr("copy")());
+            const auto numpy=nb::module_::import_("numpy");
+            for(auto column:nb::borrow<nb::iterable>(value["columns"])) {
+                const auto array=nb::cast<Python::Array>(numpy.attr("ascontiguousarray")(column,nb::arg("dtype")="float64"));
+                m.columns.push_back(std::make_shared<const std::vector<double>>(array.data(),array.data()+array.size()));
+            }
+            metadata.attr("pop")("columns");metadata.attr("pop")("row_ids",nb::none());
+            metadata.attr("pop")("source_columns",nb::none());metadata.attr("pop")("source_column_rows",nb::none());
+            m.metadata=Python::RecordFromPython<MeasurementMetadata>(metadata);
+            std::vector<Id> rows;for(auto id:nb::borrow<nb::iterable>(value.contains("row_ids")?value["row_ids"]:value["source_rows"]))rows.push_back(nb::cast<Id>(id));
+            m.rowIds=std::make_shared<const std::vector<Id>>(std::move(rows));return m;
+        };
+        if(!settings.contains("material") || settings["material"].is_none())throw std::invalid_argument("Select a material");
+        const auto m=measurement(input);AnalysisMeasurementData xd;if(!width.is_none())xd=measurement(nb::cast<nb::dict>(width));
+        if(settings.contains("as_bias_V") && !settings["as_bias_V"].is_none() && !std::isfinite(nb::cast<double>(settings["as_bias_V"])))throw std::invalid_argument("Invalid AS bias");
+        const auto options=Python::RecordFromPython<AnalysisSettings>(settings);
+        SST::JobContext context({}, {}, {}, {}, cancel);auto result=AnalyzeCV(m,options,xd,context);progress(1.);
+        auto out=nb::cast<nb::dict>(Python::RecordPython(result.record));nb::list inputs;inputs.append(input);
+        if(!xd.empty() && xd.metadata.id!=m.metadata.id)inputs.append(width);out["inputs"]=inputs;
+        nb::list plots;for(auto& plot:result.plots){nb::dict p;p["name"]=plot.name;p["x_label"]=plot.xLabel;p["y_label"]=plot.yLabel;nb::list curves;
+            for(auto& curve:plot.curves){nb::dict c;c["name"]=curve.name;c["x"]=Python::View(std::make_shared<const std::vector<double>>(std::move(curve.x)));c["y"]=Python::View(std::make_shared<const std::vector<double>>(std::move(curve.y)));c["fit"]=curve.fit;curves.append(c);}p["curves"]=curves;plots.append(p);}
+        out["plots"]=plots;return out;
+    },nb::arg("measurement"),nb::arg("settings"),nb::arg("width").none(),nb::arg("cancelled"),nb::arg("progress"));
+    auto cvRange=nb::class_<CVRangeSettings>(module,"CVRangeSettings").def(nb::init<>());
+#define BIND_CV_RANGE(name) cvRange.def_rw(#name,&CVRangeSettings::name);
+    CAPLAB_CVRANGE_FIELDS(BIND_CV_RANGE)
+#undef BIND_CV_RANGE
+    auto cvQuality=nb::class_<CVRangeQuality>(module,"CVRangeQuality");
+#define BIND_CV_QUALITY(name) cvQuality.def_ro(#name,&CVRangeQuality::name);
+    CAPLAB_CVQUALITY_FIELDS(BIND_CV_QUALITY)
+#undef BIND_CV_QUALITY
+    auto cvSettings=nb::class_<AnalysisSettings>(module,"CVSettings").def(nb::init<>());
+#define BIND_CV_SETTING(name) cvSettings.def_prop_rw(#name,[](const AnalysisSettings& o){return o.name;},[](AnalysisSettings& o,decltype(AnalysisSettings::name) v){o.name=std::move(v);o.include(#name);});
+    BIND_CV_SETTING(measurement_id) BIND_CV_SETTING(range_V)
+    BIND_CV_SETTING(material) BIND_CV_SETTING(reference_band) BIND_CV_SETTING(project_material)
+    BIND_CV_SETTING(xd_source) BIND_CV_SETTING(xd_policy) BIND_CV_SETTING(xd_description)
+    BIND_CV_SETTING(xd_manual_m) BIND_CV_SETTING(as_bias_V) BIND_CV_SETTING(xd_measurement_id) BIND_CV_SETTING(cv_range)
+#undef BIND_CV_SETTING
+    using CVRowIds=nb::ndarray<nb::numpy,const Id,nb::ndim<1>,nb::c_contig,nb::device::cpu>;
+    cvSettings.def_prop_rw("excluded_row_ids",[](const AnalysisSettings& o){return Python::Copy<Id>(o.excluded_row_ids);},
+        [](AnalysisSettings& o,CVRowIds ids){o.excluded_row_ids.assign(ids.data(),ids.data()+ids.size());o.include("excluded_row_ids");},nb::rv_policy::reference);
+    nb::class_<AnalysisMaterial>(module,"CVMaterial").def(nb::init<>())
+        .def_prop_rw("eps_r",[](const AnalysisMaterial& m){return m.eps_r;},[](AnalysisMaterial& m,double v){m.eps_r=v;m.include("eps_r");})
+        .def_prop_rw("source",[](const AnalysisMaterial& m){return m.source;},[](AnalysisMaterial& m,std::string v){m.source=std::move(v);m.include("source");})
+        .def_prop_rw("N_ref_m3",[](const AnalysisMaterial& m){return m.N_ref_m3;},[](AnalysisMaterial& m,std::optional<double> v){m.N_ref_m3=v;m.include("N_ref_m3");})
+        .def_prop_rw("reference_band",[](const AnalysisMaterial& m){return m.reference_band;},[](AnalysisMaterial& m,std::optional<std::string> v){m.reference_band=std::move(v);m.include("reference_band");});
+    nb::class_<CVRangeCandidate>(module,"CVRangeCandidate")
+        .def_ro("settings",&CVRangeCandidate::settings).def_ro("quality",&CVRangeCandidate::quality)
+        .def_ro("N_m3",&CVRangeCandidate::N_m3).def_ro("V_b_V",&CVRangeCandidate::V_b_V)
+        .def_ro("slope",&CVRangeCandidate::slope).def_ro("intercept",&CVRangeCandidate::intercept);
+    nb::enum_<CVProposalStatus>(module,"CVProposalStatus").value("Ready",CVProposalStatus::Ready).value("NeedsInput",CVProposalStatus::NeedsInput);
+    nb::class_<CVRangeProposal>(module,"CVRangeProposal")
+        .def_ro("status",&CVRangeProposal::status).def_ro("settings",&CVRangeProposal::settings)
+        .def_ro("candidates",&CVRangeProposal::candidates).def_ro("reasons",&CVRangeProposal::reasons)
+        .def_ro("scanned_windows",&CVRangeProposal::scanned_windows).def_ro("experimental",&CVRangeProposal::experimental);
     nb::class_<PythonSession>(module,"Session")
         .def(nb::init<>())
         .def_static("from_dict",[](nb::dict project){auto session=std::make_unique<PythonSession>();session->state.Document().project=ProjectFromJson(AnalysisValue(project));return session;})
@@ -574,6 +628,23 @@ NB_MODULE(sst_caplab, module)
             {nb::gil_scoped_release release;response=ExecuteRequest(s,r);if(SST::Threading::IsMainThread())s.bus->ProcessQueue();}
             return CommandResult(std::move(response));
         })
+        .def("suggest_cv_range",[](PythonSession& s,AnalysisSettings settings){
+            {nb::gil_scoped_release release;s.RunCV(std::move(settings),true);}return *s.state.cvProposal;
+        })
+        .def("preview_cv",[](PythonSession& s,AnalysisSettings settings){nb::gil_scoped_release release;s.RunCV(std::move(settings),false);})
+        .def("preview_cv_candidate",[](PythonSession& s,std::size_t index){
+            PythonSession::RequireMainThread();
+            nb::gil_scoped_release release;
+            const auto result=s.state.PreviewCV(index);if(!result)throw std::invalid_argument(result.Error().technicalDetails);
+            s.bus->ProcessQueue();s.Wait();s.state.OnUpdate(0);
+            if(!s.state.analysisDraft)throw std::runtime_error(s.state.status);
+        })
+        .def("accept_preview",[](PythonSession& s){PythonSession::RequireMainThread();PythonCommandResult out;
+            const auto r=s.commands->Execute(SST::CommandID{"caplab.accept_analysis"});out.ok=bool(r);if(!r)out.error=r.Error();s.bus->ProcessQueue();return out;
+        })
+        .def("discard_preview",[](PythonSession& s){PythonSession::RequireMainThread();(void)s.commands->Execute(SST::CommandID{"caplab.cancel"});})
+        .def_prop_ro("cv_proposal",[](const PythonSession& s){PythonSession::RequireMainThread();return s.state.cvProposal;})
+        .def_prop_ro("has_analysis_draft",[](const PythonSession& s){PythonSession::RequireMainThread();return s.state.analysisDraft.has_value();})
         .def("undo",&PythonSession::Undo)
         .def("redo",&PythonSession::Redo)
         .def("measurement",[](const PythonSession& s,pl::Id id){PythonSession::RequireMainThread();return AnalysisMeasurement(s.state.Document().project,id);})
@@ -682,13 +753,9 @@ NB_MODULE(sst_caplab, module)
     });
     module.def("refresh", [](const std::string &text) { auto p=Parse(text); RefreshAnalyses(p); return Serialize(p); });
     const auto compatMaterial=[] {
-        std::ifstream stream(MaterialDataPath("caplab-propho-compat.json"));
-        if (!stream) throw std::runtime_error("Missing sourced material data file.");
-        Json data; stream >> data;
-        const auto &preset=data;
-        sst::physics::positiveCapacitanceInput(preset.at("eps_r").at("value").get<double>());
-        sst::physics::positiveCapacitanceInput(preset.at("N_ref_m3").at("value").get<double>());
-        return PythonValue(preset);
+        const auto mat=ReadCapLabCompatMaterial();nb::dict out,eps,ref;
+        eps["value"]=mat.eps_r;eps["source"]=mat.source;ref["value"]=*mat.N_ref_m3;ref["source"]=*mat.reference_source;
+        out["eps_r"]=eps;out["N_ref_m3"]=ref;return out;
     };
     module.def("compat_material_data",compatMaterial);
     module.def("compat_material",[compatMaterial]{return AnalysisValue(compatMaterial()).dump();});
@@ -808,6 +875,7 @@ namespace SST::Prototypes::CapLab
         const std::vector<AnalysisMeasurementData> &measurements, const std::vector<AnalysisMeasurementData> &pointInputs,
         const std::map<pl::Id,std::vector<AnalysisMeasurementData>> &snapshots, JobContext &context)
     {
+        if(options.type=="CV")return AnalyzeCV(measurement,options,xd,context);
 #if DS_PYTHON_CAPI_AVAILABLE
         if (!PythonInterpreter::IsRuntimeInitialized()) throw std::runtime_error("Embedded Python unavailable.");
         // Headless callers may hold Core's outer scope mutex while releasing the GIL.

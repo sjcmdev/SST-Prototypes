@@ -91,6 +91,20 @@ namespace SST::Prototypes::CapLab
             context.ThrowIfCancellationRequested();
             opened=std::move(p);
         }
+        else if (operation==Operation::SuggestCV || operation==Operation::AnalyzeCV)
+        {
+            context.SetStage(operation==Operation::SuggestCV?"Assessing CV range candidates":"Fitting CV preview");
+            if(!cvSettings)throw std::invalid_argument("Missing typed CV settings");
+            auto measurement=AnalysisMeasurement(input,cvSettings->measurement_id);
+            if(operation==Operation::SuggestCV)cvProposal=SuggestCVRange(measurement,*cvSettings,context);
+            else {
+                AnalysisMeasurementData xd;
+                if(cvSettings->contains("xd_measurement_id") && cvSettings->xd_measurement_id)xd=AnalysisMeasurement(input,cvSettings->xd_measurement_id);
+                auto result=AnalyzeCV(measurement,*cvSettings,xd,context);
+                result.record.input_revision=cvSettings->input_revision;result.record.include("input_revision");
+                AppendAnalysis(input,std::move(result));opened=std::move(input);
+            }
+        }
         else if (operation == Operation::Analyze)
         {
             auto p = std::move(input);
@@ -179,7 +193,8 @@ namespace SST::Prototypes::CapLab
                         for (const auto &m : p.measurements) overlay(m.id);
                     }
                 }
-            } else result = ReadAnalysis(measurement,options,xd,measurements,pointInputs,p.analysisInputs,context);
+            } else if(options.type=="CV")result=AnalyzeCV(measurement,options,xd,context);
+            else result = ReadAnalysis(measurement,options,xd,measurements,pointInputs,p.analysisInputs,context);
             result.record.input_revision=options.input_revision;result.record.include("input_revision");
             AppendAnalysis(p,std::move(result)); opened = std::move(p);
         }
@@ -219,9 +234,24 @@ namespace SST::Prototypes::CapLab
         if (!saveCommitted && operation!=Operation::Export) context.ThrowIfCancellationRequested();
         context.SetProgress(1,1);
     }
+    Result<void> CapLabWorkflow::RequestCV(AnalysisSettings settings,bool suggest) {
+        if(activeJob || analysisQueued || closeRequested)return StructuredError{ErrorCategory::Validation,Severity::Error,"CV is busy","Wait for the current job or resolve close","","CapLab","caplab.cv"};
+        settings.type="CV";settings.include("type");analysisDraft.reset();if(suggest)cvProposal.reset();cvSettings=std::move(settings);analysisQueued=true;
+        const auto result=commands->Execute(CommandID{suggest?"caplab.suggest_cv":"caplab.preview_cv"});
+        if(!result){cvSettings.reset();analysisQueued=false;return result.Error();}return {};
+    }
+    Result<void> CapLabWorkflow::PreviewCV(std::size_t candidate) {
+        if(!cvProposal || candidate>=cvProposal->candidates.size() || cvProposalRevision!=Document().revision || cvProposalSelectionRevision!=Document().selectionRevision)
+            return StructuredError{ErrorCategory::Validation,Severity::Error,"Stale CV suggestion","Propose again before preview","","CapLab","caplab.cv.stale"};
+        return RequestCV(cvProposal->candidates[candidate].settings,false);
+    }
     void CapLabWorkflow::Start(Operation operation, Path target, std::vector<Path> sources, bool recursive)
     {
-        if (operation==Operation::Analyze) analysisQueued=false;
+        if(operation==Operation::AnalyzeCV || operation==Operation::SuggestCV) {
+            analysisQueued=false;
+            if(!cvSettings){status="Discarded CV request.";return;}
+        }
+        if(operation==Operation::Analyze)analysisQueued=false;
         try
         {
             if (activeJob) throw std::runtime_error("Wait for the current job or cancel it.");
@@ -267,7 +297,7 @@ namespace SST::Prototypes::CapLab
                 if (sources.empty()) { status="Dialog cancelled."; return; }
                 target=sources.front();
             }
-            if (operation != Operation::Analyze && operation != Operation::Plot && target.Empty())
+            if (operation != Operation::Analyze && operation != Operation::AnalyzeCV && operation != Operation::SuggestCV && operation != Operation::Plot && target.Empty())
             {
                 if (operation == Operation::Save && !saveAs) target = document.path.value_or(Path{});
                 if (target.Empty())
@@ -290,10 +320,13 @@ namespace SST::Prototypes::CapLab
                 if (document.project.graph && view.viewport) StoreGraphView(document.project.graph,view);
                 for (const auto &[id,value]:graphViews) StoreGraphView(id,value);
             }
-            auto job = CreateRef<DocumentJob>(operation,operation == Operation::Analyze || operation == Operation::Plot || operation == Operation::Save || operation == Operation::Reimport || operation == Operation::Relink ? EditSnapshot() : operation == Operation::Export ? CloneProject(document.project) : Project{},target);
+            auto job = CreateRef<DocumentJob>(operation,operation == Operation::Analyze || operation == Operation::AnalyzeCV || operation == Operation::SuggestCV || operation == Operation::Plot || operation == Operation::Save || operation == Operation::Reimport || operation == Operation::Relink ? EditSnapshot() : operation == Operation::Export ? CloneProject(document.project) : Project{},target);
             job->measurementId=sourceMeasurement;
             job->plotView=plotView;
-            job->analysisOptions = analysisOptions; job->analysisOptions["input_revision"] = document.revision;
+            if(cvSettings && (operation==Operation::AnalyzeCV || operation==Operation::SuggestCV)) {
+                job->cvSettings=std::move(cvSettings);cvSettings.reset();pendingCVGeneration=cvGeneration.Next();
+                job->cvSettings->input_revision=document.revision;job->cvSettings->include("input_revision");
+            } else {job->analysisOptions = analysisOptions; job->analysisOptions["input_revision"] = document.revision;}
             job->sources=std::move(sources); job->recursive=recursive;
             job->measurementProfile=measurementProfile;
             job->sampleOnly=!validateImport; validateImport=false;
@@ -316,7 +349,7 @@ namespace SST::Prototypes::CapLab
             activeJob = jobs->Submit(job);
             if (!activeJob) throw std::runtime_error("Job submission failed.");
             pending = std::move(job); status.clear(); failure.reset();
-            if (operation==Operation::Analyze) analysisDraft.reset();
+            if (operation==Operation::Analyze || operation==Operation::AnalyzeCV) analysisDraft.reset();
             if (operation == Operation::Preview || operation == Operation::OpenOrImport) {
                 pendingGeneration=previewGeneration.Next();
                 metadataConfirmed=false;
@@ -420,18 +453,22 @@ namespace SST::Prototypes::CapLab
         {
             status = "Completed.";
             if (pending->operation == Operation::Export) {status = "Exported."; exportResult=std::move(pending->preview); graphExport=std::move(pending->graphExport);}
-            else if (document.revision != pendingRevision ||
-                (pending->analysisOptions.value("preview",false) && document.selectionRevision!=pendingSelectionRevision) ||
+            else if ((pending->cvSettings && !cvGeneration.IsCurrent(pendingCVGeneration)) || document.revision != pendingRevision ||
+                ((pending->cvSettings || pending->analysisOptions.value("preview",false)) && document.selectionRevision!=pendingSelectionRevision) ||
                 (pending->operation==Operation::Preview && !previewGeneration.IsCurrent(pendingGeneration))) status = "Stale revision: result discarded.";
+            else if(pending->operation==Operation::SuggestCV) {
+                cvProposal=std::move(pending->cvProposal);cvProposalRevision=pendingRevision;cvProposalSelectionRevision=pendingSelectionRevision;
+                status=cvProposal && cvProposal->status==CVProposalStatus::Ready?"Experimental CV suggestions; review a candidate before Accept.":"Needs input: no admissible CV window.";
+            }
             else if (pending->operation==Operation::Reimport || pending->operation==Operation::Relink) {
                 sourceDraft=std::move(pending->opened); sourceDiff=pending->sourceDiff; sourceImported=std::move(pending->imported);
                 sourceRevision=pendingRevision; sourceRelink=pending->operation==Operation::Relink; sourceMetadataConfirmed=false;sourceReplaceLocal=sourceAcceptGrid=false;
                 status="Source diff ready; review and confirm.";
             }
-            else if (pending->operation == Operation::Analyze || pending->operation == Operation::Plot)
+            else if (pending->operation == Operation::Analyze || pending->operation == Operation::AnalyzeCV || pending->operation == Operation::Plot)
             {
                 analysisDraft = std::move(pending->opened); analysisRevision = pendingRevision;
-                if (pending->analysisOptions.value("fit",false) || pending->analysisOptions.value("preview",false)) status="Preview ready; review and accept or discard. Accepted results are unchanged.";
+                if (pending->cvSettings || pending->analysisOptions.value("fit",false) || pending->analysisOptions.value("preview",false)) status="Preview ready; review and accept or discard. Accepted results are unchanged.";
                 else if (commands) (void)commands->Execute(CommandID{"caplab.accept_analysis"});
             }
             else if (pending->operation == Operation::Open)
@@ -495,7 +532,7 @@ namespace SST::Prototypes::CapLab
     {
         sourceDraft.reset(); sourceDiff={}; sourceMeasurement=0;
         ClearPreview(); graphViews.clear(); exportGraphs.clear(); importTargetSample=0;
-        analysisDraft.reset(); pendingCandidate = nullptr;
+        analysisDraft.reset(); cvProposal.reset();cvSettings.reset(); pendingCandidate = nullptr;
         analysisOptions = Json::object(); view = {}; failure.reset(); status = "Ready.";
         const auto &p = Document().project;
         if (p.graph) view=std::get<pl::Layer>(p.engine->object(p.engine->children(p.graph).at(0)).data).view;
@@ -660,7 +697,7 @@ void CapLabWorkflow::Select(const Json &request) {
         auto &d=Document(); auto &p=d.project;
     if (!request.at("id").is_number_integer() || (request.at("id").is_number_integer() && request.at("id").get<std::int64_t>()<0)) throw std::runtime_error("Selection ID must be a nonnegative integer.");
     const std::string kind=request.at("kind"); const auto id=request.at("id").get<pl::Id>();
-    if (kind=="graph") {ShowGraph(id); analysisDraft.reset(); ++d.selectionRevision; return;}
+    if (kind=="graph") {ShowGraph(id); analysisDraft.reset(); cvProposal.reset(); ++d.selectionRevision; return;}
     pl::Id sample=0, graph=0, measurement=0, defect=0, analysis=0, circuit=0;
     if (kind=="clear") {if (id) throw std::runtime_error("Clear selection requires id=0.");}
     else if (kind=="sample") {
@@ -719,7 +756,7 @@ void CapLabWorkflow::Select(const Json &request) {
     d.selectedCircuit=circuit ? circuit : sameSample && kind!="sample" ? d.selectedCircuit : 0;
     d.selectedAnalysis=analysis;
     ShowGraph(graph);
-    analysisDraft.reset();
+    analysisDraft.reset(); cvProposal.reset();
     ++d.selectionRevision; ReconcileSelection();
 }
 sst::ui::plot::PlotViewState CapLabWorkflow::GraphView(pl::Id graph) const {

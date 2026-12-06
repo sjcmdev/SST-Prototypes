@@ -580,7 +580,9 @@ void CapLabPrototypePanel::RenderPlot() {
         else editor.context.graph=0;
         const auto& page=std::get<pl::Graph>(p.object(project.graph).data);
         editor.context.page={page.widthMm,page.heightMm,page.background};
-        editor.source=[owner=state](pl::Id sheet) {return pl::describePlotSource(*owner->Document().project.engine,sheet);};
+        editor.source=[engine=WeakRef<pl::Project>{project.engine}](pl::Id sheet) {
+            const auto owner=engine.lock();if(!owner)throw std::invalid_argument("Preview/project is closed");return pl::describePlotSource(*owner,sheet);
+        };
         editor.undo=[history=state->undo] {(void)history->Undo();};
         editor.redo=[history=state->undo] {(void)history->Redo();};
         ConfigurePlotLayout(p,layer,editor);

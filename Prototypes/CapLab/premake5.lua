@@ -171,6 +171,7 @@ end
 project "CapLabTests"
     files {
         _SST_ROOT .. "/Prototypes/CapLab/src/CapLabCommands.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabCV.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabSchematicEditor.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabProjectPanel.cpp",

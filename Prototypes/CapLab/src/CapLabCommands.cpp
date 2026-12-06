@@ -7,6 +7,12 @@
 #include "sst/plotlab/host/GraphExportUi.hpp"
 namespace SST::Prototypes::CapLab {
 GraphExportSource CapLabGraphExportSource(CapLabWorkflow& state,pl::Id graph) {
+    if(state.analysisDraft && !state.Document().project.engine->objects().contains(graph) && state.analysisDraft->engine->objects().contains(graph)) {
+        auto source=EngineGraphExportSource(state.analysisDraft->engine,graph);
+        // Preview settings must not mutate an engine retained later by Undo.
+        source.store={};source.clear={};source.clearView={};source.palette={};source.settingsScope="preview";
+        return source;
+    }
     const auto require=[owner=&state,handle=state.workspace.active]() -> Project& {
         if(owner->workspace.active!=handle)throw std::invalid_argument("The active project changed; select its graph before exporting");
         return owner->Document().project;
@@ -64,9 +70,10 @@ class CancelCommand final : public ICommand {
 public:
     explicit CancelCommand(CapLabWorkflow &state) : state(state) {}
     Result<void> Execute(CommandContext &) override {
+        state.cvGeneration.Next();state.cvSettings.reset();
         if (state.activeJob && !state.jobs->RequestCancel(state.activeJob))
             return StructuredError{ErrorCategory::Validation,Severity::Error,"Nothing to cancel","The job has already stopped.","Review or discard its draft.","CapLab","caplab.not_running"};
-        state.analysisDraft.reset(); state.sourceDraft.reset(); state.sourceDiff={}; return {};
+        state.analysisDraft.reset(); state.cvProposal.reset(); state.sourceDraft.reset(); state.sourceDiff={}; return {};
     }
     std::string Description() const override {return "Cancel CapLab operation/discard draft";}
 private:
@@ -254,7 +261,7 @@ public:
                 if (!state.analysisDraft || state.analysisRevision != state.Document().revision) throw std::runtime_error("Stale analysis discarded.");
                 after = *state.analysisDraft; Validate(after);
             }
-            state.Document().project = after; state.Changed(area); state.analysisDraft.reset(); Compact(); return {};
+            state.Document().project = after; state.Changed(area); state.analysisDraft.reset(); state.cvProposal.reset(); Compact(); return {};
         } catch (const std::exception &e) {
             state.status=e.what(); return StructuredError{ErrorCategory::Validation,Severity::Error,"Analysis failed",e.what(),"Check analysis settings.","CapLab","caplab.analysis"};
         }
@@ -483,6 +490,8 @@ void RegisterCommands(Ref<CommandRegistry> registry, Ref<EventBus> bus, CapLabWo
         std::tuple{"caplab.save_as", "Save CapLab project as", Operation::SaveAs},
         std::tuple{"caplab.save", "Save CapLab project", Operation::Save},
         std::tuple{"caplab.analyze", "Analyze CapLab data", Operation::Analyze},
+        std::tuple{"caplab.suggest_cv", "Suggest experimental CV ranges", Operation::SuggestCV},
+        std::tuple{"caplab.preview_cv", "Preview typed CV analysis", Operation::AnalyzeCV},
         std::tuple{"caplab.plot", "Compare stored CapLab data", Operation::Plot},
         std::tuple{"caplab.preview", "Import measurements", Operation::Preview},
         std::tuple{"caplab.preview_folder", "Import measurement folders", Operation::PreviewFolder},

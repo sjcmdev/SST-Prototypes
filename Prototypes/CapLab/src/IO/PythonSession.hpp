@@ -33,6 +33,16 @@ public:
     bool Redo() {
         RequireMainThread();const bool result=bool(undo->Redo());bus->ProcessQueue();return result;
     }
+    void RunCV(AnalysisSettings settings,bool suggest) {
+        RequireMainThread();
+        const auto started=state.RequestCV(std::move(settings),suggest);
+        if(!started)throw std::invalid_argument(started.Error().technicalDetails);
+        bus->ProcessQueue();
+        if(!state.activeJob)throw std::runtime_error(state.status);
+        Wait();state.OnUpdate(0);
+        if(state.failure)throw std::runtime_error(state.failure->code+": "+state.failure->technicalDetails);
+        if(suggest?!state.cvProposal:!state.analysisDraft)throw std::runtime_error(state.status);
+    }
     Ref<JobSystem> jobs;
     Ref<EventBus> bus;
     Ref<UndoStack> undo;

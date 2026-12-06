@@ -5,6 +5,7 @@
 #include "Presentation/CapLabPrototypePanel.hpp"
 #include "Core/IO/TextFileIO.hpp"
 #include "IO/ImportScript.hpp"
+#include "../tests/CVFixture.hpp"
 #include "Core/ScientificRuntime/Python/PythonGilScope.hpp"
 #if DS_PYTHON_CAPI_AVAILABLE
 #include <Python.h>
@@ -36,6 +37,50 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto layout=panel->GetState();layout.visible=true;layout.dockId=0;layout.x=12;layout.y=32;layout.width=1320;layout.height=710;panel->ApplyState(layout);
         state->Start(Operation::New);state->ClearPreview();state->importOptions={};state->measurementProfile={};ctx->Yield(8);ctx->SetRef(panel->ImGuiName().c_str());body(ctx);
     };};
+    Ref<CapLabPrototypePanel> cvPanel;
+    for(auto& entry:app.GetEditorLayer().PanelsForTesting())if(auto p=std::dynamic_pointer_cast<CapLabPrototypePanel>(entry.panel);p && p->GetTitle()=="CV / DLCP")cvPanel=p;
+    if(!cvPanel)throw std::runtime_error("Normal setup has no CV panel");
+    auto setupCV=[state,cvPanel,panel](ImGuiTestContext* ctx) {
+        state->Document().project=CVFixture::ProjectWithCV();state->Document().selectedMeasurement=state->Document().project.measurements.front().id;state->Changed();
+        auto layout=panel->GetState();layout.visible=false;panel->ApplyState(layout);
+        layout=cvPanel->GetState();layout.visible=true;layout.dockId=0;layout.x=12;layout.y=32;layout.width=1160;layout.height=680;cvPanel->ApplyState(layout);
+        ctx->Yield(6);auto* window=ImGui::FindWindowByName(cvPanel->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)return;
+        ctx->SetRef(window->ID);
+        const auto seed=ImHashStr(std::to_string(state->workspace.active).c_str(),0,window->ID);
+        ctx->ItemClick(ImHashStr("###Material",0,seed));ctx->ItemClick("//$FOCUSED/ProPho-compat");ctx->Yield(2);
+    };
+    add("AUTO-CV-01_ProposeNoMutation",[state,setupCV](ImGuiTestContext* ctx){
+        setupCV(ctx);const auto engine=state->Document().project.engine;const auto revision=state->Document().revision;
+        ctx->ItemClick("**/Propose CV ranges");Wait(ctx,[&]{return state->activeJob==0 && state->cvProposal.has_value();});
+        IM_CHECK_EQ(state->cvProposal->status,CVProposalStatus::Ready);IM_CHECK_GT(state->cvProposal->candidates.size(),1u);
+        IM_CHECK_EQ(state->Document().revision,revision);IM_CHECK(state->Document().project.engine==engine);IM_CHECK(state->Document().project.analyses.empty());
+        Capture(ctx,"AUTO-CV-01-proposals");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("AUTO-CV-02_RefuseAndOverride",[state,setupCV](ImGuiTestContext* ctx){
+        setupCV(ctx);auto settings=CVFixture::Settings();settings.measurement_id=state->Document().selectedMeasurement;
+        settings.cv_range->min_span_V=2;
+        IM_CHECK(state->RequestCV(settings,true).HasValue());Wait(ctx,[&]{return state->activeJob==0 && state->cvProposal.has_value();});
+        IM_CHECK_EQ(state->cvProposal->status,CVProposalStatus::NeedsInput);IM_CHECK(state->Document().project.analyses.empty());
+        Capture(ctx,"AUTO-CV-02-needs-input");
+        settings.cv_range->manual_override=true;settings.cv_range->reason="Owner manual range after review";
+        IM_CHECK(state->RequestCV(settings,false).HasValue());Wait(ctx,[&]{return state->activeJob==0 && state->analysisDraft.has_value();});
+        ctx->ItemClick("**/Accept preview (Undo)");ctx->Yield(3);
+        IM_CHECK_EQ(state->Document().project.analyses.size(),1u);IM_CHECK(state->Document().project.analyses.back().settings.cv_range->manual_override);
+        Capture(ctx,"AUTO-CV-02-manual-override");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("AUTO-CV-03_AcceptUndoStale",[state,setupCV](ImGuiTestContext* ctx){
+        setupCV(ctx);ctx->ItemClick("**/Propose CV ranges");Wait(ctx,[&]{return state->activeJob==0 && state->cvProposal.has_value();});
+        ctx->ItemClick("**/Preview candidate 1");Wait(ctx,[&]{return state->activeJob==0 && state->analysisDraft.has_value();});
+        IM_CHECK(state->Document().project.analyses.empty());Capture(ctx,"AUTO-CV-03-preview");
+        ctx->ItemClick("**/Accept preview (Undo)");ctx->Yield(3);IM_CHECK_EQ(state->Document().project.analyses.size(),1u);
+        GuiTests::RunOnMainThread(ctx,[&]{IM_CHECK(state->undo->Undo().HasValue());});ctx->Yield(3);IM_CHECK(state->Document().project.analyses.empty());
+        ctx->ItemClick("**/Propose CV ranges");Wait(ctx,[&]{return state->activeJob==0 && state->cvProposal.has_value();});
+        ctx->ItemClick("**/Preview candidate 1");Wait(ctx,[&]{return state->activeJob==0 && state->analysisDraft.has_value();});
+        state->Changed();ctx->Yield(2);IM_CHECK(state->analysisRevision!=state->Document().revision);
+        GuiTests::RunOnMainThread(ctx,[&]{IM_CHECK(!state->commands->Execute(CommandID{"caplab.accept_analysis"}));});
+        IM_CHECK(state->Document().project.analyses.empty());ctx->ItemClick("**/Discard preview");ctx->Yield(2);IM_CHECK(!state->analysisDraft);
+        Capture(ctx,"AUTO-CV-03-stale-discard");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("IMP-45",[state,panel](ImGuiTestContext* ctx){
         const Path source{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/plmrg1-synthetic.caplab.json"};GuiTests::SetFileDialogAnswers({source});ctx->MenuClick("//##MainMenuBar/CapLab/Open project...");
         ctx->Yield(4);Wait(ctx,[&]{return state->activeJob==0 && state->Document().path==std::optional<Path>{source};});

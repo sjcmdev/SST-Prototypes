@@ -29,19 +29,15 @@ void CapLabPrototypePanel::RenderAnalysis() {
     try {
         const auto m = AnalysisMeasurement(p,selected);
         static int type=0, degree=1, materialChoice=-1, band=0, source=0, policy=0;
-        static double lo=-.3, hi=.35, ampLo=0, ampHi=1, manual=1, bias=0, eps=0, ref=0;
+        static double ampLo=0, ampHi=1, manual=1, bias=0, eps=0, ref=0;
         static char description[256]="", materialSource[256]="";
         if (maskMeasurement != selected) { masked.clear(); maskMeasurement=selected; }
         sst::ui::widgets::Combo("Analysis", &type, "CV\0Raw DLCP\0");
-        Json options{{"measurement_id",selected},{"type",type ? "DLCPPolynomial" : "CV"}};
-        if (!type) {
-            sst::ui::widgets::Double("Fit minimum voltage (V)", &lo, .01f, "%.6g"); sst::ui::widgets::Double("Fit maximum voltage (V)", &hi, .01f, "%.6g");
-            options["range_V"]={lo,hi};
-        } else {
-            sst::ui::widgets::Combo("Polynomial degree", &degree, "1\0 2\0"); options["degree"]=degree+1;
-            sst::ui::widgets::Double("Minimum peak amplitude (V)", &ampLo, .01f, "%.6g"); sst::ui::widgets::Double("Maximum peak amplitude (V)", &ampHi, .01f, "%.6g");
-            options["range_amplitude_V"]={ampLo,ampHi};
-        }
+        if(!type){RenderCV(m);return;}
+        Json options{{"measurement_id",selected},{"type","DLCPPolynomial"}};
+        sst::ui::widgets::Combo("Polynomial degree", &degree, "1\0 2\0"); options["degree"]=degree+1;
+        sst::ui::widgets::Double("Minimum peak amplitude (V)", &ampLo, .01f, "%.6g"); sst::ui::widgets::Double("Maximum peak amplitude (V)", &ampHi, .01f, "%.6g");
+        options["range_amplitude_V"]={ampLo,ampHi};
         const sst::physics::MaterialLibrary library;
         std::vector<std::string> names{"ProPho-compat","project"};
         for (const auto &v : library.list()) if (v.eps_r) names.push_back(v.name);
@@ -112,5 +108,127 @@ void CapLabPrototypePanel::RenderAnalysis() {
         }
     } catch (const std::exception &e) { ImGui::TextWrapped("%s",e.what()); }
 }
+void CapLabPrototypePanel::RenderCV(const AnalysisMeasurementData& m) {
+    namespace w=sst::ui::widgets;
+    auto& doc=state->Document();
+    if(cvUIProject!=state->workspace.active || cvUI.measurement_id!=m.metadata.id) {
+        cvUI={};cvUIProject=state->workspace.active;cvUI.measurement_id=m.metadata.id;cvUI.range_V={-.3,.35};
+        cvUI.xd_source="CV";cvUI.xd_policy="block";cvUI.as_bias_V=0;cvUI.cv_range=CVRangeSettings{};
+        cvUI.present={"measurement_id","range_V","material","reference_band","xd_source","xd_policy","as_bias_V","excluded_row_ids","cv_range"};
+        cvBranch=-1;cvOverrideReason[0]=0;cvPreviewPending=false;
+    }
+    bool edited=false;
+    const auto branches=CVBranches(m);
+    if(branches.size()==1 && cvBranch<0)cvBranch=0;
+    if(w::BeginCombo("Acquisition branch",cvBranch<0?"Needs input: choose direction":("Branch "+std::to_string(cvBranch+1)).c_str())) {
+        for(std::size_t i=0;i<branches.size();++i) {
+            const auto& b=branches[i];const auto label="Branch "+std::to_string(i+1)+": "+PhysicalText(b.first_V)+" -> "+PhysicalText(b.last_V)+" V";
+            if(ImGui::Selectable(label.c_str(),cvBranch==static_cast<int>(i))){cvBranch=static_cast<int>(i);edited=true;}
+        }
+        w::EndCombo();
+    }
+    auto& limits=*cvUI.cv_range;
+    if(cvBranch>=0 && cvBranch<static_cast<int>(branches.size())){limits.first_row_id=branches[cvBranch].first_row_id;limits.last_row_id=branches[cvBranch].last_row_id;}
+    ImGui::TextWrapped("Area: %s m^2. Units: V, total C in F (or A2/C2 in m4/F2). Model: negative slope, N=-2/(q epsilon slope).",PhysicalText(m.metadata.area_m2).c_str());
+    edited|=w::Double("Fit minimum voltage (V)",&cvUI.range_V[0],.01f,"%.6g");
+    edited|=w::Double("Fit maximum voltage (V)",&cvUI.range_V[1],.01f,"%.6g");
+    const sst::physics::MaterialLibrary library;
+    std::vector<std::string> materials{"ProPho-compat","project"};for(const auto& v:library.list())if(v.eps_r)materials.push_back(v.name);
+    if(w::BeginCombo("Material",cvUI.material.empty()?"Needs input: select material":cvUI.material.c_str())) {
+        for(const auto& name:materials)if(ImGui::Selectable(name.c_str(),name==cvUI.material)){cvUI.material=name;edited=true;}
+        w::EndCombo();
+    }
+    int band=cvUI.reference_band=="valence";if(w::Combo("Reference band",&band,"Conduction\0Valence\0")){cvUI.reference_band=band?"valence":"conduction";edited=true;}
+    if(cvUI.reference_band.empty())cvUI.reference_band="conduction";
+    if(cvUI.material=="project") {
+        auto& mat=cvUI.project_material;mat.present={"eps_r","source","N_ref_m3","reference_band"};mat.reference_band=cvUI.reference_band;
+        edited|=w::Double("Relative permittivity [1]",&mat.eps_r,.01f,"%.6g");
+        char source[256];std::snprintf(source,sizeof(source),"%s",mat.source.c_str());if(w::Text("Material source",source,sizeof(source))){mat.source=source;edited=true;}
+        double ref=mat.N_ref_m3.value_or(0)*1e-6;
+        if(w::LogValue("N_ref (cm^-3, 0 = unavailable)",&ref)){mat.N_ref_m3=ref>0?std::optional(ref*1e6):std::nullopt;edited=true;}
+        cvUI.include("project_material");
+    } else if(cvUI.material=="ProPho-compat")ImGui::TextUnformatted("Explicit owner preset: eps_r=10, N_ref=1.24e19 cm^-3 (constant).");
+    int source=cvUI.xd_source=="manual"?2:cvUI.xd_source=="DLCP"?1:0;if(w::Combo("x_d source",&source,"CV at AS bias\0DLCP at V=0\0Manual\0")){cvUI.xd_source=source==2?"manual":source==1?"DLCP":"CV";edited=true;}
+    if(source==2) {
+        double um=cvUI.xd_manual_m.value_or(1e-6)*1e6;if(w::Double("Manual x_d (um)",&um,.01f,"%.6g")){cvUI.xd_manual_m=um*1e-6;edited=true;}
+        cvUI.xd_manual_m=um*1e-6;cvUI.include("xd_manual_m");
+        char description[256];std::snprintf(description,sizeof(description),"%s",cvUI.xd_description.c_str());if(w::Text("x_d description",description,sizeof(description))){cvUI.xd_description=description;edited=true;}cvUI.include("xd_description");
+    } else {
+        if(w::BeginCombo("x_d measurement",cvUI.xd_measurement_id?SelectionLabel(doc.project,cvUI.xd_measurement_id).c_str():"current measurement")) {
+            if(ImGui::Selectable("current measurement",cvUI.xd_measurement_id==0)){cvUI.xd_measurement_id=0;edited=true;}
+            for(const auto& item:doc.project.measurements)if(ImGui::Selectable(SelectionLabel(doc.project,item.id).c_str(),cvUI.xd_measurement_id==item.id)){cvUI.xd_measurement_id=item.id;edited=true;}
+            w::EndCombo();
+        }
+        if(cvUI.xd_measurement_id)cvUI.include("xd_measurement_id");else cvUI.present.erase("xd_measurement_id");
+        double bias=cvUI.as_bias_V.value_or(0);if(w::Double("AS bias (V)",&bias,.01f,"%.6g")){cvUI.as_bias_V=bias;edited=true;}
+        int policy=cvUI.xd_policy=="linear"?1:cvUI.xd_policy=="nearest"?2:0;
+        if(w::Combo("Missing point policy",&policy,"Block\0Linear (no extrapolation)\0Nearest (warning)\0")){cvUI.xd_policy=policy==1?"linear":policy==2?"nearest":"block";edited=true;}
+    }
+    if(ImGui::TreeNode("Point mask (unchecked = excluded)")) {
+        for(auto id:*m.rowIds) {
+            const auto found=std::find(cvUI.excluded_row_ids.begin(),cvUI.excluded_row_ids.end(),id);bool included=found==cvUI.excluded_row_ids.end();
+            if(w::Checkbox(std::to_string(id).c_str(),&included)){edited=true;if(included)cvUI.excluded_row_ids.erase(found);else cvUI.excluded_row_ids.push_back(id);}
+        }
+        ImGui::TreePop();
+    }
+    ImGui::TextWrapped("Experimental suggestion: lab-labelled calibration is unavailable. Raw data and masks remain unchanged. Ctrl+click a numeric control for exact input.");
+    if(ImGui::TreeNode("Auto thresholds (experimental, explicit)")) {
+        edited|=w::Int("Minimum points",&limits.min_points);edited|=w::Int("Minimum dof",&limits.min_dof);
+        edited|=w::Int("Maximum windows (3..2048)",&limits.max_windows);edited|=w::Int("Maximum candidates (2..10)",&limits.max_candidates);
+        edited|=w::Double("Minimum voltage span (V)",&limits.min_span_V,.01f,"%.6g");
+        edited|=w::Double("Maximum RMS / fitted signal [1]",&limits.max_relative_rms,.001f,"%.6g");
+        edited|=w::Double("Maximum residual / signal [1]",&limits.max_relative_residual,.001f,"%.6g");
+        edited|=w::Double("Maximum half-slope curvature [1]",&limits.max_curvature,.01f,"%.6g");
+        edited|=w::Double("Maximum slope relative SE [1]",&limits.max_slope_relative_se,.01f,"%.6g");
+        edited|=w::Double("Maximum boundary delta N/N [1]",&limits.max_density_sensitivity,.01f,"%.6g");
+        edited|=w::Double("Maximum boundary delta Vbi/span [1]",&limits.max_vbi_sensitivity,.01f,"%.6g");
+        ImGui::TextWrapped("Voltage separation > 1e-12 * max(1, |V|); candidate overlap (intersection/union) <= 0.85.");
+        ImGui::TextWrapped("Scan: bounded grid of both endpoints; widest admissible windows first, then RMS. Curvature compares half-window slopes. Sensitivity: add/remove one point at either boundary. No R2 maximisation or automatic outlier removal.");
+        ImGui::TreePop();
+    }
+    if(edited){
+        state->cvGeneration.Next();
+        cvPreviewPending=state->analysisDraft.has_value() || std::any_of(doc.project.analyses.begin(),doc.project.analyses.end(),[&](const auto& a){return a.type=="CV" && a.inputs.at(0).id==m.metadata.id;});
+        state->analysisDraft.reset();state->cvProposal.reset();if(state->activeJob)(void)state->jobs->RequestCancel(state->activeJob);
+    }
+    ImGui::BeginDisabled(state->activeJob!=0 || cvBranch<0);
+    if(ImGui::Button("Propose CV ranges")){const auto r=state->RequestCV(cvUI,true);if(!r)state->status=r.Error().technicalDetails;}
+    ImGui::EndDisabled();
+    if(state->cvProposal) {
+        const auto& proposal=*state->cvProposal;
+        ImGui::Text("%s; scanned %d windows",proposal.status==CVProposalStatus::Ready?"Experimental candidates":"Needs input",proposal.scanned_windows);
+        for(const auto& reason:proposal.reasons)ImGui::TextWrapped("%s",reason.c_str());
+        for(std::size_t i=0;i<proposal.candidates.size();++i) {
+            const auto& c=proposal.candidates[i];ImGui::PushID(static_cast<int>(i));
+            ImGui::TextWrapped("%zu: %.6g .. %.6g V; %d points, dof %d; N %.6g m^-3, Vbi %.6g V",i+1,c.settings.range_V[0],c.settings.range_V[1],c.quality.points,c.quality.dof,c.N_m3,c.V_b_V);
+            ImGui::TextWrapped("RMS/signal %.4g, max residual/signal %.4g, curvature %.4g; boundary delta N/N %.4g, delta Vbi/span %.4g (%d neighbors)",c.quality.relative_rms,c.quality.relative_residual,c.quality.curvature,c.quality.density_sensitivity,c.quality.vbi_sensitivity,c.quality.neighbors);
+            ImGui::BeginDisabled(state->activeJob!=0 || state->cvProposalRevision!=doc.revision);
+            if(ImGui::Button(("Preview candidate "+std::to_string(i+1)).c_str())) {
+                cvUI=c.settings;cvUI.range_V=c.settings.range_V;
+                const auto r=state->PreviewCV(i);if(!r)state->status=r.Error().technicalDetails;
+            }
+            ImGui::EndDisabled();ImGui::PopID();
+        }
+        if(ImGui::Button("Discard CV suggestions"))(void)commands->Execute(CommandID{"caplab.cancel"});
+    }
+    bool override=limits.manual_override;if(w::Checkbox("Manual override of quality thresholds",&override)){limits.manual_override=override;state->cvGeneration.Next();state->analysisDraft.reset();}
+    if(w::Text("Manual override reason",cvOverrideReason,sizeof(cvOverrideReason))){state->cvGeneration.Next();state->analysisDraft.reset();}
+    ImGui::BeginDisabled(state->activeJob!=0 || (limits.manual_override && !cvOverrideReason[0]));
+    if(ImGui::Button("Preview manual CV")) {limits.decision="manual";limits.reason=cvOverrideReason;const auto r=state->RequestCV(cvUI,false);if(!r)state->status=r.Error().technicalDetails;}
+    ImGui::EndDisabled();
+    if(cvPreviewPending && !state->activeJob && !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        cvPreviewPending=false;const auto r=state->RequestCV(cvUI,false);if(!r)state->status=r.Error().technicalDetails;
+    }
+    auto& project=state->analysisDraft?*state->analysisDraft:doc.project;
+    for(auto a=project.analyses.rbegin();a!=project.analyses.rend();++a)if(a->type=="CV" && a->inputs.at(0).id==m.metadata.id) {
+        ImGui::TextWrapped("%s: N %s m^-3; Vbi %s V. %s",state->analysisDraft?"Preview":"Accepted",WithStandardError(a->N_m3,a->N_standard_error_m3).c_str(),WithStandardError(a->V_b_V,a->V_b_standard_error_V).c_str(),a->status.c_str());
+        if(a->cv_quality){for(const auto& reason:a->cv_quality->reasons)ImGui::TextWrapped("%s",reason.c_str());}
+        ImGui::TextWrapped("SE: residual covariance only; area, permittivity and calibration held fixed. Boundary sensitivity is not a confidence interval.");
+        ImGui::TextUnformatted("Preview curves, fit and residuals are available in the plot window:");
+        for(auto id:a->graphs)if(ImGui::Button((project.engine->object(id).name+"##cv"+std::to_string(id)).c_str())){project.graph=id;state->view={};}
+        break;
+    }
+}
+
 }
 

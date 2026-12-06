@@ -187,7 +187,10 @@ inline void AppendAnalysis(Project &p, AnalysisResult result) {
             }
             curve.temperature_K=temperature;curve.integerTemperature=integer;
             if(temperature && (!std::isfinite(*temperature) || *temperature<=0))throw std::runtime_error("Expected positive finite metadata.");
-            curve.color=SampleTemperatureColor(sample,temperature);++i;
+            curve.color=SampleTemperatureColor(sample,temperature);
+            if(record.type=="CV" && curve.name=="raw (masks retained)")curve.color={.5f,.5f,.5f,.65f};
+            else if(record.type=="CV" && curve.fit)curve.color={.95f,.45f,.1f,1};
+            ++i;
         }
         record.graphs.push_back(AnalysisPlot(p,sample,std::move(plot)));
     }

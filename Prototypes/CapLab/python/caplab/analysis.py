@@ -124,6 +124,8 @@ def analyze_data(m, options, xd_measurement=None, cancelled=lambda: False, progr
     if options['type'] in ('AS', 'Arrhenius'):
         from .admittance import analyze_as_data
         return analyze_as_data(m, options, cancelled, progress)
+    if options['type'] == 'CV':
+        return kernel.analyze_cv_data(m, options, xd_measurement, cancelled, progress)
     area = positive(m.get('area_m2'), 'area_m2')
     mat = material(options, m.get('temperature_K'))
     constants = dict(kernel.constants_data(), **options.get('constants', {}))
@@ -139,64 +141,7 @@ def analyze_data(m, options, xd_measurement=None, cancelled=lambda: False, progr
     row_index = {int(r): i for i, r in enumerate(row_ids)}
     if not excluded.issubset(set(row_ids)):
         raise ValueError('Mask contains unknown row IDs')
-    if options['type'] == 'CV':
-        v, c, y = cv_data(m, area)
-        lo, hi = options['range_V']
-        if not math.isfinite(lo) or not math.isfinite(hi) or lo > hi:
-            raise ValueError('Invalid voltage range')
-        mask = np.array([lo <= x <= hi and r not in excluded for x, r in zip(v, row_ids)])
-        vx, yx = v[mask], y[mask]
-        if len(vx) < 2 or len(np.unique(vx)) != len(vx):
-            raise ValueError('CV needs distinct voltages in one sweep direction')
-        steps = np.diff(vx)
-        if not (np.all(steps > 0) or np.all(steps < 0)):
-            raise ValueError('Select a single CV sweep direction')
-        f = kernel.cv_fit(vx, yx).as_dict()
-        slope, intercept = f['slope'], f['intercept']
-        if slope == 0:
-            raise ValueError('Zero CV slope')
-        density = kernel.cv_density(slope, epsilon, constants['q_C'])
-        fitted = intercept+slope*vx
-        residuals = yx-fitted
-        width = np.array([kernel.width(ci, area, epsilon) for ci in c])
-        # gradient follows acquisition order, never mixes opposite directions.
-        derivative = np.gradient(yx, vx, edge_order=1)
-        profile = [kernel.cv_density(float(d), epsilon, constants['q_C']) if d != 0 else None for d in derivative]
-        result.update(f, V_b_V=-intercept/slope, N_m3=density, E_F_eV=None,
-                      V_b_standard_error_V=_standard_error(f['covariance'], [-1/slope, intercept/slope**2]),
-                      N_standard_error_m3=_standard_error(f['covariance'], [0., -density/slope]),
-                      selected_row_ids=[r for r, use in zip(row_ids, mask) if use], residuals=residuals,
-                      profile=dict(W_m=width[mask], N_m3=profile,
-                          quality=['zero_slope' if n is None else 'nonphysical_density' if n <= 0 else 'valid' for n in profile]),
-                      residual_unit='m^4/F^2', coefficient_order=['intercept','slope'],
-                      covariance_scaling='relative residual variance; null when dof=0')
-        # This estimate belongs to the regression, not to the selected measured width.
-        target = options.get('as_bias_V', 0.)
-        if target is None:
-            target = 0.
-        if not math.isfinite(target):
-            raise ValueError('Invalid AS bias')
-        fit_y = intercept+slope*target
-        fit_width = epsilon*math.sqrt(fit_y) if min(vx) <= target <= max(vx) and fit_y > 0 else None
-        result['x_d_fit'] = dict(bias_V=target, value_m=fit_width,
-            standard_error_m=_standard_error(f['covariance'], [epsilon**2/(2*fit_width),
-                epsilon**2*target/(2*fit_width)]) if fit_width is not None else None,
-            uncertainty_status='residual_covariance' if fit_width is not None and f['dof'] > 0 else 'unavailable',
-            estimator='CV-linear-fit; no extrapolation')
-        result['uncertainty_scope'] = '1 standard error from residual covariance; area, material and calibration held fixed'
-        if density <= 0:
-            result['diagnostics'].append('Nonphysical CV density sign')
-            result['status'] = result['computed_status'] = 'invalid'
-        elif mat.get('N_ref_m3') is not None:
-            result['E_F_eV'] = kernel.fermi_energy(positive(m.get('temperature_K'), 'temperature_K'),
-                mat['N_ref_m3'], density, constants['kappa_eV_K'])
-        result['plots'] = [plot('C-V', 'Voltage (V)', 'Capacitance (F)', curve('CV', v, c)),
-            plot('CV fit', 'Voltage (V)', 'A2/C2 (m4/F2)', curve('measured', vx, yx), curve('fit', vx, fitted, True)),
-            plot('CV profile', 'Width (m)', 'N_CV (m^-3)', curve('CV', width[mask], [n if n is not None else np.nan for n in profile])),
-            plot('CV residuals', 'Voltage (V)', 'Residual (m4/F2)', curve('residuals', vx, residuals))]
-        if m['kind'] == 'DLCPProfile':
-            result['plots'][2]['curves'].append(curve('DLCP', column(m,'W'), column(m,'N_DL')))
-    elif options['type'] == 'DLCPPolynomial':
+    if options['type'] == 'DLCPPolynomial':
         if m['kind'] != 'DLCPRaw':
             raise ValueError('Select raw DLCP')
         degree = options.get('degree', 2)

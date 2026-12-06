@@ -31,6 +31,12 @@ public:
     void RenderIS();
     void RenderWalter();
 private:
+    void RenderCV(const AnalysisMeasurementData& measurement);
+    AnalysisSettings cvUI;
+    std::uint64_t cvUIProject=0;
+    int cvBranch=-1;
+    bool cvPreviewPending=false;
+    char cvOverrideReason[256]="";
     void RenderImport();
     void RenderTree();
     void RenderPlot();
