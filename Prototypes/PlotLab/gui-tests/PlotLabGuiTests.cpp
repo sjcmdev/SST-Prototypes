@@ -54,7 +54,7 @@ struct WorkspaceTestAccess {
     static void Browse(WorkspacePanel& panel,pl::Id folder,pl::Id view=0) {panel.contentsFolder=folder;panel.contentsView=view;panel.contentsSelection.clear();}
     static const auto& ContentsSelection(const WorkspacePanel& panel) {return panel.contentsSelection;}
     static const auto& ContentsRows(const WorkspacePanel& panel) {return panel.contentsRows;}
-    static void Columns(WorkspacePanel& panel,pl::Id sheet,const std::vector<pl::Id>& columns) {panel.sheetViews[sheet].columns={columns.begin(),columns.end()};}
+    static void Columns(WorkspacePanel& panel,pl::Id sheet,const std::vector<pl::Id>& columns) {panel.sheetViews[sheet].columns={columns.begin(),columns.end()};panel.state->document->project->selectColumns(columns);}
     static void ClearDialogs(WorkspacePanel& panel) {
         panel.pendingColumnPlot.reset();
         panel.tagPanel.reset();
@@ -93,8 +93,8 @@ struct Fixture {
         panel->ResetLayout();
         if(sample) {
             pl::Table table;table.names={"X","Y"};table.columns.resize(2);
-            table.columns[0].role=pl::Role::X;table.columns[0].values=std::vector<double>{1,2,3,4};
-            table.columns[1].role=pl::Role::Y;table.columns[1].values=std::vector<double>{2,4,6,8};
+            table.columns[0].role=pl::Role::X;table.columns[0].values()=std::vector<double>{1,2,3,4};
+            table.columns[1].role=pl::Role::Y;table.columns[1].values()=std::vector<double>{2,4,6,8};
             doc.Execute(pl::importTable(*doc.project,doc.project->root(),"QA sample",table));
             const auto book=doc.project->children(doc.project->root()).front();
             sheet=doc.project->children(book).front();columns=doc.project->children(sheet);
@@ -164,7 +164,7 @@ ImVec2 Cell(ImGuiTable& table,int column,int row) {
     return {(table.Columns[column+1].MinX+table.Columns[column+1].MaxX)*.5f,table.RowPosY1-h*(3-row)+h*.5f};
 }
 const std::vector<double>& Values(Fixture& f,int column=1) {
-    return std::get<std::vector<double>>(std::get<pl::Column>(f.session->document->project->object(f.columns[column]).data).values);
+    return std::get<std::vector<double>>(std::get<pl::Column>(f.session->document->project->object(f.columns[column]).data).values());
 }
 
 void FocusSheet(ImGuiTestContext* ctx,Fixture& f) {
@@ -275,6 +275,47 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             ctx->PopupCloseAll();ctx->Yield(2);
         };
     };
+
+    add("SEL-01_TwoBooksThreeSheets",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        const auto book=p.object(f->sheet).parent,otherBook=doc.Create(p.root(),1,"Second book");
+        const auto second=doc.Create(book,2,"Second sheet"),third=doc.Create(otherBook,2,"Third sheet");
+        doc.GrowRows(second,4);doc.GrowRows(third,4);const auto a=doc.AddColumn(second),b=doc.AddColumn(third);
+        p.selectColumns({b,f->columns[1],a,b});f->session->Show(f->sheet);ctx->Yield(5);
+        IM_CHECK(p.selectedColumns()==std::vector<pl::Id>({f->columns[1],a,b}));
+        IM_CHECK(UiText(ctx).find("3 columns / 3 sheets")!=std::string::npos);
+        const auto before=doc.undo->GetUndoDepth();ctx->MenuClick("//##MainMenuBar/Column/Set As.../Z");ctx->Yield(3);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),before+1);for(auto id:p.selectedColumns())IM_CHECK_EQ(std::get<pl::Column>(p.object(id).data).role,pl::Role::Z);
+        ObjectCapture(ctx,"SEL-01-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"SEL-01-light.png");ImGui::GetStyle()=style;
+        const auto focus=f->session->selected;ctx->ItemClick(Item(ctx,"Clear selection"));ctx->Yield(3);IM_CHECK(p.selectedColumns().empty());
+        IM_CHECK_EQ(f->session->selected,focus);ctx->ItemClick(Item(ctx,"Add sheet columns"));ctx->Yield(3);IM_CHECK(!p.selectedColumns().empty());
+        std::set<pl::Id> parents;for(auto id:p.selectedColumns())parents.insert(p.object(id).parent);IM_CHECK_EQ(parents.size(),1u);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("SEL-02_RenameReorderDelete",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto extra=doc.AddColumn(f->sheet);
+        p.selectColumns({extra,f->columns[0]});doc.Rename(extra,"Selected stable ID");
+        pl::ColumnBatch move;move.worksheet=f->sheet;move.columns={extra};move.action=pl::ColumnBatchAction::First;doc.WorksheetCommand(move);ctx->Yield(3);
+        IM_CHECK(p.selectedColumns()==std::vector<pl::Id>({extra,f->columns[0]}));
+        ObjectCapture(ctx,"SEL-02-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"SEL-02-light.png");ImGui::GetStyle()=style;
+        doc.Delete(extra);ctx->Yield(3);IM_CHECK(p.selectedColumns()==std::vector<pl::Id>({f->columns[0]}));
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(p.selectedColumns()==std::vector<pl::Id>({f->columns[0]}));
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("SEL-03_RolesAtomicUndo",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;p.selectColumns(f->columns);ctx->Yield(3);
+        const auto before=doc.undo->GetUndoDepth(),revision=p.revision();bool rejected=false;
+        try{doc.WorksheetCommand(pl::SetColumnRoles{{f->columns[0],0},pl::Role::Z});}catch(const std::exception&){rejected=true;}
+        IM_CHECK(rejected);IM_CHECK_EQ(doc.undo->GetUndoDepth(),before);IM_CHECK_EQ(p.revision(),revision);
+        const auto* data=std::get<std::vector<double>>(std::get<pl::Column>(p.object(f->columns[0]).data).values()).data();
+        Choose(ctx,Item(ctx,"##selection-role"),"Label");ctx->Yield(3);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),before+1);for(auto id:f->columns)IM_CHECK_EQ(std::get<pl::Column>(p.object(id).data).role,pl::Role::Label);
+        IM_CHECK(std::get<std::vector<double>>(std::get<pl::Column>(p.object(f->columns[0]).data).values()).data()==data);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(2);IM_CHECK_EQ(std::get<pl::Column>(p.object(f->columns[0]).data).role,pl::Role::X);
+        IM_CHECK(doc.undo->Redo());ctx->Yield(3);
+        ObjectCapture(ctx,"SEL-03-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"SEL-03-light.png");ImGui::GetStyle()=style;
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("COL-01_XGroups",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;
         for(int i=0;i<3;++i){const auto id=doc.AddColumn(f->sheet);doc.SetValues(id,std::vector<double>{1,3,5,7});f->columns.push_back(id);}
@@ -515,7 +556,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const int count=mismatch?40:16;
         for(int i=1;i<count;++i) {
             pl::Table table;table.names={"X","Y"};table.columns.resize(2);table.columns[0].role=pl::Role::X;table.columns[1].role=pl::Role::Y;
-            table.columns[0].values=std::vector<double>{1,2,3,4};table.columns[1].values=std::vector<double>{2.+i,4.+i,6.+i,8.+i};
+            table.columns[0].values()=std::vector<double>{1,2,3,4};table.columns[1].values()=std::vector<double>{2.+i,4.+i,6.+i,8.+i};
             doc.Execute(pl::importTable(p,p.root(),"Sweep "+std::to_string(i),table));
             for(const auto& [id,o]:p.objects())if(std::holds_alternative<pl::Worksheet>(o->data) && std::find(sheets.begin(),sheets.end(),id)==sheets.end())sheets.push_back(id);
         }
@@ -1297,7 +1338,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         Choose(ctx,Item(ctx,"###Destination"),"One sheet - Append Columns");ctx->Yield(30);doc.WaitImport();ctx->Yield(3);ctx->ItemClick(Item(ctx,"Validate All"));ctx->Yield(3);auto preview=doc.WaitImport();ctx->Yield(3);IM_CHECK(preview->validated);IM_CHECK_EQ(preview->items.size(),16u);IM_CHECK_EQ(preview->items[0].diff->columnCount,48u);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"IMP-08-preview.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
         ctx->ItemClick(Item(ctx,"Import selected files"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(3);auto sheet=result->items[0].worksheet;IM_CHECK_NE(sheet,0u);const auto columns=doc.project->children(sheet);IM_CHECK_EQ(columns.size(),48u);IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(sheet).data).importLinks.size(),16u);
-        for(std::size_t n=0;n<16;++n)for(std::size_t c=0;c<3;++c)IM_CHECK(std::get<pl::Column>(doc.project->object(columns[n*3+c]).data).values==preview->items[n].plan->table->columns[c].values);
+        for(std::size_t n=0;n<16;++n)for(std::size_t c=0;c<3;++c)IM_CHECK(std::get<pl::Column>(doc.project->object(columns[n*3+c]).data).values()==preview->items[n].plan->table->columns[c].values());
         IM_CHECK_EQ(doc.undo->GetUndoDepth(),1u);IM_CHECK(doc.undo->Undo());IM_CHECK_EQ(doc.project->objects().size(),1u);IM_CHECK(doc.undo->Redo());
         ctx->ItemClick(Item(ctx,"Cancel"));f->session->selected=sheet;f->session->RefreshWindows();ctx->Yield(4);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
@@ -1307,7 +1348,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         pl::ImportRecipe recipe;recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};doc.importUi.recipe=recipe;ImportRequest request;request.paths={a};request.recipe=recipe;request.validate=true;doc.ImportCommand(request);doc.CommitImport(doc.WaitImport());auto sheet=doc.WaitImport()->items[0].worksheet;
         f->session->importPanel=CreateRef<ImportPanel>(*f->session);f->session->importPanel->Open({b});ctx->Yield(30);doc.WaitImport();ctx->Yield(3);Choose(ctx,Item(ctx,"###Destination"),"One sheet - Append Rows");ctx->Yield(30);doc.WaitImport();ctx->Yield(3);
         const auto target=doc.project->object(doc.project->object(sheet).parent).name+" / "+doc.project->object(sheet).name;Choose(ctx,Item(ctx,"###Target worksheet"),target.c_str());ctx->Yield(30);doc.WaitImport();ctx->Yield(3);ctx->ItemClick(Item(ctx,"Validate All"));ctx->Yield(3);auto preview=doc.WaitImport();ctx->Yield(3);IM_CHECK(preview->validated);IM_CHECK_EQ(preview->items[0].diff->firstRow,2u);
-        ctx->ItemClick(Item(ctx,"Import selected files"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(3);IM_CHECK_EQ(result->items[0].worksheet,sheet);auto columns=doc.project->children(sheet);IM_CHECK((std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(columns[0]).data).values)==std::vector<double>{1,3,1,0}));IM_CHECK_EQ(doc.undo->GetUndoDepth(),2u);
+        ctx->ItemClick(Item(ctx,"Import selected files"));ctx->Yield(3);auto result=doc.WaitImport();ctx->Yield(3);IM_CHECK_EQ(result->items[0].worksheet,sheet);auto columns=doc.project->children(sheet);IM_CHECK((std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(columns[0]).data).values())==std::vector<double>{1,3,1,0}));IM_CHECK_EQ(doc.undo->GetUndoDepth(),2u);
     });
     add("IMP-10",false,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;const auto a=std::filesystem::absolute("plimp2-old.csv"),b=std::filesystem::absolute("plimp2-located.csv");

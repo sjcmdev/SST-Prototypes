@@ -25,7 +25,7 @@ NB_MODULE(jsonmeas_native,m) {
     m.def("save",[](Document& d,const std::string& path){d.project->save(path);});
     m.def("load",[](const std::string& path){auto p=sst::plotlab::Project::load(path);
         for(const auto& [id,o]:p.objects())if(const auto* c=std::get_if<sst::plotlab::Column>(&o->data)) {
-            const auto& values=std::get<std::vector<double>>(c->values);
+            const auto& values=std::get<std::vector<double>>(c->values());
             auto owner=nb::capsule(new std::shared_ptr<const sst::plotlab::Object>(o),[](void* v) noexcept {delete static_cast<std::shared_ptr<const sst::plotlab::Object>*>(v);});
             return nb::cast(nb::ndarray<nb::numpy,const double>(values.data(),{values.size()},owner));
         }throw std::runtime_error("Missing loaded column");});

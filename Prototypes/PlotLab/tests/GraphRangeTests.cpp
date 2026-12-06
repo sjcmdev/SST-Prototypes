@@ -20,14 +20,14 @@ TEST(QuickFit, RangeUndoExactSaveAndReportsStayIndependent) {
     w.RunRange(layer,r.id,true);ASSERT_EQ(w.rangeAnalysis.Wait().stage,AnalysisStage::PreviewReady);ASSERT_EQ(w.PollRange().stage,AnalysisStage::Accepted);
     const auto accepted=w.rangeAnalysis.Status().outputWorksheets;ASSERT_FALSE(accepted.empty());
     std::map<pl::Id,pl::Values> saved;
-    for(auto id:accepted)if(p.object(id).name=="Fit report")for(auto col:p.children(id))saved[col]=std::get<pl::Column>(p.object(col).data).values;
+    for(auto id:accepted)if(p.object(id).name=="Fit report")for(auto col:p.children(id))saved[col]=std::get<pl::Column>(p.object(col).data).values();
     ASSERT_FALSE(saved.empty());const auto depth=undo->GetUndoDepth();
     r.lower=0;r.upper=2;w.SetRange(layer,r);w.RunRange(layer,r.id);w.rangeAnalysis.Wait();w.PollRange();
     EXPECT_EQ(undo->GetUndoDepth(),depth+1);
-    for(const auto& [id,values]:saved)EXPECT_EQ(std::get<pl::Column>(p.object(id).data).values,values);
+    for(const auto& [id,values]:saved)EXPECT_EQ(std::get<pl::Column>(p.object(id).data).values(),values);
     w.OpenRangeAnalysis(layer,r.id,curve);EXPECT_EQ(w.panel.Recipe().settings.xTo,r.upper);EXPECT_EQ(w.panel.Recipe().graphCurve,curve);
     w.RunRange(layer,r.id,true);w.rangeAnalysis.Wait();w.PollRange();EXPECT_NE(w.rangeAnalysis.Status().outputWorksheets,accepted);
-    for(const auto& [id,values]:saved)EXPECT_EQ(std::get<pl::Column>(p.object(id).data).values,values);
+    for(const auto& [id,values]:saved)EXPECT_EQ(std::get<pl::Column>(p.object(id).data).values(),values);
     auto object=p.object(curve);std::get<pl::Plot>(object.data).mask={0,1,0,0};doc.Execute(p.change("Mask curve",{object}));
     w.RunRange(layer,r.id);w.rangeAnalysis.Wait();w.PollRange();ASSERT_TRUE(w.rangePreview);EXPECT_EQ(w.rangePreview->items[0].result->skippedPoints,1);
     jobs->Shutdown(true);

@@ -39,7 +39,7 @@ TEST(PlotWorkflow, SharedCommandsAnalysisMapTemplateAndPersistenceMigration) {
     auto& workflow=doc.Workflow();pl::MapPlotRequest map;map.worksheet=sheet;map.x=columns[0];map.y=columns[1];map.z=columns[2];map.gridColumns=3;map.spec.contours.levels={2.5,4.5};map.spec.z.scale=plot::AxisScale::Log10;
     const auto before=doc.undo->GetUndoDepth();auto graph=workflow.CreateMap(map);ASSERT_EQ(doc.undo->GetUndoDepth(),before+1);
     auto layer=doc.project->children(graph).front();auto series=doc.project->series(doc.project->children(layer).front());
-    EXPECT_EQ(series.data.x,std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(columns[0]).data).values).data());
+    EXPECT_EQ(series.data.x,std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(columns[0]).data).values()).data());
     auto t=std::make_shared<const pl::GraphTemplate>(pl::captureGraphTemplate(*doc.project,graph));pl::BatchPlotPlan plan{t,{{sheet,"Grid copy",{},pl::mapGraphTemplate(*doc.project,sheet,*t)}}};ASSERT_TRUE(plan.valid());
     auto active=doc.activeSheet;workflow.StartBatch(plan,"png",{});auto status=workflow.WaitBatch();EXPECT_EQ(status.graphs.size(),1);EXPECT_TRUE(status.errors.empty());EXPECT_EQ(doc.activeSheet,active);
     workflow.StartBatch(plan,"png",{});workflow.CancelBatch();EXPECT_TRUE(workflow.WaitBatch().graphs.empty());
@@ -159,12 +159,12 @@ TEST(PlotWorkflow, BatchPreviewDimensionsStatusCancellationAndStaleSource) {
     const auto sheet=doc.project->children(doc.project->children(doc.project->root()).front()).front();const auto columns=doc.project->children(sheet);
     const auto graph=doc.PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line,0,columns[0]);auto t=std::make_shared<const pl::GraphTemplate>(pl::captureGraphTemplate(*doc.project,graph));
     pl::BatchPlotPlan plan{t,{{sheet,"First",{},pl::mapGraphTemplate(*doc.project,sheet,*t)},{sheet,"Second",{},pl::mapGraphTemplate(*doc.project,sheet,*t)}}};plan.sizeMm=std::array<double,2>{125,75};
-    auto source=doc.project;const auto revision=source->revision(),count=source->objects().size();const auto undo=doc.undo->GetUndoDepth();const auto values=std::get<pl::Column>(source->object(columns[1]).data).values;
+    auto source=doc.project;const auto revision=source->revision(),count=source->objects().size();const auto undo=doc.undo->GetUndoDepth();const auto values=std::get<pl::Column>(source->object(columns[1]).data).values();
     auto preview=PreviewBatchPlot(*source,plan,0);EXPECT_NE(preview.project.get(),source.get());EXPECT_EQ(source->revision(),revision);EXPECT_EQ(source->objects().size(),count);EXPECT_EQ(doc.undo->GetUndoDepth(),undo);
     const auto snapshot=PublicationSnapshot(*preview.project,preview.graph);EXPECT_DOUBLE_EQ(snapshot->widthMm,125);EXPECT_DOUBLE_EQ(snapshot->heightMm,75);
     auto& w=doc.Workflow();w.StartBatch(plan,"svg",{});const auto& first=w.PollBatch();ASSERT_EQ(first.items.size(),2);EXPECT_EQ(first.items[0].stage,BatchItemStage::Completed);EXPECT_EQ(first.items[1].stage,BatchItemStage::Pending);
     w.CancelBatch();const auto& cancelled=w.WaitBatch();EXPECT_EQ(cancelled.items[0].stage,BatchItemStage::Completed);EXPECT_EQ(cancelled.items[1].stage,BatchItemStage::Cancelled);EXPECT_EQ(cancelled.graphs.size(),1);
-    EXPECT_EQ(std::get<pl::Column>(source->object(columns[1]).data).values,values);EXPECT_EQ(doc.undo->GetUndoDepth(),undo+1);
+    EXPECT_EQ(std::get<pl::Column>(source->object(columns[1]).data).values(),values);EXPECT_EQ(doc.undo->GetUndoDepth(),undo+1);
     w.StartBatch(plan,"svg",{});w.PollBatch();doc.SetValues(columns[1],std::vector<double>{1,2,4});const auto& stale=w.WaitBatch();EXPECT_EQ(stale.items[0].stage,BatchItemStage::Completed);EXPECT_EQ(stale.items[1].stage,BatchItemStage::Failed);EXPECT_FALSE(stale.items[1].message.empty());
     plan.sourceProject=source->id();plan.sourceRevision=source->revision();doc.SetValues(columns[1],std::vector<double>{1,2,5});
     EXPECT_THROW(w.StartBatch(plan,"svg",{}),std::invalid_argument);
@@ -234,8 +234,8 @@ struct TagBatchFixture {
         doc.Execute(pl::editTags(*doc.project,std::move(definition)));
         for(int i=0;i<16;++i) {
             pl::Table table;table.names={"Voltage","Current"};table.columns.resize(2);
-            table.columns[0].role=pl::Role::X;table.columns[0].units="V";table.columns[0].values=std::vector<double>{-1,0,1};
-            table.columns[1].role=pl::Role::Y;table.columns[1].units="A";table.columns[1].values=std::vector<double>{-double(i+1),0,double(i+1)};
+            table.columns[0].role=pl::Role::X;table.columns[0].units="V";table.columns[0].values()=std::vector<double>{-1,0,1};
+            table.columns[1].role=pl::Role::Y;table.columns[1].units="A";table.columns[1].values()=std::vector<double>{-double(i+1),0,double(i+1)};
             const auto before=doc.project->children(doc.project->root());doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Run "+std::to_string(i),table));
             auto books=doc.project->children(doc.project->root());const auto book=*std::find_if(books.begin(),books.end(),[&](auto id){return std::find(before.begin(),before.end(),id)==before.end();});
             const auto sheet=doc.project->children(book).front();inputs.push_back({sheet});

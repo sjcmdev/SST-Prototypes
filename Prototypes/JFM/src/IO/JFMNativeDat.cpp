@@ -139,7 +139,7 @@ Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, con
         auto table = sst::plotlab::CsvImporter{}.read(columnHeader.empty() ? numeric : columnHeader + '\n' + numeric, dialect, {});
         if (table.columns.size() < 2) throw std::runtime_error("Expected voltage and current columns.");
         for (const auto& column : table.columns)
-            if (!std::holds_alternative<std::vector<double>>(column.values)) throw std::runtime_error("Non-numeric values in a data column.");
+            if (!std::holds_alternative<std::vector<double>>(column.values())) throw std::runtime_error("Non-numeric values in a data column.");
         JFMCharacteristic curve;
         auto& info = curve.info;
         info.name = Path::FromResolved(path.Native().stem()).Utf8(); info.sourcePath = path; info.sourceRecordKey = "0"; info.parser = "dat";
@@ -173,7 +173,7 @@ Result<JFMImportBatchResult> ImportNativeDat(const std::vector<Path>& paths, con
             info.columns.push_back({std::move(name), table.columns[i].units, std::move(role)});
         }
         const auto currentColumn = currentRole.value_or(1);
-        const auto values = [&](std::size_t c) -> const std::vector<double>& { return std::get<std::vector<double>>(table.columns[c].values); };
+        const auto values = [&](std::size_t c) -> const std::vector<double>& { return std::get<std::vector<double>>(table.columns[c].values()); };
         std::optional<std::size_t> tcol;
         std::vector<std::size_t> vcols{0};
         for (std::size_t c=1;c<info.columns.size();++c) {

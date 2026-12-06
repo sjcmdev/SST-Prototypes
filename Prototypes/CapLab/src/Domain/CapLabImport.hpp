@@ -89,7 +89,7 @@ namespace SST::Prototypes::CapLab
             pl::Column c;
             c.units = i == 0 ? "Hz" : i == 1 ? "F" : i == 2 ? "Ohm" : "";
             c.role = i == 0 ? pl::Role::X : i == 1 ? pl::Role::Y : pl::Role::None;
-            c.values = *values[i];
+            c.values() = *values[i];
             table.columns.push_back(std::move(c));
             table.names.push_back(i == 0 ? "Frequency" : i == 1 ? "Cp" : i == 2 ? "Rp" : "Source" + std::to_string(i+1));
         }

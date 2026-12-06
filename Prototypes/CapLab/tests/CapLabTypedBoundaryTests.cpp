@@ -284,7 +284,7 @@ TEST(CapLabTypedBoundary, FreshnessMatchesPackedSnapshotWithoutPackingCurrentCol
     check();
     p.samples[0].area_m2=2e-6; check(); p.samples[0].area_m2.reset();
     auto object=p.engine->object(p.sweeps[0].capacitance);
-    std::get<std::vector<double>>(std::get<pl::Column>(object.data).values)[0]*=2;
+    std::get<std::vector<double>>(std::get<pl::Column>(object.data).values())[0]*=2;
     p.engine->change("Edit analysis input",{std::move(object)}).apply(*p.engine);
     check();
     auto missingRow=input;auto rows=std::make_shared<std::vector<pl::Id>>(*input.rowIds);rows->erase(rows->begin());missingRow.rowIds=rows;
@@ -301,7 +301,7 @@ TEST(CapLabTypedBoundary, SnapshotMatchesFileRoundtripAndSharesImmutableColumns)
     const auto column=p.sweeps[0].capacitance;
     EXPECT_EQ(snapshot.engine->objects().at(column),p.engine->objects().at(column));
     auto object=snapshot.engine->object(column);
-    std::get<std::vector<double>>(std::get<pl::Column>(object.data).values)[0]=42.;
+    std::get<std::vector<double>>(std::get<pl::Column>(object.data).values())[0]=42.;
     snapshot.engine->change("Detached edit",{std::move(object)}).apply(*snapshot.engine);
     EXPECT_EQ(Serialize(p),persisted);
     EXPECT_NE(Serialize(snapshot),persisted);
@@ -385,10 +385,10 @@ TEST(CapLabTypedBoundary, MeasurementMatchesFrozenValuesAndSharesColumnOwnership
     auto p=FixtureProject();const auto input=AnalysisMeasurement(p,p.sweeps[0].id);
     ASSERT_EQ(input.columns.size(),3u);ASSERT_TRUE(input.rowIds);EXPECT_EQ(input.rowIds->size(),40u);
     EXPECT_DOUBLE_EQ(input.columns[0]->front(),100.);EXPECT_DOUBLE_EQ(input.columns[1]->front(),8.8601e-10);EXPECT_DOUBLE_EQ(input.columns[2]->front(),134160.);
-    const auto &original=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(p.sweeps[0].capacitance).data).values);
+    const auto &original=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(p.sweeps[0].capacitance).data).values());
     EXPECT_EQ(input.columns[1]->data(),original.data());EXPECT_FALSE(input.metadata.contains("columns"));EXPECT_FALSE(input.metadata.contains("row_ids"));
     auto snapshot=CloneProject(p);auto object=p.engine->object(p.sweeps[0].capacitance);
-    std::get<std::vector<double>>(std::get<pl::Column>(object.data).values)[0]=42.;p.engine->change("Edit",{std::move(object)}).apply(*p.engine);
+    std::get<std::vector<double>>(std::get<pl::Column>(object.data).values())[0]=42.;p.engine->change("Edit",{std::move(object)}).apply(*p.engine);
     EXPECT_DOUBLE_EQ(input.columns[1]->front(),8.8601e-10);EXPECT_DOUBLE_EQ(AnalysisMeasurement(snapshot,snapshot.sweeps[0].id).columns[1]->front(),8.8601e-10);
 }
 TEST(CapLabTypedBoundary, AnalysisInputsStayTypedAcrossSaveLoadCloneAndFreshness) {

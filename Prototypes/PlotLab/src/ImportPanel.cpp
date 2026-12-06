@@ -15,12 +15,12 @@ std::string utf8(const std::filesystem::path& p){auto s=p.u8string();return {s.b
 void tablePreview(const char* id,const pl::Table& t) {
     if(t.columns.empty())return;
     const auto columns=std::min<std::size_t>(16,t.columns.size());
-    const auto count=std::min<std::size_t>(5,std::visit([](const auto& v){return v.size();},t.columns.front().values));
+    const auto count=std::min<std::size_t>(5,std::visit([](const auto& v){return v.size();},t.columns.front().values()));
     if(columns<t.columns.size())ImGui::Text("First %zu of %zu columns; mapping and validation cover the complete schema.",columns,t.columns.size());
     if(ImGui::BeginTable(id,static_cast<int>(columns),ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollX,ImVec2(0,(ImGui::GetTextLineHeight()+2*ImGui::GetStyle().CellPadding.y)*static_cast<float>(count+1)+ImGui::GetStyle().ScrollbarSize+2))) {
         for(std::size_t c=0;c<columns;++c)ImGui::TableSetupColumn((t.names[c]+" ["+t.columns[c].units+"]").c_str());
         ImGui::TableHeadersRow();
-        for(std::size_t row=0;row<count;++row){ImGui::TableNextRow();for(std::size_t c=0;c<columns;++c){ImGui::TableSetColumnIndex(static_cast<int>(c));std::visit([&](const auto& v){using T=typename std::decay_t<decltype(v)>::value_type;if constexpr(std::is_same_v<T,double>)ImGui::Text("%.8g",v[row]);else ImGui::TextUnformatted(v[row].c_str());},t.columns[c].values);}}
+        for(std::size_t row=0;row<count;++row){ImGui::TableNextRow();for(std::size_t c=0;c<columns;++c){ImGui::TableSetColumnIndex(static_cast<int>(c));std::visit([&](const auto& v){using T=typename std::decay_t<decltype(v)>::value_type;if constexpr(std::is_same_v<T,double>)ImGui::Text("%.8g",v[row]);else ImGui::TextUnformatted(v[row].c_str());},t.columns[c].values());}}
         ImGui::EndTable();
     }
 }
@@ -143,7 +143,7 @@ void ImportPanel::Render() {
         if(RenderImportFormat(recipe))Changed();
         if(lastPreview && !lastPreview->items.empty() && lastPreview->items.front().plan && ImGui::Button("Use displayed column names / roles")) {
             const auto& table=lastPreview->items.front().plan->parsedPreview;recipe.mapping.clear();
-            for(std::size_t c=0;c<table.columns.size();++c)recipe.mapping.push_back({table.names[c],table.names[c],table.columns[c].units,table.columns[c].role,true,table.columns[c].values.index()==0});Changed();
+            for(std::size_t c=0;c<table.columns.size();++c)recipe.mapping.push_back({table.names[c],table.names[c],table.columns[c].units,table.columns[c].role,true,table.columns[c].values().index()==0});Changed();
         }
         if(ImGui::CollapsingHeader("Column mapping",ImGuiTreeNodeFlags_DefaultOpen)) {
             bool recognition=pl::measurementRecognitionEnabled(recipe.options.extra,!recipe.mapping.empty());

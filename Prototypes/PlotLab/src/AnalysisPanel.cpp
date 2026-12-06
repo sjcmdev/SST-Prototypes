@@ -29,7 +29,7 @@ bool SourcePicker(const pl::Project& project,const char* label,pl::Id& selected,
         if(worksheet && ImGui::Selectable("None",selected==0)){selected=0;changed=true;}
         for(const auto& [id,object]:project.objects()) {
             const auto* column=std::get_if<pl::Column>(&object->data);
-            if(!worksheet?!std::holds_alternative<pl::Worksheet>(object->data):!column || object->parent!=*worksheet || column->values.index()!=0)continue;
+            if(!worksheet?!std::holds_alternative<pl::Worksheet>(object->data):!column || object->parent!=*worksheet || column->values().index()!=0)continue;
             ImGui::PushID(static_cast<int>(id));
             if(ImGui::Selectable((object->name+(column?" ["+column->units+"]":"")).c_str(),selected==id)){selected=id;changed=true;}
             ImGui::PopID();
@@ -164,7 +164,7 @@ void AnalysisPanel::Draw() {
     for(int side=0;side<2;++side) {
         auto& bound=side?recipe.settings.xTo:recipe.settings.xFrom;bool enabled=bound.has_value();
         const char* label=side?"Limit X to":"Limit X from";
-        if(w::Checkbox(label,&enabled,"Inclusive physical X range; all samples are used when disabled.")) {bound=std::nullopt;if(enabled){double initial=0;const auto found=project.objects().find(recipe.xColumn);if(found!=project.objects().end())if(const auto* c=std::get_if<pl::Column>(&found->second->data))if(const auto* x=std::get_if<std::vector<double>>(&c->values)){bool first=true;for(double v:*x)if(std::isfinite(v)){if(first || (side?v>initial:v<initial))initial=v;first=false;}}bound=initial;}changed=true;}
+        if(w::Checkbox(label,&enabled,"Inclusive physical X range; all samples are used when disabled.")) {bound=std::nullopt;if(enabled){double initial=0;const auto found=project.objects().find(recipe.xColumn);if(found!=project.objects().end())if(const auto* c=std::get_if<pl::Column>(&found->second->data))if(const auto* x=std::get_if<std::vector<double>>(&c->values())){bool first=true;for(double v:*x)if(std::isfinite(v)){if(first || (side?v>initial:v<initial))initial=v;first=false;}}bound=initial;}changed=true;}
         if(enabled) {ImGui::PushID(side);changed|=ParameterControl("X",*bound,units(recipe.xColumn));ImGui::PopID();}
     }
     const auto op=recipe.settings.operation;
@@ -221,7 +221,7 @@ void AnalysisPanel::Draw() {
         gridChanged|=w::Int("Target points",&count,1,2,100000,"Evenly spaced target grid spanning the selected output range.");
         if(gridChanged) {
             const auto it=project.objects().find(recipe.xColumn);
-            if(it!=project.objects().end())if(const auto* c=std::get_if<pl::Column>(&it->second->data))if(const auto* x=std::get_if<std::vector<double>>(&c->values))if(x->size()>1) {
+            if(it!=project.objects().end())if(const auto* c=std::get_if<pl::Column>(&it->second->data))if(const auto* x=std::get_if<std::vector<double>>(&c->values()))if(x->size()>1) {
                 const double low=op==pl::ScientificOperation::Extrapolate?*recipe.settings.outputFrom:recipe.settings.xFrom.value_or(x->front()),high=op==pl::ScientificOperation::Extrapolate?*recipe.settings.outputTo:recipe.settings.xTo.value_or(x->back());
                 recipe.settings.targetX.resize(std::max(2,count));for(std::size_t i=0;i<recipe.settings.targetX.size();++i)recipe.settings.targetX[i]=low+(high-low)*i/(recipe.settings.targetX.size()-1);changed=true;
             }
@@ -304,14 +304,14 @@ void AnalysisPanel::DrawBatch() {
         if(globalMode){DrawGlobal();ImGui::End();return;}
         ImGui::TextWrapped("Batch: same model, independent parameters per selected dataset. Global: one objective with the Shared parameters in common.");
         if(recipe.worksheet && ImGui::CollapsingHeader("Y columns in current worksheet",ImGuiTreeNodeFlags_DefaultOpen))
-            for(auto id:project.children(recipe.worksheet)){const auto& o=project.object(id);const auto* c=std::get_if<pl::Column>(&o.data);if(!c || c->values.index()!=0 || id==recipe.xColumn)continue;ImGui::PushID(static_cast<int>(id));bool selected=batchColumns.contains(id);if(w::Checkbox(o.name.c_str(),&selected,"Fit this Y column independently using the current X, range and model.")){if(selected)batchColumns.insert(id);else batchColumns.erase(id);batchChecked=false;}ImGui::PopID();}
+            for(auto id:project.children(recipe.worksheet)){const auto& o=project.object(id);const auto* c=std::get_if<pl::Column>(&o.data);if(!c || c->values().index()!=0 || id==recipe.xColumn)continue;ImGui::PushID(static_cast<int>(id));bool selected=batchColumns.contains(id);if(w::Checkbox(o.name.c_str(),&selected,"Fit this Y column independently using the current X, range and model.")){if(selected)batchColumns.insert(id);else batchColumns.erase(id);batchChecked=false;}ImGui::PopID();}
         for(const auto& [id,o]:project.objects())if(std::holds_alternative<pl::Worksheet>(o->data)) {
             ImGui::PushID(static_cast<int>(id));bool selected=batchInputs.contains(id);
             if(w::Checkbox(o->name.c_str(),&selected,"Include this stable worksheet. Map physical X, signal Y and optional sigma explicitly.")) {if(selected)batchInputs[id]=id==recipe.worksheet?std::array<pl::Id,3>{recipe.xColumn,recipe.yColumn,recipe.sigmaColumn}:std::array<pl::Id,3>{};else batchInputs.erase(id);batchChecked=false;}
             if(selected)for(int axis=0;axis<(recipe.settings.weights==pl::WeightSemantics::Unweighted?2:3);++axis) {
                 const char* label=axis==0?"Physical X":axis==1?"Signal Y":"Sigma Y";auto& chosen=batchInputs[id][axis];auto found=project.objects().find(chosen);
                 if(w::BeginCombo(label,found==project.objects().end()?"Choose numeric column":found->second->name.c_str(),0,"Stable numeric column ID; units and range use the main recipe's settings.")) {
-                    for(auto column:project.children(id)) {const auto& object=project.object(column);const auto& c=std::get<pl::Column>(object.data);if(c.values.index()!=0)continue;ImGui::PushID(static_cast<int>(column));if(ImGui::Selectable((object.name+" ["+c.units+"]").c_str(),chosen==column)){chosen=column;batchChecked=false;}ImGui::PopID();}w::EndCombo();
+                    for(auto column:project.children(id)) {const auto& object=project.object(column);const auto& c=std::get<pl::Column>(object.data);if(c.values().index()!=0)continue;ImGui::PushID(static_cast<int>(column));if(ImGui::Selectable((object.name+" ["+c.units+"]").c_str(),chosen==column)){chosen=column;batchChecked=false;}ImGui::PopID();}w::EndCombo();
                 }
             }ImGui::PopID();
         }
@@ -406,7 +406,7 @@ bool AnalysisPanel::DrawPreview() {
     const auto xi=objects.find(recipe.xColumn),yi=objects.find(recipe.yColumn);
     if(pl::isAnalysisFit(recipe.settings.operation) && !recipe.settings.fitLogX && !recipe.settings.fitLogY && xi!=objects.end() && yi!=objects.end()) {
         const auto* xc=std::get_if<pl::Column>(&xi->second->data);const auto* yc=std::get_if<pl::Column>(&yi->second->data);
-        if(xc && yc){const auto* x=std::get_if<std::vector<double>>(&xc->values);const auto* y=std::get_if<std::vector<double>>(&yc->values);if(x && y && x->size()==y->size()){plot::SeriesEntryView raw;raw.id="Excluded##source";raw.kind=plot::SeriesKind::Scatter;raw.style.color={.5f,.5f,.5f,.25f};raw.data={x->data(),y->data(),x->size()};series.push_back(std::move(raw));}}
+        if(xc && yc){const auto* x=std::get_if<std::vector<double>>(&xc->values());const auto* y=std::get_if<std::vector<double>>(&yc->values());if(x && y && x->size()==y->size()){plot::SeriesEntryView raw;raw.id="Excluded##source";raw.kind=plot::SeriesKind::Scatter;raw.style.color={.5f,.5f,.5f,.25f};raw.data={x->data(),y->data(),x->size()};series.push_back(std::move(raw));}}
     }
     append(status.accepted," accepted",true);append(status.preview," preview",false);
     plot::PlotSpec spec;spec.x.label=recipe.settings.fitLogX?"Fit X (log10)":"Physical X";spec.y.label="Analysis";spec.legend.outside=true;

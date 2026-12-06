@@ -241,7 +241,7 @@ namespace SST::Prototypes::CapLab
                 const auto &c = std::get<pl::Column>(o.data);
                 if (!columns.insert(id).second || o.parent != s.id || c.units != unit || c.formula)
                     throw std::runtime_error("Invalid measurement column.");
-                const auto &values = std::get<std::vector<double>>(c.values);
+                const auto &values = std::get<std::vector<double>>(c.values());
                 if (values.size() != sheet.rows.size()) throw std::runtime_error("Unequal measurement columns.");
                 for (double v : values)
                     if (!std::isfinite(v) || (id != s.capacitance && v <= 0))
@@ -270,7 +270,7 @@ namespace SST::Prototypes::CapLab
                 auto cid = m.columns.at(i);
                 const auto &o = p.engine->object(cid);
                 const auto &c = std::get<pl::Column>(o.data);
-                const auto &values = std::get<std::vector<double>>(c.values);
+                const auto &values = std::get<std::vector<double>>(c.values());
                 if (!columnIds.insert(cid).second || o.parent != id || c.units != units[i] || c.formula || values.size() != rows.size())
                     throw std::runtime_error("Invalid measurement column.");
                 for (std::size_t r = 0; r < values.size(); ++r)

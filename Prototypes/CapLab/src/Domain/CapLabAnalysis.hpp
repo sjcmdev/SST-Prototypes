@@ -34,7 +34,7 @@ inline AnalysisMeasurementData AnalysisMeasurement(const Project &p, pl::Id id, 
         result.rowIds=std::shared_ptr<const std::vector<pl::Id>>(owner,&std::get<pl::Worksheet>(owner->data).rows);
         for(auto cid:columns) {
             const auto column=p.engine->objects().at(cid);
-            result.columns.emplace_back(column,&std::get<std::vector<double>>(std::get<pl::Column>(column->data).values));
+            result.columns.emplace_back(column,&std::get<std::vector<double>>(std::get<pl::Column>(column->data).values()));
         }
     }
     return result;
@@ -148,7 +148,7 @@ inline pl::Id AnalysisPlot(Project &p, pl::Id workbook, AnalysisPlotData spec) {
         if (curve.temperature_K) p.sources[sheet].temperatures["temperature_K"]=curve.temperature_K;
         if (curve.integerTemperature) p.sources[sheet].integerTemperatures["temperature_K"]=*curve.integerTemperature;
         for(std::size_t i=0;i<curve.x.size();++i)w.rows.push_back(p.engine->reserveId());
-        pl::Column cx,cy;cx.values=std::move(curve.x);cy.values=std::move(curve.y);
+        pl::Column cx,cy;cx.values()=std::move(curve.x);cy.values()=std::move(curve.y);
         cx.role = pl::Role::X; cy.role = pl::Role::Y;
         pl::Plot plot{sheet,x,y}; plot.kind = sst::ui::plot::SeriesKind::LineScatter;
         if (curve.fit) plot.kind=sst::ui::plot::SeriesKind::Line;

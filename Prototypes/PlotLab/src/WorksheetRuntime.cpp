@@ -1,3 +1,4 @@
+#include "ColumnSelectionPython.hpp"
 #include "Core/ScientificRuntime/Python/PythonSource.hpp"
 #include "WorksheetPython.hpp"
 #include "ImportMetadataPython.hpp"
@@ -43,25 +44,25 @@ void ImportKeys(const nb::dict& d,std::initializer_list<std::string_view> keys) 
     for(auto [key,value]:d)if(std::find(keys.begin(),keys.end(),nb::cast<std::string>(key))==keys.end())throw std::invalid_argument("Unknown import field: "+nb::cast<std::string>(key));
 }
 nb::dict ImportColumnMetadata(const std::string& name,const pl::Column& column) {
-    nb::dict d;d["name"]=name;d["units"]=column.units;d["role"]=static_cast<int>(column.role);d["numeric"]=column.values.index()==0;
+    nb::dict d;d["name"]=name;d["units"]=column.units;d["role"]=static_cast<int>(column.role);d["numeric"]=column.values().index()==0;
     return d;
 }
 nb::dict ImportColumn(const std::string& name,const pl::Column& column,const std::shared_ptr<const pl::Table>& owner) {
     auto d=ImportColumnMetadata(name,column);
-    if(const auto* values=std::get_if<std::vector<double>>(&column.values)) {
+    if(const auto* values=std::get_if<std::vector<double>>(&column.values())) {
         if(!owner)throw std::invalid_argument("Missing immutable import table owner");
         auto capsule=nb::capsule(new std::shared_ptr<const pl::Table>(owner),[](void* p) noexcept {delete static_cast<std::shared_ptr<const pl::Table>*>(p);});
         d["values"]=nb::cast(nb::ndarray<nb::numpy,const double>(values->data(),{values->size()},capsule));
-    } else d["values"]=nb::cast(std::get<std::vector<std::string>>(column.values));
+    } else d["values"]=nb::cast(std::get<std::vector<std::string>>(column.values()));
     return d;
 }
 nb::dict MoveImportColumn(const std::string& name,pl::Column& column) {
     auto d=ImportColumnMetadata(name,column);
-    if(auto* values=std::get_if<std::vector<double>>(&column.values)) {
+    if(auto* values=std::get_if<std::vector<double>>(&column.values())) {
         auto* buffer=new std::vector<double>(std::move(*values));
         auto capsule=nb::capsule(buffer,[](void* p) noexcept {delete static_cast<std::vector<double>*>(p);});
         d["values"]=nb::cast(nb::ndarray<nb::numpy,double>(buffer->data(),{buffer->size()},capsule));
-    } else d["values"]=nb::cast(std::get<std::vector<std::string>>(column.values));
+    } else d["values"]=nb::cast(std::get<std::vector<std::string>>(column.values()));
     return d;
 }
 pl::Column ImportColumnFrom(const nb::dict& d) {
@@ -70,9 +71,9 @@ pl::Column ImportColumnFrom(const nb::dict& d) {
     const auto role=ImportField<int>(d,"role",0);if(role<0 || role>7)throw std::invalid_argument("Invalid column role");column.role=static_cast<pl::Role>(role);
     if(ImportField<bool>(d,"numeric",true)) {
         auto values=nb::cast<nb::ndarray<nb::numpy,const double,nb::ndim<1>,nb::c_contig>>(d["values"]);
-        column.values=values.size()?std::vector<double>(values.data(),values.data()+values.size()):std::vector<double>{};
+        column.values()=values.size()?std::vector<double>(values.data(),values.data()+values.size()):std::vector<double>{};
     }
-    else column.values=nb::cast<std::vector<std::string>>(d["values"]);
+    else column.values()=nb::cast<std::vector<std::string>>(d["values"]);
     column.longName=nb::cast<std::string>(d["name"]);return column;
 }
 nb::dict ImportTable(const pl::Table& table,std::size_t limit=0,const std::shared_ptr<const pl::Table>& owner={}) {
@@ -80,8 +81,8 @@ nb::dict ImportTable(const pl::Table& table,std::size_t limit=0,const std::share
     for(std::size_t c=0;c<table.columns.size();++c) {
         const auto& column=table.columns[c];
         if(!limit){columns.append(ImportColumn(table.names[c],column,owner));continue;}
-        nb::dict item;item["name"]=table.names[c];item["units"]=column.units;item["role"]=static_cast<int>(column.role);item["numeric"]=column.values.index()==0;nb::list values;
-        std::visit([&](const auto& v){for(std::size_t row=0;row<std::min(limit,v.size());++row){using T=typename std::decay_t<decltype(v)>::value_type;if constexpr(std::is_same_v<T,double>){if(std::isfinite(v[row]))values.append(v[row]);else values.append(nb::none());}else values.append(v[row]);}},column.values);
+        nb::dict item;item["name"]=table.names[c];item["units"]=column.units;item["role"]=static_cast<int>(column.role);item["numeric"]=column.values().index()==0;nb::list values;
+        std::visit([&](const auto& v){for(std::size_t row=0;row<std::min(limit,v.size());++row){using T=typename std::decay_t<decltype(v)>::value_type;if constexpr(std::is_same_v<T,double>){if(std::isfinite(v[row]))values.append(v[row]);else values.append(nb::none());}else values.append(v[row]);}},column.values());
         item["values"]=values;columns.append(item);
     }
     d["columns"]=columns;d["source"]=table.source;d["metadata"]=MetadataPython(table.metadata);return d;
@@ -161,7 +162,7 @@ nb::dict ImportResponse(std::shared_ptr<const ImportResult> result) {
         if(item.plan) {
             const auto& p=*item.plan;v["name_pattern"]=p.namePattern;v["unread_name"]=p.unreadName;nb::dict groups;for(const auto& [field,group]:p.conflictGroups)groups[nb::str(field.c_str())]=group;v["conflict_groups"]=groups;v["path"]=p.path;v["fingerprint"]=p.fingerprint;v["output_name"]=p.outputName;v["recipe"]=ImportRecipeDict(p.recipe);v["raw_preview"]=nb::bytes(p.rawPreview.data(),p.rawPreview.size()).attr("decode")("utf-8","replace");
             v["parsed"]=ImportTable(p.parsedPreview,5);v["transformed"]=p.table?ImportTable(*p.table,5):nb::dict();
-            v["row_count"]=p.table?std::visit([](const auto& values){return values.size();},p.table->columns.front().values):0;
+            v["row_count"]=p.table?std::visit([](const auto& values){return values.size();},p.table->columns.front().values()):0;
             for(const auto& e:p.diagnostics)diagnostic(e);
             for(auto s:p.executedHooks)stages.append(pl::importStageNames[static_cast<unsigned>(s)]);
             v["fully_validated"]=p.fullyValidated;v["metadata"]=MetadataPython(p.parsedPreview.metadata);v["source_id"]=pl::importFingerprint(p.path);v["ready"]=p.ready() && item.diagnostics.empty();
@@ -193,7 +194,7 @@ std::vector<pl::Id> Ids(const Objects& objects,int type,pl::Id parent) {
     std::stable_sort(result.begin(),result.end(),[&](auto a,auto b){return objects.at(a)->order<objects.at(b)->order;});return result;
 }
 nb::object Values(const Objects& objects,pl::Id id) {
-    auto owner=objects.at(id);const auto& values=std::get<pl::Column>(owner->data).values;
+    auto owner=objects.at(id);const auto& values=std::get<pl::Column>(owner->data).values();
     if(const auto* numbers=std::get_if<std::vector<double>>(&values)) {
         auto capsule=nb::capsule(new std::shared_ptr<const pl::Object>(std::move(owner)),[](void* p) noexcept {delete static_cast<std::shared_ptr<const pl::Object>*>(p);});
         return nb::cast(nb::ndarray<nb::numpy,const double>(numbers->data(),{numbers->size()},capsule));
@@ -473,7 +474,7 @@ void Document::GrowRows(pl::Id sheet,std::size_t count) {
     for(auto id:project->children(sheet)) {
         auto o=project->object(id);auto& c=std::get<pl::Column>(o.data);
         if(c.formula)continue; // The engine resizes derived caches with worksheet row identities.
-        std::visit([&](auto& values){using T=typename std::decay_t<decltype(values)>::value_type;if constexpr(std::is_same_v<T,double>)values.resize(count,std::numeric_limits<double>::quiet_NaN());else values.resize(count);},c.values);
+        std::visit([&](auto& values){using T=typename std::decay_t<decltype(values)>::value_type;if constexpr(std::is_same_v<T,double>)values.resize(count,std::numeric_limits<double>::quiet_NaN());else values.resize(count);},c.values());
         updates.push_back(std::move(o));
     }
     Execute(project->change("Grow worksheet rows",std::move(updates)));
@@ -575,10 +576,10 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
         .def("values",[](FormulaView& v,pl::Id id)->nb::object {
             if(v.snapshot && std::get<pl::Column>(v.objects->at(id)->data).formula){nb::gil_scoped_release release;v.snapshot->recompute().wait();}
             const auto& o=*v.objects->at(id);const auto& c=std::get<pl::Column>(o.data);
-            if((!v.excludeMasked && !v.excludeFiltered) || c.values.index()!=0)return Values(*v.objects,id);
+            if((!v.excludeMasked && !v.excludeFiltered) || c.values().index()!=0)return Values(*v.objects,id);
             const auto& sheet=std::get<pl::Worksheet>(v.objects->at(o.parent)->data);
             if((!v.excludeMasked || (sheet.masks.empty() && c.masks.empty())) && (!v.excludeFiltered || sheet.filters.empty()))return Values(*v.objects,id);
-            auto values=new std::vector<double>(std::get<std::vector<double>>(c.values));
+            auto values=new std::vector<double>(std::get<std::vector<double>>(c.values()));
             for(std::size_t row=0;row<values->size();++row)if((v.excludeMasked && (sheet.masks.contains(sheet.rows[row]) || c.masks.contains(sheet.rows[row]))) || (v.excludeFiltered && !sheet.filters.empty() && !std::binary_search(sheet.visibleRows.begin(),sheet.visibleRows.end(),row)))(*values)[row]=std::numeric_limits<double>::quiet_NaN();
             auto owner=nb::capsule(values,[](void* p)noexcept{delete static_cast<std::vector<double>*>(p);});
             return nb::cast(nb::ndarray<nb::numpy,const double>(values->data(),{values->size()},owner));
@@ -588,6 +589,7 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
     nb::class_<PythonResult>(module,"PythonResult")
         .def_ro("ok",&PythonResult::ok).def_ro("running",&PythonResult::running).def_ro("output",&PythonResult::output).def_ro("error",&PythonResult::error).def_ro("line",&PythonResult::line).def_ro("row",&PythonResult::row).def_ro("preview",&PythonResult::preview)
         .def_prop_ro("error_code",[](const PythonResult& r){const char* codes[]={"","execution","cancelled","timeout","conflict"};return codes[static_cast<unsigned>(r.errorCode)];});
+    BindColumnSelectionPython(module,cls);
     cls.def_rw("active_sheet",&Document::activeSheet)
         .def_prop_ro("project_id",[](Document& d){return d.project->id();})
         .def_prop_ro("trusted",&Document::PythonTrusted).def("trust",&Document::TrustPython)
@@ -605,12 +607,12 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
         .def("grow",&Document::GrowRows)
         .def("add_column",[](Document& d,pl::Id sheet,const std::string& name,bool text){const auto id=d.AddColumn(sheet,text);d.Rename(id,name);return id;})
         .def("set_values",[](Document& d,pl::Id id,nb::list values){
-            if(std::get<pl::Column>(d.project->object(id).data).values.index()==0)d.SetValues(id,nb::cast<std::vector<double>>(values));
+            if(std::get<pl::Column>(d.project->object(id).data).values().index()==0)d.SetValues(id,nb::cast<std::vector<double>>(values));
             else d.SetValues(id,nb::cast<std::vector<std::string>>(values));
         })
         .def("set_cells",[](Document& d,pl::Id id,std::size_t first,nb::list values){
             const auto count=std::get<pl::Worksheet>(d.project->object(d.project->object(id).parent).data).rows.size();if(first>count || nb::len(values)>count-first)throw std::invalid_argument("Cell range exceeds worksheet rows");
-            if(std::get<pl::Column>(d.project->object(id).data).values.index()==0)d.Execute(d.project->setCells(id,first,nb::cast<std::vector<double>>(values)));
+            if(std::get<pl::Column>(d.project->object(id).data).values().index()==0)d.Execute(d.project->setCells(id,first,nb::cast<std::vector<double>>(values)));
             else d.Execute(d.project->setCells(id,first,nb::cast<std::vector<std::string>>(values)));
         })
         .def("set_masks",&Document::SetMasks)

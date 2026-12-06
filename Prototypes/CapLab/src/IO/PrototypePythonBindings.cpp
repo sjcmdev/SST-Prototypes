@@ -772,7 +772,7 @@ NB_MODULE(sst_caplab, module)
         .def("measurement",[](const PythonSession& s,pl::Id id){PythonSession::RequireMainThread();return AnalysisMeasurement(s.state.Document().project,id);})
         .def("column",[](const PythonSession& s,pl::Id id){
             PythonSession::RequireMainThread();const auto object=s.state.Document().project.engine->objects().at(id);
-            auto values=std::shared_ptr<const std::vector<double>>(object,&std::get<std::vector<double>>(std::get<pl::Column>(object->data).values));
+            auto values=std::shared_ptr<const std::vector<double>>(object,&std::get<std::vector<double>>(std::get<pl::Column>(object->data).values()));
             return Python::View(std::move(values));
         })
         .def("analysis",[](const PythonSession& s,pl::Id id){
@@ -986,7 +986,7 @@ namespace SST::Prototypes::CapLab
                     const auto &object=project.engine->object(cid);
                     if (const auto *column=std::get_if<pl::Column>(&object.data)) {
                         nb::borrow<nb::list>(measurement["names"]).append(nb::cast(object.name));nb::borrow<nb::list>(measurement["units"]).append(nb::cast(column->units));
-                        nb::borrow<nb::list>(measurement["columns"]).append(Python::View(std::shared_ptr<const std::vector<double>>(project.engine->objects().at(cid),&std::get<std::vector<double>>(column->values))));
+                        nb::borrow<nb::list>(measurement["columns"]).append(Python::View(std::shared_ptr<const std::vector<double>>(project.engine->objects().at(cid),&std::get<std::vector<double>>(column->values()))));
                     }
                 }
                 measurements.append(measurement);

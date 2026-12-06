@@ -134,7 +134,7 @@ namespace SST
             {
                 table.names.push_back("C" + std::to_string(column));
                 pl::Column extra;
-                extra.values = std::vector<double>{1, 2, 3};
+                extra.values() = std::vector<double>{1, 2, 3};
                 table.columns.push_back(std::move(extra));
             }
             doc->Execute(pl::importTable(*doc->project, doc->project->root(), "Smoke", table));

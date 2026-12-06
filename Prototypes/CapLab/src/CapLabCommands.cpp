@@ -155,7 +155,7 @@ protected:
                 if(peer!=other.engine->objects().end() && peer->second==object)continue;
                 bytes+=sizeof(pl::Object)+object->name.capacity();
                 if(const auto *column=std::get_if<pl::Column>(&object->data))
-                    std::visit([&](const auto &values){bytes+=values.capacity()*sizeof(typename std::decay_t<decltype(values)>::value_type);},column->values);
+                    std::visit([&](const auto &values){bytes+=values.capacity()*sizeof(typename std::decay_t<decltype(values)>::value_type);},column->values());
                 if(const auto *sheet=std::get_if<pl::Worksheet>(&object->data))bytes+=sheet->rows.capacity()*sizeof(pl::Id);
             }
         }

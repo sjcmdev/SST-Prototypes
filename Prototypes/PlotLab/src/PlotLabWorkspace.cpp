@@ -132,7 +132,7 @@ namespace SST::Prototypes::PlotLab
                     for (auto id : p.children(sheet))
                     {
                         const auto &c = std::get<pl::Column>(p.object(id).data);
-                        if (c.values.index() != 0)
+                        if (c.values().index() != 0)
                             continue;
                         auto name = p.object(id).name + " [" + std::to_string(id) + "]";
                         if (ImGui::Selectable(name.c_str(), selected == id))
@@ -590,6 +590,7 @@ namespace SST::Prototypes::PlotLab
         const auto& p = *state->document->project;
         if(contentsFocused && (action=="cut" || action=="copy" || action=="paste"))return false;
         if(contentsFocused && action=="clear")return !contentsSelection.empty();
+        if(action.starts_with("set_"))return !p.selectedColumns().empty();
         if(action=="reader")return Exists(p,state->selected,4);
         if(action=="reader_end")return true;
         if(action=="enter_subproject")return Exists(p,state->selected,0);
@@ -628,7 +629,7 @@ namespace SST::Prototypes::PlotLab
             bool hasY=false,hasError=false;
             for(auto id:view->second.columns) {
                 if(!Exists(p,id,3))return "Select columns from the active worksheet first.";
-                const auto& column=std::get<pl::Column>(p.object(id).data);if(column.values.index()!=0)continue;
+                const auto& column=std::get<pl::Column>(p.object(id).data);if(column.values().index()!=0)continue;
                 hasError|=column.role==pl::Role::YError;
                 hasY|=column.role!=pl::Role::X && column.role!=pl::Role::YError && column.role!=pl::Role::XError && column.role!=pl::Role::Label && column.role!=pl::Role::Disregard;
             }
@@ -744,7 +745,7 @@ namespace SST::Prototypes::PlotLab
         };
         if (helpOnly) { if (ImGui::BeginMenu("Help")) { drawItems("Help"); ImGui::EndMenu(); } return; }
         for (const char* menu : {"File", "Edit", "View", "Plot", "Column", "Worksheet", "Graph", "Analysis"}) if (ImGui::BeginMenu(menu)) {
-            if (std::string_view(menu) == "Column" && ImGui::BeginMenu("Set As...", CurrentSheet() != 0)) { drawItems("Column/Set As..."); ImGui::EndMenu(); }
+            if (std::string_view(menu) == "Column" && ImGui::BeginMenu("Set As...", !state->document->project->selectedColumns().empty())) { drawItems("Column/Set As..."); ImGui::EndMenu(); }
             drawItems(menu);
             if(std::string_view(menu)=="Edit" && ImGui::BeginMenu("Paste Format")) {
                 auto& p=*state->document->project;const bool graph=Exists(p,state->selected,4);
@@ -855,9 +856,7 @@ namespace SST::Prototypes::PlotLab
         }
         else if (action.starts_with("set_")) {
             const auto designation = action == "set_none" ? pl::Role::None : action == "set_x" ? pl::Role::X : action == "set_y" ? pl::Role::Y : action == "set_z" ? pl::Role::Z : action == "set_yerr" ? pl::Role::YError : action == "set_xerr" ? pl::Role::XError : action == "set_label" ? pl::Role::Label : pl::Role::Disregard;
-            std::vector<pl::Object> updates;
-            for (auto id : sheetViews[sheet].columns) { auto o = p.object(id); std::get<pl::Column>(o.data).role = designation; updates.push_back(std::move(o)); }
-            doc.Execute(p.change("Plot designation", std::move(updates)));
+            SetSelectedRole(designation);
         } else if (action == "values" || action == "properties") {
             auto& selected = sheetViews[sheet]; if (!Exists(p, selected.column, 3)) throw std::invalid_argument("Select a column first.");
             EditColumn(selected.column); valuesDialog = action == "values";
@@ -916,14 +915,14 @@ namespace SST::Prototypes::PlotLab
             widgets::Combo("Condition",&filterKind,"Range\0Equality\0Contains\0Top-N\0");
             if(filterKind==0) {widgets::Double("Minimum (column units)",&filterMinimum);widgets::Double("Maximum (column units)",&filterMaximum);}
             else if(filterKind==3) widgets::Int("Top-N rows",&topN,1,1,1000000);
-            else if(filterKind==1 && std::get<pl::Column>(p.object(columns[dataColumn]).data).values.index()==0) widgets::Double("Equal value (column units)",&filterMinimum);
+            else if(filterKind==1 && std::get<pl::Column>(p.object(columns[dataColumn]).data).values().index()==0) widgets::Double("Equal value (column units)",&filterMinimum);
             else widgets::Text("Match text",&filterText);
             ImGui::TextWrapped("Filters hide rows in worksheets and graphs. Source values are preserved. Formula exclusion is an explicit formula option.");
         }
         if(dataAction==2) {widgets::Int("First row (zero-based)",&maskFirst,1,0,1000000);widgets::Int("End row (exclusive)",&maskEnd,1,0,1000000);widgets::Checkbox("Whole rows",&maskRows);
             if(widgets::BeginLabelledRow("Mask colour")) {ImGui::ColorEdit4("##colour",&maskTint.x);widgets::EndLabelledRow();}}
         if(dataAction==3) {
-            if(std::get<pl::Column>(p.object(columns[dataColumn]).data).values.index()==0) {widgets::Double("Find value (column units)",&filterMinimum);widgets::Double("Replace value (column units)",&replaceNumber);}
+            if(std::get<pl::Column>(p.object(columns[dataColumn]).data).values().index()==0) {widgets::Double("Find value (column units)",&filterMinimum);widgets::Double("Replace value (column units)",&replaceNumber);}
             else {widgets::Text("Find text",&filterText);widgets::Text("Replace text",&replacement);}
         }
         if(dataAction==4 || dataAction==5 || dataAction==9 || dataAction==10 || dataAction==11 || dataAction==13 || dataAction==14) {
@@ -950,11 +949,11 @@ namespace SST::Prototypes::PlotLab
             if(dataAction==0){request.keys={{columns[dataColumn],descending}};request.keys.insert(request.keys.end(),nestedKeys.begin(),nestedKeys.end());request.columnOnly=columnOnly;request.confirmBreakRows=confirmBreak;}
             if(dataAction==1 || dataAction==9){
                 pl::Filter filter;filter.column=columns[dataColumn];filter.kind=static_cast<pl::FilterKind>(filterKind);filter.minimum=filterMinimum;filter.maximum=filterMaximum;if(topN<0)throw std::invalid_argument("Expected nonnegative count");filter.count=topN;
-                filter.value=std::get<pl::Column>(p.object(filter.column).data).values.index()==0?pl::CellValue{filterMinimum}:pl::CellValue{filterText};
+                filter.value=std::get<pl::Column>(p.object(filter.column).data).values().index()==0?pl::CellValue{filterMinimum}:pl::CellValue{filterText};
                 if(!clear){request.filters=std::get<pl::Worksheet>(p.object(sheet).data).filters;std::erase_if(request.filters,[&](const auto& f){return f.column==filter.column;});request.filters.push_back(std::move(filter));}
             }
             if(dataAction==2){if(maskFirst<0 || maskEnd<0)throw std::invalid_argument("Expected nonnegative row index");request.rowFrom=maskFirst;request.rowTo=maskEnd;request.masked=!clear;request.color=ImGui::ColorConvertFloat4ToU32(maskTint);if(maskRows)request.column=0;}
-            if(dataAction==3){const bool numeric=std::get<pl::Column>(p.object(columns[dataColumn]).data).values.index()==0;request.find=numeric?pl::CellValue{filterMinimum}:pl::CellValue{filterText};request.replacement=numeric?pl::CellValue{replaceNumber}:pl::CellValue{replacement};request.columns=std::vector<pl::Id>{columns[dataColumn]};}
+            if(dataAction==3){const bool numeric=std::get<pl::Column>(p.object(columns[dataColumn]).data).values().index()==0;request.find=numeric?pl::CellValue{filterMinimum}:pl::CellValue{filterText};request.replacement=numeric?pl::CellValue{replaceNumber}:pl::CellValue{replacement};request.columns=std::vector<pl::Id>{columns[dataColumn]};}
             if(dataAction==6){request.keyColumn=columns[dataSecondColumn];request.valueColumn=columns[dataColumn];}
             if(dataAction==7){if(maskEnd<0)throw std::invalid_argument("Expected nonnegative row index");request.atRow=maskEnd;}
             if(dataAction==8)request.otherWorksheet=joinSheet;
@@ -974,8 +973,10 @@ namespace SST::Prototypes::PlotLab
     }
     void WorkspacePanel::SelectColumn(pl::Id sheet, pl::Id column, bool extend, bool toggle)
     {
+        auto& p=*state->document->project;
         auto& v = sheetViews[sheet];
-        auto columns = state->document->project->children(sheet);
+        v.columns.clear();for(auto id:p.selectedColumns())if(p.object(id).parent==sheet)v.columns.insert(id);
+        auto columns = p.children(sheet);
         std::erase_if(columns,[&](auto id){return std::get<pl::Column>(state->document->project->object(id).data).hidden;});
         auto first = std::find(columns.begin(), columns.end(), v.anchorColumn);
         auto last = std::find(columns.begin(), columns.end(), column);
@@ -996,7 +997,10 @@ namespace SST::Prototypes::PlotLab
             if(ImGui::GetCurrentContext())if(auto* dialog=ImGui::FindWindowByName("Set Values"))ImGui::BringWindowToDisplayFront(dialog);
         }
         v.row = v.anchorRow = 0;
-        state->document->project->select({sheet, 0, sheet, 0, {}});
+        std::vector<pl::Id> selected;
+        if(extend || toggle)for(auto id:p.selectedColumns())if(p.object(id).parent!=sheet)selected.push_back(id);
+        selected.insert(selected.end(),v.columns.begin(),v.columns.end());p.selectColumns(std::move(selected));
+        p.select({sheet, 0, sheet, 0, {}});
     }
     void WorkspacePanel::SelectCell(pl::Id sheet, pl::Id column, pl::Id row, bool extend)
     {
@@ -1008,7 +1012,7 @@ namespace SST::Prototypes::PlotLab
         auto last = std::find(rows.begin(), rows.end(), row);
         if (first == rows.end() || last == rows.end()) return;
         auto anchor = v.anchorRow;
-        SelectColumn(sheet, column, true, false);
+        SelectColumn(sheet, column, extend, false);
         v.anchorRow = anchor; v.row = row;
         if (first > last) std::swap(first, last);
         pl::Selection selection{sheet, 0, sheet};
@@ -1070,7 +1074,7 @@ namespace SST::Prototypes::PlotLab
             bool first = true;
             for (auto column : p.children(sheet)) if (v.columns.contains(column)) {
                 if (!first) text += '\t'; first = false;
-                const auto& values = std::get<pl::Column>(p.object(column).data).values;
+                const auto& values = std::get<pl::Column>(p.object(column).data).values();
                 if (const auto* numbers = std::get_if<std::vector<double>>(&values)) {
                     if (!std::isnan((*numbers)[r])) text += pl::fullPrecision((*numbers)[r]);
                 } else text += std::get<std::vector<std::string>>(values)[r];
@@ -1118,7 +1122,7 @@ namespace SST::Prototypes::PlotLab
             for (std::size_t c = 0; c < targets.size(); ++c) {
                 const auto id = targets[c];const auto field=fieldCount==1?0:c;
                 pl::Values values;
-                if (std::get<pl::Column>(p.object(id).data).values.index() == 0) {
+                if (std::get<pl::Column>(p.object(id).data).values().index() == 0) {
                     std::vector<double> numeric; numeric.reserve(cells.size());
                     for (const auto& line : cells) numeric.push_back(ParseNumericCell(field < line.size() ? line[field] : ""));
                     values = std::move(numeric);
@@ -1175,11 +1179,11 @@ namespace SST::Prototypes::PlotLab
         auto& doc=*state->document;auto& p=*doc.project;auto group=doc.undo->ScopedGroup("Decimal places");
         try {
             for(auto id:sheetViews[sheet].columns) {
-                const auto& column=std::get<pl::Column>(p.object(id).data);if(column.values.index()!=0)continue;
+                const auto& column=std::get<pl::Column>(p.object(id).data);if(column.values().index()!=0)continue;
                 const auto format=column.display;int digits=static_cast<int>(format.digits);
                 auto mode=format.mode==pl::DisplayMode::Scientific || format.mode==pl::DisplayMode::Engineering?format.mode:pl::DisplayMode::Decimal;
                 if(format.mode==pl::DisplayMode::General || format.mode==pl::DisplayMode::Significant) {
-                    const auto& values=std::get<std::vector<double>>(column.values);std::size_t row=0;
+                    const auto& values=std::get<std::vector<double>>(column.values());std::size_t row=0;
                     if(p.selection().worksheet==sheet && !p.selection().rows.empty()){const auto& rows=std::get<pl::Worksheet>(p.object(sheet).data).rows;row=std::find(rows.begin(),rows.end(),p.selection().rows.front())-rows.begin();}
                     const auto text=row<values.size()?pl::formatValue(values[row],format):std::string{};const auto point=text.find('.'),exponent=text.find_first_of("eE");
                     int power=0;if(exponent!=std::string::npos) {const auto start=exponent+1+(text[exponent+1]=='+');std::from_chars(text.data()+start,text.data()+text.size(),power);}
@@ -1189,6 +1193,30 @@ namespace SST::Prototypes::PlotLab
             }
             const auto result=group.Commit();if(!result)throw std::runtime_error(result.Error().technicalDetails);
         } catch(...) {(void)group.Cancel();throw;}
+    }
+    void WorkspacePanel::SetSelectedRole(pl::Role role) {
+        state->document->WorksheetCommand(pl::SetColumnRoles{state->document->project->selectedColumns(),role});
+    }
+    void WorkspacePanel::ColumnSelectionControls(pl::Id sheet) {
+        auto& p=*state->document->project;std::set<pl::Id> sheets;
+        for(auto id:p.selectedColumns())sheets.insert(p.object(id).parent);
+        const auto next=[&](float width){ImGui::SameLine();if(ImGui::GetContentRegionAvail().x<width)ImGui::NewLine();};
+        ImGui::Text("Selection: %zu columns / %zu sheets",p.selectedColumns().size(),sheets.size());next(125);
+        if(ImGui::SmallButton("Add sheet columns"))Attempt([&]{
+            auto columns=p.children(sheet);std::erase_if(columns,[&](auto id){return std::get<pl::Column>(p.object(id).data).hidden;});p.selectColumns(std::move(columns),true);
+        });
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("Add every visible column in this sheet. Ctrl+click toggles individual columns across books; Shift extends a range.");
+        next(110);ImGui::BeginDisabled(p.selectedColumns().empty());
+        if(ImGui::SmallButton("Clear selection"))p.selectColumns({});
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Clear the project column selection. Sheet focus stays unchanged.");
+        next(150);ImGui::TextUnformatted("Set As");ImGui::SameLine();ImGui::SetNextItemWidth(95);
+        if(ImGui::BeginCombo("##selection-role","Choose...")) {
+            for(auto role:{pl::Role::None,pl::Role::X,pl::Role::Y,pl::Role::Z,pl::Role::YError,pl::Role::XError,pl::Role::Label,pl::Role::Disregard})
+                if(ImGui::Selectable(role==pl::Role::None?"None":pl::roleTag(role).c_str()))Attempt([&]{SetSelectedRole(role);});
+            ImGui::EndCombo();
+        }
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Set the role of all selected columns in one Undo step. Select columns first.");
+        ImGui::EndDisabled();
     }
     void WorkspacePanel::ApplyColumnSettings(const std::vector<pl::Id>& columns, pl::ColumnSettings settings)
     {
@@ -1205,6 +1233,10 @@ namespace SST::Prototypes::PlotLab
         const auto action=choice.action;if(action==A::None)return;
         auto& doc=*state->document;auto& p=*doc.project;auto& view=sheetViews[sheet];
         state->selected=sheet;
+        if(action>=A::X && action<=A::Disregard) {
+            const pl::Role roles[]={pl::Role::X,pl::Role::Y,pl::Role::Z,pl::Role::YError,pl::Role::XError,pl::Role::Label,pl::Role::Disregard};
+            SetSelectedRole(roles[static_cast<int>(action)-static_cast<int>(A::X)]);return;
+        }
         std::vector<pl::Id> selected;
         for(auto id:p.children(sheet))if(view.columns.contains(id))selected.push_back(id);
         if(selected.empty() && action!=A::Unhide)throw std::invalid_argument("Select columns first.");
@@ -1238,10 +1270,6 @@ namespace SST::Prototypes::PlotLab
         if(action==A::Clear){doc.ClearCells(sheet,selected);return;}
         if(action==A::Delete){remove=selected.front();removeColumns=selected;return;}
         if(action==A::CopyTo){copySource=sheet;copyColumns=selected;copyDestination=0;return;}
-        if(action>=A::X && action<=A::Disregard) {
-            const pl::Role roles[]={pl::Role::X,pl::Role::Y,pl::Role::Z,pl::Role::YError,pl::Role::XError,pl::Role::Label,pl::Role::Disregard};
-            pl::ColumnSettings settings;settings.role=roles[static_cast<int>(action)-static_cast<int>(A::X)];ApplyColumnSettings(selected,settings);return;
-        }
         if(action==A::Categorical || action==A::Hide || action==A::Unhide) {
             pl::ColumnSettings settings;
             if(action==A::Categorical)settings.display=pl::DisplayFormat{pl::DisplayMode::Categorical,6};
@@ -1343,7 +1371,7 @@ namespace SST::Prototypes::PlotLab
         const auto before = p.children(folder);
         pl::Table table; table.names = {"A", "B"}; table.columns.resize(2);
         table.columns[0].role = pl::Role::X; table.columns[1].role = pl::Role::Y;
-        for (auto& column : table.columns) column.values = std::vector<double>(30, std::numeric_limits<double>::quiet_NaN());
+        for (auto& column : table.columns) column.values() = std::vector<double>(30, std::numeric_limits<double>::quiet_NaN());
         auto group = doc.undo->ScopedGroup("New workbook");
         try {
             doc.Execute(pl::importTable(p, folder, doc.NextName(1, "Book"), table));
@@ -1359,7 +1387,7 @@ namespace SST::Prototypes::PlotLab
         const auto sheet = p.reserveId(); pl::Worksheet data;
         for (int r = 0; r < 30; ++r) data.rows.push_back(p.reserveId());
         pl::Column x, y; x.role = pl::Role::X; y.role = pl::Role::Y;
-        x.values = y.values = std::vector<double>(30, std::numeric_limits<double>::quiet_NaN());
+        x.values() = y.values() = std::vector<double>(30, std::numeric_limits<double>::quiet_NaN());
         doc.Execute(p.change("New worksheet", {{sheet, book, doc.NextName(2, "Sheet", book), 0, std::move(data)},
             {p.reserveId(), sheet, "A", 0, std::move(x), 0}, {p.reserveId(), sheet, "B", 0, std::move(y), 1}}));
         activeSheets[book] = sheet; state->Show(sheet);
@@ -1420,7 +1448,10 @@ namespace SST::Prototypes::PlotLab
         auto columns = p.children(id);
         std::erase_if(columns,[&](auto key){return std::get<pl::Column>(p.object(key).data).hidden;});
         std::erase_if(v.columns, [&](auto column) { return std::find(columns.begin(), columns.end(), column) == columns.end(); });
+        v.columns.clear();for(auto column:p.selectedColumns())if(p.object(column).parent==id)v.columns.insert(column);
         ImGui::PushID(std::to_string(id).c_str());
+        ColumnSelectionControls(id);
+        v.columns.clear();for(auto column:p.selectedColumns())if(p.object(column).parent==id)v.columns.insert(column);
         const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
         const bool keyboard = focused && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive();
         if (keyboard && keymapRegistered && ImGui::GetIO().KeyShift && ImGui::IsKeyPressed(ImGuiKey_F10) && Exists(p, v.column, 3)) { contextColumn = v.column; ImGui::OpenPopup("Column menu"); }
@@ -1561,7 +1592,7 @@ namespace SST::Prototypes::PlotLab
                     const auto column = columns[c]; const auto columnSnapshot = p.objects().at(column); const auto& col = std::get<pl::Column>(columnSnapshot->data);
                     ImGui::PushID(std::to_string(column).c_str());
                     if (label == "Sparklines" && !parameter) {
-                        if (const auto* values = std::get_if<std::vector<double>>(&col.values); values && !values->empty()) {
+                        if (const auto* values = std::get_if<std::vector<double>>(&col.values()); values && !values->empty()) {
                             float sample[64]; const auto n = static_cast<int>(std::min<std::size_t>(64, values->size()));
                             for (int i = 0; i < n; ++i) sample[i] = static_cast<float>((*values)[n == 1 ? 0 : std::size_t(i) * (values->size() - 1) / (n - 1)]);
                             ImGui::PlotLines("##spark", sample, n, 0, nullptr, FLT_MAX, FLT_MAX, {ImGui::GetContentRegionAvail().x, 20 * v.zoom});
@@ -1637,7 +1668,7 @@ namespace SST::Prototypes::PlotLab
                     const bool selected = v.columns.contains(column) && (!v.row || rowSelected);
                     if (selected) ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, selectionColor);
                     else if (auto color = p.maskColor(column, r)) ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, color);
-                    auto text = col.values.index() == 0 ? pl::formatValue(std::get<std::vector<double>>(col.values)[r], col.display) : std::get<std::vector<std::string>>(col.values)[r];
+                    auto text = col.values().index() == 0 ? pl::formatValue(std::get<std::vector<double>>(col.values())[r], col.display) : std::get<std::vector<std::string>>(col.values())[r];
                     const auto at=columns.begin()+c;
                     const bool fillPreview=fillDragging && firstColumn!=columns.end() && fillTarget!=columns.end() && fillTarget>=lastColumn && fillRow>=lastRow && r>=firstRow && r<=(horizontalFill?lastRow:fillRow) && at>=firstColumn && at<=(horizontalFill?fillTarget:lastColumn) && !(at<=lastColumn && r<=lastRow);
                     if(fillPreview) {
@@ -1673,7 +1704,7 @@ namespace SST::Prototypes::PlotLab
                     if ((ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) || replace || edit) {
                         if (col.formula) { EditColumn(column); valuesDialog = true; }
                         else {
-                            cellText=replace?"":col.cellFormulas.contains(rows[r])?"="+col.cellFormulas.at(rows[r]).expression:col.values.index()==0?pl::fullPrecision(std::get<std::vector<double>>(col.values)[r]):text;
+                            cellText=replace?"":col.cellFormulas.contains(rows[r])?"="+col.cellFormulas.at(rows[r]).expression:col.values().index()==0?pl::fullPrecision(std::get<std::vector<double>>(col.values())[r]):text;
                             if(replace) {
                                 // Popup focus arrives next frame; retain the keystroke that opened it.
                                 for(auto ch:io.InputQueueCharacters){char utf8[5];const auto n=ImTextCharToUtf8(utf8,ch);cellText.append(utf8,n);}
@@ -1706,8 +1737,8 @@ namespace SST::Prototypes::PlotLab
                         const bool enter=submitted || (ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Enter));
                         const bool tab=ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Tab);
                         if (enter || tab) Attempt([&] {
-                            if(col.values.index()==0 && cellText.starts_with('='))doc.WorksheetCommand(pl::SetCellFormula{column,r,cellText});
-                            else doc.Execute(p.setCells(column,r,col.values.index()==0?pl::Values{std::vector<double>{ParseNumericCell(cellText)}}:pl::Values{std::vector<std::string>{cellText}}));
+                            if(col.values().index()==0 && cellText.starts_with('='))doc.WorksheetCommand(pl::SetCellFormula{column,r,cellText});
+                            else doc.Execute(p.setCells(column,r,col.values().index()==0?pl::Values{std::vector<double>{ParseNumericCell(cellText)}}:pl::Values{std::vector<std::string>{cellText}}));
                             ImGui::CloseCurrentPopup();
                             const auto nextC=tab?std::min(c+1,count-1):c;const auto nextR=tab?r:std::min(r+1,rows.size()-1);
                             SelectCell(id,columns[nextC],rows[nextR],false);
@@ -2483,7 +2514,7 @@ namespace SST::Prototypes::PlotLab
                     for (const auto* function : {"abs()", "sqrt()", "exp()", "ln()", "log10()", "sin()", "cos()", "tan()", "asin()", "acos()", "atan()", "pow()", "pi", "min()", "max()", "mean()", "sum()", "std()", "diff()", "integ()", "smooth()", "interp()", "ifelse()", "i", "nrows"})
                         if (ImGui::Selectable(function)) formula += function;
                     ImGui::Separator();
-                    for (auto column : columns) if (std::get<pl::Column>(p.object(column).data).values.index() == 0) {
+                    for (auto column : columns) if (std::get<pl::Column>(p.object(column).data).values().index() == 0) {
                         const auto reference = "col(" + p.object(column).name + ")";
                         if (ImGui::Selectable(reference.c_str())) formula += reference;
                     }
@@ -2585,7 +2616,7 @@ namespace SST::Prototypes::PlotLab
                 ImGui::BeginChild("Available", {0, std::max(100.0f, ImGui::GetContentRegionAvail().y - 95)}, ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
                 if (Exists(p, sheetChoice, 2)) for (auto column : p.children(sheetChoice)) {
                     const auto& o = p.object(column); const auto& c = std::get<pl::Column>(o.data);
-                    if (c.values.index() != 0 || c.role == pl::Role::X || c.role == pl::Role::YError || c.role == pl::Role::XError || c.role == pl::Role::Label || c.role == pl::Role::Disregard) continue;
+                    if (c.values().index() != 0 || c.role == pl::Role::X || c.role == pl::Role::YError || c.role == pl::Role::XError || c.role == pl::Role::Label || c.role == pl::Role::Disregard) continue;
                     const auto text = o.name + (c.longName.empty() ? "" : " â€” " + c.longName) + "##" + std::to_string(column);
                     if (ImGui::Selectable(text.c_str(), availableColumns.contains(column))) {
                         if (!availableColumns.erase(column)) availableColumns.insert(column);

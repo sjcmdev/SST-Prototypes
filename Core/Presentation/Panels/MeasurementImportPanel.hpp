@@ -146,10 +146,10 @@ inline bool RenderImportMetadata(const sst::plotlab::ImportPlan& plan,sst::plotl
 inline void RenderImportPreviewPlot(const sst::plotlab::Table& table,sst::ui::plot::PlotViewState& view,sst::ui::plot::PlotEditorState& editor) {
     namespace plot=sst::ui::plot;namespace pl=sst::plotlab;
     const std::vector<double>* x=nullptr;std::string xLabel;
-    for(std::size_t n=0;n<table.columns.size();++n)if(table.columns[n].role==pl::Role::X){x=std::get_if<std::vector<double>>(&table.columns[n].values);xLabel=table.names[n]+" ["+(table.columns[n].units.empty()?"Unknown":table.columns[n].units)+"]";break;}
+    for(std::size_t n=0;n<table.columns.size();++n)if(table.columns[n].role==pl::Role::X){x=std::get_if<std::vector<double>>(&table.columns[n].values());xLabel=table.names[n]+" ["+(table.columns[n].units.empty()?"Unknown":table.columns[n].units)+"]";break;}
     if(!x)return;
     std::vector<plot::SeriesEntryView> series;
-    for(std::size_t n=0;n<table.columns.size();++n)if(table.columns[n].role==pl::Role::Y)if(const auto* y=std::get_if<std::vector<double>>(&table.columns[n].values)) {
+    for(std::size_t n=0;n<table.columns.size();++n)if(table.columns[n].role==pl::Role::Y)if(const auto* y=std::get_if<std::vector<double>>(&table.columns[n].values())) {
         plot::SeriesEntryView s;s.id=table.names[n]+" ["+(table.columns[n].units.empty()?"Unknown":table.columns[n].units)+"]";s.data={x->data(),y->data(),std::min<std::size_t>({x->size(),y->size(),512})};s.style.color=plot::ResolveColor({0,0,0,-1},plot::ColorRole::Series,plot::DefaultPlotDefaults().palette,series.size());
         if(s.style.color[3]<0){const auto color=ImPlot::GetColormapColor(static_cast<int>(series.size()));s.style.color={color.x,color.y,color.z,color.w};}
         series.push_back(std::move(s));

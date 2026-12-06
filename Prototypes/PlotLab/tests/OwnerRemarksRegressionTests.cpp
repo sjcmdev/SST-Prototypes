@@ -105,7 +105,7 @@ TEST(OwnerRemarksGraphState, PL39RemovingFillTargetDisablesDependentFillInTheSam
     auto bus=CreateRef<EventBus>();auto undo=CreateRef<UndoStack>();Document doc(CreateRef<CommandRegistry>(),undo,bus);
     pl::Table table;table.names={"X","Y","Other"};table.columns.resize(3);
     table.columns[0].role=pl::Role::X;table.columns[1].role=table.columns[2].role=pl::Role::Y;
-    for(auto& column:table.columns)column.values=std::vector<double>{1,2,3};
+    for(auto& column:table.columns)column.values()=std::vector<double>{1,2,3};
     doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Fill",table));
     const auto book=doc.project->children(doc.project->root()).front(),sheet=doc.project->children(book).front();const auto columns=doc.project->children(sheet);
     const auto graph=doc.PlotColumns(sheet,{columns[1],columns[2]},plot::SeriesKind::Line),layer=pl::activeLayer(*doc.project,graph);const auto plots=doc.project->children(layer);
@@ -119,7 +119,7 @@ TEST_F(OwnerRemarksNativeIO, PL39FillTargetsFollowInsetAndSavedTemplateCopies) {
     auto bus=CreateRef<EventBus>();Document doc(CreateRef<CommandRegistry>(),CreateRef<UndoStack>(),bus);auto& p=*doc.project;
     pl::Table table;table.names={"X","Y","Other"};table.columns.resize(3);
     table.columns[0].role=pl::Role::X;table.columns[1].role=table.columns[2].role=pl::Role::Y;
-    table.columns[0].values=std::vector<double>{1,2,3};table.columns[1].values=std::vector<double>{2,4,6};table.columns[2].values=std::vector<double>{1,1,1};
+    table.columns[0].values()=std::vector<double>{1,2,3};table.columns[1].values()=std::vector<double>{2,4,6};table.columns[2].values()=std::vector<double>{1,1,1};
     doc.Execute(pl::importTable(p,p.root(),"Fill",table));const auto sheet=p.children(p.children(p.root()).front()).front();const auto columns=p.children(sheet);
     const auto graph=doc.PlotColumns(sheet,{columns[1],columns[2]},plot::SeriesKind::Line),layer=pl::activeLayer(p,graph);const auto plots=p.children(layer);
     plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Style;edit.series={std::to_string(plots[0])};edit.style=p.series(plots[0]).style;edit.style.fillUnderCurve=true;edit.style.fillToSeries=std::to_string(plots[1]);doc.Execute(pl::editPlot(p,layer,edit));
@@ -154,8 +154,8 @@ struct ColumnPairingCase : testing::Test {
         pl::Table table;std::size_t n=0;
         for(auto role:roles) {
             table.names.push_back("C"+std::to_string(++n));pl::Column c;c.role=role;
-            if(role==pl::Role::Label)c.values=std::vector<std::string>{"one","two","three"};
-            else c.values=std::vector<double>{1,2,3};
+            if(role==pl::Role::Label)c.values()=std::vector<std::string>{"one","two","three"};
+            else c.values()=std::vector<double>{1,2,3};
             table.columns.push_back(std::move(c));
         }
         doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Pairing",table));

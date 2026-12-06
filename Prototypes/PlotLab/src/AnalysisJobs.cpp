@@ -21,9 +21,9 @@ const pl::Column& Column(const std::shared_ptr<const pl::Object>& object) {retur
 }
 pl::AnalysisInput AnalysisSource::View() const {
     pl::AnalysisInput input;
-    input.x=std::get<std::vector<double>>(Column(x).values);input.y=std::get<std::vector<double>>(Column(y).values);
+    input.x=std::get<std::vector<double>>(Column(x).values());input.y=std::get<std::vector<double>>(Column(y).values());
     input.xUnits=Column(x).units;input.yUnits=Column(y).units;
-    if(sigma) {input.sigma=std::get<std::vector<double>>(Column(sigma).values);input.sigmaUnits=Column(sigma).units;input.sigmaColumn=sigma->id;}
+    if(sigma) {input.sigma=std::get<std::vector<double>>(Column(sigma).values());input.sigmaUnits=Column(sigma).units;input.sigmaColumn=sigma->id;}
     input.rowIds=std::get<pl::Worksheet>(worksheet->data).rows;input.excluded=excluded;
     input.project=project;input.revision=revision;input.worksheet=worksheet->id;input.xColumn=x->id;input.yColumn=y->id;return input;
 }
@@ -34,8 +34,8 @@ AnalysisSource CaptureAnalysisSource(const pl::Project& project,const pl::Analys
     const auto& sheet=std::get<pl::Worksheet>(source.worksheet->data);
     auto capture=[&](pl::Id id) {
         auto object=project.objects().at(id);
-        if(object->parent!=recipe.worksheet || !std::holds_alternative<std::vector<double>>(Column(object).values) ||
-           std::get<std::vector<double>>(Column(object).values).size()!=sheet.rows.size())
+        if(object->parent!=recipe.worksheet || !std::holds_alternative<std::vector<double>>(Column(object).values()) ||
+           std::get<std::vector<double>>(Column(object).values()).size()!=sheet.rows.size())
             throw std::invalid_argument("Analysis needs numeric columns from the selected worksheet");
         return object;
     };
@@ -185,8 +185,8 @@ void AnalysisController::UpdateReports() {
                 if(old.name=="X-intercept (fit coordinates)")value=pl::linearXIntercept(r).value_or(std::numeric_limits<double>::quiet_NaN());
                 if(old.name=="Find X (first crossing)")value=r.foundX.value.value_or(std::numeric_limits<double>::quiet_NaN());if(old.name=="Find Y")value=r.foundY.value.value_or(std::numeric_limits<double>::quiet_NaN());
                 if(old.name=="Find X at Y")value=r.settings.findXAtY.value_or(std::numeric_limits<double>::quiet_NaN());if(old.name=="Find Y at X")value=r.settings.findYAtX.value_or(std::numeric_limits<double>::quiet_NaN());
-                if(old.name=="Find X status" || old.name=="Find Y status"){auto updated=old;std::get<pl::Column>(updated.data).values=std::vector<std::string>{old.name=="Find X status"?r.foundX.message:r.foundY.message};updates.push_back(std::move(updated));}
-                if(value){auto updated=old;std::get<pl::Column>(updated.data).values=std::vector<double>{*value};updates.push_back(std::move(updated));}
+                if(old.name=="Find X status" || old.name=="Find Y status"){auto updated=old;std::get<pl::Column>(updated.data).values()=std::vector<std::string>{old.name=="Find X status"?r.foundX.message:r.foundY.message};updates.push_back(std::move(updated));}
+                if(value){auto updated=old;std::get<pl::Column>(updated.data).values()=std::vector<double>{*value};updates.push_back(std::move(updated));}
             }
         }
     }

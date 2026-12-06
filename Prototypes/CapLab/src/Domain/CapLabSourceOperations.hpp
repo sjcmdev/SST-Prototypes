@@ -59,7 +59,7 @@ inline ImportSourceDiff ReplaceMeasurement(Project &p, pl::Id id, const ImportDa
             const auto &object=p.engine->object(cid);
             if (const auto *column=std::get_if<pl::Column>(&object.data)) {
                 legacyColumns.push_back(cid); old.metadata.names.push_back(object.name); old.metadata.units.push_back(column->units);
-                old.columns.emplace_back(p.engine->objects().at(cid),&std::get<std::vector<double>>(column->values));
+                old.columns.emplace_back(p.engine->objects().at(cid),&std::get<std::vector<double>>(column->values()));
             }
         }
     }

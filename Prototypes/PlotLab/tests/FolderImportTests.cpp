@@ -47,7 +47,7 @@ TEST_F(FolderImportTest, ChildNamesReplaceParentAnchoringAndPerFileDecimal) {
     write("old_300.dat");write("child/tags.yaml","names: ['new_{Reading}K.dat']\nfiles: {'*.dat': {Level: child}}\nignore: ['*.tmp']\n");
     write("child/new_300,5K.dat","X\tY\nV\tA\n1,5\t2,5\n");write("child/old_300.dat");write("child/foo.skip");write("child/foo.tmp");
     auto p=preview();ASSERT_EQ(p->items.size(),3u);ASSERT_TRUE(p->validated);
-    for(const auto& item:p->items)if(item.plan->path.find("new_")!=std::string::npos){EXPECT_DOUBLE_EQ(std::get<double>(*field(item,"Reading").value),300.5);EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(item.plan->table->columns[0].values)[0],1.5);EXPECT_EQ(item.plan->parsedPreview.source.at("decimal"),",");}
+    for(const auto& item:p->items)if(item.plan->path.find("new_")!=std::string::npos){EXPECT_DOUBLE_EQ(std::get<double>(*field(item,"Reading").value),300.5);EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(item.plan->table->columns[0].values())[0],1.5);EXPECT_EQ(item.plan->parsedPreview.source.at("decimal"),",");}
     for(const auto& item:p->items)if(item.plan->path.find("child")!=std::string::npos){EXPECT_EQ(std::get<std::string>(*field(item,"Level").value),"child");EXPECT_TRUE(std::none_of(item.plan->parsedPreview.metadata.begin(),item.plan->parsedPreview.metadata.end(),[](const auto& f){return f.name=="RootOnly";}));if(item.plan->path.find("old_")!=std::string::npos)EXPECT_TRUE(item.plan->namePattern.empty());}
 }
 TEST_F(FolderImportTest, BrokenYamlReportsPathLineAndPublishesNothing) {
@@ -74,7 +74,7 @@ TEST_F(FolderImportTest, ReimportUpdatesChangedFileKeepsIdsManualAndNoopUndo) {
     const auto count=doc.project->objects().size(),depth=doc.undo->GetUndoDepth();auto again=commit(preview());EXPECT_EQ(doc.project->objects().size(),count);EXPECT_EQ(doc.undo->GetUndoDepth(),depth);for(const auto& item:again->items){EXPECT_TRUE(item.reused);ASSERT_TRUE(item.diff);EXPECT_TRUE(item.diff->unchanged);}
     pl::TagEdit edit;edit.target=sheet;pl::MetadataField f;f.name="Device";f.value=std::string{"manual"};f.status=pl::MetadataStatus::Confirmed;f.manual=true;edit.fields.push_back(f);ASSERT_FALSE(doc.TagCommand(edit).error);
     write("one.dat","X\tY\nV\tA\n1\t8\n3\t9\n");auto changed=commit(preview());EXPECT_EQ(changed->items[0].worksheet,sheet);EXPECT_EQ(doc.project->objects().size(),count);EXPECT_EQ(pl::tagText(pl::resolveTag(*doc.project,sheet,"Device")),"manual");
-    auto column=doc.project->children(sheet).back();EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(column).data).values)[0],8);ASSERT_TRUE(doc.undo->Undo());EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(column).data).values)[0],2);
+    auto column=doc.project->children(sheet).back();EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(column).data).values())[0],8);ASSERT_TRUE(doc.undo->Undo());EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(column).data).values())[0],2);
 }
 
 TEST_F(FolderImportTest, MultipleNameAndYamlFieldsKeepTheirIdentityOnReimport) {

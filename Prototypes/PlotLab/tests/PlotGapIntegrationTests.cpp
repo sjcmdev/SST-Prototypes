@@ -45,8 +45,8 @@ TEST(PlotGapIntegration, ImportPanelKeepsNativeImGuiIdsUnique) {
 
 TEST(PlotGapIntegration, HistogramFileAndSnapshotRoundTrip) {
     pl::Project project;pl::Table table;table.names={"X","Y"};table.columns.resize(2);
-    table.columns[0].role=pl::Role::X;table.columns[0].values=std::vector<double>{0,1,2,3};
-    table.columns[1].role=pl::Role::Y;table.columns[1].values=std::vector<double>{0,1,2,3};
+    table.columns[0].role=pl::Role::X;table.columns[0].values()=std::vector<double>{0,1,2,3};
+    table.columns[1].role=pl::Role::Y;table.columns[1].values()=std::vector<double>{0,1,2,3};
     pl::importTable(project,project.root(),"Book",table).apply(project);
     const auto sheet=project.children(project.children(project.root()).front()).front();const auto columns=project.children(sheet);
     const auto graph=project.reserveId(),layer=project.reserveId(),curve=project.reserveId();

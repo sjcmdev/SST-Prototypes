@@ -24,7 +24,7 @@ PlotTypesPanelResult DrawPlotTypesPanel(const sst::plotlab::Project& project,sst
             const auto found=project.objects().find(id);const char* name=found==project.objects().end()?"Select numeric column":found->second->name.c_str();
             if(ImGui::BeginCombo("##column",name)) {
                 for(auto key:project.children(draft.worksheet)) {
-                    const auto& object=project.object(key);const auto* c=std::get_if<pl::Column>(&object.data);if(!c || c->values.index()!=0) continue;
+                    const auto& object=project.object(key);const auto* c=std::get_if<pl::Column>(&object.data);if(!c || c->values().index()!=0) continue;
                     ImGui::PushID(static_cast<int>(key));const auto caption=object.name+" ["+c->units+"]";
                     if(ImGui::Selectable(caption.c_str(),key==id)) {id=key;result.changed=true;}
                     ImGui::PopID();

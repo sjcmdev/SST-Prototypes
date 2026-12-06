@@ -123,7 +123,7 @@ inline void BuildASMapGraph(Project &p, const Json &request) {
         data.source["AS_grid_policy"]=policy;
         for (std::size_t i=0;i<x.size();++i) data.rows.push_back(p.engine->reserveId());
         pl::Column a,b,c; a.role=pl::Role::X; b.role=pl::Role::Y; a.units="Hz"; b.units="K"; c.units="F";
-        a.values=std::move(x); b.values=std::move(y); c.values=std::move(z);
+        a.values()=std::move(x); b.values()=std::move(y); c.values()=std::move(z);
         pl::Plot curve{sheet,cx,cy,cz}; curve.gridColumns=columns;
         curve.kind=view=="lines"?plot::SeriesKind::Line3D:view=="surface"?plot::SeriesKind::Surface:plot::SeriesKind::Heatmap;
         curve.style.color=color;

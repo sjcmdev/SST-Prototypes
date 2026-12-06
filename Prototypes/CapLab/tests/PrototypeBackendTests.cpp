@@ -7,7 +7,7 @@ TEST(CapLabProject, OpensPlmrg1SavedProjectWithoutLosingUnknownMetadataOrProfile
     std::ifstream input(path);ASSERT_TRUE(input);const std::string original((std::istreambuf_iterator<char>(input)),{});
     auto p=Parse(original);ASSERT_EQ(p.sweeps.size(),1u);ASSERT_EQ(p.samples.size(),1u);
     const auto& sweep=p.sweeps.front();
-    const auto values=[&](pl::Id id)->const auto& {return std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(id).data).values);};
+    const auto values=[&](pl::Id id)->const auto& {return std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(id).data).values());};
     EXPECT_EQ(values(sweep.frequency),(std::vector<double>{100,1000,10000}));
     EXPECT_EQ(values(sweep.capacitance),(std::vector<double>{1e-9,9e-10,8e-10}));
     EXPECT_EQ(values(sweep.resistance),(std::vector<double>{1e5,9e4,8e4}));
@@ -23,7 +23,7 @@ TEST(CapLabProject, OpensPlmrg1SavedProjectWithoutLosingUnknownMetadataOrProfile
 TEST(CapLabProject, PFSI2AndRoundtripPreserveAllDataAndIDs) {
     auto p = FixtureProject();
     const auto &s = p.sweeps.at(0);
-    auto values = [&](pl::Id id) -> const auto & { return std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(id).data).values); };
+    auto values = [&](pl::Id id) -> const auto & { return std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(id).data).values()); };
     EXPECT_EQ(values(s.frequency).size(),40);
     EXPECT_DOUBLE_EQ(values(s.frequency)[0],100);
     EXPECT_DOUBLE_EQ(values(s.capacitance)[0],8.8601e-10);

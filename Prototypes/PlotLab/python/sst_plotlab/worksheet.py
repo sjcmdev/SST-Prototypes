@@ -73,6 +73,39 @@ class Project:
         self._backend = backend
 
     @property
+    def selected_columns(self):
+        return tuple(self.by_id(id) for id in self._native.selected_columns)
+
+    def select_columns(self, columns=(), *, add=False):
+        ids = self._column_ids(columns)
+        self._native.select_columns(ids, add)
+        return self.selected_columns
+
+    def _column_ids(self, columns):
+        ids = []
+        for column in columns:
+            if not isinstance(column, Column) or column._project._native is not self._native:
+                raise PlotLabError("Select columns from this project", "plot.column.invalid")
+            ids.append(column.id)
+        return ids
+
+    def set_as(self, role, columns=None):
+        from _sst_plotlab import ColumnRole
+        roles = {"None": ColumnRole.None_, "X": ColumnRole.X, "Y": ColumnRole.Y,
+                 "Z": ColumnRole.Z, "XError": ColumnRole.XError, "xErr": ColumnRole.XError,
+                 "YError": ColumnRole.YError, "yErr": ColumnRole.YError,
+                 "Label": ColumnRole.Label, "Disregard": ColumnRole.Disregard}
+        if isinstance(role, str):
+            if role not in roles:
+                raise PlotLabError("Unknown column role", "plot.column.invalid")
+            role = roles[role]
+        ids = list(self._native.selected_columns) if columns is None else self._column_ids(columns)
+        try:
+            self._native.set_column_roles(ids, role)
+        except (ValueError, IndexError, RuntimeError) as error:
+            raise PlotLabError(str(error), "plot.column.invalid") from error
+
+    @property
     def books(self):
         return Collection(self, 1)
 

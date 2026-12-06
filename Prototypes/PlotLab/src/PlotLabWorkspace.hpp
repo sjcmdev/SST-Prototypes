@@ -233,6 +233,8 @@ namespace SST::Prototypes::PlotLab
         void ColumnMenu(pl::Id);
         void ColumnAction(pl::Id, sst::ui::worksheet::ColumnMenuResult);
         void ChangeDecimals(pl::Id,int);
+        void SetSelectedRole(pl::Role);
+        void ColumnSelectionControls(pl::Id);
         void ApplyColumnSettings(const std::vector<pl::Id>&, pl::ColumnSettings);
         std::vector<pl::Id> metadataColumns, removeColumns, copyColumns;
         bool formatOnly = false;

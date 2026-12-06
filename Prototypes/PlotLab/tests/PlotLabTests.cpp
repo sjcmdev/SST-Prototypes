@@ -42,7 +42,7 @@ class PlotLabApp : public testing::Test
     }
     const std::vector<double> &Values(pl::Id id)
     {
-        return std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(id).data).values);
+        return std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(id).data).values());
     }
     std::filesystem::path Temp(const char *name)
     {
@@ -549,7 +549,7 @@ TEST_F(PlotLabApp, ColumnValuesDomainFailureBlocksDependentsAndPreservesCache)
     EXPECT_NE(doc.project->recomputeInfo(x).diagnostic.find("cycle"),std::string::npos);
     auto blocked=pl::Project::fromJson(doc.project->toJson());
     EXPECT_EQ(blocked.recomputeInfo(x).state,pl::RecomputeState::Blocked);
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(blocked.object(y).data).values),previous);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(blocked.object(y).data).values()),previous);
     EXPECT_EQ(Values(y),previous);
     ASSERT_TRUE(undo->Undo()); doc.project->recompute().wait();
 }
@@ -562,7 +562,7 @@ TEST_F(PlotLabApp, ColumnValuesNanAwareAndLegacyMigration)
     doc.Execute(doc.project->setFormula(y,"sqrt(X-2)")); doc.project->recompute().wait();
     auto old=pl::Project::fromJson(doc.project->toJson());
     EXPECT_EQ(std::get<pl::Column>(old.object(y).data).formula->evaluatorVersion,1u);
-    EXPECT_TRUE(std::isnan(std::get<std::vector<double>>(std::get<pl::Column>(old.object(y).data).values)[0]));
+    EXPECT_TRUE(std::isnan(std::get<std::vector<double>>(std::get<pl::Column>(old.object(y).data).values())[0]));
 }
 
 TEST_F(PlotLabApp, EmbeddedPythonColumnValuesHeadless)
@@ -586,13 +586,13 @@ TEST(PlotLabColumnValues, MillionRowsWorkerBenchmark)
     auto book=p.reserveId(), sheet=p.reserveId(), x=p.reserveId(), y=p.reserveId();
     pl::Worksheet worksheet; worksheet.rows.reserve(1000000);
     for(int row=0;row<1000000;++row) worksheet.rows.push_back(p.reserveId());
-    pl::Column input, output; input.values=std::vector<double>(1000000,2); output.values=std::vector<double>(1000000,0);
+    pl::Column input, output; input.values()=std::vector<double>(1000000,2); output.values()=std::vector<double>(1000000,0);
     p.change("Million rows",{{book,p.root(),"Book",0,pl::Workbook{}},{sheet,book,"Sheet",0,std::move(worksheet)},{x,sheet,"A",0,std::move(input)},{y,sheet,"B",0,std::move(output)}}).apply(p);
     p.worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","sqrt(col(A))*2+i"},{"before_script","# worker-thread probe"}})).apply(p);
     auto begin=std::chrono::steady_clock::now(); p.recompute().wait();
     double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
     std::cout<<"P6b 1e6 rows worker recompute (including publication): "<<ms<<" ms\n";
-    EXPECT_TRUE(offThread); EXPECT_LT(ms,1000); EXPECT_NEAR(std::get<std::vector<double>>(std::get<pl::Column>(p.object(y).data).values).back(),1000000+2*std::sqrt(2.),1e-8);
+    EXPECT_TRUE(offThread); EXPECT_LT(ms,1000); EXPECT_NEAR(std::get<std::vector<double>>(std::get<pl::Column>(p.object(y).data).values()).back(),1000000+2*std::sqrt(2.),1e-8);
 }
 
 TEST_F(PlotLabApp, ColumnValuesVectorAlgorithms)
@@ -638,7 +638,7 @@ TEST_F(PlotLabApp, ColumnValuesModesAndScriptDependencyDeletion)
     EXPECT_THROW(doc.ResizeRows(sheet),std::invalid_argument);
     auto resized=doc.project->object(sheet),input=doc.project->object(x);
     std::get<pl::Worksheet>(resized.data).rows.push_back(doc.project->reserveId());
-    std::get<std::vector<double>>(std::get<pl::Column>(input.data).values).push_back(0);
+    std::get<std::vector<double>>(std::get<pl::Column>(input.data).values()).push_back(0);
     EXPECT_THROW(doc.Execute(doc.project->change("Resize frozen worksheet",{resized,input})),std::runtime_error);
     ASSERT_TRUE(command({{"action","set_column_values"},{"column_id",y},{"expression","col(A)*2"},{"recalculate","None"}}).at("ok"));
     ASSERT_TRUE(command({{"action","recompute"}}).at("ok")); EXPECT_EQ(Values(y),(std::vector<double>{20,4,6}));
@@ -680,7 +680,7 @@ TEST_F(PlotLabApp, ColumnValuesMigrationKeepsLegacyBuiltinNamedColumns)
     }
     auto migrated=pl::Project::fromJson(saved.dump());
     migrated.setCells(x,0,std::vector<double>{10}).apply(migrated); migrated.recompute().wait();
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(migrated.object(y).data).values),(std::vector<double>{20,4,6}));
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(migrated.object(y).data).values()),(std::vector<double>{20,4,6}));
 }
 
 TEST_F(PlotLabApp, ColumnValuesDomainOutsideRangeDoesNotOverwriteOtherRows)
@@ -908,7 +908,7 @@ TEST(PlotLabDataJobs, MillionRowsSortFilterWorkerBenchmark) {
     Document doc{CreateRef<CommandRegistry>(),CreateRef<UndoStack>(),CreateRef<EventBus>()};
     pl::Table table;table.names={"X","Y"};table.columns.resize(2);std::vector<double> x(1000000),y(1000000);
     for(std::size_t r=0;r<x.size();++r) {x[r]=static_cast<double>(x.size()-r);y[r]=x[r]*2;}
-    table.columns[0].values=std::move(x);table.columns[1].values=std::move(y);doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Benchmark",table));
+    table.columns[0].values()=std::move(x);table.columns[1].values()=std::move(y);doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Benchmark",table));
     auto book=doc.project->children(doc.project->root()).front(),sheet=doc.project->children(book).front(),column=doc.project->children(sheet).front();
     for(auto request:std::vector<J>{
         {{"action","sort"},{"keys",J::array({{{"column_id",column}}})}},
@@ -922,7 +922,7 @@ TEST(PlotLabDataJobs, MillionRowsSortFilterWorkerBenchmark) {
         ASSERT_TRUE(response.at("ok").get<bool>())<<response;
         std::cout<<"P6c 1e6 "<<request.at("action")<<": submit="<<submit<<" ms worker="<<response.at("result").at("elapsed_ms")<<" ms total="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<<" ms\n";
     }
-    const auto& values=std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(column).data).values);EXPECT_DOUBLE_EQ(values.front(),1);EXPECT_DOUBLE_EQ(values.back(),1000000);
+    const auto& values=std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(column).data).values());EXPECT_DOUBLE_EQ(values.front(),1);EXPECT_DOUBLE_EQ(values.back(),1000000);
     EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(sheet).data).visibleRows.size(),500001u);
 }
 TEST_F(PlotLabApp, EmbeddedPythonDataOperations) {
@@ -1095,7 +1095,7 @@ TEST_F(PlotLabApp, WorksheetCellDependenciesCyclesPersistenceAndUndo) {
     auto loaded=pl::Project::fromJson(doc.project->toJson());
     loaded.setCells(x,0,std::vector<double>{4}).apply(loaded);
     const auto& column=std::get<pl::Column>(loaded.object(y).data);
-    EXPECT_EQ(column.cellFormulas.size(),2u);EXPECT_EQ(std::get<std::vector<double>>(column.values)[1],11);
+    EXPECT_EQ(column.cellFormulas.size(),2u);EXPECT_EQ(std::get<std::vector<double>>(column.values())[1],11);
     doc.Execute(doc.project->setCells(y,0,std::vector<double>{7}));EXPECT_EQ(Values(y)[1],10);
     ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[0],2);EXPECT_EQ(Values(y)[1],5);
 }

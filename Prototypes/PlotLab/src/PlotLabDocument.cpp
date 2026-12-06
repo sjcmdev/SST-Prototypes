@@ -536,7 +536,7 @@ namespace SST::Prototypes::PlotLab
                             values.emplace_back();
                     }
                 },
-                c.values);
+                c.values());
             updates.push_back(std::move(o));
         }
         Execute(project->change(eraseRow ? "Delete row" : "Add row", std::move(updates)));
@@ -546,9 +546,9 @@ namespace SST::Prototypes::PlotLab
         const auto count = std::get<pl::Worksheet>(project->object(sheet).data).rows.size();
         pl::Column column;
         if (text)
-            column.values = std::vector<std::string>(count);
+            column.values() = std::vector<std::string>(count);
         else
-            column.values = std::vector<double>(count, std::numeric_limits<double>::quiet_NaN());
+            column.values() = std::vector<double>(count, std::numeric_limits<double>::quiet_NaN());
         column.role=text?pl::Role::Label:pl::Role::Y;
         const auto id = project->reserveId();
         Execute(project->change("Add column", {{id, sheet, "C" + std::to_string(id), 0, std::move(column), id}}));
@@ -587,7 +587,7 @@ namespace SST::Prototypes::PlotLab
         try {
             for (auto column : columns) for (const auto& [first,end] : runs) {
                 const auto& c = std::get<pl::Column>(p.object(column).data);
-                Execute(p.setCells(column, first, c.values.index() == 0 ? pl::Values{std::vector<double>(end-first, std::numeric_limits<double>::quiet_NaN())} : pl::Values{std::vector<std::string>(end-first)}));
+                Execute(p.setCells(column, first, c.values().index() == 0 ? pl::Values{std::vector<double>(end-first, std::numeric_limits<double>::quiet_NaN())} : pl::Values{std::vector<std::string>(end-first)}));
             }
             const auto result = group.Commit(); if (!result) throw std::runtime_error(result.Error().technicalDetails);
         } catch (...) { (void)group.Cancel(); throw; }
@@ -656,7 +656,7 @@ namespace SST::Prototypes::PlotLab
                 series.style.marker = kind == plot::SeriesKind::Line || kind == plot::SeriesKind::Column || kind >= plot::SeriesKind::HorizontalStep ? plot::Marker::None : plot::Marker::Circle;
                 series.style.markerAuto = false; series.group = "Worksheet selection";
                 if(kind==plot::SeriesKind::Box)series.style.offsetX=static_cast<double>(p.children(layer).size()-1);
-                if(kind==plot::SeriesKind::Waterfall) {const auto& values=std::get<std::vector<double>>(c.values);double lo=0,hi=0;for(double value:values)if(std::isfinite(value)){lo=std::min(lo,value);hi=std::max(hi,value);}series.style.offsetY=(hi>lo?hi-lo:1)*.2*(p.children(layer).size()-1);}
+                if(kind==plot::SeriesKind::Waterfall) {const auto& values=std::get<std::vector<double>>(c.values());double lo=0,hi=0;for(double value:values)if(std::isfinite(value)){lo=std::min(lo,value);hi=std::max(hi,value);}series.style.offsetY=(hi>lo?hi-lo:1)*.2*(p.children(layer).size()-1);}
                 Execute(p.change("Plot type", {std::move(o)})); added = true;
                 // Adding curves preserves the layer's edited axes and linked-axis units.
                 if(!addedSeries) {
@@ -856,9 +856,9 @@ namespace SST::Prototypes::PlotLab
                 const auto& index = request.at("row_index");
                 if (!index.is_number_unsigned() && !(index.is_number_integer() && index.get<std::int64_t>() >= 0)) throw std::invalid_argument("Expected nonnegative row_index");
                 const auto row = index.get<std::size_t>();
-                if (const auto* values = std::get_if<std::vector<double>>(&c.values))
+                if (const auto* values = std::get_if<std::vector<double>>(&c.values()))
                     result["text"] = action == "copy_cell" ? pl::fullPrecision(values->at(row)) : pl::formatValue(values->at(row), c.display);
-                else result["text"] = std::get<std::vector<std::string>>(c.values).at(row);
+                else result["text"] = std::get<std::vector<std::string>>(c.values()).at(row);
             } else if(action=="set_column_values") {
                 doc.WorksheetCommand(pl::edges::worksheetEdit(request));
             } else if(action=="recompute") {

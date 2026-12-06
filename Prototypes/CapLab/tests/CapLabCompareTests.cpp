@@ -72,9 +72,9 @@ TEST(CapLabCompare, StableColorsAndNumericTemperatureLegendOrder) {
 TEST(CapLabCompare, ImpedancePlotsUseIndependentAnalyticValues) {
     auto p=FixtureProject();
     const auto id=p.sweeps[0].id;
-    const auto f=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(p.sweeps[0].frequency).data).values)[0];
-    const auto c=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(p.sweeps[0].capacitance).data).values)[0];
-    const auto r=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(p.sweeps[0].resistance).data).values)[0];
+    const auto f=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(p.sweeps[0].frequency).data).values())[0];
+    const auto c=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(p.sweeps[0].capacitance).data).values())[0];
+    const auto r=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(p.sweeps[0].resistance).data).values())[0];
     for (const std::string type:{"C-f","G/omega-f","Nyquist","Bode magnitude","Bode phase"}) {
         BuildCompareGraph(p,Json{{"plot_type",type},{"measurement_ids",{id}}});
         auto layer=p.engine->children(p.graph).at(0);

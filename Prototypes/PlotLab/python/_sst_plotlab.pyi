@@ -146,6 +146,9 @@ class ColumnMapping:
     z: int | None
 
 class WorksheetSession:
+    selected_columns: list[int]
+    def select_columns(self, columns: list[int], add: bool = False) -> None: ...
+    def set_column_roles(self, columns: list[int], role: ColumnRole) -> None: ...
     def plot_columns(self, worksheet_id: int, column_ids: list[int], kind: int = 2, graph_id: int = 0, x_column_id: int = 0, y_error_column_id: int = 0, mappings: list[ColumnMapping] = ...) -> dict[str, object]: ...
     def add_columns(self, layer_id: int, worksheet_id: int, column_ids: list[int], mappings: list[ColumnMapping] = ...) -> None: ...
     def graph_ranges(self, layer_id: int) -> dict: ...
@@ -176,3 +179,13 @@ class WorksheetSession:
     def __getattr__(self, name: str) -> Any: ...
 
 def __getattr__(name: str) -> Any: ...
+
+class ColumnRole(Enum):
+    None_ = 0
+    X = 1
+    Y = 2
+    Z = 3
+    YError = 4
+    Label = 5
+    XError = 6
+    Disregard = 7

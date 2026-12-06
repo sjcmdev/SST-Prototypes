@@ -84,7 +84,7 @@ protected:
         io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
         io.ConfigDebugHighlightIdConflicts = true;
         pl::Table table; table.names = {"A", "B", "C"}; table.columns.resize(3);
-        for (auto& c : table.columns) c.values = std::vector<double>{1, 2, 3, 4, 5};
+        for (auto& c : table.columns) c.values() = std::vector<double>{1, 2, 3, 4, 5};
         table.columns[0].role = pl::Role::X; table.columns[1].role = table.columns[2].role = pl::Role::Y;
         doc->Execute(pl::importTable(*doc->project, doc->project->root(), "Book", table));
         sheet = doc->project->children(doc->project->children(doc->project->root()).front()).front();
@@ -195,7 +195,7 @@ TEST_F(WorksheetUi, PythonColdStartPreview) {
     doc->project->recompute().wait();
     doc->Execute(doc->project->setCells(columns[0],0,std::vector<double>{100}));
     doc->project->recompute().wait();
-    const auto& values=std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values);
+    const auto& values=std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values());
     ASSERT_EQ(values.size(),20u);EXPECT_DOUBLE_EQ(values[0],101);EXPECT_DOUBLE_EQ(values[19],220);
     Key(ImGuiKey_Escape,false,false,true);
 }
@@ -224,7 +224,7 @@ TEST_F(WorksheetUi, PythonColdStartScriptRunAndStop) {
     PythonRequest request;request.worksheet=sheet;request.source="print('embedded script')\nsheet.B[0] = 7";
     const auto run=doc->WaitPython(doc->SubmitPython(request));
     ASSERT_TRUE(run.ok)<<run.error;EXPECT_EQ(run.output,"embedded script\n");
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[0],7);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values())[0],7);
     request.source="import builtins\nbuiltins._plotlab_stop_started = True\nsheet.B[0] = 99\nwhile True:\n    pass";
     const auto depth=undo->GetUndoDepth();const auto job=doc->SubmitPython(request);
     // Cancel a running interpreter, rather than only a queued job.
@@ -243,7 +243,7 @@ TEST_F(WorksheetUi, PythonColdStartScriptRunAndStop) {
     PythonInterpreter::ReleaseRuntimeGil(gil);
     EXPECT_FALSE(stopped.ok);EXPECT_EQ(stopped.errorCode,PythonErrorCode::Cancelled);
     EXPECT_EQ(undo->GetUndoDepth(),depth);
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[0],7);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values())[0],7);
 }
 TEST_F(WorksheetUi, PythonCtrlQPreviewCompletionAutoRecalcAndLegacyMode) {
     EnsureWorksheetPython();
@@ -257,17 +257,17 @@ TEST_F(WorksheetUi, PythonCtrlQPreviewCompletionAutoRecalcAndLegacyMode) {
     const auto applied=doc->WaitPython(WorkspaceTestAccess::ApplyPython(panel,columns[1],"np.asarray(A) * 2 + i"));ASSERT_TRUE(applied.ok)<<applied.error;
     doc->project->recompute().wait();
     doc->Execute(doc->project->setCells(columns[0],0,std::vector<double>{10}));doc->project->recompute().wait();
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[0],21);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values())[0],21);
     PythonRequest completion;completion.action=PythonAction::Completion;completion.source="np.log";completion.worksheet=sheet;
     const auto completions=doc->WaitPython(doc->SubmitPython(completion));ASSERT_TRUE(completions.ok)<<completions.error;
     EXPECT_TRUE(std::any_of(completions.completions.begin(),completions.completions.end(),[](const auto& c){return c.insert=="log10" && !c.signature.empty() && !c.documentation.empty();}));
     pl::Formula old;old.expression="col(A)*2";doc->SetColumnValues(columns[1],old);doc->project->recompute().wait();
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[0],20);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values())[0],20);
     const auto indexed=doc->WaitPython(WorkspaceTestAccess::ApplyPython(panel,columns[1],"sheet.columns[0] * 2"));ASSERT_TRUE(indexed.ok)<<indexed.error;doc->project->recompute().wait();
     std::vector<pl::Object> reordered;for(std::size_t pos=0;pos<columns.size();++pos){auto moved=doc->project->object(columns[pos]);moved.order=pos==2?0:pos+1;reordered.push_back(std::move(moved));}
     doc->Execute(doc->project->change("Move before source",std::move(reordered)));doc->project->recompute().wait();
     EXPECT_EQ(doc->project->children(sheet).front(),columns[2]);
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[0],20);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values())[0],20);
     Key(ImGuiKey_Escape,false,false,true);
 }
 TEST_F(WorksheetUi, PythonPreviewReportsRowAndDoesNotChangeDataOrHistory) {
@@ -279,7 +279,7 @@ TEST_F(WorksheetUi, PythonPreviewReportsRowAndDoesNotChangeDataOrHistory) {
     for(int n=0;n<30;++n)Frame(true);
     const auto id=WorkspaceTestAccess::PreviewJob(panel);
     const auto result=id?doc->WaitPython(id):WorkspaceTestAccess::Preview(panel);ASSERT_FALSE(result.running);EXPECT_FALSE(result.ok);EXPECT_NE(result.error.find("row 2"),std::string::npos)<<result.error;
-    Frame(true);EXPECT_EQ(undo->GetUndoDepth(),depth);EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[1],2);
+    Frame(true);EXPECT_EQ(undo->GetUndoDepth(),depth);EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values())[1],2);
     Key(ImGuiKey_Escape,false,false,true);
 }
 TEST_F(WorksheetUi, PythonTrustBlocksPreviewAndScriptUntilExplicitTrust) {
@@ -295,7 +295,7 @@ TEST_F(WorksheetUi, PythonTrustBlocksPreviewAndScriptUntilExplicitTrust) {
     PythonRequest script;script.source="sheet.A[:] = [99]";script.worksheet=sheet;
     EXPECT_THROW(doc->SubmitPython(script),std::invalid_argument);
     doc->TrustPython();EXPECT_TRUE(doc->WaitPython(doc->SubmitPython(script)).ok);
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[0]).data).values)[0],99);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[0]).data).values())[0],99);
     Key(ImGuiKey_Escape,false,false,true);
 }
 TEST_F(WorksheetUi, PythonScriptEditorRendersParametersAndCancellationKeepsData) {
@@ -308,7 +308,7 @@ TEST_F(WorksheetUi, PythonScriptEditorRendersParametersAndCancellationKeepsData)
     PythonRequest run;run.source="sheet.A[0] = 99\nwhile True:\n    pass";run.worksheet=sheet;
     const auto depth=undo->GetUndoDepth();id=doc->SubmitPython(run);doc->CancelPython(id);const auto result=doc->WaitPython(id);
     EXPECT_FALSE(result.ok);EXPECT_EQ(result.errorCode,PythonErrorCode::Cancelled);EXPECT_EQ(undo->GetUndoDepth(),depth);
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[0]).data).values)[0],1);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[0]).data).values())[0],1);
 }
 TEST_F(WorksheetUi, HeaderClickShiftControlAndKeyboardContext) {
     auto* table = Table(); ASSERT_NE(table, nullptr);
@@ -336,11 +336,11 @@ TEST_F(WorksheetUi, CellRangesArrowsAndPlainPasteUndoAreAtomic) {
     const auto depth = undo->GetUndoDepth();
     WorkspaceTestAccess::Paste(panel, sheet, "10\t20\n30\t40\n");
     EXPECT_EQ(undo->GetUndoDepth(), depth + 1);
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[2]).data).values)[1], 40);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[2]).data).values())[1], 40);
     ASSERT_TRUE(undo->Undo());
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[0], 1);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values())[0], 1);
     EXPECT_THROW(WorkspaceTestAccess::Paste(panel, sheet, "10\tBAD"), std::invalid_argument);
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[0], 1);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values())[0], 1);
 }
 TEST_F(WorksheetUi, MouseDragExtendsFromPressedCellAndShiftClickKeepsAnchor) {
     auto* table = Table(); ASSERT_NE(table, nullptr);
@@ -398,9 +398,9 @@ TEST_F(WorksheetUi, TypedSetValuesAndMaskPreserveSourceAndExcludeAnalysis) {
     EXPECT_EQ(std::count_if(values.begin(), values.end(), [](double n) { return std::isfinite(n); }), 4);
     pl::Formula f; f.expression = "col(A)*2"; f.excludeMasked = true;
     doc->SetColumnValues(columns[1], std::move(f)); doc->project->recompute().wait();
-    const auto& result = std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values);
+    const auto& result = std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values());
     EXPECT_EQ(result[0], 2); EXPECT_TRUE(std::isnan(result[1]));
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[0]).data).values)[1], 2);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[0]).data).values())[1], 2);
     WorkspaceTestAccess::Mask(panel, sheet, false);
     EXPECT_EQ(doc->project->maskColor(columns[0], 1), 0u);
 }
@@ -451,7 +451,7 @@ TEST_F(WorksheetUi, NewProjectDiscardsOldDialogAndSelection) {
     doc->New();
     pl::Table table; table.names = {"X", "Y"}; table.columns.resize(2);
     table.columns[0].role = pl::Role::X; table.columns[1].role = pl::Role::Y;
-    for (auto& c : table.columns) c.values = std::vector<double>{10, 20};
+    for (auto& c : table.columns) c.values() = std::vector<double>{10, 20};
     doc->Execute(pl::importTable(*doc->project, doc->project->root(), "Replacement", table));
     sheet = doc->project->children(doc->project->children(doc->project->root()).front()).front();
     Frame(true);
@@ -599,10 +599,10 @@ TEST_F(WorksheetUi, CommandMenusHaveShortcutsAndExecuteTypedEditsWithUndo) {
     const auto depth = undo->GetUndoDepth(); ASSERT_TRUE(registry->Execute(CommandID{"plotlab.ui.clear"}));
     WorkspaceTestAccess::Process(panel);
     EXPECT_EQ(undo->GetUndoDepth(), depth + 1);
-    const auto& values = std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values);
+    const auto& values = std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values());
     EXPECT_DOUBLE_EQ(values[0], 1); EXPECT_TRUE(std::isnan(values[1])); EXPECT_TRUE(std::isnan(values[3])); EXPECT_DOUBLE_EQ(values[4], 5);
     ASSERT_TRUE(undo->Undo());
-    EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[1], 2);
+    EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values())[1], 2);
     CommandContext typing(ContextID{"core.keybinding"}); ImGui::GetIO().WantTextInput = true;
     ASSERT_TRUE(registry->Execute(CommandID{"plotlab.ui.add_columns"}, std::move(typing))); WorkspaceTestAccess::Process(panel);
     EXPECT_EQ(doc->project->children(sheet).size(), 3u); ImGui::GetIO().WantTextInput = false;
@@ -695,10 +695,10 @@ TEST_F(WorksheetUi, ExplorerOpenRequestsActivationAndWorkbookShowsExistingSheet)
 }
 TEST_F(WorksheetUi, FolderDeleteShortcutDoesNotClearWorkbookCellsBeforeConfirmation) {
     const auto book=doc->project->object(sheet).parent;
-    const auto before=std::get<pl::Column>(doc->project->object(columns[1]).data).values;
+    const auto before=std::get<pl::Column>(doc->project->object(columns[1]).data).values();
     const auto depth=undo->GetUndoDepth();
     EXPECT_EQ(WorkspaceTestAccess::FolderDelete(panel,book),book);
-    EXPECT_EQ(std::get<pl::Column>(doc->project->object(columns[1]).data).values,before);
+    EXPECT_EQ(std::get<pl::Column>(doc->project->object(columns[1]).data).values(),before);
     EXPECT_EQ(undo->GetUndoDepth(),depth);
 }
 TEST_F(WorksheetUi, SaveAndReopenRestoreTheTypedGraphViewport) {
@@ -768,9 +768,9 @@ TEST_F(WorksheetUi, LayerPopupOpensFromCommandAndStaysOpen) {
 
 TEST_F(WorksheetUi, HeatmapInsetRoutesEditorsAndZoomToItsOwnLayer) {
     pl::Table table; table.names={"X","Y","Z"}; table.columns.resize(3);
-    table.columns[0].values=std::vector<double>{0,1,0,1};
-    table.columns[1].values=std::vector<double>{0,0,1,1};
-    table.columns[2].values=std::vector<double>{1,2,3,4};
+    table.columns[0].values()=std::vector<double>{0,1,0,1};
+    table.columns[1].values()=std::vector<double>{0,0,1,1};
+    table.columns[2].values()=std::vector<double>{1,2,3,4};
     doc->Execute(pl::importTable(*doc->project,doc->project->root(),"Grid",table));
     auto& p=*doc->project;const auto book=p.children(p.root()).back();const auto grid=p.children(book).front();const auto cols=p.children(grid);
     pl::MapPlotRequest request;request.worksheet=grid;request.x=cols[0];request.y=cols[1];request.z=cols[2];request.gridColumns=2;
@@ -925,7 +925,7 @@ TEST_F(WorksheetUi, MultiColumnPythonFormulaPublishesOneUndoAndRejectsInvalidTar
     EnsureWorksheetPython();PythonRequest request;request.action=PythonAction::Formula;request.worksheet=sheet;request.column=columns[1];request.columns={columns[1],columns[2]};request.source="A * 2";
     const auto depth=undo->GetUndoDepth();const auto result=doc->WaitPython(doc->SubmitPython(request));ASSERT_TRUE(result.ok)<<result.error;doc->project->recompute().wait();
     EXPECT_EQ(undo->GetUndoDepth(),depth+1);
-    for(auto id:request.columns)EXPECT_EQ(std::get<pl::Column>(doc->project->object(id).data).values,pl::Values(std::vector<double>{2,4,6,8,10}));
+    for(auto id:request.columns)EXPECT_EQ(std::get<pl::Column>(doc->project->object(id).data).values(),pl::Values(std::vector<double>{2,4,6,8,10}));
     ASSERT_TRUE(undo->Undo());doc->project->recompute().wait();
     for(auto id:request.columns)EXPECT_FALSE(std::get<pl::Column>(doc->project->object(id).data).formula);
     request.columns.push_back(doc->project->root());const auto failed=doc->WaitPython(doc->SubmitPython(request));EXPECT_FALSE(failed.ok);EXPECT_EQ(undo->GetUndoDepth(),depth);
@@ -960,7 +960,7 @@ TEST_F(WorksheetUi, ColumnDialogActionsRenderWithoutIdConflictsAndMultiPanelIsAt
 TEST_F(WorksheetUi, PasteRespectsDisjointColumnsAndRepeatsOneClipboardColumnAtomically) {
     WorkspaceTestAccess::SelectColumn(panel,sheet,columns[0]);WorkspaceTestAccess::SelectColumn(panel,sheet,columns[2],false,true);
     const auto depth=undo->GetUndoDepth();WorkspaceTestAccess::Paste(panel,sheet,"10\t20\n30\t40");EXPECT_EQ(undo->GetUndoDepth(),depth+1);
-    const auto first=[&](pl::Id id){return std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(id).data).values).front();};
+    const auto first=[&](pl::Id id){return std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(id).data).values()).front();};
     EXPECT_DOUBLE_EQ(first(columns[0]),10);EXPECT_DOUBLE_EQ(first(columns[2]),20);EXPECT_DOUBLE_EQ(first(columns[1]),1);ASSERT_TRUE(undo->Undo());
     WorkspaceTestAccess::Paste(panel,sheet,"7\n8");EXPECT_DOUBLE_EQ(first(columns[0]),7);EXPECT_DOUBLE_EQ(first(columns[2]),7);EXPECT_DOUBLE_EQ(first(columns[1]),1);ASSERT_TRUE(undo->Undo());
     EXPECT_THROW(WorkspaceTestAccess::Paste(panel,sheet,"1\t2\t3"),std::invalid_argument);EXPECT_EQ(undo->GetUndoDepth(),depth);
@@ -970,7 +970,7 @@ TEST_F(WorksheetUi, CutCellRangePreservesOtherRowsAndUndoesOnce) {
     WorkspaceTestAccess::SelectCell(panel,sheet,columns[1],rows[1]);WorkspaceTestAccess::SelectCell(panel,sheet,columns[2],rows[2],true);
     const auto depth=undo->GetUndoDepth();WorkspaceTestAccess::ColumnAction(panel,sheet,{sst::ui::worksheet::ColumnAction::Cut});EXPECT_EQ(undo->GetUndoDepth(),depth+1);
     for(auto id:{columns[1],columns[2]}) {
-        const auto& values=std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(id).data).values);
+        const auto& values=std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(id).data).values());
         EXPECT_DOUBLE_EQ(values[0],1);EXPECT_TRUE(std::isnan(values[1]));EXPECT_TRUE(std::isnan(values[2]));EXPECT_DOUBLE_EQ(values[3],4);
     }
     ASSERT_TRUE(undo->Undo());EXPECT_EQ(clipboard,"2\t2\n3\t3");
@@ -1003,7 +1003,7 @@ TEST_F(WorksheetUi, WorksheetCtrlEnterAcceptsOriginEditor) {
     EXPECT_FALSE(WorkspaceTestAccess::ValuesDialog(panel) && WorkspaceTestAccess::DialogColumn(panel));
     doc->project->recompute().wait();
     const auto& c=std::get<pl::Column>(doc->project->object(columns[1]).data);
-    ASSERT_TRUE(c.formula);EXPECT_NEAR(std::get<std::vector<double>>(c.values)[0],std::sin(1.0),1e-12);
+    ASSERT_TRUE(c.formula);EXPECT_NEAR(std::get<std::vector<double>>(c.values())[0],std::sin(1.0),1e-12);
 }
 TEST_F(WorksheetUi, WorksheetSingleClickTypingEnterTabF2AndEscape) {
     WorkspaceTestAccess::SelectCell(panel,sheet,columns[1],rows[0]);Frame();
@@ -1011,7 +1011,7 @@ TEST_F(WorksheetUi, WorksheetSingleClickTypingEnterTabF2AndEscape) {
     ImGui::GetIO().AddInputCharactersUTF8("17");Frame();Frame();
     EXPECT_EQ(WorkspaceTestAccess::CellText(panel),"17")<<"active="<<GImGui->ActiveId<<" popup="<<GImGui->OpenPopupStack.Size<<" focus="<<(GImGui->NavWindow?GImGui->NavWindow->Name:"");
     Key(ImGuiKey_Enter);Frame();
-    auto values=[&]()->const auto&{return std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values);};
+    auto values=[&]()->const auto&{return std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values());};
     EXPECT_EQ(values()[0],17);EXPECT_EQ(WorkspaceTestAccess::View(panel,sheet).row,rows[1]);
     Key(ImGuiKey_F2);ImGui::GetIO().AddInputCharactersUTF8("9");Frame();Key(ImGuiKey_Escape);Frame();EXPECT_EQ(values()[1],2);
     ImGui::GetIO().AddInputCharactersUTF8("23");Frame();Frame();Key(ImGuiKey_Tab);Frame();EXPECT_EQ(values()[1],23);EXPECT_EQ(WorkspaceTestAccess::View(panel,sheet).column,columns[2]);
@@ -1025,9 +1025,9 @@ TEST_F(WorksheetUi, WorksheetMultiColumnRoleFormatClearUndo) {
     ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<pl::Column>(doc->project->object(columns[0]).data).role,pl::Role::X);
     WorkspaceTestAccess::SelectColumn(panel,sheet,columns[0]);WorkspaceTestAccess::SelectColumn(panel,sheet,columns[2],false,true);
     depth=undo->GetUndoDepth();WorkspaceTestAccess::ColumnAction(panel,sheet,{A::Clear});EXPECT_EQ(undo->GetUndoDepth(),depth+1);
-    EXPECT_TRUE(std::isnan(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[0]).data).values)[0]));
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[0],1);
-    ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[0]).data).values)[0],1);
+    EXPECT_TRUE(std::isnan(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[0]).data).values())[0]));
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values())[0],1);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[0]).data).values())[0],1);
 }
 TEST_F(WorksheetUi, WorksheetFillHandleDragKeepsSelectionAndOneUndo) {
     doc->Execute(doc->project->setCells(columns[1],0,std::vector<double>{1,2,0,0,0}));
@@ -1044,7 +1044,7 @@ TEST_F(WorksheetUi, WorksheetFillHandleDragKeepsSelectionAndOneUndo) {
     io.AddMouseButtonEvent(0,false);Frame();Frame();
     EXPECT_EQ(undo->GetUndoDepth(),depth+1);
     EXPECT_NEAR(table->Columns[2].WidthGiven,width,.1f);
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values),(std::vector<double>{1,2,3,4,5}));
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values()),(std::vector<double>{1,2,3,4,5}));
 }
 
 TEST_F(WorksheetUi, ApplicationToolbarExistsWithoutAnyDocuments) {
@@ -1134,10 +1134,10 @@ TEST_F(WorksheetUi, GSFIX1SeparateKeystrokesAndEscapeCloseCellPopup) {
     auto& io=ImGui::GetIO();io.AddInputCharactersUTF8("4");Frame();Frame();
     io.AddInputCharactersUTF8("2");Frame();Frame();EXPECT_EQ(WorkspaceTestAccess::CellText(panel),"42");
     Key(ImGuiKey_Enter);Frame();
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[0],42);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values())[0],42);
     Key(ImGuiKey_F2);io.AddInputCharactersUTF8("88");Frame();Key(ImGuiKey_Escape);Frame();
     EXPECT_TRUE(GImGui->OpenPopupStack.empty());
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values)[1],2);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values())[1],2);
 }
 TEST_F(WorksheetUi, GSFIX1PythonSetValuesGrowthUndoBeforeAndAfterSave) {
     EnsureWorksheetPython();
@@ -1151,7 +1151,7 @@ TEST_F(WorksheetUi, GSFIX1PythonSetValuesGrowthUndoBeforeAndAfterSave) {
         const auto result=undo->Undo();ASSERT_TRUE(result)<<result.Error().technicalDetails;doc->project->recompute().wait();
         EXPECT_EQ(std::get<pl::Worksheet>(doc->project->object(sheet).data).rows.size(),5u);
         const auto& column=std::get<pl::Column>(doc->project->object(columns[1]).data);ASSERT_TRUE(column.formula);
-        EXPECT_EQ(column.formula->expression,"[1, 2, 3]");EXPECT_EQ(std::get<std::vector<double>>(column.values)[0],1);
+        EXPECT_EQ(column.formula->expression,"[1, 2, 3]");EXPECT_EQ(std::get<std::vector<double>>(column.values())[0],1);
         ASSERT_TRUE(undo->Redo());doc->project->recompute().wait();
         EXPECT_EQ(std::get<pl::Worksheet>(doc->project->object(sheet).data).rows.size(),8u);
         ASSERT_TRUE(undo->Undo());doc->project->recompute().wait();
@@ -1197,4 +1197,19 @@ TEST(PythonSource, QuotesControlBytesAndPreservesUnicodeForReplay) {
     EXPECT_EQ(SST::PythonSource::String("owner's\\data"),"'owner\\'s\\\\data'");
     EXPECT_EQ(SST::PythonSource::String("\xc5\xbc"),"'\xc5\xbc'");
     EXPECT_EQ(SST::PythonSource::Literal(nlohmann::json{{"flag",true},{"missing",nullptr}}),"{'flag': True, 'missing': None}");
+}
+
+TEST_F(WorksheetUi, SharedColumnSelectionRoleMenuToolbarAndNativePython) {
+    auto& p=*doc->project;const auto book=doc->Create(p.root(),1,"Other book"),second=doc->Create(book,2,"Other sheet");
+    doc->GrowRows(second,5);const auto other=doc->AddColumn(second);
+    WorkspaceTestAccess::SelectColumn(panel,sheet,columns[1]);WorkspaceTestAccess::SelectColumn(panel,second,other,false,true);
+    ASSERT_EQ(p.selectedColumns(),(std::vector<pl::Id>{columns[1],other}));
+    session->selected=sheet;auto depth=undo->GetUndoDepth();WorkspaceTestAccess::Action(panel,"set_z");
+    EXPECT_EQ(undo->GetUndoDepth(),depth+1);for(auto id:p.selectedColumns())EXPECT_EQ(std::get<pl::Column>(p.object(id).data).role,pl::Role::Z);
+    ASSERT_TRUE(undo->Undo());WorkspaceTestAccess::ColumnAction(panel,sheet,{sst::ui::worksheet::ColumnAction::X});
+    EXPECT_EQ(undo->GetUndoDepth(),depth+1);ASSERT_TRUE(undo->Undo());ASSERT_TRUE(undo->Redo());
+    EnsureWorksheetPython();
+    auto result=doc->WaitPython(doc->SubmitPython(PythonRequest{.source="assert len(project.selected_columns) == 2\nproject.set_as('Label')",.worksheet=sheet}));
+    ASSERT_TRUE(result.ok)<<result.error;
+    for(auto id:p.selectedColumns())EXPECT_EQ(std::get<pl::Column>(p.object(id).data).role,pl::Role::Label);
 }

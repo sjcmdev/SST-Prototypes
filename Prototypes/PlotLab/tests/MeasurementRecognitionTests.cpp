@@ -37,7 +37,7 @@ TEST(MeasurementRecognition, ConfirmationGenericAndManualHeaderlessSchema) {
     pl::ImportRecipe r;auto plan=pl::planImportFile(fixtures/"as-modified.dat",r);EXPECT_FALSE(plan.ready());EXPECT_EQ(plan.measurement.selected,"as");EXPECT_FALSE(plan.measurement.processingConfirmed);
     r.options.extra["measurement.profile"]="generic";plan=pl::planImportFile(fixtures/"dlcp-contradiction.dat",r);ASSERT_TRUE(plan.ready());EXPECT_EQ(plan.table->names[0],"Frequency");
     r=confirmed();r.options.extra["measurement.profile"]="dlcp";plan=pl::planImportFile(fixtures/"dlcp-raw.dat",r);ASSERT_TRUE(plan.ready());EXPECT_EQ(plan.table->names[0],"W");EXPECT_EQ(plan.table->columns[0].units,"um");
-    EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(plan.table->columns[0].values)[0],.481113);
+    EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(plan.table->columns[0].values())[0],.481113);
     r.options.extra["measurement.profile"]="as";plan=pl::planImportFile(fixtures/"dlcp-contradiction.dat",r);EXPECT_FALSE(plan.ready());
 }
 TEST(MeasurementRecognition, InstrumentRanksFirstButNeverOverridesContradiction) {
@@ -57,8 +57,8 @@ TEST_F(RecognitionTest, CommandJobProcessingUsesRolesPreservesDataAndOneUndo) {
     auto p=preview();ASSERT_TRUE(p->validated);EXPECT_EQ(doc.undo->GetUndoDepth(),0u);auto result=commit(p);ASSERT_EQ(doc.undo->GetUndoDepth(),1u);
     for(const auto& item:result->items) {
         ASSERT_NE(item.worksheet,0u);auto ids=doc.project->children(item.worksheet);ASSERT_EQ(ids.size(),4u);
-        EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(ids[1]).data).values)[0],.1);
-        EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(ids[2]).data).values)[0],.2);
+        EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(ids[1]).data).values())[0],.1);
+        EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(ids[2]).data).values())[0],.2);
         EXPECT_TRUE(std::get<pl::Column>(doc.project->object(ids[1]).data).masks.empty());
     }
     unsigned graphs=0;for(const auto& [id,o]:doc.project->objects())graphs+=std::holds_alternative<pl::Graph>(o->data);EXPECT_EQ(graphs,1u);
@@ -68,7 +68,7 @@ TEST_F(RecognitionTest, CommandJobProcessingUsesRolesPreservesDataAndOneUndo) {
     write("one.dat","U\tI\nV\tA\n1\t.2\n2\t.2\n3\t.2\n4\t.16\n");
     auto changed=commit(preview());const auto sheet=changed->items[0].worksheet;ASSERT_NE(sheet,0u);
     EXPECT_TRUE(std::get<pl::Worksheet>(doc.project->object(sheet).data).analysisOutdated);
-    const auto columns=doc.project->children(sheet);EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(columns[2]).data).values)[0],.2);
+    const auto columns=doc.project->children(sheet);EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(columns[2]).data).values())[0],.2);
 }
 TEST_F(RecognitionTest, InstrumentRuleIsRequiredForMasking) {
     write("source.dat","Keithley 2400\nU\tI\nV\tA\n1\t.1\n2\t.1\n3\t.1\n4\t.08\n");

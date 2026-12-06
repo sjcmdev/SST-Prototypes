@@ -18,7 +18,7 @@ namespace SST::Prototypes::CapLab
         {
             if (values[i]->size() != rows.size()) throw std::runtime_error("Unequal import columns.");
             pl::Column c;
-            c.units = units[i]; c.longName = names[i]; c.values = *values[i];
+            c.units = units[i]; c.longName = names[i]; c.values() = *values[i];
             c.role = i == 0 ? pl::Role::X : i == 1 ? pl::Role::Y : pl::Role::None;
             table.columns.push_back(std::move(c));
         }
@@ -137,7 +137,7 @@ namespace SST::Prototypes::CapLab
                         for(const auto& measurement:draft.measurements) {
                             const auto& meta=measurement.metadata;
                             if(measurement.sample_id!=sampleIds[si] || meta.kind!="FrequencySweep" || meta.temperature_K!=point.temperature_K)continue;
-                            const auto& freq=std::get<std::vector<double>>(std::get<pl::Column>(draft.engine->object(measurement.columns.at(0)).data).values);
+                            const auto& freq=std::get<std::vector<double>>(std::get<pl::Column>(draft.engine->object(measurement.columns.at(0)).data).values());
                             const auto& rows=std::get<pl::Worksheet>(draft.engine->object(measurement.id).data).rows;
                             for(std::size_t i=0;i<freq.size();++i)if(freq[i]==point.frequency_Hz)matches.emplace_back(measurement.id,rows[i]);
                         }

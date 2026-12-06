@@ -151,7 +151,7 @@ TEST(CapLabSources, SameContentIsNoOpAndLocalEditsRequireExplicitReplacement) {
     state.sourceDraft=std::move(draft);state.sourceRevision=state.Document().revision;state.sourceImported=SourcePreview();
     EXPECT_FALSE(commands->Execute(CommandID{"caplab.accept_source"}));
     state.sourceReplaceLocal=true;ASSERT_TRUE(commands->Execute(CommandID{"caplab.accept_source"}));
-    ASSERT_TRUE(undo->Undo());EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(std::get<pl::Column>(state.Document().project.engine->object(column).data).values)[0],3e-9);
+    ASSERT_TRUE(undo->Undo());EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(std::get<pl::Column>(state.Document().project.engine->object(column).data).values())[0],3e-9);
 }
 TEST(CapLabSources, SchemaChangeReturnsReviewAndLeavesDraftUntouched) {
     auto p=FixtureProject();const auto before=Serialize(p);auto imported=SourcePreview();imported["samples"][0]["measurements"][0]["names"][1]="different";
