@@ -44,6 +44,9 @@ struct WorkspaceTestAccess {
             panel.consoleWindow,panel.scriptWindow,panel.historyWindow,panel.layerPopupGraph,panel.errorPopupGraph};
     }
     static void Tags(WorkspacePanel& panel,pl::Id id) {if(!panel.tagPanel)panel.tagPanel=CreateRef<TagPanel>(*panel.state->document);panel.tagPanel->Open(id);}
+    static void Browse(WorkspacePanel& panel,pl::Id folder,pl::Id view=0) {panel.contentsFolder=folder;panel.contentsView=view;panel.contentsSelection.clear();}
+    static const auto& ContentsSelection(const WorkspacePanel& panel) {return panel.contentsSelection;}
+    static const auto& ContentsRows(const WorkspacePanel& panel) {return panel.contentsRows;}
     static void ClearDialogs(WorkspacePanel& panel) {
         panel.tagPanel.reset();
         panel.metadata=panel.remove=panel.copySource=panel.operationsSheet=0;
@@ -263,6 +266,61 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             ctx->PopupCloseAll();ctx->Yield(2);
         };
     };
+    add("FLD-01_FolderContents",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto root=p.root();
+        const auto archive=doc.Create(root,0,"Archive");std::vector<pl::Object> notes;std::vector<pl::Id> ids;
+        for(int i=0;i<220;++i){const auto id=p.reserveId();ids.push_back(id);char name[32];std::snprintf(name,sizeof(name),"Measurement %03d",i);notes.push_back({id,root,name,0,pl::Note{}});}
+        doc.Execute(p.change("Folder fixture",std::move(notes)));WorkspaceTestAccess::Browse(*f->panel,root);ctx->Yield(6);
+        IM_CHECK_EQ(WorkspaceTestAccess::ContentsRows(*f->panel).size(),221u);
+        ctx->ItemClick(Item(ctx,"Name"));ctx->Yield(2);IM_CHECK_EQ(WorkspaceTestAccess::ContentsRows(*f->panel).front().id,ids.back());
+        ctx->ItemClick(Item(ctx,"Name"));ctx->Yield(2);IM_CHECK_EQ(WorkspaceTestAccess::ContentsRows(*f->panel).front().id,archive);
+        const auto first="##item:"+std::to_string(ids[0]),second="##item:"+std::to_string(ids[1]);
+        ctx->ItemClick(Item(ctx,first.c_str()));ctx->KeyDown(ImGuiMod_Shift);ctx->ItemClick(Item(ctx,second.c_str()));ctx->KeyUp(ImGuiMod_Shift);
+        IM_CHECK_EQ(WorkspaceTestAccess::ContentsSelection(*f->panel).size(),2u);
+        ctx->ItemClick(Item(ctx,first.c_str()));ctx->KeyDown(ImGuiMod_Ctrl);ctx->ItemClick(Item(ctx,second.c_str()));ctx->KeyUp(ImGuiMod_Ctrl);
+        IM_CHECK_EQ(WorkspaceTestAccess::ContentsSelection(*f->panel).size(),2u);
+        ctx->ItemClick(Item(ctx,first.c_str()),ImGuiMouseButton_Right);ctx->Yield(2);ctx->ItemClick(Item(ctx,"Move to folder..."));ctx->Yield(3);
+        Choose(ctx,Item(ctx,"###Destination"),("Archive ["+std::to_string(archive)+"]").c_str());ctx->ItemClick(Item(ctx,"Move"));ctx->Yield(3);
+        IM_CHECK_EQ(p.object(ids[0]).parent,archive);IM_CHECK_EQ(p.object(ids[1]).parent,archive);IM_CHECK(doc.undo->Undo());ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,first.c_str()),ImGuiMouseButton_Right);ctx->Yield(2);ctx->ItemClick(Item(ctx,"Rename"));ctx->Yield(3);
+        ctx->ItemInput(Item(ctx,"###Name"));ctx->KeyCharsReplace("Renamed measurement");ctx->ItemClick(Item(ctx,"Apply"));ctx->Yield(3);
+        IM_CHECK_EQ(p.object(ids[0]).name,"Renamed measurement");IM_CHECK(doc.undo->Undo());ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,first.c_str()));ctx->KeyDown(ImGuiMod_Ctrl);ctx->ItemClick(Item(ctx,second.c_str()));ctx->KeyUp(ImGuiMod_Ctrl);
+        ctx->ItemClick(Item(ctx,first.c_str()),ImGuiMouseButton_Right);ctx->Yield(2);ctx->ItemClick(Item(ctx,"Delete..."));ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,"Delete all listed"));ctx->Yield(3);IM_CHECK(!p.objects().contains(ids[0]));IM_CHECK(!p.objects().contains(ids[1]));
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(p.objects().contains(ids[0]));IM_CHECK(p.objects().contains(ids[1]));
+        ctx->ItemClick(Item(ctx,first.c_str()));ctx->KeyDown(ImGuiMod_Ctrl);ctx->KeyPress(ImGuiKey_A);ctx->KeyUp(ImGuiMod_Ctrl);ctx->Yield(2);
+        IM_CHECK_EQ(WorkspaceTestAccess::ContentsSelection(*f->panel).size(),221u);
+        ctx->KeyPress(ImGuiKey_Delete);ctx->Yield(3);
+        ObjectCapture(ctx,"FLD-01-delete-221.png");ctx->ItemClick(Item(ctx,"Delete all listed"));ctx->Yield(3);IM_CHECK_EQ(pl::folderContents(p,root).size(),0u);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK_EQ(pl::folderContents(p,root).size(),221u);
+        ctx->ItemDoubleClick(Item(ctx,first.c_str()));ctx->Yield(4);IM_CHECK(f->session->notes.contains(ids[0]));
+        doc.SetNote(ids[0],"Measurement notes\nOriginal samples retained; folder actions are undoable.");ctx->Yield(3);
+        ObjectCapture(ctx,"FLD-01-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"FLD-01-light.png");ImGui::GetStyle()=style;
+    });
+    add("FLD-02_SavedTagView",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto root=doc.project->root();const auto note=doc.Create(root,8,"Accepted note"),other=doc.Create(root,8,"Pending note");
+        pl::TagEdit edit;edit.target=note;pl::MetadataField field;field.name="Review state";field.value=std::string{"OK"};field.manual=true;field.status=pl::MetadataStatus::Confirmed;edit.fields.push_back(field);IM_CHECK(!doc.TagCommand(edit).error);
+        WorkspaceTestAccess::Browse(*f->panel,root);ctx->Yield(5);ctx->ItemClick(Item(ctx,"Save tag view..."));ctx->Yield(3);
+        ctx->ItemInput(Item(ctx,"###Name"));ctx->KeyCharsReplace("Accepted");ctx->ItemInput(Item(ctx,"###Tag"));ctx->KeyCharsReplace("Review state");ctx->ItemInput(Item(ctx,"###Value"));ctx->KeyCharsReplace("OK");ctx->ItemClick(Item(ctx,"Save view"));ctx->Yield(4);
+        IM_CHECK_EQ(pl::savedTagViews(*doc.project).size(),1u);const auto view=pl::savedTagViews(*doc.project).front().id;
+        IM_CHECK_EQ(WorkspaceTestAccess::ContentsRows(*f->panel).size(),1u);
+        edit.target=other;IM_CHECK(!doc.TagCommand(edit).error);ctx->Yield(4);IM_CHECK_EQ(WorkspaceTestAccess::ContentsRows(*f->panel).size(),2u);
+        const auto path=GuiTests::EvidenceDirectory()/"saved-view.plotlab";doc.Save(path);doc.Open(path);f->session->RefreshWindows();ctx->Yield(5);WorkspaceTestAccess::Browse(*f->panel,root,view);ctx->Yield(4);
+        IM_CHECK_EQ(WorkspaceTestAccess::ContentsRows(*f->panel).size(),2u);ObjectCapture(ctx,"FLD-02-dark.png");
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"FLD-02-light.png");ImGui::GetStyle()=style;
+    });
+    add("FLD-03_EnterSubproject",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto root=doc.project->root(),folder=doc.Create(root,0,"Series"),book=doc.project->object(f->sheet).parent;
+        const auto inside=doc.Create(folder,8,"Lab note"),outside=doc.Create(root,8,"Outside note");doc.MoveObjects({book,f->graph},folder);f->session->Show(outside);
+        WorkspaceTestAccess::Browse(*f->panel,root);ctx->Yield(5);
+        ctx->ItemClick(Item(ctx,("##item:"+std::to_string(folder)).c_str()),ImGuiMouseButton_Right);ctx->Yield(2);ctx->ItemClick(Item(ctx,"Enter subproject"));ctx->Yield(5);
+        IM_CHECK_EQ(pl::enteredFolder(*doc.project),folder);IM_CHECK(pl::windowInSubproject(*doc.project,f->sheet));IM_CHECK(pl::windowInSubproject(*doc.project,f->graph));IM_CHECK(pl::windowInSubproject(*doc.project,inside));IM_CHECK(!pl::windowInSubproject(*doc.project,outside));
+        for(auto* window:GImGui->Windows)if(window->Active && !(window->Flags&ImGuiWindowFlags_ChildWindow))IM_CHECK(std::string_view(window->Name).find("Outside note")==std::string_view::npos);
+        ObjectCapture(ctx,"FLD-03-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"FLD-03-light.png");ImGui::GetStyle()=style;
+        ctx->ItemClick(Item(ctx,"Show whole project"));ctx->Yield(4);IM_CHECK_EQ(pl::enteredFolder(*doc.project),root);
+        bool restored=false;for(auto* window:GImGui->Windows)restored|=window->Active && std::string_view(window->Name).find("Outside note")!=std::string_view::npos;IM_CHECK(restored);
+    });
     add("REC-01_CandidatesConfirmationUndoThemes",false,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;const auto root=GuiTests::EvidenceDirectory()/"recognition-input";std::filesystem::create_directories(root);
         std::ofstream(root/"source.dat")<<"U\tI\nV\tA\n1\t.1\n2\t.1\n3\t.1\n4\t.08\n";
@@ -956,7 +1014,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             if(hosted->GetTitle()=="Project Explorer")explorer=ImGui::FindWindowByName(hosted->ImGuiName().c_str());
         IM_CHECK(explorer!=nullptr);ctx->SetRef(explorer);
         const auto label=std::string("Folder: ")+f->session->document->project->object(f->session->document->project->root()).name+"##"+std::to_string(f->session->document->project->root());
-        ctx->ItemClick(label.c_str(),ImGuiMouseButton_Right);ctx->Yield(2);
+        ctx->ItemClick(Item(ctx,label.c_str()),ImGuiMouseButton_Right);ctx->Yield(2);
         IM_CHECK(!GImGui->OpenPopupStack.empty());ctx->SetRef(GImGui->OpenPopupStack.back().Window);
         GuiTests::ClickAndCheck(ctx,"New Folder",[&]{return Effects(*f)!=before;},false);
     });
@@ -967,7 +1025,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             if(hosted->GetTitle()=="Project Explorer")explorer=ImGui::FindWindowByName(hosted->ImGuiName().c_str());
         IM_CHECK(explorer!=nullptr);ctx->SetRef(explorer);
         const auto label=std::string("Folder: ")+f->session->document->project->object(f->session->document->project->root()).name+"##"+std::to_string(f->session->document->project->root());
-        ctx->ItemClick(label.c_str(),ImGuiMouseButton_Right);ctx->Yield(2);
+        ctx->ItemClick(Item(ctx,label.c_str()),ImGuiMouseButton_Right);ctx->Yield(2);
         IM_CHECK(!GImGui->OpenPopupStack.empty());ctx->SetRef(GImGui->OpenPopupStack.back().Window);
         GuiTests::ClickAndCheck(ctx,"New Workbook",[&]{return Effects(*f)!=before;},false);
     });
@@ -978,7 +1036,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             if(hosted->GetTitle()=="Project Explorer")explorer=ImGui::FindWindowByName(hosted->ImGuiName().c_str());
         IM_CHECK(explorer!=nullptr);ctx->SetRef(explorer);
         const auto label=std::string("Folder: ")+f->session->document->project->object(f->session->document->project->root()).name+"##"+std::to_string(f->session->document->project->root());
-        ctx->ItemClick(label.c_str(),ImGuiMouseButton_Right);ctx->Yield(2);
+        ctx->ItemClick(Item(ctx,label.c_str()),ImGuiMouseButton_Right);ctx->Yield(2);
         IM_CHECK(!GImGui->OpenPopupStack.empty());ctx->SetRef(GImGui->OpenPopupStack.back().Window);
         GuiTests::ClickAndCheck(ctx,"New Graph...",[&]{return Effects(*f)!=before;},false);
     });
@@ -989,8 +1047,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             if(hosted->GetTitle()=="Project Explorer")explorer=ImGui::FindWindowByName(hosted->ImGuiName().c_str());
         IM_CHECK(explorer!=nullptr);ctx->SetRef(explorer);
         const auto& project=*f->session->document->project;
-        const auto label="Folder: "+project.object(project.root()).name+"##"+std::to_string(project.root())+"/Workbook: "+project.object(project.object(f->sheet).parent).name+"##"+std::to_string(project.object(f->sheet).parent);
-        ctx->ItemClick(label.c_str(),ImGuiMouseButton_Right);ctx->Yield(2);
+        const auto row="##item:"+std::to_string(project.object(f->sheet).parent);
+        ctx->ItemClick(Item(ctx,row.c_str()),ImGuiMouseButton_Right);ctx->Yield(2);
         IM_CHECK(!GImGui->OpenPopupStack.empty());ctx->SetRef(GImGui->OpenPopupStack.back().Window);
         GuiTests::ClickAndCheck(ctx,"Rename",[&]{return Effects(*f)!=before;},false);
     });
@@ -1001,8 +1059,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             if(hosted->GetTitle()=="Project Explorer")explorer=ImGui::FindWindowByName(hosted->ImGuiName().c_str());
         IM_CHECK(explorer!=nullptr);ctx->SetRef(explorer);
         const auto& project=*f->session->document->project;
-        const auto label="Folder: "+project.object(project.root()).name+"##"+std::to_string(project.root())+"/Workbook: "+project.object(project.object(f->sheet).parent).name+"##"+std::to_string(project.object(f->sheet).parent);
-        ctx->ItemClick(label.c_str(),ImGuiMouseButton_Right);ctx->Yield(2);
+        const auto row="##item:"+std::to_string(project.object(f->sheet).parent);
+        ctx->ItemClick(Item(ctx,row.c_str()),ImGuiMouseButton_Right);ctx->Yield(2);
         IM_CHECK(!GImGui->OpenPopupStack.empty());ctx->SetRef(GImGui->OpenPopupStack.back().Window);
         GuiTests::ClickAndCheck(ctx,"Delete...",[&]{return Effects(*f)!=before;},false);
     });

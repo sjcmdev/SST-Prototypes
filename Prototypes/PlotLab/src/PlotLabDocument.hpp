@@ -6,6 +6,7 @@
 #include <sst/ui/Plot/EditorModel.hpp>
 #include "ImportWorkflow.hpp"
 #include <sst/plotlab/Tags.hpp>
+#include <sst/plotlab/FolderContents.hpp>
 #include <sst/plotlab/Reader.hpp>
 #include "Core/JobSystem/JobSystemTypes.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
@@ -177,6 +178,12 @@ namespace SST::Prototypes::PlotLab
         void Rename(pl::Id, std::string);
         std::vector<pl::Id> RemovalIds(pl::Id) const;
         void Delete(pl::Id);
+        void DeleteObjects(const std::vector<pl::Id>&);
+        void MoveObjects(const std::vector<pl::Id>&, pl::Id folder);
+        pl::Id SaveTagView(pl::SavedTagView);
+        void RemoveTagView(pl::Id);
+        void EnterSubproject(pl::Id);
+        void SetNote(pl::Id, std::string, std::uint64_t gesture = 0);
         void ResizeRows(pl::Id sheet, std::optional<std::size_t> eraseRow = {});
         pl::Id AddColumn(pl::Id sheet, bool text = false);
         void ClearCells(pl::Id sheet, const std::vector<pl::Id>& columns, const std::vector<pl::Id>& rows = {});

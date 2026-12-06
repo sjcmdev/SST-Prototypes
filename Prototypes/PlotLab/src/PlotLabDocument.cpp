@@ -3,6 +3,7 @@
 #include "PlotPythonHistory.hpp"
 #include "WorksheetPython.hpp"
 #include "TagsPython.hpp"
+#include "FolderPython.hpp"
 #include "PlotWorkflow.hpp"
 #include "ProjectFiles.hpp"
 #include <sst/plotlab/AnalysisPublication.hpp>
@@ -405,6 +406,7 @@ namespace SST::Prototypes::PlotLab
     }
     pl::Id Document::Create(pl::Id parent, int type, std::string name)
     {
+        if(name.find_first_not_of(" \t\r\n")==name.npos)throw std::invalid_argument("folder.name: a name is required");
         auto id = project->reserveId();
         pl::Object object{id, parent, std::move(name)};
         switch (type)
@@ -418,6 +420,9 @@ namespace SST::Prototypes::PlotLab
         case 2:
             object.data = pl::Worksheet{};
             break;
+        case 8:
+            object.data = pl::Note{};
+            break;
         default:
             throw std::invalid_argument("Unsupported explorer object");
         }
@@ -426,6 +431,7 @@ namespace SST::Prototypes::PlotLab
     }
     void Document::Rename(pl::Id id, std::string name)
     {
+        if(name.find_first_not_of(" \t\r\n")==name.npos)throw std::invalid_argument("folder.name: a name is required");
         auto object = project->object(id);
         const bool plotObject=object.data.index()>=4 && object.data.index()<=6;
         object.name = std::move(name);
@@ -466,8 +472,37 @@ namespace SST::Prototypes::PlotLab
     void Document::Delete(pl::Id id)
     {
         const auto& object=project->object(id);const auto line=std::holds_alternative<pl::Column>(object.data)?"del project.by_id("+std::to_string(object.parent)+")["+PythonString(object.name)+"]":object.data.index()>=4 && object.data.index()<=6?"project.by_id("+std::to_string(id)+").remove()":"";
-        Execute(project->change("Delete objects and confirmed dependents", {}, RemovalIds(id)));
+        DeleteObjects({id});
         if(!line.empty())RecordPython(line);
+    }
+    void Document::DeleteObjects(const std::vector<pl::Id>& objects) {
+        if(objects.empty())return;
+        std::set<pl::Id> deletion;
+        for(auto id:objects){const auto ids=RemovalIds(id);deletion.insert(ids.begin(),ids.end());}
+        Execute(project->change("Delete objects and confirmed dependents",{},{deletion.begin(),deletion.end()}));
+    }
+    void Document::MoveObjects(const std::vector<pl::Id>& ids,pl::Id folder) {
+        if(!std::holds_alternative<pl::Folder>(project->object(folder).data))throw std::invalid_argument("folder.move: destination must be a folder");
+        std::set<pl::Id> selected(ids.begin(),ids.end());std::vector<pl::Object> updates;
+        for(auto id:selected) {
+            const auto& object=project->object(id);
+            if(id==project->root() || !std::holds_alternative<pl::Folder>(project->object(object.parent).data) || pl::inFolder(*project,folder,id))
+                throw std::invalid_argument("folder.move: invalid source or folder cycle");
+            bool nested=false;for(auto parent=object.parent;parent;parent=project->object(parent).parent)nested|=selected.contains(parent);
+            if(!nested && object.parent!=folder){auto moved=object;moved.parent=folder;updates.push_back(std::move(moved));}
+        }
+        if(!updates.empty())Execute(project->change("Move selected objects",std::move(updates)));
+    }
+    pl::Id Document::SaveTagView(pl::SavedTagView view) {
+        const auto id=view.id;Execute(pl::saveTagView(*project,std::move(view)));
+        return id?id:pl::savedTagViews(*project).back().id;
+    }
+    void Document::RemoveTagView(pl::Id id) {Execute(pl::removeTagView(*project,id));}
+    void Document::EnterSubproject(pl::Id id) {Execute(pl::enterSubproject(*project,id));}
+    void Document::SetNote(pl::Id id,std::string text,std::uint64_t gesture) {
+        auto object=project->object(id);auto& note=std::get<pl::Note>(object.data);
+        if(note.text==text)return;note.text=std::move(text);
+        Execute(project->change("Edit note",{std::move(object)}),gesture,id);
     }
     void Document::ResizeRows(pl::Id id, std::optional<std::size_t> eraseRow)
     {
@@ -608,7 +643,7 @@ namespace SST::Prototypes::PlotLab
                 if (c.values.index() != 0 || c.role == pl::Role::X || c.role == pl::Role::YError || c.role == pl::Role::XError || c.role == pl::Role::Label || c.role == pl::Role::Disregard) continue;
                 const auto x = explicitX ? explicitX : p.pairedX(column);
                 pl::Id addedSeries = 0;
-                if (!graph) graph = AddGraph(p.root(), sheet, x, column, error);
+                if (!graph) graph = AddGraph(p.object(p.object(sheet).parent).parent, sheet, x, column, error);
                 else addedSeries = AddSeries(graph, sheet, x, column, error);
                 const auto layer = addedSeries?p.object(addedSeries).parent:pl::activeLayer(p,graph);
                 auto o = p.object(addedSeries ? addedSeries : p.children(layer).front()); auto& series = std::get<pl::Plot>(o.data);
@@ -902,6 +937,7 @@ NB_MODULE(_sst_plotlab, module)
     PythonBinding::BindWorksheetRuntime(module,session);
     PythonBinding::BindPlotWorkflow(module,session);
     PythonBinding::BindTags(session);
+    PythonBinding::BindFolders(module,session);
     session
         .def("__init__", [](Document* self) {
             new (self) Document(CreateRef<CommandRegistry>(), CreateRef<UndoStack>(), CreateRef<EventBus>());

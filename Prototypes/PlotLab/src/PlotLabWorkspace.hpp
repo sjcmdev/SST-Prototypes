@@ -33,7 +33,7 @@ namespace SST::Prototypes::PlotLab
         Ref<Document> document;
         Ref<JobSystem> jobs;
         std::filesystem::path pythonRoot, examplesRoot;
-        std::set<pl::Id> sheets, graphs;
+        std::set<pl::Id> sheets, graphs, notes;
         pl::Id activate = 0;
         std::vector<std::pair<CommandID, Path>> uiRequests;
         std::vector<std::filesystem::path> recentFiles;
@@ -57,6 +57,7 @@ namespace SST::Prototypes::PlotLab
         void CompleteFile();
         void Show(pl::Id);
         void RefreshWindows();
+        void EnterSubproject(pl::Id);
     };
     class WorkspaceLayer final : public Layer
     {
@@ -101,6 +102,8 @@ namespace SST::Prototypes::PlotLab
         void PythonWindows(bool hosted=false);
         void PythonFormulaEditor(pl::Id);
         void PythonTrustBanner();
+        void FolderContents();
+        void NoteWindows();
 
       private:
         friend struct WorkspaceTestAccess;
@@ -110,6 +113,23 @@ namespace SST::Prototypes::PlotLab
         bool objectManagerOpen = true, plotToolbarOpen = true;
         pl::Id objectGraph = 0;
         Ref<TagPanel> tagPanel;
+        pl::Id contentsFolder = 0, contentsView = 0, contentsAnchor = 0, moveFolder = 0;
+        std::set<pl::Id> contentsSelection;
+        std::vector<pl::FolderItem> contentsRows;
+        std::uint64_t contentsRevision = 0;
+        pl::Id cachedFolder = 0, cachedView = 0, cachedScope = 0;
+        bool moveDialog = false, viewDialog = false, contentsFocused = false;
+        pl::SavedTagView viewDraft;
+        std::string filterValue;
+        bool filterNumeric = false;
+        double filterNumber = 0;
+        std::map<pl::Id,std::uint64_t> noteGestures;
+        std::uint64_t noteGesture = 1;
+        void OpenContentsItem(pl::Id);
+        void SelectContentsItem(pl::Id, bool extend, bool toggle);
+        void ContentsMenu();
+        void AcceptFolderDrop(pl::Id);
+        void FolderDialogs();
         void ObjectManager();
         void AddRange(pl::Id layer,bool quickFit);
         void RangeTools(pl::Id layer);

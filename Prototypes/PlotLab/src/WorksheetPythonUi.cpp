@@ -191,11 +191,11 @@ void WorkspacePanel::PythonWindows(bool hosted) {
         const auto& result=doc.PollPython(pythonRun);
         if(!result.running) {pythonOutput=result.output+(result.ok?"Finished.":result.error);state->status=result.ok?(result.output.empty()?"Formula applied.":result.output):result.error;if(result.line)scriptCode.jumpLine=result.line;pythonRun=0;state->RefreshWindows();}
     }
-    if(scriptWindow) {
+    if(scriptWindow && (!scriptId || !doc.project->objects().contains(scriptId) || pl::windowInSubproject(*doc.project,scriptId))) {
         ImGui::SetNextWindowSize({800,650},ImGuiCond_FirstUseEver);
         render("Python Script",scriptWindow,[&] {
             if(!doc.project->objects().contains(scriptId)) {scriptWindow=false;return;}
-            if(sst::ui::widgets::Text("Name",&scriptName))doc.Rename(scriptId,scriptName);
+            if(sst::ui::widgets::Text("Name",&scriptName))Attempt([&]{doc.Rename(scriptId,scriptName);});
             if(CodeEditor("Code",scriptSource,scriptCode,sheet,260)) {
                 doc.scriptDrafts[scriptId]=scriptSource;
                 if(parameterJob)doc.CancelPython(parameterJob);

@@ -126,7 +126,7 @@ project=root/'should.plotlab';s._session.save(str(project))
 reopened=WorksheetSession();reopened._session.open(str(project))
 for format in ('png','svg','pdf','jpg','eps'):
     result=reopened.export_figure(multi,root/f'reopened-layers.{format}',format);assert result['ok'],result
-assert json.loads(project.read_text())['version']==14
+assert json.loads(project.read_text())['version']==15
 assert (root/'kind-14.eps').read_bytes().startswith(b'%!PS-Adobe-3.0 EPSF-3.0')
 (root/'evidence.json').write_text(json.dumps(results,indent=2))
 print('plotshould1 native vertical slices passed',flush=True)

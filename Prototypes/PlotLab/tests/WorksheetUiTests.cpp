@@ -51,7 +51,8 @@ struct WorkspaceTestAccess {
     static pl::Id XChoice(WorkspacePanel& panel) { return panel.xChoice; }
     static void Process(WorkspacePanel& panel) { panel.ProcessCommands(); }
     static void Action(WorkspacePanel& panel, const std::string& action) { panel.RunAction(action); }
-    static void TreeItem(WorkspacePanel& panel, pl::Id id) { panel.Tree(id); }
+    static void OpenItem(WorkspacePanel& panel, pl::Id id) { panel.OpenContentsItem(id); }
+    static pl::Id FolderDelete(WorkspacePanel& panel,pl::Id id) {panel.state->selected=id;panel.contentsSelection={id};panel.contentsFocused=true;panel.RunAction("clear");return panel.remove;}
     static void PythonFormula(WorkspacePanel& panel, pl::Id id,const std::string& source) {panel.EditColumn(id);panel.valuesDialog=true;panel.formulaMode=1;panel.formula=source;}
     static JobId PreviewJob(const WorkspacePanel& panel) {return panel.previewJob;}
     static const auto& Preview(const WorkspacePanel& panel) {return panel.formulaPreview;}
@@ -685,19 +686,20 @@ TEST_F(WorksheetUi, PlotDialogsUseOwnerUiFontAndStayInsideMainViewport) {
     }
     EXPECT_EQ(dialogs, 2);
 }
-TEST_F(WorksheetUi, ExplorerGraphClickRequestsActivationAndWorkbookShowsExistingSheet) {
+TEST_F(WorksheetUi, ExplorerOpenRequestsActivationAndWorkbookShowsExistingSheet) {
     const auto graph = doc->PlotColumns(sheet, {columns[1]}, plot::SeriesKind::LineScatter);
-    const auto frame = [&] {
-        ImGui::NewFrame(); ImGui::SetNextWindowPos({0,0}); ImGui::SetNextWindowSize({300,500});
-        ImGui::Begin("Explorer test"); WorkspaceTestAccess::TreeItem(panel, graph);
-        const ImRect item(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()); ImGui::End(); ImGui::Render(); return item;
-    };
-    frame(); const auto item = frame(); auto& io = ImGui::GetIO();
-    io.AddMousePosEvent(item.GetCenter().x, item.GetCenter().y); frame();
-    io.AddMouseButtonEvent(0,true); frame(); io.AddMouseButtonEvent(0,false); frame();
+    WorkspaceTestAccess::OpenItem(panel,graph);
     EXPECT_EQ(session->activate, graph); EXPECT_EQ(session->selected, graph); EXPECT_TRUE(session->graphs.contains(graph));
     session->sheets.clear(); const auto book = doc->project->object(sheet).parent; session->Show(book);
     EXPECT_TRUE(session->sheets.contains(sheet)); EXPECT_EQ(session->activate, book);
+}
+TEST_F(WorksheetUi, FolderDeleteShortcutDoesNotClearWorkbookCellsBeforeConfirmation) {
+    const auto book=doc->project->object(sheet).parent;
+    const auto before=std::get<pl::Column>(doc->project->object(columns[1]).data).values;
+    const auto depth=undo->GetUndoDepth();
+    EXPECT_EQ(WorkspaceTestAccess::FolderDelete(panel,book),book);
+    EXPECT_EQ(std::get<pl::Column>(doc->project->object(columns[1]).data).values,before);
+    EXPECT_EQ(undo->GetUndoDepth(),depth);
 }
 TEST_F(WorksheetUi, SaveAndReopenRestoreTheTypedGraphViewport) {
     const auto graph = doc->PlotColumns(sheet, {columns[1]}, plot::SeriesKind::LineScatter);

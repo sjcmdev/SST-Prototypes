@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     sheet: Sheet
 
 def __getattr__(name):
-    if name in {"ReaderStatus", "ReaderPoint", "ReaderReadout"}:
+    if name in {"ReaderStatus", "ReaderPoint", "ReaderReadout", "TagComparison", "TagFilter", "SavedTagView", "FolderItemKind", "FolderItem"}:
         import _sst_plotlab
         return getattr(_sst_plotlab, name)
     if name == "plot":
@@ -75,6 +75,47 @@ class WorksheetSession:
 
     def reader_end(self):
         return self._session.reader_end()
+
+    def folder_contents(self, folder_id=0, *, view_id=0):
+        """Typed records; saved views resolve current tags, including descendant sheets/curves."""
+        return self._session.folder_contents(folder_id, view_id)
+
+    def folder_create(self, name="Folder", *, folder_id=0):
+        return self._session.folder_create(folder_id, name)
+
+    def objects_move(self, ids, folder_id):
+        return self._session.objects_move(ids, folder_id)
+
+    def objects_delete(self, ids):
+        """Delete selected objects and dependents in one undoable Core command."""
+        return self._session.objects_delete(ids)
+
+    def object_rename(self, id, name):
+        return self._session.object_rename(id, name)
+
+    def saved_tag_views(self):
+        return self._session.saved_tag_views()
+
+    def save_tag_view(self, view):
+        return self._session.save_tag_view(view)
+
+    def remove_tag_view(self, view_id):
+        return self._session.remove_tag_view(view_id)
+
+    def enter_subproject(self, folder_id=0):
+        return self._session.enter_subproject(folder_id)
+
+    def subproject_windows(self):
+        return self._session.subproject_windows()
+
+    def note_create(self, name="Note", *, folder_id=0):
+        return self._session.note_create(folder_id, name)
+
+    def note_text(self, id):
+        return self._session.note_text(id)
+
+    def note_set_text(self, id, text):
+        return self._session.note_set_text(id, text)
 
     @property
     def analysis_recipes(self):

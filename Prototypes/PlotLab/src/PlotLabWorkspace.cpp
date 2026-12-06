@@ -86,6 +86,7 @@ namespace SST::Prototypes::PlotLab
             {"contents", "Layer Contents...", "Graph"}, {"details", "Plot Details...", "Graph", "F2"}, {"axes", "Axes...", "Graph"},
             {"legend", "Legend...", "Graph"}, {"rescale", "Rescale", "Graph", "Ctrl+R"},
             {"new_folder", "New Folder", "Project"}, {"new_book", "New Workbook", "Project"}, {"new_graph", "New Graph...", "Project"},
+            {"new_note", "New Note", "Project"}, {"enter_subproject", "Enter subproject", "Project"}, {"leave_subproject", "Show whole project", "Project"},
             {"tags", "Tags...", "Project"}, {"rename", "Rename", "Project", "F2"}, {"delete_object", "Delete...", "Project"}, {"activate", "Show / Activate", "Project", "Enter"},
             {"help", "PlotLab Help", "Help"}, {"about", "About PlotLab", "Help"}
         };
@@ -163,10 +164,12 @@ namespace SST::Prototypes::PlotLab
     void Session::Show(pl::Id id)
     {
         const auto &o = document->project->object(id);
+        if(!pl::windowInSubproject(*document->project,id))throw std::invalid_argument("folder.scope: return to the whole project to open this object");
         if (std::holds_alternative<pl::Worksheet>(o.data))
             sheets.insert(id);
         if (std::holds_alternative<pl::Graph>(o.data))
             graphs.insert(id);
+        if(std::holds_alternative<pl::Note>(o.data))notes.insert(id);
         if (std::holds_alternative<pl::Workbook>(o.data)) {
             const auto children = document->project->children(id);
             if (!children.empty()) sheets.insert(children.front());
@@ -181,14 +184,16 @@ namespace SST::Prototypes::PlotLab
         for(const auto& [id,view]:views)readers.emplace(id,view.reader);
         sheets.clear();
         graphs.clear();
+        notes.clear();
         views.clear();
         selected = document->project->root();
         for (const auto &[id, o] : document->project->objects())
-            if (o->data.index() == 2 || o->data.index() == 4) {
+            if (o->data.index() == 2 || o->data.index() == 4 || o->data.index()==8) {
+                if(!pl::windowInSubproject(*document->project,id))continue;
                 bool open = !document->projectSessionRestored;
                 if (auto owner = document->windows.lock(); !open && owner) {
                     const auto book = o->data.index() == 2 ? o->parent : id;
-                    const auto name = Title(o->data.index() == 2 ? "Workbook: " : "Graph: ", document->project->object(book), document->project->id());
+                    const auto name = Title(o->data.index() == 2 ? "Workbook: " : o->data.index()==8?"Note: ":"Graph: ", document->project->object(book), document->project->id());
                     const auto type = HostedEditorWindow(name).GetType();
                     for (const auto& window : owner->Windows()) if (window->GetType() == type && window->IsVisible()) open = true;
                 }
@@ -199,6 +204,13 @@ namespace SST::Prototypes::PlotLab
                     for(auto layerId:layers){views[layerId]=std::get<pl::Layer>(document->project->object(layerId).data).view;views[layerId].fitted=views[layerId].viewport.has_value();if(readers.contains(layerId))views[layerId].reader=readers.at(layerId);}
                 }
             }
+    }
+    void Session::EnterSubproject(pl::Id id) {
+        document->EnterSubproject(id);
+        selected=pl::enteredFolder(*document->project);
+        for(const auto& [key,o]:document->project->objects())
+            if((o->data.index()==2 || o->data.index()==4 || o->data.index()==8) && pl::windowInSubproject(*document->project,key))Show(key);
+        selected=pl::enteredFolder(*document->project);
     }
     void Session::File(FileAction action, Path path)
     {
@@ -328,25 +340,18 @@ namespace SST::Prototypes::PlotLab
         auto &p = *state->document->project;
         const auto &o = p.object(id);
         const auto type = o.data.index();
-        if (type == 3 || type == 5 || type == 6)
+        if (type != 0)
             return;
-        if(type==7) {
-            if(ImGui::Selectable(("Script: "+o.name+"##"+std::to_string(id)).c_str(),scriptId==id && scriptWindow))Attempt([&]{OpenScript(id);});
-            if(ImGui::BeginPopupContextItem()){if(ImGui::MenuItem("Delete script"))Attempt([&]{state->document->Delete(id);});ImGui::EndPopup();}
-            return;
-        }
-        const char *tags[] = {"Folder", "Workbook", "Worksheet", "Column", "Graph"};
-        const auto label = std::string(tags[type]) + ": " + o.name + "##" + std::to_string(id);
+        const auto label = "Folder: " + o.name + "##" + std::to_string(id);
         auto flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_DefaultOpen;
         if (state->selected == id)
             flags |= ImGuiTreeNodeFlags_Selected;
-        if (type == 2 || type == 4)
-            flags |= ImGuiTreeNodeFlags_Leaf;
         const bool open = ImGui::TreeNodeEx(label.c_str(), flags);
+        AcceptFolderDrop(id);
         if (ImGui::IsItemClicked())
-            state->Show(id);
-        if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_Enter)) state->Show(id);
-        if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_F2)) { state->selected = id; RunAction("rename"); }
+            {state->Show(id);contentsFolder=id;contentsView=0;contentsSelection.clear();}
+        if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_Enter)) {state->Show(id);contentsFolder=id;contentsView=0;contentsSelection.clear();}
+        if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_F2) && id!=p.root()) { state->selected = id; RunAction("rename"); }
         if (ImGui::BeginPopupContextItem()) {
             state->selected = id;
             for (const auto& item : menuCommands) if (std::string_view(item.category) == "Project") {
@@ -359,11 +364,7 @@ namespace SST::Prototypes::PlotLab
         if (open)
         {
             for (auto child : p.children(id))
-                if(p.object(child).data.index()!=7)Tree(child);
-            if(id==p.root()) {
-                std::vector<pl::Id> scripts;for(auto child:p.children(id))if(std::holds_alternative<pl::Script>(p.object(child).data))scripts.push_back(child);
-                if(!scripts.empty() && ImGui::TreeNodeEx("Scripts",ImGuiTreeNodeFlags_DefaultOpen)){for(auto script:scripts)Tree(script);ImGui::TreePop();}
-            }
+                if(std::holds_alternative<pl::Folder>(p.object(child).data))Tree(child);
             ImGui::TreePop();
         }
     }
@@ -406,6 +407,8 @@ namespace SST::Prototypes::PlotLab
         if (viewProject.lock() == state->document->project) return;
         const bool replaced = projectSeen; projectSeen = true;
         viewProject = state->document->project;
+        contentsFolder=contentsView=contentsAnchor=cachedFolder=cachedView=cachedScope=0;contentsRevision=0;
+        contentsRows.clear();contentsSelection.clear();moveDialog=viewDialog=contentsFocused=false;noteGestures.clear();
         rename = remove = metadata = exportGraph = operationsSheet = contextColumn = copySource = copyDestination = 0;
         metadataColumns.clear();removeColumns.clear();copyColumns.clear();
         targetGraph = sheetChoice = xChoice = errorChoice = 0;
@@ -432,6 +435,7 @@ namespace SST::Prototypes::PlotLab
         ProcessCommands();
         SyncProject();
         PrepareLayout();
+        contentsFocused=false;
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImGui::GetStyleColorVec4(ImGuiCol_TableHeaderBg));
         windows.BeginFrame();
@@ -441,8 +445,8 @@ namespace SST::Prototypes::PlotLab
             EditColumn(previewColumn); previewColumn=0; previewLibrary=true; valuesDialog=true;
         }
         if (previewData && !state->sheets.empty()) { operationsSheet = *state->sheets.begin(); previewData = false; }
-        if (!p.objects().contains(state->selected))
-            state->selected = p.root();
+        if (!p.objects().contains(state->selected) || !pl::windowInSubproject(p,state->selected))
+            state->selected = pl::enteredFolder(p);
         ImGui::SetNextWindowPos({ImGui::GetMainViewport()->WorkPos.x + 10, ImGui::GetMainViewport()->WorkPos.y + 10},
                                 ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize({330, 640}, ImGuiCond_FirstUseEver);
@@ -450,15 +454,24 @@ namespace SST::Prototypes::PlotLab
         windows.Render(GetTitle(), explorerOpen, 0, [&] {
             ImGui::TextUnformatted(state->document->Dirty() ? "Unsaved changes" : "Saved / new project");
             ImGui::TextWrapped("%s",
-                               state->document->path.empty() ? "Untitled" : Path(state->document->path).Utf8().c_str());
+                               state->document->path.empty() ? "Untitled" : Path(state->document->path.filename()).Utf8().c_str());
+            if(!state->document->path.empty() && ImGui::IsItemHovered())ImGui::SetTooltip("%s",Path(state->document->path).Utf8().c_str());
             ImGui::Separator();
             PythonTrustBanner();
-            Tree(p.root());
+            const auto scope=pl::enteredFolder(p);
+            if(scope!=p.root()) {
+                ImGui::TextWrapped("Subproject: %s",p.object(scope).name.c_str());
+                if(ImGui::Button("Show whole project"))Attempt([&]{state->EnterSubproject(0);contentsFolder=p.root();contentsView=0;});
+            }
+            ImGui::BeginChild("FolderTree",{0,std::max(80.f,ImGui::GetContentRegionAvail().y*.32f)},ImGuiChildFlags_Borders);
+            Tree(pl::enteredFolder(p));
+            ImGui::EndChild();
             if (ImGui::BeginPopupContextWindow("Explorer actions", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
                 for (const auto& item : menuCommands) if (std::string_view(item.category) == "Project" && std::string_view(item.action).starts_with("new_"))
                     if (ImGui::MenuItem(item.name, item.shortcut)) Attempt([&] { RunAction(item.action); });
                 ImGui::EndPopup();
             }
+            FolderContents();
             ImGui::Separator();
             ImGui::TextWrapped("%s", state->status.c_str());
             if (state->exporting)
@@ -469,7 +482,7 @@ namespace SST::Prototypes::PlotLab
             windows.EndFrame(); ImGui::PopStyleColor(); ImGui::PopStyleVar(); return;
         }
         std::set<pl::Id> books;
-        for (auto sheet : state->sheets) if (Exists(p, sheet, 2)) books.insert(p.object(sheet).parent);
+        for (auto sheet : state->sheets) if (Exists(p, sheet, 2) && pl::windowInSubproject(p,sheet)) books.insert(p.object(sheet).parent);
         for (auto book : books) {
             auto& active = activeSheets[book];
             if (!Exists(p, active, 2) || p.object(active).parent != book) active = p.children(book).front();
@@ -479,12 +492,14 @@ namespace SST::Prototypes::PlotLab
         for (auto it = state->graphs.begin(); it != state->graphs.end();)
         {
             const auto id = *it++;
-            if (Exists(p, id, 4))
+            if (Exists(p, id, 4) && pl::windowInSubproject(p,id))
                 Graph(id);
         }
+        NoteWindows();
         ObjectManager();
         PlotToolbar();
         Dialogs();
+        FolderDialogs();
         if(tagPanel)tagPanel->Render();
         if(!state->workflowPanel)state->workflowPanel=CreateRef<PlotWorkflowPanel>(*state);
         state->workflowPanel->Render();
@@ -494,7 +509,7 @@ namespace SST::Prototypes::PlotLab
         auto& editor = Application::Get().GetEditorLayer();
         for (const auto& window : editor.GetWindows()->Windows())
             if (auto hosted = std::dynamic_pointer_cast<HostedEditorWindow>(window); hosted && !hosted->claimed &&
-                (hosted->GetType().starts_with("hosted.###Worksheet: ") || hosted->GetType().starts_with("hosted.###Workbook: ") || hosted->GetType().starts_with("hosted.###Graph: ")))
+                (hosted->GetType().starts_with("hosted.###Worksheet: ") || hosted->GetType().starts_with("hosted.###Workbook: ") || hosted->GetType().starts_with("hosted.###Graph: ") || hosted->GetType().starts_with("hosted.###Note: ")))
                 editor.UnregisterWindow(hosted->GetId());
         ImGui::PopStyleColor(); ImGui::PopStyleVar();
     }
@@ -572,8 +587,12 @@ namespace SST::Prototypes::PlotLab
     }
     bool WorkspacePanel::ActionEnabled(const std::string& action) const {
         const auto& p = *state->document->project;
+        if(contentsFocused && (action=="cut" || action=="copy" || action=="paste"))return false;
+        if(contentsFocused && action=="clear")return !contentsSelection.empty();
         if(action=="reader")return Exists(p,state->selected,4);
         if(action=="reader_end")return true;
+        if(action=="enter_subproject")return Exists(p,state->selected,0);
+        if(action=="leave_subproject")return pl::enteredFolder(p)!=p.root();
         for(const auto& type:plot::PlotTypeCommands)if(action==type.action)return PlotTypeDisabledReason(type.kind)==nullptr;
         if(action=="add_layer")return Exists(p,state->selected,4) && !std::get<pl::Graph>(p.object(state->selected).data).layoutLocked;
         if (action == "undo") return state->document->undo->GetUndoDepth() > 0;
@@ -653,7 +672,7 @@ namespace SST::Prototypes::PlotLab
     void WorkspacePanel::ObjectManager() {
         auto& doc=*state->document;auto& p=*doc.project;
         if(Exists(p,state->selected,4))objectGraph=state->selected;
-        if(!Exists(p,objectGraph,4))objectGraph=0;
+        if(!Exists(p,objectGraph,4) || !pl::windowInSubproject(p,objectGraph))objectGraph=0;
         ImGui::SetNextWindowPos({ImGui::GetMainViewport()->WorkPos.x+ImGui::GetMainViewport()->WorkSize.x-290,ImGui::GetMainViewport()->WorkPos.y},ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize({285,430},ImGuiCond_FirstUseEver);
         windows.Render("Object Manager",objectManagerOpen,0,[&] {
@@ -770,6 +789,7 @@ namespace SST::Prototypes::PlotLab
     void WorkspacePanel::RunAction(const std::string& action, const Path& path) {
         auto& doc = *state->document; auto& p = *doc.project;
         if (!ActionEnabled(action)) throw std::invalid_argument("Activate a worksheet or graph first.");
+        if(action=="clear" && contentsFocused){remove=*contentsSelection.begin();removeColumns={contentsSelection.begin(),contentsSelection.end()};return;}
         const auto sheet = CurrentSheet();
         const auto graph = Exists(p, state->selected, 4) ? state->selected : 0;
         const auto type=std::find_if(std::begin(plot::PlotTypeCommands),std::end(plot::PlotTypeCommands),[&](const auto& type){return action==type.action;});
@@ -786,6 +806,7 @@ namespace SST::Prototypes::PlotLab
             if(!ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId))doc.EndReader();
         }
         else if(action=="tags"){if(!tagPanel)tagPanel=CreateRef<TagPanel>(doc);tagPanel->Open(state->selected?state->selected:p.root());}
+        else if(action=="enter_subproject" || action=="leave_subproject"){state->EnterSubproject(action=="enter_subproject"?state->selected:0);contentsFolder=pl::enteredFolder(p);contentsView=0;}
         else if(action=="object_manager")objectManagerOpen=!objectManagerOpen;
         else if(action=="plot_toolbar")plotToolbarOpen=!plotToolbarOpen;
         else if(action=="add_layer")doc.AddLayer(graph,doc.NextName(5,"Layer",graph),&state->views);
@@ -845,8 +866,9 @@ namespace SST::Prototypes::PlotLab
         else if (action == "sort_column" || action == "sort_sheet" || action == "statistics") {
             operationsSheet = sheet; dataAction = action == "statistics" ? 13 : 0; columnOnly = action == "sort_column"; confirmBreak = false;
         } else if (action == "add_sheet") NewWorksheet(p.object(sheet).parent);
-        else if (action == "new_folder") state->selected = doc.Create(Exists(p, state->selected, 0) ? state->selected : p.root(), 0, "Folder");
-        else if (action == "new_book") NewWorkbook(Exists(p, state->selected, 0) ? state->selected : p.root());
+        else if (action == "new_folder") state->selected = doc.Create(Exists(p, state->selected, 0) ? state->selected : contentsFolder?contentsFolder:pl::enteredFolder(p), 0, doc.NextName(0,"Folder"));
+        else if (action == "new_book") NewWorkbook(Exists(p, state->selected, 0) ? state->selected : contentsFolder?contentsFolder:pl::enteredFolder(p));
+        else if (action == "new_note") state->Show(doc.Create(Exists(p,state->selected,0)?state->selected:contentsFolder?contentsFolder:pl::enteredFolder(p),8,doc.NextName(8,"Note")));
         else if (action == "new_graph" || action == "contents") BeginGraphDialog(action == "new_graph" ? 0 : graph, sheet);
         else if (action == "rename") { rename = state->selected; name = p.object(rename).name; }
         else if (action == "delete_object") remove = state->selected;
@@ -866,7 +888,7 @@ namespace SST::Prototypes::PlotLab
         const auto& p = *state->document->project;
         if (Exists(p, id, 2)) { activeSheets[p.object(id).parent] = id; id = p.object(id).parent; }
         if (!p.objects().contains(id)) return;
-        const char* prefix = Exists(p, id, 1) ? "Workbook: " : Exists(p, id, 4) ? "Graph: " : nullptr;
+        const char* prefix = Exists(p, id, 1) ? "Workbook: " : Exists(p, id, 4) ? "Graph: " : Exists(p,id,8)?"Note: ":nullptr;
         if (prefix) windows.Activate(Title(prefix, p.object(id), p.id()));
     }
     void WorkspacePanel::DataOperations(pl::Id sheet) {
@@ -1305,7 +1327,7 @@ namespace SST::Prototypes::PlotLab
                 }
             }
         }
-        if (!sheetChoice) for (const auto& [id, o] : p.objects()) if (std::holds_alternative<pl::Worksheet>(o->data)) { sheetChoice = id; break; }
+        if (!sheetChoice) for (const auto& [id, o] : p.objects()) if (std::holds_alternative<pl::Worksheet>(o->data) && pl::windowInSubproject(p,id)) { sheetChoice = id; break; }
         if (sheetViews.contains(sheetChoice)) availableColumns = sheetViews[sheetChoice].columns;
     }
     void WorkspacePanel::AddAvailablePlots()
@@ -1364,7 +1386,7 @@ namespace SST::Prototypes::PlotLab
             ImGui::SameLine();
         };
         ImGui::BeginChild("Toolbar", {0, ImGui::GetFrameHeight() + (ImGui::GetContentRegionAvail().x < 700 ? ImGui::GetStyle().ScrollbarSize : 0)}, ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
-        button(ICON_FA_BOOK "##new", "New Book", [&] { NewWorkbook(p.root()); });
+        button(ICON_FA_BOOK "##new", "New Book", [&] { NewWorkbook(p.object(p.object(id).parent).parent); });
         button(ICON_FA_CHART_LINE "##graph", "New Graph from selection (Line + Symbol)", [&] { PlotSelection(id, plot::SeriesKind::LineScatter); });
         button(ICON_FA_FILE_IMPORT, "Import CSV / TSV / DAT", [&] { (void)state->document->commands->Execute(CommandID{"plotlab.ui.import"}); });
         button(ICON_FA_FLASK "##analysis", "Fit model / scientific analysis", [&] { RunAction("analysis"); });
@@ -2316,12 +2338,19 @@ namespace SST::Prototypes::PlotLab
             for(auto selected:removeColumns.empty()?std::vector<pl::Id>{remove}:removeColumns)if(p.objects().contains(selected)) {
                 const auto ids=doc.RemovalIds(selected);deletion.insert(ids.begin(),ids.end());
             }
-            for(auto id:deletion)ImGui::BulletText("%s [ID %llu]",p.object(id).name.c_str(),static_cast<unsigned long long>(id));
+            ImGui::Text("%zu objects, including dependents",deletion.size());
+            const std::vector<pl::Id> listed(deletion.begin(),deletion.end());
+            ImGui::BeginChild("Deletion list",{480,std::min(240.f,std::max(32.f,listed.size()*ImGui::GetTextLineHeightWithSpacing()))},ImGuiChildFlags_Borders);
+            ImGuiListClipper clipper;clipper.Begin(static_cast<int>(listed.size()));
+            while(clipper.Step())for(int i=clipper.DisplayStart;i<clipper.DisplayEnd;++i) {
+                const auto id=listed[i];ImGui::BulletText("%s [ID %llu]",p.object(id).name.c_str(),static_cast<unsigned long long>(id));
+            }
+            ImGui::EndChild();
             if (ImGui::Button("Delete all listed"))
                 Attempt(
                     [&]
                     {
-                        doc.Execute(p.change("Delete selected columns and dependents",{},{deletion.begin(),deletion.end()}));
+                        doc.DeleteObjects(removeColumns.empty()?std::vector<pl::Id>{remove}:removeColumns);
                         removeColumns.clear();
                         remove = 0;
                         ImGui::CloseCurrentPopup();
