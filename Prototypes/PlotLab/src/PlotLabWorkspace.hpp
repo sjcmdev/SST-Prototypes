@@ -12,6 +12,7 @@
 #include <sst/ui/Worksheet/ColumnMenu.hpp>
 #include <imgui.h>
 #include <sst/plotlab/host/PlotFont.hpp>
+#include <sst/plotlab/PlotEditing.hpp>
 
 namespace SST::Prototypes::PlotLab
 {
@@ -162,6 +163,17 @@ namespace SST::Prototypes::PlotLab
         int plotType = 2;
         void BeginGraphDialog(pl::Id graph = 0, pl::Id sheet = 0);
         void AddAvailablePlots();
+        struct PendingColumnPlot {
+            pl::Id sheet=0,graph=0,layer=0;
+            std::vector<pl::Id> columns;
+            plot::SeriesKind kind=plot::SeriesKind::LineScatter;
+            std::vector<plot::ColumnMapping> mappings;
+            std::vector<pl::ColumnPairingIssue> issues;
+        };
+        std::optional<PendingColumnPlot> pendingColumnPlot;
+        pl::Id PlotResolved(pl::Id,const std::vector<pl::Id>&,plot::SeriesKind,pl::Id graph=0,pl::Id layer=0,
+                            const std::vector<plot::ColumnMapping>& mappings={});
+        void ColumnMappingControls();
         std::string name, units, longName, formula, comments, parameterName, cellText;
         bool fillDragging=false;
         int cellFocusFrames=0;

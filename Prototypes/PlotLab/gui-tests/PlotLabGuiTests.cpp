@@ -47,7 +47,9 @@ struct WorkspaceTestAccess {
     static void Browse(WorkspacePanel& panel,pl::Id folder,pl::Id view=0) {panel.contentsFolder=folder;panel.contentsView=view;panel.contentsSelection.clear();}
     static const auto& ContentsSelection(const WorkspacePanel& panel) {return panel.contentsSelection;}
     static const auto& ContentsRows(const WorkspacePanel& panel) {return panel.contentsRows;}
+    static void Columns(WorkspacePanel& panel,pl::Id sheet,const std::vector<pl::Id>& columns) {panel.sheetViews[sheet].columns={columns.begin(),columns.end()};}
     static void ClearDialogs(WorkspacePanel& panel) {
+        panel.pendingColumnPlot.reset();
         panel.tagPanel.reset();
         panel.metadata=panel.remove=panel.copySource=panel.operationsSheet=0;
         panel.valuesDialog=false;panel.insertSheet=0;
@@ -266,6 +268,49 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             ctx->PopupCloseAll();ctx->Yield(2);
         };
     };
+    add("COL-01_XGroups",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        for(int i=0;i<3;++i){const auto id=doc.AddColumn(f->sheet);doc.SetValues(id,std::vector<double>{1,3,5,7});f->columns.push_back(id);}
+        pl::ColumnSettings x;x.column=f->columns[3];x.role=pl::Role::X;doc.Execute(p.worksheetEdit(x));
+        WorkspaceTestAccess::Columns(*f->panel,f->sheet,f->columns);ctx->Yield(3);const auto depth=doc.undo->GetUndoDepth();
+        ctx->ItemClick(PlotTypeItem("line"));ctx->Yield(5);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        for(auto id:f->session->graphs)if(id!=f->graph)f->graph=id;
+        const auto curves=p.children(pl::activeLayer(p,f->graph));IM_CHECK_EQ(curves.size(),3u);
+        for(std::size_t n=0;n<curves.size();++n)IM_CHECK_EQ(std::get<pl::Plot>(p.object(curves[n]).data).x,f->columns[n==2?3:0]);
+        FocusGraph(ctx,*f);ctx->Yield(4);ObjectCapture(ctx,"COL-01-dark.png");
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"COL-01-light.png");ImGui::GetStyle()=style;
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("COL-02_RolesErrorsRow",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        pl::ColumnSettings role;role.column=f->columns[0];role.role=pl::Role::Y;doc.Execute(p.worksheetEdit(role));
+        const auto error=doc.AddColumn(f->sheet);doc.SetValues(error,std::vector<double>{.1,.2,.3,.4});role.column=error;role.role=pl::Role::YError;doc.Execute(p.worksheetEdit(role));
+        WorkspaceTestAccess::Columns(*f->panel,f->sheet,f->columns);ctx->Yield(3);const auto depth=doc.undo->GetUndoDepth();
+        ctx->ItemClick(PlotTypeItem("line"));ctx->Yield(4);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);IM_CHECK_NE(Item(ctx,"Apply mapping"),0u);
+        ObjectCapture(ctx,"COL-02-mapping-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"COL-02-mapping-light.png");ImGui::GetStyle()=style;
+        const auto combo=[&](pl::Id id){return Item(ctx,("###"+p.object(id).name+" / "+pl::roleTag(pl::Role::YError)).c_str());};
+        Choose(ctx,combo(f->columns[0]),"None");Choose(ctx,combo(f->columns[1]),(p.object(error).name+"##"+std::to_string(error)).c_str());
+        ctx->ItemClick(Item(ctx,"Apply mapping"));ctx->Yield(5);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        for(auto id:f->session->graphs)if(id!=f->graph)f->graph=id;
+        const auto curves=p.children(pl::activeLayer(p,f->graph));IM_CHECK_EQ(curves.size(),2u);
+        IM_CHECK_EQ(std::get<pl::Plot>(p.object(curves[0]).data).x,0u);IM_CHECK_EQ(std::get<pl::Plot>(p.object(curves[1]).data).yError,error);
+        FocusGraph(ctx,*f);ctx->Yield(3);ObjectCapture(ctx,"COL-02-row-index.png");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("COL-03_DropOneUndo",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        const auto extra=doc.AddColumn(f->sheet);doc.SetValues(extra,std::vector<double>{3,6,9,12});f->columns.push_back(extra);
+        auto windows=Application::Get().GetEditorLayer().GetWindows();if(windows->IsLocked())ctx->MenuClick("//##MainMenuBar/Window/Lock layout");
+        DockDocuments(ctx,*f);ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(5);FocusSheet(ctx,*f);
+        WorkspaceTestAccess::Columns(*f->panel,f->sheet,f->columns);ctx->Yield(3);
+        const auto layer=pl::activeLayer(p,f->graph);const auto before=p.children(layer);const auto depth=doc.undo->GetUndoDepth();
+        const auto icon=Item(ctx,"##plot-selection");IM_CHECK_NE(icon,0u);const auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.surface.has_value());
+        const auto target=ImVec2((editor.surface->dataMin.x+editor.surface->dataMax.x)*.5f,(editor.surface->dataMin.y+editor.surface->dataMax.y)*.5f);
+        ctx->MouseMove(icon);ctx->MouseDown();ctx->MouseMoveToPos(target);ctx->Yield(3);IM_CHECK(ImGui::GetDragDropPayload()!=nullptr);ctx->MouseUp();ctx->Yield(5);
+        IM_CHECK_EQ(p.children(layer).size(),before.size()+2);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        for(auto curve:p.children(layer))IM_CHECK_NE(std::get<pl::Plot>(p.object(curve).data).y,f->columns[0]);
+        ObjectCapture(ctx,"COL-03-drop-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"COL-03-drop-light.png");ImGui::GetStyle()=style;
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(p.children(layer)==before);IM_CHECK(doc.undo->Redo());ctx->Yield(3);IM_CHECK_EQ(p.children(layer).size(),before.size()+2);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("FLD-01_FolderContents",false,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;const auto root=p.root();
         const auto archive=doc.Create(root,0,"Archive");std::vector<pl::Object> notes;std::vector<pl::Id> ids;

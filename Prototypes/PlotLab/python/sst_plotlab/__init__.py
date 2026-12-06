@@ -230,7 +230,7 @@ class WorksheetSession:
         return self._session.import_recipes
 
     def plot_columns(self, worksheet_id, column_ids, kind=2, graph_id=0,
-                     x_column_id=0, y_error_column_id=0):
+                     x_column_id=0, y_error_column_id=0, mappings=()):
         """Plot stable column IDs; kinds: 0 line, 1 scatter, 2 line+symbol, 8 column.
 
         graph_id=0 creates a graph; otherwise adds to its first layer.
@@ -238,7 +238,7 @@ class WorksheetSession:
         Returns {ok, graph_id, error}; uses the GUI's Core command/undo path.
         """
         return self._session.plot_columns(worksheet_id, column_ids, kind, graph_id,
-                                          x_column_id, y_error_column_id)
+                                          x_column_id, y_error_column_id, mappings)
 
     def create_map(self, request):
         return self._session.create_map(request)

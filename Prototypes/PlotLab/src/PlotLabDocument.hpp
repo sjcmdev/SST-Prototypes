@@ -193,7 +193,8 @@ namespace SST::Prototypes::PlotLab
         pl::Id AddLayer(pl::Id graph, std::string name, const std::map<pl::Id,plot::PlotViewState>* views = nullptr);
         void ArrangeLayers(pl::Id graph, unsigned columns, bool sharedX, bool sharedY);
         pl::Id PlotColumns(pl::Id sheet, const std::vector<pl::Id>& columns, plot::SeriesKind,
-                           pl::Id graph = 0, pl::Id explicitX = 0, pl::Id error = 0);
+                           pl::Id graph = 0, pl::Id explicitX = 0, pl::Id error = 0,
+                           const std::vector<plot::ColumnMapping>& mappings = {});
         void SelectRow(pl::Id sheet, std::size_t row, pl::Id sourceView, bool toggle = false, pl::Id series = 0);
         Ref<pl::Project> project;
         Ref<CommandRegistry> commands;

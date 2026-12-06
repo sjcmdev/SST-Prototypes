@@ -1,6 +1,7 @@
 #include "PlotPythonHistory.hpp"
 #include "Core/ScientificRuntime/Python/PythonSource.hpp"
 #include "WorksheetPython.hpp"
+#include <sst/plotlab/PlotEditing.hpp>
 #include <sst/ui/Plot/AxisJson.hpp>
 #include <sst/plotlab/edges/PlotDefaultsJson.hpp>
 #include <nlohmann/json.hpp>
@@ -96,7 +97,18 @@ std::string PlotHistory(const pl::Project& project,pl::Id layer,const plot::Plot
     else if(edit.kind==K::Frame || edit.kind==K::LayerFrame)request["frame"]=edit.frame;
     else if(edit.kind==K::LayoutLock)request["locked"]=edit.visible;
     else if(edit.kind==K::Annotation)request.update({{"annotation_index",edit.offset},{"x_axis_value",edit.annotation.x},{"y_axis_value",edit.annotation.y},{"text",edit.annotation.text}});
-    else if(edit.kind==K::AddColumns)request.update({{"worksheet_id",edit.worksheet},{"column_ids",edit.columns}});
+    else if(edit.kind==K::AddColumns) {
+        const auto pairing=pl::resolvePlotColumns(project,edit.worksheet,edit.columns,plot::SeriesKind::LineScatter,edit.columnMappings);
+        if(!pairing.valid())return {};
+        std::string code="from _sst_plotlab import ColumnMapping\n_column_mappings = []\n";
+        for(const auto& series:pairing.series) {
+            code+="_m = ColumnMapping()\n_m.y = "+std::to_string(series.y)+"\n";
+            for(const auto& [key,id]:std::initializer_list<std::pair<const char*,pl::Id>>{{"x",series.x},{"y_error",series.yError},{"x_error",series.xError},{"label",series.label}})
+                code+="_m."+std::string(key)+" = "+std::to_string(id)+"\n";
+            code+="_column_mappings.append(_m)\n";
+        }
+        return code+target+".add_columns("+std::to_string(edit.worksheet)+", "+Literal(edit.columns)+", _column_mappings)\n";
+    }
     else if(edit.kind==K::Errors)request.update({{"x_error_column_id",edit.xError},{"y_error_column_id",edit.yError},{"x_error_plus_column_id",edit.xErrorPlus},{"y_error_plus_column_id",edit.yErrorPlus}});
     else if(edit.kind==K::Kind)request["kind"]=edit.seriesKind;
     else if(edit.kind==K::Group)request["text"]=edit.text;

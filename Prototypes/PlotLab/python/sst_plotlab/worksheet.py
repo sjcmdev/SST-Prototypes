@@ -624,12 +624,20 @@ class Row:
         self._set(getattr(self.sheet, name), value)
 
 
-def plot(x: Column | None, y: Column, *, kind: str = "line+symbol", y_error: Column | None = None) -> Graph:
+def plot(x: Column | None, y: Column, *, kind: str = "line+symbol", y_error: Column | None = None,
+         x_error: Column | None = None, label: Column | None = None) -> Graph:
     """Plot worksheet columns through the shared Core command and undo path."""
-    if not isinstance(y, Column) or any(not isinstance(c, Column) or c._project._native is not y._project._native for c in (x, y_error) if c is not None):
+    if not isinstance(y, Column) or any(not isinstance(c, Column) or c._project._native is not y._project._native for c in (x, y_error, x_error, label) if c is not None):
         raise PlotLabError("plot requires columns from the same project", "plot.object.project")
     from .graphs import Graph, kind_index, checked
-    result = checked(y._project._native.plot_columns, y._info["parent"], [y.id], kind_index(kind), 0, x.id if x is not None else 0, y_error.id if y_error is not None else 0)
+    from _sst_plotlab import ColumnMapping
+    mapping = ColumnMapping()
+    mapping.y = y.id
+    mapping.x = x.id if x is not None else 0
+    mapping.y_error = y_error.id if y_error is not None else 0
+    mapping.x_error = x_error.id if x_error is not None else 0
+    mapping.label = label.id if label is not None else 0
+    result = checked(y._project._native.plot_columns, y._info["parent"], [y.id], kind_index(kind), 0, 0, 0, [mapping])
     return Graph(y._project, result["graph_id"])
 
 

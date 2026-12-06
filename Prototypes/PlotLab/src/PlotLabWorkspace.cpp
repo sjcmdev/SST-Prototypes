@@ -413,6 +413,7 @@ namespace SST::Prototypes::PlotLab
         metadataColumns.clear();removeColumns.clear();copyColumns.clear();
         targetGraph = sheetChoice = xChoice = errorChoice = 0;
         graphDialog = false;
+        pendingColumnPlot.reset();
         if(state->importProject.lock()!=state->document->project) {
             state->workflowPanel.reset();
             state->importPanel.reset();state->importProject=state->document->project;
@@ -1282,7 +1283,59 @@ namespace SST::Prototypes::PlotLab
     void WorkspacePanel::PlotSelection(pl::Id sheet, plot::SeriesKind kind)
     {
         const auto& selected = sheetViews[sheet].columns;
-        state->Show(state->document->PlotColumns(sheet, {selected.begin(), selected.end()}, kind));
+        PlotResolved(sheet,{selected.begin(),selected.end()},kind);
+    }
+    pl::Id WorkspacePanel::PlotResolved(pl::Id sheet,const std::vector<pl::Id>& columns,plot::SeriesKind kind,
+                                      pl::Id graph,pl::Id layer,const std::vector<plot::ColumnMapping>& mappings) {
+        auto& doc=*state->document;
+        const auto pairing=pl::resolvePlotColumns(*doc.project,sheet,columns,kind,mappings);
+        if(!pairing.valid()) {
+            if(std::any_of(pairing.issues.begin(),pairing.issues.end(),[](const auto& issue){return issue.candidates.empty();}))
+                throw std::invalid_argument(pairing.issues.front().message);
+            pendingColumnPlot=PendingColumnPlot{sheet,graph,layer,columns,kind,mappings,pairing.issues};
+            return graph;
+        }
+        if(layer) {
+            plot::PlotEdit edit;edit.kind=plot::PlotEditKind::AddColumns;edit.worksheet=sheet;
+            edit.columns=columns;edit.columnMappings=mappings;doc.EditPlot(layer,edit);
+        } else graph=doc.PlotColumns(sheet,columns,kind,graph,0,0,mappings);
+        state->Show(graph);return graph;
+    }
+    void WorkspacePanel::ColumnMappingControls() {
+        namespace widgets=sst::ui::widgets;
+        if(!pendingColumnPlot)return;
+        auto& pending=*pendingColumnPlot;auto& p=*state->document->project;
+        if(!p.objects().contains(pending.sheet) || std::any_of(pending.columns.begin(),pending.columns.end(),[&](auto id){return !p.objects().contains(id);})) {
+            pendingColumnPlot.reset();state->status="Column mapping source changed; select columns again.";return;
+        }
+        ImGui::PushID("Column mapping");ImGui::SeparatorText("Column mapping");
+        for(const auto& issue:pending.issues) {
+            auto found=std::find_if(pending.mappings.begin(),pending.mappings.end(),[&](const auto& m){return m.y==issue.y;});
+            if(found==pending.mappings.end()){pending.mappings.push_back({issue.y});found=std::prev(pending.mappings.end());}
+            auto& choice=issue.role==pl::Role::YError?found->yError:issue.role==pl::Role::XError?found->xError:issue.role==pl::Role::Label?found->label:found->z;
+            ImGui::PushID(std::to_string(issue.y).c_str());ImGui::PushID(static_cast<int>(issue.role));
+            const auto caption=p.object(issue.y).name+" / "+pl::roleTag(issue.role);
+            const auto preview=choice?(choice.value()?(p.objects().contains(*choice)?p.object(*choice).name:"Missing column"):"None"):"Choose column";
+            if(widgets::BeginCombo(caption.c_str(),preview.c_str())) {
+                if(ImGui::Selectable("None",choice==0))choice=0;
+                for(auto id:issue.candidates)if(p.objects().contains(id) && ImGui::Selectable((p.object(id).name+"##"+std::to_string(id)).c_str(),choice==id))choice=id;
+                widgets::EndCombo();
+            }
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",issue.message.c_str());
+            ImGui::PopID();ImGui::PopID();
+        }
+        const auto pairing=pl::resolvePlotColumns(p,pending.sheet,pending.columns,pending.kind,pending.mappings);
+        ImGui::BeginDisabled(!pairing.valid());
+        if(ImGui::Button("Apply mapping"))Attempt([&] {
+            const auto request=pending;
+            const auto graph=PlotResolved(request.sheet,request.columns,request.kind,request.graph,request.layer,request.mappings);
+            if(graphDialog)targetGraph=graph;
+            pendingColumnPlot.reset();
+        });
+        if(!pairing.valid() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s",pairing.issues.front().message.c_str());
+        ImGui::EndDisabled();ImGui::SameLine();
+        if(ImGui::Button("Cancel mapping"))pendingColumnPlot.reset();
+        ImGui::Separator();ImGui::PopID();
     }
     void WorkspacePanel::NewWorkbook(pl::Id folder)
     {
@@ -1332,8 +1385,10 @@ namespace SST::Prototypes::PlotLab
     }
     void WorkspacePanel::AddAvailablePlots()
     {
-        targetGraph = state->document->PlotColumns(sheetChoice, {availableColumns.begin(), availableColumns.end()}, static_cast<plot::SeriesKind>(plotType<3?plotType:plotType+5), targetGraph, xChoice, errorChoice);
-        state->Show(targetGraph); availableColumns.clear();
+        std::vector<plot::ColumnMapping> mappings;
+        for(auto id:availableColumns){plot::ColumnMapping m{id};if(xChoice)m.x=xChoice;if(errorChoice)m.yError=errorChoice;mappings.push_back(m);}
+        targetGraph=PlotResolved(sheetChoice,{availableColumns.begin(),availableColumns.end()},static_cast<plot::SeriesKind>(plotType<3?plotType:plotType+5),targetGraph,0,mappings);
+        availableColumns.clear();
     }
     void WorkspacePanel::Worksheet(pl::Id id)
     {
@@ -1348,6 +1403,7 @@ namespace SST::Prototypes::PlotLab
     void WorkspacePanel::WorksheetContents(pl::Id id)
     {
         SyncProject();
+        if(pendingColumnPlot && pendingColumnPlot->sheet==id && !pendingColumnPlot->layer && !graphDialog)ColumnMappingControls();
         auto& doc = *state->document; auto& p = *doc.project; auto& v = sheetViews[id];
         if(std::get<pl::Worksheet>(p.object(id).data).analysisOutdated)ImGui::TextUnformatted("Analysis outdated: source data changed. Recalculate before using this result.");
         doc.activeSheet=id;
@@ -1715,6 +1771,7 @@ namespace SST::Prototypes::PlotLab
     void WorkspacePanel::GraphContents(pl::Id id)
     {
         SyncProject();
+        if(pendingColumnPlot && pendingColumnPlot->graph==id && pendingColumnPlot->layer && !graphDialog)ColumnMappingControls();
         auto& doc = *state->document; auto& p = *doc.project;
         const auto active=pl::activeLayer(p,id);const auto activeKey=active;auto& editor = state->plotEditors[activeKey];
         editor.sampleColor=state->sampleColor;
@@ -1953,8 +2010,7 @@ namespace SST::Prototypes::PlotLab
                             if(payload->DataSize<3*sizeof(pl::Id) || payload->DataSize%sizeof(pl::Id))throw std::invalid_argument("Invalid column drag payload");
                             const auto* ids=static_cast<const pl::Id*>(payload->Data);
                             if(ids[0]!=p.id())throw std::invalid_argument("Columns belong to another project");
-                            plot::PlotEdit edit;edit.kind=plot::PlotEditKind::AddColumns;edit.worksheet=ids[1];edit.columns.assign(ids+2,ids+payload->DataSize/sizeof(pl::Id));
-                            const auto result=ExecutePlotEdit(*doc.commands,doc.project,layer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);
+                            PlotResolved(ids[1],{ids+2,ids+payload->DataSize/sizeof(pl::Id)},plot::SeriesKind::LineScatter,id,layer);
                         });
                         ImGui::EndDragDropTarget();
                     }
@@ -2522,6 +2578,7 @@ namespace SST::Prototypes::PlotLab
             ColumnPicker("X", p, sheetChoice, xChoice, true, targetGraph ? "Row numbers" : "Automatic (designation / row numbers)");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("None uses the nearest designated X column, or row numbers.");
             ColumnPicker("yErr", p, sheetChoice, errorChoice, true);
+            if(pendingColumnPlot)ColumnMappingControls();
             sst::ui::widgets::Combo("Plot type", &plotType, "Line\0Scatter\0Line + Symbol\0Column\0Horizontal bar\0Stacked column\0" "100% column\0Stacked bar\0" "100% bar\0Histogram\0Box\0Filled area\0Waterfall\0Error band\0");
             if (ImGui::BeginTable("Contents", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
                 ImGui::TableNextColumn(); ImGui::TextUnformatted("Available columns");

@@ -143,3 +143,79 @@ TEST(OwnerRemarksGraphState, PL39DefaultsDoNotRetainGraphScopedFillTargets) {
     plot::SetDefaultPlotDefaults(defaults);const auto& saved=plot::DefaultPlotDefaults();
     EXPECT_TRUE(saved.style.fillUnderCurve);EXPECT_TRUE(saved.style.fillToSeries.empty());EXPECT_TRUE(saved.roleStyles.at("fill").fillToSeries.empty());
 }
+
+namespace {
+struct ColumnPairingCase : testing::Test {
+    Ref<UndoStack> undo=CreateRef<UndoStack>();
+    Document doc{CreateRef<CommandRegistry>(),undo,CreateRef<EventBus>()};
+    pl::Id sheet=0;
+    std::vector<pl::Id> columns;
+    void Import(std::initializer_list<pl::Role> roles) {
+        pl::Table table;std::size_t n=0;
+        for(auto role:roles) {
+            table.names.push_back("C"+std::to_string(++n));pl::Column c;c.role=role;
+            if(role==pl::Role::Label)c.values=std::vector<std::string>{"one","two","three"};
+            else c.values=std::vector<double>{1,2,3};
+            table.columns.push_back(std::move(c));
+        }
+        doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Pairing",table));
+        sheet=doc.project->children(doc.project->children(doc.project->root()).back()).front();columns=doc.project->children(sheet);
+    }
+};
+}
+TEST_F(ColumnPairingCase, COL_01_XGroups) {
+    Import({pl::Role::X,pl::Role::Y,pl::Role::Y,pl::Role::X,pl::Role::Y});auto& p=*doc.project;
+    const auto depth=undo->GetUndoDepth();const auto graph=doc.PlotColumns(sheet,columns,plot::SeriesKind::LineScatter);
+    const auto curves=p.children(pl::activeLayer(p,graph));ASSERT_EQ(curves.size(),3u);
+    EXPECT_EQ(std::get<pl::Plot>(p.object(curves[0]).data).x,columns[0]);
+    EXPECT_EQ(std::get<pl::Plot>(p.object(curves[1]).data).x,columns[0]);
+    EXPECT_EQ(std::get<pl::Plot>(p.object(curves[2]).data).x,columns[3]);EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+    auto t=pl::captureGraphTemplate(p,graph);auto mapping=pl::mapGraphTemplate(p,sheet,t);ASSERT_TRUE(mapping.valid());
+    doc.Execute(t.instantiate(p,p.root(),sheet,mapping.columns,{}));const auto copied=p.children(p.root()).back();
+    const auto copiedCurves=p.children(pl::activeLayer(p,copied));ASSERT_EQ(copiedCurves.size(),3u);
+    for(std::size_t i=0;i<curves.size();++i)EXPECT_EQ(std::get<pl::Plot>(p.object(copiedCurves[i]).data).x,std::get<pl::Plot>(p.object(curves[i]).data).x);
+    plot::ColumnMapping explicitPair{columns[4]};explicitPair.x=columns[0];
+    doc.Rename(columns[0],"Stable X");
+    pl::ColumnBatch reorder{sheet,{columns[0]},pl::ColumnBatchAction::Last};doc.Execute(p.worksheetEdit(reorder));
+    auto paired=pl::resolvePlotColumns(p,sheet,{columns[4]},plot::SeriesKind::Line,{explicitPair});ASSERT_TRUE(paired.valid());EXPECT_EQ(paired.series[0].x,columns[0]);
+    const auto folder=doc.Create(p.root(),0,"Moved book");doc.MoveObjects({p.object(sheet).parent},folder);
+    paired=pl::resolvePlotColumns(p,sheet,{columns[4]},plot::SeriesKind::Line,{explicitPair});ASSERT_TRUE(paired.valid());EXPECT_EQ(paired.series[0].x,columns[0]);
+}
+TEST_F(ColumnPairingCase, COL_02_RolesErrorsRow) {
+    Import({pl::Role::Y,pl::Role::YError,pl::Role::XError,pl::Role::Label,pl::Role::Disregard,pl::Role::Z});auto& p=*doc.project;
+    auto paired=pl::resolvePlotColumns(p,sheet,columns);ASSERT_TRUE(paired.valid());ASSERT_EQ(paired.series.size(),1u);
+    EXPECT_EQ(paired.series[0].x,0u);EXPECT_EQ(paired.series[0].y,columns[0]);EXPECT_EQ(paired.series[0].yError,columns[1]);
+    EXPECT_EQ(paired.series[0].xError,columns[2]);EXPECT_EQ(paired.series[0].label,columns[3]);EXPECT_EQ(paired.series[0].z,0u);
+    paired=pl::resolvePlotColumns(p,sheet,columns,plot::SeriesKind::Scatter3D);ASSERT_TRUE(paired.valid());EXPECT_EQ(paired.series[0].z,columns[5]);
+    const auto extra=doc.AddColumn(sheet);paired=pl::resolvePlotColumns(p,sheet,{columns[0],extra});EXPECT_FALSE(paired.valid());ASSERT_EQ(paired.issues.size(),2u);
+    auto error=p.object(columns[1]);std::get<pl::Column>(error.data).errorOf=columns[0];doc.Execute(p.change("Bind errors",{error}));
+    paired=pl::resolvePlotColumns(p,sheet,{columns[0],extra});ASSERT_TRUE(paired.valid());EXPECT_EQ(paired.series[0].yError,columns[1]);EXPECT_EQ(paired.series[1].yError,0u);
+    std::get<pl::Column>(error.data).errorOf=0;doc.Execute(p.change("Unbind errors",{error}));
+    plot::ColumnMapping a{columns[0]},b{extra};a.yError=columns[1];b.yError=0;
+    paired=pl::resolvePlotColumns(p,sheet,{extra,columns[0]},plot::SeriesKind::Line,{a,b});ASSERT_TRUE(paired.valid());EXPECT_EQ(paired.series[0].yError,columns[1]);EXPECT_EQ(paired.series[1].yError,0u);
+    a.x=999999;EXPECT_FALSE(pl::resolvePlotColumns(p,sheet,{columns[0]},plot::SeriesKind::Line,{a}).valid());
+    a.x=0;auto snapshot=p.operationSnapshot();const auto revision=p.revision();
+    const auto graph=doc.PlotColumns(sheet,{columns[0]},plot::SeriesKind::Line,0,0,0,{a});const auto curve=p.children(pl::activeLayer(p,graph)).front();EXPECT_EQ(p.series(curve).data.x[2],3.);
+    EXPECT_GT(p.revision(),revision);EXPECT_EQ(snapshot->children(sheet).size(),columns.size()+1);
+    const auto t=pl::captureGraphTemplate(p,graph);const auto addedX=doc.AddColumn(sheet);
+    pl::ColumnSettings settings;settings.column=addedX;settings.role=pl::Role::X;doc.Execute(p.worksheetEdit(settings));
+    doc.Execute(p.worksheetEdit(pl::ColumnBatch{sheet,{addedX},pl::ColumnBatchAction::First}));
+    const auto mapping=pl::mapGraphTemplate(p,sheet,t);ASSERT_TRUE(mapping.valid());doc.Execute(t.instantiate(p,p.root(),sheet,mapping.columns,{}));
+    const auto copied=p.children(p.root()).back();EXPECT_EQ(std::get<pl::Plot>(p.object(p.children(pl::activeLayer(p,copied)).front()).data).x,addedX);
+}
+TEST_F(ColumnPairingCase, COL_03_DropOneUndo) {
+    Import({pl::Role::X,pl::Role::Y,pl::Role::Y,pl::Role::X,pl::Role::Y});auto& p=*doc.project;
+    const auto graph=doc.AddGraph(p.root(),sheet,columns[0],columns[1]),layer=pl::activeLayer(p,graph);
+    const auto before=p.children(layer);const auto depth=undo->GetUndoDepth();plot::PlotEdit edit;edit.kind=plot::PlotEditKind::AddColumns;edit.worksheet=sheet;edit.columns=columns;
+    doc.EditPlot(layer,edit);EXPECT_EQ(undo->GetUndoDepth(),depth+1);const auto curves=p.children(layer);ASSERT_EQ(curves.size(),before.size()+3);
+    EXPECT_EQ(std::get<pl::Plot>(p.object(curves.back()).data).x,columns[3]);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(p.children(layer),before);ASSERT_TRUE(undo->Redo());EXPECT_EQ(p.children(layer),curves);
+    edit.columns={columns[0]};const auto revision=p.revision();EXPECT_THROW(doc.EditPlot(layer,edit),std::exception);EXPECT_EQ(p.revision(),revision);
+    edit.columns={columns[1],graph};EXPECT_THROW(doc.EditPlot(layer,edit),std::exception);EXPECT_EQ(p.revision(),revision);
+    static PythonInterpreter runtime;ASSERT_TRUE(runtime.Start());InstallWorksheetPython();
+    PythonRequest request;request.worksheet=sheet;
+    request.source="project.by_id("+std::to_string(layer)+").add_columns("+std::to_string(sheet)+", ["+std::to_string(columns[4])+", "+std::to_string(columns[3])+"])";
+    const auto pythonDepth=undo->GetUndoDepth();const auto result=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(result.ok)<<result.error;
+    EXPECT_EQ(undo->GetUndoDepth(),pythonDepth+1);ASSERT_EQ(p.children(layer).size(),curves.size()+1);
+    EXPECT_EQ(std::get<pl::Plot>(p.object(p.children(layer).back()).data).x,columns[3]);ASSERT_TRUE(undo->Undo());EXPECT_EQ(p.children(layer),curves);
+}

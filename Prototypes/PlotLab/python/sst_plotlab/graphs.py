@@ -148,16 +148,24 @@ class Curves(GraphCollection["Curve"]):
         super().__init__(layer._project, 6, layer.id)
         self._layer = layer
 
-    def add(self, x: Column | None, y: Column, *, name: str | None = None, kind: str = "line_symbol", y_error: Column | None = None) -> Curve:
+    def add(self, x: Column | None, y: Column, *, name: str | None = None, kind: str = "line_symbol", y_error: Column | None = None,
+            x_error: Column | None = None, label: Column | None = None) -> Curve:
         """Add editable project columns to this layer, as one Undo step."""
-        if not isinstance(y, Column) or any(not isinstance(c, Column) or c._project._native is not self._project._native for c in (x, y, y_error) if c is not None):
+        if not isinstance(y, Column) or any(not isinstance(c, Column) or c._project._native is not self._project._native for c in (x, y, y_error, x_error, label) if c is not None):
             raise PlotLabError("Use columns from this project", "plot.object.project")
         index = kind_index(kind)
         native = self._project._native
         checked(native.begin, "Add curve")
         try:
             before = set(native.ids(6, 0))
-            checked(native.plot_columns, y._info["parent"], [y.id], index, self._layer._info["parent"], x.id if x is not None else 0, y_error.id if y_error is not None else 0)
+            from _sst_plotlab import ColumnMapping
+            mapping = ColumnMapping()
+            mapping.y = y.id
+            mapping.x = x.id if x is not None else 0
+            mapping.y_error = y_error.id if y_error is not None else 0
+            mapping.x_error = x_error.id if x_error is not None else 0
+            mapping.label = label.id if label is not None else 0
+            checked(native.plot_columns, y._info["parent"], [y.id], index, self._layer._info["parent"], 0, 0, [mapping])
             id, = set(native.ids(6, 0)) - before
             curve = Curve(self._project, id)
             if curve._info["parent"] != self._layer.id:
@@ -218,6 +226,10 @@ class Graph(GraphObject):
 
 
 class Layer(GraphObject):
+    def add_columns(self, worksheet_id: int, column_ids: list[int], mappings=()) -> None:
+        """Resolve designated column groups and add them atomically through Core Undo."""
+        self._project._native.add_columns(self.id, worksheet_id, column_ids, mappings)
+
     def set_range(self, *, range_id: int = 0, **settings: object) -> GraphRange:
         """Store final settings; range uses source X units, rows are zero-based.
 

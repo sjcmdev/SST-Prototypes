@@ -623,31 +623,33 @@ namespace SST::Prototypes::PlotLab
         RecordPython("project.by_id("+std::to_string(graph)+").arrange_layers("+std::to_string(columns)+", shared_x="+(sharedX?"True":"False")+", shared_y="+(sharedY?"True":"False")+")");
     }
     pl::Id Document::PlotColumns(pl::Id sheet, const std::vector<pl::Id>& selected, plot::SeriesKind kind,
-                                 pl::Id graph, pl::Id explicitX, pl::Id error)
+                                 pl::Id graph, pl::Id explicitX, pl::Id error, const std::vector<plot::ColumnMapping>& mappings)
     {
         if (kind != plot::SeriesKind::Line && kind != plot::SeriesKind::Scatter && kind != plot::SeriesKind::LineScatter && kind != plot::SeriesKind::Column && !plot::IsChart(kind))
             throw std::invalid_argument("Choose a 2D plot type; use the X/Y/Z gallery for spatial data");
-        auto& p = *project; const auto columns = p.children(sheet);
-        for (auto column : selected) if (std::find(columns.begin(), columns.end(), column) == columns.end()) throw std::invalid_argument("Selected column belongs to another worksheet");
-        for (auto column : selected) {
-            const auto role=std::get<pl::Column>(p.object(column).data).role;
-            if(role==pl::Role::X)explicitX=column;
-            if(role==pl::Role::YError && !error)error=column;
+        auto& p = *project;
+        auto overrides=mappings;
+        for(auto column:selected) if(explicitX || error) {
+            auto found=std::find_if(overrides.begin(),overrides.end(),[&](const auto& m){return m.y==column;});
+            if(found==overrides.end()){overrides.push_back({column});found=std::prev(overrides.end());}
+            if(explicitX && !found->x)found->x=explicitX;
+            if(error && !found->yError)found->yError=error;
         }
+        const auto pairing=pl::resolvePlotColumns(p,sheet,selected,kind,overrides);
+        if(!pairing.valid())throw std::invalid_argument("plot.columns.mapping: "+pairing.issues.front().message);
         auto group = undo->ScopedGroup(graph ? "Add Plot to Layer" : "Plot selected columns");
         bool historyHasGraph=graph!=0;
         bool added = false;
         try {
-            for (auto column : columns) if (std::find(selected.begin(), selected.end(), column) != selected.end()) {
-                const auto& c = std::get<pl::Column>(p.object(column).data);
-                if (c.values.index() != 0 || c.role == pl::Role::X || c.role == pl::Role::YError || c.role == pl::Role::XError || c.role == pl::Role::Label || c.role == pl::Role::Disregard) continue;
-                const auto x = explicitX ? explicitX : p.pairedX(column);
+            for (const auto& source:pairing.series) {
+                const auto column=source.y,x=source.x,error=source.yError;
+                const auto& c=std::get<pl::Column>(p.object(column).data);
                 pl::Id addedSeries = 0;
                 if (!graph) graph = AddGraph(p.object(p.object(sheet).parent).parent, sheet, x, column, error);
                 else addedSeries = AddSeries(graph, sheet, x, column, error);
                 const auto layer = addedSeries?p.object(addedSeries).parent:pl::activeLayer(p,graph);
                 auto o = p.object(addedSeries ? addedSeries : p.children(layer).front()); auto& series = std::get<pl::Plot>(o.data);
-                series.kind = kind;
+                series.kind = kind;series.xError=source.xError;series.label=source.label;
                 const auto colorIndex = p.children(layer).size() - 1;
                 series.style.color = plot::ResolveColor(series.style.color, series.style.colorRole, std::get<pl::Layer>(p.object(layer).data).spec.palette, colorIndex);
                 if (series.style.color[3] < 0) series.style.color = plot::ScientificColor(colorIndex);
@@ -669,13 +671,11 @@ namespace SST::Prototypes::PlotLab
             }
             if (!added) throw std::invalid_argument("Select at least one numeric Y column first.");
             const auto result = group.Commit(); if (!result) throw std::runtime_error(result.Error().technicalDetails);
-            for(auto column:columns)if(std::find(selected.begin(),selected.end(),column)!=selected.end()) {
-                const auto& c=std::get<pl::Column>(p.object(column).data);
-                if(c.values.index()!=0 || c.role==pl::Role::X || c.role==pl::Role::YError || c.role==pl::Role::XError || c.role==pl::Role::Label || c.role==pl::Role::Disregard)continue;
-                const auto x=explicitX?explicitX:p.pairedX(column);
+            for(const auto& source:pairing.series) {
+                const auto column=source.y,x=source.x,error=source.yError;
                 const char* names[]={"line","scatter","line+symbol","error","surface","scatter3d","line3d","heatmap","column","bar","stacked-column","percent-column","stacked-bar","percent-bar","histogram","box","area","waterfall","error-band","horizontal-step","vertical-step","spline"};const char* name=names[static_cast<int>(kind)];
                 const auto object=[](pl::Id id){return id?"project.by_id("+std::to_string(id)+")":std::string("None");};
-                RecordPython((historyHasGraph?object(pl::activeLayer(p,graph))+".curves.add(":"plot(")+object(x)+", "+object(column)+", kind='"+name+"', y_error="+object(error)+")");
+                RecordPython((historyHasGraph?object(pl::activeLayer(p,graph))+".curves.add(":"plot(")+object(x)+", "+object(column)+", kind='"+name+"', y_error="+object(error)+", x_error="+object(source.xError)+", label="+object(source.label)+")");
                 historyHasGraph=true;
             }
             return graph;
@@ -938,20 +938,33 @@ NB_MODULE(_sst_plotlab, module)
     PythonBinding::BindPlotWorkflow(module,session);
     PythonBinding::BindTags(session);
     PythonBinding::BindFolders(module,session);
+    nanobind::class_<plot::ColumnMapping>(module,"ColumnMapping")
+        .def(nanobind::init<>()).def_rw("y",&plot::ColumnMapping::y)
+        .def_rw("x",&plot::ColumnMapping::x).def_rw("y_error",&plot::ColumnMapping::yError)
+        .def_rw("x_error",&plot::ColumnMapping::xError).def_rw("label",&plot::ColumnMapping::label)
+        .def_rw("z",&plot::ColumnMapping::z);
+    session.def("add_columns",[](Document& doc,pl::Id layer,pl::Id sheet,const std::vector<pl::Id>& columns,const std::vector<plot::ColumnMapping>& mappings) {
+        plot::PlotEdit edit;edit.kind=plot::PlotEditKind::AddColumns;edit.worksheet=sheet;edit.columns=columns;edit.columnMappings=mappings;
+        doc.EditPlot(layer,edit);
+    },nanobind::arg("layer_id"),nanobind::arg("worksheet_id"),nanobind::arg("column_ids"),nanobind::arg("mappings")=std::vector<plot::ColumnMapping>{});
     session
         .def("__init__", [](Document* self) {
             new (self) Document(CreateRef<CommandRegistry>(), CreateRef<UndoStack>(), CreateRef<EventBus>());
         })
         .def("command_json", [](Document& doc,const std::string& request){return PythonBinding::WorksheetCommandJson(doc,request);})
-        .def("plot_columns", [](Document& doc, pl::Id sheet, const std::vector<pl::Id>& columns, int kind, pl::Id graph, pl::Id x, pl::Id error) {
+        .def("plot_columns", [](Document& doc, pl::Id sheet, const std::vector<pl::Id>& columns, int kind, pl::Id graph, pl::Id x, pl::Id error, const std::vector<plot::ColumnMapping>& mappings) {
+            nanobind::dict response;
             try {
-                const auto result = doc.PlotColumns(sheet, columns, static_cast<plot::SeriesKind>(kind), graph, x, error);
-                return SST::PlotEditingPython::Response(nlohmann::json{{"ok",true},{"graph_id",result},{"error",nullptr}});
-            } catch (const std::exception& e) {
-                return SST::PlotEditingPython::Response(nlohmann::json{{"ok",false},{"error",{{"code","plot.columns"},{"message",e.what()}}}});
+                const auto result=doc.PlotColumns(sheet,columns,static_cast<plot::SeriesKind>(kind),graph,x,error,mappings);
+                response["ok"]=true;response["graph_id"]=result;response["error"]=nanobind::none();
+            } catch(const std::exception& e) {
+                nanobind::dict failure;failure["code"]="plot.columns";failure["message"]=e.what();
+                response["ok"]=false;response["error"]=failure;
             }
+            return response;
         }, nanobind::arg("worksheet_id"), nanobind::arg("column_ids"), nanobind::arg("kind") = 2,
-           nanobind::arg("graph_id") = 0, nanobind::arg("x_column_id") = 0, nanobind::arg("y_error_column_id") = 0)
+           nanobind::arg("graph_id") = 0, nanobind::arg("x_column_id") = 0, nanobind::arg("y_error_column_id") = 0,
+           nanobind::arg("mappings") = std::vector<plot::ColumnMapping>{})
         .def("group_command", [](Document& doc, pl::Id layer, nanobind::dict request) {
             using Json=nlohmann::json;
             try {
