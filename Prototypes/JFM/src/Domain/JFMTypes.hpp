@@ -17,7 +17,7 @@
 
 namespace SST::Prototypes::JFM
 {
-	inline constexpr int JFMProjectSchemaVersion = 6;
+	inline constexpr int JFMProjectSchemaVersion = 7;
 	using ProjectHandle = std::uint64_t;
 	inline constexpr ProjectHandle InvalidProjectHandle = 0;
 	using JFMOperationId = std::uint64_t;
@@ -157,6 +157,38 @@ namespace SST::Prototypes::JFM
 
     enum class JFMMinimumStatus { Unchecked, Passed, Failed };
 
+    enum class JFMParameterClass { Determined, OneSidedLimit, NotDeterminable, FitUnreliable };
+
+    inline const char* JFMParameterClassName(JFMParameterClass value) noexcept {
+        switch(value) {
+        case JFMParameterClass::Determined:return "determined";
+        case JFMParameterClass::OneSidedLimit:return "one-sided limit";
+        case JFMParameterClass::NotDeterminable:return "not determinable from this curve";
+        default:return "fit unreliable";
+        }
+    }
+
+    struct JFMParameterDeterminability {
+        JFMParameterClass classification = JFMParameterClass::FitUnreliable;
+        std::optional<double> relativeCrb;
+        bool fixed = false, profiled = false, conductance = false;
+        bool lowerClosed = false, upperClosed = false;
+        std::optional<double> lower, upper; // Profile crossings in theta, or G/G2 for shunts; never a search bound.
+        double confidence = .95, deltaChiSquared = 3.841458820694124;
+        std::string reason = "diagnostics unavailable; refit this curve";
+        std::vector<std::string> couplingPartners;
+        bool operator==(const JFMParameterDeterminability&) const = default;
+    };
+
+    struct JFMDeterminability {
+        std::unordered_map<std::string, JFMParameterDeterminability> parameters;
+        std::vector<std::string> parameterNames; // Free coordinates, in SVD order.
+        std::vector<double> singularValues, weakestDirections; // Two right singular vectors, row-major.
+        double screeningMilliseconds = 0, profileMilliseconds = 0, minimumProfileDelta = 0;
+        int profileSolves = 0;
+        std::optional<double> shuntSum, shuntSumStandardError; // G+G2, only at alpha=1 and invariant to the null space.
+    };
+
     struct JFMObjectiveSummary
     {
         std::string mode = "log_legacy";
@@ -189,6 +221,7 @@ namespace SST::Prototypes::JFM
 		std::string backend = "cpu";
 		std::vector<std::string> warnings;
         JFMMinimumStatus minimumStatus = JFMMinimumStatus::Unchecked;
+		JFMDeterminability determinability;
 	};
 
 	struct JFMFitCurve
@@ -276,6 +309,7 @@ namespace SST::Prototypes::JFM
         std::vector<int> noisePointIndices; // Full-curve points preserve the previous window's noise counters.
         JFMMinimumStatus pointMinimumStatus = JFMMinimumStatus::Unchecked;
         bool estimatorParity = false; // Older populations retain spread, never acquire a corrected-estimator interval.
+        std::vector<JFMParameterDeterminability> determinability; // Same order as parameterNames; legacy populations leave empty.
         std::string currentUnit; // Runtime metadata comes from the objective/project manifest, not numeric HDF5 datasets.
 	};
 

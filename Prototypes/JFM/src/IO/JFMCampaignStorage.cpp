@@ -125,6 +125,10 @@ Result<Ref<const JFMMonteCarloResult>> ReadJFMCampaignSamples(const JFMRunRecord
             else {
                 if(combined.pointMinimumStatus!=loaded->pointMinimumStatus)combined.pointMinimumStatus=JFMMinimumStatus::Failed;
                 combined.estimatorParity=combined.estimatorParity && loaded->estimatorParity;
+                if(combined.determinability!=loaded->determinability) {
+                    combined.determinability.assign(combined.parameterNames.size(),JFMParameterDeterminability{});
+                    for(auto& p:combined.determinability)p.reason="legacy or inconsistent chunk determinability; refit before reporting intervals";
+                }
                 // Resumed legacy Runs may contain chunks without bounds: keep every draw, mark quality unknown.
                 if(combined.parameterLowerBounds!=loaded->parameterLowerBounds || combined.parameterUpperBounds!=loaded->parameterUpperBounds || combined.parameterFree!=loaded->parameterFree) {
                     combined.parameterLowerBounds.clear();combined.parameterUpperBounds.clear();combined.parameterFree.clear();

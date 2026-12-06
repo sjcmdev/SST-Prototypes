@@ -434,6 +434,13 @@ nlohmann::json HeadlessFitJson(const JFMHeadlessFitResult& value) {
             {"sample_save_status",state.sampleSaveStatus},{"sample_directory",state.outputPath.Utf8()}};
         if(value.saveError)result["sample_save_error"]=PythonBoundary::Failure(*value.saveError)["error"];
     }
+    Json classification=Json::object();
+    for(const auto& [name,p]:value.fit.determinability.parameters)classification[name]={
+        {"classification",JFMParameterClassName(p.classification)},{"reason",p.reason},{"profiled",p.profiled},{"fixed",p.fixed},
+        {"conductance",p.conductance},{"relative_crb",p.relativeCrb?Json(*p.relativeCrb):Json(nullptr)},
+        {"lower",p.lower?Json(*p.lower):Json(nullptr)},{"upper",p.upper?Json(*p.upper):Json(nullptr)},
+        {"confidence",p.confidence},{"delta_chi_squared",p.deltaChiSquared},{"coupling_partners",p.couplingPartners}};
+    result["determinability"]=std::move(classification);
     if(value.exportJob){result["export_job_id"]=value.exportJob;result["export_ok"]=value.exportOk;}
     if(value.exportError)result["sample_export_error"]=PythonBoundary::Failure(*value.exportError)["error"];
     result["project_id"]=value.project;result["characteristic_id"]=value.characteristic;result["job_id"]=value.job;
@@ -839,6 +846,24 @@ NB_MODULE(sst_jfm, module)
         .value("multimodal",JFMUncertaintyQuality::Multimodal).value("weak",JFMUncertaintyQuality::Weak);
     nb::enum_<JFMMinimumStatus>(module,"MinimumStatus")
         .value("unchecked",JFMMinimumStatus::Unchecked).value("passed",JFMMinimumStatus::Passed).value("failed",JFMMinimumStatus::Failed);
+    nb::enum_<JFMParameterClass>(module,"ParameterClass")
+        .value("determined",JFMParameterClass::Determined).value("one_sided_limit",JFMParameterClass::OneSidedLimit)
+        .value("not_determinable",JFMParameterClass::NotDeterminable).value("fit_unreliable",JFMParameterClass::FitUnreliable);
+    nb::class_<JFMParameterDeterminability>(module,"ParameterDeterminability")
+        .def_ro("classification",&JFMParameterDeterminability::classification)
+        .def_ro("relative_crb",&JFMParameterDeterminability::relativeCrb)
+        .def_ro("fixed",&JFMParameterDeterminability::fixed).def_ro("profiled",&JFMParameterDeterminability::profiled)
+        .def_ro("conductance",&JFMParameterDeterminability::conductance)
+        .def_ro("lower",&JFMParameterDeterminability::lower).def_ro("upper",&JFMParameterDeterminability::upper)
+        .def_ro("lower_closed",&JFMParameterDeterminability::lowerClosed).def_ro("upper_closed",&JFMParameterDeterminability::upperClosed)
+        .def_ro("confidence",&JFMParameterDeterminability::confidence).def_ro("delta_chi_squared",&JFMParameterDeterminability::deltaChiSquared)
+        .def_ro("reason",&JFMParameterDeterminability::reason).def_ro("coupling_partners",&JFMParameterDeterminability::couplingPartners);
+    nb::class_<JFMDeterminability>(module,"FitDeterminability")
+        .def_ro("parameters",&JFMDeterminability::parameters).def_ro("parameter_names",&JFMDeterminability::parameterNames)
+        .def_ro("singular_values",&JFMDeterminability::singularValues).def_ro("weakest_directions",&JFMDeterminability::weakestDirections)
+        .def_ro("screening_ms",&JFMDeterminability::screeningMilliseconds).def_ro("profile_ms",&JFMDeterminability::profileMilliseconds)
+        .def_ro("profile_solves",&JFMDeterminability::profileSolves).def_ro("minimum_profile_delta",&JFMDeterminability::minimumProfileDelta)
+        .def_ro("shunt_sum",&JFMDeterminability::shuntSum).def_ro("shunt_sum_standard_error",&JFMDeterminability::shuntSumStandardError);
     nb::class_<JFMParameterUncertainty>(module,"ParameterUncertainty")
         .def_ro("quality",&JFMParameterUncertainty::quality).def_ro("draws",&JFMParameterUncertainty::sampleCount)
         .def_ro("finite_count",&JFMParameterUncertainty::finiteCount).def_ro("lower_bound_count",&JFMParameterUncertainty::lowerBoundCount)
@@ -882,6 +907,7 @@ NB_MODULE(sst_jfm, module)
             nb::capsule owner(data,[](void* p)noexcept{delete static_cast<std::vector<double>*>(p);});return pyArray(*data,owner);
         })
         .def_ro("parameter_names",&JFMMonteCarloResult::parameterNames).def_ro("uncertainty",&JFMMonteCarloResult::uncertainty)
+        .def_ro("determinability",&JFMMonteCarloResult::determinability)
         .def_ro("current_unit",&JFMMonteCarloResult::currentUnit)
         .def_prop_ro("parameter_fields",[](const JFMMonteCarloResult& r){
             if(r.currentUnit.empty())return r.parameterNames;
@@ -1171,7 +1197,8 @@ NB_MODULE(sst_jfm, module)
 		.def_rw("warnings", &JFMQualityControl::warnings);
 
 	nb::class_<JFMFitState>(module,"JFMFitState")
-        .def_prop_ro("parameters",[](const JFMFitState& f){std::unordered_map<std::string,double> values;for(const auto& [name,p]:f.parameters)values[name]=p.value;return values;})
+        .def_ro("determinability",&JFMFitState::determinability)
+        .def_prop_ro("parameters",[](const JFMFitState& f){std::unordered_map<std::string,double> values;for(const auto& [name,p]:f.parameters)values[name]=p.value;return values;},"Raw optimizer candidates in model units. Report measured values and MC intervals only for determined parameters; one-sided limits use determinability profile coordinates.")
         .def_ro("chi_squared",&JFMFitState::chiSquared).def_ro("accepted",&JFMFitState::accepted)
         .def_ro("restart_count",&JFMFitState::restartCount)
         .def_ro("minimum_status",&JFMFitState::minimumStatus)

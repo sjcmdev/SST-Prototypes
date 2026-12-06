@@ -48,6 +48,7 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
         }
         // Old readers must reject counter mappings instead of silently replaying different noise.
         if(!result.noisePointIndices.empty())attributes["schema"]="jfm.mc.4";
+        if(!result.determinability.empty())attributes["schema"]="jfm.mc.5";
         attributes["point_minimum_status"]=std::to_string(static_cast<int>(result.pointMinimumStatus));
         attributes["estimator_parity"]=result.estimatorParity?"1":"0";
         for (std::size_t i=0; i<parameters; ++i) attributes["parameter_"+std::to_string(i)] = result.parameterNames[i];
@@ -79,6 +80,18 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
         }
         attributes["has_restart_count"]="1";
         std::vector<sst::hdf5::Dataset> datasets;
+        std::vector<double> classification;
+        if(!result.determinability.empty()) {
+            if(result.determinability.size()!=parameters)throw std::runtime_error("Invalid determinability dimensions.");
+            for(std::size_t j=0;j<parameters;++j) {
+                const auto& p=result.determinability[j];const auto key="determinability_"+std::to_string(j)+"_";
+                classification.insert(classification.end(),{double(p.classification),p.relativeCrb.value_or(NAN),double(p.fixed),double(p.profiled),double(p.conductance),
+                    p.lower.value_or(NAN),p.upper.value_or(NAN),p.confidence,p.deltaChiSquared});
+                attributes[key+"reason"]=p.reason;attributes[key+"partners"]=std::to_string(p.couplingPartners.size());
+                for(std::size_t k=0;k<p.couplingPartners.size();++k)attributes[key+"partner_"+std::to_string(k)]=p.couplingPartners[k];
+            }
+            datasets.push_back({"/determinability",{parameters,9},classification,"parameter class and profile coordinates",{},{},0});
+        }
         attributes["has_minimum_status"]="1";
         datasets.push_back({"/minimum_status",{minima.size()},{},"minimum check status",{},{},0,minima});
         if(!result.noisePointIndices.empty()) {
@@ -122,7 +135,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
     try {
         auto table=sst::hdf5::read(file.Native(),"/samples");
         const auto& a=table.fileAttributes;
-        if (a.at("schema")!="jfm.mc.1" && a.at("schema")!="jfm.mc.2" && a.at("schema")!="jfm.mc.3" && a.at("schema")!="jfm.mc.4") throw std::runtime_error("Unsupported MC sample schema.");
+        if (a.at("schema")!="jfm.mc.1" && a.at("schema")!="jfm.mc.2" && a.at("schema")!="jfm.mc.3" && a.at("schema")!="jfm.mc.4" && a.at("schema")!="jfm.mc.5") throw std::runtime_error("Unsupported MC sample schema.");
         const auto parameters=std::stoull(a.at("parameter_count"));
         if (!parameters || parameters>8 || table.shape.size()!=2 || table.shape[1]!=parameters+SampleFields
             || table.shape[0]>64*1024*1024/sizeof(JFMMonteCarloSample)) throw std::runtime_error("Invalid MC table dimensions.");
@@ -144,6 +157,28 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
         if(a.at("schema")=="jfm.mc.4" && (!a.contains("has_noise_point_indices") || a.at("has_noise_point_indices")!="1"))
             throw std::runtime_error("Missing full-curve noise counter mapping.");
         for (std::size_t i=0;i<parameters;++i) result.parameterNames.push_back(a.at("parameter_"+std::to_string(i)));
+        if(a.at("schema")=="jfm.mc.5") {
+            const auto data=sst::hdf5::read(file.Native(),"/determinability");
+            if(data.shape!=sst::hdf5::Shape{parameters,9})throw std::runtime_error("Invalid determinability dimensions.");
+            for(std::size_t j=0;j<parameters;++j) {
+                const auto* v=data.values.data()+j*9;JFMParameterDeterminability p;
+                const int classification=Integer(v[0]);
+                if(classification<0 || classification>3 || (v[2]!=0 && v[2]!=1) || (v[3]!=0 && v[3]!=1) || (v[4]!=0 && v[4]!=1)
+                    || !(v[7]>0 && v[7]<1) || !(v[8]>0) || !std::isfinite(v[8]))throw std::runtime_error("Invalid parameter classification.");
+                p.classification=static_cast<JFMParameterClass>(classification);p.fixed=v[2]!=0;p.profiled=v[3]!=0;p.conductance=v[4]!=0;
+                if(std::isfinite(v[1]))p.relativeCrb=v[1];
+                if(std::isfinite(v[5]))p.lower=v[5];
+                if(std::isfinite(v[6]))p.upper=v[6];
+                if((!std::isfinite(v[1]) && !std::isnan(v[1])) || (!std::isfinite(v[5]) && !std::isnan(v[5])) || (!std::isfinite(v[6]) && !std::isnan(v[6]))
+                    || (p.relativeCrb && *p.relativeCrb<0) || (p.lower && p.upper && *p.lower>*p.upper)
+                    || (p.conductance && ((p.lower && *p.lower<0) || (p.upper && *p.upper<0))))throw std::runtime_error("Invalid profile interval.");
+                p.lowerClosed=p.lower.has_value();p.upperClosed=p.upper.has_value();p.confidence=v[7];p.deltaChiSquared=v[8];
+                const auto key="determinability_"+std::to_string(j)+"_";p.reason=a.at(key+"reason");
+                const auto partners=std::stoull(a.at(key+"partners"));if(partners>7)throw std::runtime_error("Invalid coupling partners.");
+                for(std::size_t k=0;k<partners;++k)p.couplingPartners.push_back(a.at(key+"partner_"+std::to_string(k)));
+                result.determinability.push_back(std::move(p));
+            }
+        }
         auto read=[&](const char* id) { return sst::hdf5::read(file.Native(),id).values; };
         result.voltage=read("/voltage"); result.idealCurrent=read("/ideal_current");
         if (a.at("has_sigma")=="1") result.currentSigma=read("/sigma");

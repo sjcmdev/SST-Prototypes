@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include "IO/JFMDeterminabilityYaml.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMCampaignJobs.hpp"
 
@@ -253,6 +254,7 @@ namespace SST::Prototypes::JFM
 			node["converged"] = state.converged;
             node["lm_status"] = state.lmStatus;
         node["minimum_status"] = static_cast<int>(state.minimumStatus);
+        node["determinability"]=JFMDeterminabilityNode(state.determinability);
             node["restart_count"] = state.restartCount; node["recovery_strategy"]=state.recoveryStrategy;
             node["flat_directions"] = state.flatDirections;
             node["accepted"] = state.accepted;
@@ -288,6 +290,7 @@ namespace SST::Prototypes::JFM
         const int minimum=ReadOr<int>(node,"minimum_status",0);
         if(minimum<0 || minimum>2)throw std::runtime_error("Invalid minimum status.");
         state.minimumStatus=static_cast<JFMMinimumStatus>(minimum);
+        state.determinability=ReadJFMDeterminability(node["determinability"]);
             state.restartCount = ReadOr<int>(node, "restart_count", 0);
             state.recoveryStrategy = ReadOr<std::string>(node,"recovery_strategy","single_start");
             state.flatDirections = ReadOr<bool>(node, "flat_directions", false);
@@ -802,21 +805,6 @@ namespace SST::Prototypes::JFM
 			std::string error;
 			std::stringstream projectOut;
 			projectOut << projectNode;
-			if (!SaveText(root / Path("project.yaml"), projectOut.str(), error))
-				return BundleError("project.yaml could not be saved.", error);
-
-			std::stringstream fittingOut;
-			fittingOut << FittingNode(snapshot);
-			if (!SaveText(root / Path("analysis/fitting.yaml"), fittingOut.str(), error))
-				return BundleError("analysis/fitting.yaml could not be saved.", error);
-
-			if (snapshot.arrheniusLayout)
-			{
-				std::stringstream arrheniusOut;
-				arrheniusOut << ArrheniusLayoutNode(*snapshot.arrheniusLayout);
-				if (!SaveText(root / Path("analysis/arrhenius.yaml"), arrheniusOut.str(), error))
-					return BundleError("analysis/arrhenius.yaml could not be saved.", error);
-			}
 
 			std::unordered_map<CharacteristicId, JFMMonteCarloState> mcStateById;
 			for (const JFMCharacteristicInfo &info : snapshot.project.characteristics)
@@ -832,6 +820,23 @@ namespace SST::Prototypes::JFM
 				if (!saved)
 					return saved.Error();
 			}
+			std::stringstream fittingOut;
+			fittingOut << FittingNode(snapshot);
+			if (!SaveText(root / Path("analysis/fitting.yaml"), fittingOut.str(), error))
+				return BundleError("analysis/fitting.yaml could not be saved.", error);
+
+			if (snapshot.arrheniusLayout)
+			{
+				std::stringstream arrheniusOut;
+				arrheniusOut << ArrheniusLayoutNode(*snapshot.arrheniusLayout);
+				if (!SaveText(root / Path("analysis/arrhenius.yaml"), arrheniusOut.str(), error))
+					return BundleError("analysis/arrhenius.yaml could not be saved.", error);
+			}
+
+
+			if (!SaveText(root / Path("project.yaml"), projectOut.str(), error))
+				return BundleError("project.yaml could not be saved.", error);
+
 			return JFMProjectBundleSaveResult{};
 		}
 		catch (const std::exception &error)

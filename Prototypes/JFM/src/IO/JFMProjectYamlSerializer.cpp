@@ -1,5 +1,6 @@
 #include <sst/plotlab/edges/ImportRecipeJson.hpp>
 #include "Core/dspch.hpp"
+#include "IO/JFMDeterminabilityYaml.hpp"
 
 #include "IO/JFMProjectYamlSerializer.hpp"
 #include "IO/JFMImportOptionsJson.hpp"
@@ -264,6 +265,7 @@ namespace SST::Prototypes::JFM
 		node["flat_directions"] = fit.flatDirections;
 		node["lm_status"] = fit.lmStatus;
         node["minimum_status"] = static_cast<int>(fit.minimumStatus);
+        node["determinability"]=JFMDeterminabilityNode(fit.determinability);
         node["restart_count"] = fit.restartCount; node["recovery_strategy"]=fit.recoveryStrategy;
 		node["backend"] = fit.backend;
 		node["objective_mode"] = fit.objective.mode;
@@ -318,6 +320,7 @@ namespace SST::Prototypes::JFM
         const int minimum=readOr<int>(node,"minimum_status",0);
         if(minimum<0 || minimum>2)throw std::runtime_error("Invalid minimum status.");
         fit.minimumStatus=static_cast<JFMMinimumStatus>(minimum);
+        fit.determinability=ReadJFMDeterminability(node["determinability"]);
         fit.restartCount = readOr<int>(node, "restart_count", 0);
         fit.recoveryStrategy = readOr<std::string>(node,"recovery_strategy","single_start");
 		fit.backend = readOr<std::string>(node, "backend", "cpu");

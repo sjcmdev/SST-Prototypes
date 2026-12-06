@@ -12,6 +12,7 @@
 #include "solver/diode_model.hpp"
 #include "solver/objective.hpp"
 #include "solver/fit_solver.hpp"
+#include "fixtures/Fitclass1.hpp"
 #include "IO/JFMFitJobs.hpp"
 #include "IO/JFMPythonBindings.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
@@ -39,6 +40,83 @@
 
 namespace SST::Prototypes::JFM
 {
+    TEST(JFMFitEngineTests, EightPilotTruthClassesAgreeOnCpuAndCuda) {
+        for(int cell=0;cell<8;++cell) {
+            SCOPED_TRACE(cell);auto input=fitclass1::input(cell);const auto& fixture=fitclass1::cases[cell];
+            JFMCharacteristicRecord record;record.info.temperatureK=fixture.temperature;record.info.prefit=JFMPrefitState{};
+            auto& pre=*record.info.prefit;pre.modelId=fixture.n==4?"SD-RsRsh":fixture.n==6?"SD-RsRsh-alpha-Rsh2":"SD-RsRsh-alpha-Rsh2-I_ph";
+            pre.status="completed";pre.fitRange={0,input.voltage.size(),fixture.lo,fixture.hi,"pilot truth"};
+            const char* names[]={"I0","A","Rs","Rsh","alpha","Rsh2","I_ph"};
+            for(int j=0;j<fixture.n;++j)pre.parameters[names[j]]={input.accepted[j],{},"fixture",{}};
+            auto data=CreateRef<JFMCharacteristicData>();data->voltage=input.voltage;data->current=input.current;record.data=data;
+            JFMFitMonteCarloSettings settings;settings.objectiveMode="signed_sigma";settings.sigmaAbsolute=input.layout.sigma_abs;
+            settings.monteCarloNoisePercent=fixture.percent;settings.preferGpu=false;settings.useCpuWithGpu=false;
+            auto cpu=RunJFMSimplexFit(record,settings);ASSERT_TRUE(cpu);
+            for(int j=0;j<fixture.n;++j) {
+                const auto expected=cell<4 || (j!=3 && !(cell==5 && (j==4 || j==5)))?JFMParameterClass::Determined:
+                    cell==5 && j==4?JFMParameterClass::NotDeterminable:JFMParameterClass::OneSidedLimit;
+                EXPECT_EQ(cpu->state.determinability.parameters.at(names[j]).classification,expected);
+            }
+            if(JFMGpuAvailable()) {
+                settings.preferGpu=true;auto gpu=RunJFMSimplexFit(record,settings);ASSERT_TRUE(gpu);EXPECT_EQ(gpu->state.backend,"cuda");
+                EXPECT_EQ(gpu->state.determinability.parameters,cpu->state.determinability.parameters);
+                EXPECT_EQ(gpu->state.determinability.singularValues,cpu->state.determinability.singularValues);
+            }
+        }
+    }
+
+    TEST(JFMFitEngineTests, DeterminabilityCpuCudaAndProjectRoundtrip) {
+        auto input=fitclass1::input(7);
+        JFMCharacteristicRecord record;record.info.id=1;record.info.name="fitclass1";record.info.temperatureK=300;
+        record.info.prefit=JFMPrefitState{};auto& pre=*record.info.prefit;
+        pre.modelId="SD-RsRsh-alpha-Rsh2";pre.status="completed";pre.fitRange={0,input.voltage.size(),.11,.8,"fitclass1"};
+        const char* names[]={"I0","A","Rs","Rsh","alpha","Rsh2"};
+        for(int j=0;j<6;++j)pre.parameters[names[j]]={input.accepted[j],{},"fixture",{}};
+        auto data=CreateRef<JFMCharacteristicData>();data->voltage=input.voltage;data->current=input.current;record.data=data;
+        JFMFitMonteCarloSettings settings;settings.objectiveMode="signed_sigma";settings.sigmaAbsolute=input.layout.sigma_abs;
+        settings.monteCarloNoisePercent=1;settings.preferGpu=false;settings.useCpuWithGpu=false;
+        auto cpu=RunJFMSimplexFit(record,settings);ASSERT_TRUE(cpu);
+        ASSERT_EQ(cpu->state.determinability.parameters.size(),6);
+        EXPECT_EQ(cpu->state.determinability.parameters.at("Rsh").classification,JFMParameterClass::OneSidedLimit);
+        if(JFMGpuAvailable()) {
+            settings.preferGpu=true;auto gpu=RunJFMSimplexFit(record,settings);ASSERT_TRUE(gpu);EXPECT_EQ(gpu->state.backend,"cuda");
+            EXPECT_EQ(cpu->state.determinability.parameters,gpu->state.determinability.parameters);
+            EXPECT_EQ(cpu->state.determinability.singularValues,gpu->state.determinability.singularValues);
+            EXPECT_EQ(cpu->state.determinability.weakestDirections,gpu->state.determinability.weakestDirections);
+        }
+        record.info.fit=cpu->state;
+        JFMProject project;project.characteristics={record.info};
+        auto text=JFMProjectYamlSerializer::Serialize(project);ASSERT_TRUE(text);
+        auto reopened=JFMProjectYamlSerializer::Deserialize(*text);ASSERT_TRUE(reopened);
+        EXPECT_EQ(reopened->schemaVersion,7);
+        EXPECT_EQ(reopened->characteristics.front().fit->determinability.parameters,cpu->state.determinability.parameters);
+        JFMProjectBundleSnapshot snapshot;snapshot.project=project;snapshot.characteristics={record};
+        const auto folder=Path::FromResolved(std::filesystem::temp_directory_path()/"fitclass1-roundtrip");
+        ASSERT_TRUE(JFMProjectBundleSerializer::Save(folder,snapshot));auto bundle=JFMProjectBundleSerializer::Load(folder);ASSERT_TRUE(bundle);
+        EXPECT_EQ(bundle->snapshot.project.characteristics.front().fit->determinability.parameters,cpu->state.determinability.parameters);
+        EXPECT_EQ(bundle->snapshot.project.characteristics.front().fit->determinability.weakestDirections,cpu->state.determinability.weakestDirections);
+        std::filesystem::remove_all(folder.Native());
+        EXPECT_EQ(JFMFindParameter(record.info,"Rsh",true),nullptr);
+        EXPECT_NE(JFMFindParameter(record.info,"A",true),nullptr);
+    }
+    TEST(JFMFitEngineTests, CoincidentShuntsReportOnlyIdentifiableConductanceSum) {
+        auto input=fitclass1::input(7);
+        input.layout.fixed_values[3]=input.layout.fixed_values[5]=1e5;input.layout.fixed_values[4]=1;
+        JFMCharacteristicRecord record;record.info.temperatureK=300;record.info.prefit=JFMPrefitState{};
+        auto& pre=*record.info.prefit;pre.modelId="SD-RsRsh-alpha-Rsh2";pre.status="completed";pre.fitRange={0,input.voltage.size(),.11,.8,"fixture"};
+        const char* names[]={"I0","A","Rs","Rsh","alpha","Rsh2"};
+        for(int j=0;j<6;++j)pre.parameters[names[j]]={input.layout.fixed_values[j],{},"fixture",{}};
+        auto data=CreateRef<JFMCharacteristicData>();data->voltage=input.voltage;
+        for(double v:input.voltage)data->current.push_back(lm::current(input.model,v,input.layout.fixed_values,300,nullptr,true));record.data=data;
+        JFMFitMonteCarloSettings settings;settings.objectiveMode="signed_sigma";settings.preferGpu=false;
+        for(int j:{0,1,2,4})settings.parameters[names[j]]={j==0?1e-20:0.,j==0?1.:100.,false};
+        auto fit=RunJFMSimplexFit(record,settings);ASSERT_TRUE(fit);
+        ASSERT_TRUE(fit->state.determinability.shuntSum);EXPECT_NEAR(*fit->state.determinability.shuntSum,2e-5,1e-12);
+        ASSERT_TRUE(fit->state.determinability.shuntSumStandardError);
+        EXPECT_LT(*fit->state.determinability.shuntSumStandardError,1e-6);
+        EXPECT_TRUE(fit->state.determinability.parameters.at("alpha").fixed);
+        EXPECT_NE(fit->state.determinability.parameters.at("Rsh").classification,JFMParameterClass::Determined);
+    }
 	namespace
 	{
 		const std::unordered_map<std::string, double> Parameters = {
@@ -1073,6 +1151,21 @@ TEST(JFMFitEngineTests, FailedPointMinimumKeepsDrawsButHasNoReportedInterval) {
     auto point=RunJFMSimplexFit(record,settings);ASSERT_TRUE(point);ASSERT_EQ(point->state.minimumStatus,JFMMinimumStatus::Failed);
     auto mc=RunJFMMonteCarlo(record,*record.info.prefit,point->state,settings);ASSERT_TRUE(mc);ASSERT_EQ(mc->result.samples.size(),4);
     for(const auto& q:mc->result.uncertainty){EXPECT_FALSE(q.interval68);EXPECT_FALSE(q.interval95);EXPECT_EQ(q.intervalUnavailableReason,"point_minimum_check_failed");}
+}
+
+TEST(JFMFitEngineTests, FailedBinarySaveDoesNotPublishFitOrProjectManifest) {
+    auto record=MakeRecord("SD-0");record.info.id=1;record.info.fit=JFMFitState{};record.info.fit->status="completed";
+    record.info.fit->modelId="SD-0";record.info.fit->parameters=record.info.prefit->parameters;
+    JFMProjectBundleSnapshot snapshot;snapshot.project.characteristics={record.info};snapshot.characteristics={record};
+    const auto folder=Path::FromResolved(std::filesystem::temp_directory_path()/"fitclass1-failed-save");
+    ASSERT_TRUE(JFMProjectBundleSerializer::Save(folder,snapshot));
+    const auto read=[](const Path& file) {std::ifstream input(file.Native());return std::string(std::istreambuf_iterator<char>(input),{});};
+    const auto project=read(folder/Path("project.yaml")),fit=read(folder/Path("analysis/fitting.yaml"));
+    snapshot.characteristics.front().info.fit->status="replacement";
+    snapshot.monteCarloResults.push_back({1,CreateRef<JFMMonteCarloResult>()});
+    EXPECT_FALSE(JFMProjectBundleSerializer::Save(folder,snapshot));
+    EXPECT_EQ(read(folder/Path("project.yaml")),project);EXPECT_EQ(read(folder/Path("analysis/fitting.yaml")),fit);
+    std::filesystem::remove_all(folder.Native());
 }
 
 TEST(JFMFitEngineTests, MonteCarloConditionsOnUnmodelledReversePointsOnCpuAndCuda) {

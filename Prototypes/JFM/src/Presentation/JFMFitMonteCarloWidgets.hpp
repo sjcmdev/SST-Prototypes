@@ -10,6 +10,8 @@
 
 namespace SST::Prototypes::JFM
 {
+    void RenderJFMFitParameterValue(double value, const JFMParameterDeterminability* diagnostic);
+    void RenderJFMParameterClass(const JFMParameterDeterminability* diagnostic, const JFMFitState& fit);
     // Fitting retains imported values; current-density columns take precedence over current.
     inline std::array<std::string,2> JFMMeasurementUnits(const JFMCharacteristicInfo* info)
     {

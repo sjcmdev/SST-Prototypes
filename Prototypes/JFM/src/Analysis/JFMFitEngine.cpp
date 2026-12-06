@@ -11,6 +11,7 @@
 #include <sst/physics/iv.hpp>
 #include "solver/objective.hpp"
 #include "solver/fit_solver.hpp"
+#include "solver/determinability.hpp"
 
 #include <algorithm>
 #include <array>
@@ -356,6 +357,71 @@ namespace SST::Prototypes::JFM
                 else ++out.logPoints;
             return out;
         }
+
+        JFMDeterminability Diagnose(const ModelSpec& model, const FitData& data, double temperature,
+            const SolverOutput& solved, const FreeMask& freeMask, const JFMFitMonteCarloSettings& settings, JobContext* context) {
+            auto layout=Layout(model,temperature,solved.parameters,solved.parameters,freeMask,settings,static_cast<int>(data.voltage.size()));
+            layout.objective=data.objective.objective;layout.point_sigma=data.sigma.data();
+            double accepted[8]={};
+            for(int j=0;j<layout.n_free;++j)accepted[j]=solved.parameters[layout.free_to_total[j]];
+            const auto numeric=lm::determinability(model.gpuType,layout,accepted,data.voltage.data(),data.current.data(),
+                static_cast<int>(data.voltage.size()),solved.result.chi2_min,solved.outcome.minimumStatus,
+                settings.fitMaxIterations,context?+[](void* p){static_cast<JobContext*>(p)->ThrowIfCancellationRequested();}:nullptr,context);
+            JFMDeterminability out;
+            out.screeningMilliseconds=numeric.screeningMilliseconds;out.profileMilliseconds=numeric.profileMilliseconds;
+            out.profileSolves=numeric.profileSolves;out.minimumProfileDelta=numeric.minimumProfileDelta;
+            for(auto name:model.parameters) {
+                auto& p=out.parameters[std::string(name)];p.fixed=!freeMask[IndexOf(name)];
+                if(p.fixed) {p.classification=JFMParameterClass::NotDeterminable;p.reason="fixed by settings; not a measured result";}
+            }
+            for(int j=0;j<layout.n_free;++j) {
+                const std::string name(ParameterNames[layout.free_to_total[j]]);
+                auto& p=out.parameters[name];const auto& source=numeric.parameters[j];
+                p.deltaChiSquared=lm::profileDelta95;
+                out.parameterNames.push_back(name);out.singularValues.push_back(numeric.singularValues[j]);
+                p.classification=static_cast<JFMParameterClass>(source.classification);
+                if(std::isfinite(source.relativeCrb))p.relativeCrb=source.relativeCrb;
+                p.profiled=source.profiled;p.conductance=layout.free_to_total[j]==3 || layout.free_to_total[j]==5;
+                p.lowerClosed=source.lowerClosed;p.upperClosed=source.upperClosed;
+                if(source.lowerClosed)p.lower=source.lower;
+                if(source.upperClosed)p.upper=source.upper;
+                p.reason=!numeric.supported?(data.objective.objective!=JfmObjective::SignedSigma?"requires signed_sigma with nonzero instrument noise; refit":
+                    data.voltage.size()<=static_cast<std::size_t>(layout.n_free)?"insufficient fit-window points for Fisher screening":"nonfinite Fisher sensitivity or noise; fit unreliable") :
+                    solved.outcome.minimumStatus!=JfmMinimumStatus::Passed?"point minimum check failed or unchecked" :
+                    numeric.lowerMinimum?"profile found a lower objective; accepted minimum is unreliable" :
+                    numeric.profileFailed?"nuisance refit did not converge; profile unresolved" :
+                    !p.profiled?"Fisher relative CRB <= 0.5; local two-sided screening" :
+                    p.lowerClosed && p.upperClosed?"95% profile closed on both sides" :
+                    p.lowerClosed || p.upperClosed?"95% profile closed on one side; other side reaches physical/search bound" :
+                    "95% profile open on both sides in the physical/search range";
+                for(int k=0;k<layout.n_free;++k)if(k!=j) {
+                    double correlation=0;bool sharedNull=false;
+                    const double a=numeric.parameters[j].relativeCrb,b=numeric.parameters[k].relativeCrb;
+                    for(int direction=0;direction<layout.n_free;++direction) {
+                        const double s=numeric.singularValues[direction],u=numeric.directions[j*8+direction],w=numeric.directions[k*8+direction];
+                        if(s<=numeric.singularValues[layout.n_free-1]*1e-14)sharedNull|=std::abs(u)>1e-8 && std::abs(w)>1e-8;
+                        else if(std::isfinite(a) && std::isfinite(b) && a>0 && b>0)correlation+=(u/s/a)*(w/s/b);
+                    }
+                    if(sharedNull || std::abs(correlation)>=.8)p.couplingPartners.emplace_back(ParameterNames[layout.free_to_total[k]]);
+                }
+            }
+            for(int direction=0;direction<std::min(2,layout.n_free);++direction)
+                for(int j=0;j<layout.n_free;++j)out.weakestDirections.push_back(numeric.directions[j*8+direction]);
+            if(numeric.supported && std::abs(solved.parameters[Alpha]-1)<1e-12 && HasParameter(model,Rsh2)) {
+                double variance=0;bool invariant=true;
+                for(int k=0;k<layout.n_free;++k) {
+                    double component=0;
+                    for(int j=0;j<layout.n_free;++j)if(layout.free_to_total[j]==Rsh || layout.free_to_total[j]==Rsh2)
+                        component-=numeric.directions[j*8+k]/accepted[j];
+                    if(numeric.singularValues[k]<=numeric.singularValues[layout.n_free-1]*1e-14)invariant&=std::abs(component)<1e-10*(1/solved.parameters[Rsh]+1/solved.parameters[Rsh2]);
+                    else variance+=std::pow(component/numeric.singularValues[k],2);
+                }
+                const double sum=1/solved.parameters[Rsh]+1/solved.parameters[Rsh2];
+                if(invariant && !numeric.lowerMinimum && !numeric.profileFailed && solved.outcome.minimumStatus==JfmMinimumStatus::Passed && std::sqrt(variance)<=.5*sum)
+                    {out.shuntSum=sum;out.shuntSumStandardError=std::sqrt(variance);}
+            }
+            return out;
+        }
 		double FinalMonteCarloChiSquared(
 			const ModelSpec &model,
 			const std::vector<double> &voltage,
@@ -470,6 +536,11 @@ namespace SST::Prototypes::JFM
 			output.state.warnings.push_back("Fit stopped: " + solved.result.stop_reason);
 		for (std::string_view name : model->parameters)
 			output.state.parameters[std::string(name)] = JFMParameterEstimate{solved.parameters[IndexOf(name)], std::nullopt, "fit_" + solved.backend + "_" + settings.fitMethod, {}};
+		output.state.determinability=Diagnose(*model,data,*characteristic.info.temperatureK,solved,MonteCarloParameters(*model,settings),settings,context);
+        if(output.state.determinability.minimumProfileDelta < -1e-9*std::max(1.,std::abs(output.state.chiSquared))) {
+            output.state.minimumStatus=JFMMinimumStatus::Failed;
+            output.state.warnings.push_back("Profile found a lower objective; fit unreliable. Refit before interpreting parameters.");
+        }
 		output.curve.voltage = characteristic.data->voltage;
 		output.curve.current = EvaluateCurve(*model, output.curve.voltage, *characteristic.info.temperatureK, solved.parameters);
 		return output;
@@ -538,6 +609,10 @@ namespace SST::Prototypes::JFM
         JFMMonteCarloComputation output;
         output.result.firstSampleId = firstSampleId;
         output.result.pointMinimumStatus = fit.minimumStatus;
+        for(auto name:model->parameters) {
+            const auto found=fit.determinability.parameters.find(std::string(name));
+            output.result.determinability.push_back(found==fit.determinability.parameters.end()?JFMParameterDeterminability{}:found->second);
+        }
         output.result.estimatorParity = true;
 		output.state.modelId = fit.modelId;
 		output.state.sampleCount = settings.monteCarloSamples;
