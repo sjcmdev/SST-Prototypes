@@ -3,6 +3,7 @@
 #include "Core/EventSystem/BusEventSystem/EventBus.hpp"
 #include "Core/Undo/UndoStack.hpp"
 #include <sst/plotlab/Extensions.hpp>
+#include <sst/plotlab/PlotEditing.hpp>
 #include <sst/ui/Plot/EditorModel.hpp>
 #include "ImportWorkflow.hpp"
 #include <sst/plotlab/Tags.hpp>
@@ -196,6 +197,7 @@ namespace SST::Prototypes::PlotLab
         pl::Id PlotColumns(pl::Id sheet, const std::vector<pl::Id>& columns, plot::SeriesKind,
                            pl::Id graph = 0, pl::Id explicitX = 0, pl::Id error = 0,
                            const std::vector<plot::ColumnMapping>& mappings = {});
+        pl::Id DropColumns(const pl::ColumnDrop&);
         void SelectRow(pl::Id sheet, std::size_t row, pl::Id sourceView, bool toggle = false, pl::Id series = 0);
         Ref<pl::Project> project;
         Ref<CommandRegistry> commands;

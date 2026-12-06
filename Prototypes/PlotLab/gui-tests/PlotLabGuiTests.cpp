@@ -396,6 +396,65 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK_EQ(std::get<pl::Plot>(p.object(curves[0]).data).x,0u);IM_CHECK_EQ(std::get<pl::Plot>(p.object(curves[1]).data).yError,error);
         FocusGraph(ctx,*f);ctx->Yield(3);ObjectCapture(ctx,"COL-02-row-index.png");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
+    add("DRG-01_MultiSheetPairs",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        const auto book=p.object(f->sheet).parent,other=doc.Create(p.root(),1,"Other book");
+        const auto second=doc.Create(book,2,"Second sheet"),third=doc.Create(other,2,"Third sheet");
+        doc.GrowRows(second,4);doc.GrowRows(third,4);const auto x=doc.AddColumn(second),y=doc.AddColumn(second),rowY=doc.AddColumn(third);
+        doc.SetValues(x,std::vector<double>{10,20,30,40});doc.SetValues(y,std::vector<double>{4,3,2,1});doc.SetValues(rowY,std::vector<double>{3,5,7,9});
+        pl::ColumnSettings role;role.column=x;role.role=pl::Role::X;doc.Execute(p.worksheetEdit(role));
+        p.selectColumns({rowY,y,f->columns[1]});
+        auto windows=Application::Get().GetEditorLayer().GetWindows();if(windows->IsLocked())ctx->MenuClick("//##MainMenuBar/Window/Lock layout");
+        DockDocuments(ctx,*f);ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(5);FocusSheet(ctx,*f);
+        const auto source=Item(ctx,"Drag selection");IM_CHECK_NE(source,0u);
+        FocusGraph(ctx,*f);const auto target=ctx->ItemInfo(Item(ctx,"Drop: New graph")).RectFull.GetCenter();FocusSheet(ctx,*f);
+        p.selectColumns({rowY,y,f->columns[1]});ctx->Yield(2);
+        const auto depth=doc.undo->GetUndoDepth();const auto before=p.children(p.root());
+        ctx->MouseMove(source);ctx->MouseDown();ctx->MouseMoveToPos(target);ctx->Yield(3);IM_CHECK(ImGui::GetDragDropPayload()!=nullptr);ctx->MouseUp();ctx->Yield(6);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);pl::Id graph=0;
+        for(auto id:p.children(p.root()))if(std::find(before.begin(),before.end(),id)==before.end())graph=id;
+        IM_CHECK_NE(graph,0u);const auto layer=pl::activeLayer(p,graph);const auto curves=p.children(layer);IM_CHECK_EQ(curves.size(),3u);
+        const std::vector<pl::Id> xs{f->columns[0],x,0};for(std::size_t n=0;n<curves.size();++n)IM_CHECK_EQ(std::get<pl::Plot>(p.object(curves[n]).data).x,xs[n]);
+        f->graph=graph;FocusGraph(ctx,*f);ObjectCapture(ctx,"DRG-01-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"DRG-01-light.png");ImGui::GetStyle()=style;
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(!p.objects().contains(graph));IM_CHECK(doc.undo->Redo());ctx->Yield(3);IM_CHECK(p.children(layer)==curves);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("DRG-02_TargetLayerUndo",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto first=pl::activeLayer(p,f->graph);
+        pl::Layer settings;settings.active=true;settings.frame={.55,.1,.4,.8};const auto beforeLayers=p.children(f->graph);
+        doc.Execute(pl::createLayer(p,f->graph,"Drop target",settings));const auto targetLayer=pl::activeLayer(p,f->graph);
+        auto firstObject=p.object(first);std::get<pl::Layer>(firstObject.data).frame={.05,.1,.4,.8};doc.Execute(p.change("Split frames",{firstObject}));
+        auto windows=Application::Get().GetEditorLayer().GetWindows();if(windows->IsLocked())ctx->MenuClick("//##MainMenuBar/Window/Lock layout");
+        DockDocuments(ctx,*f);ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(5);FocusSheet(ctx,*f);p.selectColumns({f->columns[1]});ctx->Yield(3);
+        auto drag=[&](ImVec2 target) {ctx->MouseMove(Item(ctx,"Drag selection"));ctx->MouseDown();ctx->MouseMoveToPos(target);ctx->Yield(3);ctx->MouseUp();ctx->Yield(5);};
+        const auto& editor=f->session->plotEditors[targetLayer];IM_CHECK(editor.surface.has_value());
+        const auto target=ImVec2((editor.surface->dataMin.x+editor.surface->dataMax.x)*.5f,(editor.surface->dataMin.y+editor.surface->dataMax.y)*.5f);
+        const auto initial=p.children(first);auto depth=doc.undo->GetUndoDepth();drag(target);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);IM_CHECK_EQ(p.children(targetLayer).size(),1u);IM_CHECK(p.children(first)==initial);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(p.children(targetLayer).empty());IM_CHECK(doc.undo->Redo());ctx->Yield(3);
+        FocusGraph(ctx,*f);const auto newLayer=ctx->ItemInfo(Item(ctx,"Drop: New layer")).RectFull.GetCenter();FocusSheet(ctx,*f);depth=doc.undo->GetUndoDepth();
+        const auto layers=p.children(f->graph);drag(newLayer);IM_CHECK_EQ(p.children(f->graph).size(),layers.size()+1);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        FocusGraph(ctx,*f);ObjectCapture(ctx,"DRG-02-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"DRG-02-light.png");ImGui::GetStyle()=style;
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(p.children(f->graph)==layers);IM_CHECK(doc.undo->Redo());ctx->Yield(3);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("DRG-03_RejectForeignProjectUnits",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);pl::Id sourceColumn=f->columns[1];
+        auto windows=Application::Get().GetEditorLayer().GetWindows();if(windows->IsLocked())ctx->MenuClick("//##MainMenuBar/Window/Lock layout");
+        DockDocuments(ctx,*f);ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(5);FocusSheet(ctx,*f);
+        auto rejected=[&](bool foreign) {
+            p.selectColumns({sourceColumn});ctx->Yield(2);const auto before=p.children(layer);const auto depth=doc.undo->GetUndoDepth();const auto revision=p.revision();
+            const auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.surface.has_value());
+            const auto target=ImVec2((editor.surface->dataMin.x+editor.surface->dataMax.x)*.5f,(editor.surface->dataMin.y+editor.surface->dataMax.y)*.5f);
+            ctx->MouseMove(Item(ctx,"Drag selection"));ctx->MouseDown();ctx->MouseMoveToPos(target);ctx->Yield(3);
+            auto* payload=ImGui::GetDragDropPayload();IM_CHECK(payload!=nullptr);
+            if(foreign)static_cast<pl::Id*>(payload->Data)[0]=p.id()+1;
+            ctx->MouseUp();ctx->Yield(5);IM_CHECK(p.children(layer)==before);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);IM_CHECK_EQ(p.revision(),revision);
+            IM_CHECK(f->session->status.find(foreign?"another project":"Y units")!=std::string::npos);
+        };
+        rejected(true);ObjectCapture(ctx,"DRG-03-foreign.png");
+        sourceColumn=doc.AddColumn(f->sheet);doc.SetValues(sourceColumn,std::vector<double>{4,3,2,1});
+        pl::ColumnSettings units;units.column=sourceColumn;units.units="A";doc.Execute(p.worksheetEdit(units));FocusSheet(ctx,*f);rejected(false);
+        ObjectCapture(ctx,"DRG-03-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"DRG-03-light.png");ImGui::GetStyle()=style;IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("COL-03_DropOneUndo",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;
         const auto extra=doc.AddColumn(f->sheet);doc.SetValues(extra,std::vector<double>{3,6,9,12});f->columns.push_back(extra);

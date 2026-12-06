@@ -1,5 +1,6 @@
 #include "TagPanel.hpp"
 #pragma once
+struct ImGuiPayload;
 #include <sst/ui/Plot/Editor.hpp>
 #include <sst/ui/Plot/RangeSelector.hpp>
 #include "Core/JobSystem/JobSystem.hpp"
@@ -169,11 +170,15 @@ namespace SST::Prototypes::PlotLab
             plot::SeriesKind kind=plot::SeriesKind::LineScatter;
             std::vector<plot::ColumnMapping> mappings;
             std::vector<pl::ColumnPairingIssue> issues;
+            std::optional<pl::ColumnDrop> drop;
         };
         std::optional<PendingColumnPlot> pendingColumnPlot;
         pl::Id PlotResolved(pl::Id,const std::vector<pl::Id>&,plot::SeriesKind,pl::Id graph=0,pl::Id layer=0,
                             const std::vector<plot::ColumnMapping>& mappings={});
         void ColumnMappingControls();
+        void ColumnDragSource(pl::Id column=0);
+        void AcceptColumnDrop(const ImGuiPayload&,pl::ColumnDropTarget,pl::Id graph=0,pl::Id layer=0);
+        void ColumnDropButton(const char*,pl::ColumnDropTarget,pl::Id graph=0);
         std::string name, units, longName, formula, comments, parameterName, cellText;
         bool fillDragging=false;
         int cellFocusFrames=0;

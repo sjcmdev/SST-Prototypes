@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     sheet: Sheet
 
 def __getattr__(name):
-    if name in {"ColumnClipboard", "ColumnPasteFields", "ColumnRole", "BatchPreview", "BatchPreviewSeries", "BatchPlotOptions", "BatchPlotInput", "BatchPlotPlan", "BatchPlotStatus", "BatchItemStage", "ReaderStatus", "ReaderPoint", "ReaderReadout", "TagComparison", "TagFilter", "SavedTagView", "FolderItemKind", "FolderItem"}:
+    if name in {"ColumnDrop", "ColumnDropTarget", "ColumnClipboard", "ColumnPasteFields", "ColumnRole", "BatchPreview", "BatchPreviewSeries", "BatchPlotOptions", "BatchPlotInput", "BatchPlotPlan", "BatchPlotStatus", "BatchItemStage", "ReaderStatus", "ReaderPoint", "ReaderReadout", "TagComparison", "TagFilter", "SavedTagView", "FolderItemKind", "FolderItem"}:
         import _sst_plotlab
         return getattr(_sst_plotlab, name)
     if name == "plot":
@@ -32,7 +32,7 @@ from .worksheet import PlotLabError
 
 __all__ = ["export_graph", "project", "books", "sheets", "sheet", "graphs", "plot",
            "Graph", "Layer", "Curve", "Axis", "Legend", "GraphRange", "PlotLabError",
-           "ReaderStatus", "ReaderPoint", "ReaderReadout", "ColumnRole", "ColumnClipboard", "ColumnPasteFields"]
+           "ReaderStatus", "ReaderPoint", "ReaderReadout", "ColumnRole", "ColumnClipboard", "ColumnPasteFields", "ColumnDrop", "ColumnDropTarget"]
 
 
 class WorksheetSession:
@@ -228,6 +228,10 @@ class WorksheetSession:
     def import_recipes(self):
         """Immutable accepted recipe versions, keyed by stable fingerprint."""
         return self._session.import_recipes
+
+    def drop_columns(self, request):
+        """Drop stable column IDs through the same atomic Core command as the GUI."""
+        return self._session.drop_columns(request)
 
     def plot_columns(self, worksheet_id, column_ids, kind=2, graph_id=0,
                      x_column_id=0, y_error_column_id=0, mappings=()):
