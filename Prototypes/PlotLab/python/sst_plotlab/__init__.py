@@ -1,4 +1,4 @@
-﻿"""Headless PlotLab Core commands, worksheet operations and publication export."""
+"""Headless PlotLab Core commands, worksheet operations and publication export."""
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .graphs import Graphs
@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     sheet: Sheet
 
 def __getattr__(name):
-    if name in {"ReaderStatus", "ReaderPoint", "ReaderReadout", "TagComparison", "TagFilter", "SavedTagView", "FolderItemKind", "FolderItem"}:
+    if name in {"BatchPreview", "BatchPreviewSeries", "BatchPlotOptions", "BatchPlotInput", "BatchPlotPlan", "BatchPlotStatus", "BatchItemStage", "ReaderStatus", "ReaderPoint", "ReaderReadout", "TagComparison", "TagFilter", "SavedTagView", "FolderItemKind", "FolderItem"}:
         import _sst_plotlab
         return getattr(_sst_plotlab, name)
     if name == "plot":
@@ -266,6 +266,24 @@ class WorksheetSession:
 
     def save_graph_template(self, graph_id, path):
         return self._session.save_graph_template(graph_id, str(path))
+
+    def template_batch_plan(self, path, inputs, options):
+        return self._session.template_batch_plan(str(path), inputs, options)
+
+    def template_batch_run(self, plan, *, wait=True):
+        return self._session.template_batch_run(plan, wait)
+
+    def template_batch_poll(self):
+        return self._session.template_batch_poll()
+
+    def template_batch_cancel(self):
+        self._session.template_batch_cancel()
+
+    def template_batch_plan_preview(self, plan, item=0):
+        return self._session.template_batch_plan_preview(plan, item)
+
+    def apply_graph_style(self, source_graph_id, graph_ids):
+        return self._session.apply_graph_style(source_graph_id, graph_ids)
 
     def template_batch(self, path, inputs, *, format="png", wait=True, options=None):
         return self._session.template_batch(str(path), inputs, format, wait, options or {})

@@ -110,6 +110,7 @@ std::set<pl::Id> GraphIds(const pl::Project& p) {
 }
 }
 BatchPlotPreview PreviewBatchPlot(const pl::Project& source,const pl::BatchPlotPlan& plan,std::size_t index) {
+    if(plan.sourceProject && (plan.sourceProject!=source.id() || plan.sourceRevision!=source.revision()))throw std::invalid_argument("Template source changed; preflight again");
     auto project=std::shared_ptr<pl::Project>(source.operationSnapshot().release());
     const auto ids=GraphIds(*project);
     pl::applyBatchPlotItem(*project,project->root(),plan,index).apply(*project);
@@ -161,6 +162,7 @@ void PlotWorkflow::StartBatch(pl::BatchPlotPlan plan,std::string format,std::fil
     if(plan.sourceProject && (plan.sourceProject!=doc.project->id() || plan.sourceRevision!=doc.project->revision()))throw std::invalid_argument("Template source changed; preflight again");
     for(const auto& item:plan.items) {
         if(!pl::mapGraphTemplate(*doc.project,item.worksheet,*plan.graphTemplate,item.mapping.columns).valid())throw std::invalid_argument("Template source changed; preflight again");
+        for(const auto& member:item.members)if(!pl::mapGraphTemplate(*doc.project,member.worksheet,*plan.graphTemplate,member.mapping.columns).valid())throw std::invalid_argument("Template member changed; preflight again");
         if(!item.destination.empty() && std::filesystem::exists(item.destination))throw std::invalid_argument("Batch destination appeared after preflight; choose another output");
     }
     batch=std::move(plan);batchFormat=std::move(format);batchPythonRoot=std::move(pythonRoot);owner=doc.project;revision=doc.project->revision();status={};status.running=true;

@@ -1,5 +1,8 @@
 """Typed scientific status edge of the embedded PlotLab module."""
 from typing import Any, Literal, TypedDict
+from enum import Enum
+import numpy as np
+import numpy.typing as npt
 from sst_plotlab.worksheet import Object
 
 class AnalysisStatus:
@@ -32,12 +35,106 @@ class AnalysisFailure(TypedDict):
 
 AnalysisStatusResponse = AnalysisStatusSuccess | AnalysisFailure
 
-class BatchPlotOptions(TypedDict, total=False):
+class BatchPlotLegacyOptions(TypedDict, total=False):
+    group_tag: str
+    order_tag: str
+    export_files: bool
     name_pattern: str
     output_directory: str
     width_mm: float
     height_mm: float
     preflight_only: bool
+
+class BatchPreviewSeries:
+    plot_id: int
+    label: str
+    x: npt.NDArray[np.float64]
+    y: npt.NDArray[np.float64]
+    z: npt.NDArray[np.float64]
+
+class BatchPreview:
+    graph_id: int
+    width_mm: float
+    height_mm: float
+    x_unit: str
+    y_unit: str
+    series: list[BatchPreviewSeries]
+    layers: list[BatchPreview]
+
+class BatchPlotOptions:
+    def __init__(self) -> None: ...
+    group_tag: str
+    order_tag: str
+    name_pattern: str
+    output_directory: str
+    export_files: bool
+    format: str
+    size_mm: tuple[float, float] | None
+
+class BatchPlotInput:
+    def __init__(self) -> None: ...
+    worksheet_id: int
+    destination: str
+    bindings: dict[str, int]
+
+class TemplateIssueCode(Enum):
+    Missing = 0
+    Ambiguous = 1
+    InvalidBinding = 2
+    Collision = 3
+    InvalidDestination = 4
+
+class BatchItemStage(Enum):
+    Pending = 0
+    Creating = 1
+    Exporting = 2
+    Completed = 3
+    Failed = 4
+    Cancelled = 5
+
+class TemplateIssue:
+    code: TemplateIssueCode
+    key: str
+    message: str
+    required: bool
+
+class TemplateMapping:
+    columns: dict[str, int]
+    issues: list[TemplateIssue]
+    valid: bool
+
+class BatchPlotMember:
+    worksheet_id: int
+    mapping: TemplateMapping
+
+class BatchPlotItem:
+    worksheet_id: int
+    graph_name: str
+    group_value: str
+    destination: str
+    mapping: TemplateMapping
+    members: list[BatchPlotMember]
+
+class BatchPlotPlan:
+    items: list[BatchPlotItem]
+    source_project_id: int
+    source_revision: int
+    format: str
+    valid: bool
+
+class BatchPlotStatus:
+    graph_ids: list[int]
+    errors: list[str]
+    running: bool
+    cancelled: bool
+    items: list[BatchItemStatus]
+
+class BatchItemStatus:
+    worksheet_id: int
+    graph_id: int
+    name: str
+    message: str
+    stage: BatchItemStage
 
 class ColumnMapping:
     def __init__(self) -> None: ...
@@ -65,7 +162,12 @@ class WorksheetSession:
     def export_graph(self, graph_id: int, destination: str, settings: dict[str, object], overwrite: bool = False) -> dict[str, object]: ...
     def object_command(self, action: Literal["visibility", "move", "kind", "group", "remove", "rename", "add_layer"], objects: list[Object], layer: Object | None = None, before: Object | None = None, visible: bool = True, kind: str = "", group: str | None = None, name: str = "") -> dict[str, Any]: ...
     def template_batch_preview(self, template_file: str, worksheet_id: int, bindings: dict[str, int] = ..., options: dict[str, float] = ...) -> dict[str, Any]: ...
-    def template_batch(self, template_file: str, inputs: list[dict[str, Any]], format: str = "png", wait: bool = True, options: BatchPlotOptions = ...) -> dict[str, Any]: ...
+    def template_batch_plan(self, template_file: str, inputs: list[BatchPlotInput], options: BatchPlotOptions) -> BatchPlotPlan: ...
+    def template_batch_run(self, plan: BatchPlotPlan, wait: bool = True) -> BatchPlotStatus: ...
+    def template_batch_poll(self) -> BatchPlotStatus: ...
+    def template_batch_plan_preview(self, plan: BatchPlotPlan, item: int = 0) -> BatchPreview: ...
+    def apply_graph_style(self, source_graph_id: int, graph_ids: list[int]) -> None: ...
+    def template_batch(self, template_file: str, inputs: list[dict[str, Any]], format: str = "png", wait: bool = True, options: BatchPlotLegacyOptions = ...) -> dict[str, Any]: ...
     def group_command(self, layer_id: int, request: dict[str, Any]) -> dict[str, Any]: ...
     def analysis_status(self, job_id: int, include_arrays: bool = False) -> AnalysisStatusResponse: ...
     def analysis_wait(self, job_id: int, include_arrays: bool = True) -> AnalysisStatusResponse: ...

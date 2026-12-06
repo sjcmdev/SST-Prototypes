@@ -6,6 +6,7 @@
 #include "Core/Presentation/EditorLayer.hpp"
 #include "PlotLabWorkspace.hpp"
 #include "PlotWorkflow.hpp"
+#include "PlotWorkflowPanel.hpp"
 #include <sst/plotlab/GraphSnapshot.hpp>
 #include <sst/ui/Theme/ScientificPlotPreset.hpp>
 #include <implot.h>
@@ -28,6 +29,12 @@
 
 namespace SST { void SetupApplication(Application&); }
 namespace SST::Prototypes::PlotLab {
+struct BatchPanelTestAccess {
+    static const auto& Plan(const PlotWorkflowPanel& panel){return panel.plan;}
+    static std::size_t Cached(const PlotWorkflowPanel& panel){return panel.batchThumbnails.size();}
+    static std::size_t LastCached(const PlotWorkflowPanel& panel){return panel.batchThumbnails.empty()?0:panel.batchThumbnails.rbegin()->first;}
+    static std::size_t Selected(const PlotWorkflowPanel& panel){return panel.batchSelected.size();}
+};
 struct WorkspaceTestAccess {
     static void AddRange(WorkspacePanel& panel,pl::Id layer,bool fit=true) {panel.AddRange(layer,fit);}
     static Ref<Session> State(WorkspacePanel& panel) { return panel.state; }
@@ -500,6 +507,62 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const bool capturedOk=ctx->CaptureScreenshot();ctx->CaptureArgs->InOutputImageBuf=nullptr;IM_CHECK(capturedOk);
         IM_CHECK(captured.SaveFile("PL_44-temperature-group.png"));
         IM_CHECK(std::any_of(captured.Data,captured.Data+captured.Width*captured.Height,[&](auto pixel){return (pixel&0x00ffffff)==(expected&0x00ffffff);}));
+    });
+    auto batchSetup=[f](ImGuiTestContext* ctx,bool mismatch) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        pl::TagEdit definitions;definitions.target=p.root();definitions.definitions={{"","Device series"},{"","Sweep temperature","K"}};doc.Execute(pl::editTags(p,std::move(definitions)));
+        std::vector<pl::Id> sheets{f->sheet};
+        const int count=mismatch?40:16;
+        for(int i=1;i<count;++i) {
+            pl::Table table;table.names={"X","Y"};table.columns.resize(2);table.columns[0].role=pl::Role::X;table.columns[1].role=pl::Role::Y;
+            table.columns[0].values=std::vector<double>{1,2,3,4};table.columns[1].values=std::vector<double>{2.+i,4.+i,6.+i,8.+i};
+            doc.Execute(pl::importTable(p,p.root(),"Sweep "+std::to_string(i),table));
+            for(const auto& [id,o]:p.objects())if(std::holds_alternative<pl::Worksheet>(o->data) && std::find(sheets.begin(),sheets.end(),id)==sheets.end())sheets.push_back(id);
+        }
+        for(int i=0;i<count;++i) {
+            pl::TagEdit edit;edit.target=sheets[i];
+            pl::MetadataField group;group.name="Device series";group.value=mismatch?std::string("Series ")+std::to_string(i):std::string(i<8?"001":"002");group.status=pl::MetadataStatus::Confirmed;group.manual=true;
+            pl::MetadataField order;order.name="Sweep temperature";order.units="K";order.value=double(370-(i%8)*10);order.status=pl::MetadataStatus::Confirmed;order.manual=true;
+            if(mismatch && i==0)group.value.reset();if(mismatch && i==1)group.status=pl::MetadataStatus::Conflict;if(mismatch && i==2)order.units="quux";
+            edit.fields={group,order};doc.Execute(pl::editTags(p,std::move(edit)));
+        }
+        FocusGraph(ctx,*f);ctx->MenuClick(R"(//##MainMenuBar/Graph/Graph templates \/ batch...)");ctx->Yield(3);ctx->SetRef(UiWindow("Graph templates / batch"));
+        ctx->ItemClick(Item(ctx,"Capture selected graph"));ctx->Yield(2);
+        Choose(ctx,Item(ctx,"###One graph per tag"),"Device series");Choose(ctx,Item(ctx,"###Order curves by tag"),"Sweep temperature");
+        ctx->ItemInputValue(Item(ctx,"###Name pattern"),"{group}");ctx->ItemClick(Item(ctx,"Select matching sheets"));
+        ctx->ItemClick(Item(ctx,"Preflight mapping / destinations"));ctx->Yield(3);ctx->ItemClick(Item(ctx,"###Show thumbnail grid"));ctx->Yield(4);
+        return sheets;
+    };
+    add("BPT-01_GroupByTag",true,[f,batchSetup](ImGuiTestContext* ctx) {
+        const auto sheets=batchSetup(ctx,false);const auto& plan=BatchPanelTestAccess::Plan(*f->session->workflowPanel);
+        IM_CHECK(plan.has_value());IM_CHECK(plan->valid());IM_CHECK_EQ(plan->items.size(),2u);
+        for(const auto& item:plan->items){IM_CHECK_EQ(item.members.size(),8u);IM_CHECK_EQ(pl::tagText(pl::resolveTag(*f->session->document->project,item.members.front().worksheet,"Sweep temperature")),"300");}
+        ctx->ScrollToItemY(Item(ctx,"###Show thumbnail grid"));ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,"001##graph"));ctx->KeyDown(ImGuiKey_LeftCtrl);ctx->ItemClick(Item(ctx,"002##graph"));ctx->KeyUp(ImGuiKey_LeftCtrl);ctx->Yield(2);IM_CHECK_EQ(BatchPanelTestAccess::Selected(*f->session->workflowPanel),2u);
+        ObjectCapture(ctx,"BPT-01-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"BPT-01-light.png");ImGui::GetStyle()=style;
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);IM_CHECK(BatchPanelTestAccess::Cached(*f->session->workflowPanel)<=2u);
+    });
+    add("BPT-02_GridMismatch",true,[f,batchSetup](ImGuiTestContext* ctx) {
+        batchSetup(ctx,true);const auto& plan=BatchPanelTestAccess::Plan(*f->session->workflowPanel);IM_CHECK(plan.has_value());IM_CHECK(!plan->valid());IM_CHECK_EQ(plan->items.size(),40u);
+        IM_CHECK(BatchPanelTestAccess::Cached(*f->session->workflowPanel)<plan->items.size());
+        ctx->ScrollToItemY(Item(ctx,"###Show thumbnail grid"));ctx->Yield(3);ObjectCapture(ctx,"BPT-02-dark.png");
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"BPT-02-light.png");ImGui::GetStyle()=style;
+        GuiTests::RunOnMainThread(ctx,[&]{for(auto* window:GImGui->Windows)if(window->Active && std::string_view(window->Name).find("Batch thumbnail grid")!=std::string_view::npos)ImGui::SetScrollY(window,window->ScrollMax.y);});ctx->Yield(5);
+        IM_CHECK_EQ(BatchPanelTestAccess::LastCached(*f->session->workflowPanel),39u);IM_CHECK(BatchPanelTestAccess::Cached(*f->session->workflowPanel)<10u);
+        ObjectCapture(ctx,"BPT-02-scrolled-dark.png");ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"BPT-02-scrolled-light.png");ImGui::GetStyle()=style;IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("BPT-03_AcceptUndo",true,[f,batchSetup](ImGuiTestContext* ctx) {
+        batchSetup(ctx,false);auto& doc=*f->session->document;auto& p=*doc.project;const auto before=p.objects().size(),depth=doc.undo->GetUndoDepth();
+        ctx->ScrollToItemY(Item(ctx,"Run template batch"));ctx->ItemClick(Item(ctx,"Run template batch"));ctx->Yield(8);
+        const auto graphs=doc.Workflow().PollBatch().graphs;IM_CHECK_EQ(graphs.size(),2u);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+2);
+        auto changed=p.object(f->graph);std::get<pl::Graph>(changed.data).fontSizePt=17;doc.Execute(p.change("Source style",{changed}));
+        Choose(ctx,Item(ctx,"###Style source"),p.object(f->graph).name.c_str());
+        for(int i=0;i<2;++i){const auto parent=ImHashStr("batch-status",0,ImHashData(&i,sizeof(i),ctx->RefWindowID));ctx->ItemClick(ImHashStr("###Select for style",0,parent));}
+        const auto styleDepth=doc.undo->GetUndoDepth();ctx->ScrollToItemY(Item(ctx,"Apply style to selected"));ctx->ItemClick(Item(ctx,"Apply style to selected"));ctx->Yield(3);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),styleDepth+1);for(auto graph:graphs)IM_CHECK_EQ(std::get<pl::Graph>(p.object(graph).data).fontSizePt,17.);
+        ObjectCapture(ctx,"BPT-03-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"BPT-03-light.png");ImGui::GetStyle()=style;
+        IM_CHECK(doc.undo->Undo());IM_CHECK(doc.undo->Undo());IM_CHECK(doc.undo->Undo());IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK_EQ(p.objects().size(),before);
+        IM_CHECK(doc.undo->Redo());IM_CHECK(doc.undo->Redo());ctx->Yield(3);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
     add("PL_40_TemplateBatchControlsAndPublication",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;

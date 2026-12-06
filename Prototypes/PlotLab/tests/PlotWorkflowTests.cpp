@@ -1,4 +1,5 @@
 #include "PlotWorkflow.hpp"
+#include <sst/plotlab/Tags.hpp>
 #include "PlotWorkflowPanel.hpp"
 #include "PlotLabWorkspace.hpp"
 #include <gtest/gtest.h>
@@ -165,7 +166,8 @@ TEST(PlotWorkflow, BatchPreviewDimensionsStatusCancellationAndStaleSource) {
     w.CancelBatch();const auto& cancelled=w.WaitBatch();EXPECT_EQ(cancelled.items[0].stage,BatchItemStage::Completed);EXPECT_EQ(cancelled.items[1].stage,BatchItemStage::Cancelled);EXPECT_EQ(cancelled.graphs.size(),1);
     EXPECT_EQ(std::get<pl::Column>(source->object(columns[1]).data).values,values);EXPECT_EQ(doc.undo->GetUndoDepth(),undo+1);
     w.StartBatch(plan,"svg",{});w.PollBatch();doc.SetValues(columns[1],std::vector<double>{1,2,4});const auto& stale=w.WaitBatch();EXPECT_EQ(stale.items[0].stage,BatchItemStage::Completed);EXPECT_EQ(stale.items[1].stage,BatchItemStage::Failed);EXPECT_FALSE(stale.items[1].message.empty());
-    plan.sourceProject=source->id();plan.sourceRevision=source->revision();doc.SetValues(columns[1],std::vector<double>{1,2,5});EXPECT_THROW(w.StartBatch(plan,"svg",{}),std::invalid_argument);
+    plan.sourceProject=source->id();plan.sourceRevision=source->revision();doc.SetValues(columns[1],std::vector<double>{1,2,5});
+    EXPECT_THROW(w.StartBatch(plan,"svg",{}),std::invalid_argument);
     jobs->Shutdown(true);
 }
 TEST(PlotWorkflow, BatchDestinationAppearingAfterPreflightPreservesExistingFileAndCompletedGraphs) {
@@ -215,4 +217,74 @@ TEST(PlotWorkflow, CapturedBatchPanelRendersLabelsAndDistinctIds) {
     const auto origin=window->DC.CursorStartPos;io.AddMousePosEvent(origin.x+30,origin.y+ImGui::GetFrameHeight()*.5f);frame();io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();
     frame();EXPECT_GT(window->ContentSize.y,height+100);EXPECT_EQ(doc->project->children(sheet),columns);
     jobs->Shutdown(true);ImPlot::DestroyContext();ImGui::DestroyContext();
+}
+
+namespace {
+struct TagBatchFixture {
+    Ref<EventBus> bus=CreateRef<EventBus>();
+    Ref<JobSystem> jobs=CreateRef<JobSystem>(bus,1);
+    Document doc{CreateRef<CommandRegistry>(),CreateRef<UndoStack>(),bus,jobs};
+    std::vector<pl::BatchPlotInput> inputs;
+    std::shared_ptr<const pl::GraphTemplate> graphTemplate;
+    pl::BatchPlotOptions options;
+    pl::Id graph=0;
+    TagBatchFixture() {
+        options.groupTag="Device series";options.orderTag="Sweep temperature";options.exportFiles=false;
+        pl::TagEdit definition;definition.target=doc.project->root();definition.definitions={{"","Device series"},{"","Sweep temperature","K"},{"","Acquisition state"}};
+        doc.Execute(pl::editTags(*doc.project,std::move(definition)));
+        for(int i=0;i<16;++i) {
+            pl::Table table;table.names={"Voltage","Current"};table.columns.resize(2);
+            table.columns[0].role=pl::Role::X;table.columns[0].units="V";table.columns[0].values=std::vector<double>{-1,0,1};
+            table.columns[1].role=pl::Role::Y;table.columns[1].units="A";table.columns[1].values=std::vector<double>{-double(i+1),0,double(i+1)};
+            const auto before=doc.project->children(doc.project->root());doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Run "+std::to_string(i),table));
+            auto books=doc.project->children(doc.project->root());const auto book=*std::find_if(books.begin(),books.end(),[&](auto id){return std::find(before.begin(),before.end(),id)==before.end();});
+            const auto sheet=doc.project->children(book).front();inputs.push_back({sheet});
+            set(sheet,"Device series",std::string(i<8?"001":"002"));set(sheet,"Sweep temperature",double(370-(i%8)*10),"K");set(sheet,"Acquisition state",std::string(i%2?"light":"dark"));
+            if(!graph){const auto cols=doc.project->children(sheet);graph=doc.PlotColumns(sheet,{cols[1]},plot::SeriesKind::Line,0,cols[0]);}
+        }
+        graphTemplate=std::make_shared<const pl::GraphTemplate>(pl::captureGraphTemplate(*doc.project,graph));
+    }
+    void set(pl::Id sheet,const std::string& name,pl::MetadataValue value,const std::string& unit="") {
+        pl::MetadataField field;field.name=name;field.value=std::move(value);field.units=unit;field.status=pl::MetadataStatus::Confirmed;field.manual=true;
+        pl::TagEdit edit;edit.target=sheet;edit.fields={std::move(field)};doc.Execute(pl::editTags(*doc.project,std::move(edit)));
+    }
+    pl::BatchPlotPlan plan(){return pl::planBatchPlots(*doc.project,graphTemplate,inputs,options);}
+    ~TagBatchFixture(){jobs->Shutdown(true);}
+};
+}
+TEST(PlotWorkflow, TagBatchSixteenIVSortPreviewPublishStyleAndUndo) {
+    TagBatchFixture f;auto& p=*f.doc.project;auto plan=f.plan();ASSERT_TRUE(plan.valid());ASSERT_EQ(plan.items.size(),2u);
+    const auto revision=p.revision(),depth=f.doc.undo->GetUndoDepth(),count=p.objects().size();
+    for(const auto& item:plan.items) {ASSERT_EQ(item.members.size(),8u);for(std::size_t i=0;i<8;++i)EXPECT_EQ(pl::tagText(pl::resolveTag(p,item.members[i].worksheet,"Sweep temperature")),std::to_string(300+int(i)*10));}
+    const auto preview=PreviewBatchPlot(p,plan,0);EXPECT_EQ(p.revision(),revision);EXPECT_EQ(p.objects().size(),count);EXPECT_EQ(f.doc.undo->GetUndoDepth(),depth);
+    const auto layer=preview.project->children(preview.graph).front();const auto curves=preview.project->children(layer);ASSERT_EQ(curves.size(),8u);
+    for(std::size_t i=0;i<curves.size();++i){const auto& curve=std::get<pl::Plot>(preview.project->object(curves[i]).data);EXPECT_EQ(curve.worksheet,plan.items[0].members[i].worksheet);EXPECT_EQ(curve.x,p.children(curve.worksheet).front());}
+    f.options.groupTag="Sweep temperature";f.options.orderTag="Device series";const auto byTemperature=f.plan();ASSERT_TRUE(byTemperature.valid());EXPECT_EQ(byTemperature.items.size(),8u);for(const auto& item:byTemperature.items)EXPECT_EQ(item.members.size(),2u);
+    auto& w=f.doc.Workflow();w.StartBatch(plan,"png",{});const auto status=w.WaitBatch();ASSERT_TRUE(status.errors.empty());ASSERT_EQ(status.graphs.size(),2u);EXPECT_EQ(f.doc.undo->GetUndoDepth(),depth+2);
+    auto format=pl::getFormat(p,f.graph);format.layers[0].series[0].lineWidthPt=3.5;f.doc.Execute(pl::pasteFormat(p,format,status.graphs,plot::FormatScope::All));
+    EXPECT_EQ(f.doc.undo->GetUndoDepth(),depth+3);for(auto graph:status.graphs)for(auto curve:p.children(p.children(graph).front()))EXPECT_EQ(p.series(curve).style.lineWidthPt,3.5);
+    ASSERT_TRUE(f.doc.undo->Undo());ASSERT_TRUE(f.doc.undo->Undo());ASSERT_TRUE(f.doc.undo->Undo());EXPECT_EQ(p.objects().size(),count);
+    ASSERT_TRUE(f.doc.undo->Redo());ASSERT_TRUE(f.doc.undo->Redo());ASSERT_TRUE(f.doc.undo->Redo());
+}
+TEST(PlotWorkflow, TagBatchNeedsInputUnitsConflictNamesRenameReorderAndCancelStale) {
+    TagBatchFixture f;auto& p=*f.doc.project;
+    for(std::size_t i=0;i<f.inputs.size();++i)f.set(f.inputs[i].worksheet,"Drive",i%2?1000.:1.,i%2?"mV":"V");
+    EXPECT_EQ(pl::tagDefinition(p,"Drive"),nullptr);f.options.groupTag="Drive";f.options.orderTag.clear();auto equivalent=f.plan();ASSERT_TRUE(equivalent.valid());ASSERT_EQ(equivalent.items.size(),1u);EXPECT_EQ(equivalent.items.front().members.size(),16u);
+    f.set(f.inputs[0].worksheet,"Drive",1.,"A");EXPECT_FALSE(f.plan().valid());f.options.groupTag="Device series";f.options.orderTag="Sweep temperature";
+    f.set(f.inputs[0].worksheet,"Sweep temperature",26.85,"degC");auto plan=f.plan();ASSERT_TRUE(plan.valid());EXPECT_EQ(plan.items[0].members.front().worksheet,f.inputs[0].worksheet);
+    auto id=pl::tagDefinition(p,"Device series")->id;pl::TagEdit rename;rename.target=p.root();rename.rename={{"Device series","Series renamed"}};f.doc.Execute(pl::editTags(p,std::move(rename)));f.options.groupTag=id;
+    auto column=p.children(f.inputs[0].worksheet).back();f.doc.Rename(column,"Renamed current");auto moved=p.object(column),first=p.object(p.children(f.inputs[0].worksheet).front());std::swap(moved.order,first.order);f.doc.Execute(p.change("Reorder current",{moved,first}));
+    plan=f.plan();ASSERT_TRUE(plan.valid());ASSERT_EQ(plan.items.size(),2u);
+    const auto stale=plan;f.doc.Rename(f.inputs[0].worksheet,"Renamed sheet");EXPECT_THROW(PreviewBatchPlot(p,stale,0),std::invalid_argument);
+    EXPECT_THROW(f.doc.Workflow().StartBatch(stale,"png",{}),std::invalid_argument);
+    plan=f.plan();auto& w=f.doc.Workflow();w.StartBatch(plan,"png",{});w.PollBatch();w.CancelBatch();auto cancelled=w.WaitBatch();EXPECT_EQ(cancelled.graphs.size(),1u);EXPECT_EQ(cancelled.items[1].stage,BatchItemStage::Cancelled);
+    plan=f.plan();w.StartBatch(plan,"png",{});w.PollBatch();f.doc.Rename(f.inputs[0].worksheet,"Changed during batch");auto changed=w.WaitBatch();EXPECT_EQ(changed.graphs.size(),1u);EXPECT_EQ(changed.items[1].stage,BatchItemStage::Failed);
+    f.set(f.inputs[0].worksheet,"Sweep temperature",300.,"quux");EXPECT_FALSE(f.plan().valid());f.set(f.inputs[0].worksheet,"Sweep temperature",300.,"K");
+    auto object=p.object(f.inputs[0].worksheet);object.tags.erase(std::remove_if(object.tags.begin(),object.tags.end(),[&](const auto& tag){return tag.definition==id || tag.name=="Series renamed";}),object.tags.end());f.doc.Execute(p.change("Missing tag",{object}));
+    auto missing=f.plan();EXPECT_FALSE(missing.valid());EXPECT_EQ(missing.items.size(),3u);
+    f.set(f.inputs[0].worksheet,"Series renamed",std::string{"001"});object=p.object(f.inputs[0].worksheet);for(auto& tag:object.tags)if(tag.name=="Series renamed")tag.status=pl::MetadataStatus::Conflict;f.doc.Execute(p.change("Conflicting tag",{object}));EXPECT_FALSE(f.plan().valid());
+    f.set(f.inputs[0].worksheet,"Series renamed",std::string{"001"});const auto bad=p.children(f.inputs[1].worksheet).back();object=p.object(bad);std::get<pl::Column>(object.data).units="mA";f.doc.Execute(p.change("Units mismatch",{object}));EXPECT_FALSE(f.plan().valid());
+    object=p.object(bad);std::get<pl::Column>(object.data).units="A";f.doc.Execute(p.change("Restore units",{object}));
+    f.options.exportFiles=true;f.options.outputDirectory=std::filesystem::temp_directory_path();f.options.namePattern="same-name";EXPECT_FALSE(f.plan().valid());
+    f.options.exportFiles=false;f.options.groupTag="Acquisition state";f.options.orderTag=id;plan=f.plan();ASSERT_TRUE(plan.valid());ASSERT_EQ(plan.items.size(),2u);EXPECT_EQ(plan.items[0].members.size(),8u);
 }

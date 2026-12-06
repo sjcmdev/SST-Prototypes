@@ -6,6 +6,8 @@
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <imgui.h>
 #include <numeric>
+#include <sst/plotlab/Tags.hpp>
+#include <sst/plotlab/FolderContents.hpp>
 #include <sst/plotlab/host/ImPlotSnapshotPainter.hpp>
 #include <sst/plotlab/host/PlotExport.hpp>
 
@@ -61,7 +63,8 @@ void PlotWorkflowPanel::Templates() {
     if(!templatesOpen)return;ImGui::SetNextWindowSize({720,760},ImGuiCond_FirstUseEver);
     if(ImGui::Begin("Graph templates / batch",&templatesOpen)) {
         auto& p=*session.document->project;auto& workflow=session.document->Workflow();
-        auto invalidate=[&]{plan.reset();batchPreview.reset();};
+        std::erase_if(batchStyleSelected,[&](auto id){return !p.objects().contains(id);});
+        auto invalidate=[&]{plan.reset();batchPreview.reset();batchThumbnails.clear();batchSelected.clear();};
         if(plan && (planOwner.lock()!=session.document->project || planRevision!=p.revision()))invalidate();
         if(ImGui::Button("Capture selected graph"))Attempt([&]{graphTemplate=std::make_shared<const pl::GraphTemplate>(pl::captureGraphTemplate(p,session.selected));templateBindings.clear();invalidate();});
         if(ImGui::IsItemHovered())ImGui::SetTooltip("Select a graph in Project Explorer, then capture its construction and style without copying data.");
@@ -70,7 +73,7 @@ void PlotWorkflowPanel::Templates() {
             ImGui::Text("Template: %s (v%u)",graphTemplate->name.c_str(),graphTemplate->version());
             if(ImGui::Button("Save template..."))Attempt([&]{if(auto path=SaveFileDialog({"Graph template","plottemplate"},"graph.plottemplate"))pl::saveGraphTemplate(*graphTemplate,path->Native());});
             if(w::Combo("Export format",&batchFormat,"PNG\0JPEG\0SVG\0PDF\0EPS\0"))invalidate();
-            if(w::Text("Name pattern",&batchNamePattern,0,"{book}, {sheet} and any {tag name}. Values come from the source tag resolver; missing or conflicting tags require correction."))invalidate();
+            if(w::Text("Name pattern",&batchNamePattern,0,"{group}, {book}, {sheet} and any {tag name}. Values come from the source tag resolver; missing or conflicting tags require correction."))invalidate();
             if(w::Double("Width [mm]",&batchWidthMm,.5f) | w::Double("Height [mm]",&batchHeightMm,.5f))invalidate();
             if(ImGui::Button("Output directory..."))Attempt([&]{if(auto path=SaveFileDialog({"Choose a filename in output directory","png"},"batch.png")){outputDirectory=path->Native().parent_path();invalidate();}});
             if(!outputDirectory.empty())ImGui::TextWrapped("Output: %s",Path(outputDirectory).Utf8().c_str());
@@ -79,19 +82,42 @@ void PlotWorkflowPanel::Templates() {
                 for(const auto& [id,o]:p.objects())if(std::holds_alternative<pl::Workbook>(o->data)) {ImGui::PushID(static_cast<int>(id));if(ImGui::Selectable(o->name.c_str(),batchBook==id)){batchBook=id;batchSheets.clear();invalidate();}ImGui::PopID();}
                 w::EndCombo();
             }
+            auto tagCombo=[&](const char* label,std::string& key) {
+                const auto* definition=pl::tagDefinition(p,key);
+                const auto caption=key.empty()?"None":definition?definition->name:key;
+                if(w::BeginCombo(label,caption.c_str(),0,"Any resolved worksheet tag, including inherited tags. Missing/conflicting values require input.")) {
+                    if(ImGui::Selectable("None",key.empty())){key.clear();invalidate();}
+                    std::set<std::string> names;for(const auto& [id,o]:p.objects())if(std::holds_alternative<pl::Worksheet>(o->data))for(const auto& name:pl::tagNames(p,id))names.insert(name);
+                    for(const auto& name:names) {const auto* d=pl::tagDefinition(p,name);const auto value=d?d->id:name;if(ImGui::Selectable(name.c_str(),key==value)){if(&key==&batchGroupTag && key.empty()){batchExportFiles=false;if(batchNamePattern=="{book}_{sheet}")batchNamePattern="{group}";}key=value;invalidate();}}
+                    w::EndCombo();
+                }
+            };
+            tagCombo("One graph per tag",batchGroupTag);tagCombo("Order curves by tag",batchOrderTag);
+            if(w::Checkbox("Export files",&batchExportFiles,"Off creates project graphs only. On validates every destination before publication."))invalidate();
+            const auto& savedViews=pl::savedTagViews(p);
+            const auto saved=std::find_if(savedViews.begin(),savedViews.end(),[&](const auto& v){return v.id==batchTagView;});
+            if(w::BeginCombo("Saved tag view",saved==savedViews.end()?"All worksheets":saved->name.c_str())) {
+                if(ImGui::Selectable("All worksheets",!batchTagView)){batchTagView=0;batchSheets.clear();invalidate();}
+                for(const auto& view:savedViews){ImGui::PushID(static_cast<int>(view.id));if(ImGui::Selectable(view.name.c_str(),batchTagView==view.id)){batchTagView=view.id;batchSheets.clear();invalidate();}ImGui::PopID();}w::EndCombo();
+            }
+            std::set<pl::Id> viewMatches;
+            if(saved!=savedViews.end()){const auto matches=pl::filterTags(p,saved->filter);for(auto id:matches)if(pl::inFolder(p,id,saved->folder))viewMatches.insert(id);}
             if(w::Text("Metadata key",&batchMetadataKey) | w::Text("Metadata value",&batchMetadataValue,0,"Exact value; leave the key empty to show all worksheets.")){batchSheets.clear();invalidate();}
             std::vector<pl::Id> available;
             for(const auto& [id,o]:p.objects())if(std::holds_alternative<pl::Worksheet>(o->data) && (!batchBook || o->parent==batchBook)) {
-                bool matches=true;
-                if(!batchMetadataKey.empty())try {matches=pl::batchPlotMetadata(p,id,batchMetadataKey)==std::optional<std::string>{batchMetadataValue};}
+                bool matches=saved==savedViews.end() || viewMatches.contains(id);
+                if(!batchMetadataKey.empty())try {matches=matches && pl::batchPlotMetadata(p,id,batchMetadataKey)==std::optional<std::string>{batchMetadataValue};}
                 catch(const std::exception& e){matches=false;ImGui::TextWrapped("%s",e.what());}
                 if(matches)available.push_back(id);
             }
             if(ImGui::Button("Select matching sheets")){batchSheets.insert(available.begin(),available.end());invalidate();}
             ImGui::SameLine();if(ImGui::Button("Clear sheets")){batchSheets.clear();invalidate();}
             ImGui::Text("Selected sheets: %zu",batchSheets.size());
+            if(ImGui::TreeNode("Input worksheets")) {
             for(auto id:available) {ImGui::PushID(static_cast<int>(id));bool selected=batchSheets.contains(id);const auto caption=p.object(p.object(id).parent).name+" / "+p.object(id).name;
                 if(w::Checkbox(caption.c_str(),&selected,"Select this stable worksheet as a template batch input.")){if(selected)batchSheets.insert(id);else batchSheets.erase(id);invalidate();}ImGui::PopID();}
+            ImGui::TreePop();}
+            if(ImGui::TreeNode("Column mappings")) {
             for(auto sheet:batchSheets)if(p.objects().contains(sheet)) {
                 ImGui::PushID(static_cast<int>(sheet));ImGui::Text("Mapping: %s",p.object(sheet).name.c_str());
                 for(const auto& ref:graphTemplate->columns) {ImGui::PushID(ref.key.c_str());auto& id=templateBindings[sheet][ref.key];const auto caption=p.objects().contains(id)?p.object(id).name:"Automatic by Long Name / role / units";
@@ -101,16 +127,22 @@ void PlotWorkflowPanel::Templates() {
                     ImGui::PopID();
                 }ImGui::PopID();
             }
+            ImGui::TreePop();}
             if(ImGui::Button("Preflight mapping / destinations"))Attempt([&]{
                 invalidate();static const char* formats[]={"png","jpg","svg","pdf","eps"};std::vector<pl::BatchPlotInput> inputs;
-                if(batchNamePattern.empty())throw std::invalid_argument("Enter a batch name pattern");
+                if(batchNamePattern.empty() && batchGroupTag.empty())throw std::invalid_argument("Enter a batch name pattern");
                 for(auto sheet:batchSheets) {std::map<std::string,pl::Id> overrides;for(const auto& [key,id]:templateBindings[sheet])if(id)overrides.emplace(key,id);inputs.push_back({sheet,{},std::move(overrides)});}
-                pl::BatchPlotOptions options;options.namePattern=batchNamePattern;options.outputDirectory=outputDirectory;options.format=formats[batchFormat];options.sizeMm=std::array<double,2>{batchWidthMm,batchHeightMm};
+                pl::BatchPlotOptions options;options.namePattern=batchNamePattern;options.groupTag=batchGroupTag;options.orderTag=batchOrderTag;options.exportFiles=batchExportFiles;options.outputDirectory=outputDirectory;options.format=formats[batchFormat];options.sizeMm=std::array<double,2>{batchWidthMm,batchHeightMm};
                 plan=pl::planBatchPlots(p,graphTemplate,inputs,options);planRevision=p.revision();planOwner=session.document->project;
             });
             const auto& status=workflow.PollBatch();
             if(plan) {
-                for(std::size_t i=0;i<plan->items.size();++i) {const auto& item=plan->items[i];ImGui::PushID(static_cast<int>(i));
+                ImGui::Text("Graphs: %zu | %s",plan->items.size(),plan->valid()?"Ready":"Needs input");
+                if(w::Checkbox("Show thumbnail grid",&batchGrid,"Creates thumbnails only for visible cards; selecting cards limits publication to those graphs."))batchThumbnails.clear();
+                if(batchGrid)ThumbnailGrid();
+                if(ImGui::Button("Select all graphs")){for(std::size_t i=0;i<plan->items.size();++i)batchSelected.insert(i);}
+                ImGui::SameLine();if(ImGui::Button("Clear graph selection"))batchSelected.clear();
+                if(!batchGrid)for(std::size_t i=0;i<plan->items.size();++i) {const auto& item=plan->items[i];ImGui::PushID(static_cast<int>(i));
                     ImGui::Text("%s -> %s",item.graphName.c_str(),Path(item.destination.filename()).Utf8().c_str());
                     for(const auto& [key,id]:item.mapping.columns)ImGui::Text("  %s = %llu",key.c_str(),static_cast<unsigned long long>(id));
                     for(const auto& issue:item.mapping.issues)ImGui::TextWrapped("%s",issue.message.c_str());
@@ -123,22 +155,35 @@ void PlotWorkflowPanel::Templates() {
                         batchPreview=std::make_shared<const PlotGeometry::Geometry>(PlotGeometry::Build(*snapshot,int(paper.size.x),int(paper.size.y),paper.metrics.Dpi(),nullptr,true,PlotGeometry::All,&batchPreviewFont));batchPreviewItem=i;
                     });ImGui::EndDisabled();
                     if(batchPreview && batchPreviewItem==i) {
-                        PlotGeometry::ImPlotCanvas canvas{*ImGui::GetWindowDrawList(),ImGui::GetCursorScreenPos(),batchPreviewFontPx,PlotGeometry::SceneFont(batchPreviewFont,batchPreviewFontPx),batchPreviewPixelsPerPoint};
+                        const auto paper=ImGui::GetCursorScreenPos();ImGui::GetWindowDrawList()->AddRectFilled(paper,{paper.x+batchPreviewSize.x,paper.y+batchPreviewSize.y},IM_COL32_WHITE);
+                        PlotGeometry::ImPlotCanvas canvas{*ImGui::GetWindowDrawList(),paper,batchPreviewFontPx,PlotGeometry::SceneFont(batchPreviewFont,batchPreviewFontPx),batchPreviewPixelsPerPoint};
                         PlotGeometry::Paint(*batchPreview,canvas);ImGui::Dummy(batchPreviewSize);
                     }
                     ImGui::PopID();
                 }
-                ImGui::BeginDisabled(!plan->valid() || status.running);
-                if(ImGui::Button("Run template batch"))Attempt([&]{static const char* formats[]={"png","jpg","svg","pdf","eps"};workflow.StartBatch(*plan,formats[batchFormat],session.pythonRoot);});ImGui::EndDisabled();
+                const bool ready=batchSelected.empty()?plan->valid():std::all_of(batchSelected.begin(),batchSelected.end(),[&](auto i){return plan->items.at(i).mapping.valid();});
+                ImGui::BeginDisabled(!ready || status.running);
+                if(ImGui::Button("Run template batch"))Attempt([&]{static const char* formats[]={"png","jpg","svg","pdf","eps"};auto selected=*plan;if(!batchSelected.empty()){selected.items.clear();for(auto i:batchSelected)selected.items.push_back(plan->items.at(i));}workflow.StartBatch(std::move(selected),formats[batchFormat],session.pythonRoot);batchStyleSelected.clear();});ImGui::EndDisabled();
                 if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Resolve required mappings and output collisions; wait for the current batch to finish.");
             }
             ImGui::BeginDisabled(!status.running);if(ImGui::Button("Cancel batch"))workflow.CancelBatch();ImGui::EndDisabled();
             static const char* stages[]={"Pending","Creating graph","Exporting","Completed","Failed","Cancelled"};
             for(std::size_t i=0;i<status.items.size();++i) {const auto& item=status.items[i];ImGui::PushID(static_cast<int>(i));ImGui::PushID("batch-status");
                 ImGui::Text("%s: %s",item.name.c_str(),stages[static_cast<int>(item.stage)]);
+                if(item.graph && p.objects().contains(item.graph)){ImGui::SameLine();if(ImGui::SmallButton("Show graph"))session.Show(item.graph);}
                 if(!item.message.empty())ImGui::TextWrapped("%s",item.message.c_str());
-                if(item.graph && p.objects().contains(item.graph) && ImGui::SmallButton("Show graph"))session.Show(item.graph);
+                if(item.graph && p.objects().contains(item.graph)) {
+                    bool selected=batchStyleSelected.contains(item.graph);if(w::Checkbox("Select for style",&selected)){if(selected)batchStyleSelected.insert(item.graph);else batchStyleSelected.erase(item.graph);}
+                }
                 ImGui::PopID();ImGui::PopID();
+            }
+            if(!status.graphs.empty()) {
+                if(w::BeginCombo("Style source",p.objects().contains(batchStyleSource)?p.object(batchStyleSource).name.c_str():"Choose a graph")) {
+                    for(const auto& [id,o]:p.objects())if(std::holds_alternative<pl::Graph>(o->data)){ImGui::PushID(static_cast<int>(id));if(ImGui::Selectable(o->name.c_str(),batchStyleSource==id))batchStyleSource=id;ImGui::PopID();}w::EndCombo();
+                }
+                ImGui::BeginDisabled(status.running || !p.objects().contains(batchStyleSource) || batchStyleSelected.empty());
+                if(ImGui::Button("Apply style to selected"))Attempt([&]{session.document->Execute(pl::pasteFormat(p,pl::getFormat(p,batchStyleSource),{batchStyleSelected.begin(),batchStyleSelected.end()},plot::FormatScope::All));for(auto id:batchStyleSelected)session.views[id].dataChanged=true;});
+                ImGui::EndDisabled();if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Choose a source graph and completed graphs above. Applies format once, as one Undo step.");
             }
             for(const auto& error:status.errors)ImGui::TextWrapped("%s",error.c_str());
         }
@@ -165,6 +210,43 @@ void PlotWorkflowPanel::Data() {
             });
         }ImGui::TextWrapped("%s",message.c_str());
     }ImGui::End();
+}
+void PlotWorkflowPanel::ThumbnailGrid() {
+    const auto& p=*session.document->project;
+    const int columns=std::max(1,int(ImGui::GetContentRegionAvail().x/300));
+    const float width=ImGui::GetContentRegionAvail().x/columns,rowHeight=245;
+    std::set<std::size_t> visible;
+    if(ImGui::BeginChild("Batch thumbnail grid",{0,330},ImGuiChildFlags_Borders)) {
+        ImGuiListClipper clipper;clipper.Begin(int((plan->items.size()+columns-1)/columns),rowHeight);
+        while(clipper.Step())for(int row=clipper.DisplayStart;row<clipper.DisplayEnd;++row) {
+            const auto origin=ImGui::GetCursorPos();
+            for(int col=0;col<columns;++col) {
+                const auto i=std::size_t(row*columns+col);if(i>=plan->items.size())break;
+                visible.insert(i);const auto& item=plan->items[i];ImGui::PushID(static_cast<int>(i));ImGui::SetCursorPos({origin.x+col*width,origin.y});const auto card=ImGui::GetCursorScreenPos();ImGui::PushClipRect(card,{card.x+width-8,card.y+rowHeight-6},true);ImGui::BeginGroup();
+                const auto label=item.graphName+"##graph";
+                if(ImGui::Selectable(label.c_str(),batchSelected.contains(i),0,{width-12,ImGui::GetFrameHeight()})) {if(!ImGui::GetIO().KeyCtrl)batchSelected.clear();if(!batchSelected.erase(i))batchSelected.insert(i);}
+                ImGui::Text("%zu input(s) | %s",item.members.empty()?1:item.members.size(),item.mapping.valid()?"Ready":"Needs input");
+                if(!item.mapping.valid()) {ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+width-16);ImGui::TextWrapped("%s",item.mapping.issues.front().message.c_str());ImGui::PopTextWrapPos();}
+                else {
+                    if(!batchThumbnails.contains(i))Attempt([&]{
+                        const auto preview=PreviewBatchPlot(p,*plan,i);const auto snapshot=PublicationSnapshot(*preview.project,preview.graph);
+                        const auto paper=plot::PublicationPreview(snapshot->widthMm,snapshot->heightMm,{width-20,180});Thumbnail thumbnail;thumbnail.size=paper.size;
+                        thumbnail.font=ResolvePlotFontAsset(snapshot->fontFamily,snapshot->fontFile,snapshot->fontWeight,snapshot->fontFaceIndex);
+                        thumbnail.fontPx=paper.metrics.ToPixels(float(snapshot->fontSizePt));thumbnail.pixelsPerPoint=paper.metrics.Dpi()/72;
+                        thumbnail.geometry=std::make_shared<const PlotGeometry::Geometry>(PlotGeometry::Build(*snapshot,int(paper.size.x),int(paper.size.y),paper.metrics.Dpi(),nullptr,true,PlotGeometry::All,&thumbnail.font));
+                        batchThumbnails.emplace(i,std::move(thumbnail));
+                    });
+                    if(const auto found=batchThumbnails.find(i);found!=batchThumbnails.end()) {
+                        const auto& t=found->second;const auto paper=ImGui::GetCursorScreenPos();ImGui::GetWindowDrawList()->AddRectFilled(paper,{paper.x+t.size.x,paper.y+t.size.y},IM_COL32_WHITE);PlotGeometry::ImPlotCanvas canvas{*ImGui::GetWindowDrawList(),paper,t.fontPx,PlotGeometry::SceneFont(t.font,t.fontPx),t.pixelsPerPoint};
+                        PlotGeometry::Paint(*t.geometry,canvas);ImGui::Dummy(t.size);
+                    }
+                }
+                ImGui::EndGroup();ImGui::PopClipRect();ImGui::PopID();
+            }
+            ImGui::SetCursorPos({origin.x,origin.y+rowHeight});ImGui::Dummy({1,0});
+        }
+    }ImGui::EndChild();
+    std::erase_if(batchThumbnails,[&](const auto& pair){return !visible.contains(pair.first);});
 }
 void PlotWorkflowPanel::Image() {
     if(!imageOpen)return;ImGui::SetNextWindowSize({620,540},ImGuiCond_FirstUseEver);

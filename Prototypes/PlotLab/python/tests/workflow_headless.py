@@ -181,3 +181,47 @@ assert [p.read_bytes() for p in paths]==original
 json.dumps(fitted,allow_nan=False)
 (root/'evidence.json').write_text(json.dumps(dict(fit=item,batch=batch,image=image),indent=2))
 print('plotint1 native workflow passed',flush=True)
+
+# Typed plan uses the same native grouping and mapping as the GUI, without text transfer.
+from sst_plotlab import BatchPlotOptions, BatchPlotInput
+settings=BatchPlotOptions();settings.group_tag='Acquisition family';settings.order_tag='Thermal reading';settings.export_files=True;settings.format='svg';settings.output_directory=str(root);settings.name_pattern='typed-{group}'
+s._session.tag_define('Acquisition family');s._session.tag_define('Thermal reading',unit='K')
+for i,sheet_id in enumerate(sheets):
+    s._session.tag_set(sheet_id,'Acquisition family','001')
+    s._session.tag_set(sheet_id,'Thermal reading',310.-i*10,unit='K')
+native_inputs=[]
+for sheet_id in sheets:
+    item=BatchPlotInput();item.worksheet_id=sheet_id;native_inputs.append(item)
+grid_plan=s.template_batch_plan(semantic,native_inputs,settings)
+assert not grid_plan.valid and 'one grid' in grid_plan.items[0].mapping.issues[0].message
+line=s.plot_columns(sheets[0],[columns['Y']],kind=0,x_column_id=columns['Row'])
+assert line['ok'],line
+typed_graph=line['graph_id'];typed_template=root/'typed-line.plottemplate'
+assert s.save_graph_template(typed_graph,typed_template)['ok']
+plan=s.template_batch_plan(typed_template,native_inputs,settings)
+assert plan.valid and len(plan.items)==1 and len(plan.items[0].members)==2
+assert plan.items[0].members[0].worksheet_id==sheets[1]
+assert plan.format=='svg' and Path(plan.items[0].destination).suffix=='.svg'
+depth=s._session.undo_depth
+preview=s.template_batch_plan_preview(plan)
+assert len(preview.series)==2
+retained=preview.series[0].x
+assert isinstance(retained,np.ndarray) and not retained.flags.writeable
+assert np.shares_memory(retained,preview.series[0].x)
+expected=retained.copy();del preview
+np.testing.assert_array_equal(retained,expected)
+assert s._session.undo_depth==depth
+published=s.template_batch_run(plan)
+assert not published.running and not published.errors and len(published.graph_ids)==1,published.errors
+assert s._session.undo_depth==depth+1
+assert Path(plan.items[0].destination).is_file()
+s.apply_graph_style(typed_graph,published.graph_ids)
+assert s._session.undo_depth==depth+2
+s._session.undo();s._session.undo()
+try:
+    s.template_batch_run(plan)
+except ValueError:
+    pass
+else:
+    raise AssertionError('stale typed plan was accepted')
+print('plbatchtag1 typed plan passed')

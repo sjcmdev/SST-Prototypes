@@ -15,6 +15,7 @@ public:
     void OpenImage() {imageOpen=true;}
     void Render();
 private:
+    friend struct BatchPanelTestAccess;
     Session& session;
     int frame=-1;
     std::uint64_t analysisRevision=0;
@@ -30,7 +31,19 @@ private:
     std::shared_ptr<const pl::GraphTemplate> graphTemplate;
     std::optional<pl::BatchPlotPlan> plan;
     std::filesystem::path outputDirectory;
-    pl::Id batchBook=0;
+    pl::Id batchBook=0, batchTagView=0, batchStyleSource=0;
+    std::string batchGroupTag,batchOrderTag;
+    bool batchExportFiles=true,batchGrid=false;
+    std::set<std::size_t> batchSelected;
+    std::set<pl::Id> batchStyleSelected;
+    struct Thumbnail {
+        std::shared_ptr<const PlotGeometry::Geometry> geometry;
+        plot::FontAsset font;
+        ImVec2 size;
+        float fontPx=10,pixelsPerPoint=1;
+    };
+    std::map<std::size_t,Thumbnail> batchThumbnails;
+    void ThumbnailGrid();
     std::string batchMetadataKey,batchMetadataValue,batchNamePattern="{book}_{sheet}";
     double batchWidthMm=160,batchHeightMm=100;
     std::shared_ptr<const PlotGeometry::Geometry> batchPreview;

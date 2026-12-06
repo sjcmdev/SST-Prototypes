@@ -7,6 +7,7 @@
 #include <sst/plotlab/host/PlotEditingPython.hpp>
 #if DS_PYTHON_CAPI_AVAILABLE
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/map.h>
@@ -196,6 +197,49 @@ pl::UserAnalysisModel LoadUserAnalysisModel(Document& doc,const std::filesystem:
     }catch(const nb::python_error& e){throw std::runtime_error(e.what());}
 }
 void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
+    nb::class_<pl::SnapshotSeries>(module,"BatchPreviewSeries")
+        .def_ro("plot_id",&pl::SnapshotSeries::plot).def_ro("label",&pl::SnapshotSeries::label)
+        .def_prop_ro("x",[](nb::handle owner){const auto& values=nb::cast<const pl::SnapshotSeries&>(owner).x;return nb::ndarray<nb::numpy,const double>(values.data(),{values.size()},owner);})
+        .def_prop_ro("y",[](nb::handle owner){const auto& values=nb::cast<const pl::SnapshotSeries&>(owner).y;return nb::ndarray<nb::numpy,const double>(values.data(),{values.size()},owner);})
+        .def_prop_ro("z",[](nb::handle owner){const auto& values=nb::cast<const pl::SnapshotSeries&>(owner).z;return nb::ndarray<nb::numpy,const double>(values.data(),{values.size()},owner);});
+    nb::class_<pl::GraphSnapshot>(module,"BatchPreview")
+        .def_ro("graph_id",&pl::GraphSnapshot::graph).def_ro("width_mm",&pl::GraphSnapshot::widthMm).def_ro("height_mm",&pl::GraphSnapshot::heightMm)
+        .def_prop_ro("x_unit",[](const pl::GraphSnapshot& s){return s.spec.x.unit;}).def_prop_ro("y_unit",[](const pl::GraphSnapshot& s){return s.spec.y.unit;})
+        .def_prop_ro("series",[](nb::handle owner){nb::list out;for(const auto& series:nb::cast<const pl::GraphSnapshot&>(owner).series)out.append(nb::cast(&series,nb::rv_policy::reference_internal,owner));return out;})
+        .def_prop_ro("layers",[](const pl::GraphSnapshot& s){return s.layers;});
+    nb::enum_<pl::TemplateIssueCode>(module,"TemplateIssueCode")
+        .value("Missing",pl::TemplateIssueCode::Missing).value("Ambiguous",pl::TemplateIssueCode::Ambiguous)
+        .value("InvalidBinding",pl::TemplateIssueCode::InvalidBinding).value("Collision",pl::TemplateIssueCode::Collision).value("InvalidDestination",pl::TemplateIssueCode::InvalidDestination);
+    nb::class_<pl::TemplateIssue>(module,"TemplateIssue").def_ro("code",&pl::TemplateIssue::code).def_ro("key",&pl::TemplateIssue::key).def_ro("message",&pl::TemplateIssue::message).def_ro("required",&pl::TemplateIssue::required);
+    nb::class_<pl::TemplateMapping>(module,"TemplateMapping").def_ro("columns",&pl::TemplateMapping::columns).def_ro("issues",&pl::TemplateMapping::issues).def_prop_ro("valid",&pl::TemplateMapping::valid);
+    nb::class_<pl::BatchPlotOptions>(module,"BatchPlotOptions").def(nb::init<>())
+        .def_rw("group_tag",&pl::BatchPlotOptions::groupTag).def_rw("order_tag",&pl::BatchPlotOptions::orderTag)
+        .def_rw("export_files",&pl::BatchPlotOptions::exportFiles).def_rw("name_pattern",&pl::BatchPlotOptions::namePattern)
+        .def_rw("format",&pl::BatchPlotOptions::format).def_rw("size_mm",&pl::BatchPlotOptions::sizeMm)
+        .def_prop_rw("output_directory",[](const pl::BatchPlotOptions& o){return Path(o.outputDirectory).Utf8();},[](pl::BatchPlotOptions& o,const std::string& path){o.outputDirectory=std::filesystem::u8path(path);});
+    nb::class_<pl::BatchPlotInput>(module,"BatchPlotInput").def(nb::init<>()).def_rw("worksheet_id",&pl::BatchPlotInput::worksheet).def_rw("bindings",&pl::BatchPlotInput::bindings)
+        .def_prop_rw("destination",[](const pl::BatchPlotInput& i){return Path(i.destination).Utf8();},[](pl::BatchPlotInput& i,const std::string& path){i.destination=std::filesystem::u8path(path);});
+    nb::class_<pl::BatchPlotMember>(module,"BatchPlotMember").def_ro("worksheet_id",&pl::BatchPlotMember::worksheet).def_ro("mapping",&pl::BatchPlotMember::mapping);
+    nb::class_<pl::BatchPlotItem>(module,"BatchPlotItem").def_ro("worksheet_id",&pl::BatchPlotItem::worksheet).def_ro("graph_name",&pl::BatchPlotItem::graphName)
+        .def_ro("group_value",&pl::BatchPlotItem::groupValue).def_ro("mapping",&pl::BatchPlotItem::mapping).def_ro("members",&pl::BatchPlotItem::members)
+        .def_prop_ro("destination",[](const pl::BatchPlotItem& i){return Path(i.destination).Utf8();});
+    nb::class_<pl::BatchPlotPlan>(module,"BatchPlotPlan").def_ro("items",&pl::BatchPlotPlan::items).def_ro("source_project_id",&pl::BatchPlotPlan::sourceProject)
+        .def_ro("format",&pl::BatchPlotPlan::format).def_ro("source_revision",&pl::BatchPlotPlan::sourceRevision).def_prop_ro("valid",&pl::BatchPlotPlan::valid);
+    nb::enum_<BatchItemStage>(module,"BatchItemStage").value("Pending",BatchItemStage::Pending).value("Creating",BatchItemStage::Creating).value("Exporting",BatchItemStage::Exporting)
+        .value("Completed",BatchItemStage::Completed).value("Failed",BatchItemStage::Failed).value("Cancelled",BatchItemStage::Cancelled);
+    nb::class_<BatchItemStatus>(module,"BatchItemStatus").def_ro("worksheet_id",&BatchItemStatus::worksheet).def_ro("graph_id",&BatchItemStatus::graph)
+        .def_ro("name",&BatchItemStatus::name).def_ro("message",&BatchItemStatus::message).def_ro("stage",&BatchItemStatus::stage);
+    nb::class_<BatchPlotStatus>(module,"BatchPlotStatus").def_ro("running",&BatchPlotStatus::running).def_ro("cancelled",&BatchPlotStatus::cancelled)
+        .def_ro("graph_ids",&BatchPlotStatus::graphs).def_ro("errors",&BatchPlotStatus::errors).def_ro("items",&BatchPlotStatus::items);
+    cls.def("template_batch_plan",[](Document& d,const std::string& file,const std::vector<pl::BatchPlotInput>& inputs,const pl::BatchPlotOptions& options){
+        return pl::planBatchPlots(*d.project,std::make_shared<const pl::GraphTemplate>(pl::loadGraphTemplate(std::filesystem::u8path(file))),inputs,options);
+    },nb::arg("template_file"),nb::arg("inputs"),nb::arg("options"))
+    .def("template_batch_run",[](Document& d,const pl::BatchPlotPlan& plan,bool wait){
+        auto& workflow=d.Workflow();workflow.StartBatch(plan,plan.format,SST_PLOTLAB_PYTHON_ROOT);if(wait){nb::gil_scoped_release release;workflow.WaitBatch();}return workflow.PollBatch();
+    },nb::arg("plan"),nb::arg("wait")=true)
+    .def("template_batch_poll",[](Document& d){return d.Workflow().PollBatch();})
+    .def("template_batch_plan_preview",[](Document& d,const pl::BatchPlotPlan& plan,std::size_t item){const auto preview=PreviewBatchPlot(*d.project,plan,item);return PublicationSnapshot(*preview.project,preview.graph);},nb::arg("plan"),nb::arg("item")=0)
+    .def("apply_graph_style",[](Document& d,pl::Id source,const std::vector<pl::Id>& graphs){d.Execute(pl::pasteFormat(*d.project,pl::getFormat(*d.project,source),graphs,plot::FormatScope::All));});
     nb::class_<PythonAnalysisStatus>(module,"AnalysisStatus")
         .def_ro("job_id",&PythonAnalysisStatus::job_id)
         .def_ro("progress_fraction",&PythonAnalysisStatus::progress_fraction)
@@ -262,8 +306,9 @@ void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
     });})
     .def("save_graph_template",[](Document& d,pl::Id graph,const std::string& file){return Respond([&]()->nb::object {pl::saveGraphTemplate(pl::captureGraphTemplate(*d.project,graph),std::filesystem::u8path(file));return nb::dict();});})
     .def("template_batch",[](Document& d,const std::string& file,nb::list inputs,const std::string& format,bool wait,nb::dict options){return Respond([&]()->nb::object {
-        Keys(options,{"name_pattern","output_directory","width_mm","height_mm","preflight_only"});
+        Keys(options,{"name_pattern","output_directory","width_mm","height_mm","preflight_only","group_tag","order_tag","export_files"});
         pl::BatchPlotOptions settings;settings.namePattern=Field<std::string>(options,"name_pattern","");settings.outputDirectory=std::filesystem::u8path(Field<std::string>(options,"output_directory",""));settings.format=format;
+        settings.groupTag=Field<std::string>(options,"group_tag","");settings.orderTag=Field<std::string>(options,"order_tag","");settings.exportFiles=Field<bool>(options,"export_files",true);
         if(options.contains("width_mm")!=options.contains("height_mm"))throw std::invalid_argument("Specify both width_mm and height_mm");
         if(options.contains("width_mm"))settings.sizeMm=std::array<double,2>{nb::cast<double>(options["width_mm"]),nb::cast<double>(options["height_mm"])};
         auto t=std::make_shared<const pl::GraphTemplate>(pl::loadGraphTemplate(std::filesystem::u8path(file)));std::vector<pl::BatchPlotInput> batch;
