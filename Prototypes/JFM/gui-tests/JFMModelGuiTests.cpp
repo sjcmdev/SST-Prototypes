@@ -233,9 +233,10 @@ void RegisterJFMModelTests(ImGuiTestEngine* engine,Application& app,Ref<JFMUserS
             IM_CHECK(!s.result->fit.fallbackReason.empty());
             IM_CHECK_EQ(s.result->fit.fallbackReason,compilation.reason);
         }
-        GuiTests::RunOnMainThread(ctx,[]{ImGui::LogToBuffer();});ctx->Yield(2);
-        std::string rendered;
-        GuiTests::RunOnMainThread(ctx,[&]{rendered=GImGui->LogBuffer.c_str();ImGui::LogFinish();});
+        // GuiFunc runs after NewFrame; TestFunc resumes before EndFrame closes the implicit window.
+        ctx->Test->GuiFunc=[](ImGuiTestContext*){ImGui::LogToBuffer();};ctx->Yield();
+        const std::string rendered=GImGui->LogBuffer.c_str();
+        ImGui::LogFinish();ctx->Test->GuiFunc=nullptr;
         IM_CHECK(rendered.find("Backend: "+s.result->fit.backend)!=std::string::npos);
         if(!compilation.kernel)IM_CHECK(rendered.find("Backend reason: "+s.result->fit.fallbackReason)!=std::string::npos);
         GuiTests::RunOnMainThread(ctx,[&]{auto draft=*s.draft;draft.layout.push_back({NodeId(1),15,25});IM_CHECK(f->docs->Edit({f->project,draft}).HasValue());});
