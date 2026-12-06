@@ -3,20 +3,15 @@
 #include <sst/plotlab/Analysis.hpp>
 
 namespace SST::Prototypes::PlotLab {
-struct AnalysisSource {
-    std::shared_ptr<const pl::Object> worksheet, x, y, sigma;
-    std::vector<unsigned char> excluded;
-    pl::Id project=0;
-    std::uint64_t revision=0;
-    pl::AnalysisInput View() const;
-};
-AnalysisSource CaptureAnalysisSource(const pl::Project&,const pl::AnalysisRecipe&);
+using AnalysisSource = pl::AnalysisSource;
+inline AnalysisSource CaptureAnalysisSource(const pl::Project& p,const pl::AnalysisRecipe& r) {return pl::captureAnalysisSource(p,r);}
 struct AnalysisJobItem {std::string id;pl::AnalysisRecipe recipe;AnalysisSource source;};
 struct AnalysisJobResult {
     std::vector<pl::AnalysisBatchResult> items;
     std::vector<pl::AnalysisRecipe> recipes;
     pl::Id project=0;
     std::uint64_t revision=0;
+    std::map<pl::Id,pl::InputRevision> inputRevisions;
     std::size_t snapshotNumericCopiedBytes=0, maskCopiedBytes=0;
     double elapsedMs=0;
 };

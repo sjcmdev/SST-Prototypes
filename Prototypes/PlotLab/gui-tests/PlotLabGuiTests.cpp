@@ -280,6 +280,37 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         };
     };
 
+
+    add("DEP-01_ChainCycle",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        pl::AnalysisRecipe recipe;recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::Differentiate;
+        const auto output=doc.Derive(recipe);auto node=std::get<pl::Column>(p.object(output).data).producer;
+        auto second=node->recipe;second.id.clear();second.worksheet=p.object(output).parent;second.yColumn=output;second.settings.operation=pl::ScientificOperation::Integrate;
+        for(auto out:node->outputs)if(out.channel==pl::DerivedChannel::X)second.xColumn=out.column;
+        const auto integral=doc.Derive(second);bool rejected=false;try{pl::Formula formula;formula.expression="Dependent";formula.bindings={{"Dependent",integral}};doc.Execute(p.setFormula(f->columns[0],formula));}catch(const std::exception&){rejected=true;}IM_CHECK(rejected);
+        doc.Workflow().panel.OpenLinked(integral);ctx->Yield(5);ctx->SetRef("Scientific analysis");
+        IM_CHECK(UiText(ctx).find("Numeric results destination")==std::string::npos);
+        ObjectCapture(ctx,"DEP-01-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"DEP-01-light.png");ImGui::GetStyle()=style;IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("DEP-02_EditStaleRecalculateUndo",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        pl::AnalysisRecipe recipe;recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::Differentiate;
+        const auto output=doc.Derive(recipe);doc.Workflow().panel.OpenLinked(output);doc.SetValues(f->columns[1],std::vector<double>{3,6,9,12});IM_CHECK(p.recomputeInfo(output).stale);
+        ctx->Yield(5);ctx->SetRef("Scientific analysis");ObjectCapture(ctx,"DEP-02-stale-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"DEP-02-stale-light.png");ImGui::GetStyle()=style;
+        const auto depth=doc.undo->GetUndoDepth();ctx->ItemClick(Item(ctx,"Recalculate"));
+        for(int n=0;n<200 && p.recomputeInfo(output).stale;++n)ctx->Yield();
+        IM_CHECK(!p.recomputeInfo(output).stale);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        IM_CHECK(std::abs(std::get<std::vector<double>>(std::get<pl::Column>(p.object(output).data).values())[1]-3.)<1e-10);
+        ObjectCapture(ctx,"DEP-02-clean.png");IM_CHECK(doc.undo->Undo());IM_CHECK(p.recomputeInfo(output).stale);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("DEP-03_SaveMoveReopenDelete",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        pl::AnalysisRecipe recipe;recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::Mean3;
+        const auto output=doc.Derive(recipe),folder=doc.Create(p.root(),0,"Derived sources");doc.MoveObjects({p.object(f->sheet).parent},folder);doc.Rename(f->columns[1],"Signal");
+        const auto file=GuiTests::EvidenceDirectory()/"derived-linked.plotlab";doc.Save(file);doc.Open(file);IM_CHECK(doc.project->objects().contains(output));
+        doc.Workflow().panel.OpenLinked(output);ctx->Yield(5);ctx->SetRef("Scientific analysis");ObjectCapture(ctx,"DEP-03-dark.png");const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"DEP-03-light.png");ImGui::GetStyle()=style;
+        doc.Delete(f->columns[1]);IM_CHECK(!doc.project->objects().contains(output));IM_CHECK(doc.undo->Undo());IM_CHECK(doc.project->objects().contains(output));IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("PST-01_FieldMaskComments",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;
         pl::ColumnSettings settings;settings.column=f->columns[1];settings.comments="Calibration checked at 300 K";settings.units="A";settings.longName="Photocurrent";

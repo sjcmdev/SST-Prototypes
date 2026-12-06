@@ -17,48 +17,11 @@ public:
 private:
     Ref<Submission> submission;
 };
-const pl::Column& Column(const std::shared_ptr<const pl::Object>& object) {return std::get<pl::Column>(object->data);}
+bool Current(const pl::Project& p,const AnalysisJobResult& result,std::uint64_t revision) {
+    if(!std::all_of(result.recipes.begin(),result.recipes.end(),[](const auto& r){return pl::isDerivedOperation(r.settings.operation) && !r.graphCurve;}))return revision==p.revision();
+    for(const auto& [id,stamp]:result.inputRevisions)if(!p.objects().contains(id) || p.object(id).numericRevision!=stamp.numeric)return false;
+    return true;
 }
-pl::AnalysisInput AnalysisSource::View() const {
-    pl::AnalysisInput input;
-    input.x=std::get<std::vector<double>>(Column(x).values());input.y=std::get<std::vector<double>>(Column(y).values());
-    input.xUnits=Column(x).units;input.yUnits=Column(y).units;
-    if(sigma) {input.sigma=std::get<std::vector<double>>(Column(sigma).values());input.sigmaUnits=Column(sigma).units;input.sigmaColumn=sigma->id;}
-    input.rowIds=std::get<pl::Worksheet>(worksheet->data).rows;input.excluded=excluded;
-    input.project=project;input.revision=revision;input.worksheet=worksheet->id;input.xColumn=x->id;input.yColumn=y->id;return input;
-}
-AnalysisSource CaptureAnalysisSource(const pl::Project& project,const pl::AnalysisRecipe& recipe) {
-    if(recipe.id.empty() || recipe.version!=1)throw std::invalid_argument("Expected a stable analysis recipe ID and version 1");
-    AnalysisSource source;source.project=project.id();source.revision=project.revision();
-    source.worksheet=project.objects().at(recipe.worksheet);
-    const auto& sheet=std::get<pl::Worksheet>(source.worksheet->data);
-    auto capture=[&](pl::Id id) {
-        auto object=project.objects().at(id);
-        if(object->parent!=recipe.worksheet || !std::holds_alternative<std::vector<double>>(Column(object).values()) ||
-           std::get<std::vector<double>>(Column(object).values()).size()!=sheet.rows.size())
-            throw std::invalid_argument("Analysis needs numeric columns from the selected worksheet");
-        return object;
-    };
-    source.x=capture(recipe.xColumn);source.y=capture(recipe.yColumn);
-    if(recipe.settings.weights!=pl::WeightSemantics::Unweighted || (recipe.settings.operation==pl::ScientificOperation::Integrate && recipe.settings.methodVersion==2 && recipe.sigmaColumn))source.sigma=capture(recipe.sigmaColumn);
-    if(!source.sigma && recipe.settings.operation==pl::ScientificOperation::Integrate && recipe.settings.methodVersion==2 && !recipe.sigmaColumn) {
-        pl::Id previousY=0;
-        for(auto id:project.children(recipe.worksheet)) {const auto& c=std::get<pl::Column>(project.object(id).data);
-            if(c.role==pl::Role::Y)previousY=id;
-            if(c.role==pl::Role::YError && (c.errorOf==recipe.yColumn || (!c.errorOf && previousY==recipe.yColumn))){source.sigma=capture(id);break;}
-        }
-    }
-    source.excluded.resize(sheet.rows.size());
-    const pl::Plot* curve=recipe.graphCurve?&std::get<pl::Plot>(project.object(recipe.graphCurve).data):nullptr;
-    if(curve && (curve->worksheet!=recipe.worksheet || curve->x!=recipe.xColumn || curve->y!=recipe.yColumn))throw std::invalid_argument("Graph curve sources changed");
-    std::set<std::size_t> visible;
-    if(recipe.excludeFiltered && !sheet.filters.empty())visible.insert(sheet.visibleRows.begin(),sheet.visibleRows.end());
-    for(std::size_t i=0;i<sheet.rows.size();++i) {
-        const auto row=sheet.rows[i];source.excluded[i]=(curve && !curve->mask.empty() && curve->mask.at(i)) || sheet.masks.contains(row) || Column(source.x).masks.contains(row) ||
-            Column(source.y).masks.contains(row) || (source.sigma && Column(source.sigma).masks.contains(row)) ||
-            (recipe.excludeFiltered && !sheet.filters.empty() && !visible.contains(i));
-    }
-    return source;
 }
 void AnalysisJob::Execute(JobContext& context) {
     const auto cancelled=[&]{return context.IsCancellationRequested() || parentStop.stop_requested();};
@@ -68,6 +31,7 @@ void AnalysisJob::Execute(JobContext& context) {
     if(inputs.empty())throw std::invalid_argument("Resubmit analysis with a fresh source snapshot");
     auto output=std::make_shared<AnalysisJobResult>();
     output->project=inputs.front().source.project;output->revision=inputs.front().source.revision;
+    for(const auto& item:inputs)for(const auto& o:{item.source.worksheet,item.source.x,item.source.y,item.source.sigma})if(o)output->inputRevisions[o->id]={o->numericRevision,o->metadataRevision()};
     const auto start=std::chrono::steady_clock::now();
     auto model=userModel;
     if(globalRecipe) {
@@ -152,7 +116,7 @@ const AnalysisStatus& AnalysisController::Poll() {
         if(status.stage==AnalysisStage::Accepted && std::any_of(status.outputWorksheets.begin(),status.outputWorksheets.end(),[&](auto id){return document.project->objects().contains(id) && std::get<pl::Worksheet>(document.project->object(id).data).analysisOutdated;})) {
             status.stage=AnalysisStage::Stale;status.error=pl::AnalysisError::Stale;status.message="Source changed; recalculate analysis";
         }
-        if(status.stage==AnalysisStage::PreviewReady && (base.lock()!=document.project || resultRevision!=document.project->revision())) {
+        if(status.stage==AnalysisStage::PreviewReady && (base.lock()!=document.project || (status.preview && !Current(*document.project,*status.preview,resultRevision)))) {
             status.stage=AnalysisStage::Stale;status.error=pl::AnalysisError::Stale;status.message="Source changed; recalculate analysis";
         }
         return status;
@@ -162,7 +126,7 @@ const AnalysisStatus& AnalysisController::Poll() {
     if(!job || job->status==JobStatus::Queued || job->status==JobStatus::Running)return status;
     auto finished=std::move(work);
     if(job->status==JobStatus::Cancelled || job->cancellationRequested) {status.stage=AnalysisStage::Cancelled;status.error=pl::AnalysisError::Cancelled;status.message="Analysis cancelled";return status;}
-    if(base.lock()!=document.project || (finished->result && finished->result->revision!=document.project->revision())) {status.stage=AnalysisStage::Stale;status.error=pl::AnalysisError::Stale;status.message="Source changed; recalculate analysis";return status;}
+    if(base.lock()!=document.project || (finished->result && !Current(*document.project,*finished->result,finished->result->revision))) {status.stage=AnalysisStage::Stale;status.error=pl::AnalysisError::Stale;status.message="Source changed; recalculate analysis";return status;}
     if(job->status==JobStatus::Failed || !finished->result) {status.stage=AnalysisStage::Failed;status.error=pl::AnalysisError::Model;status.message=job->errorMessage.empty()?"Analysis failed without diagnostic details.":job->errorMessage;return status;}
     const auto& items=finished->result->items;
     const auto ok=std::count_if(items.begin(),items.end(),[](const auto& item){return item.result->ok();});
@@ -195,7 +159,7 @@ void AnalysisController::UpdateReports() {
 void AnalysisController::Accept(pl::Id folder) {
     Poll();
     if(coarsePreview || status.stage!=AnalysisStage::PreviewReady || !status.preview)throw std::invalid_argument("Wait for an exact successful result before accepting");
-    if(base.lock()!=document.project || resultRevision!=document.project->revision())throw std::invalid_argument("Source changed; recalculate analysis");
+    if(base.lock()!=document.project || (status.preview && !Current(*document.project,*status.preview,resultRevision)))throw std::invalid_argument("Source changed; recalculate analysis");
     auto publication=pl::publishAnalysis(*document.project,status.preview->items,status.preview->recipes,folder);
     document.Execute(std::move(publication.operation));
     document.workflowState.acceptedRecipes.insert(publication.recipes.begin(),publication.recipes.end());

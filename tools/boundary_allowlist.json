@@ -5019,8 +5019,8 @@
             "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
             "rule": "python",
             "line": 315,
-            "code": ".def(\"recompute\",[](Document& d){nb::gil_scoped_release release;d.project->recompute().wait();})",
-            "sha256": "652aba0972010937294cbabc185f201b35c85bc7731db8bbdf3dec46eb4381fb",
+            "code": ".def(\"recompute\",[](Document& d){nb::gil_scoped_release release;d.Recalculate(true);})",
+            "sha256": "7a2a0f067a27ee04c600688deee6cf4c831aa53ae117bef53f89cf363b3339aa",
             "count": 1,
             "reason": "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
         },
@@ -5154,8 +5154,8 @@
             "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
             "rule": "python",
             "line": 276,
-            "code": "if(v.snapshot && std::get<pl::Column>(v.objects->at(id)->data).formula){nb::gil_scoped_release release;v.snapshot->recompute().wait();}",
-            "sha256": "104d15792517f8b3b0f5cff8484868914abc3322c20f5a81937eab3f5e638a94",
+            "code": "if(v.snapshot && !HasStaleAnalysis(*v.snapshot) && std::get<pl::Column>(v.objects->at(id)->data).formula){nb::gil_scoped_release release;v.snapshot->recompute().wait();}",
+            "sha256": "e5e69e2a4952302c01fce9257b8d6eea2b55189df86bf4a7dfbdcdaa0f33333e",
             "count": 1,
             "reason": "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
         },
@@ -5163,8 +5163,8 @@
             "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
             "rule": "python",
             "line": 297,
-            "code": "if(d.PythonTrusted() && std::get<pl::Column>(d.project->object(id).data).formula){nb::gil_scoped_release release;d.project->recompute().wait();}",
-            "sha256": "d9cd9ace6cfebf60880dc3c8e0d0beb5a04ed6776dcdbace1b09bba688900dfb",
+            "code": "if(d.PythonTrusted() && !HasStaleAnalysis(*d.project) && std::get<pl::Column>(d.project->object(id).data).formula){nb::gil_scoped_release release;d.project->recompute().wait();}",
+            "sha256": "e0030de007cb81367530ed65f6ed3933fe974d055dd8cb57ddd44302cf30305e",
             "count": 1,
             "reason": "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
         },
@@ -5595,8 +5595,8 @@
             "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
             "rule": "python",
             "line": 297,
-            "code": "if(d.PythonTrusted() && std::get<pl::Column>(d.project->object(id).data).formula){nb::gil_scoped_release release;d.project->recompute().wait();}",
-            "sha256": "d9cd9ace6cfebf60880dc3c8e0d0beb5a04ed6776dcdbace1b09bba688900dfb",
+            "code": "if(d.PythonTrusted() && !HasStaleAnalysis(*d.project) && std::get<pl::Column>(d.project->object(id).data).formula){nb::gil_scoped_release release;d.project->recompute().wait();}",
+            "sha256": "e0030de007cb81367530ed65f6ed3933fe974d055dd8cb57ddd44302cf30305e",
             "count": 1,
             "reason": "Existing nanobind runtime adapter: numeric ndarray lifetime, typed formula/script inputs and outputs, Python error metadata, cancellation/GIL, trust-file edge and public binding registration. No JSON round trip."
         },
@@ -9067,8 +9067,8 @@
             "file": "Prototypes/PlotLab/python/tests/plotshould_headless.py",
             "rule": "python-json",
             "line": 129,
-            "code": "assert json.loads(project.read_text())['version']==16",
-            "sha256": "c78a8355c7bfb2d99b1c50a749b3ea21abc621ddadde2af05845b9d4fa8ce72b",
+            "code": "assert json.loads(project.read_text())['version']==17",
+            "sha256": "c9a3342094d5dfaaa3430fe1a9c7ae1a9f7cf612a0e60a41a0054a8cf691654d",
             "reason": "Test/interchange oracle or explicit diagnostic benchmark evidence; outside product data paths."
         },
         {

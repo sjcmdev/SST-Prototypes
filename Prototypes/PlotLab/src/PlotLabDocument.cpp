@@ -177,6 +177,7 @@ namespace SST::Prototypes::PlotLab
     }
     Document::~Document()
     {
+        CancelRecalculation();
         workflow.reset();
         try{StopImport();}catch(...){}
         if(ownsDataJobs) {
@@ -206,12 +207,14 @@ namespace SST::Prototypes::PlotLab
     }
     void Document::Replace(Ref<pl::Project> next)
     {
+        CancelRecalculation();
         recovered=false;
         workflow.reset();workflowState={};workflowDirty=false;graphViews.clear();readerSourceLayer=0;
         StopImport();trustedImportRecipes.clear();importPresets.clear();importRecipes.clear();importPresetsDirty=false;importUi={};
         ResetPython();
         if (project)
         {
+            project->setRecomputePublisher({});
             StopWorker(*project);
             project->unsubscribe(*this);
         }
@@ -234,6 +237,7 @@ namespace SST::Prototypes::PlotLab
             return std::map<std::string,double>{};
 #endif
         });
+        project->setRecomputePublisher([this](pl::Operation operation){Execute(std::move(operation));});
         project->subscribe(*this);
         activeSheet=0;pythonHistory=std::get<pl::Folder>(project->object(project->root()).data).pythonHistory;scriptDrafts.clear();scriptParameterDrafts.clear();pythonTrusted=true;
         InstallPythonEvaluator();
@@ -459,6 +463,11 @@ namespace SST::Prototypes::PlotLab
                         dependent |= input && remove.contains(input);
                 if (const auto *c = std::get_if<pl::Column>(&o->data))
                 {
+                    if(c->producer) {
+                        for(auto input:c->producer->inputs)dependent|=remove.contains(input);
+                        for(const auto& out:c->producer->outputs)dependent|=remove.contains(out.column);
+                        dependent|=remove.contains(c->producer->recipe.graphCurve);
+                    }
                     dependent |= c->errorOf && remove.contains(c->errorOf);
                     if (c->formula) {
                         for (const auto &[name, input] : c->formula->bindings) dependent |= remove.contains(input);
@@ -889,8 +898,7 @@ namespace SST::Prototypes::PlotLab
                 std::optional<nanobind::gil_scoped_release> release;
                 if(PythonInterpreter::IsRuntimeInitialized() && PyGILState_Check()) release.emplace();
 #endif
-                auto job=project->recompute();
-                if(request.value("wait",true)) job.wait();
+                doc.Recalculate(request.value("wait",true));
             } else if(action=="recompute_status") {
                 const auto& info=project->recomputeInfo(request.at("column_id").get<pl::Id>());
                 const char* states[]={"Clean","Dirty","Running","Failed","Blocked"};

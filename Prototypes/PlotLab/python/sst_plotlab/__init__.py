@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     sheet: Sheet
 
 def __getattr__(name):
-    if name in {"ColumnDrop", "ColumnDropTarget", "ColumnClipboard", "ColumnPasteFields", "ColumnRole", "BatchPreview", "BatchPreviewSeries", "BatchPlotOptions", "BatchPlotInput", "BatchPlotPlan", "BatchPlotStatus", "BatchItemStage", "ReaderStatus", "ReaderPoint", "ReaderReadout", "TagComparison", "TagFilter", "SavedTagView", "FolderItemKind", "FolderItem"}:
+    if name in {"IntegralBaseline", "AnalysisRecipe", "AnalysisSettings", "AnalysisMethod", "ScientificOperation", "RecomputeState", "RecomputeInfo", "ColumnDrop", "ColumnDropTarget", "ColumnClipboard", "ColumnPasteFields", "ColumnRole", "BatchPreview", "BatchPreviewSeries", "BatchPlotOptions", "BatchPlotInput", "BatchPlotPlan", "BatchPlotStatus", "BatchItemStage", "ReaderStatus", "ReaderPoint", "ReaderReadout", "TagComparison", "TagFilter", "SavedTagView", "FolderItemKind", "FolderItem"}:
         import _sst_plotlab
         return getattr(_sst_plotlab, name)
     if name == "plot":
@@ -30,7 +30,7 @@ def __getattr__(name):
 from .graphs import Graph, Layer, Curve, Axis, Legend, GraphRange
 from .worksheet import PlotLabError
 
-__all__ = ["export_graph", "project", "books", "sheets", "sheet", "graphs", "plot",
+__all__ = ["IntegralBaseline", "AnalysisRecipe", "AnalysisSettings", "AnalysisMethod", "ScientificOperation", "RecomputeState", "RecomputeInfo", "export_graph", "project", "books", "sheets", "sheet", "graphs", "plot",
            "Graph", "Layer", "Curve", "Axis", "Legend", "GraphRange", "PlotLabError",
            "ReaderStatus", "ReaderPoint", "ReaderReadout", "ColumnRole", "ColumnClipboard", "ColumnPasteFields", "ColumnDrop", "ColumnDropTarget"]
 
@@ -52,6 +52,26 @@ class WorksheetSession:
         current = current_project.get()
         self._session = (current._native if active and current is not None else _sst_plotlab.active_document if active
                          else _sst_plotlab.WorksheetSession())
+
+    def derive(self, recipe):
+        """Publish a typed Manual derivative/integral/smoothing recipe; return its stable Y output ID."""
+        return self._session.derive(recipe)
+
+    def derived_recipe(self, output_id):
+        return self._session.derived_recipe(output_id)
+
+    def update_derived(self, output_id, recipe):
+        """Mark outputs stale. A changed x_column_id explicitly replaces the saved X dependency."""
+        return self._session.update_derived(output_id, recipe)
+
+    def recalculate(self, *, wait=True):
+        return self._session.recalculate(wait)
+
+    def cancel_recalculation(self):
+        return self._session.cancel_recalculation()
+
+    def recompute_info(self, output_id):
+        return self._session.recompute_info(output_id)
 
     @property
     def analysis(self):
