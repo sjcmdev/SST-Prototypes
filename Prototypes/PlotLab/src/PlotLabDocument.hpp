@@ -6,6 +6,7 @@
 #include <sst/ui/Plot/EditorModel.hpp>
 #include "ImportWorkflow.hpp"
 #include <sst/plotlab/Tags.hpp>
+#include <sst/plotlab/Reader.hpp>
 #include "Core/JobSystem/JobSystemTypes.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
 #include "Core/Utils/Path.hpp"
@@ -141,6 +142,12 @@ namespace SST::Prototypes::PlotLab
         PlotWorkflow& Workflow();
         JobContext* ActiveJobContext() const {return importContext;}
         std::map<pl::Id,plot::PlotViewState> graphViews;
+        pl::Id readerSourceLayer=0;
+        pl::Id ReaderLayer(pl::Id graph=0) const;
+        void ReaderMode(pl::Id layer,bool enabled,int cursor=0,bool linkedX=false);
+        pl::ReaderPoint ReaderPick(pl::Id layer,pl::Id curve,pl::Id row,int cursor,bool toggle=false);
+        pl::ReaderReadout ReaderReadout(pl::Id layer) const;
+        void EndReader();
         std::shared_ptr<const pl::GraphSnapshot> SnapshotGraph(pl::Id,std::optional<std::array<double,2>> sizeMm={}) const;
         WorkflowState workflowState;
         bool workflowDirty=false;

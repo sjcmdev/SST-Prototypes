@@ -10,6 +10,9 @@ if TYPE_CHECKING:
     sheet: Sheet
 
 def __getattr__(name):
+    if name in {"ReaderStatus", "ReaderPoint", "ReaderReadout"}:
+        import _sst_plotlab
+        return getattr(_sst_plotlab, name)
     if name == "plot":
         from .worksheet import plot
         return plot
@@ -28,7 +31,8 @@ from .graphs import Graph, Layer, Curve, Axis, Legend, GraphRange
 from .worksheet import PlotLabError
 
 __all__ = ["export_graph", "project", "books", "sheets", "sheet", "graphs", "plot",
-           "Graph", "Layer", "Curve", "Axis", "Legend", "GraphRange", "PlotLabError"]
+           "Graph", "Layer", "Curve", "Axis", "Legend", "GraphRange", "PlotLabError",
+           "ReaderStatus", "ReaderPoint", "ReaderReadout"]
 
 
 class WorksheetSession:
@@ -53,6 +57,24 @@ class WorksheetSession:
     def analysis(self):
         from .analysis import AnalysisSession
         return AnalysisSession(self._session)
+
+    def reader_mode(self, layer_id, enabled=True, *, cursor=0, linked_x=False):
+        """View state only: cursor 0=A, 1=B. Matching physical units and axis transforms gate linked X."""
+        return self._session.reader_mode(layer_id, enabled, cursor, linked_x)
+
+    def reader_pick(self, layer_id, curve_id, row_id, *, cursor=0, toggle=False):
+        """Select a stable source row; return a typed ReaderPoint in original physical units."""
+        return self._session.reader_pick(layer_id, curve_id, row_id, cursor, toggle)
+
+    def reader_readout(self, layer_id):
+        """Typed A/B points and B-A differences; invalid or incompatible values have no delta."""
+        return self._session.reader_readout(layer_id)
+
+    def reader_axes_compatible(self, curve_id, layer_id):
+        return self._session.reader_axes_compatible(curve_id, layer_id)
+
+    def reader_end(self):
+        return self._session.reader_end()
 
     @property
     def analysis_recipes(self):

@@ -28,6 +28,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/vector.h>
+#include <nanobind/stl/optional.h>
 #endif
 namespace SST::Prototypes::PlotLab
 {
@@ -205,7 +206,7 @@ namespace SST::Prototypes::PlotLab
     void Document::Replace(Ref<pl::Project> next)
     {
         recovered=false;
-        workflow.reset();workflowState={};workflowDirty=false;graphViews.clear();
+        workflow.reset();workflowState={};workflowDirty=false;graphViews.clear();readerSourceLayer=0;
         StopImport();trustedImportRecipes.clear();importPresets.clear();importRecipes.clear();importPresetsDirty=false;importUi={};
         ResetPython();
         if (project)
@@ -296,6 +297,18 @@ namespace SST::Prototypes::PlotLab
 #endif
         InstallPythonEvaluator();
         projectSessionRestored = false;
+        for(const auto& [id,object]:project->objects())if(const auto* layer=std::get_if<pl::Layer>(&object->data)) {
+            const auto& reader=layer->view.reader;
+            if(reader.enabled || reader.Points()[0] || reader.Points()[1]) {
+                graphViews.emplace(id,layer->view);
+                if(!readerSourceLayer || reader.enabled)readerSourceLayer=id;
+            }
+        }
+        if(readerSourceLayer) {
+            const auto readout=ReaderReadout(readerSourceLayer);
+            const auto& point=graphViews.at(readerSourceLayer).reader.cursor?readout.second:readout.first;
+            if(point.status==pl::ReaderStatus::Ready)SelectRow(point.worksheet,point.rowIndex,readerSourceLayer,false,point.curve);
+        }
         if (auto owner = windows.lock()) {
             const auto result = owner->LoadProjectSession(source);
             if (!result) throw std::runtime_error(result.Error().userMessage + ": " + result.Error().technicalDetails);
@@ -652,6 +665,39 @@ namespace SST::Prototypes::PlotLab
         project->select(std::move(selected));
     }
 
+    void Document::EndReader() {
+        for(auto& [id,view]:graphViews)view.reader.enabled=false;
+    }
+    pl::Id Document::ReaderLayer(pl::Id graph) const {
+        const auto valid=[&](pl::Id id) {return project->objects().contains(id) && graphViews.contains(id) &&
+            std::holds_alternative<pl::Layer>(project->object(id).data) && (!graph || project->object(id).parent==graph);};
+        if(valid(readerSourceLayer))return readerSourceLayer;
+        for(const auto& [id,view]:graphViews)if(valid(id) && (view.reader.enabled || view.reader.Points()[0] || view.reader.Points()[1]))return id;
+        return 0;
+    }
+    void Document::ReaderMode(pl::Id layer,bool enabled,int cursor,bool linkedX) {
+        if(cursor<0 || cursor>1)throw std::invalid_argument("Reader cursor must be 0 (A) or 1 (B)");
+        const auto& source=std::get<pl::Layer>(project->object(layer).data);
+        if(enabled)EndReader();
+        auto& state=graphViews.try_emplace(layer,source.view).first->second.reader;
+        state.enabled=enabled;state.cursor=cursor;state.linkedX=linkedX;readerSourceLayer=layer;
+    }
+    pl::ReaderPoint Document::ReaderPick(pl::Id layer,pl::Id curve,pl::Id row,int cursor,bool toggle) {
+        if(cursor<0 || cursor>1)throw std::invalid_argument("Reader cursor must be 0 (A) or 1 (B)");
+        const auto& source=std::get<pl::Layer>(project->object(layer).data);
+        if(project->object(project->object(curve).parent).parent!=project->object(layer).parent)throw std::invalid_argument("Reader curve belongs to another graph");
+        const auto point=pl::readPoint(*project,plot::PointReference{curve,row},&graphViews);
+        if(point.status!=pl::ReaderStatus::Ready)throw std::invalid_argument(pl::readerStatusText(point.status));
+        auto& state=graphViews.try_emplace(layer,source.view).first->second.reader;
+        state.SetPoint(cursor,plot::PointReference{curve,row,point.rowIndex});state.cursor=cursor;readerSourceLayer=layer;
+        SelectRow(point.worksheet,point.rowIndex,layer,toggle,curve);
+        return point;
+    }
+    pl::ReaderReadout Document::ReaderReadout(pl::Id layer) const {
+        const auto it=graphViews.find(layer);
+        return pl::readPoints(*project,it!=graphViews.end()?it->second.reader:std::get<pl::Layer>(project->object(layer).data).view.reader,&graphViews);
+    }
+
     void Document::PollDataOperation() {
         (void)PollImport();
         PollPythonJobs();
@@ -833,6 +879,26 @@ NB_MODULE(_sst_plotlab, module)
     using namespace SST::Prototypes::PlotLab;
     SST::PlotEditingPython::Bind<Document>(module);
     auto session=nanobind::class_<Document>(module, "WorksheetSession");
+    using namespace nanobind::literals;
+    nanobind::enum_<pl::ReaderStatus>(module,"ReaderStatus")
+        .value("Empty",pl::ReaderStatus::Empty).value("Ready",pl::ReaderStatus::Ready)
+        .value("Missing",pl::ReaderStatus::Missing).value("Hidden",pl::ReaderStatus::Hidden)
+        .value("Masked",pl::ReaderStatus::Masked).value("Gap",pl::ReaderStatus::Gap)
+        .value("Domain",pl::ReaderStatus::Domain).value("Unsupported",pl::ReaderStatus::Unsupported);
+    nanobind::class_<pl::ReaderPoint>(module,"ReaderPoint")
+        .def_ro("status",&pl::ReaderPoint::status).def_ro("curve_id",&pl::ReaderPoint::curve)
+        .def_ro("row_id",&pl::ReaderPoint::row).def_ro("row_index",&pl::ReaderPoint::rowIndex)
+        .def_ro("worksheet_id",&pl::ReaderPoint::worksheet).def_ro("layer_id",&pl::ReaderPoint::layer)
+        .def_ro("name",&pl::ReaderPoint::name).def_ro("x",&pl::ReaderPoint::x).def_ro("y",&pl::ReaderPoint::y)
+        .def_ro("x_units",&pl::ReaderPoint::xUnits).def_ro("y_units",&pl::ReaderPoint::yUnits);
+    nanobind::class_<pl::ReaderReadout>(module,"ReaderReadout")
+        .def_ro("first",&pl::ReaderReadout::first).def_ro("second",&pl::ReaderReadout::second)
+        .def_ro("delta_x",&pl::ReaderReadout::deltaX).def_ro("delta_y",&pl::ReaderReadout::deltaY);
+    session.def("reader_mode",&Document::ReaderMode,"layer_id"_a,"enabled"_a,"cursor"_a=0,"linked_x"_a=false)
+        .def("reader_pick",&Document::ReaderPick,"layer_id"_a,"curve_id"_a,"row_id"_a,"cursor"_a=0,"toggle"_a=false)
+        .def("reader_readout",&Document::ReaderReadout,"layer_id"_a)
+        .def("reader_axes_compatible",[](Document& doc,pl::Id curve,pl::Id layer) {return pl::readerAxesCompatible(*doc.project,curve,layer,&doc.graphViews);},"curve_id"_a,"layer_id"_a)
+        .def("reader_end",&Document::EndReader);
     PythonBinding::BindWorksheetRuntime(module,session);
     PythonBinding::BindPlotWorkflow(module,session);
     PythonBinding::BindTags(session);

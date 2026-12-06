@@ -191,6 +191,37 @@ auto Effects(Fixture& f) {
 void ObjectCapture(ImGuiTestContext* ctx,const char* name) {
     ctx->Sleep(.1f);ctx->Yield(3);ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,name,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
 }
+ImVec2 ReaderPixel(Fixture& f,pl::Id layer,double x,double y) {
+    const auto& surface=f.session->plotEditors.at(layer).surface;
+    if(!surface)throw std::runtime_error("Missing reader plot surface");
+    const auto* chart=GImPlot->Plots.GetByKey(surface->inputId);
+    if(!chart)throw std::runtime_error("Missing reader input plot");
+    return {chart->Axes[ImAxis_X1].PlotToPixels(x),chart->Axes[ImAxis_Y1].PlotToPixels(y)};
+}
+void ReaderClick(ImGuiTestContext* ctx,Fixture& f,pl::Id layer,double x,double y,bool control=false) {
+    ctx->MouseMoveToPos(ReaderPixel(f,layer,x,y));ctx->Yield(2);
+    if(control)ctx->KeyDown(ImGuiMod_Ctrl);
+    ctx->MouseClick();if(control)ctx->KeyUp(ImGuiMod_Ctrl);ctx->Yield(4);
+}
+bool ReaderLine(Fixture& f,pl::Id layer,double x,ImU32 color) {
+    const auto pixel=ReaderPixel(f,layer,x,2);const auto& r=*f.session->plotEditors.at(layer).dataRect;
+    for(const auto* window:GImGui->Windows)if(window->Active)for(const auto& vertex:window->DrawList->VtxBuffer)
+        if(vertex.col==color && std::abs(vertex.pos.x-pixel.x)<2 && vertex.pos.y>=r[1] && vertex.pos.y<=r[3])return true;
+    return false;
+}
+void ReaderCapture(ImGuiTestContext* ctx,Fixture& f,pl::Id first,pl::Id second,const char* name) {
+    ImGuiCaptureImageBuf captured;ctx->Yield(3);ctx->CaptureReset();ctx->CaptureArgs->InOutputImageBuf=&captured;
+    ImStrncpy(ctx->CaptureArgs->InOutputFile,name,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));
+    const bool ok=ctx->CaptureScreenshot();ctx->CaptureArgs->InOutputImageBuf=nullptr;IM_CHECK(ok);
+    IM_CHECK(captured.SaveFile(name));
+    const auto background=[&](pl::Id layer) {
+        const auto& r=*f.session->plotEditors.at(layer).dataRect;
+        const int x=int(r[0]+(r[2]-r[0])*.85f),y=int(r[1]+(r[3]-r[1])*.77f);
+        return captured.Data[y*captured.Width+x];
+    };
+    const auto a=background(first),b=background(second);
+    for(int channel=0;channel<3;++channel)IM_CHECK_LE(std::abs(int((a>>(channel*8))&255)-int((b>>(channel*8))&255)),2);
+}
 ImGuiID ObjectItem(pl::Id layer,pl::Id curve,const char* label,const char* group=nullptr) {
     auto* window=UiWindow("Object Manager");if(!window)return 0;
     auto key=ImHashStr("##object-tree",0,window->ID);key=ImHashStr("##graph-node",0,key);
@@ -1917,6 +1948,59 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
 
 
+    add("RDR-01_PointRow",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph),curve=p.children(layer).front();
+        const auto rows=std::get<pl::Worksheet>(p.object(f->sheet).data).rows;
+        FocusGraph(ctx,*f);const auto depth=doc.undo->GetUndoDepth();
+        ReaderClick(ctx,*f,layer,2,4,true);
+        IM_CHECK_EQ(p.selection().plot,curve);IM_CHECK(p.selection().rows==std::vector<pl::Id>{rows[1]});
+        IM_CHECK_EQ(doc.ReaderReadout(layer).first.row,rows[1]);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
+        ctx->ItemClick(Item(ctx,"Resume"));ctx->Yield(3);ReaderClick(ctx,*f,layer,3,6);
+        IM_CHECK_EQ(doc.ReaderReadout(layer).first.row,rows[2]);
+        ctx->MouseMoveToPos(ReaderPixel(*f,layer,3,6));ctx->MouseDown();ctx->MouseMoveToPos(ReaderPixel(*f,layer,2,4));ctx->Yield(2);ctx->MouseUp();ctx->Yield(3);
+        IM_CHECK_EQ(doc.ReaderReadout(layer).first.row,rows[1]);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
+        doc.Rename(curve,"Renamed source");ctx->Yield(3);IM_CHECK_EQ(doc.ReaderReadout(layer).first.name,"Renamed source");
+        f->session->RefreshWindows();FocusGraph(ctx,*f);IM_CHECK_EQ(doc.ReaderReadout(layer).first.row,rows[1]);
+        const auto style=ImGui::GetStyle();ctx->MouseMoveToPos({20,20});ctx->Yield(2);ObjectCapture(ctx,"RDR-01-dark-point-row.png");
+        ImGui::StyleColorsLight();ctx->Yield(3);ObjectCapture(ctx,"RDR-01-light-point-row.png");ImGui::GetStyle()=style;
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("RDR-02_DeltaUnits",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph),curve=p.children(layer).front();
+        doc.SetValues(f->columns[0],std::vector<double>{1,2,3,4});doc.SetValues(f->columns[1],std::vector<double>{1,4,9,16});
+        for(auto pair:{std::pair{f->columns[0],"s"},std::pair{f->columns[1],"V"}}){pl::ColumnSettings s;s.column=pair.first;s.units=pair.second;doc.WorksheetCommand(s);}
+        auto object=p.object(layer);std::get<pl::Layer>(object.data).spec.x.scale=plot::AxisScale::Log10;doc.Execute(p.change("Log reader",{object}));
+        FocusGraph(ctx,*f);ctx->ItemClick(Item(ctx,"Reader"));ctx->Yield(4);const auto depth=doc.undo->GetUndoDepth();
+        ReaderClick(ctx,*f,layer,2,4);ctx->ItemClick(Item(ctx,"B##cursor"));ctx->Yield(3);ReaderClick(ctx,*f,layer,3,9);
+        auto r=doc.ReaderReadout(layer);IM_CHECK(r.deltaX.has_value());IM_CHECK(r.deltaY.has_value());IM_CHECK_EQ(*r.deltaX,1.);IM_CHECK_EQ(*r.deltaY,5.);
+        const auto text=UiText(ctx);IM_CHECK(text.find("1 s")!=std::string::npos);IM_CHECK(text.find("5 V")!=std::string::npos);
+        ctx->MouseMoveToPos({20,20});ctx->Yield(2);ObjectCapture(ctx,"RDR-02-log-delta.png");
+        object=p.object(layer);auto& spec=std::get<pl::Layer>(object.data).spec;spec.x.scale=plot::AxisScale::Reciprocal;spec.x.range=std::array<double,2>{1,4};spec.x.rescale=plot::RescaleMode::Fixed;doc.Execute(p.change("Reciprocal reader",{object}));ctx->Yield(5);
+        r=doc.ReaderReadout(layer);IM_CHECK_EQ(*r.deltaX,1.);IM_CHECK_EQ(*r.deltaY,5.);ObjectCapture(ctx,"RDR-02-reciprocal-delta.png");
+        const auto maskedRow=std::get<pl::Worksheet>(p.object(f->sheet).data).rows[2];doc.SetMasks(f->columns[1],{false,false,true,false});ctx->Yield(3);
+        IM_CHECK_EQ(doc.ReaderReadout(layer).second.status,pl::ReaderStatus::Masked);IM_CHECK(!doc.ReaderReadout(layer).deltaY);
+        IM_CHECK_EQ(doc.graphViews.at(layer).reader.Points()[1].row,maskedRow);IM_CHECK(doc.undo->Undo());ctx->Yield(3);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);IM_CHECK_EQ(doc.ReaderReadout(layer).first.curve,curve);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("RDR-03_LinkedXFocus",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph),curve=p.children(layer).front();
+        pl::ColumnSettings units;units.column=f->columns[0];units.units="s";doc.WorksheetCommand(units);
+        const auto other=doc.AddLayer(f->graph,"Linked panel");doc.AddSeries(f->graph,f->sheet,f->columns[0],f->columns[1]);doc.ArrangeLayers(f->graph,2,false,false);
+        plot::PlotEdit frame;frame.kind=plot::PlotEditKind::Frame;frame.frame={.18f,.13f,.64f,.78f};doc.EditPlot(layer,frame);doc.EditPlot(other,frame);
+        const auto secondCurve=p.children(other).front();FocusGraph(ctx,*f);doc.ReaderMode(layer,true,0,true);ctx->Yield(5);
+        const auto cursorDepth=doc.undo->GetUndoDepth();
+        ReaderClick(ctx,*f,layer,2,4);ctx->ItemClick(Item(ctx,"B##cursor"));ctx->Yield(3);ReaderClick(ctx,*f,other,3,6);
+        auto r=doc.ReaderReadout(layer);IM_CHECK_EQ(r.first.curve,curve);IM_CHECK_EQ(r.second.curve,secondCurve);IM_CHECK_EQ(*r.deltaX,1.);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),cursorDepth);
+        IM_CHECK(ReaderLine(*f,other,2,IM_COL32(240,130,20,255)));IM_CHECK(ReaderLine(*f,layer,3,IM_COL32(0,175,220,255)));
+        const auto depth=doc.undo->GetUndoDepth();
+        const auto filter=Item(ctx,"###Filter");IM_CHECK_NE(filter,0u);ctx->ItemInput(filter);ctx->KeyCharsReplace("Y");ctx->Yield(3);IM_CHECK(ImGui::GetIO().WantTextInput);
+        ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);IM_CHECK(doc.graphViews.at(layer).reader.enabled);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
+        ctx->MouseMoveToPos(ReaderPixel(*f,layer,2.5,5));ctx->MouseClick();ctx->Yield(2);
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Esc","plotlab.ui.reader_end");ctx->Yield(3);IM_CHECK(!doc.graphViews.at(layer).reader.enabled);
+        IM_CHECK_EQ(doc.ReaderReadout(layer).first.row,r.first.row);f->session->views.at(other).curvesColumn=false;ctx->MouseMoveToPos({20,20});ctx->Yield(4);ReaderCapture(ctx,*f,layer,other,"RDR-03-dark-linked-x.png");
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(4);ReaderCapture(ctx,*f,layer,other,"RDR-03-light-linked-x.png");ImGui::GetStyle()=style;IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("GAD-20_RangeObjectLiveResizeAndUndo",true,[f](ImGuiTestContext* ctx) {
         FocusGraph(ctx,*f);auto& doc=*f->session->document;auto& w=doc.Workflow();const auto layer=pl::activeLayer(*doc.project,f->graph);
         WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(6);const auto id=w.rangeId;

@@ -114,6 +114,8 @@ namespace SST::Prototypes::PlotLab
         void AddRange(pl::Id layer,bool quickFit);
         void RangeTools(pl::Id layer);
         void RangeOverlay(pl::Id layer,const plot::PreviewMetrics&);
+        void ReaderTools(pl::Id graph);
+        void ReaderOverlay(pl::Id layer);
         struct RangeCurvePreview {std::weak_ptr<const pl::ScientificResult> source;std::vector<double> x,y;};
         struct RangeGesture {plot::RangeSelectorState selector;std::uint64_t token=0,controlToken=0;double submitted=0;bool pending=false,restored=false;std::map<pl::Id,RangeCurvePreview> curves;};
         std::map<pl::Id,RangeGesture> rangeGestures;

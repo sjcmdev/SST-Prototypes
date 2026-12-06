@@ -181,3 +181,4 @@ project "PlotLab"
 
 project "PlotLabTests"
     files { _SST_ROOT .. "/Prototypes/PlotLab/src/GraphRangeUi.cpp" }
+    files { _SST_ROOT .. "/Prototypes/PlotLab/src/GraphReaderUi.cpp" }

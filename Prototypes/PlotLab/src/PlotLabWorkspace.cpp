@@ -72,6 +72,7 @@ namespace SST::Prototypes::PlotLab
             {"add_layer", "Add Layer", "Graph"}, {"map", "Heatmap / 3D gallery...", "Plot"}, {"templates", "Graph templates / batch...", "Graph"},
             {"map_settings", "Map / contour settings...", "Graph"},
             {"layers", "Layers / inset...", "Graph"}, {"uncertainty", "Series / errors...", "Graph"},
+            {"reader", "Data Reader", "Graph"}, {"reader_end", "End Data Reader", "Graph", "Esc"},
             {"analysis", "Fit model / scientific analysis...", "Analysis"},
             {"global_fit", "Global fit (shared / local)...", "Analysis"},
             {"extrapolate", "Extrapolate (explicit range)...", "Analysis"},
@@ -176,6 +177,8 @@ namespace SST::Prototypes::PlotLab
     }
     void Session::RefreshWindows()
     {
+        std::map<pl::Id,plot::ReaderState> readers;
+        for(const auto& [id,view]:views)readers.emplace(id,view.reader);
         sheets.clear();
         graphs.clear();
         views.clear();
@@ -193,7 +196,7 @@ namespace SST::Prototypes::PlotLab
                 if (o->data.index() == 4) {
                     const auto layers = document->project->children(id); if (layers.empty()) continue;
                     const auto& layer = std::get<pl::Layer>(document->project->object(layers.front()).data);
-                    for(auto layerId:layers){views[layerId]=std::get<pl::Layer>(document->project->object(layerId).data).view;views[layerId].fitted=views[layerId].viewport.has_value();}
+                    for(auto layerId:layers){views[layerId]=std::get<pl::Layer>(document->project->object(layerId).data).view;views[layerId].fitted=views[layerId].viewport.has_value();if(readers.contains(layerId))views[layerId].reader=readers.at(layerId);}
                 }
             }
     }
@@ -569,6 +572,8 @@ namespace SST::Prototypes::PlotLab
     }
     bool WorkspacePanel::ActionEnabled(const std::string& action) const {
         const auto& p = *state->document->project;
+        if(action=="reader")return Exists(p,state->selected,4);
+        if(action=="reader_end")return true;
         for(const auto& type:plot::PlotTypeCommands)if(action==type.action)return PlotTypeDisabledReason(type.kind)==nullptr;
         if(action=="add_layer")return Exists(p,state->selected,4) && !std::get<pl::Graph>(p.object(state->selected).data).layoutLocked;
         if (action == "undo") return state->document->undo->GetUndoDepth() > 0;
@@ -771,6 +776,14 @@ namespace SST::Prototypes::PlotLab
         if(type!=std::end(plot::PlotTypeCommands)) {
             if(sheet)PlotSelection(sheet,type->kind);
             else {const auto layer=pl::activeLayer(p,graph);auto& editor=state->plotEditors[layer];plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Kind;edit.series=editor.selected;edit.seriesKind=type->kind;doc.EditPlot(layer,edit);}
+        }
+        else if(action=="reader") {
+            const auto layer=doc.ReaderLayer(graph)?doc.ReaderLayer(graph):pl::activeLayer(p,graph);
+            auto& view=state->views.try_emplace(layer,std::get<pl::Layer>(p.object(layer).data).view).first->second;
+            doc.ReaderMode(layer,!view.reader.enabled,view.reader.cursor,view.reader.linkedX);
+        }
+        else if(action=="reader_end") {
+            if(!ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId))doc.EndReader();
         }
         else if(action=="tags"){if(!tagPanel)tagPanel=CreateRef<TagPanel>(doc);tagPanel->Open(state->selected?state->selected:p.root());}
         else if(action=="object_manager")objectManagerOpen=!objectManagerOpen;
@@ -1712,6 +1725,9 @@ namespace SST::Prototypes::PlotLab
         }
         if (toolbarAction=="legend") editor.legendDialog = true;
         if (toolbarAction=="templates") RunAction("templates");
+        ImGui::SameLine();
+        if(ImGui::Button("Reader"))Attempt([&]{RunAction("reader");});
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("Read source points and physical differences. Click or drag near a point; Esc ends the tool.");
         if(toolbarAction=="layers"){state->status="Choose the active layer, inset frame and shared ranges.";ImGui::OpenPopup("Layers / inset");}
         // Labelled controls use stretch tables, which need a finite width inside auto-sized popups.
         ImGui::SetNextWindowSizeConstraints({540,0},{FLT_MAX,FLT_MAX});
@@ -1846,6 +1862,7 @@ namespace SST::Prototypes::PlotLab
             const auto activeView=active;
             auto& indicator=state->plotEditors[activeView];ConfigurePlotLayout(p,active,indicator,true);
             ImGui::SameLine();ImGui::PushID(static_cast<int>(id));plot::RenderLayerIndicator(indicator);ImGui::PopID();
+            ReaderTools(id);
             auto& view=state->views.try_emplace(active,std::get<pl::Layer>(p.object(active).data).view).first->second;
             std::vector<plot::SeriesEntryView> curves;
             for(const auto plot:p.children(active)) {auto curve=p.series(plot);curve.id=pl::legendLabel(p,plot)+"###"+std::to_string(plot);curves.push_back(std::move(curve));}
@@ -1880,7 +1897,7 @@ namespace SST::Prototypes::PlotLab
                     GraphLayer(id,layer,metrics);
                     if(editor.surface){const auto& surface=*editor.surface;state->views[layer].renderedLayerRectPx=std::array<double,4>{surface.frameMin.x-origin.x,surface.frameMin.y-origin.y,surface.frameMax.x-surface.frameMin.x,surface.frameMax.y-surface.frameMin.y};}
                     if(ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))hoveredLayers.insert(layer);
-                    if(!editor.blockPlotInput && ImGui::IsWindowHovered() && ImGui::IsMouseClicked(0) && pl::activeLayer(p,id)!=layer)Attempt([&]{plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;const auto result=ExecutePlotEdit(*doc.commands,doc.project,layer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
+                    if(!editor.pointReaderActive && !editor.blockPlotInput && ImGui::IsWindowHovered() && ImGui::IsMouseClicked(0) && pl::activeLayer(p,id)!=layer)Attempt([&]{plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;const auto result=ExecutePlotEdit(*doc.commands,doc.project,layer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
                     
                 }ImGui::EndChild();ImGui::PopStyleVar();ImGui::PopID();
             }
@@ -1925,7 +1942,7 @@ namespace SST::Prototypes::PlotLab
                 std::array<float,4> frame;std::copy(source.begin(),source.end(),frame.begin());
                 ImGui::PushID(static_cast<int>(layer));
                 const bool wasSelected=editor.frameGesture.selected;
-                if(plot::RenderFrameHandles("##page-layer-handles",origin,size,{r[0],r[1]},{r[2],r[3]},frame,editor.frameGesture,editor.layoutLocked,!legendTarget && !captureInput && hoveredLayers.contains(layer))) {
+                if(plot::RenderFrameHandles("##page-layer-handles",origin,size,{r[0],r[1]},{r[2],r[3]},frame,editor.frameGesture,editor.layoutLocked,!editor.pointReaderActive && !legendTarget && !captureInput && hoveredLayers.contains(layer))) {
                     plot::PlotEdit edit;edit.kind=plot::PlotEditKind::LayerFrame;edit.frame=editor.frameGesture.preview;
                     Attempt([&]{const auto result=ExecutePlotEdit(*doc.commands,doc.project,layer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
                 }
@@ -1948,7 +1965,9 @@ namespace SST::Prototypes::PlotLab
                 doc.EditPlot(edit.sourceLayer?edit.sourceLayer:layer,edit,[owner=WeakRef<Session>(state),project=WeakRef<pl::Project>(doc.project),layer,target=edit.targetLayer,series=edit.series,moving=edit.kind==plot::PlotEditKind::Place || edit.kind==plot::PlotEditKind::Transfer] {
                     if(auto session=owner.lock();session && session->document->project==project.lock()) {
                         for(auto key:{layer,target})if(Exists(*session->document->project,key,5)) {
+                            const auto reader=session->views[key].reader;
                             session->views[key]=std::get<pl::Layer>(session->document->project->object(key).data).view;
+                            session->views[key].reader=reader;
                             session->views[key].visibility.clear();
                             if(moving)session->plotEditors[key].selected.clear();
                         }
@@ -2126,8 +2145,16 @@ namespace SST::Prototypes::PlotLab
                 if(const auto visible=view.visibility.find(source);visible!=view.visibility.end())view.visibility[entries[i].id]=visible->second;
             }
             auto colorbars=pl::groupColorbarOverlays(p,layer);
+            const auto readerLayer=doc.ReaderLayer(id);
+            editor.pointReaderActive=readerLayer && state->views.at(readerLayer).reader.enabled;
+            editor.pointPickFilter=[&](std::size_t entry,std::size_t row) {
+                if(entry<fillEntryCount || entry-fillEntryCount>=entryPlots.size())return false;
+                const auto& curve=std::get<pl::Plot>(p.object(entryPlots[entry-fillEntryCount]).data);
+                return p.rowVisible(curve.worksheet,row) && !(curve.x && p.maskColor(curve.x,row)) && !p.maskColor(curve.y,row);
+            };
             plot::RenderPlot("##graph", spec, entries.data(), entries.size(), view, publication.metrics, publication.size, &editor,[&] {
-                RangeOverlay(layer,publication.metrics);
+                if(!editor.pointReaderActive)RangeOverlay(layer,publication.metrics);
+                ReaderOverlay(layer);
                 if(colorbars.empty())return;
                 auto scene=plot::CurrentPlotScene(spec,publication.metrics);scene.overlays=std::move(colorbars);
                 plot::PaintCurrentScene(scene,publication.metrics,PlotGeometry::Overlays);
@@ -2138,6 +2165,10 @@ namespace SST::Prototypes::PlotLab
                 editor.contextAxis.reset();plot::RenderGridMenu(spec,editor);
                 plot::RenderAnnotationMenu(spec,editor);
                 if(ImGui::MenuItem("Quick Fit..."))Attempt([&]{AddRange(layer,true);});
+                if(ImGui::MenuItem("Data Reader",nullptr,editor.pointReaderActive))Attempt([&]{
+                    const auto owner=readerLayer?readerLayer:layer;auto& reader=state->views.at(owner).reader;
+                    doc.ReaderMode(owner,!reader.enabled,reader.cursor,reader.linkedX);
+                });
                 if(ImGui::MenuItem("Add X range"))Attempt([&]{AddRange(layer,false);});
                 if(ImGui::MenuItem("Export Graph..."))OpenGraphExport(WorkspaceExportSource(state,id));
                 if(ImGui::MenuItem("Copy graph to clipboard"))OpenGraphExport(WorkspaceExportSource(state,id),true);
@@ -2154,6 +2185,7 @@ namespace SST::Prototypes::PlotLab
                 }
                 ImGui::EndPopup();
             }
+            editor.pointPickFilter={};
             ApplyPlotEdits(id,layer);
             for (std::size_t i = 0; i < entryPlots.size(); ++i)
                 if (entries[i+fillEntryCount].kind != plot::SeriesKind::ErrorBars || entries[i+fillEntryCount].style.legend)
@@ -2166,7 +2198,10 @@ namespace SST::Prototypes::PlotLab
                         const auto series = entryPlots[view.picked->series-fillEntryCount];
                         editor.Select(std::to_string(series),false);editor.detailsLevel=2;editor.detailsNode=series;
                         const auto &source = std::get<pl::Plot>(p.object(series).data);
-                        doc.SelectRow(source.worksheet, view.picked->point, 2, ImGui::GetIO().KeyShift, series);
+                        const auto& rows=std::get<pl::Worksheet>(p.object(source.worksheet).data).rows;
+                        const auto owner=readerLayer?readerLayer:layer;
+                        auto& reader=state->views.at(owner).reader;
+                        doc.ReaderPick(owner,series,rows.at(view.picked->point),reader.cursor,!editor.pointReaderActive && ImGui::GetIO().KeyShift);
                         state->sheets.insert(source.worksheet);
                     });
     }
