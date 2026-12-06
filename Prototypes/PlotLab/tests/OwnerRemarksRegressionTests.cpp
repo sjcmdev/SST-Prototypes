@@ -219,3 +219,63 @@ TEST_F(ColumnPairingCase, COL_03_DropOneUndo) {
     EXPECT_EQ(undo->GetUndoDepth(),pythonDepth+1);ASSERT_EQ(p.children(layer).size(),curves.size()+1);
     EXPECT_EQ(std::get<pl::Plot>(p.object(p.children(layer).back()).data).x,columns[3]);ASSERT_TRUE(undo->Undo());EXPECT_EQ(p.children(layer),curves);
 }
+
+TEST_F(ColumnPairingCase, DRG_01_MultiSheetPairs) {
+    Import({pl::Role::X,pl::Role::Y,pl::Role::Y,pl::Role::X,pl::Role::Y});auto& p=*doc.project;
+    const auto firstSheet=sheet;const auto first=columns;
+    Import({pl::Role::X,pl::Role::Y});const auto secondSheet=sheet;const auto second=columns;
+    Import({pl::Role::Y});const auto thirdSheet=sheet;const auto third=columns;
+    auto movedSheet=p.object(thirdSheet);movedSheet.parent=p.object(secondSheet).parent;doc.Execute(p.change("Move sheet fixture",{movedSheet}));
+    p.selectColumns({third[0],second[1],first[4],first[0],first[1]});
+    const auto* data=std::get<std::vector<double>>(std::get<pl::Column>(p.object(first[1]).data).values()).data();
+    const auto depth=undo->GetUndoDepth();pl::ColumnDrop request{p.id(),p.selectedColumns()};
+    const auto graph=doc.DropColumns(request),layer=pl::activeLayer(p,graph);const auto curves=p.children(layer);
+    ASSERT_EQ(curves.size(),4u);EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+    const std::vector<pl::Id> xs{first[0],first[3],second[0],0},ys{first[1],first[4],second[1],third[0]};
+    for(std::size_t n=0;n<curves.size();++n) {const auto& plot=std::get<pl::Plot>(p.object(curves[n]).data);EXPECT_EQ(plot.x,xs[n]);EXPECT_EQ(plot.y,ys[n]);}
+    EXPECT_EQ(std::get<pl::Plot>(p.object(curves[0]).data).worksheet,firstSheet);
+    EXPECT_EQ(std::get<pl::Plot>(p.object(curves[2]).data).worksheet,secondSheet);
+    EXPECT_EQ(std::get<pl::Plot>(p.object(curves[3]).data).worksheet,thirdSheet);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(p.object(first[1]).data).values()).data(),data);
+    ASSERT_TRUE(undo->Undo());EXPECT_FALSE(p.objects().contains(graph));ASSERT_TRUE(undo->Redo());EXPECT_EQ(p.children(layer),curves);
+    doc.Rename(first[1],"Stable Y");doc.Execute(p.worksheetEdit(pl::ColumnBatch{firstSheet,{first[0]},pl::ColumnBatchAction::Last}));
+    const auto folder=doc.Create(p.root(),0,"Moved sources");doc.MoveObjects({p.object(firstSheet).parent},folder);
+    plot::ColumnMapping mapping{first[1]};mapping.x=first[0];request.mappings={mapping};
+    const auto stable=doc.DropColumns(request);bool found=false;
+    for(auto id:p.children(pl::activeLayer(p,stable))) {const auto& plot=std::get<pl::Plot>(p.object(id).data);if(plot.y==first[1]){EXPECT_EQ(plot.x,first[0]);found=true;}}
+    EXPECT_TRUE(found);
+}
+TEST_F(ColumnPairingCase, DRG_02_TargetLayerUndo) {
+    Import({pl::Role::X,pl::Role::Y});auto& p=*doc.project;
+    const auto graph=doc.AddGraph(p.root(),sheet,columns[0],columns[1]),first=pl::activeLayer(p,graph);
+    const auto second=doc.AddLayer(graph,"Target");const auto initial=p.children(first);const auto depth=undo->GetUndoDepth();
+    pl::ColumnDrop request{p.id(),columns,pl::ColumnDropTarget::ExistingLayer,graph,second};
+    EXPECT_EQ(doc.DropColumns(request),graph);const auto curves=p.children(second);ASSERT_EQ(curves.size(),1u);
+    EXPECT_EQ(p.children(first),initial);EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+    ASSERT_TRUE(undo->Undo());EXPECT_TRUE(p.children(second).empty());ASSERT_TRUE(undo->Redo());EXPECT_EQ(p.children(second),curves);
+    request.target=pl::ColumnDropTarget::NewLayer;const auto layers=p.children(graph);const auto beforeNew=undo->GetUndoDepth();
+    doc.DropColumns(request);const auto added=pl::activeLayer(p,graph);EXPECT_NE(added,second);EXPECT_EQ(p.children(graph).size(),layers.size()+1);
+    EXPECT_EQ(undo->GetUndoDepth(),beforeNew+1);ASSERT_TRUE(undo->Undo());EXPECT_EQ(p.children(graph),layers);EXPECT_EQ(pl::activeLayer(p,graph),second);
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(pl::activeLayer(p,graph),added);EXPECT_EQ(p.children(added).size(),1u);
+    static PythonInterpreter runtime;ASSERT_TRUE(runtime.Start());InstallWorksheetPython();PythonRequest python;python.worksheet=sheet;
+    python.source="project.select_columns([project.by_id("+std::to_string(columns[1])+")]); project.drop_columns(layer=project.by_id("+std::to_string(second)+"))";
+    const auto pythonDepth=undo->GetUndoDepth();const auto result=doc.WaitPython(doc.SubmitPython(python));ASSERT_TRUE(result.ok)<<result.error;
+    EXPECT_EQ(undo->GetUndoDepth(),pythonDepth+1);EXPECT_EQ(p.children(second).size(),2u);ASSERT_TRUE(undo->Undo());EXPECT_EQ(p.children(second),curves);
+}
+TEST_F(ColumnPairingCase, DRG_03_RejectForeignProjectUnits) {
+    Import({pl::Role::X,pl::Role::Y});auto& p=*doc.project;
+    const auto graph=doc.AddGraph(p.root(),sheet,columns[0],columns[1]),layer=pl::activeLayer(p,graph);
+    pl::Project foreign("Foreign");pl::ColumnDrop request{foreign.id(),columns,pl::ColumnDropTarget::ExistingLayer,graph,layer};
+    auto revision=p.revision();auto depth=undo->GetUndoDepth();
+    auto pairing=pl::resolveColumnDrop(p,request);ASSERT_FALSE(pairing.valid());EXPECT_NE(pairing.issues.front().message.find("another project"),std::string::npos);
+    EXPECT_THROW(doc.DropColumns(request),std::invalid_argument);EXPECT_EQ(p.revision(),revision);EXPECT_EQ(undo->GetUndoDepth(),depth);
+    request.project=p.id();const auto source=doc.AddColumn(sheet);doc.SetValues(source,std::vector<double>{3,2,1});request.columns={source};
+    pl::ColumnSettings units;units.column=source;units.units="A";doc.Execute(p.worksheetEdit(units));
+    revision=p.revision();depth=undo->GetUndoDepth();pairing=pl::resolveColumnDrop(p,request);ASSERT_FALSE(pairing.valid());EXPECT_NE(pairing.issues.front().message.find("Y units"),std::string::npos);
+    EXPECT_THROW(doc.DropColumns(request),std::invalid_argument);EXPECT_EQ(p.revision(),revision);EXPECT_EQ(undo->GetUndoDepth(),depth);
+    request.target=pl::ColumnDropTarget::NewLayer;EXPECT_NO_THROW(doc.DropColumns(request));
+    const auto target=pl::activeLayer(p,graph);EXPECT_EQ(std::get<pl::Layer>(p.object(target).data).spec.y.unit,"A");
+    request.target=pl::ColumnDropTarget::ExistingLayer;request.layer=target;units.units="mA";doc.Execute(p.worksheetEdit(units));
+    revision=p.revision();depth=undo->GetUndoDepth();EXPECT_THROW(doc.DropColumns(request),std::invalid_argument);EXPECT_EQ(p.revision(),revision);EXPECT_EQ(undo->GetUndoDepth(),depth);
+    request.target=pl::ColumnDropTarget::NewGraph;request.columns.push_back(9999999);EXPECT_THROW(doc.DropColumns(request),std::invalid_argument);EXPECT_EQ(p.revision(),revision);
+}

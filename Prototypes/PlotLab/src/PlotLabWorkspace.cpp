@@ -1201,6 +1201,39 @@ namespace SST::Prototypes::PlotLab
     void WorkspacePanel::SetSelectedRole(pl::Role role) {
         state->document->WorksheetCommand(pl::SetColumnRoles{state->document->project->selectedColumns(),role});
     }
+    void WorkspacePanel::ColumnDragSource(pl::Id column) {
+        if(ImGui::BeginDragDropSource()) {
+            auto& p=*state->document->project;
+            const auto& selected=p.selectedColumns();
+            if(column && std::find(selected.begin(),selected.end(),column)==selected.end())SelectColumn(p.object(column).parent,column,false,false);
+            std::vector<pl::Id> payload{p.id()};payload.insert(payload.end(),p.selectedColumns().begin(),p.selectedColumns().end());
+            ImGui::SetDragDropPayload("SST_PLOT_COLUMNS",payload.data(),payload.size()*sizeof(pl::Id),ImGuiCond_Once);
+            ImGui::Text("Plot %zu selected columns / drop on layer, New layer or New graph",p.selectedColumns().size());
+            ImGui::EndDragDropSource();
+        }
+    }
+    void WorkspacePanel::AcceptColumnDrop(const ImGuiPayload& payload,pl::ColumnDropTarget target,pl::Id graph,pl::Id layer) {
+        if(payload.DataSize<static_cast<int>(2*sizeof(pl::Id)) || payload.DataSize%sizeof(pl::Id))throw std::invalid_argument("Invalid column drag payload");
+        const auto* ids=static_cast<const pl::Id*>(payload.Data);
+        pl::ColumnDrop request{ids[0],{ids+1,ids+payload.DataSize/sizeof(pl::Id)},target,graph,layer};
+        auto& doc=*state->document;const auto pairing=pl::resolveColumnDrop(*doc.project,request);
+        if(!pairing.valid()) {
+            const auto fatal=std::find_if(pairing.issues.begin(),pairing.issues.end(),[](const auto& issue){return issue.candidates.empty();});
+            if(fatal!=pairing.issues.end())throw std::invalid_argument(fatal->message);
+            pendingColumnPlot=PendingColumnPlot{doc.project->object(request.columns.front()).parent,graph,layer,request.columns,
+                plot::SeriesKind::LineScatter,{},pairing.issues,request};
+            return;
+        }
+        state->Show(doc.DropColumns(request));
+    }
+    void WorkspacePanel::ColumnDropButton(const char* label,pl::ColumnDropTarget target,pl::Id graph) {
+        ImGui::SmallButton(label);
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("Drop the shared column selection here. One drop = one Undo.");
+        if(ImGui::BeginDragDropTarget()) {
+            if(const auto* payload=ImGui::AcceptDragDropPayload("SST_PLOT_COLUMNS"))Attempt([&]{AcceptColumnDrop(*payload,target,graph);});
+            ImGui::EndDragDropTarget();
+        }
+    }
     void WorkspacePanel::ColumnSelectionControls(pl::Id sheet) {
         auto& p=*state->document->project;std::set<pl::Id> sheets;
         for(auto id:p.selectedColumns())sheets.insert(p.object(id).parent);
@@ -1211,6 +1244,10 @@ namespace SST::Prototypes::PlotLab
         });
         if(ImGui::IsItemHovered())ImGui::SetTooltip("Add every visible column in this sheet. Ctrl+click toggles individual columns across books; Shift extends a range.");
         next(110);ImGui::BeginDisabled(p.selectedColumns().empty());
+        ImGui::SmallButton("Drag selection");ColumnDragSource();
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Drag all selected columns across books and sheets onto a graph layer or a Drop target.");
+        next(130);ColumnDropButton("Drop: New graph",pl::ColumnDropTarget::NewGraph);
+        next(110);
         if(ImGui::SmallButton("Clear selection"))p.selectColumns({});
         if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Clear the project column selection. Sheet focus stays unchanged.");
         next(150);ImGui::TextUnformatted("Set As");ImGui::SameLine();ImGui::SetNextItemWidth(95);
@@ -1357,11 +1394,13 @@ namespace SST::Prototypes::PlotLab
             if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",issue.message.c_str());
             ImGui::PopID();ImGui::PopID();
         }
-        const auto pairing=pl::resolvePlotColumns(p,pending.sheet,pending.columns,pending.kind,pending.mappings);
+        if(pending.drop)pending.drop->mappings=pending.mappings;
+        const auto pairing=pending.drop?pl::resolveColumnDrop(p,*pending.drop):pl::resolvePlotColumns(p,pending.sheet,pending.columns,pending.kind,pending.mappings);
         ImGui::BeginDisabled(!pairing.valid());
         if(ImGui::Button("Apply mapping"))Attempt([&] {
             const auto request=pending;
-            const auto graph=PlotResolved(request.sheet,request.columns,request.kind,request.graph,request.layer,request.mappings);
+            const auto graph=request.drop?state->document->DropColumns(*request.drop):PlotResolved(request.sheet,request.columns,request.kind,request.graph,request.layer,request.mappings);
+            state->Show(graph);
             if(graphDialog)targetGraph=graph;
             pendingColumnPlot.reset();
         });
@@ -1436,7 +1475,7 @@ namespace SST::Prototypes::PlotLab
     void WorkspacePanel::WorksheetContents(pl::Id id)
     {
         SyncProject();
-        if(pendingColumnPlot && pendingColumnPlot->sheet==id && !pendingColumnPlot->layer && !graphDialog)ColumnMappingControls();
+        if(pendingColumnPlot && pendingColumnPlot->sheet==id && !pendingColumnPlot->layer && (!pendingColumnPlot->drop || !pendingColumnPlot->graph) && !graphDialog)ColumnMappingControls();
         auto& doc = *state->document; auto& p = *doc.project; auto& v = sheetViews[id];
         if(std::get<pl::Worksheet>(p.object(id).data).analysisOutdated)ImGui::TextUnformatted("Analysis outdated: source data changed. Recalculate before using this result.");
         doc.activeSheet=id;
@@ -1572,12 +1611,7 @@ namespace SST::Prototypes::PlotLab
                 const auto label = letter + "(" + pl::roleTag(col.role) + ")";
                 if (v.columns.contains(column)) ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, selectionColor);
                 if (selectable(label.c_str(), v.columns.contains(column), ImGuiSelectableFlags_AllowDoubleClick)) SelectColumn(id, column, io.KeyShift, io.KeyCtrl);
-                if(ImGui::BeginDragDropSource()) {
-                    std::vector<pl::Id> payload{p.id(),id};
-                    if(v.columns.contains(column))payload.insert(payload.end(),v.columns.begin(),v.columns.end());else payload.push_back(column);
-                    ImGui::SetDragDropPayload("SST_PLOT_COLUMNS",payload.data(),payload.size()*sizeof(pl::Id));
-                    ImGui::Text("Add %zu column(s) to a plot",payload.size()-2);ImGui::EndDragDropSource();
-                }
+                ColumnDragSource(column);
                 if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) { EditColumn(column); valuesDialog = false; }
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
                     if (io.KeyShift || !v.columns.contains(column) || v.row) SelectColumn(id, column, io.KeyShift, false);
@@ -1757,8 +1791,8 @@ namespace SST::Prototypes::PlotLab
                         if(ImGui::ItemAdd(rect,key))ImGui::ButtonBehavior(rect,key,&hovered,&held);
                         IMGUI_TEST_ENGINE_ITEM_INFO(key,"##plot-selection",GImGui->LastItemData.StatusFlags);
                         draw->AddRect(icon,{icon.x+13,icon.y+13},accent);draw->AddLine({icon.x+2,icon.y+10},{icon.x+6,icon.y+6},accent);draw->AddLine({icon.x+6,icon.y+6},{icon.x+11,icon.y+3},accent);
-                        if(ImGui::IsItemHovered()) {ImGui::SetTooltip("Drag selected columns onto a graph to add plots");ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);}
-                        if(ImGui::BeginDragDropSource()) {std::vector<pl::Id> payload{p.id(),id};payload.insert(payload.end(),fillSource.begin(),fillSource.end());ImGui::SetDragDropPayload("SST_PLOT_COLUMNS",payload.data(),payload.size()*sizeof(pl::Id));ImGui::Text("Add %zu column(s) to graph",fillSource.size());ImGui::EndDragDropSource();}
+                        if(ImGui::IsItemHovered()) {ImGui::SetTooltip("Drag the shared column selection onto a layer, New layer or New graph");ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);}
+                        ColumnDragSource();
                         g.LastItemData=saved;
                     }
                     ImGui::PopID();
@@ -1807,8 +1841,11 @@ namespace SST::Prototypes::PlotLab
     void WorkspacePanel::GraphContents(pl::Id id)
     {
         SyncProject();
-        if(pendingColumnPlot && pendingColumnPlot->graph==id && pendingColumnPlot->layer && !graphDialog)ColumnMappingControls();
+        if(pendingColumnPlot && pendingColumnPlot->graph==id && (pendingColumnPlot->layer || pendingColumnPlot->drop) && !graphDialog)ColumnMappingControls();
         auto& doc = *state->document; auto& p = *doc.project;
+        ImGui::PushID(static_cast<int>(id));
+        ColumnDropButton("Drop: New layer",pl::ColumnDropTarget::NewLayer,id);ImGui::SameLine();
+        ColumnDropButton("Drop: New graph",pl::ColumnDropTarget::NewGraph);ImGui::PopID();
         const auto active=pl::activeLayer(p,id);const auto activeKey=active;auto& editor = state->plotEditors[activeKey];
         editor.sampleColor=state->sampleColor;
         if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !state->activate) state->selected = id;
@@ -2043,10 +2080,7 @@ namespace SST::Prototypes::PlotLab
                     if(ImGui::BeginDragDropTargetCustom(target,ImGui::GetID(("column-drop-"+std::to_string(layer)).c_str()))) {
                         ImGui::GetWindowDrawList()->AddRect(a,b,ImGui::GetColorU32(ImGuiCol_DragDropTarget),0,0,3);
                         if(const auto* payload=ImGui::AcceptDragDropPayload("SST_PLOT_COLUMNS"))Attempt([&]{
-                            if(payload->DataSize<3*sizeof(pl::Id) || payload->DataSize%sizeof(pl::Id))throw std::invalid_argument("Invalid column drag payload");
-                            const auto* ids=static_cast<const pl::Id*>(payload->Data);
-                            if(ids[0]!=p.id())throw std::invalid_argument("Columns belong to another project");
-                            PlotResolved(ids[1],{ids+2,ids+payload->DataSize/sizeof(pl::Id)},plot::SeriesKind::LineScatter,id,layer);
+                            AcceptColumnDrop(*payload,pl::ColumnDropTarget::ExistingLayer,id,layer);
                         });
                         ImGui::EndDragDropTarget();
                     }

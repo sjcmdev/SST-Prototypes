@@ -89,6 +89,24 @@ class Project:
             ids.append(column.id)
         return ids
 
+    def drop_columns(self, columns=None, *, layer=None, graph=None, mappings=()):
+        """Drop the shared selection: layer adds curves, graph creates a layer, neither creates a graph."""
+        from _sst_plotlab import ColumnDrop, ColumnDropTarget
+        request = ColumnDrop()
+        request.project_id = self._native.project_id
+        request.column_ids = list(self._native.selected_columns) if columns is None else self._column_ids(columns)
+        for target in (layer, graph):
+            if target is not None and target._project._native is not self._native:
+                raise PlotLabError("Target belongs to another project", "plot.column.invalid")
+        request.target = ColumnDropTarget.ExistingLayer if layer is not None else ColumnDropTarget.NewLayer if graph is not None else ColumnDropTarget.NewGraph
+        request.layer_id = 0 if layer is None else layer.id
+        request.graph_id = 0 if graph is None else graph.id
+        request.mappings = list(mappings)
+        try:
+            return self.by_id(self._native.drop_columns(request))
+        except (ValueError, IndexError, RuntimeError) as error:
+            raise PlotLabError(str(error), "plot.column.drop") from error
+
     def copy_columns(self, columns=None):
         ids = list(self._native.selected_columns) if columns is None else self._column_ids(columns)
         return self._native.copy_columns(ids)

@@ -681,6 +681,22 @@ namespace SST::Prototypes::PlotLab
             return graph;
         } catch (...) { (void)group.Cancel(); throw; }
     }
+    pl::Id Document::DropColumns(const pl::ColumnDrop& request) {
+        auto result=pl::dropColumns(*project,request);
+        Execute(std::move(result.operation));
+        std::string script="import _sst_plotlab as _pl\n_drop = _pl.ColumnDrop()\n_drop.project_id = project._native.project_id\n_drop.column_ids = [";
+        for(auto id:request.columns)script+=std::to_string(id)+",";
+        const char* targets[]={"ExistingLayer","NewLayer","NewGraph"};
+        script+="]\n_drop.target = _pl.ColumnDropTarget."+std::string(targets[static_cast<int>(request.target)])+"\n_drop.graph_id = "+std::to_string(request.graph)+"\n_drop.layer_id = "+std::to_string(request.layer)+"\n_drop_mappings = []\n";
+        for(const auto& mapping:request.mappings) {
+            script+="_m = _pl.ColumnMapping()\n_m.y = "+std::to_string(mapping.y)+"\n";
+            for(const auto& [key,value]:{std::pair{"x",mapping.x},{"y_error",mapping.yError},{"x_error",mapping.xError},{"label",mapping.label},{"z",mapping.z}})
+                if(value)script+="_m."+std::string(key)+" = "+std::to_string(*value)+"\n";
+            script+="_drop_mappings.append(_m)\n";
+        }
+        RecordPython(script+"_drop.mappings = _drop_mappings\nproject._native.drop_columns(_drop)");
+        return result.graph;
+    }
     void Document::SelectRow(pl::Id sheet, std::size_t row, pl::Id view, bool toggle, pl::Id series)
     {
         const auto &rows = std::get<pl::Worksheet>(project->object(sheet).data).rows;
@@ -947,6 +963,13 @@ NB_MODULE(_sst_plotlab, module)
         .def_rw("x",&plot::ColumnMapping::x).def_rw("y_error",&plot::ColumnMapping::yError)
         .def_rw("x_error",&plot::ColumnMapping::xError).def_rw("label",&plot::ColumnMapping::label)
         .def_rw("z",&plot::ColumnMapping::z);
+    nanobind::enum_<pl::ColumnDropTarget>(module,"ColumnDropTarget")
+        .value("ExistingLayer",pl::ColumnDropTarget::ExistingLayer).value("NewLayer",pl::ColumnDropTarget::NewLayer).value("NewGraph",pl::ColumnDropTarget::NewGraph);
+    nanobind::class_<pl::ColumnDrop>(module,"ColumnDrop")
+        .def(nanobind::init<>()).def_rw("project_id",&pl::ColumnDrop::project).def_rw("column_ids",&pl::ColumnDrop::columns)
+        .def_rw("target",&pl::ColumnDrop::target).def_rw("graph_id",&pl::ColumnDrop::graph).def_rw("layer_id",&pl::ColumnDrop::layer)
+        .def_rw("mappings",&pl::ColumnDrop::mappings);
+    session.def("drop_columns",&Document::DropColumns,nanobind::arg("request"));
     session.def("add_columns",[](Document& doc,pl::Id layer,pl::Id sheet,const std::vector<pl::Id>& columns,const std::vector<plot::ColumnMapping>& mappings) {
         plot::PlotEdit edit;edit.kind=plot::PlotEditKind::AddColumns;edit.worksheet=sheet;edit.columns=columns;edit.columnMappings=mappings;
         doc.EditPlot(layer,edit);
