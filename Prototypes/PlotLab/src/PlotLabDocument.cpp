@@ -297,6 +297,9 @@ namespace SST::Prototypes::PlotLab
         }
 #endif
         InstallPythonEvaluator();
+        // The GUI has no manual-recalculation mode. Older builds wrote recovery files from operation snapshots (auto off);
+        // reopening them left every Auto formula Dirty for good (owner test 2026-12-06). Untrusted Python formulas stay Blocked.
+        if(!project->autoRecompute())project->setAutoRecompute(true);
         projectSessionRestored = false;
         for(const auto& [id,object]:project->objects())if(const auto* layer=std::get_if<pl::Layer>(&object->data)) {
             const auto& reader=layer->view.reader;

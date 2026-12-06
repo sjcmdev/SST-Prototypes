@@ -1702,8 +1702,7 @@ namespace SST::Prototypes::PlotLab
                     const bool replace=keyboard && currentCell && !io.KeyCtrl && !io.KeyAlt && !io.InputQueueCharacters.empty();
                     const bool edit=keyboard && currentCell && ImGui::IsKeyPressed(ImGuiKey_F2);
                     if ((ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) || replace || edit) {
-                        if (col.formula) { EditColumn(column); valuesDialog = true; }
-                        else {
+                        {
                             cellText=replace?"":col.cellFormulas.contains(rows[r])?"="+col.cellFormulas.at(rows[r]).expression:col.values().index()==0?pl::fullPrecision(std::get<std::vector<double>>(col.values())[r]):text;
                             if(replace) {
                                 // Popup focus arrives next frame; retain the keystroke that opened it.
@@ -1737,8 +1736,17 @@ namespace SST::Prototypes::PlotLab
                         const bool enter=submitted || (ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Enter));
                         const bool tab=ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Tab);
                         if (enter || tab) Attempt([&] {
-                            if(col.values().index()==0 && cellText.starts_with('='))doc.WorksheetCommand(pl::SetCellFormula{column,r,cellText});
-                            else doc.Execute(p.setCells(column,r,col.values().index()==0?pl::Values{std::vector<double>{ParseNumericCell(cellText)}}:pl::Values{std::vector<std::string>{cellText}}));
+                            // Typing into a column formula's output detaches the formula in the same Undo step (owner 2026-12-06).
+                            const bool detach=col.formula.has_value();
+                            auto group=doc.undo->ScopedGroup("Edit cell");
+                            try {
+                                if(detach)doc.Execute(p.detach(column));
+                                const auto& edited=std::get<pl::Column>(p.object(column).data);
+                                if(edited.values().index()==0 && cellText.starts_with('='))doc.WorksheetCommand(pl::SetCellFormula{column,r,cellText});
+                                else doc.Execute(p.setCells(column,r,edited.values().index()==0?pl::Values{std::vector<double>{ParseNumericCell(cellText)}}:pl::Values{std::vector<std::string>{cellText}}));
+                                const auto result=group.Commit();if(!result)throw std::runtime_error(result.Error().technicalDetails);
+                            } catch(...) {(void)group.Cancel();throw;}
+                            if(detach)state->status="Column formula detached (Ctrl+Z restores it).";
                             ImGui::CloseCurrentPopup();
                             const auto nextC=tab?std::min(c+1,count-1):c;const auto nextR=tab?r:std::min(r+1,rows.size()-1);
                             SelectCell(id,columns[nextC],rows[nextR],false);
