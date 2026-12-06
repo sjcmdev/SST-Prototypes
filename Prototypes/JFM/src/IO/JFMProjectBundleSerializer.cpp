@@ -1,3 +1,4 @@
+#include "IO/JFMRuntimeProject.hpp"
 #include "Core/dspch.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMCampaignJobs.hpp"
@@ -764,6 +765,8 @@ namespace SST::Prototypes::JFM
 				return BundleError("JFM bundle directory could not be created.", directoryError.message());
 
 			JFMProject project = snapshot.project;
+            const auto runtime=SaveJFMRuntimeFiles(project,root,Path("campaigns.jfm-data"));
+            if(!runtime)return runtime.Error();
             const auto campaigns=SaveJFMCampaignFiles(project,root,Path("campaigns.jfm-data"));
             if(!campaigns)return campaigns.Error();
 			for (JFMCharacteristicInfo &info : project.characteristics)
@@ -849,6 +852,8 @@ namespace SST::Prototypes::JFM
 
 			JFMProjectBundleLoadResult loaded;
 			loaded.snapshot.project = std::move(project).Value();
+            const auto runtime=LoadJFMRuntimeFiles(loaded.snapshot.project,root);
+            if(!runtime)return runtime.Error();
             const auto campaigns=LoadJFMCampaignFiles(loaded.snapshot.project,root);
             if(!campaigns)return campaigns.Error();
 			std::unordered_map<CharacteristicId, JFMCharacteristicInfo *> infoById;

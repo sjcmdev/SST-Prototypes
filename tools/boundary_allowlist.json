@@ -9794,6 +9794,22 @@
             "code": "void ReadJFMRuntimeProject(const YAML::Node&, JFMProject&);",
             "sha256": "50fdd1afc8569acef360434a85bb7b50a38e1128a7572eb3b38bea51354da979",
             "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 70,
+            "code": "n[\"layout\"]=YAML::Node(YAML::NodeType::Sequence);",
+            "sha256": "a77065a8ef8b0d977a4d8e7ff878cfcafffb05f19eb84ddfd1d58a272ccec978",
+            "reason": "Project file edge only: persist editor node layout outside model semantics; typed draft, preview and jobs never exchange YAML."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 71,
+            "code": "for(const auto& item:d.layout){YAML::Node q;q[\"node\"]=std::uint32_t(item.node);q[\"x\"]=item.x;q[\"y\"]=item.y;n[\"layout\"].push_back(q);}",
+            "sha256": "f38a0da1fcf9277680e5bd6a5cdf5b60a04cebacc1e8a6a4d7a6c2bd36f734b1",
+            "reason": "Project file edge only: persist editor node layout outside model semantics; typed draft, preview and jobs never exchange YAML."
         }
     ],
     "known-debt": [

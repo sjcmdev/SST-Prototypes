@@ -1,5 +1,6 @@
 #include "Core/IO/TextFileIO.hpp"
 #include "Core/Testing/GuiTestHarness.hpp"
+void RegisterJFMModelTests(ImGuiTestEngine*, SST::Application&);
 #include "Core/Testing/GuiTestFileDialogs.hpp"
 #include "Core/App/Application.hpp"
 #include "Core/Presentation/EditorLayer.hpp"
@@ -960,6 +961,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         Wait(ctx,[&]{auto curve=f->store->GetFitCurve(f->RefId());return curve && curve!=before;});
         IM_CHECK(f->store->GetFitState(f->RefId())->status=="completed");
     });
+    RegisterJFMModelTests(engine,app);
 }
 }
 int main(int argc,char** argv) {

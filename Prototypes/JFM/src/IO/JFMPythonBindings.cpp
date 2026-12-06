@@ -20,6 +20,7 @@
 #include <cmath>
 #include "IO/JFMFitJobs.hpp"
 #include "IO/JFMRuntimeJobs.hpp"
+#include "App/JFMModelDocument.hpp"
 #include <sst/physics/coupled_diode.hpp>
 #include <sst/physics/jfm_model.hpp>
 #include "IO/JFMCampaignJobs.hpp"
@@ -828,6 +829,22 @@ nb::dict pyCampaign(const nb::dict& request) {
 
 }
 
+namespace SST::Prototypes::JFM {
+struct JFMNativeModelEditor {
+    std::mutex mutex;
+    Ref<JFMWorkspaceStore> store=CreateRef<JFMWorkspaceStore>();
+    Ref<JobSystem> jobs=FitJobs();
+    Ref<UndoStack> history=CreateRef<UndoStack>();
+    Ref<CommandRegistry> commands=CreateRef<CommandRegistry>();
+    Ref<JFMModelDocuments> documents;
+    ProjectHandle project=store->GetActiveProjectHandle();
+    JFMNativeModelEditor() {
+        commands->SetUndoStack(history);documents=CreateRef<JFMModelDocuments>(store,jobs,commands);
+        auto result=documents->Edit({project,DefaultJFMModelDraft()});
+        if(!result)throw std::runtime_error(result.Error().technicalDetails);
+    }
+};
+}
 NB_MODULE(sst_jfm, module)
 {
     using namespace SST;
@@ -868,6 +885,58 @@ NB_MODULE(sst_jfm, module)
         .def_ro("inputs",&ModelDefinition::inputs).def_ro("output_signature",&ModelDefinition::outputSignature);
     nb::class_<JFMRuntimeRevision>(module,"RuntimeRevision").def_prop_ro("id",[](const JFMRuntimeRevision&r){return r.model.id;})
         .def_prop_ro("revision",[](const JFMRuntimeRevision&r){return r.model.revision;});
+    nb::class_<JFMModelDraft>(module,"RuntimeDraft").def(nb::init<>())
+        .def_rw("text",&JFMModelDraft::text).def_rw("parameters",&JFMModelDraft::parameters)
+        .def_rw("authored_ir",&JFMModelDraft::authoredIR)
+        .def_rw("sigma_A",&JFMModelDraft::sigmaA).def_rw("samples",&JFMModelDraft::samples)
+        .def_ro("revision",&JFMModelDraft::revision).def_ro("valid_revision",&JFMModelDraft::validRevision);
+    nb::class_<JFMModelDiagnostic>(module,"RuntimeDiagnostic").def_ro("message",&JFMModelDiagnostic::message)
+        .def_ro("code",&JFMModelDiagnostic::code)
+        .def_prop_ro("begin",[](const JFMModelDiagnostic& d){return d.source.begin;})
+        .def_prop_ro("end",[](const JFMModelDiagnostic& d){return d.source.end;});
+    nb::class_<JFMModelPreview>(module,"RuntimePreview")
+        .def_prop_ro("revision",[](const JFMModelPreview& p){return p.revision->model.revision;})
+        .def_prop_ro("voltage",[](const JFMModelPreview& p){return pyArray(p.voltage,nb::cast(&p,nb::rv_policy::reference));})
+        .def_prop_ro("current",[](const JFMModelPreview& p){return pyArray(p.current,nb::cast(&p,nb::rv_policy::reference));});
+    nb::class_<JFMModelCompilation>(module,"RuntimeCompilation").def_ro("diagnostic",&JFMModelCompilation::diagnostic)
+        .def_ro("compile_ms",&JFMModelCompilation::compileMs).def_ro("semantic_hash",&JFMModelCompilation::semanticHash)
+        .def_ro("preview",&JFMModelCompilation::preview);
+    module.def("runtime_default_draft",&DefaultJFMModelDraft);
+    module.def("runtime_parameter",[](unsigned id,std::string name,std::string unit,double start,double lower,double upper,bool free){
+        return Parameter{ParameterId(id),std::move(name),{JFMParseUnit(unit)},start,lower,upper,free};
+    });
+    module.def("runtime_print_formula",[](const ModelDefinition& d){return PrintJFMFormula(d);});
+    nb::class_<JFMNativeModelEditor>(module,"RuntimeEditor").def(nb::init<>())
+        .def_prop_ro("draft",[](JFMNativeModelEditor& e){std::scoped_lock lock(e.mutex);return e.store->GetModelDraft(e.project);})
+        .def("edit",[](JFMNativeModelEditor& e,JFMModelDraft d){std::scoped_lock lock(e.mutex);
+            auto result=e.documents->Edit({e.project,std::move(d)});if(!result)throw ModelError(ErrorCode::InvalidModel,{},result.Error().technicalDetails.c_str());})
+        .def("undo",[](JFMNativeModelEditor& e){std::scoped_lock lock(e.mutex);auto result=e.history->Undo();if(!result)throw std::runtime_error(result.Error().technicalDetails);})
+        .def("redo",[](JFMNativeModelEditor& e){std::scoped_lock lock(e.mutex);auto result=e.history->Redo();if(!result)throw std::runtime_error(result.Error().technicalDetails);})
+        .def("set_curve",[](JFMNativeModelEditor& e,nb::handle voltage,nb::handle current,double temperature){
+            auto v=pyNumbers(voltage),i=pyNumbers(current);
+            if(v.empty()||v.size()!=i.size()||v.size()>Limits::points||!std::isfinite(temperature)||temperature<=0)
+                throw ModelError(ErrorCode::BufferSize,{},"Expected equal SI voltage/current buffers and positive T [K]");
+            std::scoped_lock lock(e.mutex);JFMCharacteristic c;c.info.name="Runtime input";c.info.temperatureK=temperature;
+            c.data.voltage=std::move(v);c.data.current=std::move(i);
+            const auto selected=e.store->GetSelectedCharacteristicId();
+            if(selected!=InvalidCharacteristicId){c.info.id=selected;(void)e.store->UpdateCharacteristicData(e.project,{std::move(c)});(void)e.store->SetTemperature(e.project,{selected},temperature);}
+            else e.store->AddImportedCharacteristics({std::move(c)});
+        })
+        .def("wait",[](JFMNativeModelEditor& e){
+            nb::gil_scoped_release release;
+            for(;;) {
+                {std::scoped_lock lock(e.mutex);e.documents->OnUpdate(0);auto& s=e.documents->Session(e.project);
+                    if(!s.compiling&&s.compileJob)if(auto job=e.jobs->GetJob(s.compileJob);job&&job->status==JobStatus::Failed)throw std::runtime_error(job->errorMessage);
+                    if(!s.compiling&&s.completion)return s.completion;
+                    if(!s.compiling&&!s.status.empty())throw std::runtime_error(s.status);}
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        })
+        .def("submit",[](JFMNativeModelEditor& e,bool mc){std::scoped_lock lock(e.mutex);e.documents->OnUpdate(0);
+            auto result=e.documents->Run(e.project,mc);if(!result)throw ModelError(ErrorCode::InvalidModel,{},result.Error().technicalDetails.c_str());
+            auto& s=e.documents->Session(e.project);auto submission=std::make_shared<JFMRuntimeSubmission>();submission->slot=s.run;submission->job=s.runJob;return submission;
+        })
+        .def("cancel",[](JFMNativeModelEditor& e){std::scoped_lock lock(e.mutex);e.documents->Cancel(e.project);});
     module.def("runtime_coupled_definition",&sst::physics::coupledDiodeDefinition);
     module.def("runtime_jfm_definition",[](int builtin){return sst::physics::jfmModelDefinition(sst::physics::JfmBuiltin(builtin));});
     module.def("runtime_compile",[](std::string id,std::uint64_t revision,ModelDefinition d){return CompileJFMRuntime({std::move(id),revision,std::move(d)});});

@@ -9,6 +9,7 @@ struct JFMRuntimeData {
     std::vector<double> inputs, measured, sigma;
     std::vector<std::uint64_t> rowIds; // Empty means all rows in their original order.
 };
+std::uint64_t JFMRuntimeInputFingerprint(const JFMRuntimeData&);
 struct JFMRuntimeFitRequest {
     std::shared_ptr<const JFMRuntimeRevision> revision;
     std::shared_ptr<const JFMRuntimeData> data;
@@ -18,6 +19,7 @@ struct JFMRuntimeFitRequest {
     std::string runId;
     std::uint64_t generation = 0, seed = 42;
     int iterations = 300, samples = 0;
+    std::uint64_t characteristicId = 0;
 };
 struct JFMRuntimeResult {
     JFMRuntimeRun fit;

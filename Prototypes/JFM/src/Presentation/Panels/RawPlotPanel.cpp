@@ -1,6 +1,8 @@
 #include "Core/dspch.hpp"
 
 #include "Presentation/Panels/RawPlotPanel.hpp"
+#include "App/JFMModelDocument.hpp"
+#include <chrono>
 #include "Presentation/JFMPlotWidgets.hpp"
 #include <sst/plotlab/PlotEditing.hpp>
 #include <sst/ui/Widgets/LabelledControls.hpp>
@@ -665,8 +667,13 @@ namespace SST::Prototypes::JFM
         RenderPlots();
     }
 
-    void RawPlotPanel::RenderPlots()
-    {
+	void RawPlotPanel::RenderPlots()
+	{
+        struct FrameTimer {
+            double& ms;std::chrono::steady_clock::time_point start=std::chrono::steady_clock::now();
+            ~FrameTimer(){ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();}
+        } timer{m_PlotFrameMs};
+        m_RuntimePreviewFrameMs=0;
         m_Windows.BeginFrame();
         if (m_Store == nullptr) { m_Windows.EndFrame(); return; }
 
@@ -865,6 +872,18 @@ namespace SST::Prototypes::JFM
                         if(characteristic->second.info.temperatureK)metadata["T_K"]={*characteristic->second.info.temperatureK,"K"};
                         add({curveLabel.c_str(), {x.data(), rawY.data(), static_cast<std::size_t>(count)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(rawSpec)},metadata);
                         area.document->currentGroup=group.key+":model";
+                        const auto [runtime,reference]=m_Store->GetRuntimePreview(area.project);
+                        const auto runtimeStart=std::chrono::steady_clock::now();
+                        const auto overlay=[&](const Ref<const JFMModelPreview>& curve,bool live) {
+                            if(!curve||curve->characteristic!=id)return;
+                            const auto label=(live?"Model preview r":"Previous model r")+std::to_string(curve->revision->model.revision)+
+                                (curve->runId.empty()?"":" / "+curve->runId)+"###runtime_"+(live?std::string("live_"):std::string("reference_"))+group.key+"_"+std::to_string(id);
+                            ImPlotSpec style;style.LineColor=live?ImVec4(.15f,.65f,.7f,1):ImVec4(.85f,.55f,.15f,1);
+                            style.LineWeight=2;
+                            add({label.c_str(),{curve->voltage.data(),curve->current.data(),curve->current.size()},sst::ui::plot::SeriesKind::Line,sst::ui::plot::FromImPlotStyle(style)});
+                        };
+                        overlay(reference,false);overlay(runtime,true);
+                        if(runtime||reference)m_RuntimePreviewFrameMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-runtimeStart).count();
 						const auto fitCurve = m_Store->GetFitCurve({area.project, id});
 						if (plotSettings.showFitCurves && fitCurve)
 						{

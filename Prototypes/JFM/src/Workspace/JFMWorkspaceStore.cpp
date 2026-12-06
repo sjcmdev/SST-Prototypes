@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include <map>
 
 #include "Workspace/JFMWorkspaceStore.hpp"
 #include "Analysis/JFMFitEngine.hpp"
@@ -257,6 +258,63 @@ namespace SST::Prototypes::JFM
 		return document ? document->get().revision : 0;
 	}
 
+    void JFMWorkspaceStore::SetRuntimePreview(ProjectHandle handle,Ref<const JFMModelPreview> preview,Ref<const JFMModelPreview> reference) {
+        std::scoped_lock lock(m_Mutex);auto d=findDocumentLocked(handle);if(!d)return;
+        d->get().runtimePreview=std::move(preview);d->get().runtimeReference=std::move(reference);
+    }
+    std::pair<Ref<const JFMModelPreview>,Ref<const JFMModelPreview>> JFMWorkspaceStore::GetRuntimePreview(ProjectHandle handle) const {
+        std::scoped_lock lock(m_Mutex);auto d=findDocumentLocked(handle);if(!d)return {};
+        return {d->get().runtimePreview,d->get().runtimeReference};
+    }
+    std::optional<JFMModelDraft> JFMWorkspaceStore::GetModelDraft(ProjectHandle handle) const {
+        std::scoped_lock lock(m_Mutex);auto d=findDocumentLocked(handle);
+        return d ? d->get().project.runtimeDraft : std::nullopt;
+    }
+    bool JFMWorkspaceStore::SetModelDraft(ProjectHandle handle, std::optional<JFMModelDraft> draft) {
+        std::scoped_lock lock(m_Mutex);auto d=findDocumentLocked(handle);if(!d)return false;
+        auto& doc=d->get();
+        if(draft&&doc.project.runtimeDraft) {
+            const auto& previous=*doc.project.runtimeDraft;
+            const auto sameIR=[](const auto& a,const auto& b) {
+                if(bool(a)!=bool(b))return false;if(!a)return true;
+                // Parameter settings have one owner: the shared table. Spans are view metadata.
+                return a->schemaVersion==b->schemaVersion&&a->mathVersion==b->mathVersion&&a->inputs==b->inputs&&
+                    a->output==b->output&&a->outputSignature==b->outputSignature&&a->nodes.size()==b->nodes.size()&&
+                    std::equal(a->nodes.begin(),a->nodes.end(),b->nodes.begin(),[](const auto& x,const auto& y) {
+                        return x.id==y.id&&x.op==y.op&&x.signature==y.signature&&x.operands==y.operands&&x.constant==y.constant&&
+                            x.input==y.input&&x.parameter==y.parameter&&x.primitive==y.primitive&&x.primitiveVersion==y.primitiveVersion;
+                    });
+            };
+            const bool same=previous.id==draft->id&&((previous.authoredIR&&draft->authoredIR)||previous.text==draft->text)&&sameIR(previous.authoredIR,draft->authoredIR)&&previous.parameters.size()==draft->parameters.size()&&
+                std::equal(previous.parameters.begin(),previous.parameters.end(),draft->parameters.begin(),[](const auto& a,const auto& b){
+                    return a.id==b.id&&a.name==b.name&&a.signature==b.signature&&a.value==b.value&&a.lower==b.lower&&a.upper==b.upper&&a.free==b.free;
+                });
+            if(same){draft->revision=previous.revision;draft->ir=previous.ir;draft->validRevision=previous.validRevision;
+                doc.project.runtimeDraft=std::move(draft);bumpRevisionLocked(doc);return true;}
+        }
+        std::uint64_t next=draft ? draft->revision+1 : 1;
+        if(doc.project.runtimeDraft)next=std::max(next,doc.project.runtimeDraft->revision+1);
+        for(const auto& model:doc.project.runtimeModels)next=std::max(next,model.revision+1);
+        if(draft)draft->revision=next;
+        doc.project.runtimeDraft=std::move(draft);bumpRevisionLocked(doc);return true;
+    }
+    bool JFMWorkspaceStore::PublishModelIR(ProjectHandle handle,const JFMRuntimeModel& model,const std::optional<std::string>& formulaText) {
+        std::scoped_lock lock(m_Mutex);auto d=findDocumentLocked(handle);if(!d)return false;
+        auto& doc=d->get();auto& draft=doc.project.runtimeDraft;
+        if(!draft || draft->revision!=model.revision || draft->id!=model.id)return false;
+        draft->ir=model.definition;draft->validRevision=model.revision;
+        if(draft->authoredIR){draft->authoredIR=model.definition;if(formulaText)draft->text=*formulaText;}
+        bumpRevisionLocked(doc);return true;
+    }
+    bool JFMWorkspaceStore::AppendRuntimeRun(ProjectHandle handle,const JFMRuntimeModel& model,JFMRuntimeRun run) {
+        std::scoped_lock lock(m_Mutex);auto d=findDocumentLocked(handle);if(!d)return false;
+        auto& doc=d->get();
+        if(std::any_of(doc.project.runtimeRuns.begin(),doc.project.runtimeRuns.end(),[&](const auto& r){return r.id==run.id;}))return false;
+        if(std::none_of(doc.project.runtimeModels.begin(),doc.project.runtimeModels.end(),[&](const auto& m){return m.id==model.id&&m.revision==model.revision;}))
+            doc.project.runtimeModels.push_back(model);
+        doc.project.runtimeRuns.push_back(std::move(run));bumpRevisionLocked(doc);return true;
+    }
+
 	std::optional<JFMProjectStateSnapshot> JFMWorkspaceStore::CaptureProjectState(ProjectHandle handle) const
 	{
 		std::scoped_lock lock(m_Mutex);
@@ -308,7 +366,7 @@ namespace SST::Prototypes::JFM
 		if (!document)
 			return false;
 		ProjectDocument &value = document->get();
-		const bool historyChanged=snapshot.project.analysisRuns!=value.project.analysisRuns || snapshot.project.campaigns!=value.project.campaigns;
+		bool historyChanged=snapshot.project.analysisRuns!=value.project.analysisRuns || snapshot.project.campaigns!=value.project.campaigns;
         // Undo edits the working document; it cannot erase or rewind computation history.
         const auto preserve=[](auto& incoming,const auto& current) {
             for(const auto& record:current) {
@@ -317,6 +375,16 @@ namespace SST::Prototypes::JFM
             }
         };
         preserve(snapshot.project.analysisRuns,value.project.analysisRuns);
+        const auto preserveRuntime=[&](auto& incoming,const auto& current) {
+            std::map<std::pair<std::string,std::uint64_t>,std::size_t> index;
+            for(std::size_t i=0;i<incoming.size();++i)index[{incoming[i].id,incoming[i].revision}]=i;
+            for(const auto& record:current) {
+                const auto [it,inserted]=index.emplace(std::pair{record.id,record.revision},incoming.size());
+                if(inserted){incoming.push_back(record);historyChanged=true;}else incoming[it->second]=record;
+            }
+        };
+        preserveRuntime(snapshot.project.runtimeModels,value.project.runtimeModels);
+        preserveRuntime(snapshot.project.runtimeRuns,value.project.runtimeRuns);
         for(const auto& campaign:value.project.campaigns) {
             const auto found=std::find_if(snapshot.project.campaigns.begin(),snapshot.project.campaigns.end(),[&](const auto& candidate){return candidate->definition.id==campaign->definition.id;});
             if(found==snapshot.project.campaigns.end())snapshot.project.campaigns.push_back(campaign);else *found=campaign;

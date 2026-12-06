@@ -189,6 +189,8 @@ project "JFMTests"
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMFitEngine.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMFitEngine.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMRuntimeFit.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMModelFormula.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/App/JFMModelDocument.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMRuntimeJobs.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
 		_SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMMonteCarloStatistics.hpp",

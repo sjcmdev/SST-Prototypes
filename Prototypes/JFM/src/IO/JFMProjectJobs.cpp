@@ -1,3 +1,4 @@
+#include "IO/JFMRuntimeProject.hpp"
 #include "Core/dspch.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMCampaignJobs.hpp"
@@ -153,6 +154,8 @@ namespace SST::Prototypes::JFM
                 info.monteCarlo->sampleSaveStatus="saved"; info.monteCarlo->sampleSaveError.clear();
             }
         }
+        auto runtime=SaveJFMRuntimeFiles(m_Snapshot,m_Path.parent_path(),Path(m_Path.filename().Utf8()+".jfm-data"));
+        if(!runtime)throw std::runtime_error(runtime.Error().technicalDetails);
         auto campaigns=SaveJFMCampaignFiles(m_Snapshot,m_Path.parent_path(),Path(m_Path.filename().Utf8()+".jfm-data"));
         if(!campaigns) {
             if(m_EventBus)m_EventBus->Queue(ProjectSaveFailed{m_Path,campaigns.Error().technicalDetails,m_Project,m_Operation});
@@ -223,6 +226,8 @@ namespace SST::Prototypes::JFM
 			return;
 		}
 
+        auto runtime=LoadJFMRuntimeFiles(*project,m_Path.parent_path());
+        if(!runtime)throw std::runtime_error(runtime.Error().technicalDetails);
         auto campaigns=LoadJFMCampaignFiles(*project,m_Path.parent_path());
         if(!campaigns)throw std::runtime_error(campaigns.Error().technicalDetails);
 		context.SetProgress(2.0f, 2.0f);

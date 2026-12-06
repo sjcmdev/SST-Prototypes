@@ -181,6 +181,7 @@ namespace SST::Prototypes::JFM
 			panelMenuItem(editorLayer, panelIds.details, "Characteristic Details");
 			panelMenuItem(editorLayer, panelIds.control, "Control Panel");
             panelMenuItem(editorLayer, panelIds.campaigns, "Campaigns");
+            panelMenuItem(editorLayer, panelIds.modelFormula, "Model Formula");
 			panelMenuItem(editorLayer, panelIds.monteCarloSettings, "MC Settings");
 			panelMenuItem(editorLayer, panelIds.monteCarloScatter, "Monte Carlo");
 			panelMenuItem(editorLayer, panelIds.arrhenius, "Arrhenius Plots");

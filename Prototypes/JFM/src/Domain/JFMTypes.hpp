@@ -571,6 +571,7 @@ namespace SST::Prototypes::JFM
         std::vector<Ref<const JFMRunRecord>> analysisRuns;
         std::vector<JFMRuntimeModel> runtimeModels;
         std::vector<JFMRuntimeRun> runtimeRuns;
+        std::optional<JFMModelDraft> runtimeDraft;
 	};
 
 	struct JFMProjectBundleSnapshot

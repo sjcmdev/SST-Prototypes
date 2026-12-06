@@ -125,6 +125,12 @@ JFMRuntimeRun fit(Objective425& o,const GpuParamLayout& l) {
     return out;
 }
 }
+std::uint64_t JFMRuntimeInputFingerprint(const JFMRuntimeData& data) {
+    std::uint64_t fingerprint=14695981039346656037ull;
+    auto word=[&](std::uint64_t value){for(int b=0;b<8;++b){fingerprint^=(value>>(b*8))&255;fingerprint*=1099511628211ull;}};
+    for(const auto* values:{&data.inputs,&data.measured,&data.sigma}){word(values->size());for(double v:*values)word(std::bit_cast<std::uint64_t>(v));}
+    for(auto id:data.rowIds)word(id);return fingerprint;
+}
 std::shared_ptr<const JFMRuntimeResult> RunJFMRuntime(const JFMRuntimeFitRequest& r,JobContext* context,std::stop_token stop) {
     validate(r);Objective425 o(r,context,stop);
     GpuParamLayout l;l.n_free=static_cast<int>(o.free.size());l.n_total=l.n_free;l.dof=static_cast<int>(o.measured.size())-l.n_free;
@@ -134,12 +140,9 @@ std::shared_ptr<const JFMRuntimeResult> RunJFMRuntime(const JFMRuntimeFitRequest
         l.fixed_values[c]=r.starts[o.indices[c]];l.min_bounds[c]=p.lower;l.max_bounds[c]=p.upper;
     }
     auto out=std::make_shared<JFMRuntimeResult>();out->fit=fit(o,l);
+    out->fit.input=r.data;out->fit.characteristicId=r.characteristicId;
     // Typed byte fingerprint is provenance only, never a transport or a security digest.
-    std::uint64_t fingerprint=14695981039346656037ull;
-    auto word=[&](std::uint64_t value){for(int b=0;b<8;++b){fingerprint^=(value>>(b*8))&255;fingerprint*=1099511628211ull;}};
-    for(const auto* values:{&r.data->inputs,&r.data->measured,&r.data->sigma}){word(values->size());for(double v:*values)word(std::bit_cast<std::uint64_t>(v));}
-    for(auto id:r.data->rowIds)word(id);
-    out->fit.inputFingerprint=fingerprint;out->fit.rowIds=r.data->rowIds;out->fit.starts=r.starts;
+    out->fit.inputFingerprint=JFMRuntimeInputFingerprint(*r.data);out->fit.rowIds=r.data->rowIds;out->fit.starts=r.starts;
     const auto& build=GetBuildInfo();out->fit.buildHash=build.sourceSha256;out->fit.toolchain=build.toolchain;
     out->fit.iterationLimit=r.iterations;out->fit.samples=r.samples;
     if(!r.samples)return out;
