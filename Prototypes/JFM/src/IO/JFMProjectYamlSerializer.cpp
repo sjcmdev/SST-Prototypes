@@ -203,7 +203,7 @@ namespace SST::Prototypes::JFM
 		prefit.modelId = readOr<std::string>(node, "model", "SD-RsRsh");
 		prefit.status = readOr<std::string>(node, "status", "not_started");
         prefit.autoModelSelection=readOr<bool>(node,"auto_model_selection",false);
-        prefit.recomputeForMonteCarlo=readOr<bool>(node,"recompute_for_mc",true);
+        prefit.recomputeForMonteCarlo=readOr<bool>(node,"recompute_for_mc",false);
 		prefit.manualLowerVoltage = readOptionalDouble(node, "manual_lower_voltage");
 		prefit.manualUpperVoltage = readOptionalDouble(node, "manual_upper_voltage");
 		const YAML::Node range = node["fit_range"];

@@ -85,7 +85,8 @@ namespace SST::Prototypes::JFM
             JFMPrefitBridgeResult output;
             output.state.modelId = nb::cast<std::string>(selected.attr("model_id"));
             output.state.autoModelSelection = automatic;
-            output.state.recomputeForMonteCarlo = true;
+            // MC draws reuse this window and start by default: paired closure test mcfixed1 (2026-12-07) showed identical classes and coverage within noise, ~3x faster.
+            output.state.recomputeForMonteCarlo = false;
             if (!automatic) {
                 output.state.manualLowerVoltage = requested.manualLowerVoltage;
                 output.state.manualUpperVoltage = requested.manualUpperVoltage;

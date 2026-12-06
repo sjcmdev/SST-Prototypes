@@ -145,7 +145,7 @@ namespace SST::Prototypes::JFM
 		// modelId above (docs/model-detection.md §12.3). Sticky across re-fits
 		// until an explicit manual model/range edit turns it back off.
 		bool autoModelSelection = false;
-        bool recomputeForMonteCarlo = false; // Supplied starts/windows are fixed; computed prefits repeat on each full draw.
+        bool recomputeForMonteCarlo = false; // Default: MC draws reuse the measured curve's prefit window and start; true repeats the full prefit on each draw.
         bool operator==(const JFMPrefitState&) const = default;
 	};
 

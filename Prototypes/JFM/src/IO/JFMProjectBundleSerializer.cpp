@@ -229,7 +229,7 @@ namespace SST::Prototypes::JFM
 			JFMPrefitState state;
 			state.modelId = ReadOr<std::string>(node, "model", "SD-RsRsh");
 			state.status = ReadOr<std::string>(node, "status", "not_started");
-            state.recomputeForMonteCarlo=ReadOr<bool>(node,"recompute_for_mc",true);
+            state.recomputeForMonteCarlo=ReadOr<bool>(node,"recompute_for_mc",false);
 			if (const YAML::Node lower = node["manual_lower_voltage"]; lower && !lower.IsNull())
 				state.manualLowerVoltage = lower.as<double>();
 			if (const YAML::Node upper = node["manual_upper_voltage"]; upper && !upper.IsNull())
