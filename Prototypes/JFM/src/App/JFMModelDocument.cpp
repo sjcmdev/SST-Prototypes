@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <set>
 
 namespace SST::Prototypes::JFM {
 using namespace sst::math::model;
@@ -75,12 +76,14 @@ class CompileJob final : public IJob {
     std::string runId;
     Ref<const JFMRuntimeData> frozen;
     bool coarse;
+    std::shared_ptr<const JFMRuntimeRevision> lastValid;
 public:
     CompileJob(JFMModelDraft d,Ref<JFMModelCompileSlot> s,std::uint64_t g,
         Ref<const JFMCharacteristicData> v,CharacteristicId id,double t,
-        std::shared_ptr<const JFMRuntimeRevision> p={},std::vector<double> values={},std::string run={},Ref<const JFMRuntimeData> input={},bool cheap=false)
+        std::shared_ptr<const JFMRuntimeRevision> p={},std::vector<double> values={},std::string run={},Ref<const JFMRuntimeData> input={},bool cheap=false,
+        std::shared_ptr<const JFMRuntimeRevision> fallback={})
         :draft(std::move(d)),slot(std::move(s)),generation(g),data(std::move(v)),characteristic(id),temperature(t),
-         pinned(std::move(p)),parameters(std::move(values)),runId(std::move(run)),frozen(std::move(input)),coarse(cheap){}
+         pinned(std::move(p)),parameters(std::move(values)),runId(std::move(run)),frozen(std::move(input)),coarse(cheap),lastValid(std::move(fallback)){}
     std::string GetName() const override{return "Compile fit model and preview";}
     std::string GetType() const override{return "jfm.model.compile";}
     void Execute(JobContext& context) override {
@@ -93,6 +96,15 @@ public:
             else {
                 if(draft.authoredIR) {
                     author=*draft.authoredIR;author.parameters=draft.parameters;
+                    for(const auto& n:author.nodes)for(auto operand:n.operands)
+                        if(std::none_of(author.nodes.begin(),author.nodes.end(),[&](const auto& q){return q.id==operand;}))
+                            throw ModelError(ErrorCode::Arity,n.id,"Connect the missing input pin");
+                    const bool unitsChanged=std::any_of(author.nodes.begin(),author.nodes.end(),[&](const auto& n) {
+                        if(n.op!=Op::Parameter)return false;
+                        auto p=std::find_if(author.parameters.begin(),author.parameters.end(),[&](const auto& p){return p.id==n.parameter;});
+                        return p!=author.parameters.end()&&p->signature!=n.signature;
+                    });
+                    if(unitsChanged)UpdateJFMNodeSignatures(author);
                     if(runId.empty()) {
                         std::vector<SourceSpan> spans;out->formulaText=PrintJFMFormula(author,&spans);
                         for(std::size_t i=0;i<author.nodes.size();++i)author.nodes[i].source=spans[i];
@@ -107,9 +119,13 @@ public:
         } catch(const ModelError& e) {
             JFMModelDiagnostic diag{e.code,e.node,{},e.what()};
             if(auto* syntax=dynamic_cast<const JFMFormulaError*>(&e))diag.source=syntax->source;
-            else if(auto n=std::find_if(author.nodes.begin(),author.nodes.end(),[&](const auto& n){return n.id==e.node;});n!=author.nodes.end())diag.source=n->source;
+            else if(auto n=std::find_if(author.nodes.begin(),author.nodes.end(),[&](const auto& n){return n.id==e.node;});n!=author.nodes.end()) {
+                diag.source=n->source;
+                for(std::size_t k=0;k<n->operands.size();++k)if(std::none_of(author.nodes.begin(),author.nodes.end(),[&](const auto& q){return q.id==n->operands[k];})){diag.pin=std::uint32_t(k);break;}
+            }
             out->diagnostic=std::move(diag);
             out->compileMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+            if(!out->revision)out->revision=lastValid;
             if(!out->revision&&draft.validRevision) {
                 try {out->revision=CompileJFMRuntime({draft.id,draft.validRevision,draft.ir});}
                 catch(const ModelError&) {}
@@ -155,16 +171,36 @@ Result<void> JFMModelDocuments::Edit(JFMModelEdit edit) {
         edit.draft->layout.size()>Limits::nodes || (edit.draft->authoredIR&&(edit.draft->authoredIR->nodes.size()>Limits::nodes||edit.draft->authoredIR->inputs.size()>Limits::inputs)) ||
         !std::isfinite(edit.draft->sigmaA) || edit.draft->sigmaA<0 ||
         edit.draft->samples<1 || edit.draft->samples>30000))return error("Draft limits or noise settings are invalid.");
+    if(edit.draft) {
+        std::set<sst::math::model::NodeId> ids;
+        for(const auto& item:edit.draft->layout)if(!std::isfinite(item.x)||!std::isfinite(item.y)||!ids.insert(item.node).second)
+            return error("Layout positions must be finite and NodeId unique.");
+    }
     CommandContext context;context.Set("jfm.model.edit",std::move(edit));
     auto result=commands->Execute(CommandID("jfm.model.edit"),std::move(context));
     if(!result)return result.Error();return {};
+}
+Result<void> JFMModelDocuments::EditNode(ProjectHandle project,const JFMNodeEdit& edit,std::uint64_t gesture) {
+    auto& session=Session(project);auto draft=store->GetModelDraft(project);
+    if(!draft)return error("Create a model first.");
+    try {
+        ApplyJFMNodeEdit(*draft,edit);
+        auto result=Edit({project,std::move(draft),gesture});
+        if(result)session.nodeDiagnostic.reset();return result;
+    }catch(const ModelError& e) {
+        JFMModelDiagnostic diagnostic{e.code,e.node,{},e.what()};
+        if(edit.action==JFMNodeAction::Connect||edit.action==JFMNodeAction::Disconnect){diagnostic.node=edit.node;diagnostic.pin=edit.pin;}
+        const auto& ir=draft->authoredIR?*draft->authoredIR:draft->ir;
+        if(auto n=std::find_if(ir.nodes.begin(),ir.nodes.end(),[&](const auto& n){return n.id==diagnostic.node;});n!=ir.nodes.end())diagnostic.source=n->source;
+        session.nodeDiagnostic=std::move(diagnostic);return error(e.what());
+    }
 }
 void JFMModelDocuments::Schedule(ProjectHandle project,JFMModelSession& s,bool compile) {
     (void)project;if(!s.draft)return;
     if(s.compileJob)(void)jobs->RequestCancel(s.compileJob);
     const auto generation=s.compile->Invalidate();s.compiling=true;
     s.compileJob=jobs->SubmitAfter(CreateRef<CompileJob>(*s.draft,s.compile,generation,s.data,s.characteristic,
-        s.temperatureK,compile?nullptr:s.valid,std::vector<double>{},std::string{},nullptr,s.gesture),Time::Milliseconds(75),JobPriority::High);
+        s.temperatureK,compile?nullptr:s.valid,std::vector<double>{},std::string{},nullptr,s.gesture,s.valid),Time::Milliseconds(75),JobPriority::High);
     if(!s.compileJob){s.compiling=false;s.status="Compile job rejected";}
 }
 void JFMModelDocuments::OnUpdate(float) {
@@ -177,6 +213,7 @@ void JFMModelDocuments::OnUpdate(float) {
             s.observedRevision=draft?draft->revision:0;
             s.draft=std::move(draft);s.projectRevision=version;
             if(edited) {
+                s.nodeDiagnostic.reset();
                 Cancel(project.handle);s.viewedRun.clear();
                 if(!s.draft){s.valid.reset();s.preview.reset();s.reference.reset();s.compile->Invalidate();if(s.compileJob)(void)jobs->RequestCancel(s.compileJob);store->SetRuntimePreview(project.handle,{},{});}
                 else Schedule(project.handle,s,true);
@@ -195,7 +232,10 @@ void JFMModelDocuments::OnUpdate(float) {
             s.completion=completion;s.compiling=false;
             if(completion->revision) {
                 if(s.viewedRun.empty())s.valid=completion->revision;
-                if(s.viewedRun.empty()&&s.draft&&s.valid->model.revision==s.draft->revision)(void)store->PublishModelIR(project.handle,s.valid->model,completion->formulaText);
+                if(s.viewedRun.empty()&&s.draft&&s.valid->model.revision==s.draft->revision) {
+                    (void)store->PublishModelIR(project.handle,s.valid->model,completion->formulaText);
+                    s.draft=store->GetModelDraft(project.handle);
+                }
             }
             if(completion->preview) {
                 const bool refinement=s.preview&&s.preview->coarse&&!completion->preview->coarse&&

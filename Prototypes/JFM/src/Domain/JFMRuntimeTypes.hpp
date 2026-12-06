@@ -42,6 +42,7 @@ struct JFMRuntimeRevision {
 struct JFMModelNodeLayout {
     sst::math::model::NodeId node{};
     float x = 0, y = 0;
+    bool collapsed = false;
 };
 // Text may be invalid. IR and its revision identify the last valid author model.
 struct JFMModelDraft {
@@ -61,6 +62,7 @@ struct JFMModelDiagnostic {
     sst::math::model::NodeId node{};
     sst::math::model::SourceSpan source;
     std::string message;
+    std::optional<std::uint32_t> pin;
 };
 std::shared_ptr<const JFMRuntimeRevision> CompileJFMRuntime(JFMRuntimeModel);
 }

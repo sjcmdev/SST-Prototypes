@@ -9807,8 +9807,8 @@
             "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
             "rule": "text-yaml",
             "line": 71,
-            "code": "for(const auto& item:d.layout){YAML::Node q;q[\"node\"]=std::uint32_t(item.node);q[\"x\"]=item.x;q[\"y\"]=item.y;n[\"layout\"].push_back(q);}",
-            "sha256": "f38a0da1fcf9277680e5bd6a5cdf5b60a04cebacc1e8a6a4d7a6c2bd36f734b1",
+            "code": "for(const auto& item:d.layout){YAML::Node q;q[\"node\"]=std::uint32_t(item.node);q[\"x\"]=item.x;q[\"y\"]=item.y;q[\"collapsed\"]=item.collapsed;n[\"layout\"].push_back(q);}",
+            "sha256": "0d00cde5cf426b269a22d37ab18bb37ecb42e5dbd5614f382ef01d8793fdc259",
             "reason": "Project file edge only: persist editor node layout outside model semantics; typed draft, preview and jobs never exchange YAML."
         }
     ],

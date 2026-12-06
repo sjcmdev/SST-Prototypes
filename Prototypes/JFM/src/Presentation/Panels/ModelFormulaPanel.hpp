@@ -2,6 +2,7 @@
 #include "App/JFMModelDocument.hpp"
 #include "Core/Presentation/Panels/EditorWindow.hpp"
 #include "Core/Undo/UndoStack.hpp"
+#include "Presentation/Panels/ModelNodesView.hpp"
 #include <array>
 
 namespace SST::Prototypes::JFM {
@@ -9,6 +10,7 @@ class ModelFormulaPanel final : public EditorWindow {
     Ref<JFMWorkspaceStore> store;
     Ref<JFMModelDocuments> models;
     Ref<UndoStack> undo;
+    ModelNodesView nodes;
     std::array<char,JFMFormulaLimit+1> text{};
     ProjectHandle project = InvalidProjectHandle;
     bool grouped = false;
@@ -20,12 +22,13 @@ class ModelFormulaPanel final : public EditorWindow {
     void FinishGesture();
     void Apply(JFMModelDraft);
     void Parameters(const JFMModelDraft&);
-    void OnContentSkipped() override {FinishGesture();}
+    void OnContentSkipped() override {FinishGesture();nodes.Deactivate();}
 public:
     ModelFormulaPanel(Ref<JFMWorkspaceStore>, Ref<JFMModelDocuments>, Ref<UndoStack>);
     ~ModelFormulaPanel() override;
     void RenderContent() override;
     Ref<JFMModelDocuments> Documents() const {return models;}
     Ref<JFMWorkspaceStore> Workspace() const {return store;}
+    ModelNodesView& Nodes() {return nodes;}
 };
 }

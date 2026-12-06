@@ -69,7 +69,7 @@ void WriteJFMRuntimeProject(YAML::Node& root,const JFMProject& project) {
         if(d.authoredIR)n["author_ir"]=definition(*d.authoredIR);
         n["sigma_A"]=d.sigmaA;n["samples"]=d.samples;
         n["layout"]=YAML::Node(YAML::NodeType::Sequence);
-        for(const auto& item:d.layout){YAML::Node q;q["node"]=std::uint32_t(item.node);q["x"]=item.x;q["y"]=item.y;n["layout"].push_back(q);}
+        for(const auto& item:d.layout){YAML::Node q;q["node"]=std::uint32_t(item.node);q["x"]=item.x;q["y"]=item.y;q["collapsed"]=item.collapsed;n["layout"].push_back(q);}
     }
     for(const auto& model:project.runtimeModels) {
         if(model.loadStatus!=ErrorCode::Ok)throw std::runtime_error("read-only runtime revision cannot be saved with unsupported semantics");
@@ -107,6 +107,7 @@ void ReadJFMRuntimeProject(const YAML::Node& root,JFMProject& project) {
         bounded(n["layout"],Limits::nodes);
         for(const auto& q:n["layout"]) {
             JFMModelNodeLayout item{NodeId(q["node"].as<unsigned>()),q["x"].as<float>(),q["y"].as<float>()};
+            item.collapsed=q["collapsed"].as<bool>(false);
             if(!std::isfinite(item.x)||!std::isfinite(item.y))throw std::runtime_error("nonfinite model layout");d.layout.push_back(item);
         }
         if(d.validRevision) {

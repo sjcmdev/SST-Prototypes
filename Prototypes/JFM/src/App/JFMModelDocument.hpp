@@ -1,5 +1,6 @@
 #pragma once
 #include "Analysis/JFMModelFormula.hpp"
+#include "Analysis/JFMModelNodes.hpp"
 #include "IO/JFMRuntimeJobs.hpp"
 #include "Workspace/JFMWorkspaceStore.hpp"
 #include "Core/Layer.hpp"
@@ -47,6 +48,7 @@ struct JFMModelSession {
     double temperatureK = 300;
     JobId compileJob = 0, runJob = 0;
     std::string viewedRun, status;
+    std::optional<JFMModelDiagnostic> nodeDiagnostic;
     bool compiling = false;
     bool runBusy = false;
     bool gesture = false;
@@ -72,6 +74,7 @@ public:
     JFMModelSession& Session(ProjectHandle);
     std::uint64_t NextGesture() { return ++nextGesture; }
     Result<void> Edit(JFMModelEdit);
+    Result<void> EditNode(ProjectHandle, const JFMNodeEdit&, std::uint64_t gesture);
     Result<void> Run(ProjectHandle, bool monteCarlo);
     void Cancel(ProjectHandle);
     void ViewRun(ProjectHandle, const std::string&);

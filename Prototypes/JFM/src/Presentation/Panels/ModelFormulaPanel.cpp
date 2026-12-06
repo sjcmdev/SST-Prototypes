@@ -22,7 +22,7 @@ bool bound(const char* id,double& value,bool lower) {
 }
 }
 ModelFormulaPanel::ModelFormulaPanel(Ref<JFMWorkspaceStore> s,Ref<JFMModelDocuments> m,Ref<UndoStack> u)
-    :EditorWindow("ModelFormulaPanel","Model Formula",false),store(std::move(s)),models(std::move(m)),undo(std::move(u)){}
+    :EditorWindow("ModelFormulaPanel","Model Formula",false),store(std::move(s)),models(std::move(m)),undo(std::move(u)),nodes(models,store){}
 ModelFormulaPanel::~ModelFormulaPanel(){FinishGesture();}
 void ModelFormulaPanel::FinishGesture(){if(grouped){auto& s=models->Session(project);s.gesture=false;
     if(s.compiling||(s.preview&&s.preview->coarse))models->RefinePreview(project);grouped=false;gesture=0;}}
@@ -104,11 +104,14 @@ void ModelFormulaPanel::RenderContent() {
     }
     // Fixed-height diagnostics keep the editor and curve visible during typing.
     ImGui::BeginChild("##diagnostic",ImVec2(0,42),ImGuiChildFlags_Borders);
-    if(!session.compiling&&session.completion&&session.completion->diagnostic) {
-        const auto& diag=*session.completion->diagnostic;
-        ImGui::TextWrapped("[%u..%u] %s",diag.source.begin,diag.source.end,diag.message.c_str());
+    if(session.nodeDiagnostic||(!session.compiling&&session.completion&&session.completion->diagnostic)) {
+        const auto& diag=session.nodeDiagnostic?*session.nodeDiagnostic:*session.completion->diagnostic;
+        if(session.draft->authoredIR||session.nodeDiagnostic)
+            ImGui::TextWrapped("Node %u [%u..%u] %s",std::uint32_t(diag.node),diag.source.begin,diag.source.end,diag.message.c_str());
+        else ImGui::TextWrapped("[%u..%u] %s",diag.source.begin,diag.source.end,diag.message.c_str());
     }else ImGui::TextDisabled(session.compiling?"Checking draft; previous curve remains visible":"Model ready");
     ImGui::EndChild();
+    if(ImGui::CollapsingHeader("Model nodes"))nodes.Render(project,session,readOnly);else nodes.Deactivate();
     ImGui::BeginDisabled(readOnly);Parameters(*session.draft);
     double sigma=session.draft->sigmaA;int samples=session.draft->samples;bool settingsChanged=false;
     settingsChanged|=sst::ui::widgets::LogValue("Measured sigma [A]",&sigma,-15,3,"Absolute measured Gaussian sigma; 0 means unknown, scientific quality remains undetermined");

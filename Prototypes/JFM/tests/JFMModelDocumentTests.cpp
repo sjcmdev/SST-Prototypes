@@ -9,11 +9,16 @@
 #include <chrono>
 #include <thread>
 #include <iostream>
+#include <cstdlib>
 
 using namespace SST;
 using namespace SST::Prototypes::JFM;
 using namespace sst::math::model;
 namespace {
+std::filesystem::path evidenceRoot() {
+    if(const auto* root=std::getenv("SST_PORTABLE_ROOT"))return std::filesystem::path(root)/"model-document-evidence";
+    return std::filesystem::temp_directory_path()/"sst-model-document-evidence";
+}
 JFMModelDraft linearDraft() {
     JFMModelDraft d;d.text="V / R - Iph";d.sigmaA=1e-5;
     d.parameters={{ParameterId(20),"Iph",{amp},.0011,-1,1,true},{ParameterId(10),"R",{ohm},450,10,10000,true}};return d;
@@ -66,7 +71,8 @@ TEST(JFMModelFormula, BoundedSyntaxDimensionsAndMappedSpans) {
 }
 TEST(JFMModelFormula, FileEdgesRejectRootedPathsAndPreserveLegacyMetadataIDs) {
     JFMProject p;JFMRuntimeRun run;run.id="legacy / readable ID";p.runtimeRuns.push_back(run);
-    const Path root("D:/SJCM/01_SemiconductorStudio/tools/agents/runs/modelrt2a");
+    const auto root=Path::FromResolved(evidenceRoot());
+    std::filesystem::create_directories(root.Native());
     EXPECT_TRUE(SaveJFMRuntimeFiles(p,root,Path("sidecars")));
     for(const auto* path:{"C:outside.h5","/outside.h5","../outside.h5"}) {
         p.runtimeRuns[0].inputFile=path;auto result=LoadJFMRuntimeFiles(p,root);
@@ -129,6 +135,70 @@ TEST_F(DocumentFixture, TypedIREditsCompileDirectlyAndShareFormulaHistory) {
     auto saved=JFMProjectYamlSerializer::Serialize(store->GetProjectSnapshot(project));ASSERT_TRUE(saved);
     auto loaded=JFMProjectYamlSerializer::Deserialize(*saved);ASSERT_TRUE(loaded);EXPECT_TRUE(loaded->runtimeDraft->authoredIR);
 }
+TEST_F(DocumentFixture, NodeCommandsBuildSharedIRRefuseInvalidPinsAndKeepPreview) {
+    ASSERT_TRUE(docs->Edit({project,linearDraft()}));ASSERT_TRUE(ready());auto& s=docs->Session(project);
+    const auto original=s.preview;const auto hash=s.completion->semanticHash;
+    auto d=*s.draft;const auto divide=std::find_if(d.ir.nodes.begin(),d.ir.nodes.end(),[](auto n){return n.op==Op::Divide;})->id;
+    const auto iph=std::find_if(d.ir.nodes.begin(),d.ir.nodes.end(),[](auto n){return n.op==Op::Parameter&&n.parameter==ParameterId(20);})->id;
+    JFMNodeEdit add;add.op=Op::Subtract;
+    ASSERT_TRUE(docs->EditNode(project,add,docs->NextGesture()));
+    ASSERT_TRUE(wait([&]{return !s.compiling&&s.completion->diagnostic.has_value();}));
+    ASSERT_TRUE(s.completion->diagnostic->pin);EXPECT_EQ(*s.completion->diagnostic->pin,0u);
+    EXPECT_EQ(s.preview->revision,original->revision);
+    const auto target=s.draft->authoredIR->nodes.back().id;
+    const auto gesture=docs->NextGesture(),undoDepth=undo->GetUndoDepth();
+    JFMNodeEdit link;link.action=JFMNodeAction::Connect;link.node=target;link.source=divide;
+    ASSERT_TRUE(docs->EditNode(project,link,gesture));link.pin=1;link.source=iph;
+    ASSERT_TRUE(docs->EditNode(project,link,gesture));ASSERT_TRUE(ready());
+    EXPECT_EQ(undo->GetUndoDepth(),undoDepth+1);
+    JFMNodeEdit output;output.action=JFMNodeAction::Output;output.node=target;
+    ASSERT_TRUE(docs->EditNode(project,output,docs->NextGesture()));ASSERT_TRUE(ready());
+    EXPECT_EQ(s.completion->semanticHash,hash);EXPECT_NE(s.draft->text.find("Iph"),std::string::npos);
+    const auto revision=s.draft->revision,job=s.compileJob;
+    link.pin=0;link.source=NodeId(0);EXPECT_FALSE(docs->EditNode(project,link,docs->NextGesture()));
+    ASSERT_TRUE(s.nodeDiagnostic);EXPECT_EQ(s.nodeDiagnostic->node,target);EXPECT_EQ(s.nodeDiagnostic->pin,0u);
+    docs->OnUpdate(0);EXPECT_EQ(s.draft->revision,revision);EXPECT_EQ(s.compileJob,job);
+    link.source=target;EXPECT_FALSE(docs->EditNode(project,link,docs->NextGesture()));EXPECT_EQ(s.nodeDiagnostic->code,ErrorCode::Cycle);
+    auto layout=*s.draft;layout.layout.push_back({target,120,40,true});ASSERT_TRUE(docs->Edit({project,layout,docs->NextGesture()}));docs->OnUpdate(0);
+    EXPECT_EQ(s.compileJob,job);EXPECT_EQ(s.draft->revision,revision);EXPECT_EQ(s.completion->semanticHash,hash);
+    ASSERT_TRUE(undo->Undo());docs->OnUpdate(0);EXPECT_TRUE(s.draft->layout.empty());EXPECT_EQ(s.compileJob,job);
+    ASSERT_TRUE(undo->Redo());docs->OnUpdate(0);
+    auto text=JFMProjectYamlSerializer::Serialize(store->GetProjectSnapshot(project));ASSERT_TRUE(text);
+    auto loaded=JFMProjectYamlSerializer::Deserialize(*text);ASSERT_TRUE(loaded);EXPECT_TRUE(loaded->runtimeDraft->layout.back().collapsed);
+    ASSERT_TRUE(docs->Run(project,false));ASSERT_TRUE(wait([&]{return bool(s.result);}));
+    EXPECT_EQ(s.result->fit.revision,revision);EXPECT_NEAR(s.result->fit.parameters[0],500,1e-6);
+    auto settings=*s.draft;settings.parameters.push_back({ParameterId(30),"unused",{dimensionless},1});
+    ASSERT_TRUE(docs->Edit({project,settings}));ASSERT_TRUE(ready());
+    JFMNodeEdit parameter;parameter.op=Op::Parameter;parameter.pin=30;
+    ASSERT_TRUE(docs->EditNode(project,parameter,docs->NextGesture()));ASSERT_TRUE(ready());
+    settings=*s.draft;settings.parameters.back().signature.unit=volt;
+    ASSERT_TRUE(docs->Edit({project,settings}));ASSERT_TRUE(ready());
+    const auto& nodes=s.draft->authoredIR->nodes;
+    auto changed=std::find_if(nodes.begin(),nodes.end(),[](const auto& n){return n.op==Op::Parameter&&n.parameter==ParameterId(30);});
+    ASSERT_NE(changed,nodes.end());EXPECT_EQ(changed->signature.unit,volt);
+    EXPECT_EQ(s.result->fit.revision,revision);
+}
+TEST_F(DocumentFixture, DirtyFormulaCannotBeOverwrittenByNodeEdit) {
+    ASSERT_TRUE(docs->Edit({project,linearDraft()}));ASSERT_TRUE(ready());
+    auto d=*store->GetModelDraft(project);d.text="V / )";ASSERT_TRUE(docs->Edit({project,d}));
+    ASSERT_TRUE(wait([&]{return !docs->Session(project).compiling&&docs->Session(project).completion->diagnostic.has_value();}));
+    JFMNodeEdit add;EXPECT_FALSE(docs->EditNode(project,add,docs->NextGesture()));
+    EXPECT_EQ(store->GetModelDraft(project)->text,"V / )");
+}
+TEST(JFMModelNodes, AllBlocksAndScalarSignaturesUseRuntimeRules) {
+    for(int block=0;block<11;++block) {
+        auto d=DefaultJFMModelDraft();d.authoredIR=d.ir;
+        JFMNodeEdit add;add.action=JFMNodeAction::AddBlock;add.block=block;ApplyJFMNodeEdit(d,add);
+        JFMNodeEdit out;out.action=JFMNodeAction::Output;out.node=d.authoredIR->nodes.back().id;ApplyJFMNodeEdit(d,out);
+        auto compiled=CompileJFMRuntime({"nodes",1,*d.authoredIR});EXPECT_TRUE(compiled);
+        const auto& n=d.authoredIR->nodes.back();EXPECT_EQ(JFMNodeArity(n),JFMNodeCatalog()[block].inputs.size());
+        for(std::size_t k=0;k<JFMNodeArity(n);++k)EXPECT_FALSE(JFMNodePinName(n,k).empty());
+    }
+    auto d=ParseJFMFormula("1[A] * (exp(0) + expm1(0) + log(1) + log1p(0) + sqrt(4) + pow(2,3) - (-2))",{});
+    JFMModelDraft draft;draft.authoredIR=d;JFMNodeEdit out;out.action=JFMNodeAction::Output;out.node=d.output;
+    EXPECT_NO_THROW(ApplyJFMNodeEdit(draft,out));
+    EXPECT_NO_THROW(CompileJFMRuntime({"scalar",1,*draft.authoredIR}));
+}
 TEST_F(DocumentFixture, GestureUsesCoarsePreviewAndReleaseRefines) {
     auto c=store->GetSelectedCharacteristic();ASSERT_TRUE(c);c->data.voltage.clear();c->data.current.clear();
     for(int i=0;i<1001;++i){double v=-.2+i*.0008;c->data.voltage.push_back(v);c->data.current.push_back(v/500-.001);}
@@ -146,7 +216,7 @@ TEST_F(DocumentFixture, FitMCArchiveAndInvalidDraftReopen) {
     ASSERT_TRUE(docs->Edit({project,linearDraft()}));ASSERT_TRUE(ready());auto& s=docs->Session(project);
     auto settings=*s.draft;settings.samples=12;ASSERT_TRUE(docs->Edit({project,settings}));docs->OnUpdate(0);
     auto beforeRun=store->CaptureProjectState(project);ASSERT_TRUE(beforeRun);
-    store->MarkProjectSaved(project,Path("D:/SJCM/01_SemiconductorStudio/tools/agents/runs/modelrt2a/history.jfm.yaml"),beforeRun->revision);
+    store->MarkProjectSaved(project,Path::FromResolved(evidenceRoot()/"history.jfm.yaml"),beforeRun->revision);
     ASSERT_TRUE(docs->Run(project,true));ASSERT_TRUE(wait([&]{return bool(s.result);}));
     EXPECT_NEAR(s.result->fit.parameters[0],500,1e-5);EXPECT_NEAR(s.result->fit.parameters[1],.001,1e-10);
     ASSERT_EQ(s.result->monteCarlo.samples.size(),12u);auto run=s.result->fit.id;auto oldRevision=s.valid->model.revision;
@@ -155,7 +225,7 @@ TEST_F(DocumentFixture, FitMCArchiveAndInvalidDraftReopen) {
     auto draft=*s.draft;draft.text="V / R - Iph + )";ASSERT_TRUE(docs->Edit({project,draft}));
     ASSERT_TRUE(wait([&]{return s.completion->diagnostic.has_value()&&!s.compiling;}));
     auto snapshot=store->CaptureProjectBundle(project);ASSERT_TRUE(snapshot);
-    const auto root=Path::FromResolved(std::filesystem::path("D:/SJCM/01_SemiconductorStudio/tools/agents/runs/modelrt2a/native-project")/
+    const auto root=Path::FromResolved((evidenceRoot()/"native-project")/
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     auto saved=JFMProjectBundleSerializer::Save(root,*snapshot);ASSERT_TRUE(saved)<<saved.Error().technicalDetails;
     auto loaded=JFMProjectBundleSerializer::Load(root);ASSERT_TRUE(loaded)<<loaded.Error().technicalDetails;

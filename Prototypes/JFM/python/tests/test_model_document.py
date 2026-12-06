@@ -82,3 +82,50 @@ def test_typed_ir_is_authoritative_without_reparsing_the_text_view():
     d.authored_ir = None
     e.edit(d)
     assert e.wait().semantic_hash == result.semantic_hash
+
+
+def test_node_edit_uses_shared_ir_gestures_and_layout_without_revision():
+    e = editor()
+    initial = e.wait()
+    edit = native.RuntimeNodeEdit()
+    edit.unit = e.draft.parameters[1].signature.unit
+    edit.op = native.RuntimeOp.subtract
+    e.edit_node(edit)
+    incomplete = e.wait()
+    assert incomplete.diagnostic.pin == 0
+    assert incomplete.preview.revision == initial.preview.revision
+    target = e.draft.authored_ir.nodes[-1].id
+    divide = next(n.id for n in e.draft.ir.nodes if n.op == native.RuntimeOp.divide)
+    old_output = next(n for n in e.draft.ir.nodes if n.id == e.draft.ir.output)
+    edit.action, edit.node = native.RuntimeNodeAction.connect, target
+    edit.source = divide
+    gesture = e.next_gesture()
+    e.edit_node(edit, gesture)
+    edit.pin, edit.source = 1, old_output.operands[1]
+    e.edit_node(edit, gesture)
+    assert e.wait().diagnostic is None
+    edit.action = native.RuntimeNodeAction.output
+    e.edit_node(edit)
+    compiled = e.wait()
+    assert compiled.semantic_hash == initial.semantic_hash
+    revision = e.draft.revision
+    e.move_node(target, 45., 80., True)
+    assert e.wait().semantic_hash == compiled.semantic_hash
+    assert e.draft.revision == revision
+    assert e.draft.layout[-1].collapsed
+    e.undo()
+    assert not e.draft.layout
+    edit.action, edit.pin, edit.source = native.RuntimeNodeAction.connect, 0, target
+    with pytest.raises(native.RuntimeModelError):
+        e.edit_node(edit)
+    assert e.draft.revision == revision
+    result = e.submit(False).wait()
+    assert result.fit.revision == revision
+    np.testing.assert_allclose(result.fit.parameters, [500., .001], rtol=1e-7)
+
+
+def test_node_layout_rejects_nonfinite_positions():
+    e = editor()
+    e.wait()
+    with pytest.raises(native.RuntimeModelError):
+        e.move_node(e.draft.ir.output, float('nan'), 0.)

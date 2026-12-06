@@ -881,17 +881,38 @@ NB_MODULE(sst_jfm, module)
     nb::class_<Parameter>(module,"RuntimeParameter").def_prop_ro("id",[](const Parameter& p){return std::uint32_t(p.id);})
         .def_rw("name",&Parameter::name).def_ro("signature",&Parameter::signature).def_rw("value",&Parameter::value)
         .def_rw("lower",&Parameter::lower).def_rw("upper",&Parameter::upper).def_rw("free",&Parameter::free);
+    nb::enum_<Op>(module,"RuntimeOp")
+        .value("constant",Op::Constant).value("input",Op::Input).value("parameter",Op::Parameter)
+        .value("negate",Op::Negate).value("add",Op::Add).value("subtract",Op::Subtract).value("multiply",Op::Multiply)
+        .value("divide",Op::Divide).value("exp",Op::Exp).value("expm1",Op::Expm1).value("log",Op::Log)
+        .value("log1p",Op::Log1p).value("sqrt",Op::Sqrt).value("pow",Op::Pow).value("primitive",Op::Primitive);
+    nb::enum_<JFMNodeAction>(module,"RuntimeNodeAction").value("add",JFMNodeAction::Add).value("add_block",JFMNodeAction::AddBlock)
+        .value("connect",JFMNodeAction::Connect).value("disconnect",JFMNodeAction::Disconnect).value("output",JFMNodeAction::Output)
+        .value("remove",JFMNodeAction::Remove).value("constant",JFMNodeAction::Constant);
+    nb::class_<Node>(module,"RuntimeNode").def_prop_ro("id",[](const Node& n){return std::uint32_t(n.id);})
+        .def_ro("op",&Node::op).def_ro("signature",&Node::signature)
+        .def_prop_ro("operands",[](const Node& n){std::vector<std::uint32_t> ids;for(auto id:n.operands)ids.push_back(std::uint32_t(id));return ids;});
+    nb::class_<JFMNodeEdit>(module,"RuntimeNodeEdit").def(nb::init<>()).def_rw("action",&JFMNodeEdit::action)
+        .def_rw("op",&JFMNodeEdit::op).def_rw("pin",&JFMNodeEdit::pin).def_rw("block",&JFMNodeEdit::block)
+        .def_rw("value",&JFMNodeEdit::value)
+        .def_rw("unit",&JFMNodeEdit::unit)
+        .def_prop_rw("node",[](const JFMNodeEdit& e){return std::uint32_t(e.node);},[](JFMNodeEdit& e,unsigned id){e.node=NodeId(id);})
+        .def_prop_rw("source",[](const JFMNodeEdit& e){return std::uint32_t(e.source);},[](JFMNodeEdit& e,unsigned id){e.source=NodeId(id);});
+    nb::class_<JFMModelNodeLayout>(module,"RuntimeNodeLayout").def_prop_ro("node",[](const JFMModelNodeLayout& l){return std::uint32_t(l.node);})
+        .def_ro("x",&JFMModelNodeLayout::x).def_ro("y",&JFMModelNodeLayout::y).def_ro("collapsed",&JFMModelNodeLayout::collapsed);
     nb::class_<ModelDefinition>(module,"RuntimeDefinition").def_rw("parameters",&ModelDefinition::parameters)
+        .def_ro("nodes",&ModelDefinition::nodes).def_prop_ro("output",[](const ModelDefinition& d){return std::uint32_t(d.output);})
         .def_ro("inputs",&ModelDefinition::inputs).def_ro("output_signature",&ModelDefinition::outputSignature);
     nb::class_<JFMRuntimeRevision>(module,"RuntimeRevision").def_prop_ro("id",[](const JFMRuntimeRevision&r){return r.model.id;})
         .def_prop_ro("revision",[](const JFMRuntimeRevision&r){return r.model.revision;});
     nb::class_<JFMModelDraft>(module,"RuntimeDraft").def(nb::init<>())
         .def_rw("text",&JFMModelDraft::text).def_rw("parameters",&JFMModelDraft::parameters)
-        .def_rw("authored_ir",&JFMModelDraft::authoredIR)
+        .def_rw("authored_ir",&JFMModelDraft::authoredIR).def_ro("ir",&JFMModelDraft::ir).def_ro("layout",&JFMModelDraft::layout)
         .def_rw("sigma_A",&JFMModelDraft::sigmaA).def_rw("samples",&JFMModelDraft::samples)
         .def_ro("revision",&JFMModelDraft::revision).def_ro("valid_revision",&JFMModelDraft::validRevision);
     nb::class_<JFMModelDiagnostic>(module,"RuntimeDiagnostic").def_ro("message",&JFMModelDiagnostic::message)
-        .def_ro("code",&JFMModelDiagnostic::code)
+        .def_ro("code",&JFMModelDiagnostic::code).def_ro("pin",&JFMModelDiagnostic::pin)
+        .def_prop_ro("node",[](const JFMModelDiagnostic& d){return std::uint32_t(d.node);})
         .def_prop_ro("begin",[](const JFMModelDiagnostic& d){return d.source.begin;})
         .def_prop_ro("end",[](const JFMModelDiagnostic& d){return d.source.end;});
     nb::class_<JFMModelPreview>(module,"RuntimePreview")
@@ -910,6 +931,18 @@ NB_MODULE(sst_jfm, module)
         .def_prop_ro("draft",[](JFMNativeModelEditor& e){std::scoped_lock lock(e.mutex);return e.store->GetModelDraft(e.project);})
         .def("edit",[](JFMNativeModelEditor& e,JFMModelDraft d){std::scoped_lock lock(e.mutex);
             auto result=e.documents->Edit({e.project,std::move(d)});if(!result)throw ModelError(ErrorCode::InvalidModel,{},result.Error().technicalDetails.c_str());})
+        .def("next_gesture",[](JFMNativeModelEditor& e){std::scoped_lock lock(e.mutex);return e.documents->NextGesture();})
+        .def("edit_node",[](JFMNativeModelEditor& e,const JFMNodeEdit& edit,std::uint64_t gesture){std::scoped_lock lock(e.mutex);
+            auto result=e.documents->EditNode(e.project,edit,gesture?gesture:e.documents->NextGesture());
+            if(!result)throw ModelError(e.documents->Session(e.project).nodeDiagnostic?e.documents->Session(e.project).nodeDiagnostic->code:ErrorCode::InvalidModel,
+                edit.node,result.Error().technicalDetails.c_str());},nb::arg("edit"),nb::arg("gesture")=0)
+        .def("move_node",[](JFMNativeModelEditor& e,unsigned node,float x,float y,bool collapsed,std::uint64_t gesture){
+            std::scoped_lock lock(e.mutex);auto d=*e.store->GetModelDraft(e.project);
+            auto it=std::find_if(d.layout.begin(),d.layout.end(),[&](const auto& l){return l.node==NodeId(node);});
+            if(it==d.layout.end())d.layout.push_back({NodeId(node),x,y,collapsed});else *it={NodeId(node),x,y,collapsed};
+            auto result=e.documents->Edit({e.project,std::move(d),gesture?gesture:e.documents->NextGesture()});
+            if(!result)throw ModelError(ErrorCode::InvalidModel,NodeId(node),result.Error().technicalDetails.c_str());
+        },nb::arg("node"),nb::arg("x"),nb::arg("y"),nb::arg("collapsed")=false,nb::arg("gesture")=0)
         .def("undo",[](JFMNativeModelEditor& e){std::scoped_lock lock(e.mutex);auto result=e.history->Undo();if(!result)throw std::runtime_error(result.Error().technicalDetails);})
         .def("redo",[](JFMNativeModelEditor& e){std::scoped_lock lock(e.mutex);auto result=e.history->Redo();if(!result)throw std::runtime_error(result.Error().technicalDetails);})
         .def("set_curve",[](JFMNativeModelEditor& e,nb::handle voltage,nb::handle current,double temperature){

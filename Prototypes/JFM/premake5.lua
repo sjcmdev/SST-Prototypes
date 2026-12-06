@@ -190,6 +190,7 @@ project "JFMTests"
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMFitEngine.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMRuntimeFit.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMModelFormula.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMModelNodes.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/App/JFMModelDocument.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMRuntimeJobs.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
@@ -388,3 +389,10 @@ project "JFMTests"
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMCampaignJobs.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMCampaignStorage.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/CampaignPanel.cpp" }
+
+-- imnodes is UI-only; keep instrumented and normal objects in their existing targets.
+for _, target in ipairs(jfmApps) do
+    project(target)
+        files { _SST_ROOT .. "/Vendor/imnodes/imnodes.cpp" }
+        includedirs { _SST_ROOT .. "/Vendor/imnodes" }
+end

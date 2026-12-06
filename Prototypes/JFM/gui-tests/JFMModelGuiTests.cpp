@@ -11,6 +11,8 @@
 #include <imgui_te_context.h>
 #include <GLFW/glfw3.h>
 #include <fstream>
+#include <sst/physics/jfm_model.hpp>
+#include <algorithm>
 
 using namespace SST;
 using namespace SST::Prototypes::JFM;
@@ -32,10 +34,27 @@ struct Fixture {
     void Ready(ImGuiTestContext* ctx) {Wait(ctx,[&]{auto& s=docs->Session(project);return s.draft&&s.valid&&!s.compiling&&s.draft->revision==s.valid->model.revision;});}
     void Show(ImGuiTestContext* ctx) {
         if(!panel->IsVisible())ctx->MenuClick("//##MainMenuBar/View/Model Formula");
-        auto state=panel->GetState();state.visible=true;state.dockId=0;state.x=10;state.y=45;state.width=1340;state.height=680;
+        auto state=panel->GetState();state.visible=true;state.dockId=0;state.x=10;state.y=25;state.width=1340;state.height=735;
         panel->ApplyState(state);(void)app.GetEditorLayer().GetWindows()->Apply({WindowAction::Float,panel->GetId()});
         ctx->Yield(6);auto* w=ImGui::FindWindowByName(panel->ImGuiName().c_str());IM_CHECK(w!=nullptr);if(!w)return;
         ctx->WindowFocus(w->ID);ctx->SetRef(w->ID);ctx->Yield(2);formula=w->GetID("##formula");
+    }
+    void ClickLabel(ImGuiTestContext* ctx,const char* label) {
+        ImGuiID found=0;
+        for(auto* window:GImGui->Windows)if(window->Active) {
+            ImGuiTestItemList items;ctx->GatherItems(&items,window->ID);
+            for(const auto& item:items)if(std::string_view(item.DebugLabel)==label||(item.ParentID&&item.ID==ImHashStr(label,0,item.ParentID)))found=item.ID;
+        }
+        IM_CHECK_NE(found,0u);if(found)ctx->ItemClick(found);ctx->Yield(3);
+    }
+    void Nodes(ImGuiTestContext* ctx) {ctx->ItemOpen("Model nodes");ctx->Yield(5);}
+    std::chrono::steady_clock::time_point lastLinkEdit;
+    void Link(ImGuiTestContext* ctx,NodeId source,NodeId target,int pin) {
+        ctx->Yield(3);auto& view=panel->Nodes();
+        IM_CHECK(view.pinPositions.contains({source,-1}));IM_CHECK(view.pinPositions.contains({target,pin}));
+        ctx->MouseMoveToPos(view.pinPositions.at({source,-1}));ctx->MouseDown();ctx->Yield(2);
+        ctx->MouseMoveToPos(view.pinPositions.at({target,pin}));ctx->Yield(2);
+        lastLinkEdit=std::chrono::steady_clock::now();ctx->MouseUp();ctx->Yield(2);
     }
     void Reset(ImGuiTestContext* ctx) {
         GuiTests::RunOnMainThread(ctx,[&]{
@@ -46,7 +65,7 @@ struct Fixture {
             draft.parameters={{ParameterId(10),"R",{ohm},450,10,10000,true},{ParameterId(20),"Iph",{amp},.0011,-1,1,true}};
             IM_CHECK(docs->Edit({project,draft}).HasValue());
         });
-        ctx->Yield(8);Show(ctx);Ready(ctx);
+        ctx->Yield(8);Show(ctx);Ready(ctx);ctx->ItemClose("Model nodes");ctx->Yield(2);
     }
     void Text(ImGuiTestContext* ctx,const char* value) {
         ctx->ItemClick(formula);ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_A);ctx->KeyChars(value);
@@ -70,6 +89,61 @@ void RegisterJFMModelTests(ImGuiTestEngine* engine,Application& app) {
         auto* test=IM_REGISTER_TEST(engine,"JFM",name);
         test->TestFunc=[f,body](ImGuiTestContext* ctx){f->Reset(ctx);if(!ctx->IsError())body(ctx);};
     };
+    add("MRT-UI-01",[f](ImGuiTestContext* ctx){
+        f->Nodes(ctx);auto& s=f->docs->Session(f->project);const auto hash=s.completion->semanticHash;
+        const auto divide=std::find_if(s.draft->ir.nodes.begin(),s.draft->ir.nodes.end(),[](auto n){return n.op==Op::Divide;})->id;
+        const auto old=s.draft->ir.output;
+        const auto iph=std::find_if(s.draft->ir.nodes.begin(),s.draft->ir.nodes.end(),[](auto n){return n.op==Op::Parameter&&n.parameter==ParameterId(20);})->id;
+        f->ClickLabel(ctx,"Add node");f->ClickLabel(ctx,"Subtract");
+        f->Wait(ctx,[&]{return s.draft->authoredIR&&s.draft->authoredIR->nodes.size()>s.draft->ir.nodes.size();});
+        const auto target=s.draft->authoredIR->nodes.back().id;
+        f->Link(ctx,divide,target,0);f->Link(ctx,iph,target,1);f->Ready(ctx);
+        f->ClickLabel(ctx,"##output-node");const auto label=std::to_string(std::uint32_t(target))+" Subtract";f->ClickLabel(ctx,label.c_str());f->Ready(ctx);
+        IM_CHECK_EQ(s.draft->authoredIR->output,target);IM_CHECK_EQ(s.completion->semanticHash,hash);
+        IM_CHECK_EQ(s.preview->revision->model.revision,s.draft->revision);IM_CHECK(s.draft->text.find("Iph")!=std::string::npos);
+        const auto valid=s.preview;const auto revision=s.draft->revision,job=s.compileJob;
+        f->Link(ctx,NodeId(0),target,0);ctx->Yield(3);
+        IM_CHECK(s.nodeDiagnostic.has_value());if(ctx->IsError())return;
+        IM_CHECK_EQ(s.nodeDiagnostic->node,target);IM_CHECK_EQ(*s.nodeDiagnostic->pin,0u);
+        IM_CHECK_EQ(s.draft->revision,revision);IM_CHECK(s.preview==valid);
+        f->ClickLabel(ctx,"Collapse");ctx->Yield(3);IM_CHECK_EQ(s.compileJob,job);IM_CHECK_EQ(s.draft->revision,revision);
+        IM_CHECK(!s.draft->layout.empty());
+        auto title=f->panel->Nodes().titlePositions.at(old);ctx->MouseMoveToPos({title.x+40,title.y+5});ctx->MouseDown();
+        ctx->MouseMoveToPos({title.x+75,title.y+5});ctx->Yield(3);ctx->MouseUp();ctx->Yield(3);
+        IM_CHECK_EQ(s.compileJob,job);IM_CHECK_EQ(s.draft->revision,revision);
+        auto moved=std::find_if(s.draft->layout.begin(),s.draft->layout.end(),[&](const auto& p){return p.node==old;});
+        IM_CHECK(moved!=s.draft->layout.end());if(ctx->IsError())return;
+        const auto movedX=moved->x;
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Z);ctx->Yield(3);
+        IM_CHECK(std::none_of(s.draft->layout.begin(),s.draft->layout.end(),[&](const auto& p){return p.node==old;}));
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_Z);ctx->Yield(3);
+        IM_CHECK(std::any_of(s.draft->layout.begin(),s.draft->layout.end(),[&](const auto& p){return p.node==old&&p.x==movedX;}));
+        IM_CHECK_EQ(s.compileJob,job);IM_CHECK_EQ(s.draft->revision,revision);
+        ctx->ItemClose("Model nodes");ctx->ItemClick("Fit model");f->Wait(ctx,[&]{return bool(s.result);});
+        IM_CHECK_EQ(s.result->fit.revision,revision);
+        f->Nodes(ctx);const auto saved=ImGui::GetStyle();
+        for(bool light:{false,true}){if(light)ImGui::StyleColorsLight();else ImGui::GetStyle()=saved;f->Capture(ctx,light?"modelrt2b-nodes-light.png":"modelrt2b-nodes-dark.png");}
+        ImGui::GetStyle()=saved;
+        const auto characteristic=f->store->GetSelectedCharacteristicId();
+        f->app.GetEventBusRef()->Queue(PlotRequested{f->project,"MRT node preview",{{"mrt-nodes","Node-authored IV",{characteristic},{},{}}}});
+        f->panel->SetVisible(false);ctx->Yield(12);IM_CHECK_GT(f->raw->RuntimePreviewFrameMs(),0);
+        for(bool light:{false,true}){if(light)ImGui::StyleColorsLight();else ImGui::GetStyle()=saved;f->Capture(ctx,light?"modelrt2b-preview-light.png":"modelrt2b-preview-dark.png");}
+        ImGui::GetStyle()=saved;f->Show(ctx);f->Nodes(ctx);
+        // Largest builtin: real pin drags, production command/debounce/preview path.
+        GuiTests::RunOnMainThread(ctx,[&]{auto d=DefaultJFMModelDraft();d.authoredIR=sst::physics::jfmModelDefinition(sst::physics::JfmBuiltin::SDRsRshAlphaRsh2Iph);
+            d.parameters=d.authoredIR->parameters;IM_CHECK(f->docs->Edit({f->project,d}).HasValue());});
+        ctx->Yield(3);f->Ready(ctx);f->Nodes(ctx);
+        const auto& graph=*s.draft->authoredIR;const auto block=graph.output;
+        const auto i0=std::find_if(graph.nodes.begin(),graph.nodes.end(),[](auto n){return n.op==Op::Parameter&&n.parameter==ParameterId(0);})->id;
+        const auto photo=std::find_if(graph.nodes.begin(),graph.nodes.end(),[](auto n){return n.op==Op::Parameter&&n.parameter==ParameterId(6);})->id;
+        const auto pin=int(JFMNodeArity(graph.nodes.back())-1);
+        for(int i=0;i<11;++i){const auto before=s.draft->revision;f->Link(ctx,i%2?photo:i0,block,pin);const auto start=f->lastLinkEdit;
+            f->Wait(ctx,[&]{return s.draft->revision!=before&&!s.compiling&&s.preview->revision->model.revision==s.draft->revision;});
+            if(i)ctx->LogInfo("node_edit_preview_ms=%.6f compile_ms=%.6f",std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count(),s.completion->compileMs);
+        }
+        for(int set=0;set<2;++set)for(int i=0;i<11;++i){ctx->Yield(2);ctx->LogInfo("node_frame_ms=%.6f aa_set=%d",f->panel->Nodes().FrameMs(),set);}
+        ctx->LogInfo("largest_builtin_nodes=%zu",s.draft->authoredIR->nodes.size());
+    });
     add("MRT-UI-02",[f](ImGuiTestContext* ctx){
         f->Text(ctx,"V / R - Iph + 1e-4[A]");f->Ready(ctx);
         IM_CHECK_EQ(f->store->GetModelDraft(f->project)->text,std::string("V / R - Iph + 1e-4[A]"));
@@ -100,6 +174,11 @@ void RegisterJFMModelTests(ImGuiTestEngine* engine,Application& app) {
             IM_CHECK(f->docs->Edit({f->project,draft}).HasValue());
         });
         ctx->Yield(6);f->Ready(ctx);IM_CHECK(f->docs->Session(f->project).valid!=firstCompiled);
+        f->Show(ctx);f->Nodes(ctx);ctx->Yield(8);IM_CHECK_GT(f->panel->Nodes().pinPositions.size(),10u);
+        GuiTests::RunOnMainThread(ctx,[&]{auto d=*f->docs->Session(f->project).draft;d.authoredIR=d.ir;
+            for(auto& n:d.authoredIR->nodes){n.id=NodeId(std::uint32_t(n.id)+0x80000000u);for(auto& id:n.operands)id=NodeId(std::uint32_t(id)+0x80000000u);}
+            d.authoredIR->output=NodeId(std::uint32_t(d.authoredIR->output)+0x80000000u);IM_CHECK(f->docs->Edit({f->project,d}).HasValue());});
+        ctx->Yield(4);f->Ready(ctx);ctx->Yield(5);IM_CHECK_GT(f->panel->Nodes().pinPositions.size(),10u);
         GuiTests::RunOnMainThread(ctx,[&]{IM_CHECK(f->store->SetActiveProject(first));});ctx->Yield(6);
         IM_CHECK(f->docs->Session(first).valid==firstCompiled);
         IM_CHECK(ImGui::GetIO().ConfigDebugHighlightIdConflicts);IM_CHECK_LE(GImGui->DebugDrawIdConflictsCount,1);
