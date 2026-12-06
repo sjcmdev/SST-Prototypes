@@ -764,7 +764,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         ctx->LogInfo("elapsed_s=%.3f frames=%d worst_yield_s=%.3f; no historical baseline",std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count(),frames,worst);
-        IM_CHECK_LT(worst,1.);IM_CHECK_GT(frames,1);const auto p=f->store->GetPrefitState(f->RefId());IM_CHECK(p && p->status=="completed");
+        // A fast prefit can complete during Click, before the first measured frame.
+        IM_CHECK_LT(worst,1.);IM_CHECK_GE(frames,1);const auto p=f->store->GetPrefitState(f->RefId());IM_CHECK(p && p->status=="completed");
     });
     add("JFM_12_DragRetainsScrollbarAndResizeCursor",[f](ImGuiTestContext* ctx) {
         f->Stage(ctx,{Path::FromResolved(HzbDirectory()/"ivd_HZB25_T181_L0.dat")});if(ctx->IsError())return;

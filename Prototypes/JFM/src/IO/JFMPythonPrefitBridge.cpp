@@ -85,6 +85,7 @@ namespace SST::Prototypes::JFM
             JFMPrefitBridgeResult output;
             output.state.modelId = nb::cast<std::string>(selected.attr("model_id"));
             output.state.autoModelSelection = automatic;
+            output.state.recomputeForMonteCarlo = true;
             if (!automatic) {
                 output.state.manualLowerVoltage = requested.manualLowerVoltage;
                 output.state.manualUpperVoltage = requested.manualUpperVoltage;

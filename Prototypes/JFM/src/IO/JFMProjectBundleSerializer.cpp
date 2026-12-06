@@ -214,6 +214,7 @@ namespace SST::Prototypes::JFM
 				node["manual_upper_voltage"] = *state.manualUpperVoltage;
 			else
 				node["manual_upper_voltage"] = YAML::Null;
+			node["recompute_for_mc"] = state.recomputeForMonteCarlo;
 			node["fit_range"] = FitRangeNode(state.fitRange);
 			node["parameters"] = ParameterMapNode(state.parameters);
 			node["warnings"] = state.warnings;
@@ -227,6 +228,7 @@ namespace SST::Prototypes::JFM
 			JFMPrefitState state;
 			state.modelId = ReadOr<std::string>(node, "model", "SD-RsRsh");
 			state.status = ReadOr<std::string>(node, "status", "not_started");
+            state.recomputeForMonteCarlo=ReadOr<bool>(node,"recompute_for_mc",true);
 			if (const YAML::Node lower = node["manual_lower_voltage"]; lower && !lower.IsNull())
 				state.manualLowerVoltage = lower.as<double>();
 			if (const YAML::Node upper = node["manual_upper_voltage"]; upper && !upper.IsNull())
@@ -250,6 +252,7 @@ namespace SST::Prototypes::JFM
 			node["iterations"] = state.iterations;
 			node["converged"] = state.converged;
             node["lm_status"] = state.lmStatus;
+        node["minimum_status"] = static_cast<int>(state.minimumStatus);
             node["restart_count"] = state.restartCount; node["recovery_strategy"]=state.recoveryStrategy;
             node["flat_directions"] = state.flatDirections;
             node["accepted"] = state.accepted;
@@ -282,6 +285,9 @@ namespace SST::Prototypes::JFM
 			state.iterations = ReadOr<int>(node, "iterations", 0);
 			state.converged = ReadOr<bool>(node, "converged", false);
             state.lmStatus = ReadOr<int>(node, "lm_status", -1);
+        const int minimum=ReadOr<int>(node,"minimum_status",0);
+        if(minimum<0 || minimum>2)throw std::runtime_error("Invalid minimum status.");
+        state.minimumStatus=static_cast<JFMMinimumStatus>(minimum);
             state.restartCount = ReadOr<int>(node, "restart_count", 0);
             state.recoveryStrategy = ReadOr<std::string>(node,"recovery_strategy","single_start");
             state.flatDirections = ReadOr<bool>(node, "flat_directions", false);

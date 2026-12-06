@@ -123,13 +123,15 @@ Result<Ref<const JFMMonteCarloResult>> ReadJFMCampaignSamples(const JFMRunRecord
             auto loaded=ReadJFMCampaignChunk(c);if(!loaded)return loaded.Error();
             if(combined.samples.empty()) {combined=std::move(*loaded);combined.samples.reserve(next);}
             else {
+                if(combined.pointMinimumStatus!=loaded->pointMinimumStatus)combined.pointMinimumStatus=JFMMinimumStatus::Failed;
+                combined.estimatorParity=combined.estimatorParity && loaded->estimatorParity;
                 // Resumed legacy Runs may contain chunks without bounds: keep every draw, mark quality unknown.
                 if(combined.parameterLowerBounds!=loaded->parameterLowerBounds || combined.parameterUpperBounds!=loaded->parameterUpperBounds || combined.parameterFree!=loaded->parameterFree) {
                     combined.parameterLowerBounds.clear();combined.parameterUpperBounds.clear();combined.parameterFree.clear();
                 }
                 if(combined.parameterNames!=loaded->parameterNames || combined.voltage!=loaded->voltage
                     || combined.idealCurrent!=loaded->idealCurrent || combined.noiseSeed!=loaded->noiseSeed
-                    || combined.noiseAmplitude!=loaded->noiseAmplitude || combined.currentSigma!=loaded->currentSigma
+                    || combined.noiseAmplitude!=loaded->noiseAmplitude || combined.currentSigma!=loaded->currentSigma || combined.noisePointIndices!=loaded->noisePointIndices
                     || combined.freeParameterCount!=loaded->freeParameterCount || combined.noiseRecipeVersion!=loaded->noiseRecipeVersion)
                     throw std::runtime_error("Chunk recipe differs within this Run.");
                 combined.samples.insert(combined.samples.end(),std::make_move_iterator(loaded->samples.begin()),std::make_move_iterator(loaded->samples.end()));

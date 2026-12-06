@@ -149,4 +149,27 @@ namespace SST::Prototypes::JFM
             ASSERT_TRUE(stats); EXPECT_DOUBLE_EQ(stats->points.front().mahalanobisSquared,0.);
         }
     }
+    TEST(JFMMonteCarloStatisticsTests, ReportedPercentilesRequireCheckedMinimumAndSurviveStorage) {
+        JFMMonteCarloResult r;r.parameterNames={"A","Rsh"};r.parameterLowerBounds={0,1};r.parameterUpperBounds={10,1e15};r.parameterFree={true,true};
+        r.voltage={.1,.2};r.idealCurrent={.01,.02};r.noiseSeed=42;r.noiseAmplitude={.001,.002};r.noisePointIndices={1,0};
+        r.estimatorParity=true;r.pointMinimumStatus=JFMMinimumStatus::Passed;
+        for(int i=1;i<=5;++i){JFMMonteCarloSample s;s.parameters={double(i),i==1?1e15:100./i};s.converged=s.accepted=s.solverConverged=true;s.minimumStatus=JFMMinimumStatus::Passed;r.samples.push_back(s);}
+        auto q=CalculateJFMUncertainty(r);ASSERT_TRUE(q[0].interval68);ASSERT_TRUE(q[1].interval95);
+        EXPECT_DOUBLE_EQ((*q[0].interval68)[0],q[0].quantiles[1]);EXPECT_DOUBLE_EQ((*q[0].interval95)[1],q[0].quantiles[4]);
+        EXPECT_GE((*q[1].interval95)[0],0);EXPECT_LE((*q[1].interval95)[1],1/r.parameterLowerBounds[1]);
+        const auto folder=Path::FromResolved(std::filesystem::temp_directory_path()/"fitfix3-interval");std::filesystem::create_directories(folder.Native());
+        ASSERT_TRUE(SaveJFMMonteCarloHdf5(folder/Path("samples.h5"),r));auto read=ReadJFMMonteCarloHdf5(folder/Path("samples.h5"));ASSERT_TRUE(read)<<read.Error().technicalDetails;
+        EXPECT_EQ(read->uncertainty[1].interval95,q[1].interval95);EXPECT_EQ(read->pointMinimumStatus,r.pointMinimumStatus);EXPECT_EQ(read->noisePointIndices,r.noisePointIndices);
+        r.pointMinimumStatus=JFMMinimumStatus::Failed;q=CalculateJFMUncertainty(r);
+        EXPECT_FALSE(q[0].interval68);EXPECT_FALSE(q[0].interval95);EXPECT_EQ(q[0].intervalUnavailableReason,"point_minimum_check_failed");
+        EXPECT_TRUE(std::isfinite(q[0].standardDeviation));EXPECT_EQ(q[0].sampleCount,5);
+        ASSERT_TRUE(ExportJFMUncertaintyTsv(folder/Path("uncertainty.tsv"),r));
+        std::ifstream input((folder/Path("uncertainty.tsv")).Native());const std::string text((std::istreambuf_iterator<char>(input)),{});
+        input.close();
+        EXPECT_NE(text.find("failed\tunavailable\tunavailable\tunavailable\tunavailable\tpoint_minimum_check_failed"),std::string::npos);
+        r.pointMinimumStatus=JFMMinimumStatus::Passed;r.samples[0].minimumStatus=JFMMinimumStatus::Failed;q=CalculateJFMUncertainty(r);EXPECT_FALSE(q[0].interval68);
+        r.samples[0].minimumStatus=JFMMinimumStatus::Passed;r.estimatorParity=false;q=CalculateJFMUncertainty(r);EXPECT_FALSE(q[0].interval95);EXPECT_EQ(q[0].intervalUnavailableReason,"legacy_mc_estimator");
+        std::filesystem::remove_all(folder.Native());
+    }
+
 } // namespace SST::Prototypes::JFM

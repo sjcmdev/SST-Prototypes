@@ -169,6 +169,7 @@ namespace SST::Prototypes::JFM
 		node["model"] = prefit.modelId;
 		node["status"] = prefit.status;
         node["auto_model_selection"] = prefit.autoModelSelection;
+        node["recompute_for_mc"] = prefit.recomputeForMonteCarlo;
 		emitOptionalDouble(node, "manual_lower_voltage", prefit.manualLowerVoltage);
 		emitOptionalDouble(node, "manual_upper_voltage", prefit.manualUpperVoltage);
 		YAML::Node rangeNode(YAML::NodeType::Map);
@@ -201,6 +202,7 @@ namespace SST::Prototypes::JFM
 		prefit.modelId = readOr<std::string>(node, "model", "SD-RsRsh");
 		prefit.status = readOr<std::string>(node, "status", "not_started");
         prefit.autoModelSelection=readOr<bool>(node,"auto_model_selection",false);
+        prefit.recomputeForMonteCarlo=readOr<bool>(node,"recompute_for_mc",true);
 		prefit.manualLowerVoltage = readOptionalDouble(node, "manual_lower_voltage");
 		prefit.manualUpperVoltage = readOptionalDouble(node, "manual_upper_voltage");
 		const YAML::Node range = node["fit_range"];
@@ -261,6 +263,7 @@ namespace SST::Prototypes::JFM
 		node["accepted"] = fit.accepted;
 		node["flat_directions"] = fit.flatDirections;
 		node["lm_status"] = fit.lmStatus;
+        node["minimum_status"] = static_cast<int>(fit.minimumStatus);
         node["restart_count"] = fit.restartCount; node["recovery_strategy"]=fit.recoveryStrategy;
 		node["backend"] = fit.backend;
 		node["objective_mode"] = fit.objective.mode;
@@ -312,6 +315,9 @@ namespace SST::Prototypes::JFM
 		fit.accepted = readOr<bool>(node, "accepted", fit.converged);
 		fit.flatDirections = readOr<bool>(node, "flat_directions", false);
 		fit.lmStatus = readOr<int>(node, "lm_status", -1);
+        const int minimum=readOr<int>(node,"minimum_status",0);
+        if(minimum<0 || minimum>2)throw std::runtime_error("Invalid minimum status.");
+        fit.minimumStatus=static_cast<JFMMinimumStatus>(minimum);
         fit.restartCount = readOr<int>(node, "restart_count", 0);
         fit.recoveryStrategy = readOr<std::string>(node,"recovery_strategy","single_start");
 		fit.backend = readOr<std::string>(node, "backend", "cpu");

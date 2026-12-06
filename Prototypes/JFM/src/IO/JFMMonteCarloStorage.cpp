@@ -30,6 +30,8 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
         if (result.samples.empty() || !parameters || parameters > 8 || !points || result.idealCurrent.size() != points
             || (!result.currentSigma.empty() && result.currentSigma.size() != points)
             || (result.noiseSeed && result.noiseAmplitude.size() != points)
+            || (!result.noisePointIndices.empty() && (!result.noiseSeed || result.noiseRecipeVersion!=2 || result.noisePointIndices.size()!=points
+                || std::any_of(result.noisePointIndices.begin(),result.noisePointIndices.end(),[](int i){return i<0;})))
             || (result.noiseRecipeVersion!=1 && result.noiseRecipeVersion!=2)
             || result.noisyCurrent.size() % points != 0 || result.noisyCurrent.size()/points > result.samples.size())
             throw std::runtime_error("Inconsistent MC sample dimensions.");
@@ -44,9 +46,13 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
                 throw std::runtime_error("Invalid campaign chunk RNG range.");
             attributes["first_sample_id"]=std::to_string(*result.firstSampleId);
         }
+        // Old readers must reject counter mappings instead of silently replaying different noise.
+        if(!result.noisePointIndices.empty())attributes["schema"]="jfm.mc.4";
+        attributes["point_minimum_status"]=std::to_string(static_cast<int>(result.pointMinimumStatus));
+        attributes["estimator_parity"]=result.estimatorParity?"1":"0";
         for (std::size_t i=0; i<parameters; ++i) attributes["parameter_"+std::to_string(i)] = result.parameterNames[i];
         std::vector<double> values;
-        std::vector<std::int64_t> ids, diagnostics, restarts;
+        std::vector<std::int64_t> ids, diagnostics, restarts, minima, counters;
         values.reserve(result.samples.size()*(parameters+SampleFields));
         std::map<std::string, int> reasons, methods;
         auto dictionary = [&](const std::string& value, std::map<std::string,int>& entries, const char* prefix) {
@@ -58,6 +64,7 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
             if (checkpoint && id%256 == 0) checkpoint();
             const auto& s=result.samples[id];
             restarts.push_back(s.restartCount);
+            minima.push_back(static_cast<int>(s.minimumStatus));
             if (s.parameters.size()!=parameters) throw std::runtime_error("Inconsistent MC parameter count.");
             values.insert(values.end(),s.parameters.begin(),s.parameters.end());
             values.insert(values.end(), {static_cast<double>(result.firstSampleId.value_or(0)+id), s.chiSquared, s.reducedChiSquared, static_cast<double>(s.iterations),
@@ -72,6 +79,14 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
         }
         attributes["has_restart_count"]="1";
         std::vector<sst::hdf5::Dataset> datasets;
+        attributes["has_minimum_status"]="1";
+        datasets.push_back({"/minimum_status",{minima.size()},{},"minimum check status",{},{},0,minima});
+        if(!result.noisePointIndices.empty()) {
+            if(result.noisePointIndices.size()!=points)throw std::runtime_error("Invalid noise counter mapping.");
+            counters.assign(result.noisePointIndices.begin(),result.noisePointIndices.end());
+            datasets.push_back({"/noise_point_indices",{points},{},"noise counter",{},{},0,counters});
+            attributes["has_noise_point_indices"]="1";
+        }
         std::vector<double> bounds;
         if(!result.parameterLowerBounds.empty()) {
             if(result.parameterLowerBounds.size()!=parameters || result.parameterUpperBounds.size()!=parameters || result.parameterFree.size()!=parameters)
@@ -107,19 +122,27 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
     try {
         auto table=sst::hdf5::read(file.Native(),"/samples");
         const auto& a=table.fileAttributes;
-        if (a.at("schema")!="jfm.mc.1" && a.at("schema")!="jfm.mc.2" && a.at("schema")!="jfm.mc.3") throw std::runtime_error("Unsupported MC sample schema.");
+        if (a.at("schema")!="jfm.mc.1" && a.at("schema")!="jfm.mc.2" && a.at("schema")!="jfm.mc.3" && a.at("schema")!="jfm.mc.4") throw std::runtime_error("Unsupported MC sample schema.");
         const auto parameters=std::stoull(a.at("parameter_count"));
         if (!parameters || parameters>8 || table.shape.size()!=2 || table.shape[1]!=parameters+SampleFields
             || table.shape[0]>64*1024*1024/sizeof(JFMMonteCarloSample)) throw std::runtime_error("Invalid MC table dimensions.");
         JFMMonteCarloResult result;
+        if(a.contains("point_minimum_status")) {
+            const int status=std::stoi(a.at("point_minimum_status"));
+            if(status<0 || status>2)throw std::runtime_error("Invalid point minimum status.");
+            result.pointMinimumStatus=static_cast<JFMMinimumStatus>(status);
+        }
+        result.estimatorParity=a.contains("estimator_parity") && a.at("estimator_parity")=="1";
         result.freeParameterCount=std::stoi(a.at("free_parameter_count"));
         if (result.freeParameterCount<0 || result.freeParameterCount>parameters) throw std::runtime_error("Invalid MC free parameter count.");
         result.confidenceAvailable=a.at("confidence_available")=="1";
         const auto recipe=a.find("noise_recipe_version");
         if ((recipe!=a.end() && recipe->second!="1" && recipe->second!="2")
-            || ((a.at("schema")=="jfm.mc.2" || a.at("schema")=="jfm.mc.3") && (recipe==a.end() || recipe->second!="2")))
+            || ((a.at("schema")=="jfm.mc.2" || a.at("schema")=="jfm.mc.3" || a.at("schema")=="jfm.mc.4") && (recipe==a.end() || recipe->second!="2")))
             throw std::runtime_error("Unsupported MC noise recipe.");
         result.noiseRecipeVersion=recipe==a.end() || recipe->second=="1" ? 1 : 2;
+        if(a.at("schema")=="jfm.mc.4" && (!a.contains("has_noise_point_indices") || a.at("has_noise_point_indices")!="1"))
+            throw std::runtime_error("Missing full-curve noise counter mapping.");
         for (std::size_t i=0;i<parameters;++i) result.parameterNames.push_back(a.at("parameter_"+std::to_string(i)));
         auto read=[&](const char* id) { return sst::hdf5::read(file.Native(),id).values; };
         result.voltage=read("/voltage"); result.idealCurrent=read("/ideal_current");
@@ -127,11 +150,19 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
         if (!a.at("noise_seed").empty()) { result.noiseSeed=std::stoull(a.at("noise_seed")); result.noiseAmplitude=read("/noise_amplitude"); }
         if (a.at("has_noise")=="1") result.noisyCurrent=read("/noisy_current");
         const auto points=result.voltage.size();
+        if(a.contains("has_noise_point_indices") && a.at("has_noise_point_indices")=="1") {
+            auto counters=sst::hdf5::readIntegers(file.Native(),"/noise_point_indices");
+            if(counters.shape!=sst::hdf5::Shape{points})throw std::runtime_error("Invalid noise counter dimensions.");
+            for(auto i:counters.values) {
+                if(i<0 || i>INT32_MAX)throw std::runtime_error("Invalid noise counter.");
+                result.noisePointIndices.push_back(static_cast<int>(i));
+            }
+        }
         if (!points || result.idealCurrent.size()!=points || (!result.currentSigma.empty() && result.currentSigma.size()!=points)
             || (result.noiseSeed && result.noiseAmplitude.size()!=points) || result.noisyCurrent.size()%points!=0
             || result.noisyCurrent.size()/points>table.shape[0]) throw std::runtime_error("Invalid MC curve dimensions.");
         std::vector<std::int64_t> ids, diagnostics;
-        if(a.at("schema")=="jfm.mc.3") {
+        if(a.at("schema")=="jfm.mc.3" || a.contains("first_sample_id")) {
             result.firstSampleId=std::stoull(a.at("first_sample_id"));
             if(!result.noiseSeed || *result.firstSampleId>INT32_MAX || table.shape[0]>std::uint64_t{INT32_MAX}+1-*result.firstSampleId)
                 throw std::runtime_error("Invalid campaign sample range.");
@@ -142,6 +173,12 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
             ids=std::move(idData.values);diagnostics=std::move(statusData.values);
         }
         std::vector<std::int64_t> restarts(table.shape[0],0);
+        std::vector<std::int64_t> minima(table.shape[0],0);
+        if(a.contains("has_minimum_status") && a.at("has_minimum_status")=="1") {
+            auto data=sst::hdf5::readIntegers(file.Native(),"/minimum_status");
+            if(data.shape!=sst::hdf5::Shape{table.shape[0]})throw std::runtime_error("Invalid minimum status dimensions.");
+            minima=std::move(data.values);
+        }
         if (a.contains("has_restart_count") && a.at("has_restart_count")=="1") {
             auto data=sst::hdf5::readIntegers(file.Native(),"/restart_count");
             if(data.shape!=sst::hdf5::Shape{table.shape[0]}) throw std::runtime_error("Invalid restart dataset dimensions.");
@@ -168,6 +205,8 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
                     if(diagnostics[id*11+column++]!=Integer(v[field]))throw std::runtime_error("Campaign diagnostics differ from sample table.");
             }
             JFMMonteCarloSample s;
+            if(minima[id]<0 || minima[id]>2)throw std::runtime_error("Invalid draw minimum status.");
+            s.minimumStatus=static_cast<JFMMinimumStatus>(minima[id]);
             if(restarts[id]<0 || restarts[id]>6) throw std::runtime_error("Invalid restart count.");
             s.restartCount=static_cast<int>(restarts[id]);
             s.parameters.assign(begin,begin+parameters); s.chiSquared=v[1]; s.reducedChiSquared=v[2]; s.iterations=Integer(v[3]);
@@ -187,7 +226,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
             const auto& summaries=result.uncertainty.empty()?calculated:result.uncertainty;
             std::string error;
             if(!TextFileIO::Save(file,[&](FILE* stream) {
-                if(std::fprintf(stream,"parameter\tcoordinate\tquality\tdraws\tfinite\tlower_bound\tupper_bound\tnon_stationary\tmean\tsd_spread\tp025\tp16\tp50\tp84\tp975\tphysical_lower_bound\tR_lower_limit_p975_spread\n")<0)return false;
+                if(std::fprintf(stream,"parameter\tcoordinate\tquality\tdraws\tfinite\tlower_bound\tupper_bound\tnon_stationary\tmean\tsd_spread\tp025\tp16\tp50\tp84\tp975\tphysical_lower_bound\tR_lower_limit_p975_spread\tminimum_status\tinterval68_low\tinterval68_high\tinterval95_low\tinterval95_high\tinterval_unavailable_reason\n")<0)return false;
                 for(std::size_t j=0;j<summaries.size();++j) {
                     const auto& s=summaries[j];
                     if(std::fprintf(stream,"%s\t%s\t%s\t%zu\t%zu\t%zu\t%zu\t%zu\t%.17g\t%.17g",result.parameterNames[j].c_str(),s.conductance?"1/R":"physical",JFMUncertaintyQualityName(s.quality),
@@ -195,6 +234,12 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
                     for(double q:s.quantiles)if(std::fprintf(stream,"\t%.17g",q)<0)return false;
                     if(std::fprintf(stream,"\t%s\t",s.conductance?"0":"")<0)return false;
                     if(s.resistanceLowerLimit && std::fprintf(stream,"%.17g",*s.resistanceLowerLimit)<0)return false;
+                    if(std::fprintf(stream,"\t%s",JFMMinimumStatusName(s.minimumStatus))<0)return false;
+                    for(const auto& interval:{s.interval68,s.interval95}) {
+                        if(interval) {if(std::fprintf(stream,"\t%.17g\t%.17g",(*interval)[0],(*interval)[1])<0)return false;}
+                        else if(std::fprintf(stream,"\tunavailable\tunavailable")<0)return false;
+                    }
+                    if(std::fprintf(stream,"\t%s",s.intervalUnavailableReason.c_str())<0)return false;
                     if(std::fputc('\n',stream)==EOF)return false;
                 }
                 return true;

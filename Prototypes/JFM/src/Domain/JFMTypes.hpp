@@ -145,6 +145,7 @@ namespace SST::Prototypes::JFM
 		// modelId above (docs/model-detection.md §12.3). Sticky across re-fits
 		// until an explicit manual model/range edit turns it back off.
 		bool autoModelSelection = false;
+        bool recomputeForMonteCarlo = false; // Supplied starts/windows are fixed; computed prefits repeat on each full draw.
         bool operator==(const JFMPrefitState&) const = default;
 	};
 
@@ -153,6 +154,8 @@ namespace SST::Prototypes::JFM
 		std::vector<double> voltage;
 		std::vector<double> current;
 	};
+
+    enum class JFMMinimumStatus { Unchecked, Passed, Failed };
 
     struct JFMObjectiveSummary
     {
@@ -185,6 +188,7 @@ namespace SST::Prototypes::JFM
         int restartCount = 0;
 		std::string backend = "cpu";
 		std::vector<std::string> warnings;
+        JFMMinimumStatus minimumStatus = JFMMinimumStatus::Unchecked;
 	};
 
 	struct JFMFitCurve
@@ -231,12 +235,16 @@ namespace SST::Prototypes::JFM
         double objectiveChiSquared = 0.0;
         int linearPoints = 0;
         int logPoints = 0;
+        JFMMinimumStatus minimumStatus = JFMMinimumStatus::Unchecked;
     };
 
     enum class JFMUncertaintyQuality { Ok, Boundary, Multimodal, Weak };
 
     struct JFMParameterUncertainty
     {
+        JFMMinimumStatus minimumStatus = JFMMinimumStatus::Unchecked;
+        std::optional<std::array<double, 2>> interval68, interval95; // MC percentile interval in the summary coordinate.
+        std::string intervalUnavailableReason;
         std::size_t sampleCount = 0, finiteCount = 0;
         std::size_t lowerBoundCount = 0, upperBoundCount = 0, nonStationaryCount = 0;
         JFMUncertaintyQuality quality = JFMUncertaintyQuality::Weak;
@@ -265,6 +273,9 @@ namespace SST::Prototypes::JFM
 		std::optional<std::uint64_t> firstSampleId; // Present only in campaign chunk schema jfm.mc.3.
 		int noiseRecipeVersion = 2; // HDF5 without a version uses the historical v1 recipe.
 		std::vector<double> noiseAmplitude;
+        std::vector<int> noisePointIndices; // Full-curve points preserve the previous window's noise counters.
+        JFMMinimumStatus pointMinimumStatus = JFMMinimumStatus::Unchecked;
+        bool estimatorParity = false; // Older populations retain spread, never acquire a corrected-estimator interval.
         std::string currentUnit; // Runtime metadata comes from the objective/project manifest, not numeric HDF5 datasets.
 	};
 

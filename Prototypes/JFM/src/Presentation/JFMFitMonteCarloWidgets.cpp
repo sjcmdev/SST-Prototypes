@@ -64,7 +64,7 @@ namespace SST::Prototypes::JFM
 		bool changed = false;
 		ImGui::PushID(id);
         changed |= RenderJFMFitMethod(settings, characteristic);
-		int simplexIterations = std::max(settings.fitMaxIterations, settings.monteCarloMaxIterations);
+		int simplexIterations = settings.fitMaxIterations;
 		if (sst::ui::widgets::Int("Fit iterations", &simplexIterations))
 		{
 			settings.fitMaxIterations = simplexIterations;
@@ -230,10 +230,11 @@ namespace SST::Prototypes::JFM
 
     void RenderJFMUncertainty(const JFMMonteCarloResult& result,const JFMCharacteristicInfo* characteristic) {
         ImGui::TextUnformatted("MC spread (not calibrated CI); shunts: G >= 0");
+        ImGui::Text("Point minimum check: %s; reported intervals: MC percentiles",JFMMinimumStatusName(result.pointMinimumStatus));
         if(result.uncertainty.empty()) {ImGui::TextDisabled("Quality unavailable: legacy result without bounds");return;}
-        if(ImGui::BeginTable("##uncertainty",7,ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_RowBg|ImGuiTableFlags_ScrollX,
+        if(ImGui::BeginTable("##uncertainty",9,ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_RowBg|ImGuiTableFlags_ScrollX,
             ImVec2(0,(ImGui::GetTextLineHeightWithSpacing()+2*ImGui::GetStyle().CellPadding.y)*(result.uncertainty.size()+1)+ImGui::GetStyle().ScrollbarSize))) {
-            for(const char* label:{"Parameter / coordinate","Quality","sd / median","p2.5 / p97.5","p16 / p84","Lo / Hi / Nonstat / draws","R lower limit"})
+            for(const char* label:{"Parameter / coordinate","Quality","sd / median","p2.5 / p97.5","p16 / p84","Lo / Hi / Nonstat / draws","R lower limit","Reported 68% interval","Reported 95% interval"})
                 ImGui::TableSetupColumn(label,ImGuiTableColumnFlags_WidthFixed);
             ImGui::TableHeadersRow();
             for(std::size_t j=0;j<result.uncertainty.size();++j) {
@@ -250,6 +251,11 @@ namespace SST::Prototypes::JFM
                 const auto unit=parameterLabel.find('[');
                 ImGui::TableNextColumn();if(s.resistanceLowerLimit)ImGui::Text(">= %.3g %s",*s.resistanceLowerLimit,unit==std::string::npos?"":parameterLabel.c_str()+unit);else ImGui::TextUnformatted("--");
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("1/G(p97.5): empirical one-sided spread limit in resistance units, not a calibrated confidence limit.");
+                for(const auto& interval:{s.interval68,s.interval95}) {
+                    ImGui::TableNextColumn();
+                    if(interval)ImGui::Text("[%.3g, %.3g]",(*interval)[0],(*interval)[1]);
+                    else {ImGui::TextUnformatted("unavailable");if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",s.intervalUnavailableReason.c_str());}
+                }
             }
             ImGui::EndTable();
         }

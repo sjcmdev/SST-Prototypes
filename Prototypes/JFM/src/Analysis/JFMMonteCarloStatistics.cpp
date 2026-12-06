@@ -9,6 +9,13 @@
 
 namespace SST::Prototypes::JFM
 {
+    const char* JFMMinimumStatusName(JFMMinimumStatus status) noexcept {
+        switch(status) {
+        case JFMMinimumStatus::Passed:return "passed";
+        case JFMMinimumStatus::Failed:return "failed";
+        default:return "unchecked";
+        }
+    }
     const char* JFMUncertaintyQualityName(JFMUncertaintyQuality quality) noexcept {
         switch (quality) {
         case JFMUncertaintyQuality::Ok: return "ok";
@@ -24,6 +31,10 @@ namespace SST::Prototypes::JFM
             && result.parameterUpperBounds.size()==summaries.size() && result.parameterFree.size()==summaries.size();
         for (std::size_t j=0;j<summaries.size();++j) {
             auto& s=summaries[j]; s.sampleCount=result.samples.size();
+            s.minimumStatus=result.pointMinimumStatus;
+            s.intervalUnavailableReason=result.pointMinimumStatus==JFMMinimumStatus::Failed ? "point_minimum_check_failed" :
+                result.pointMinimumStatus==JFMMinimumStatus::Unchecked ? "point_minimum_unchecked" :
+                !result.estimatorParity ? "legacy_mc_estimator" : !result.confidenceAvailable ? "zero_noise_variance" : "incomplete_draws";
             s.conductance=result.parameterNames[j]=="Rsh" || result.parameterNames[j]=="Rsh2";
             std::vector<double> values; values.reserve(s.sampleCount);
             for (const auto& draw:result.samples) {
@@ -54,6 +65,14 @@ namespace SST::Prototypes::JFM
             };
             constexpr double probabilities[]={.025,.16,.5,.84,.975};
             for(int q=0;q<5;++q)s.quantiles[q]=quantile(probabilities[q]);
+            if(result.pointMinimumStatus==JFMMinimumStatus::Passed && result.estimatorParity && result.confidenceAvailable && n>=3) {
+                const bool checked=std::all_of(result.samples.begin(),result.samples.end(),[](const auto& draw){return draw.minimumStatus==JFMMinimumStatus::Passed;});
+                if(checked) {
+                    s.interval68=std::array<double,2>{s.quantiles[1],s.quantiles[3]};
+                    s.interval95=std::array<double,2>{s.quantiles[0],s.quantiles[4]};
+                    s.intervalUnavailableReason.clear();
+                } else s.intervalUnavailableReason="mc_minimum_check_failed_or_unchecked";
+            }
             const bool boundary=s.lowerBoundCount || s.upperBoundCount;
             const bool weak=!boundsKnown || !result.confidenceAvailable || n<3 || n!=s.sampleCount || s.nonStationaryCount
                 || (s.conductance && s.standardDeviation>=s.mean);

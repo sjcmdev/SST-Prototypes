@@ -9,6 +9,7 @@ struct FitOutcome {
     bool fallback = false;
     bool flat = false;
     int restartCount = 0;
+    JfmMinimumStatus minimumStatus = JfmMinimumStatus::Unchecked;
 };
 
 // Local identifiability in relative physical coordinates: sigma_min/sigma_max <= 1e-8.
@@ -49,8 +50,17 @@ JFM_HD inline bool flatDirections(GpuModelType model, const GpuParamLayout& l,
 }
 
 // Fixed recovery starts are versioned and consume no noise RNG draws.
+JFM_HD inline double shuntScale(const GpuParamLayout& l, const double* v, const double* y, int count) {
+    double amplitude=1e-30, voltage=1e-3;
+    for(int i=0;i<count;++i) {
+        if(isfinite(y[i])) amplitude=fmax(amplitude,fabs(y[i]+l.fixed_values[6]));
+        if(v && isfinite(v[i])) voltage=fmax(voltage,fabs(v[i]));
+    }
+    return amplitude/mpow(voltage,fmax(1.,l.fixed_values[4]),true);
+}
+
 JFM_HD inline void recoveryStart(const GpuParamLayout& l, const double* y, int count,
-    int restart, double* p) {
+    int restart, double* p, const double* v=nullptr) {
     constexpr int lhs[7][4] = {{0,2,1,3},{1,3,0,2},{2,0,3,1},{3,1,2,0},
         {0,3,2,1},{2,1,0,3},{1,0,3,2}};
     for (int j=0;j<l.n_free;++j) {
@@ -65,11 +75,18 @@ JFM_HD inline void recoveryStart(const GpuParamLayout& l, const double* y, int c
         } else if (k==3 || k==5) {
             centre=1/centre;lo=1/l.max_bounds[j];hi=1/l.min_bounds[j];
             width=(local?.25:4.)/fmax(fabs(l.fixed_values[k]),1e-30);
+            // Cover disabled and overestimated branches independently of the prefit resistance.
+            if(k==5 && !local) {
+                const double scale=shuntScale(l,v,y,count);
+                const double fraction=(lhs[k][restart-2]+.5)/4.;
+                const double conductance=fmin(fmax(scale*mpow(10.,-6.+8.*fraction,true),lo),hi);
+                p[j]=1/conductance;continue;
+            }
         } else if (k==6) {
             double currentScale=fmax(fabs(l.fixed_values[6]),1e-30);
             for(int i=0;i<count;++i) if(isfinite(y[i])) currentScale=fmax(currentScale,fabs(y[i]));
             width=(local?.1:1.)*currentScale;
-        } else width=local?.25:1.5;
+        } else width=local?.25:hi-lo;
         const double left=fmax(lo,centre-width), right=fmin(hi,centre+width);
         const double fraction=local ? (((k+restart)%2)==0?1.:0.) : (lhs[k][restart-2]+.5)/4.;
         double q=left+(right-left)*fraction;
@@ -101,6 +118,69 @@ JFM_HD inline bool nonlinearShuntDisabled(const GpuParamLayout& l, const double*
     return alphaLower && shuntUpper;
 }
 
+// Constrained nuisance solves test the weak shunt/alpha direction without truth-valued starts.
+JFM_HD inline void checkMinimum(FitOutcome& out, GpuModelType model, const GpuParamLayout& l,
+    GpuNmConfig config, const double* v, const double* y, int count,
+    void (*checkpoint)(void*), void* context) {
+    out.minimumStatus=JfmMinimumStatus::Failed;
+    if(!finiteResult(out.result,l.n_free)) return;
+    for(int pass=0;pass<2;++pass) {
+        if(out.result.status!=1 && config.max_iter>=300)
+            keepBetter(out,fit_variant(model,l,out.result.p,v,y,count,300),l.n_free);
+        const double before=out.result.chi;
+        bool collapsedDiode=false;
+        for(int q=0;q<l.n_free;++q)if(l.free_to_total[q]==1)
+            collapsedDiode=out.result.p[q]>=l.max_bounds[q]-fabs(l.max_bounds[q])*1e-12;
+        for(int j=0;j<l.n_free;++j) {
+            const int k=l.free_to_total[j];
+            if(k!=1 && k!=3 && k!=4 && k!=5) continue;
+            if(k==1 && !collapsedDiode)continue;
+            const int probes=(k==3 || k==5)?1:k==1?5:3;
+            for(int probe=0;probe<probes;++probe) {
+#if !defined(__CUDA_ARCH__)
+                if(checkpoint)checkpoint(context);
+#endif
+                auto constrained=l;
+                double fullPoint[8];full(l,out.result.p,fullPoint);
+                constrained.fixed_values[k]=(k==3 || k==5)?l.max_bounds[j]:l.min_bounds[j]+(l.max_bounds[j]-l.min_bounds[j])*probe/(probes-1.);
+                if(k==5)constrained.fixed_values[4]=fullPoint[4];
+                if(k==1)for(int q=0;q<l.n_free;++q) {
+                    if(l.free_to_total[q]==5)constrained.fixed_values[5]=l.max_bounds[q];
+                    if(l.free_to_total[q]==4)constrained.fixed_values[4]=(l.min_bounds[q]+l.max_bounds[q])/2;
+                }
+                constrained.n_free=0;
+                double initial[8]={};
+                for(int q=0;q<l.n_free;++q) if(q!=j && !(k==1 && (l.free_to_total[q]==4 || l.free_to_total[q]==5)) && !(k==5 && l.free_to_total[q]==4)) {
+                    int z=constrained.n_free++;
+                    constrained.free_to_total[z]=l.free_to_total[q];
+                    constrained.min_bounds[z]=l.min_bounds[q];constrained.max_bounds[z]=l.max_bounds[q];
+                    initial[z]=k==1?fmin(fmax(l.fixed_values[l.free_to_total[q]],l.min_bounds[q]),l.max_bounds[q]):out.result.p[q];
+                }
+                constrained.dof=l.dof+l.n_free-constrained.n_free;
+                const int budget=k==1?300:100;
+                auto candidate=fit_variant(model,constrained,initial,v,y,count,config.max_iter<budget?config.max_iter:budget);
+                out.result.iterations+=candidate.iterations;
+                if(!finiteResult(candidate,constrained.n_free) || candidate.chi>=out.result.chi-1e-9*fmax(1.,fabs(out.result.chi)))continue;
+                full(constrained,candidate.p,fullPoint);
+                for(int q=0;q<l.n_free;++q)initial[q]=fullPoint[l.free_to_total[q]];
+                auto polished=fit_variant(model,l,initial,v,y,count,config.max_iter<300?config.max_iter:300);
+                // Keep the constrained point too if the unconstrained polish fails.
+                for(int q=0;q<l.n_free;++q)candidate.p[q]=initial[q];
+                candidate.iterations=0;candidate.status=0;
+                keepBetter(out,candidate,l.n_free);keepBetter(out,polished,l.n_free);
+            }
+        }
+        if(out.result.chi>=before-1e-9*fmax(1.,fabs(before))) {
+            double h[64],g[8];
+            objective(model,l,out.result.p,v,y,count,h,g,true,true);
+            out.result.gradient=gradient(l,out.result.p,out.result.chi,h,g);
+            if(out.result.gradient<=gtol && (out.result.relative_change<=ftol || out.result.step<=xtol))out.result.status=1;
+            out.minimumStatus=out.result.status==1?JfmMinimumStatus::Passed:JfmMinimumStatus::Failed;
+            return;
+        }
+    }
+}
+
 JFM_HD inline FitOutcome finishSample(FitOutcome out, GpuModelType model, const GpuParamLayout& l,
     GpuNmConfig config, const double* v, const double* y, int count,
     uint64_t seed, int sample, double perturbPercent, bool useLm,
@@ -118,7 +198,13 @@ JFM_HD inline FitOutcome finishSample(FitOutcome out, GpuModelType model, const 
         } else out.result.iterations += work;
     }
     // Keep the full recovery budget even if a local start revives the disabled branch.
-    const bool disabledShunt = nonlinearShuntDisabled(l, out.result.p);
+    bool disabledShunt = nonlinearShuntDisabled(l, out.result.p);
+    for(int j=0;j<l.n_free;++j) {
+        if(l.free_to_total[j]==5)
+            disabledShunt=disabledShunt || 1/out.result.p[j]<shuntScale(l,v,y,count)*1e-6;
+        if(l.free_to_total[j]==4)
+            disabledShunt=disabledShunt || out.result.p[j]>=l.max_bounds[j]-fabs(l.max_bounds[j])*1e-12;
+    }
     if (l.n_free>0 && (out.result.status!=1 || disabledShunt) && config.recovery!=JfmRecovery::SingleStart) {
         const int limit=config.recovery==JfmRecovery::Local2V1?2:6;
         for (int restart=0;restart<limit;++restart) {
@@ -126,12 +212,14 @@ JFM_HD inline FitOutcome finishSample(FitOutcome out, GpuModelType model, const 
 #if !defined(__CUDA_ARCH__)
             if (checkpoint) checkpoint(context);
 #endif
-            double initial[8]={};recoveryStart(l,y,count,restart,initial);
+            double initial[8]={};recoveryStart(l,y,count,restart,initial,v);
             auto candidate=fit_variant(model,l,initial,v,y,count,config.max_iter<300?config.max_iter:300);
             ++out.restartCount;
             keepBetter(out,candidate,l.n_free);
         }
     }
+    if(config.check_minimum)
+        checkMinimum(out,model,l,config,v,y,count,checkpoint,context);
     out.flat = flatDirections(model, l, out.result.p, v, y, count);
     return out;
 }
@@ -145,6 +233,7 @@ JFM_HD inline FitOutcome fitSample(GpuModelType model, const GpuParamLayout& l,
     if (l.n_free == 0) {
         out.result.chi = objective(model, l, initial, v, y, count, nullptr, nullptr, true, true);
         out.result.status = isfinite(out.result.chi) ? 1 : 2;
+        out.minimumStatus=isfinite(out.result.chi)?JfmMinimumStatus::Passed:JfmMinimumStatus::Failed;
         return out;
     }
     if (useLm) {

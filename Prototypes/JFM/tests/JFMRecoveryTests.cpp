@@ -3,6 +3,7 @@
 #include <limits>
 #include <vector>
 #include "fixtures/Fitfix2DisabledShunt.hpp"
+#include "fixtures/Fitfix3Minimum.hpp"
 
 namespace {
 GpuParamLayout recoveryLayout() {
@@ -85,6 +86,7 @@ TEST(JFMRecovery, TriggerBudgetGoodIncumbentAndCancellation) {
     double full[8];lm::full(l,p,full);
     for(int i=0;i<40;++i){v[i]=.02+.5*i/39.;y[i]=lm::current(GpuModelType::SDRsRsh,v[i],full,300,nullptr,true);}
     GpuNmConfig config;config.max_iter=300;config.reduced_chi2_tol=-1;
+    config.check_minimum=false; // This test isolates recovery budgets and their checkpoints.
     const auto good=lm::fitSample(GpuModelType::SDRsRsh,l,config,v.data(),y.data(),40,0,0,0,true);
     EXPECT_EQ(good.result.status,1);EXPECT_EQ(good.restartCount,0);
     for(auto& value:y)value*=1.23;
@@ -108,4 +110,21 @@ TEST(JFMRecovery, TriggerBudgetGoodIncumbentAndCancellation) {
     config.recovery=JfmRecovery::HybridV1;
     EXPECT_THROW(lm::fitSample(GpuModelType::SDRsRsh,l,config,v.data(),y.data(),40,0,0,0,true,
         +[](void*){throw 42;},nullptr),int);
+}
+
+TEST(JFMRecovery, ProfileNegativeFixturesReachLowerObjectiveWithoutTruthStarts) {
+    for(const auto& f:fitfix3::fixtures()) {
+        SCOPED_TRACE(std::to_string(f.cell)+"/"+std::to_string(f.replica));
+        GpuParamLayout l;l.n_total=7;l.n_free=f.n;l.T=f.T;l.dof=int(f.v.size())-f.n;
+        l.objective=f.cell==0?JfmObjective::LogLegacy:JfmObjective::SignedSigma;l.point_sigma=f.sigma.data();
+        for(int j=0;j<f.n;++j){l.free_to_total[j]=j;l.fixed_values[j]=f.p[j];l.min_bounds[j]=f.lo[j];l.max_bounds[j]=f.hi[j];}
+        GpuNmConfig config;config.max_iter=2500;config.reduced_chi2_tol=-1;
+        const auto fit=lm::fitSample(GpuModelType(f.model),l,config,f.v.data(),f.y.data(),int(f.v.size()),0,0,0,true);
+        EXPECT_LE(fit.result.chi,f.reference+1e-6);
+        for(int j=0;j<f.n;++j){EXPECT_GE(fit.result.p[j],f.lo[j]);EXPECT_LE(fit.result.p[j],f.hi[j]);}
+        if(f.reference<f.old)EXPECT_LT(fit.result.chi,f.old);
+        // A warm stationary control must preserve its objective; finite nonstationary results remain present.
+        if(f.cell==4 || f.cell==0)EXPECT_EQ(fit.result.status,1);
+        EXPECT_NE(fit.minimumStatus,JfmMinimumStatus::Unchecked);
+    }
 }
