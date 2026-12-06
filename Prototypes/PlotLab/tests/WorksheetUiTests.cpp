@@ -1139,6 +1139,26 @@ TEST_F(WorksheetUi, GSFIX1SeparateKeystrokesAndEscapeCloseCellPopup) {
     EXPECT_TRUE(GImGui->OpenPopupStack.empty());
     EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(doc->project->object(columns[1]).data).values())[1],2);
 }
+TEST_F(WorksheetUi, OWNFIX1TypingIntoFormulaColumnEditsCellAndDetachesInOneUndo) {
+    pl::Formula formula;formula.expression="i";
+    doc->Execute(doc->project->worksheetEdit(pl::SetColumnValues{columns[1],formula}));doc->project->recompute().wait();
+    WorkspaceTestAccess::SelectCell(panel,sheet,columns[1],rows[0]);Frame();ImGui::SetWindowFocus("Worksheet test");
+    ImGui::GetIO().AddInputCharactersUTF8("42");Frame();Frame();
+    EXPECT_EQ(ImGui::FindWindowByName("Set Values"),nullptr);
+    Key(ImGuiKey_Enter);Frame();
+    const auto& edited=std::get<pl::Column>(doc->project->object(columns[1]).data);
+    EXPECT_FALSE(edited.formula.has_value());
+    EXPECT_EQ(std::get<std::vector<double>>(edited.values())[0],42);
+    ASSERT_TRUE(undo->Undo());
+    EXPECT_TRUE(std::get<pl::Column>(doc->project->object(columns[1]).data).formula.has_value());
+}
+TEST_F(WorksheetUi, OWNFIX1OpeningProjectSavedWithAutoRecalculationOffTurnsItOn) {
+    const auto file=std::filesystem::temp_directory_path()/("ownfix1-auto-"+std::to_string(doc->project->id())+".plotlab");
+    doc->project->setAutoRecompute(false);doc->Save(file);
+    doc->Open(file);
+    EXPECT_TRUE(doc->project->autoRecompute());
+    std::filesystem::remove(file);
+}
 TEST_F(WorksheetUi, GSFIX1PythonSetValuesGrowthUndoBeforeAndAfterSave) {
     EnsureWorksheetPython();
     PythonRequest request;request.action=PythonAction::Formula;request.column=columns[1];request.worksheet=sheet;request.source="[1, 2, 3]";
