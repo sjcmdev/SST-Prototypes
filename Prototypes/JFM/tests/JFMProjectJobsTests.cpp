@@ -1096,8 +1096,9 @@ for quality in native_mc.uncertainty:
     if quality.interval68 is None:
         assert quality.interval95 is None and quality.interval_unavailable_reason
     else:
-        assert quality.interval68 == [quality.quantiles[1], quality.quantiles[3]]
-        assert quality.interval95 == [quality.quantiles[0], quality.quantiles[4]]
+        if not quality.profile_likelihood:
+            assert quality.interval68 == [quality.quantiles[1], quality.quantiles[3]]
+            assert quality.interval95 == [quality.quantiles[0], quality.quantiles[4]]
         assert quality.interval_unavailable_reason == ""
 
 assert all(quality.draws==8 and quality.finite_count==8 for quality in native_mc.uncertainty)

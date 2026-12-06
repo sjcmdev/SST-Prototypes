@@ -36,7 +36,7 @@ namespace SST::Prototypes::JFM
                 result.pointMinimumStatus==JFMMinimumStatus::Unchecked ? "point_minimum_unchecked" :
                 !result.estimatorParity ? "legacy_mc_estimator" : !result.confidenceAvailable ? "zero_noise_variance" : "incomplete_draws";
             s.conductance=result.parameterNames[j]=="Rsh" || result.parameterNames[j]=="Rsh2";
-            s.profileLikelihood=j<result.determinability.size() && result.determinability[j].nuisanceBoundary;
+            s.profileLikelihood=j<result.determinability.size() && (result.determinability[j].nuisanceBoundary || (result.determinability[j].profileInterval68.has_value() && result.determinability[j].profileInterval95.has_value()));
             const bool report=j>=result.determinability.size() || (!result.determinability[j].fixed && result.determinability[j].classification==JFMParameterClass::Determined);
             std::vector<double> values;if(report)values.reserve(s.sampleCount);
             s.mean=s.standardDeviation=std::numeric_limits<double>::quiet_NaN();
@@ -76,7 +76,8 @@ namespace SST::Prototypes::JFM
                 const bool checked=std::all_of(result.samples.begin(),result.samples.end(),[](const auto& draw){return draw.minimumStatus==JFMMinimumStatus::Passed;});
                 if(checked) {
                     const auto& diagnostic=result.determinability[j];
-                    s.profileLikelihood=diagnostic.nuisanceBoundary;
+                    // Boundary-coupled parameters never fall back to MC percentiles (inconsistent there, pilot4); others use MC only without LR sets.
+                    s.profileLikelihood=diagnostic.nuisanceBoundary || (diagnostic.profileInterval68.has_value() && diagnostic.profileInterval95.has_value());
                     s.interval68=s.profileLikelihood?diagnostic.profileInterval68:std::optional{std::array<double,2>{s.quantiles[1],s.quantiles[3]}};
                     s.interval95=s.profileLikelihood?diagnostic.profileInterval95:std::optional{std::array<double,2>{s.quantiles[0],s.quantiles[4]}};
                     s.intervalUnavailableReason.clear();

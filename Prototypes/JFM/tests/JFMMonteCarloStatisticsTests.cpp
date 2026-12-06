@@ -33,6 +33,32 @@ namespace SST::Prototypes::JFM
         r.determinability[0].classification=JFMParameterClass::NotDeterminable;q=CalculateJFMUncertainty(r);EXPECT_FALSE(q[0].interval95);EXPECT_EQ(q[0].sampleCount,3);
     }
 
+    TEST(JFMMonteCarloStatisticsTests, DeterminedParameterReportsProfileIntervalsWithoutNuisanceBoundary) {
+        JFMMonteCarloResult r;r.parameterNames={"alpha"};r.freeParameterCount=1;
+        r.voltage={.1,.2};r.idealCurrent={1e-8,2e-8};r.parameterLowerBounds={.1};r.parameterUpperBounds={10};r.parameterFree={true};
+        r.pointMinimumStatus=JFMMinimumStatus::Passed;r.estimatorParity=true;r.confidenceAvailable=true;
+        JFMParameterDeterminability p;p.classification=JFMParameterClass::Determined;p.nuisanceBoundary=false;
+        p.confidence=.99;p.deltaChiSquared=6.6348966010212145;p.profileInterval68=std::array<double,2>{1.2,2.8};p.profileInterval95=std::array<double,2>{.9,3.2};
+        r.determinability={p};
+        for(double value:{1.9,2.,2.1}) {JFMMonteCarloSample s;s.parameters={value};s.converged=s.solverConverged=true;s.minimumStatus=JFMMinimumStatus::Passed;r.samples.push_back(s);}
+        auto q=CalculateJFMUncertainty(r);ASSERT_EQ(q.size(),1);
+        EXPECT_EQ(q[0].interval68,p.profileInterval68);EXPECT_EQ(q[0].interval95,p.profileInterval95);EXPECT_TRUE(q[0].profileLikelihood);
+    }
+
+    TEST(JFMMonteCarloStatisticsTests, DeterminedParameterWithoutProfileIntervalsReportsMcPercentiles) {
+        JFMMonteCarloResult r;r.parameterNames={"alpha"};r.freeParameterCount=1;
+        r.voltage={.1,.2};r.idealCurrent={1e-8,2e-8};r.parameterLowerBounds={.1};r.parameterUpperBounds={10};r.parameterFree={true};
+        r.pointMinimumStatus=JFMMinimumStatus::Passed;r.estimatorParity=true;r.confidenceAvailable=true;
+        JFMParameterDeterminability p;p.classification=JFMParameterClass::Determined;p.nuisanceBoundary=false;
+        r.determinability={p};
+        for(double value:{1.9,2.,2.1}) {JFMMonteCarloSample s;s.parameters={value};s.converged=s.solverConverged=true;s.minimumStatus=JFMMinimumStatus::Passed;r.samples.push_back(s);}
+        auto q=CalculateJFMUncertainty(r);ASSERT_EQ(q.size(),1);
+        ASSERT_TRUE(q[0].interval68);ASSERT_TRUE(q[0].interval95);
+        EXPECT_FALSE(q[0].profileLikelihood);
+        EXPECT_DOUBLE_EQ((*q[0].interval68)[0],q[0].quantiles[1]);EXPECT_DOUBLE_EQ((*q[0].interval68)[1],q[0].quantiles[3]);
+        EXPECT_DOUBLE_EQ((*q[0].interval95)[0],q[0].quantiles[0]);EXPECT_DOUBLE_EQ((*q[0].interval95)[1],q[0].quantiles[4]);
+    }
+
     TEST(JFMMonteCarloStatisticsTests, ParameterClassesMaskIntervalsAndSurviveHdf5) {
         JFMMonteCarloResult r;r.parameterNames={"A","Rsh","alpha","I0"};r.freeParameterCount=4;
         r.voltage={.1,.2};r.idealCurrent={1e-8,2e-8};r.pointMinimumStatus=JFMMinimumStatus::Passed;r.estimatorParity=true;

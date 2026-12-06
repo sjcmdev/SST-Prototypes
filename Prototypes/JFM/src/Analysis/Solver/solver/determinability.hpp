@@ -19,7 +19,7 @@ struct Determinability {
     std::array<ParameterDiagnostic,8> parameters;
     double fisher[64]={}, singularValues[8]={}, directions[64]={};
     double screeningMilliseconds=0, profileMilliseconds=0, minimumProfileDelta=0;
-    int profileSolves=0;
+    int profileSolves=0, inconclusiveSides=0;
     bool lowerMinimum=false, profileFailed=false, supported=false;
 };
 constexpr double profileDelta95=3.841458820694124; // Nominal chi-square(1) 95%; boundary coverage remains a separate gate.
@@ -67,7 +67,7 @@ inline ParameterDiagnostic profileParameter(GpuModelType model, const GpuParamLa
         if(absoluteInformation==0)step=std::abs(end-start);
         if(!(step>0))step=std::max((hi-lo)*1e-6,1e-30);
         double inside=start,outside=start;
-        bool closed=false,failed=false;
+        bool closed=false,failed=false,inconclusive=false;
         const auto solveAt=[&](double value) {
             if(checkpoint)checkpoint(context);
             constrained.fixed_values[physical]=conductance?(value==0?inf:1/value):value;
@@ -91,7 +91,10 @@ inline ParameterDiagnostic profileParameter(GpuModelType model, const GpuParamLa
                 out.minimumProfileDelta=std::min(out.minimumProfileDelta,delta);
                 out.lowerMinimum|=delta < -1e-9*std::max(1.,std::abs(reference));
             }
-            if(!profileStationary(result) || !isfinite(result.chi)) {failed=true;return inf;}
+            if(!isfinite(result.chi)) {failed=true;return inf;}
+            // A non-stationary constrained solve still bounds the profile from above: below the threshold the point is inside.
+            // Above it nothing is known, so that side stays open (never a measured crossing) instead of condemning the whole fit.
+            if(!profileStationary(result) && result.chi-reference>=threshold) {inconclusive=true;return inf;}
             std::copy_n(result.p,constrained.n_free,nuisance);
             return result.chi-reference;
         };
@@ -99,18 +102,20 @@ inline ParameterDiagnostic profileParameter(GpuModelType model, const GpuParamLa
         for(int scan=0;scan<96;++scan) {
             outside=side==0?std::max(end,start-step):std::min(end,start+step);
             const double delta=solveAt(outside==end?bound:physicalValue(outside));
-            if(failed || out.lowerMinimum)break;
+            if(failed || inconclusive || out.lowerMinimum)break;
             if(delta>=threshold) {closed=true;break;}
             inside=outside;
             if(outside==end)break;
             step*=2;
         }
-        if(!closed && inside!=end && !out.lowerMinimum)failed=true;
+        if(!closed && inside!=end && !inconclusive && !out.lowerMinimum)failed=true;
         if(closed) {
             for(int refine=0;refine<12;++refine) {
                 const double middle=(inside+outside)/2;
                 const double delta=solveAt(physicalValue(middle));
                 if(failed || out.lowerMinimum)break;
+                // Unverified point above the threshold: keep the last verified crossing (a wider, conservative endpoint).
+                if(inconclusive) {inconclusive=false;break;}
                 if(delta>=threshold)outside=middle;else inside=middle;
             }
             if(!failed) {
@@ -118,7 +123,8 @@ inline ParameterDiagnostic profileParameter(GpuModelType model, const GpuParamLa
                 else {diagnostic.upperClosed=true;diagnostic.upper=physicalValue(outside);}
             }
         }
-        if(!closed && !failed && inside==end && side==0 && lo==0) {
+        out.inconclusiveSides+=inconclusive;
+        if(!closed && !failed && !inconclusive && inside==end && side==0 && lo==0) {
             diagnostic.lower=0;diagnostic.physicalLower=true;
         }
         out.profileFailed|=failed;
@@ -211,7 +217,7 @@ inline Determinability determinability(GpuModelType model, const GpuParamLayout&
         if(diagnostic.classification!=ParameterClass::Determined)continue;
         for(int k=0;k<n;++k)if(k!=j && (layout.free_to_total[k]==3 || layout.free_to_total[k]==5)
             && out.parameters[k].profiled && out.parameters[k].physicalLower)diagnostic.nuisanceBoundary=true;
-        if(!diagnostic.nuisanceBoundary)continue;
+        // fitfix6: LR sets for every determined parameter (fitdiag5: MC percentiles under-cover, e.g. pilotc2 cell 3 Rs 60.9/88.3% vs LR 65.6/93.0%).
         for(int level=0;level<2;++level) {
             Determinability intervalDiagnostic;
             auto interval=profileParameter(model,layout,accepted,v,y,count,reference,j,diagnostic.relativeCrb,

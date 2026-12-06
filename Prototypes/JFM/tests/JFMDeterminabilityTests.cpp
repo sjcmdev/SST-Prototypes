@@ -62,8 +62,12 @@ TEST(JFMDeterminability, LowerProfilePointInvalidatesFitAndUnresolvedProfileIsNo
     EXPECT_EQ(legacy.parameters[0].classification,lm::ParameterClass::FitUnreliable);
     auto difficult=fitclass1::input(5);difficult.layout.point_sigma=difficult.sigma.data();
     const auto unresolved=lm::determinability(difficult.model,difficult.layout,difficult.accepted,difficult.voltage.data(),difficult.current.data(),int(difficult.voltage.size()),0,JfmMinimumStatus::Passed,1);
-    EXPECT_TRUE(unresolved.profileFailed);
-    EXPECT_EQ(unresolved.parameters[3].classification,lm::ParameterClass::FitUnreliable);
+    // fitfix6: an unconverged constrained solve is an upper bound on the profile. Above the threshold it leaves that side open;
+    // it is evidence about the profile solver, not about the accepted fit (fitdiag5: 92 noiseless truth classes were FitUnreliable).
+    EXPECT_FALSE(unresolved.profileFailed);EXPECT_FALSE(unresolved.lowerMinimum);
+    EXPECT_GT(unresolved.inconclusiveSides,0);
+    EXPECT_NE(unresolved.parameters[3].classification,lm::ParameterClass::Determined);
+    EXPECT_NE(unresolved.parameters[3].classification,lm::ParameterClass::FitUnreliable);
 }
 TEST(JFMDeterminability, FlatProfileIsOpenAndSingularDirectionHasNoPseudoinverseCrb) {
     auto c=LinearShunt();
