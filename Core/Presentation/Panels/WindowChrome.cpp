@@ -6,6 +6,7 @@
 #include "IconsFontAwesome6.h"
 #include <imgui_internal.h>
 #include <nlohmann/json.hpp>
+#include <set>
 #include "Core/IO/TextFileIO.hpp"
 
 namespace SST
@@ -133,6 +134,32 @@ namespace SST
             }
             return layout;
         }
+    }
+
+    Ref<const ImGuiLayout> WindowWorkspace::CaptureArrangement() const
+    {
+        return ImGui::GetCurrentContext() ? CaptureImGuiLayout() : nullptr;
+    }
+    void WindowWorkspace::CollapseDockSubtree(std::uint32_t root, const std::vector<Ref<EditorWindow>>& windows)
+    {
+        auto layout=CaptureImGuiLayout();
+        std::set<ImGuiID> subtree{root};
+        bool central=false;
+        for (const auto& dock : layout->docks) {
+            if (subtree.contains(dock.parent)) subtree.insert(dock.id);
+            if (subtree.contains(dock.id) && (dock.flags & ImGuiDockNodeFlags_CentralNode)) central=true;
+        }
+        std::erase_if(layout->docks,[&](const auto& dock){return dock.id!=root && subtree.contains(dock.id);});
+        for (auto& dock : layout->docks) if (dock.id==root) {
+            dock.split=ImGuiAxis_None;
+            if (central) dock.flags|=ImGuiDockNodeFlags_CentralNode;
+        }
+        for (auto& window : layout->windows) {
+            const bool arranged=std::any_of(windows.begin(),windows.end(),[&](const auto& w){return ImHashStr(w->ImGuiName().c_str())==window.settings.ID;});
+            if (arranged || subtree.contains(window.settings.DockId)) window.settings.DockId=root;
+        }
+        // Reuse typed layout restore: DockBuilder's child removal only accepts a whole root tree.
+        RestoreImGuiLayout(*layout);
     }
 
     ProjectWindowSession WindowWorkspace::CaptureProjectSession() const
@@ -390,22 +417,6 @@ namespace SST
     void WindowWorkspace::RenderDockZones()
     {
         if(!m_Zones)return;
-        if(!m_RestoreDockTree.empty()) {
-            const auto tree=std::exchange(m_RestoreDockTree,{});
-            ImGui::DockBuilderRemoveNode(ImGui::GetMainViewport()->ID);ImGui::DockBuilderRemoveNode(MainDockId);
-            for(const auto &saved:tree) {
-                ImGui::DockBuilderAddNode(saved.id,saved.flags & ~ImGuiDockNodeFlags_CentralNode);
-                auto *node=ImGui::DockBuilderGetNode(saved.id);node->SetLocalFlags(saved.flags);node->SplitAxis=ImGuiAxis(saved.axis);
-                node->Pos={saved.x,saved.y};node->Size={saved.width,saved.height};node->SizeRef={saved.refX,saved.refY};
-            }
-            for(const auto &saved:tree) {
-                auto *node=ImGui::DockBuilderGetNode(saved.id);node->ParentNode=ImGui::DockBuilderGetNode(saved.parent);
-                for(int i=0;i<2;++i)node->ChildNodes[i]=ImGui::DockBuilderGetNode(saved.children[i]);
-            }
-            ImGui::DockBuilderDockWindow("###sst-main-area",m_ZoneNodes[0]);
-            for(auto &w:Windows())if(w->GetState().dockId)ImGui::DockBuilderDockWindow(w->ImGuiName().c_str(),w->GetState().dockId);
-            ImGui::DockBuilderFinish(ImGui::GetMainViewport()->ID);ImGui::DockBuilderFinish(MainDockId);
-        }
         if(!m_LoadBuiltinRequested.empty()){WindowRequest r{WindowAction::LoadWorkspace};r.shortName=std::exchange(m_LoadBuiltinRequested,{});(void)WorkspaceOperation(r);}
         if(m_BuildZonesRequested)BuildDefaultDockZones();
         if(m_ArrangeRequested){const auto action=*m_ArrangeRequested;m_ArrangeRequested.reset();(void)ArrangeDocuments(action);}
@@ -558,7 +569,7 @@ namespace SST
         if(ImGui::MenuItem("Duplicate",nullptr,false,focused && focused->Capabilities().duplicable)) (void)Execute({WindowAction::Duplicate,m_Active});
         if (ImGui::MenuItem("Cascade")) (void)Execute({WindowAction::Cascade});
         for (auto [label,action]:{std::pair{m_Zones?"Tile Horizontally":"Tile horizontally",WindowAction::TileHorizontal},std::pair{m_Zones?"Tile Vertically":"Tile vertically",WindowAction::TileVertical},std::pair{"Tile Grid",WindowAction::TileGrid},std::pair{"Tabbed",WindowAction::Tabbed},std::pair{"Show minimized",WindowAction::ShowMinimized},std::pair{"Arrange as Grid",WindowAction::ArrangeGrid},std::pair{"Minimize All",WindowAction::MinimizeAll},std::pair{"Restore All",WindowAction::RestoreAll}})
-            if((m_Zones || (action!=WindowAction::TileGrid && action!=WindowAction::Tabbed)) && ImGui::MenuItem(label)) (void)Execute({action});
+            if((m_Zones || action!=WindowAction::TileGrid) && ImGui::MenuItem(label)) (void)Execute({action});
         if(ImGui::MenuItem("Reset layout"))(void)Execute({WindowAction::ResetLayout});
         if(ImGui::MenuItem("Lock layout",nullptr,m_Locked))(void)Execute({WindowAction::LockLayout});
         if(ImGui::BeginMenu("Workspace")) {
@@ -586,6 +597,13 @@ namespace SST
         for (auto &window : windows)
         {
             window->m_Workspace = weak_from_this();
+            // ImGui can merge an empty dock after Cascade, including settings-only hosted windows.
+            if (!m_RestoreArrangement && window->m_State.dockId && !ImGui::DockBuilderGetNode(window->m_State.dockId)) {
+                const auto* native=ImGui::FindWindowByName(window->ImGuiName().c_str());
+                const auto* settings=ImGui::FindWindowSettingsByID(ImHashStr(window->ImGuiName().c_str()));
+                const auto dock=native && ImGui::DockBuilderGetNode(native->DockId)?native->DockId:settings?settings->DockId:0;
+                window->m_State.dockId=ImGui::DockBuilderGetNode(dock)?dock:0;
+            }
             if (auto *gui = ImGui::FindWindowByName(window->ImGuiName().c_str()))
             {
                 if (window->GetState().pinned && window->IsVisible() && !gui->DockNode && GImGui->OpenPopupStack.empty())
@@ -741,6 +759,17 @@ namespace SST
             if (!workspace.m_CapturingIni) out->appendf("[SSTWindows][Workspace]\nData=%s\n\n", workspace.SettingsPayload().c_str());
         };
         ImGui::AddSettingsHandler(&handler);
+        ImGuiContextHook hook{};
+        hook.Type=ImGuiContextHookType_NewFramePre;hook.UserData=this;
+        hook.Callback=[](ImGuiContext*, ImGuiContextHook* hook) {
+            auto& workspace=*static_cast<WindowWorkspace*>(hook->UserData);
+            if (auto layout=std::exchange(workspace.m_RestoreArrangement,{})) RestoreImGuiLayout(*layout);
+            const auto requests=std::exchange(workspace.m_LayoutRequests,{});
+            workspace.m_ApplyingLayout=true;
+            for (const auto& request : requests) (void)workspace.Execute(request);
+            workspace.m_ApplyingLayout=false;
+        };
+        m_LayoutHook=ImGui::AddContextHook(GImGui,&hook);
         // Core Input owns window switching; avoid a second ImGui Ctrl+Tab handler.
         GImGui->ConfigNavWindowingKeyNext = GImGui->ConfigNavWindowingKeyPrev = 0;
         // A startup layout may have arrived before app windows were registered.
@@ -764,6 +793,10 @@ namespace SST
     }
     void WindowWorkspace::RemoveSettingsHandler()
     {
-        if (ImGui::GetCurrentContext()) ImGui::RemoveSettingsHandler("SSTWindows");
+        if (ImGui::GetCurrentContext()) {
+            if (m_LayoutHook) ImGui::RemoveContextHook(GImGui,m_LayoutHook);
+            ImGui::RemoveSettingsHandler("SSTWindows");
+        }
+        m_LayoutHook=0;
     }
 }

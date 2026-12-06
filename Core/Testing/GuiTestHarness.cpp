@@ -18,6 +18,11 @@
 #include "Core/Threading/ThreadAffinity.hpp"
 #include "Core/Input/KeyBinding.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
+#include "Core/Presentation/EditorLayer.hpp"
+#include "Core/Presentation/Panels/WindowWorkspace.hpp"
+#include "Core/Presentation/Panels/HostedEditorWindow.hpp"
+#include "Core/Undo/UndoStack.hpp"
+#include <set>
 #include <stdexcept>
 #include "Core/Platform/PlatformFontDiscovery.hpp"
 
@@ -28,6 +33,8 @@ GLFWwindow* window = nullptr;
 std::string xml;
 std::filesystem::path evidence;
 bool stopped = false;
+ImGuiErrorCallback applicationErrorCallback = nullptr;
+void* applicationErrorData = nullptr;
 std::mutex mainTaskMutex;
 std::function<void()> mainTask;
 void FrameHook(ImGuiContext* context, ImGuiContextHook*) {
@@ -148,6 +155,158 @@ void ClickAndCheck(ImGuiTestContext* ctx, const char* path, const std::function<
         IM_CHECK(false);
     }
 }
+namespace {
+class ArrangeProbe final : public EditorWindow {
+public:
+    ArrangeProbe(std::string name, PanelKind kind)
+        : EditorWindow("window.arrange-test",std::move(name),true,{.kind=kind,.home=DockZone::Main}) {}
+    void RenderContent() override { ImGui::TextUnformatted("Arrange regression probe"); }
+};
+void RegisterWindowTests(ImGuiTestEngine* engine, Application& app) {
+    auto workspace=app.GetEditorLayer().GetWindows();
+    auto saved=std::make_shared<std::optional<WindowSnapshot>>();
+    auto* test=IM_REGISTER_TEST(engine,"Window","WIN-02_ArrangeMatrix");
+    test->TestFunc=[workspace,saved,&app](ImGuiTestContext* ctx) {
+        ctx->Yield(6);
+        auto undo=app.GetRuntimeServices().undoStack.lock();IM_CHECK(undo!=nullptr);
+        RunOnMainThread(ctx,[&]{*saved=workspace->Capture();});
+        for (int count : {1,4}) {
+            std::vector<Ref<EditorWindow>> documents,excluded;
+            Ref<EditorWindow> explorer;
+            Ref<HostedEditorWindow> unclaimed;
+            RunOnMainThread(ctx,[&] {
+                workspace->Restore(**saved);
+                for (auto& window : workspace->Windows()) window->SetVisible(false);
+                const auto add=[&](std::string name,PanelKind kind) {
+                    auto window=CreateRef<ArrangeProbe>(std::move(name),kind);
+                    app.GetEditorLayer().RegisterWindow(window);return window;
+                };
+                explorer=add("WIN Project Explorer",PanelKind::Tool);
+                for(int i=0;i<count;++i) documents.push_back(add("WIN document "+std::to_string(i),PanelKind::Document));
+                for(const char* name : {"WIN pinned","WIN minimized","WIN hidden","WIN floating","WIN docked tool"})
+                    excluded.push_back(add(name,(std::string_view(name)=="WIN docked tool" || std::string_view(name)=="WIN floating")?PanelKind::Tool:PanelKind::Document));
+                unclaimed=CreateRef<HostedEditorWindow>("WIN unclaimed");
+                app.GetEditorLayer().RegisterWindow(unclaimed);
+            });ctx->Yield(3);
+            RunOnMainThread(ctx,[&] {
+                const auto root=workspace->HasDockZones()?WindowWorkspace::MainDockId:ImGui::GetMainViewport()->ID;
+                ImGui::DockBuilderRemoveNode(root);ImGui::DockBuilderAddNode(root);
+                ImGui::DockBuilderGetNode(root)->SetLocalFlags(ImGuiDockNodeFlags_DockSpace);
+                ImGui::DockBuilderSetNodePos(root,{0,70});ImGui::DockBuilderSetNodeSize(root,{1366,650});
+                ImGuiID left,content;
+                ImGui::DockBuilderSplitNode(root,ImGuiDir_Left,.2f,&left,&content);
+                ImGui::DockBuilderDockWindow(explorer->ImGuiName().c_str(),left);
+                auto dock=[&](const Ref<EditorWindow>& w,ImGuiID id) {
+                    auto state=w->GetState();state.dockId=id;w->ApplyState(state);
+                    ImGui::DockBuilderDockWindow(w->ImGuiName().c_str(),id);
+                };
+                auto state=explorer->GetState();state.dockId=left;explorer->ApplyState(state);
+                ImGuiID protectedNode,documentsNode;
+                ImGui::DockBuilderSplitNode(content,ImGuiDir_Down,.25f,&protectedNode,&documentsNode);
+                ImGuiID backgroundNode=documentsNode,otherNode=documentsNode;
+                if(count>2)ImGui::DockBuilderSplitNode(documentsNode,ImGuiDir_Left,.5f,&backgroundNode,&otherNode);
+                for(int i=0;i<count;++i)dock(documents[i],i<2?backgroundNode:otherNode); // Includes background tabs.
+                for(auto& w:excluded)dock(w,protectedNode);
+                dock(unclaimed,otherNode);
+                ImGui::DockBuilderFinish(root);
+            });ctx->Yield(5);
+            RunOnMainThread(ctx,[&] {
+                auto state=excluded[0]->GetState();state.pinned=true;excluded[0]->ApplyState(state);
+                state=excluded[1]->GetState();state.mode=WindowMode::Minimized;excluded[1]->ApplyState(state);
+                excluded[2]->SetVisible(false);
+                state=excluded[3]->GetState();state.dockId=0;excluded[3]->ApplyState(state);
+            });ctx->Yield(4);
+            const auto before=workspace->Capture();
+            const auto explorerDock=ImGui::FindWindowByName(explorer->ImGuiName().c_str())->DockId;
+            for(const auto [action,label] : {
+                std::pair{WindowAction::Cascade,"Cascade"},
+                std::pair{WindowAction::TileHorizontal,workspace->HasDockZones()?"Tile Horizontally":"Tile horizontally"},
+                std::pair{WindowAction::TileVertical,workspace->HasDockZones()?"Tile Vertically":"Tile vertically"},
+                std::pair{WindowAction::ArrangeGrid,"Arrange as Grid"},std::pair{WindowAction::Tabbed,"Tabbed"}}) {
+                const auto depth=undo->GetUndoDepth();
+                const auto frame=GImGui->FrameCount;
+                ctx->MenuClick((std::string("//##MainMenuBar/Window/")+label).c_str());ctx->Yield(4);
+                IM_CHECK_GT(GImGui->FrameCount,frame);
+                IM_CHECK_EQ(undo->GetUndoDepth(),depth+1);
+                IM_CHECK_EQ(ImGui::FindWindowByName(explorer->ImGuiName().c_str())->DockId,explorerDock);
+                std::set<ImGuiID> docks;
+                for(const auto& w:documents) {
+                    IM_CHECK(w->IsVisible());auto* native=ImGui::FindWindowByName(w->ImGuiName().c_str());IM_CHECK(native!=nullptr);
+                    if(action==WindowAction::Cascade) IM_CHECK_EQ(native->DockId,0u);
+                    else {IM_CHECK_NE(native->DockId,0u);docks.insert(native->DockId);}
+                }
+                if(action!=WindowAction::Cascade) IM_CHECK_EQ(docks.size(),action==WindowAction::Tabbed?1u:std::size_t(count));
+                IM_CHECK(excluded[0]->GetState().pinned);IM_CHECK(excluded[1]->GetState().mode==WindowMode::Minimized);
+                IM_CHECK(!excluded[2]->IsVisible());IM_CHECK(!unclaimed->claimed);
+                IM_CHECK_EQ(excluded[3]->GetState().dockId,0u);
+                IM_CHECK_EQ(unclaimed->GetState().dockId,ImGui::FindWindowSettingsByID(ImHashStr(unclaimed->ImGuiName().c_str()))->DockId);
+                IM_CHECK(ImGui::DockBuilderGetNode(unclaimed->GetState().dockId)!=nullptr);
+                for(auto* native:GImGui->Windows) if(native->DockId) IM_CHECK(ImGui::DockBuilderGetNode(native->DockId)!=nullptr);
+                for(auto* s=GImGui->SettingsWindows.begin();s;s=GImGui->SettingsWindows.next_chunk(s))
+                    if(s->DockId)IM_CHECK(ImGui::DockBuilderGetNode(s->DockId)!=nullptr);
+                RunOnMainThread(ctx,[&]{IM_CHECK(undo->Undo());});ctx->Yield(4);
+                for(const auto& item:before.items) {
+                    const auto w=workspace->Find(item.entry.id);IM_CHECK(w!=nullptr);
+                    IM_CHECK_EQ(w->IsVisible(),item.state.visible);
+                    IM_CHECK_EQ(w->GetState().dockId,item.state.dockId);
+                    IM_CHECK(w->GetState().mode==item.state.mode);
+                }
+                RunOnMainThread(ctx,[&]{IM_CHECK(undo->Redo());});ctx->Yield(4);
+                RunOnMainThread(ctx,[&]{IM_CHECK(undo->Undo());});ctx->Yield(4);
+                IM_CHECK_EQ(undo->GetUndoDepth(),depth);
+                ctx->LogInfo("Arrange action %d, documents %d: undo/redo and protected windows OK",int(action),count);
+            }
+        }
+    };
+    test->TeardownFunc=[workspace,saved](ImGuiTestContext* ctx) {
+        ctx->Test->GuiFunc=nullptr;
+        if(*saved)RunOnMainThread(ctx,[&]{workspace->Restore(**saved);saved->reset();});
+        ctx->Yield(3);
+    };
+    struct RecoveryProbe { bool inject=false;int errors=0; };
+    auto probe=std::make_shared<RecoveryProbe>();
+    test=IM_REGISTER_TEST(engine,"Window","WIN-03_AssertRecovery");
+    test->GuiFunc=[probe](ImGuiTestContext*) {
+        if(!probe->inject)return;
+        probe->inject=false;
+        ImGuiErrorRecoveryState before;ImGui::ErrorRecoveryStoreState(&before);
+        ImGui::Begin("WIN stale dock");ImGui::End();
+        auto* stale=ImGui::FindWindowByName("WIN stale dock");stale->DockId=0xBAD00BAD;
+        ImGui::Begin("WIN recovery probe");
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha,.9f);
+        const auto callback=GImGui->ErrorCallback;const auto data=GImGui->ErrorCallbackUserData;
+        auto& io=ImGui::GetIO();const bool assertEnabled=io.ConfigErrorRecoveryEnableAssert;
+        io.ConfigErrorRecoveryEnableAssert=false;
+        GImGui->ErrorCallbackUserData=probe.get();
+        GImGui->ErrorCallback=[](ImGuiContext* g,void* data,const char* message) {
+            ++static_cast<RecoveryProbe*>(data)->errors;
+            if(applicationErrorCallback)applicationErrorCallback(g,applicationErrorData,message);
+        };
+        // The same routine EndFrame uses; preserve the Test Engine's own error callback afterwards.
+        ImGui::ErrorRecoveryTryToRecoverState(&before);
+        ImGui::DockBuilderFinish(0);
+        IM_CHECK_EQ(stale->DockId,0u);
+        GImGui->ErrorCallback=callback;GImGui->ErrorCallbackUserData=data;
+        io.ConfigErrorRecoveryEnableAssert=assertEnabled;
+    };
+    test->TestFunc=[probe](ImGuiTestContext* ctx) {
+        IM_CHECK(ImGui::GetIO().ConfigErrorRecovery);
+        IM_CHECK(ImGui::GetIO().ConfigErrorRecoveryEnableAssert); // Tests retain hard assertions.
+        const auto frame=GImGui->FrameCount;
+        RunOnMainThread(ctx,[&] {
+            probe->errors=0;
+            probe->inject=true;
+        });ctx->Yield(4);
+        IM_CHECK_GE(probe->errors,3);IM_CHECK_GT(GImGui->FrameCount,frame+2);
+        IM_CHECK_EQ(GImGui->StyleVarStack.Size,0);
+    };
+    test->TeardownFunc=[probe](ImGuiTestContext* ctx) {
+        RunOnMainThread(ctx,[&] {
+            probe->inject=false;
+        });
+    };
+}
+}
 int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
         const std::function<void(ImGuiTestEngine*, Application&)>& registerTests) {
     if(argc>1 && (std::string_view(argv[1])=="--sst-minidump" || std::string_view(argv[1])=="--crash-probe" || std::string_view(argv[1])=="--export-diagnostics"))return *HandleEarlyApplicationArguments(argc,argv);
@@ -192,6 +351,7 @@ int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
             ImGui::AddContextHook(ImGui::GetCurrentContext(),&pre);
             ImGuiContextHook post{};post.Type=ImGuiContextHookType_EndFramePost;post.Callback=CheckHook;
             ImGui::AddContextHook(ImGui::GetCurrentContext(),&post);
+            applicationErrorCallback=GImGui->ErrorCallback;applicationErrorData=GImGui->ErrorCallbackUserData;
             engine=ImGuiTestEngine_CreateContext();
             auto& testIO=ImGuiTestEngine_GetIO(engine);
             testIO.ConfigRunSpeed=ImGuiTestRunSpeed_Fast;
@@ -212,7 +372,7 @@ int Run(int argc, char** argv, const std::function<void(Application&)>& setup,
             ImGuiTestEngine_InstallDefaultCrashHandler();
             if(selfCheck=="main-loop-seh")Platform::InstallNativeCrashHandler(nullptr);
             setup(app);
-            if(selfCheck.empty())registerTests(engine,app);
+            if(selfCheck.empty()) {registerTests(engine,app);RegisterWindowTests(engine,app);}
             else {
                 auto* test=IM_REGISTER_TEST(engine,"Harness",selfCheck.c_str());
                 test->GuiFunc=[selfCheck](ImGuiTestContext*) {
