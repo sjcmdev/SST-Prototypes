@@ -2,6 +2,7 @@
 #include "Core/dspch.hpp"
 
 #include "IO/JFMProjectYamlSerializer.hpp"
+#include "IO/JFMRuntimeProject.hpp"
 #include "IO/JFMImportOptionsJson.hpp"
 #include "Analysis/JFMCampaign.hpp"
 #include <sst/plotlab/host/PlotColours.hpp>
@@ -775,6 +776,7 @@ namespace SST::Prototypes::JFM
         for(const auto& campaign:project.campaigns)node["campaigns"].push_back(campaignNode(*campaign));
         for(const auto& run:project.analysisRuns)node["analysis_runs"].push_back(analysisRunNode(*run));
 		node["groupings"] = groupingsNode;
+		WriteJFMRuntimeProject(node,project);
 		return node;
 	}
 
@@ -814,6 +816,7 @@ namespace SST::Prototypes::JFM
 
 			JFMProject project;
 			project.schemaVersion = JFMProjectSchemaVersion;
+			ReadJFMRuntimeProject(root,project);
 
 			const YAML::Node projectNode = root["project"];
 			project.id = readOr<std::string>(projectNode, "id", "jfm-project");

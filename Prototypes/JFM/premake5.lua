@@ -13,6 +13,7 @@ if jfmCudaAvailable then
         buildoutputs { "$(IntDir)%{file.basename}.obj" }
         buildinputs {
             jfmSolverRoot .. "/solver/lm_core.hpp",
+            jfmSolverRoot .. "/solver/lm_policy425.hpp",
             jfmSolverRoot .. "/solver/lm_shared_math.hpp",
             _SST_ROOT .. "/../SST-Libraries/SST-Math/include/sst/math/detail/jfm_scalar_math.hpp",
             _SST_ROOT .. "/../SST-Libraries/SST-Physics/include/sst/physics/detail/jfm_diode_kernel.hpp",
@@ -187,6 +188,9 @@ project "JFMTests"
         _SST_ROOT .. "/Prototypes/JFM/src/Domain/JFMTypes.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMFitEngine.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMFitEngine.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMRuntimeFit.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMRuntimeJobs.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
 		_SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMMonteCarloStatistics.hpp",
 		_SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMMonteCarloStatistics.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/App/JFMUserSettings.hpp",

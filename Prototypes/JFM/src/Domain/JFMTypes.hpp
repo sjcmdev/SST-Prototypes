@@ -2,6 +2,7 @@
 
 #include "Core/Utils/Memory.hpp"
 #include "Domain/JFMFitSettings.hpp"
+#include "Domain/JFMRuntimeTypes.hpp"
 #include "Core/Utils/Path.hpp"
 
 #include <sst/ui/Plot/Model.hpp>
@@ -17,7 +18,7 @@
 
 namespace SST::Prototypes::JFM
 {
-	inline constexpr int JFMProjectSchemaVersion = 6;
+	inline constexpr int JFMProjectSchemaVersion = 7;
 	using ProjectHandle = std::uint64_t;
 	inline constexpr ProjectHandle InvalidProjectHandle = 0;
 	using JFMOperationId = std::uint64_t;
@@ -568,6 +569,8 @@ namespace SST::Prototypes::JFM
         std::vector<JFMRecordedImport> importHistory;
         std::vector<Ref<const JFMCampaign>> campaigns;
         std::vector<Ref<const JFMRunRecord>> analysisRuns;
+        std::vector<JFMRuntimeModel> runtimeModels;
+        std::vector<JFMRuntimeRun> runtimeRuns;
 	};
 
 	struct JFMProjectBundleSnapshot

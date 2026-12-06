@@ -19,6 +19,9 @@
 #include <sst/plotlab/SnapshotJson.hpp>
 #include <cmath>
 #include "IO/JFMFitJobs.hpp"
+#include "IO/JFMRuntimeJobs.hpp"
+#include <sst/physics/coupled_diode.hpp>
+#include <sst/physics/jfm_model.hpp>
 #include "IO/JFMCampaignJobs.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMImportPaths.hpp"
@@ -91,6 +94,10 @@ void RunImportJob(const Ref<IJob>& job,const Ref<JobSystem>& jobs,const Ref<Comm
 }
 }
 void ConfigureJFMFitServices(WeakRef<CommandRegistry> commands, WeakRef<JobSystem> jobs) {
+    if(auto registry=commands.lock()) {
+        auto registered=RegisterJFMRuntimeCommand(*registry,jobs);
+        if(!registered)throw std::runtime_error(registered.Error().technicalDetails);
+    }
     fitCommands=std::move(commands); fitJobs=std::move(jobs);
 }
 
@@ -826,6 +833,83 @@ NB_MODULE(sst_jfm, module)
     using namespace SST;
     SST::PlotEditingPython::Bind<SST::Prototypes::JFM::JFMPlotDocument>(module);
 	using namespace SST::Prototypes::JFM;
+    using namespace sst::math::model;
+    nb::enum_<ErrorCode>(module,"RuntimeErrorCode")
+        .value("ok",ErrorCode::Ok).value("invalid_model",ErrorCode::InvalidModel).value("domain",ErrorCode::Domain)
+        .value("singular",ErrorCode::Singular).value("nonconvergence",ErrorCode::Nonconvergence).value("cancelled",ErrorCode::Cancelled);
+    auto runtimeException=nb::exception<ModelError>(module,"RuntimeModelError");
+    nb::register_exception_translator([](const std::exception_ptr& p,void* payload) {
+        try {std::rethrow_exception(p);}catch(const ModelError& error) {
+            auto type=static_cast<PyObject*>(payload);auto value=nb::borrow<nb::object>(type)(nb::str(error.what()));
+            value.attr("code")=int(error.code);PyErr_SetObject(type,value.ptr());
+        }
+    },runtimeException.ptr());
+    nb::enum_<ObjectiveMode>(module,"RuntimeObjective").value("signed_sigma_v1",ObjectiveMode::SignedSigmaV1)
+        .value("log_legacy_v1",ObjectiveMode::LogLegacyV1).value("isc_shift_v1",ObjectiveMode::IscShiftV1);
+    nb::enum_<NoiseAssumption>(module,"RuntimeNoise").value("known_gaussian",NoiseAssumption::KnownIndependentGaussian)
+        .value("estimated",NoiseAssumption::Estimated).value("correlated",NoiseAssumption::Correlated).value("deterministic",NoiseAssumption::Deterministic);
+    nb::enum_<Quality>(module,"RuntimeQuality").value("accepted",Quality::Accepted).value("rejected",Quality::Rejected).value("undetermined",Quality::Undetermined);
+    nb::enum_<SolverStatus>(module,"RuntimeSolverStatus").value("stationary",SolverStatus::Stationary).value("max_iterations",SolverStatus::MaxIterations)
+        .value("invalid",SolverStatus::Invalid).value("damping_exhausted",SolverStatus::DampingExhausted).value("cancelled",SolverStatus::Cancelled);
+    nb::enum_<Identifiability>(module,"RuntimeIdentifiability").value("full_rank",Identifiability::FullRank).value("flat",Identifiability::Flat)
+        .value("bound_limited",Identifiability::BoundLimited).value("unknown",Identifiability::Unknown);
+    nb::enum_<AcceptanceReason>(module,"RuntimeAcceptanceReason").value("invalid",AcceptanceReason::Invalid).value("nonstationary",AcceptanceReason::Nonstationary)
+        .value("rank_deficient",AcceptanceReason::RankDeficient).value("active_bounds",AcceptanceReason::ActiveBounds).value("noise_assumptions",AcceptanceReason::NoiseAssumptions)
+        .value("legacy_objective",AcceptanceReason::LegacyObjective).value("no_degrees_of_freedom",AcceptanceReason::NoDegreesOfFreedom);
+    nb::class_<Acceptance>(module,"RuntimeAcceptance").def_ro("validity",&Acceptance::validity).def_ro("solver_status",&Acceptance::solverStatus)
+        .def_ro("identifiability",&Acceptance::identifiability).def_ro("quality",&Acceptance::quality).def_ro("reasons",&Acceptance::reasons)
+        .def_ro("p_value",&Acceptance::pValue).def_ro("reduced_chi_squared",&Acceptance::reducedChiSquared);
+    nb::class_<Unit>(module,"RuntimeUnit").def_ro("si_powers",&Unit::powers).def_ro("jfm_nonlinear_scale",&Unit::jfmNonlinearScale);
+    nb::class_<Signature>(module,"RuntimeSignature").def_ro("unit",&Signature::unit);
+    nb::class_<Parameter>(module,"RuntimeParameter").def_prop_ro("id",[](const Parameter& p){return std::uint32_t(p.id);})
+        .def_rw("name",&Parameter::name).def_ro("signature",&Parameter::signature).def_rw("value",&Parameter::value)
+        .def_rw("lower",&Parameter::lower).def_rw("upper",&Parameter::upper).def_rw("free",&Parameter::free);
+    nb::class_<ModelDefinition>(module,"RuntimeDefinition").def_rw("parameters",&ModelDefinition::parameters)
+        .def_ro("inputs",&ModelDefinition::inputs).def_ro("output_signature",&ModelDefinition::outputSignature);
+    nb::class_<JFMRuntimeRevision>(module,"RuntimeRevision").def_prop_ro("id",[](const JFMRuntimeRevision&r){return r.model.id;})
+        .def_prop_ro("revision",[](const JFMRuntimeRevision&r){return r.model.revision;});
+    module.def("runtime_coupled_definition",&sst::physics::coupledDiodeDefinition);
+    module.def("runtime_jfm_definition",[](int builtin){return sst::physics::jfmModelDefinition(sst::physics::JfmBuiltin(builtin));});
+    module.def("runtime_compile",[](std::string id,std::uint64_t revision,ModelDefinition d){return CompileJFMRuntime({std::move(id),revision,std::move(d)});});
+    nb::class_<JFMRuntimeData>(module,"RuntimeData").def_static("from_arrays",[](nb::handle inputs,nb::handle measured,nb::handle sigma){
+        auto d=std::make_shared<JFMRuntimeData>();d->inputs=pyNumbers(inputs);d->measured=pyNumbers(measured);d->sigma=pyNumbers(sigma);return d;
+    });
+    nb::class_<JFMRuntimeFitRequest>(module,"RuntimeFitRequest").def(nb::init<>()).def_rw("model",&JFMRuntimeFitRequest::revision)
+        .def_rw("data",&JFMRuntimeFitRequest::data).def_rw("run_id",&JFMRuntimeFitRequest::runId).def_rw("objective",&JFMRuntimeFitRequest::objective)
+        .def_rw("noise",&JFMRuntimeFitRequest::noise).def_rw("iterations",&JFMRuntimeFitRequest::iterations).def_rw("samples",&JFMRuntimeFitRequest::samples)
+        .def_rw("seed",&JFMRuntimeFitRequest::seed).def_prop_rw("starts",[](const JFMRuntimeFitRequest&r){
+            // The request is mutable; an array must survive replacing its starts.
+            auto* values=new std::vector<double>(r.starts);
+            nb::capsule owner(values,[](void* p)noexcept{delete static_cast<std::vector<double>*>(p);});return pyArray(*values,owner);
+        },
+            [](JFMRuntimeFitRequest&r,nb::handle a){r.starts=pyNumbers(a);});
+    nb::class_<JFMRuntimeRun>(module,"RuntimeRun").def_ro("run_id",&JFMRuntimeRun::id).def_ro("model_id",&JFMRuntimeRun::modelId)
+        .def_ro("revision",&JFMRuntimeRun::revision).def_ro("acceptance",&JFMRuntimeRun::acceptance).def_ro("chi_squared",&JFMRuntimeRun::chiSquared)
+        .def_prop_ro("parameters",[](const JFMRuntimeRun&r){return pyArray(r.parameters,nb::cast(&r,nb::rv_policy::reference));});
+    nb::class_<JFMRuntimeResult>(module,"RuntimeResult").def_ro("fit",&JFMRuntimeResult::fit).def_ro("monte_carlo",&JFMRuntimeResult::monteCarlo)
+        .def_ro("sample_acceptance",&JFMRuntimeResult::sampleAcceptance);
+    nb::class_<JFMRuntimeSubmission>(module,"RuntimeSubmission").def_ro("job_id",&JFMRuntimeSubmission::job)
+        .def_prop_ro("result",[](const JFMRuntimeSubmission&s){return s.slot->Snapshot();})
+        .def("cancel",[](const JFMRuntimeSubmission&s){return FitJobs()->RequestCancel(s.job);})
+        .def("wait",[](const JFMRuntimeSubmission&s){
+            nb::gil_scoped_release release;auto jobs=FitJobs();
+            for(;;) {
+                auto status=jobs->GetJob(s.job);if(!status)throw std::runtime_error("Runtime job no longer available");
+                if(status->status==JobStatus::Completed)return s.slot->Snapshot();
+                if(status->status==JobStatus::Failed||status->status==JobStatus::Cancelled) {
+                    auto failure=s.slot->Failure();
+                    throw ModelError(failure?failure->code:status->status==JobStatus::Cancelled?ErrorCode::Cancelled:ErrorCode::InvalidModel,{},status->errorMessage.c_str());
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
+    module.def("runtime_submit_native",[](JFMRuntimeFitRequest request){
+        auto jobs=FitJobs();auto commands=FitCommands();auto registered=RegisterJFMRuntimeCommand(*commands,jobs);
+        if(!registered)throw std::runtime_error(registered.Error().technicalDetails);
+        auto s=std::make_shared<JFMRuntimeSubmission>();s->request=std::move(request);s->slot=std::make_shared<JFMRuntimeSlot>();s->request.generation=s->slot->Invalidate();
+        CommandContext c;c.Set("jfm.runtime.submission",s);auto outcome=commands->Execute(CommandID("jfm.runtime.fit"),std::move(c));
+        if(!outcome)throw std::runtime_error(outcome.Error().technicalDetails);return s;
+    });
     nb::enum_<JFMUncertaintyQuality>(module,"UncertaintyQuality")
         .value("ok",JFMUncertaintyQuality::Ok).value("boundary",JFMUncertaintyQuality::Boundary)
         .value("multimodal",JFMUncertaintyQuality::Multimodal).value("weak",JFMUncertaintyQuality::Weak);
