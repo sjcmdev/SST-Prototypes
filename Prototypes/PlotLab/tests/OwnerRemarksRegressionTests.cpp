@@ -6,6 +6,9 @@
 #include <sst/plotlab/PlotEditing.hpp>
 #include <sst/plotlab/GraphTemplates.hpp>
 #include <limits>
+#include <sst/ui/Plot/CurvePick.hpp>
+#include <sst/ui/Plot/Editor.hpp>
+#include <sst/ui/Plot/Axis.hpp>
 
 using namespace SST;
 using namespace SST::Prototypes::PlotLab;
@@ -278,4 +281,145 @@ TEST_F(ColumnPairingCase, DRG_03_RejectForeignProjectUnits) {
     request.target=pl::ColumnDropTarget::ExistingLayer;request.layer=target;units.units="mA";doc.Execute(p.worksheetEdit(units));
     revision=p.revision();depth=undo->GetUndoDepth();EXPECT_THROW(doc.DropColumns(request),std::invalid_argument);EXPECT_EQ(p.revision(),revision);EXPECT_EQ(undo->GetUndoDepth(),depth);
     request.target=pl::ColumnDropTarget::NewGraph;request.columns.push_back(9999999);EXPECT_THROW(doc.DropColumns(request),std::invalid_argument);EXPECT_EQ(p.revision(),revision);
+}
+
+// OWN-01 / OWN-06 regression tests (ownfix2).
+TEST(OwnerRemarksPlot, OWN01DefaultLegendIsCompactInsideTopRight) {
+    const sst::ui::plot::LegendSpec legend;
+    EXPECT_FLOAT_EQ(legend.paddingPt,4.f);
+    EXPECT_EQ(legend.position,sst::ui::plot::LegendPosition::TopRight);
+    EXPECT_FALSE(legend.outside);
+    EXPECT_LT(legend.fill[3],0.f);
+    EXPECT_TRUE(legend.frame);
+}
+TEST(OwnerRemarksPlot, OWN06ClickNearSegmentBetweenPointsSelectsCurve) {
+    const float x[]={0.f,100.f},y[]={0.f,0.f};
+    sst::ui::plot::PixelCurve curve;curve.x=x;curve.y=y;curve.count=2;
+    const sst::ui::plot::PixelCurve curves[]={curve};
+    const auto hit=sst::ui::plot::PickCurve(curves,1,50.f,-4.f);
+    ASSERT_TRUE(hit.has_value());
+    EXPECT_EQ(*hit,0u);
+    EXPECT_FALSE(sst::ui::plot::PickCurve(curves,1,50.f,-7.f).has_value());
+}
+TEST(OwnerRemarksPlot, OWN06HiddenSeriesIsNotPicked) {
+    const float x[]={0.f,100.f},y[]={0.f,0.f};
+    sst::ui::plot::PixelCurve hidden;hidden.x=x;hidden.y=y;hidden.count=2;hidden.visible=false;
+    sst::ui::plot::PixelCurve visible=hidden;visible.visible=true;visible.lineTolerancePx=6;
+    const sst::ui::plot::PixelCurve onlyHidden[]={hidden};
+    EXPECT_FALSE(sst::ui::plot::PickCurve(onlyHidden,1,50.f,0.f).has_value());
+    const sst::ui::plot::PixelCurve both[]={hidden,visible};
+    const auto hit=sst::ui::plot::PickCurve(both,2,50.f,0.f);
+    ASSERT_TRUE(hit.has_value());
+    EXPECT_EQ(*hit,1u);
+}
+TEST(OwnerRemarksPlot, OWN06NearestCurveWins) {
+    const float xa[]={0.f,100.f},ya[]={0.f,0.f};
+    const float xb[]={0.f,100.f},yb[]={3.f,3.f};
+    sst::ui::plot::PixelCurve a;a.x=xa;a.y=ya;a.count=2;
+    sst::ui::plot::PixelCurve b;b.x=xb;b.y=yb;b.count=2;
+    const sst::ui::plot::PixelCurve curves[]={a,b};
+    const auto hit=sst::ui::plot::PickCurve(curves,2,50.f,2.f);
+    ASSERT_TRUE(hit.has_value());
+    EXPECT_EQ(*hit,1u);
+}
+TEST(OwnerRemarksPlot, OWN06SymbolHitUsesSymbolToleranceAndGapBreaksSegments) {
+    const float x[]={0.f,50.f,100.f},y[]={0.f,std::numeric_limits<float>::quiet_NaN(),0.f};
+    sst::ui::plot::PixelCurve curve;curve.x=x;curve.y=y;curve.count=3;curve.drawsLine=false;curve.drawsSymbols=true;curve.symbolTolerancePx=7;
+    const sst::ui::plot::PixelCurve curves[]={curve};
+    EXPECT_TRUE(sst::ui::plot::PickCurve(curves,1,0.f,6.f).has_value());
+    EXPECT_FALSE(sst::ui::plot::PickCurve(curves,1,50.f,2.f).has_value());
+    curve.drawsLine=true;curve.drawsSymbols=false;curve.lineTolerancePx=6;
+    const sst::ui::plot::PixelCurve lineOnly[]={curve};
+    EXPECT_FALSE(sst::ui::plot::PickCurve(lineOnly,1,50.f,0.f).has_value());
+}
+
+// OWN-03 / OWN-02 / OWN-13 regression tests (ownfix2): axis editor button mapping, same options, title independence.
+TEST(OwnerRemarksAxisEditor, OWN03TopButtonEditsTopAxis) {
+    using sst::ui::plot::AxisSide;
+    EXPECT_EQ(sst::ui::plot::AxisForButton(0),AxisSide::Bottom);
+    EXPECT_EQ(sst::ui::plot::AxisForButton(1),AxisSide::Left);
+    EXPECT_EQ(sst::ui::plot::AxisForButton(2),AxisSide::Top);
+    EXPECT_EQ(sst::ui::plot::AxisForButton(3),AxisSide::Right);
+    EXPECT_THROW(sst::ui::plot::AxisForButton(4),std::invalid_argument);
+    EXPECT_THROW(sst::ui::plot::AxisForButton(-1),std::invalid_argument);
+    EXPECT_EQ(sst::ui::plot::OppositeAxis(AxisSide::Bottom),AxisSide::Top);
+    EXPECT_EQ(sst::ui::plot::OppositeAxis(AxisSide::Top),AxisSide::Bottom);
+    EXPECT_EQ(sst::ui::plot::OppositeAxis(AxisSide::Left),AxisSide::Right);
+    EXPECT_EQ(sst::ui::plot::OppositeAxis(AxisSide::Right),AxisSide::Left);
+}
+TEST(OwnerRemarksAxisEditor, OWN02SameOptionsCopiesAllPageFields) {
+    using namespace sst::ui::plot;
+    AxisSpec source;
+    source.scale=AxisScale::Log10;source.grid=false;source.minorGrid=true;source.lineVisible=false;source.lineWidthPt=2.5f;
+    source.ticks.mode=TickMode::Step;source.ticks.step=3;source.ticks.minorCount=5;source.ticks.lengthPt=9;source.ticks.direction=TickDirection::In;
+    source.ticks.color={1,0,0,1};source.ticks.anchor=.5;source.ticks.separateMinorStyle=true;
+    source.labels.decimals=4;source.labels.prefix="p";source.labels.rotationDeg=45;source.labels.fontSizePt=11;
+    source.title.fontSizePt=13;source.title.offsetPt=4;source.title.fontFamily="Times";
+    source.gridStyle=LineStyle::Dashed;source.gridWidthPt=1.5f;
+    source.range=std::array<double,2>{1,100};source.rescale=RescaleMode::Fixed;source.reverse=true;
+    source.lineColor={0,1,0,1};source.rugVisible=true;source.breaks={{2,3}};source.specialTicks={7};
+    source.referenceLines={4};source.rescaleMargin=.2;source.arrow=true;source.oppositeLine=true;
+    AxisSpec destination;destination.label="Own label";destination.unit="V";destination.title.text="Own title";destination.visible=false;
+    AxisSpec expected=source;expected.label="Own label";expected.unit="V";expected.title.text="Own title";expected.visible=false;
+    const auto result=ApplySameOptions(source,destination);
+    EXPECT_TRUE(result==expected);
+    EXPECT_EQ(result.ticks.minorCount,5u);
+    EXPECT_EQ(result.title.fontFamily,"Times");
+    EXPECT_EQ(result.labels.prefix,"p");
+}
+TEST(OwnerRemarksAxisEditor, OWN13TitleHiddenOnOneAxisSurvivesSameOptions) {
+    using namespace sst::ui::plot;
+    AxisSpec bottom;bottom.label="V";bottom.title.text="Voltage";bottom.title.fontSizePt=12;
+    AxisSpec top;top.label="";top.title.text="";top.title.fontSizePt=8;
+    const auto copied=ApplySameOptions(bottom,top);
+    EXPECT_TRUE(copied.title.text.empty());
+    EXPECT_TRUE(copied.label.empty());
+    EXPECT_FLOAT_EQ(copied.title.fontSizePt,12.f);
+}
+TEST(OwnerRemarksAxisEditor, OWN13ShowTitleDefaultsTrueRoundTripsAndKeepsDestinationValue) {
+    using namespace sst::ui::plot;
+    AxisSpec source,destination;destination.title.show=false;
+    EXPECT_TRUE(source.title.show);
+    EXPECT_FALSE(ApplySameOptions(source,destination).title.show);
+    EXPECT_TRUE(ApplySameOptions(destination,source).title.show);
+    auto json=AxisToJson(destination);EXPECT_FALSE(AxisFromJson(json).title.show);
+    const auto at=json.find("\"show\":false");ASSERT_NE(at,std::string::npos);json.replace(at,12,"\"unused\":0"); // Missing key keeps the default.
+    EXPECT_TRUE(AxisFromJson(json).title.show);
+    AxisSpec copy=source;copy.title.show=false;EXPECT_FALSE(copy==source);
+}
+TEST(OwnerRemarksPlot, OWN11cSymbolsAboveLineDefaultsFalseAndComparesInStyle) {
+    sst::ui::plot::SeriesStyle a,b;EXPECT_FALSE(a.symbolsAboveLine);b.symbolsAboveLine=true;EXPECT_FALSE(a==b);
+}
+TEST(OwnerRemarksGraphState, OWN12DeleteGraphUndoRestoresIt) {
+    auto bus=CreateRef<EventBus>();auto undo=CreateRef<UndoStack>();Document doc(CreateRef<CommandRegistry>(),undo,bus);
+    pl::Table table;table.names={"X","Y"};table.columns.resize(2);
+    table.columns[0].role=pl::Role::X;table.columns[1].role=pl::Role::Y;
+    for(auto& column:table.columns)column.values()=std::vector<double>{1,2,3};
+    doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Graph",table));
+    const auto sheet=doc.project->children(doc.project->children(doc.project->root()).front()).front();const auto columns=doc.project->children(sheet);
+    const auto graph=doc.PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line);
+    ASSERT_TRUE(doc.project->objects().contains(graph));const auto depth=undo->GetUndoDepth();
+    doc.DeleteObjects({graph});
+    EXPECT_FALSE(doc.project->objects().contains(graph));EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+    ASSERT_TRUE(undo->Undo());EXPECT_TRUE(doc.project->objects().contains(graph));
+    EXPECT_TRUE(std::holds_alternative<pl::Graph>(doc.project->object(graph).data));
+}
+TEST(OwnerRemarksGraphState, OWN11bSwitchingBackToSingleDropsPerPointMapping) {
+    auto bus=CreateRef<EventBus>();auto undo=CreateRef<UndoStack>();Document doc(CreateRef<CommandRegistry>(),undo,bus);
+    pl::Table table;table.names={"X","Y"};table.columns.resize(2);
+    table.columns[0].role=pl::Role::X;table.columns[1].role=pl::Role::Y;
+    for(auto& column:table.columns)column.values()=std::vector<double>{1,2,3};
+    doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Colours",table));
+    const auto sheet=doc.project->children(doc.project->children(doc.project->root()).front()).front();const auto columns=doc.project->children(sheet);
+    const auto graph=doc.PlotColumns(sheet,{columns[1]},plot::SeriesKind::LineScatter),layer=pl::activeLayer(*doc.project,graph);const auto curve=doc.project->children(layer).front();
+    auto edit=[&](plot::PointColorSpec spec){
+        plot::PlotEdit e;e.kind=plot::PlotEditKind::Style;e.series={std::to_string(curve)};e.style=doc.project->series(curve).style;e.style.pointColors[1]=std::move(spec);
+        doc.Execute(pl::editPlot(*doc.project,layer,e));
+    };
+    plot::PointColorSpec mapped;mapped.mode=plot::PointColorMode::Increment;mapped.name="Viridis";mapped.colors={{1,0,0,1},{0,1,0,1}};mapped.start=2;
+    edit(mapped);EXPECT_EQ(doc.project->series(curve).style.pointColors[1].mode,plot::PointColorMode::Increment);
+    mapped.mode=plot::PointColorMode::Single; // The UI only flips the mode; the engine must forget the mapping.
+    edit(mapped);
+    const auto& after=doc.project->series(curve).style.pointColors[1];
+    EXPECT_EQ(after.mode,plot::PointColorMode::Single);EXPECT_TRUE(after.colors.empty());EXPECT_EQ(after.column,0u);
 }

@@ -70,7 +70,7 @@ namespace SST::Prototypes::PlotLab
             {"explorer", "Project Explorer", "View"}, {"object_manager", "Object Manager", "View"}, {"plot_toolbar", "2D Graphs Toolbar", "View"},
             {"python_console", "Python Console", "View"}, {"python_script", "Python Script", "View"}, {"python_history", "History as Python", "View"},
             {"add_layer", "Add Layer", "Graph"}, {"map", "Heatmap / 3D gallery...", "Plot"}, {"templates", "Graph templates / batch...", "Graph"},
-            {"map_settings", "Map / contour settings...", "Graph"},
+            {"map_settings", "Map / contour settings...", "Graph"}, {"delete_graph", "Delete Graph...", "Graph"},
             {"layers", "Layers / inset...", "Graph"}, {"uncertainty", "Series / errors...", "Graph"},
             {"reader", "Data Reader", "Graph"}, {"reader_end", "End Data Reader", "Graph", "Esc"},
             {"analysis", "Fit model / scientific analysis...", "Analysis"},
@@ -606,6 +606,7 @@ namespace SST::Prototypes::PlotLab
         if(action=="copy_format" || action=="paste_format")return Exists(p,state->selected,4);
         if (action == "copy_page" || action == "export" || action == "contents" || action == "details" || action == "axes" || action == "legend" || action == "rescale" || action == "layers" || action == "uncertainty") return Exists(p, state->selected, 4);
         if (action == "rename" || action == "delete_object") return p.objects().contains(state->selected) && state->selected != p.root();
+        if (action == "delete_graph") return Exists(p, state->selected, 4);
         for (const auto& item : menuCommands) if (action == item.action) {
             const std::string_view category = item.category;
             if (category == "Plot" || category == "Worksheet" || category.starts_with("Column") || action == "cut" || action == "copy" || action == "paste" || action == "clear") return CurrentSheet() != 0;
@@ -656,7 +657,7 @@ namespace SST::Prototypes::PlotLab
         windows.Render("2D Graphs Toolbar",plotToolbarOpen,ImGuiWindowFlags_HorizontalScrollbar,[&] {
             bool first=true;
             for(const auto& type:plot::PlotTypeCommands) {
-                if(!first)ImGui::SameLine();first=false;
+                if(!first)ImGui::SameLine(0.0f,2.0f*ImGui::GetStyle().ItemSpacing.x);first=false;
                 if(plot::PlotTypeButton(type,PlotTypeDisabledReason(type.kind)))Attempt([&] {
                     const auto result=state->document->commands->Execute(CommandID{"plotlab.ui."+std::string(type.action)});
                     if(!result)throw std::runtime_error(result.Error().technicalDetails);
@@ -874,6 +875,7 @@ namespace SST::Prototypes::PlotLab
         else if (action == "new_graph" || action == "contents") BeginGraphDialog(action == "new_graph" ? 0 : graph, sheet);
         else if (action == "rename") { rename = state->selected; name = p.object(rename).name; }
         else if (action == "delete_object") remove = state->selected;
+        else if (action == "delete_graph") remove = graph;  // OWN-12: same confirm + undoable DeleteObjects path as delete_object
         else if (action == "activate") state->Show(state->selected);
         else if (action == "help") helpDialog = true;
         else if (action == "about") Application::Get().GetEditorLayer().ShowAbout();
@@ -1802,7 +1804,8 @@ namespace SST::Prototypes::PlotLab
                         const ImRect rect(icon,{icon.x+14,icon.y+14});const auto key=ImGui::GetID("##plot-selection");bool hovered=false,held=false;
                         if(ImGui::ItemAdd(rect,key))ImGui::ButtonBehavior(rect,key,&hovered,&held);
                         IMGUI_TEST_ENGINE_ITEM_INFO(key,"##plot-selection",GImGui->LastItemData.StatusFlags);
-                        draw->AddRect(icon,{icon.x+13,icon.y+13},accent);draw->AddLine({icon.x+2,icon.y+10},{icon.x+6,icon.y+6},accent);draw->AddLine({icon.x+6,icon.y+6},{icon.x+11,icon.y+3},accent);
+                        // OWN-07: the drag-to-plot glyph stays a hit target but is drawn only while the cell or the glyph is hovered, so it no longer reads as a stray orange square.
+                        if(overPlotHandle || ImGui::IsMouseHoveringRect(cellMin,cellMax,false)) {draw->AddRect(icon,{icon.x+13,icon.y+13},accent);draw->AddLine({icon.x+2,icon.y+10},{icon.x+6,icon.y+6},accent);draw->AddLine({icon.x+6,icon.y+6},{icon.x+11,icon.y+3},accent);}
                         if(ImGui::IsItemHovered()) {ImGui::SetTooltip("Drag the shared column selection onto a layer, New layer or New graph");ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);}
                         ColumnDragSource();
                         g.LastItemData=saved;
