@@ -560,7 +560,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         for(const auto& doc:JFMPlotSessionTestAccess::Documents(*f->raw)) {
             const auto snapshot=doc->Snapshot();if(snapshot->series.empty())continue;
             axis=true;IM_CHECK(!snapshot->xTicks.empty());IM_CHECK(snapshot->spec.x.label.find("V")!=std::string::npos);
-            for(const auto& tick:snapshot->xTicks)IM_CHECK(!tick.label.empty());
+            for(const auto& tick:snapshot->xTicks)if(tick.major)IM_CHECK(!tick.label.empty()); // minor ticks (default style) carry no label
         }
         auto* raw=Window("Raw Plot ");IM_CHECK(raw!=nullptr);if(raw)IM_CHECK_LE(raw->InnerRect.Max.y,768.f);
         IM_CHECK(axis);
