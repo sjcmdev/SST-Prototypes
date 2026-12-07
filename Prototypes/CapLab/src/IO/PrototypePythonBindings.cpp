@@ -9,6 +9,7 @@
 #include "Domain/CapLabBundleImport.hpp"
 #include "Domain/CapLabSourceOperations.hpp"
 #include "Domain/CapLabAnalysis.hpp"
+#include "Domain/CapLabSpectroscopy.hpp"
 #include "IO/AnalysisResultJson.hpp"
 #include "CapLabCommands.hpp"
 #include "Core/Threading/ThreadAffinity.hpp"
@@ -684,8 +685,10 @@ NB_MODULE(sst_caplab, module)
         .def_ro("names",&ImportSourceDiff::names).def_ro("units",&ImportSourceDiff::units)
         .def_ro("old_sha256",&ImportSourceDiff::oldSha256).def_ro("new_sha256",&ImportSourceDiff::newSha256)
         .def_ro("changes",&ImportSourceDiff::changes);
-    module.def("analyze_cv_data",[](nb::dict input,nb::dict settings,nb::object width,std::function<bool()> cancel,std::function<void(double)> progress){
-        auto measurement=[](nb::dict value) {
+    // Script edge for every dict-based analysis: dictionaries become typed buffers, C++ computes, the result returns as a dict.
+    module.def("analyze_data",[](nb::object input,nb::dict settings,nb::object width,std::function<bool()> cancel,std::function<void(double)> progress){
+        std::vector<std::pair<nb::object,Id>> originals;
+        auto measurement=[&](nb::dict value) {
             AnalysisMeasurementData m;auto metadata=nb::cast<nb::dict>(value.attr("copy")());
             const auto numpy=nb::module_::import_("numpy");
             for(auto column:nb::borrow<nb::iterable>(value["columns"])) {
@@ -696,19 +699,57 @@ NB_MODULE(sst_caplab, module)
             metadata.attr("pop")("source_columns",nb::none());metadata.attr("pop")("source_column_rows",nb::none());
             m.metadata=Python::RecordFromPython<MeasurementMetadata>(metadata);
             std::vector<Id> rows;for(auto id:nb::borrow<nb::iterable>(value.contains("row_ids")?value["row_ids"]:value["source_rows"]))rows.push_back(nb::cast<Id>(id));
-            m.rowIds=std::make_shared<const std::vector<Id>>(std::move(rows));return m;
+            m.rowIds=std::make_shared<const std::vector<Id>>(std::move(rows));
+            originals.emplace_back(nb::borrow<nb::object>(value),m.metadata.id);return m;
         };
-        if(!settings.contains("material") || settings["material"].is_none())throw std::invalid_argument("Select a material");
-        const auto m=measurement(input);AnalysisMeasurementData xd;if(!width.is_none())xd=measurement(nb::cast<nb::dict>(width));
-        if(settings.contains("as_bias_V") && !settings["as_bias_V"].is_none() && !std::isfinite(nb::cast<double>(settings["as_bias_V"])))throw std::invalid_argument("Invalid AS bias");
-        const auto options=Python::RecordFromPython<AnalysisSettings>(settings);
-        SST::JobContext context({}, {}, {}, {}, cancel);auto result=AnalyzeCV(m,options,xd,context);progress(1.);
-        auto out=nb::cast<nb::dict>(Python::RecordPython(result.record));nb::list inputs;inputs.append(input);
-        if(!xd.empty() && xd.metadata.id!=m.metadata.id)inputs.append(width);out["inputs"]=inputs;
+        auto measurementList=[&](nb::handle list) {
+            std::vector<AnalysisMeasurementData> out;for(auto item:nb::borrow<nb::iterable>(list))out.push_back(measurement(nb::cast<nb::dict>(item)));return out;
+        };
+        auto copy=nb::cast<nb::dict>(settings.attr("copy")());
+        const auto m=input.is_none()?AnalysisMeasurementData{}:measurement(nb::cast<nb::dict>(input));AnalysisMeasurementData xd;if(!width.is_none())xd=measurement(nb::cast<nb::dict>(width));
+        std::vector<AnalysisMeasurementData> measurements,pointInputs;std::map<Id,std::vector<AnalysisMeasurementData>> snapshots;
+        if(copy.contains("measurements")){measurements=measurementList(copy["measurements"]);copy.attr("pop")("measurements");}
+        if(copy.contains("point_inputs")){pointInputs=measurementList(copy["point_inputs"]);copy.attr("pop")("point_inputs");}
+        auto sanitize=[&](nb::handle analysis,Id fallback)->nb::dict {
+            auto a=nb::cast<nb::dict>(analysis.attr("copy")());
+            if(!a.contains("id"))a["id"]=fallback;
+            if(a.contains("inputs")) {
+                nb::list metadata;
+                for(auto item:nb::borrow<nb::iterable>(a["inputs"])) {
+                    auto d=nb::cast<nb::dict>(item);auto data=measurement(d);
+                    snapshots[nb::cast<Id>(a["id"])].push_back(data);
+                    auto md=nb::cast<nb::dict>(d.attr("copy")());
+                    for(const char* key:{"columns","row_ids","source_columns","source_column_rows"})md.attr("pop")(key,nb::none());
+                    metadata.append(md);
+                }
+                a["inputs"]=metadata;
+            }
+            for(const char* key:{"settings","plots"})if(a.contains(key))a.attr("pop")(key);  // not needed to read a source fit
+            return a;
+        };
+        if(copy.contains("source_analyses")) {
+            nb::list list;Id n=0;for(auto item:nb::borrow<nb::iterable>(copy["source_analyses"]))list.append(sanitize(item,Id(0x7fff0000)+n++));
+            copy["source_analyses"]=list;
+        }
+        if(copy.contains("dlcp_fit") && !copy["dlcp_fit"].is_none())copy["dlcp_fit"]=sanitize(copy["dlcp_fit"],Id(0x7ffe0000));
+        if(!copy.contains("material") && settings.contains("type") && nb::cast<std::string>(settings["type"])=="CV")throw std::invalid_argument("Select a material");
+        if(copy.contains("as_bias_V") && !copy["as_bias_V"].is_none() && !std::isfinite(nb::cast<double>(copy["as_bias_V"])))throw std::invalid_argument("Invalid AS bias");
+        const auto options=Python::RecordFromPython<AnalysisSettings>(copy);
+        SST::JobContext context({}, {}, {}, {}, cancel);
+        auto result=options.type=="CV"?AnalyzeCV(m,options,xd,context):AnalyzeSpectroscopy(m,options,xd,measurements,pointInputs,snapshots,context);
+        progress(1.);
+        auto out=nb::cast<nb::dict>(Python::RecordPython(result.record));
+        nb::list inputs;
+        for(const auto& item:result.inputs)
+            for(const auto& [object,id]:originals)if(id==item.metadata.id){inputs.append(object);break;}
+        out["inputs"]=inputs;
         nb::list plots;for(auto& plot:result.plots){nb::dict p;p["name"]=plot.name;p["x_label"]=plot.xLabel;p["y_label"]=plot.yLabel;nb::list curves;
-            for(auto& curve:plot.curves){nb::dict c;c["name"]=curve.name;c["x"]=Python::View(std::make_shared<const std::vector<double>>(std::move(curve.x)));c["y"]=Python::View(std::make_shared<const std::vector<double>>(std::move(curve.y)));c["fit"]=curve.fit;curves.append(c);}p["curves"]=curves;plots.append(p);}
+            if(plot.logX)p["log_x"]=true;if(plot.logY)p["log_y"]=true;
+            for(auto& curve:plot.curves){nb::dict c;c["name"]=curve.name;c["x"]=Python::View(std::make_shared<const std::vector<double>>(std::move(curve.x)));c["y"]=Python::View(std::make_shared<const std::vector<double>>(std::move(curve.y)));c["fit"]=curve.fit;if(curve.candidates)c["candidates"]=true;curves.append(c);}p["curves"]=curves;plots.append(p);}
         out["plots"]=plots;return out;
-    },nb::arg("measurement"),nb::arg("settings"),nb::arg("width").none(),nb::arg("cancelled"),nb::arg("progress"));
+    },nb::arg("measurement").none(),nb::arg("settings"),nb::arg("width").none(),nb::arg("cancelled"),nb::arg("progress"));
+    module.def("choose_width",[](const std::vector<double>& v,const std::vector<double>& w,double target,const std::string& policy){
+        const auto r=ChooseWidth(v,w,target,policy);return nb::make_tuple(r.first,r.second.empty()?nb::object(nb::none()):nb::object(nb::cast(r.second)));});
     auto cvRange=nb::class_<CVRangeSettings>(module,"CVRangeSettings").def(nb::init<>());
 #define BIND_CV_RANGE(name) cvRange.def_rw(#name,&CVRangeSettings::name);
     CAPLAB_CVRANGE_FIELDS(BIND_CV_RANGE)
@@ -1009,85 +1050,9 @@ namespace SST::Prototypes::CapLab
         const std::vector<AnalysisMeasurementData> &measurements, const std::vector<AnalysisMeasurementData> &pointInputs,
         const std::map<pl::Id,std::vector<AnalysisMeasurementData>> &snapshots, JobContext &context)
     {
+        // Typed C++ on both app and headless paths; Python only wraps this for scripts.
         if(options.type=="CV")return AnalyzeCV(measurement,options,xd,context);
-#if DS_PYTHON_CAPI_AVAILABLE
-        if (!PythonInterpreter::IsRuntimeInitialized()) throw std::runtime_error("Embedded Python unavailable.");
-        // Headless callers may hold Core's outer scope mutex while releasing the GIL.
-        nanobind::gil_scoped_acquire gil;
-        namespace nb = nanobind;
-        try {
-            nb::module_::import_("sst_caplab");
-            auto paths = nb::module_::import_("sys").attr("path");
-            if(!nb::cast<bool>(paths.attr("__contains__")(SST_IMPORT_PYTHON_ROOT)))paths.attr("append")(SST_IMPORT_PYTHON_ROOT);
-            const auto executable = Platform::CurrentExecutablePath();
-            if (!executable) throw std::runtime_error("Cannot locate Python runtime.");
-            const auto local = executable.Value().parent_path().Join("python");
-            const std::string root = FileSystem::Exists(local.Join("caplab").Native()) ? local.Utf8() : SST_PROTOTYPE_PYTHON_ROOT;
-            if (!nb::cast<bool>(paths.attr("__contains__")(root))) paths.attr("insert")(0,root);
-            std::vector<std::pair<nb::object,AnalysisMeasurementData>> inputs;
-            auto pythonMeasurement=[&](const AnalysisMeasurementData &m)->nb::object {
-                if(m.empty())return nb::none();
-                auto value=MeasurementPython(m);
-                inputs.emplace_back(value,m);return value;
-            };
-            const auto input=pythonMeasurement(measurement),width=pythonMeasurement(xd);
-            auto settings=nb::cast<nb::dict>(Python::RecordPython(options));
-            if(!measurements.empty()) {nb::list list;for(const auto &m:measurements)list.append(pythonMeasurement(m));settings["measurements"]=list;}
-            if(options.type=="Arrhenius") {nb::list list;for(const auto &m:pointInputs)list.append(pythonMeasurement(m));settings["point_inputs"]=list;}
-            if(options.contains("source_analyses")) {
-                auto sources=nb::borrow<nb::list>(settings["source_analyses"]);
-                for(std::size_t i=0;i<options.source_analyses.size();++i) {
-                    const auto id=options.source_analyses[i].id;
-                    nb::list list;for(const auto &m:snapshots.at(id))list.append(pythonMeasurement(m));
-                    nb::borrow<nb::dict>(sources[i])["inputs"]=list;
-                }
-            }
-            const std::function<bool()> cancel = [&] { return context.IsCancellationRequested(); };
-            const std::function<void(double)> progress = [&](double v) { context.SetProgress(float(v),1); };
-            const auto value=nb::cast<nb::dict>(nb::module_::import_("caplab.analysis").attr("analyze_data")(input,settings,width,cancel,progress));
-            AnalysisResult result;
-            auto record=nb::cast<nb::dict>(value.attr("copy")());record.attr("pop")("inputs");record.attr("pop")("plots");
-            record.attr("pop")("settings");
-            if(record.contains("source_analyses"))record.attr("pop")("source_analyses");
-            if(record.contains("historical"))record.attr("pop")("historical");
-            result.record=Python::RecordFromPython<AnalysisRecord>(record);
-            if(options.contains("historical")){result.record.historical=options.historical;result.record.include("historical");}
-            result.record.settings=options;result.record.include("settings");
-            if(options.contains("source_analyses")){result.record.source_analyses=options.source_analyses;result.record.include("source_analyses");}
-            if(!measurements.empty()) {auto& saved=result.record.settings;saved.measurements.clear();for(const auto& m:measurements)saved.measurements.push_back(m.metadata);saved.include("measurements");}
-            if(options.type=="Arrhenius") {auto& saved=result.record.settings;saved.point_inputs.clear();for(const auto& m:pointInputs)saved.point_inputs.push_back(m.metadata);saved.include("point_inputs");}
-            for(auto item:nb::borrow<nb::iterable>(value["inputs"])) {
-                auto found=std::find_if(inputs.begin(),inputs.end(),[&](const auto &known){return known.first.is(item);});
-                if(found==inputs.end())throw std::runtime_error("Analysis returned an unknown input snapshot");
-                result.inputs.push_back(found->second);
-            }
-            auto values=[](nb::handle list) {
-                if(nb::isinstance<nb::ndarray<nb::ro>>(list)){const auto array=nb::cast<Python::Array>(list);return std::vector<double>(array.data(),array.data()+array.size());}
-                std::vector<double> out;for(auto v:nb::borrow<nb::iterable>(list))out.push_back(v.is_none()?std::numeric_limits<double>::quiet_NaN():nb::cast<double>(v));return out;
-            };
-            for(auto item:nb::borrow<nb::iterable>(value["plots"])) {
-                const auto plot=nb::borrow<nb::dict>(item);AnalysisPlotData p;
-                p.name=nb::cast<std::string>(plot["name"]);p.xLabel=nb::cast<std::string>(plot["x_label"]);p.yLabel=nb::cast<std::string>(plot["y_label"]);
-                if(plot.contains("log_x"))p.logX=nb::cast<bool>(plot["log_x"]);if(plot.contains("log_y"))p.logY=nb::cast<bool>(plot["log_y"]);
-                if(plot.contains("equal_aspect"))p.equalAspect=nb::cast<bool>(plot["equal_aspect"]);
-                for(auto item:nb::borrow<nb::iterable>(plot["curves"])) {
-                    const auto curve=nb::borrow<nb::dict>(item);AnalysisCurveData c;
-                    c.name=nb::cast<std::string>(curve["name"]);c.x=values(curve["x"]);c.y=values(curve["y"]);
-                    if(curve.contains("fit"))c.fit=nb::cast<bool>(curve["fit"]);if(curve.contains("candidates"))c.candidates=nb::cast<bool>(curve["candidates"]);
-                    if(curve.contains("temperature_K") && !curve["temperature_K"].is_none()) {
-                        c.temperature_K=nb::cast<double>(curve["temperature_K"]);
-                        if(nb::isinstance<nb::int_>(curve["temperature_K"]))c.integerTemperature=nb::cast<std::uint64_t>(curve["temperature_K"]);
-                    }
-                    p.curves.push_back(std::move(c));
-                }
-                result.plots.push_back(std::move(p));
-            }
-            return result;
-        } catch (const nb::python_error &e) { context.ThrowIfCancellationRequested(); throw std::runtime_error(e.what()); }
-#else
-        (void)measurement; (void)options; (void)xd; (void)measurements; (void)pointInputs; (void)snapshots; (void)context;
-        throw std::runtime_error("Embedded Python unavailable.");
-#endif
+        return AnalyzeSpectroscopy(measurement,options,xd,measurements,pointInputs,snapshots,context);
     }
     ImportData ReadLabAS(const std::string &text, const Path &source, char decimal, JobContext &context, const MeasurementImportOptions &options, bool provenanceOnly)
     {

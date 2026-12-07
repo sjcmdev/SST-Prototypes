@@ -1,5 +1,6 @@
 #include "Core/dspch.hpp"
 #include "Domain/CapLabCV.hpp"
+#include "Domain/CapLabSpectroscopy.hpp"
 #include "IO/CapLabMaterials.hpp"
 #include <sst/physics/capacitance.hpp>
 #include <sst/physics/materials.hpp>
@@ -21,8 +22,8 @@ const std::vector<double>& Column(const AnalysisMeasurementData& m,const char* n
     if(!m.rowIds || values.size()!=m.rowIds->size())throw std::invalid_argument("CV row/column size mismatch");
     return values;
 }
-AnalysisConstants Constants(const AnalysisSettings& o) {
-    AnalysisConstants c;c.q_C=q;c.eps0_F_m=eps0;c.kappa_eV_K=k_B_over_q;c.k_B_J_K=k_B;c.source="CODATA 2022 / SI";
+AnalysisConstants Constants(const AnalysisSettings& o,const char* defaultSource="CODATA 2022 / SI") {
+    AnalysisConstants c;c.q_C=q;c.eps0_F_m=eps0;c.kappa_eV_K=k_B_over_q;c.k_B_J_K=k_B;c.source=defaultSource;
     c.present={"q_C","eps0_F_m","kappa_eV_K","k_B_J_K","source"};
     if(o.contains("constants")) {
         if(o.constants.contains("q_C"))c.q_C=o.constants.q_C;
@@ -271,4 +272,6 @@ AnalysisResult AnalyzeCV(const AnalysisMeasurementData& m,const AnalysisSettings
     r.present.insert({"type","model","kernel_version","settings","constants","material","status","computed_status","diagnostics","slope","intercept","dof","sum_squared_residuals","covariance","V_b_V","N_m3","E_F_eV","V_b_standard_error_V","N_standard_error_m3","selected_row_ids","residuals","profile","residual_unit","coefficient_order","covariance_scaling","x_d_fit","uncertainty_scope","x_d"});
     context.ThrowIfCancellationRequested();return result;
 }
+AnalysisConstants CapLabKernelConstants(const AnalysisSettings& o){return Constants(o,"CODATA 2022 / SI; SST-Physics constants.hpp");}
+AnalysisMaterial CapLabMaterial(const AnalysisMeasurementData& m,const AnalysisSettings& o){return Material(m,o);}
 }

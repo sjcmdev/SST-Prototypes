@@ -107,26 +107,19 @@ def test_typed_errors_and_failed_operation_leave_live_project():
     assert session.execute(dict(operation='workspace')).ok
 
 
-def test_analysis_jobs_receive_arrays_and_return_typed_results(monkeypatch):
+def test_analysis_jobs_run_in_cpp_and_return_typed_results(monkeypatch):
     import caplab.analysis as analysis
     session = session_fixture()
     measurement_id = session.to_dict()['sweeps'][0]['id']
-    original = analysis.analyze_data
-    calls = []
-    def checked(m, *args, **kwargs):
-        assert all(isinstance(c, np.ndarray) and not c.flags.writeable for c in m['columns'])
-        assert isinstance(m['row_ids'], np.ndarray) and not m['row_ids'].flags.writeable
-        calls.append(m['id'])
-        return original(m, *args, **kwargs)
     def forbidden(*args, **kwargs):
-        raise AssertionError('analysis used JSON text')
-    monkeypatch.setattr(analysis, 'analyze_data', checked)
+        raise AssertionError('analysis used Python or JSON text')
+    # The app path is typed C++: neither the Python analysis module nor JSON text may be on it.
+    monkeypatch.setattr(analysis, 'analyze_data', forbidden)
     monkeypatch.setattr(json, 'dumps', forbidden)
     monkeypatch.setattr(json, 'loads', forbidden)
     for _ in range(2):
         result = session.execute(dict(operation='analyze', settings=dict(type='AS', measurement_id=measurement_id)))
         assert result.ok, result.error.message if result.error else ''
-    assert calls == [measurement_id, measurement_id]
     result = session.analysis(session.analysis_ids[-1])
     assert isinstance(result, native.AnalysisResult) and result.type == 'AS' and result.status == 'valid'
     frequency = result.values['frequency_Hz']
@@ -178,31 +171,17 @@ def test_native_preview_reimport_and_accept_preserve_array_owners(tmp_path):
     assert session.undo() and session.measurement(mid).columns[1][0] == 3e-9
 
 
-def test_wrong_thread_request_does_not_cancel_the_live_job(monkeypatch):
+def test_wrong_thread_request_is_rejected_and_leaves_the_session_usable():
     from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-    import caplab.analysis as analysis
     session = session_fixture()
     mid = session.to_dict()['sweeps'][0]['id']
-    started, release = Event(), Event()
-    original = analysis.analyze_data
-    def held(*args, **kwargs):
-        started.set()
-        assert release.wait(5)
-        return original(*args, **kwargs)
     def wrong_thread():
-        assert started.wait(5)
-        try:
-            result = session.execute(dict(operation='workspace'))
-            assert not result.ok and result.error.code == 'invalid_request'
-            assert 'Core main thread' in result.error.message
-        finally:
-            release.set()
-    monkeypatch.setattr(analysis, 'analyze_data', held)
+        result = session.execute(dict(operation='workspace'))
+        assert not result.ok and result.error.code == 'invalid_request'
+        assert 'Core main thread' in result.error.message
     with ThreadPoolExecutor(max_workers=1) as pool:
-        check = pool.submit(wrong_thread)
-        result = session.execute(dict(operation='analyze', settings=dict(type='AS', measurement_id=mid)))
-        check.result(timeout=5)
+        pool.submit(wrong_thread).result(timeout=5)
+    result = session.execute(dict(operation='analyze', settings=dict(type='AS', measurement_id=mid)))
     assert result.ok
 
 
