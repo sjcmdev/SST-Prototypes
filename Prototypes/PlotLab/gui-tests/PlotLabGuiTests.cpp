@@ -2650,16 +2650,16 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     add("OWN-23_CtrlDAddsColumnsAndCtrlAltDAddsRows",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;const auto before=doc.project->children(f->sheet);const auto depth=doc.undo->GetUndoDepth();
         FocusSheet(ctx,*f);ctx->Yield(2);
-        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_D);ctx->Yield(3);
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+D","plotlab.ui.add_columns");ctx->Yield(3);
         IM_CHECK(UiWindow("Add columns")!=nullptr);IM_CHECK(UiWindow("Add rows")==nullptr);
-        ctx->ItemInput(ImHashStr("###Count",0,UiWindow("Add columns")->ID),ImGuiTestOpFlags_MoveToEdgeL);ctx->KeyCharsReplace("3");
+        ctx->Yield(5);ctx->ItemInput(ImHashStr("###Count",0,UiWindow("Add columns")->ID),ImGuiTestOpFlags_MoveToEdgeL);ctx->KeyCharsReplace("3");
         ctx->KeyPress(ImGuiKey_Tab);ctx->Yield(2);ctx->ItemClick(ImHashStr("OK",0,UiWindow("Add columns")->ID));ctx->Yield(3);
         IM_CHECK_EQ(doc.project->children(f->sheet).size(),before.size()+3);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
         const auto rows=std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows;
         FocusSheet(ctx,*f);ctx->Yield(2);
-        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Alt|ImGuiKey_D);ctx->Yield(3);
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+Alt+D","plotlab.ui.add_rows");ctx->Yield(3);
         IM_CHECK(UiWindow("Add rows")!=nullptr);IM_CHECK(UiWindow("Add columns")==nullptr);
-        ctx->ItemInput(ImHashStr("###Count",0,UiWindow("Add rows")->ID),ImGuiTestOpFlags_MoveToEdgeL);ctx->KeyCharsReplace("2");
+        ctx->Yield(5);ctx->ItemInput(ImHashStr("###Count",0,UiWindow("Add rows")->ID),ImGuiTestOpFlags_MoveToEdgeL);ctx->KeyCharsReplace("2");
         ctx->KeyPress(ImGuiKey_Tab);ctx->Yield(2);ctx->ItemClick(ImHashStr("OK",0,UiWindow("Add rows")->ID));ctx->Yield(3);
         IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows.size(),rows.size()+2);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+2);
     });
@@ -2682,7 +2682,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto extra=doc.AddColumn(f->sheet);doc.SetValues(extra,std::vector<double>{3,6,9,12});f->columns.push_back(extra);
         auto windows=Application::Get().GetEditorLayer().GetWindows();if(windows->IsLocked())ctx->MenuClick("//##MainMenuBar/Window/Lock layout");
         DockDocuments(ctx,*f);ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(5);FocusSheet(ctx,*f);
-        WorkspaceTestAccess::Columns(*f->panel,f->sheet,f->columns);ctx->Yield(3);
+        ctx->Yield(3);
         const auto layer=pl::activeLayer(p,f->graph);const auto before=p.children(layer);const auto depth=doc.undo->GetUndoDepth();
         const auto header=Item(ctx,"C(Y)");IM_CHECK_NE(header,0u);const auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.surface.has_value());
         const auto target=ImVec2((editor.surface->dataMin.x+editor.surface->dataMax.x)*.5f,(editor.surface->dataMin.y+editor.surface->dataMax.y)*.5f);
