@@ -362,6 +362,6 @@ void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
 }
 #else
 namespace SST::Prototypes::PlotLab::PythonBinding {
-pl::UserAnalysisModel LoadUserAnalysisModel(Document&,const std::filesystem::path&,pl::AnalysisRecipe&) {throw std::runtime_error("Embedded Python is unavailable");}
+pl::UserAnalysisModel LoadUserAnalysisModel(Document&,const std::filesystem::path&,pl::AnalysisRecipe&) {throw std::runtime_error("Built without embedded Python (DS_PYTHON_CAPI_AVAILABLE=0): run scripts\\Windows\\Setup.bat, regenerate, rebuild");}
 }
 #endif

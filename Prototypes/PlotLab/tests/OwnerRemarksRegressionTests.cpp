@@ -532,3 +532,19 @@ TEST(OwnerRemarksTools, OWN14ShapeJsonKeepsTextFormAndRoundTripsShapes) {
     EXPECT_EQ(plot::DecodeAnnotation(nlohmann::json::parse(R"([0.1,0.8,"Fit",true])")),text);
     EXPECT_ANY_THROW(plot::DecodeAnnotation(nlohmann::json::parse(R"([1,2,"",false,{"kind":9,"x2":1,"y2":1,"width":1,"color":[0,0,0,1]}])")));
 }
+
+// OWN-31: drawn objects keep colour / width / head style / page anchoring through the edit pipeline, undo and the JSON shared with save and export.
+TEST(OwnerRemarksTools, OWN31ObjectPropertiesAreUndoableAndSurviveJson) {
+    ToolsFixture f;f.Append(plot::Annotation::Kind::Arrow);const auto depth=f.undo->GetUndoDepth();
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Annotation;edit.offset=0;edit.annotation=f.Spec().annotations[0];
+    edit.annotation.color={.9f,.1f,.1f,1};edit.annotation.widthPt=3;edit.annotation.head=plot::Annotation::Head::Filled;
+    edit.annotation.pageRelative=true;edit.annotation.x=.2;edit.annotation.y=.3;edit.annotation.x2=.6;edit.annotation.y2=.7;f.Edit(edit);
+    const auto changed=f.Spec().annotations[0];EXPECT_EQ(f.undo->GetUndoDepth(),depth+1);
+    EXPECT_EQ(plot::DecodeAnnotation(plot::EncodeAnnotation(changed)),changed);
+    EXPECT_TRUE(plot::DecodeAnnotation(plot::EncodeAnnotation(changed)).pageRelative);
+    // Projects saved before head / page existed decode to the old look.
+    const auto legacy=plot::DecodeAnnotation(nlohmann::json::parse(R"([1,2,"",false,{"kind":2,"x2":3,"y2":4,"width":1.5,"color":[0,0,0,-1]}])"));
+    EXPECT_EQ(legacy.head,plot::Annotation::Head::Open);EXPECT_FALSE(legacy.pageRelative);
+    EXPECT_ANY_THROW(plot::DecodeAnnotation(nlohmann::json::parse(R"([1,2,"",false,{"kind":2,"x2":3,"y2":4,"width":1.5,"color":[0,0,0,-1],"head":7}])")));
+    ASSERT_TRUE(f.undo->Undo());EXPECT_FALSE(f.Spec().annotations[0].pageRelative);EXPECT_EQ(f.Spec().annotations[0].head,plot::Annotation::Head::Open);
+}

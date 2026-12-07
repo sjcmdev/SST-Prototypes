@@ -88,9 +88,9 @@ namespace SST
 		return {};
 #else
 		return MakePythonUnavailableError(
-			"Embedded Python runtime is not available in this build.",
+			"Built without embedded Python (DS_PYTHON_CAPI_AVAILABLE=0): no .venv/python runtime was found when project files were generated.",
 			"Build-time flag DS_PYTHON_CAPI_AVAILABLE is 0.",
-			"Prepare install/app/python runtime and regenerate project files to enable Python embedding.",
+			"Run scripts\\Windows\\Setup.bat, regenerate the project files, and rebuild.",
 			"python.embed.unavailable");
 #endif
 	}

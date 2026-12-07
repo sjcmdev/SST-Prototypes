@@ -233,7 +233,7 @@ namespace SST::Prototypes::PlotLab
             return nanobind::cast<std::map<std::string,double>>(nanobind::module_::import_("sst_plotlab.formula_script").attr("run_typed")(script,inputs));
 #else
             (void)script; (void)data;
-            throw std::runtime_error("Embedded Python is unavailable");
+            throw std::runtime_error("Built without embedded Python (DS_PYTHON_CAPI_AVAILABLE=0): run scripts\\Windows\\Setup.bat, regenerate, rebuild");
             return std::map<std::string,double>{};
 #endif
         });
@@ -836,7 +836,7 @@ namespace SST::Prototypes::PlotLab
                 std::erase_if(f.scriptBindings,[&](const auto& binding){return std::find(f.scriptInputs.begin(),f.scriptInputs.end(),binding.first)==f.scriptInputs.end();});
                 for(auto& id:f.scriptInputs)if(const auto binding=f.scriptBindings.find(id);binding!=f.scriptBindings.end())id=binding->second;
 #else
-                throw std::invalid_argument("Embedded Python is unavailable");
+                throw std::invalid_argument("Built without embedded Python (DS_PYTHON_CAPI_AVAILABLE=0): run scripts\\Windows\\Setup.bat, regenerate, rebuild");
 #endif
             } else f.scriptBindings.clear();
         }
