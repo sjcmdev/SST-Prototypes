@@ -9,6 +9,9 @@
 #include <sst/ui/Plot/CurvePick.hpp>
 #include <sst/ui/Plot/Editor.hpp>
 #include <sst/ui/Plot/Axis.hpp>
+#include <sst/ui/Plot/AxisJson.hpp>
+#include <sst/ui/Plot/PlotTools.hpp>
+#include <nlohmann/json.hpp>
 
 using namespace SST;
 using namespace SST::Prototypes::PlotLab;
@@ -441,4 +444,91 @@ TEST(OwnerRemarks, OWN15InlineAnnotationEditKeepsPositionAndRejectsStaleIndex) {
     ASSERT_TRUE(edit.has_value());EXPECT_EQ(edit->kind,sst::ui::plot::PlotEditKind::Annotation);
     EXPECT_EQ(edit->offset,0);EXPECT_EQ(edit->annotation.text,"Fit parameters");EXPECT_DOUBLE_EQ(edit->annotation.x,.1);
     target.index=3;EXPECT_FALSE(sst::ui::plot::InlineTextEdit(spec,target,"x").has_value());
+}
+
+// OWN-14: Tools toolbar maths and graphic objects (Tools toolbar view changes are one undoable Rescale edit).
+namespace {
+struct ToolsFixture {
+    Ref<UndoStack> undo=CreateRef<UndoStack>();Document doc{CreateRef<CommandRegistry>(),undo,CreateRef<EventBus>()};
+    pl::Id graph=0,layer=0;
+    ToolsFixture() {
+        pl::Table table;table.names={"X","Y"};table.columns.resize(2);
+        table.columns[0].role=pl::Role::X;table.columns[1].role=pl::Role::Y;
+        for(auto& column:table.columns)column.values()=std::vector<double>{1,2,3};
+        doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Tools",table));
+        const auto sheet=doc.project->children(doc.project->children(doc.project->root()).front()).front();const auto columns=doc.project->children(sheet);
+        graph=doc.PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line,0,columns[0]);layer=pl::activeLayer(*doc.project,graph);
+    }
+    const plot::PlotSpec& Spec() {return std::get<pl::Layer>(doc.project->object(layer).data).spec;}
+    void Edit(const plot::PlotEdit& edit) {doc.Execute(pl::editPlot(*doc.project,layer,edit));}
+    void Append(plot::Annotation::Kind kind,const std::string& text="") {
+        plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Annotation;edit.annotationAppend=true;
+        edit.annotation.kind=kind;edit.annotation.text=text;edit.annotation.x=1;edit.annotation.y=2;edit.annotation.x2=2.5;edit.annotation.y2=5;Edit(edit);
+    }
+};
+}
+TEST(OwnerRemarksTools, OWN14ZoomBoxSetsRangesAsOneUndoableViewChange) {
+    ToolsFixture f;const auto depth=f.undo->GetUndoDepth();
+    const auto box=plot::ZoomBoxBounds(2.5,5,1.5,3);ASSERT_TRUE(box.has_value());
+    EXPECT_DOUBLE_EQ(box->minX,1.5);EXPECT_DOUBLE_EQ(box->maxX,2.5);EXPECT_DOUBLE_EQ(box->minY,3);EXPECT_DOUBLE_EQ(box->maxY,5);
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Rescale;edit.bounds=*box;f.Edit(edit);
+    ASSERT_TRUE(f.Spec().x.range.has_value());
+    EXPECT_DOUBLE_EQ((*f.Spec().x.range)[0],1.5);EXPECT_DOUBLE_EQ((*f.Spec().x.range)[1],2.5);EXPECT_DOUBLE_EQ((*f.Spec().y.range)[0],3);EXPECT_DOUBLE_EQ((*f.Spec().y.range)[1],5);
+    EXPECT_EQ(f.undo->GetUndoDepth(),depth+1);
+    ASSERT_TRUE(f.undo->Undo());EXPECT_EQ(f.undo->GetUndoDepth(),depth);
+    EXPECT_FALSE(plot::ZoomBoxBounds(1,1,1,2).has_value());
+}
+TEST(OwnerRemarksTools, OWN14ZoomOutWidensViewAroundCentreOnLinearAndLogAxes) {
+    plot::PlotSpec spec;const plot::Bounds view{2,4,10,1000};
+    auto linear=plot::ZoomedBounds(view,spec.x,spec.y,2);ASSERT_TRUE(linear.has_value());
+    EXPECT_DOUBLE_EQ(linear->minX,1);EXPECT_DOUBLE_EQ(linear->maxX,5);
+    spec.y.scale=plot::AxisScale::Log10;
+    auto logarithmic=plot::ZoomedBounds(view,spec.x,spec.y,2);ASSERT_TRUE(logarithmic.has_value());
+    EXPECT_NEAR(logarithmic->minY,1,1e-9);EXPECT_NEAR(logarithmic->maxY,10000,1e-6); // Decades double, not the linear span.
+}
+TEST(OwnerRemarksTools, OWN14PanShiftsBothRangesByViewFractions) {
+    plot::PlotSpec spec;const plot::Bounds view{0,10,0,100};
+    auto moved=plot::ZoomedBounds(view,spec.x,spec.y,1,.25,-.5);ASSERT_TRUE(moved.has_value());
+    EXPECT_DOUBLE_EQ(moved->minX,2.5);EXPECT_DOUBLE_EQ(moved->maxX,12.5);EXPECT_DOUBLE_EQ(moved->minY,-50);EXPECT_DOUBLE_EQ(moved->maxY,50);
+    ToolsFixture f;plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Rescale;edit.bounds=*moved;const auto depth=f.undo->GetUndoDepth();f.Edit(edit);
+    EXPECT_DOUBLE_EQ((*f.Spec().x.range)[0],2.5);EXPECT_EQ(f.undo->GetUndoDepth(),depth+1);
+}
+TEST(OwnerRemarksTools, OWN14ScreenReaderMapsPixelsToDataOnLinearAndLogAxes) {
+    plot::AxisSpec linear,logarithmic;logarithmic.scale=plot::AxisScale::Log10;
+    EXPECT_DOUBLE_EQ(plot::PixelToData(linear,0,10,150,100,200),5);
+    EXPECT_NEAR(plot::PixelToData(logarithmic,1,1000,150,100,200),std::pow(10,1.5),1e-9);   // Mid-pixel is the geometric mean.
+    EXPECT_NEAR(plot::PixelToData(logarithmic,1,1000,200,100,200),1000,1e-9);
+    EXPECT_NEAR(plot::PixelToData(linear,0,10,100,200,100),10,1e-12);                       // Reversed pixel order (inverted axis).
+}
+TEST(OwnerRemarksTools, OWN14TextLineArrowRectangleCreateAndEachUndoes) {
+    ToolsFixture f;const auto depth=f.undo->GetUndoDepth();
+    f.Append(plot::Annotation::Kind::Text,"Note");f.Append(plot::Annotation::Kind::Line);f.Append(plot::Annotation::Kind::Arrow);f.Append(plot::Annotation::Kind::Rectangle);
+    ASSERT_EQ(f.Spec().annotations.size(),4u);EXPECT_EQ(f.undo->GetUndoDepth(),depth+4);
+    EXPECT_EQ(f.Spec().annotations[2].kind,plot::Annotation::Kind::Arrow);EXPECT_DOUBLE_EQ(f.Spec().annotations[3].x2,2.5);
+    for(std::size_t n=4;n-->0;){ASSERT_TRUE(f.undo->Undo());EXPECT_EQ(f.Spec().annotations.size(),n);}
+}
+TEST(OwnerRemarksTools, OWN14MoveAndDeleteGraphicObjectAreUndoable) {
+    ToolsFixture f;f.Append(plot::Annotation::Kind::Line);const auto depth=f.undo->GetUndoDepth();
+    plot::PlotEdit move;move.kind=plot::PlotEditKind::Annotation;move.offset=0;move.annotation=f.Spec().annotations[0];move.annotation.x+=1;move.annotation.x2+=1;f.Edit(move);
+    EXPECT_DOUBLE_EQ(f.Spec().annotations[0].x,2);EXPECT_DOUBLE_EQ(f.Spec().annotations[0].x2,3.5);
+    plot::PlotEdit remove;remove.kind=plot::PlotEditKind::Annotation;remove.annotationRemove=true;remove.offset=0;f.Edit(remove);
+    EXPECT_TRUE(f.Spec().annotations.empty());EXPECT_EQ(f.undo->GetUndoDepth(),depth+2);
+    ASSERT_TRUE(f.undo->Undo());ASSERT_EQ(f.Spec().annotations.size(),1u);ASSERT_TRUE(f.undo->Undo());EXPECT_DOUBLE_EQ(f.Spec().annotations[0].x,1);
+    remove.offset=5;EXPECT_ANY_THROW(f.Edit(remove));
+}
+TEST(OwnerRemarksTools, OWN14FreshTextToolCommitsOnlyNonEmptyText) {
+    sst::ui::plot::PlotSpec spec;spec.annotations={{.1,.8,"Fit",true}};
+    sst::ui::plot::InlineTextTarget target;target.annotation=true;target.fresh=true;target.index=1;target.note.x=2;target.note.y=3;
+    EXPECT_FALSE(sst::ui::plot::InlineTextEdit(spec,target,"").has_value()); // Esc / empty: no annotation is left behind.
+    const auto edit=sst::ui::plot::InlineTextEdit(spec,target,"Peak");
+    ASSERT_TRUE(edit.has_value());EXPECT_TRUE(edit->annotationAppend);EXPECT_EQ(edit->annotation.text,"Peak");EXPECT_DOUBLE_EQ(edit->annotation.x,2);
+}
+TEST(OwnerRemarksTools, OWN14ShapeJsonKeepsTextFormAndRoundTripsShapes) {
+    plot::Annotation text{.1,.8,"Fit",true};
+    EXPECT_EQ(plot::EncodeAnnotation(text).dump(),R"([0.1,0.8,"Fit",true])"); // Old files and old readers keep working.
+    plot::Annotation oldPositionOnly{1,2,"a"};EXPECT_EQ(plot::EncodeAnnotation(oldPositionOnly).size(),3u);
+    plot::Annotation arrow;arrow.kind=plot::Annotation::Kind::Arrow;arrow.x=1;arrow.y=2;arrow.x2=3;arrow.y2=4;arrow.widthPt=2;arrow.color={1,0,0,1};
+    EXPECT_EQ(plot::DecodeAnnotation(plot::EncodeAnnotation(arrow)),arrow);
+    EXPECT_EQ(plot::DecodeAnnotation(nlohmann::json::parse(R"([0.1,0.8,"Fit",true])")),text);
+    EXPECT_ANY_THROW(plot::DecodeAnnotation(nlohmann::json::parse(R"([1,2,"",false,{"kind":9,"x2":1,"y2":1,"width":1,"color":[0,0,0,1]}])")));
 }

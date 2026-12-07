@@ -307,7 +307,7 @@ namespace SST::Prototypes::PlotLab
         projectSessionRestored = false;
         for(const auto& [id,object]:project->objects())if(const auto* layer=std::get_if<pl::Layer>(&object->data)) {
             const auto& reader=layer->view.reader;
-            if(reader.enabled || reader.Points()[0] || reader.Points()[1]) {
+            if(reader.enabled || reader.tool!=plot::PlotTool::Pointer || reader.Points()[0] || reader.Points()[1]) {
                 graphViews.emplace(id,layer->view);
                 if(!readerSourceLayer || reader.enabled)readerSourceLayer=id;
             }
@@ -729,13 +729,18 @@ namespace SST::Prototypes::PlotLab
     }
 
     void Document::EndReader() {
-        for(auto& [id,view]:graphViews)view.reader.enabled=false;
+        for(auto& [id,view]:graphViews){view.reader.enabled=false;view.reader.tool=plot::PlotTool::Pointer;}
+    }
+    void Document::SetTool(pl::Id layer,plot::PlotTool tool) {
+        const auto& source=std::get<pl::Layer>(project->object(layer).data);
+        EndReader();
+        graphViews.try_emplace(layer,source.view).first->second.reader.tool=tool;readerSourceLayer=layer;
     }
     pl::Id Document::ReaderLayer(pl::Id graph) const {
         const auto valid=[&](pl::Id id) {return project->objects().contains(id) && graphViews.contains(id) &&
             std::holds_alternative<pl::Layer>(project->object(id).data) && (!graph || project->object(id).parent==graph);};
         if(valid(readerSourceLayer))return readerSourceLayer;
-        for(const auto& [id,view]:graphViews)if(valid(id) && (view.reader.enabled || view.reader.Points()[0] || view.reader.Points()[1]))return id;
+        for(const auto& [id,view]:graphViews)if(valid(id) && (view.reader.enabled || view.reader.tool!=plot::PlotTool::Pointer || view.reader.Points()[0] || view.reader.Points()[1]))return id;
         return 0;
     }
     void Document::ReaderMode(pl::Id layer,bool enabled,int cursor,bool linkedX) {

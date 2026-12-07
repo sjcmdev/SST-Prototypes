@@ -28,6 +28,7 @@
 #include <implot_internal.h>
 #include <misc/cpp/imgui_stdlib.h>
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
+#include <sst/ui/Plot/PlotTools.hpp>
 #include <sst/ui/Plot/UiStyle.hpp>
 #include <sst/ui/Plot/AxisGeometry.hpp>
 #include <sst/ui/Plot/SceneRenderer.hpp>
@@ -85,6 +86,8 @@ namespace SST::Prototypes::PlotLab
             {"add_sheet", "Add Sheet", "Worksheet"}, {"sort_sheet", "Sort Worksheet...", "Worksheet"}, {"statistics", "Statistics...", "Worksheet"},
             {"contents", "Layer Contents...", "Graph"}, {"details", "Plot Details...", "Graph", "F2"}, {"axes", "Axes...", "Graph"},
             {"legend", "Legend...", "Graph"}, {"rescale", "Rescale", "Graph", "Ctrl+R"},
+            {"tool_zoom", "Zoom In (rectangle)", "Graph"}, {"zoom_out", "Zoom Out", "Graph", "Ctrl+Minus"}, {"tool_pan", "Pan (Scroll)", "Graph"}, {"tool_screen", "Screen Reader", "Graph"},
+            {"tool_text", "Text Tool", "Graph"}, {"tool_line", "Line Tool", "Graph"}, {"tool_arrow", "Arrow Tool", "Graph"}, {"tool_rect", "Rectangle Tool", "Graph"},
             {"new_folder", "New Folder", "Project"}, {"new_book", "New Workbook", "Project"}, {"new_graph", "New Graph...", "Project"},
             {"new_note", "New Note", "Project"}, {"enter_subproject", "Enter subproject", "Project"}, {"leave_subproject", "Show whole project", "Project"},
             {"tags", "Tags...", "Project"}, {"rename", "Rename", "Project", "F2"}, {"delete_object", "Delete...", "Project"}, {"activate", "Show / Activate", "Project", "Enter"},
@@ -600,6 +603,11 @@ namespace SST::Prototypes::PlotLab
         if(action.starts_with("set_"))return !p.selectedColumns().empty();
         if(action=="reader" || action=="add_range")return Exists(p,state->selected,4);
         if(action=="reader_end")return true;
+        if(action.starts_with("tool_") || action=="zoom_out")return Exists(p,state->selected,4);
+        if(action=="clear" && !contentsFocused && Exists(p,state->selected,4)) {
+            const auto editor=state->plotEditors.find(pl::activeLayer(p,state->selected));
+            if(editor!=state->plotEditors.end() && editor->second.shapeSelected)return true;
+        }
         if(action=="enter_subproject")return Exists(p,state->selected,0);
         if(action=="leave_subproject")return pl::enteredFolder(p)!=p.root();
         for(const auto& type:plot::PlotTypeCommands)if(action==type.action)return PlotTypeDisabledReason(type.kind)==nullptr;
@@ -682,18 +690,27 @@ namespace SST::Prototypes::PlotLab
     void WorkspacePanel::ToolsToolbar() {
         // OWN-14: one button per existing command; the active tool is the shared Data Reader state of the active layer.
         windows.Render("Tools",toolsToolbarOpen,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse,[&] {
-            auto& p=*state->document->project;bool reader=false;
+            auto& p=*state->document->project;bool reader=false;plot::PlotTool active=plot::PlotTool::Pointer;
             if(Exists(p,state->selected,4)) {
                 const auto layer=state->document->ReaderLayer(state->selected)?state->document->ReaderLayer(state->selected):pl::activeLayer(p,state->selected);
                 const auto view=state->views.find(layer);
-                reader=view!=state->views.end()?view->second.reader.enabled:std::get<pl::Layer>(p.object(layer).data).view.reader.enabled;
+                const auto& state_=view!=state->views.end()?view->second.reader:std::get<pl::Layer>(p.object(layer).data).view.reader;
+                reader=state_.enabled;active=state_.tool;
             }
             struct Tool {const char* action;const char* icon;const char* tip;bool active;};
             const Tool tools[]={
-                {"reader_end",ICON_FA_ARROW_POINTER,"Pointer",!reader},
+                {"reader_end",ICON_FA_ARROW_POINTER,"Pointer",!reader && active==plot::PlotTool::Pointer},
+                {"tool_screen",ICON_FA_LOCATION_CROSSHAIRS,"Screen Reader",active==plot::PlotTool::ScreenReader},
                 {"reader",ICON_FA_CROSSHAIRS,"Data Reader",reader},
                 {"add_range",ICON_FA_ARROWS_LEFT_RIGHT,"Region selector (X range)",false},
-                {"rescale",ICON_FA_EXPAND,"Rescale",false}};
+                {"tool_zoom",ICON_FA_MAGNIFYING_GLASS_PLUS,"Zoom In (drag a rectangle)",active==plot::PlotTool::Zoom},
+                {"zoom_out",ICON_FA_MAGNIFYING_GLASS_MINUS,"Zoom Out",false},
+                {"tool_pan",ICON_FA_HAND,"Pan (Scroll)",active==plot::PlotTool::Pan},
+                {"rescale",ICON_FA_EXPAND,"Rescale",false},
+                {"tool_text",ICON_FA_FONT,"Text",active==plot::PlotTool::Text},
+                {"tool_line",ICON_FA_SLASH,"Line",active==plot::PlotTool::Line},
+                {"tool_arrow",ICON_FA_ARROW_RIGHT_LONG,"Arrow",active==plot::PlotTool::Arrow},
+                {"tool_rect",ICON_FA_VECTOR_SQUARE,"Rectangle",active==plot::PlotTool::Rectangle}};
             const ImVec2 size{ImGui::GetFrameHeight()*1.3f,ImGui::GetFrameHeight()*1.3f};
             for(const auto& tool:tools) {
                 ImGui::PushID(tool.action);const bool enabled=ActionEnabled(tool.action);
@@ -836,6 +853,23 @@ namespace SST::Prototypes::PlotLab
         if(action=="clear" && contentsFocused){remove=*contentsSelection.begin();removeColumns={contentsSelection.begin(),contentsSelection.end()};return;}
         const auto sheet = CurrentSheet();
         const auto graph = Exists(p, state->selected, 4) ? state->selected : 0;
+        if(action=="clear" && graph) { // OWN-14: Delete removes the selected graphic object of the active layer.
+            const auto layer=pl::activeLayer(p,graph);auto& editor=state->plotEditors[layer];
+            if(editor.shapeSelected){plot::RemoveSelectedShape(std::get<pl::Layer>(p.object(layer).data).spec,editor);return;}
+        }
+        if(action.starts_with("tool_")) {
+            static const std::pair<const char*,plot::PlotTool> tools[]={{"tool_zoom",plot::PlotTool::Zoom},{"tool_pan",plot::PlotTool::Pan},{"tool_screen",plot::PlotTool::ScreenReader},
+                {"tool_text",plot::PlotTool::Text},{"tool_line",plot::PlotTool::Line},{"tool_arrow",plot::PlotTool::Arrow},{"tool_rect",plot::PlotTool::Rectangle}};
+            for(const auto& [name,tool]:tools)if(action==name)doc.SetTool(doc.ReaderLayer(graph)?doc.ReaderLayer(graph):pl::activeLayer(p,graph),tool);
+            return;
+        }
+        if(action=="zoom_out") {
+            const auto layer=pl::activeLayer(p,graph);const auto view=state->views.find(layer);
+            const auto& spec=std::get<pl::Layer>(p.object(layer).data).spec;
+            const auto viewport=view!=state->views.end()&&view->second.viewport?view->second.viewport:std::get<pl::Layer>(p.object(layer).data).view.viewport;
+            if(viewport)if(const auto bounds=plot::ZoomedBounds(*viewport,spec.x,spec.y,2)){plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Rescale;edit.bounds=*bounds;state->plotEditors[layer].pending.push_back(std::move(edit));}
+            return;
+        }
         const auto type=std::find_if(std::begin(plot::PlotTypeCommands),std::end(plot::PlotTypeCommands),[&](const auto& type){return action==type.action;});
         if(type!=std::end(plot::PlotTypeCommands)) {
             if(sheet)PlotSelection(sheet,type->kind);
@@ -2353,6 +2387,8 @@ namespace SST::Prototypes::PlotLab
             auto colorbars=pl::groupColorbarOverlays(p,layer);
             const auto readerLayer=doc.ReaderLayer(id);
             editor.pointReaderActive=readerLayer && state->views.at(readerLayer).reader.enabled;
+            editor.tool=readerLayer==layer?state->views.at(readerLayer).reader.tool:plot::PlotTool::Pointer;
+            editor.endTool=[doc=state->document]{doc->EndReader();};
             editor.pointPickFilter=[&](std::size_t entry,std::size_t row) {
                 if(entry<fillEntryCount || entry-fillEntryCount>=entryPlots.size())return false;
                 const auto& curve=std::get<pl::Plot>(p.object(entryPlots[entry-fillEntryCount]).data);
