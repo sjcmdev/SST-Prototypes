@@ -40,7 +40,8 @@ TEST(CapLabAutoCV, RefusesMissingGeometryPermittivityUnitsAndBadThresholds) {
 TEST(CapLabAutoCV, SignCapacitanceSpanAndDuplicateGuards) {
     auto context=Context();auto o=CVFixture::Settings();auto m=CVFixture::Measurement();auto v=*m.columns[0];v[4]=v[3];Replace(m,0,v);
     EXPECT_EQ(SuggestCVRange(m,o,context).status,CVProposalStatus::NeedsInput);
-    m=CVFixture::Measurement();auto c=*m.columns[1];c[7]=0;Replace(m,1,c);EXPECT_EQ(SuggestCVRange(m,o,context).status,CVProposalStatus::NeedsInput);
+    m=CVFixture::Measurement();auto c=*m.columns[1];c[7]=0;Replace(m,1,c);{const auto p=SuggestCVRange(m,o,context);EXPECT_EQ(p.status,CVProposalStatus::Ready);  // C <= 0 is excluded automatically and reported
+        bool flagged=false;for(const auto& r:p.reasons)flagged|=r.find("nonpositive_C")!=std::string::npos;EXPECT_TRUE(flagged);}
     o.excluded_row_ids={m.rowIds->at(7)};EXPECT_EQ(SuggestCVRange(m,o,context).status,CVProposalStatus::Ready);
     o=CVFixture::Settings();m=CVFixture::Measurement();c=*m.columns[1];std::reverse(c.begin(),c.end());Replace(m,1,c);EXPECT_EQ(SuggestCVRange(m,o,context).status,CVProposalStatus::NeedsInput);
     m=CVFixture::Measurement(5);EXPECT_EQ(SuggestCVRange(m,o,context).status,CVProposalStatus::NeedsInput);

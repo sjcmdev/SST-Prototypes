@@ -60,8 +60,8 @@ void CapLabPrototypePanel::RenderImport() {
     bool comma = state->decimal == ',';
     if (sst::ui::widgets::Checkbox("Decimal comma (semicolon/whitespace columns)", &comma)) state->decimal = comma ? ',' : '.';
     static int profile = 0;
-    const char *profiles[] = {"Automatic (file extension)", "Lab AS Cp/Rp (mapped)", "Converted AS C/G", "ProPho DL/CV", "Lab CV", "Lab DLCP raw", "Lab IS Z", "Lab IS C/G", "Lab IS Cp/Rp", "SCAPS .cf", "SCAPS .cv", "ProPho manifest / project"};
-    const char *keys[] = {"auto", "lab_as_cp_rp", "converted_as_c_g", "propho_dl", "lab_cv", "lab_dlcp_raw", "lab_is_z", "lab_is_c_g", "lab_is_cp_rp", "scaps_cf", "scaps_cv", "propho_json"};
+    const char *profiles[] = {"Automatic (file extension)", "Lab AS Cp/Rp (mapped)", "Converted AS C/G", "ProPho DL/CV", "Lab CV", "Lab DLCP raw", "Lab IS Z", "Lab IS C/G", "Lab IS Cp/Rp", "SCAPS .cf", "SCAPS .cv", "ProPho manifest / project", "Lab CV program (.dat: area, T, f in header)"};
+    const char *keys[] = {"auto", "lab_as_cp_rp", "converted_as_c_g", "propho_dl", "lab_cv", "lab_dlcp_raw", "lab_is_z", "lab_is_c_g", "lab_is_cp_rp", "scaps_cf", "scaps_cv", "propho_json", "lab_cv_dat"};
     if (state->preview && !state->importOptions.empty()) {
         const auto importedProfile=state->importOptions.profile.value_or("");
         for (int i=0;i<IM_ARRAYSIZE(keys);++i) if (importedProfile==keys[i]) profile=i;

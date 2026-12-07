@@ -18,6 +18,10 @@ def preview_data(text, source, decimal, cancelled=lambda: False, progress=lambda
         raise RuntimeError('Import cancelled')
     if provenance_only:
         return _source_provenance(text, source, '')
+    if not options:
+        import sst_caplab  # the lab C-V program table is recognised without an explicit profile
+        if sst_caplab.looks_like_lab_cv_dat(text.lstrip('\ufeff')):
+            options = dict(profile='auto')
     if options:
         return import_preview(text, source, decimal, options, cancelled, progress, source_observer)
     return parse_lab_as(text, source, decimal, cancelled, progress)

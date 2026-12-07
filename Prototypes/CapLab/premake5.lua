@@ -172,6 +172,10 @@ project "CapLabTests"
     files {
         _SST_ROOT .. "/Prototypes/CapLab/src/CapLabCommands.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabCV.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabAdmittance.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabASPeaks.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabDLCP.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabWalter.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabSchematicEditor.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabProjectPanel.cpp",
@@ -180,6 +184,7 @@ project "CapLabTests"
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabWalterPanel.cpp",
 
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabISPanel.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/IO/LabCvDat.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/IO/PrototypeWorkflow.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp"
     }

@@ -71,7 +71,8 @@ def test_analysis_uses_one_spectrum_call_and_no_scalar_or_json_integral(monkeypa
     monkeypatch.setattr(kernel, 'walter_point', unexpected)
     monkeypatch.setattr(kernel, 'walter_integral', unexpected)
     assert analyze(sweep(), options())['status'] == 'valid'
-    assert calls == [3]
+    # since capauto1 the analysis runs wholly in C++ (typed spectrum, no Python kernel hop at all)
+    assert calls == []
     with pytest.raises(ValueError):
         original(np.ones(3), np.ones(2), 250., 8e7, .8, 0., 2e-6, False, [-1e6, 1e6], None)
 

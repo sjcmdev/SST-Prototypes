@@ -6,6 +6,8 @@
 #include "Core/IO/TextFileIO.hpp"
 #include "IO/ImportScript.hpp"
 #include "../tests/CVFixture.hpp"
+#include "../tests/ASFixture.hpp"
+#include "Domain/CapLabAnalysis.hpp"
 #include "Core/ScientificRuntime/Python/PythonGilScope.hpp"
 #if DS_PYTHON_CAPI_AVAILABLE
 #include <Python.h>
@@ -80,6 +82,48 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         GuiTests::RunOnMainThread(ctx,[&]{IM_CHECK(!state->commands->Execute(CommandID{"caplab.accept_analysis"}));});
         IM_CHECK(state->Document().project.analyses.empty());ctx->ItemClick("**/Discard preview");ctx->Yield(2);IM_CHECK(!state->analysisDraft);
         Capture(ctx,"AUTO-CV-03-stale-discard");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    auto findAS=[&app]{Ref<CapLabPrototypePanel> found;for(auto& entry:app.GetEditorLayer().PanelsForTesting())if(auto p=std::dynamic_pointer_cast<CapLabPrototypePanel>(entry.panel);p && p->GetTitle()=="AS / Arrhenius")found=p;return found;};  // registered with the first menu frame
+    add("AUTO-CV-04_UncertaintyShown",[state,setupCV](ImGuiTestContext* ctx){
+        setupCV(ctx);ctx->ItemClick("**/Propose CV ranges");Wait(ctx,[&]{return state->activeJob==0 && state->cvProposal.has_value();});
+        IM_CHECK_EQ(state->cvProposal->status,CVProposalStatus::Ready);
+        for(const auto& c:state->cvProposal->candidates){IM_CHECK(c.N_standard_error_m3.has_value());IM_CHECK(c.V_b_standard_error_V.has_value());}
+        IM_CHECK_GT(state->cvProposal->candidates.size(),1u);IM_CHECK_GE(state->cvProposal->N_spread_relative,0.);
+        Capture(ctx,"AUTO-CV-04-uncertainty");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("AUTO-AS-01_PeakFilterGaussianPreviewManualRemove",[state,panel,findAS](ImGuiTestContext* ctx){
+        ctx->Yield(2);auto asPanel=findAS();IM_CHECK(asPanel!=nullptr);if(!asPanel)return;
+        auto& doc=state->Document();doc.project=ASFixture::ProjectWithAS();doc.selectedSample=doc.project.samples.front().id;doc.selectedMeasurement=doc.project.measurements.front().id;state->Changed();
+        auto layout=panel->GetState();layout.visible=false;panel->ApplyState(layout);
+        layout=asPanel->GetState();layout.visible=true;layout.dockId=0;layout.x=12;layout.y=32;layout.width=1160;layout.height=680;asPanel->ApplyState(layout);
+        ctx->Yield(6);auto* window=ImGui::FindWindowByName(asPanel->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)return;
+        ctx->SetRef(window->ID);
+        const auto seed=ImHashStr(std::to_string(state->workspace.active).c_str(),0,window->ID);
+        ctx->ItemCheck(ImHashStr("###Gaussian fit of the AS spectrum (components chosen by BIC)",0,seed));
+        auto fitted=[&](int count){return state->activeJob==0 && state->analysisDraft && !state->analysisDraft->analyses.empty() && state->analysisDraft->analyses.back().gaussian_fit
+            && state->analysisDraft->analyses.back().gaussian_fit->components_selected==count;};
+        Wait(ctx,[&]{return fitted(2);});if(ctx->IsError())return;
+        const auto& fit=*state->analysisDraft->analyses.back().gaussian_fit;
+        IM_CHECK(fit.selection=="BIC");IM_CHECK(fit.components.front().ln_frequency_standard_error.has_value());
+        IM_CHECK(std::abs(fit.components[0].frequency_Hz/2e3-1)<.03);IM_CHECK(std::abs(fit.components[1].frequency_Hz/3e5-1)<.03);
+        IM_CHECK(state->Document().project.analyses.empty());  // preview only: nothing accepted, no history
+        Capture(ctx,"AUTO-AS-01-gaussian-preview");
+        ctx->ItemClick("**/Remove component");Wait(ctx,[&]{return fitted(1);});if(ctx->IsError())return;
+        IM_CHECK(state->analysisDraft->analyses.back().gaussian_fit->selection=="manual");
+        Capture(ctx,"AUTO-AS-01-manual-one-component");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("IMP-CVDAT_LabProgramFile",[state](ImGuiTestContext* ctx){
+        state->Start(Operation::New);
+        const Path source{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/lab_cv/cv_100E+3Hz_295K_7_Cell_2.dat"};
+        GuiTests::SetFileDialogAnswers({source});ctx->ItemClick("**/Read import preview...");Wait(ctx,[&]{return state->activeJob==0;});
+        IM_CHECK(state->preview.has_value());if(!state->preview)return;
+        ctx->ItemClick("**/Confirm import");ctx->Yield(5);
+        const auto& project=state->Document().project;IM_CHECK_EQ(project.measurements.size(),1u);if(project.measurements.empty())return;
+        const auto m=AnalysisMeasurement(project,project.measurements.front().id);
+        IM_CHECK(m.metadata.kind=="CVSweep");IM_CHECK(m.metadata.area_m2.has_value() && std::abs(*m.metadata.area_m2-47.5e-6)<1e-12);
+        IM_CHECK(m.metadata.temperature_K.has_value() && std::abs(*m.metadata.temperature_K-295.12)<1e-9);
+        IM_CHECK_EQ(m.columns.size(),4u);IM_CHECK_EQ(m.columns[0]->size(),57u);
+        Capture(ctx,"IMP-CVDAT-imported");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
     add("IMP-45",[state,panel](ImGuiTestContext* ctx){
         const Path source{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/plmrg1-synthetic.caplab.json"};GuiTests::SetFileDialogAnswers({source});ctx->MenuClick("//##MainMenuBar/CapLab/Open project...");
