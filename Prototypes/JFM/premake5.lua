@@ -201,6 +201,7 @@ project "JFMTests"
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMPythonImportBridge.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMPythonImportBridge.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMNativeDat.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMLegacyImport.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/ImportStatusPanel.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMPythonRuntime.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMPythonRuntime.cpp",

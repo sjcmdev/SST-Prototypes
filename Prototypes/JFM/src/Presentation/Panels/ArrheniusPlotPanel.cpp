@@ -3,8 +3,7 @@
 #include "Presentation/Panels/ArrheniusPlotPanel.hpp"
 #include "Presentation/JFMPlotWidgets.hpp"
 
-#include "Core/Platform/PlatformPythonRuntime.hpp"
-#include "Core/Platform/ProcessRunner.hpp"
+#include "Analysis/JFMArrheniusTeFit.hpp"
 
 #include <algorithm>
 #include <array>
@@ -84,22 +83,6 @@ namespace SST::Prototypes::JFM
 				: static_cast<int>(std::distance(points.begin(), found));
 		}
 
-		std::string QuantityToken(JFMArrheniusQuantity quantity)
-		{
-			switch (quantity)
-			{
-			case JFMArrheniusQuantity::A: return "A";
-			case JFMArrheniusQuantity::InvA: return "InvA";
-			case JFMArrheniusQuantity::ALnI0: return "ALnI0";
-			case JFMArrheniusQuantity::LnI0: return "LnI0";
-			case JFMArrheniusQuantity::Rs: return "Rs";
-			case JFMArrheniusQuantity::Rsh: return "Rsh";
-			case JFMArrheniusQuantity::Alpha: return "Alpha";
-			case JFMArrheniusQuantity::Rsh2: return "Rsh2";
-			}
-			return "Linear";
-		}
-
 		std::string FitModeFor(JFMArrheniusQuantity quantity, int model)
 		{
 			if (quantity == JFMArrheniusQuantity::A || quantity == JFMArrheniusQuantity::InvA)
@@ -107,159 +90,6 @@ namespace SST::Prototypes::JFM
 			if (quantity == JFMArrheniusQuantity::ALnI0 || quantity == JFMArrheniusQuantity::LnI0)
 				return "ea_j00";
 			return "linear";
-		}
-
-		Path ResolveArrheniusFitScript()
-		{
-			const std::array<Path, 4> candidates = {
-				Path("python") / "jfm_arrhenius" / "fit_arrhenius.py",
-				Path("Prototypes") / "JFM" / "python" / "jfm_arrhenius" / "fit_arrhenius.py",
-				Path("install") / "app" / "python" / "jfm_arrhenius" / "fit_arrhenius.py",
-				[] {
-					const auto executable = Platform::CurrentExecutablePath();
-					if (!executable)
-						return Path{};
-					return executable->parent_path() / "python" / "jfm_arrhenius" / "fit_arrhenius.py";
-				}()};
-			for (const Path &candidate : candidates)
-				if (!candidate.Empty() && FileSystem::Exists(candidate.Native()))
-					return candidate;
-			return {};
-		}
-
-		bool WriteArrheniusFitInput(
-			const Path &path,
-			const std::vector<JFMArrheniusPoint> &points,
-			int lower,
-			int upper,
-			JFMArrheniusQuantity quantity,
-			int model)
-		{
-			std::ofstream out(path.Native());
-			if (!out)
-				return false;
-			out << std::setprecision(17);
-			out << "mode\t" << FitModeFor(quantity, model) << "\n";
-			out << "quantity\t" << QuantityToken(quantity) << "\n";
-			out << "name\tT\tx\ty\tsigma_y\tA\tA_std\tI0\tI0_std\n";
-			for (int index = lower; index <= upper; ++index)
-			{
-				const JFMArrheniusPoint &point = points[static_cast<std::size_t>(index)];
-				out << point.name << '\t'
-					<< point.temperatureK << '\t'
-					<< point.x << '\t'
-					<< point.y << '\t'
-					<< point.uncertainty.value_or(0.0) << '\t'
-					<< point.a.value_or(0.0) << '\t'
-					<< point.aStd.value_or(0.0) << '\t'
-					<< point.i0.value_or(0.0) << '\t'
-					<< point.i0Std.value_or(0.0) << '\n';
-			}
-			return true;
-		}
-
-		std::vector<double> ParseDoubleList(const std::string &text)
-		{
-			std::vector<double> values;
-			std::stringstream stream(text);
-			std::string token;
-			while (std::getline(stream, token, ','))
-			{
-				try
-				{
-					values.push_back(std::stod(token));
-				}
-				catch (const std::exception &)
-				{
-				}
-			}
-			return values;
-		}
-
-		double ReadDouble(const std::map<std::string, std::string> &values, const char *key, bool *has = nullptr)
-		{
-			const auto found = values.find(key);
-			if (found == values.end() || found->second.empty())
-			{
-				if (has != nullptr)
-					*has = false;
-				return 0.0;
-			}
-			try
-			{
-				const double value = std::stod(found->second);
-				const bool ok = std::isfinite(value);
-				if (has != nullptr)
-					*has = ok;
-				return ok ? value : 0.0;
-			}
-			catch (const std::exception &)
-			{
-				if (has != nullptr)
-					*has = false;
-				return 0.0;
-			}
-		}
-
-		std::optional<std::map<std::string, std::string>> ReadArrheniusFitOutput(const Path &path)
-		{
-			std::ifstream in(path.Native());
-			if (!in)
-				return std::nullopt;
-			std::map<std::string, std::string> values;
-			std::string line;
-			while (std::getline(in, line))
-			{
-				const std::size_t tab = line.find('\t');
-				if (tab == std::string::npos)
-					continue;
-				values[line.substr(0, tab)] = line.substr(tab + 1);
-			}
-			if (values["ok"] != "1")
-				return std::nullopt;
-			return values;
-		}
-
-		std::optional<std::map<std::string, std::string>> RunArrheniusFitScript(
-			const std::vector<JFMArrheniusPoint> &points,
-			int lower,
-			int upper,
-			JFMArrheniusQuantity quantity,
-			int model)
-		{
-			const Path script = ResolveArrheniusFitScript();
-			if (script.Empty())
-				return std::nullopt;
-			std::error_code error;
-			const auto directory = FileSystem::TempDirectoryPath(error) / "jfm-arrhenius";
-			if (error)
-				return std::nullopt;
-			std::filesystem::create_directories(directory, error);
-			if (error)
-				return std::nullopt;
-			const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-			const Path input = Path::FromResolved(directory / ("fit-" + std::to_string(stamp) + ".tsv"));
-			const Path output = Path::FromResolved(directory / ("fit-" + std::to_string(stamp) + ".out"));
-			if (!WriteArrheniusFitInput(input, points, lower, upper, quantity, model))
-				return std::nullopt;
-			const std::array<Platform::ProcessRunOptions, 3> options = {{
-				{Path("python"), {script.Utf8(), input.Utf8(), output.Utf8()}, Path::FromResolved(FileSystem::CurrentPath()), std::chrono::seconds(20)},
-				{Path("py"), {"-3", script.Utf8(), input.Utf8(), output.Utf8()}, Path::FromResolved(FileSystem::CurrentPath()), std::chrono::seconds(20)},
-				{Platform::ResolvePreferredPythonExecutable(), {script.Utf8(), input.Utf8(), output.Utf8()}, Path::FromResolved(FileSystem::CurrentPath()), std::chrono::seconds(20)}}};
-			for (const Platform::ProcessRunOptions &option : options)
-			{
-				const auto result = Platform::RunProcess(option);
-				if (result && result->exitCode == 0)
-				{
-					auto parsed = ReadArrheniusFitOutput(output);
-					std::filesystem::remove(input.Native(), error);
-					std::filesystem::remove(output.Native(), error);
-					return parsed;
-				}
-			}
-			std::filesystem::remove(input.Native(), error);
-			std::filesystem::remove(output.Native(), error);
-			return std::nullopt;
 		}
 
 		std::optional<ArrheniusPlotPanel::FitLine> BuildFit(
@@ -279,21 +109,21 @@ namespace SST::Prototypes::JFM
 				return std::nullopt;
 
 			            if (quantity == JFMArrheniusQuantity::A || quantity == JFMArrheniusQuantity::InvA) {
-                const auto values = RunArrheniusFitScript(points, lower, upper, quantity, model);
-                if (!values) return std::nullopt;
+                const std::vector<JFMArrheniusPoint> window(points.begin() + lower, points.begin() + upper + 1);
+                const auto te = FitModeFor(quantity, model) == "te_ir" ? FitJFMArrheniusTeIr(window, quantity) : FitJFMArrheniusTeScr(window, quantity);
+                if (!te) return std::nullopt;
                 ArrheniusPlotPanel::FitLine fit;
                 fit.model = model; fit.lower = lower; fit.upper = upper;
                 fit.modelName = FitModeFor(quantity, model); fit.name = fit.modelName + " " + std::to_string(fitIndex+1);
-                fit.slope = ReadDouble(*values, "slope"); fit.intercept = ReadDouble(*values, "intercept");
-                fit.slopeStd = ReadDouble(*values, "slope_std", &fit.hasSlopeStd);
-                fit.interceptStd = ReadDouble(*values, "intercept_std", &fit.hasInterceptStd);
-                fit.eaEv = ReadDouble(*values, "E_a", &fit.hasEa); fit.eaStd = ReadDouble(*values, "E_a_std", &fit.hasEaStd);
-                fit.j00 = ReadDouble(*values, "J_00", &fit.hasJ00); fit.j00Std = ReadDouble(*values, "J_00_std", &fit.hasJ00Std);
-                fit.e00 = ReadDouble(*values, "E_00", &fit.hasE00); fit.e00Std = ReadDouble(*values, "E_00_std", &fit.hasE00Std);
-                fit.eStar = ReadDouble(*values, "E_star", &fit.hasEStar); fit.eStarStd = ReadDouble(*values, "E_star_std", &fit.hasEStarStd);
-                fit.tStar = ReadDouble(*values, "T_star", &fit.hasTStar); fit.tStarStd = ReadDouble(*values, "T_star_std", &fit.hasTStarStd);
-                if (const auto x = values->find("fit_x"); x != values->end()) fit.fitX = ParseDoubleList(x->second);
-                if (const auto y = values->find("fit_y"); y != values->end()) fit.fitY = ParseDoubleList(y->second);
+                fit.slope = te->slope; fit.intercept = te->intercept;
+                fit.e00 = te->e00; fit.e00Std = te->e00Std;
+                fit.hasE00 = std::isfinite(fit.e00); fit.hasE00Std = std::isfinite(fit.e00Std);
+                if (te->eStar) {
+                    fit.eStar = *te->eStar; fit.eStarStd = *te->eStarStd; fit.tStar = *te->tStar; fit.tStarStd = *te->tStarStd;
+                    fit.hasEStar = std::isfinite(fit.eStar); fit.hasEStarStd = std::isfinite(fit.eStarStd);
+                    fit.hasTStar = std::isfinite(fit.tStar); fit.hasTStarStd = std::isfinite(fit.tStarStd);
+                }
+                fit.fitX = te->fitX; fit.fitY = te->fitY;
                 return fit;
             }
             std::vector<JFMArrheniusPoint> selected(points.begin()+lower, points.begin()+upper+1);
