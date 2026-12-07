@@ -1,4 +1,5 @@
 #include "Presentation/SunsVocPanel.hpp"
+#include "Core/IO/TextFileIO.hpp"
 #include "Core/Platform/NativeFileDialog.hpp"
 #include <algorithm>
 #include <cmath>
@@ -56,6 +57,15 @@ namespace SST::Prototypes::SunsVocLab {
 			                       {x.data(), y.data(), std::min(x.size(), y.size())}};
 			s.style.color = plt::ScientificColor(color);
 			return s;
+		}
+		// Log-scale threshold slider (labels left); returns true when the value changed.
+		bool thresholdSlider(double &v, const char *tip)
+		{
+			float f = float(std::clamp(v, 1e-3, 10.));
+			if (!ui::SliderFloat("Suns threshold", &f, 1e-3f, 10.f, "%.3f", ImGuiSliderFlags_Logarithmic, tip))
+				return false;
+			v = f;
+			return true;
 		}
 	} // namespace
 	SunsVocPanel::SunsVocPanel(Workflow *s, View v) : EditorWindow(type(v), title(v)), state(s), view(v) {}
@@ -148,7 +158,71 @@ namespace SST::Prototypes::SunsVocLab {
 			changed |= ui::Double(label, &v, speed, format, tip);
 		};
 		drag("Temperature", in.temperature_K, .1f, "%.2f K", "Absolute temperature in K; Ctrl+click for exact typing");
-		log("Jsc at 1 sun (A/cm^2)", in.jsc_A_cm2, -8, 0, "A/cm^2; zero uses the median Jeq/(1-Effective_Suns)");
+		{
+			int src = int(in.isc_source);
+			if (ui::Combo("Isc source", &src, "Auto (typed Jsc or file Jeq)\0Typed Isc\0Fit from file data\0Spectrum x EQE\0",
+			              -1, "How Isc at the reference illumination is obtained; chosen per measurement")) {
+				in.isc_source = IscSource(src);
+				changed = true;
+			}
+			if (in.isc_source == IscSource::Auto)
+				log("Jsc at 1 sun (A/cm^2)", in.jsc_A_cm2, -8, 0,
+				    "A/cm^2; zero uses the median Jeq/(1-Effective_Suns)");
+			if (in.isc_source == IscSource::Manual)
+				log("Isc at 1 sun (A)", in.isc_A, -9, 1, "A; typed short-circuit current at the reference illumination");
+			if (in.isc_source == IscSource::Fit || in.isc_source == IscSource::Spectrum)
+				drag("Illumination level (AM suns)", in.suns_level, .01f, "%.3f",
+				     "Reference illumination in AM suns; Isc scales linearly with it");
+			if (in.isc_source == IscSource::Spectrum) {
+				int sp = int(in.spectrum);
+				if (ui::Combo("Spectrum", &sp, "AM1.5G (1000 W/m^2)\0AM0 (1360.4 W/m^2)\0", -1,
+				              "Reference spectrum in SCAPS format, shared with SST-Physics data")) {
+					in.spectrum = SpectrumKind(sp);
+					changed = true;
+				}
+				if (ImGui::Button("Import EQE file...")) {
+					auto p = OpenFileDialog({"EQE (nm, EQE)", "dat,txt,csv,tsv"});
+					if (p) {
+						std::string text, error;
+						try {
+							if (!TextFileIO::Load(*p, text, error))
+								throw std::runtime_error(error);
+							auto rows = parseEqe(text);
+							in.eqe_nm.clear();
+							in.eqe.clear();
+							for (auto &[nm, q] : rows) {
+								in.eqe_nm.push_back(nm);
+								in.eqe.push_back(q);
+							}
+							in.eqe_name = p->Native().filename().string();
+							eqeError.clear();
+							changed = true;
+						} catch (const std::exception &e) {
+							eqeError = e.what();
+						}
+					}
+				}
+				ImGui::SameLine();
+				if (!eqeError.empty())
+					ImGui::TextWrapped("%s", eqeError.c_str());
+				else if (in.eqe_nm.empty())
+					ImGui::TextDisabled("No EQE loaded (two columns: wavelength [nm], EQE 0-1 or %%)");
+				else
+					ImGui::Text("%s: %zu points, %.0f-%.0f nm", in.eqe_name.c_str(), in.eqe_nm.size(),
+					            in.eqe_nm.front(), in.eqe_nm.back());
+				if (!in.eqe_nm.empty()) {
+					std::vector<double> nm(in.eqe_nm), q(in.eqe);
+					for (auto &v : q)
+						v *= 100;
+					Plot(m.id + "/eqe", {series("EQE (%)##" + m.id, nm, q)}, "Wavelength (nm)", "EQE (%)");
+				}
+			}
+			drag("Ideality A (n)", in.ideality, .005f, "%.3f", "Typed ideality factor A; zero means missing");
+			changed |= ui::Checkbox("Use typed A in the diode model", &in.use_user_ideality,
+			                        "Diode fit keeps A fixed to the typed value and fits J0; fitted n is kept for comparison");
+			changed |= ui::Checkbox("G = Jsc/(q W) from chosen Jsc", &in.generation_from_jsc,
+			                        "Derive G at 1 sun from the chosen Jsc and absorber W instead of typing G");
+		}
 		log("Absorber W (cm)", in.thickness_cm, -8, 0,
 		    "cm; required for recombination rates. Enter measured thickness; zero means missing");
 		log("G at 1 sun (cm^-3 s^-1)", in.generation_cm3_s, 10, 25,
@@ -157,18 +231,25 @@ namespace SST::Prototypes::SunsVocLab {
 		    "cm^2; metadata for the sample; current density already normalized");
 		changed |= ui::Checkbox("Automatic fit range", &in.automatic,
 		                        "Two bisections in ascending Suns: upper tail, then lower endpoint");
+		changed |= ui::Checkbox("All points above Suns threshold", &in.use_threshold,
+		                        "Fit and pseudo J-V use every point with Suns above the threshold; replaces the bisection");
+		if (in.use_threshold) {
+			changed |= thresholdSlider(in.suns_threshold, "Points with Suns <= threshold are rejected");
+			log("Upper range (Suns, 0 = none)", in.upper_suns, -8, 5, "Optional upper Suns bound; zero means none");
+		}
 		log("Maximum chi2 (V^2)", in.chi2_max_V2, -16, 0,
 		    "Residual SSE/(N-2) in V^2, maximum acceptable error (owner chi2_min)");
 		changed |= ui::SliderInt("Drop rightmost points", &in.trim_right, 0, 20,
 		                         "Number of highest-Suns points excluded before upper bisection");
 		changed |= ui::SliderInt("Minimum fit points", &in.min_points, 4, 40,
 		                         "Minimum anchor size for automatic range selection");
-		if (!in.automatic) {
+		if (!in.automatic && !in.use_threshold) {
 			log("Lower range (Suns)", in.lower_suns, -8, 5, "Lower Suns bound; can also drag the orange marker");
 			log("Upper range (Suns)", in.upper_suns, -8, 5, "Upper Suns bound; can also drag the orange marker");
 		}
 		if (ImGui::Button("Auto")) {
 			in.automatic = true;
+			in.use_threshold = false;
 			changed = true;
 		}
 		ImGui::SameLine();
@@ -204,8 +285,8 @@ namespace SST::Prototypes::SunsVocLab {
 		if (!published.result)
 			return;
 		const auto &r = *published.result;
-		value("Lower bound", m.data->suns[r.range.begin], "Suns");
-		value("Upper bound", m.data->suns[r.range.end - 1], "Suns");
+		value("Lower bound", r.suns[r.range.begin], "Suns");
+		value("Upper bound", r.suns[r.range.end - 1], "Suns");
 		value("chi2 = SSE/(N-2)", r.range.chi2_V2, "V^2");
 		value("Ri0 + Rb0", r.recombination.first, "cm^-2 s^-1");
 		value("Standard uncertainty", r.recombination.first_sigma, "cm^-2 s^-1");
@@ -215,8 +296,17 @@ namespace SST::Prototypes::SunsVocLab {
 			ImGui::TextWrapped("%s", r.recombinationReason.c_str());
 		else
 			ImGui::TextWrapped("%s", r.recombination.status.c_str());
-		value("Diode n", r.diode.first);
-		value("Diode J0", r.diode.second, "A/cm^2");
+		value("Diode n (fitted)", r.n_fitted);
+		value("Diode A used", r.diodeUsed.first);
+		value("Diode J0 used", r.diodeUsed.second, "A/cm^2");
+		ImGui::TextWrapped("A source: %s", r.ideality_source.empty() ? "not available" : r.ideality_source.c_str());
+		value("Isc used", r.isc.isc_A, "A");
+		value("Isc uncertainty", r.isc.sigma_A, "A");
+		if (!r.isc.source.empty())
+			ImGui::TextWrapped("Isc source: %s", r.isc.source.c_str());
+		if (!r.isc.reason.empty())
+			ImGui::TextWrapped("%s", r.isc.reason.c_str());
+		value("G used", r.generation_used_cm3_s, "cm^-3 s^-1");
 		value("Jsc used", r.jsc_A_cm2, "A/cm^2");
 		value("Jsc from file Jeq", r.file_jsc_A_cm2, "A/cm^2");
 		value("Jeq RMS difference", r.jeq_rms_A_cm2, "A/cm^2");
@@ -275,8 +365,9 @@ namespace SST::Prototypes::SunsVocLab {
 				auto result = state->results.find(m->id);
 				if (result != state->results.end() && result->second.result) {
 					auto &range = result->second.result->range;
-					double lower = m->inputs.automatic ? m->data->suns[range.begin] : m->inputs.lower_suns,
-					       upper = m->inputs.automatic ? m->data->suns[range.end - 1] : m->inputs.upper_suns;
+					const bool fromResult = m->inputs.automatic || m->inputs.use_threshold;
+					double lower = fromResult ? m->data->suns[range.begin] : m->inputs.lower_suns,
+					       upper = fromResult ? m->data->suns[range.end - 1] : m->inputs.upper_suns;
 					plt::RangeStyle style;
 					style.minimum = m->data->suns.front();
 					style.maximum = m->data->suns.back();
@@ -286,6 +377,7 @@ namespace SST::Prototypes::SunsVocLab {
 					if (action.changed && lower < upper) {
 						auto in = m->inputs;
 						in.automatic = false;
+						in.use_threshold = false; // dragging the markers selects a manual range
 						in.lower_suns = lower;
 						in.upper_suns = upper;
 						state->ChangeInputs(m->id, in, (GetId() << 32) | gesture);
@@ -342,6 +434,7 @@ namespace SST::Prototypes::SunsVocLab {
 		auto result = state->results.find(m.id);
 		auto r = result == state->results.end() ? nullptr : result->second.result;
 		const auto &d = *m.data;
+		const auto &xs = r && r->suns.size() == d.suns.size() ? r->suns : d.suns; // analysed Suns when available
 		if (r && ImGui::Button("Export curve data TSV")) {
 			auto p = SaveFileDialog({"TSV", "tsv"}, "sunsvoc-curves.tsv");
 			if (p) {
@@ -354,19 +447,39 @@ namespace SST::Prototypes::SunsVocLab {
 			ImGui::TextDisabled("STALE - previous fit retained while recomputing");
 		if (ImGui::BeginTabBar("curves")) {
 			if (ImGui::BeginTabItem("Voc / Suns")) {
-				auto data = series("Data##" + m.id, d.suns, d.voltage_V);
+				auto data = series("Data##" + m.id, xs, d.voltage_V);
 				data.kind = plt::SeriesKind::Scatter;
 				std::vector<plt::SeriesEntryView> curves{data};
 				if (r) {
-					curves.push_back(series("Recombination##" + m.id, d.suns, r->fitted_V, 1));
-					curves.push_back(series("Standard diode##" + m.id, d.suns, r->diode_V, 2));
+					curves.push_back(series("Recombination##" + m.id, xs, r->fitted_V, 1));
+					curves.push_back(series("Standard diode##" + m.id, xs, r->diode_V, 2));
 				}
 				Plot(m.id + "/voc", std::move(curves), "Illumination (Suns)", "Voc (V)", true, &m);
 				ImGui::EndTabItem();
 			}
+			if (!d.time_s.empty() && ImGui::BeginTabItem("Voc / t")) {
+				std::vector<size_t> order(d.time_s.size());
+				for (size_t i = 0; i < order.size(); ++i)
+					order[i] = i;
+				std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return d.time_s[a] < d.time_s[b]; });
+				std::vector<double> t, v, st, sv;
+				const double lower = r ? xs[r->range.begin] : 0, upper = r ? xs[r->range.end - 1] : 0;
+				for (size_t i : order) {
+					t.push_back(d.time_s[i]);
+					v.push_back(d.voltage_V[i]);
+					if (r && xs[i] >= lower && xs[i] <= upper) {
+						st.push_back(d.time_s[i]);
+						sv.push_back(d.voltage_V[i]);
+					}
+				}
+				auto sel = series("Fitted points##" + m.id, st, sv, 1);
+				sel.kind = plt::SeriesKind::Scatter;
+				Plot(m.id + "/vt", {series("Voc##" + m.id, t, v), sel}, "Time (s)", "Voc (V)");
+				ImGui::EndTabItem();
+			}
 			if (ImGui::BeginTabItem("Residuals")) {
 				if (r)
-					Plot(m.id + "/residual", {series("Residual##" + m.id, d.suns, r->residual_V)},
+					Plot(m.id + "/residual", {series("Residual##" + m.id, xs, r->residual_V)},
 					     "Illumination (Suns)", "Data - fit (V)", true);
 				ImGui::EndTabItem();
 			}
@@ -390,7 +503,11 @@ namespace SST::Prototypes::SunsVocLab {
 					auto si = std::find_if(state->project->samples.begin(), state->project->samples.end(),
 					                       [&](auto &s) { return s.id == measurement.sample; });
 					int c = int(si - state->project->samples.begin());
-					all.push_back(series(measurement.name + "##" + measurement.id, measurement.data->suns,
+					auto known = state->results.find(measurement.id);
+					const bool analysed = known != state->results.end() && known->second.result &&
+					                      known->second.result->suns.size() == measurement.data->suns.size();
+					all.push_back(series(measurement.name + "##" + measurement.id,
+					                     analysed ? known->second.result->suns : measurement.data->suns,
 					                     measurement.data->voltage_V, c));
 				}
 				Plot("project/overlay", std::move(all), "Illumination (Suns)", "Voc (V)", true);
@@ -405,6 +522,15 @@ namespace SST::Prototypes::SunsVocLab {
 			previewCount = state->preview.size();
 			enabled.assign(previewCount, true);
 			previewIndex = 0;
+			for (auto &item : state->preview) // remembered mapping per import profile
+				if (item.value && item.value->headerless) {
+					auto known = state->profiles.find(profileKey(*item.value));
+					if (known != state->profiles.end())
+						try {
+							*item.value = applyMap(*item.value, known->second);
+						} catch (const std::exception &) {
+						}
+				}
 		}
 		if (state->preview.empty()) {
 			ImGui::TextWrapped("File > Import files or Import folder. No measurements are added until Add selected.");
@@ -436,9 +562,93 @@ namespace SST::Prototypes::SunsVocLab {
 		}
 		if (!item.value)
 			return;
+		if (item.value->headerless) {
+			auto &raw = *item.value;
+			auto map = raw.map;
+			bool remap = false;
+			if (raw.labFormat) {
+				double area = std::isfinite(raw.suggestedArea_cm2) ? raw.suggestedArea_cm2 : 0;
+				if (ui::Double("Area (cm^2)", &area, .001f, "%.4f", "From the file metadata (mm^2 converted); editable"))
+					raw.suggestedArea_cm2 = area;
+				ui::Double("Temperature (K)", &raw.suggestedT_K, .1f, "%.2f",
+				           "From the file metadata; editable. Applied when the measurement is added");
+				raw.applySuggestedT = true;
+				ui::Text("Sample name", &raw.sampleName, 0, "Metadata 'Name'; becomes the sample when added");
+				thresholdSlider(raw.threshold_suns, "Suns threshold for the fit points; becomes the measurement input");
+			} else if (std::isfinite(raw.suggestedT_K))
+				ui::Checkbox(("Use T = " + std::to_string(int(raw.suggestedT_K)) + " K from the file name").c_str(),
+				             &raw.applySuggestedT, "Suggestion only; applied to the measurement when added");
+			ImGui::TextUnformatted("Column roles (remembered per import profile)");
+			for (size_t c = 0; c < raw.columns.size(); ++c) {
+				int role = int(map.roles[c]);
+				std::string label = "Column " + std::to_string(c + 1) + " (first " +
+				                    std::to_string(raw.columns[c].empty() ? 0. : raw.columns[c].front()) + ")";
+				ImGui::PushID(int(c));
+				if (ui::Combo(label.c_str(), &role, "Ignore\0Voc [V]\0Isc [A]\0Jsc [A/cm^2] (needs area)\0Suns\0Time [s]\0", -1,
+				              "Meaning of this column; one column per role")) {
+					for (auto &other : map.roles)
+						if (role != 0 && int(other) == role)
+							other = Role::Ignore;
+					map.roles[c] = Role(role);
+					remap = true;
+				}
+				ImGui::PopID();
+			}
+			if (std::find(map.roles.begin(), map.roles.end(), Role::Jsc) != map.roles.end())
+				remap |= ui::Double("Active area (cm^2)", &map.area_cm2, .01f, "%.4f", "Needed to turn Jsc into Isc");
+			if (remap) {
+				try {
+					*item.value = applyMap(raw, map);
+					importError.clear();
+				} catch (const std::exception &e) {
+					importError = e.what();
+				}
+			}
+			if (!importError.empty())
+				ImGui::TextWrapped("%s", importError.c_str());
+		}
 		const auto &d = *item.value;
 		ImGui::Text("%zu points; columns: %s / %s", d.suns.size(), d.sunsColumn.c_str(), d.voltageColumn.c_str());
-		Plot("preview", {series("Preview", d.suns, d.voltage_V)}, "Illumination (Suns)", "Voc (V)", true);
+		if (d.labFormat) {
+			std::vector<double> selSuns, selV, timeOrdered, timeV, selT, selTV;
+			for (size_t i = 0; i < d.suns.size(); ++i)
+				if (d.suns[i] > d.threshold_suns) {
+					selSuns.push_back(d.suns[i]);
+					selV.push_back(d.voltage_V[i]);
+				}
+			std::vector<size_t> order(d.time_s.size());
+			for (size_t i = 0; i < order.size(); ++i)
+				order[i] = i;
+			std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return d.time_s[a] < d.time_s[b]; });
+			for (size_t i : order) {
+				timeOrdered.push_back(d.time_s[i]);
+				timeV.push_back(d.voltage_V[i]);
+				if (d.suns[i] > d.threshold_suns) {
+					selT.push_back(d.time_s[i]);
+					selTV.push_back(d.voltage_V[i]);
+				}
+			}
+			ImGui::Text("%zu of %zu points above Suns = %.3g", selSuns.size(), d.suns.size(), d.threshold_suns);
+			auto half = ImVec2(0, std::max(200.f, ImGui::GetContentRegionAvail().y * .5f - 4));
+			ImGui::BeginChild("preview-suns", half);
+			auto all = series("All points##preview", d.suns, d.voltage_V);
+			all.kind = plt::SeriesKind::Scatter;
+			auto sel = series("Selected##preview", selSuns, selV, 1);
+			sel.kind = plt::SeriesKind::Scatter;
+			Plot("preview-suns", {all, sel}, "Illumination (Suns)", "Voc (V)", true);
+			ImGui::EndChild();
+			if (!timeOrdered.empty()) {
+				ImGui::BeginChild("preview-time", half);
+				auto allT = series("All points##previewt", timeOrdered, timeV);
+				auto selTs = series("Selected##previewt", selT, selTV, 1);
+				selTs.kind = plt::SeriesKind::Scatter;
+				Plot("preview-time", {allT, selTs}, "Time (s)", "Voc (V)");
+				ImGui::EndChild();
+			}
+			return;
+		}
+		Plot("preview", {series("Preview", d.suns, d.voltage_V)},
+		     d.sunsFromIsc ? "Isc / max Isc (provisional Suns)" : "Illumination (Suns)", "Voc (V)", true);
 	}
 	void SunsVocPanel::Batch()
 	{
@@ -476,15 +686,15 @@ namespace SST::Prototypes::SunsVocLab {
 				vals.fill(NA);
 				if (row.result) {
 					auto &r = *row.result;
-					vals = {r.diode.first,
-					        r.diode.second,
+					vals = {r.diodeUsed.first,
+					        r.diodeUsed.second,
 					        r.recombination.first,
 					        r.recombination.second,
 					        r.pff,
 					        r.efficiency * 100,
 					        r.pmax_W_cm2,
-					        row.data->suns[r.range.begin],
-					        row.data->suns[r.range.end - 1],
+					        r.suns[r.range.begin],
+					        r.suns[r.range.end - 1],
 					        r.range.chi2_V2};
 				}
 				for (double v : vals) {

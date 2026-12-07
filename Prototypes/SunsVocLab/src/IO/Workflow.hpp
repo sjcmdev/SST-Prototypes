@@ -83,6 +83,7 @@ namespace SST::Prototypes::SunsVocLab {
 		std::map<std::string, Published> results;
 		std::vector<ImportPreviewItem<Data>> preview;
 		std::map<std::string, PlotSettings> plots;
+		std::map<std::string, ColumnMap> profiles; // remembered column mapping per import profile ("numeric-3")
 		std::function<std::string()> captureLayout;
 		std::function<void(const std::string &)> restoreLayout;
 

@@ -24,6 +24,7 @@ namespace SST::Prototypes::SunsVocLab {
 		sst::ui::plot::RangeSelectorState rangeState;
 		std::uint64_t gesture = 1;
 		bool wholeSample = false;
+		std::string eqeError, importError;
 		void ProjectTree();
 		void Analysis();
 		void Curves();

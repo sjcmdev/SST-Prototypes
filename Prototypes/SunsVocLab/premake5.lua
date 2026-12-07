@@ -158,6 +158,7 @@ project "SunsVocLabTests"
         _SST_ROOT .. "/Prototypes/SunsVocLab/src/IO/Workflow.cpp",
         _SST_ROOT .. "/Prototypes/SunsVocLab/src/IO/ProjectFiles.cpp",
         _SST_ROOT .. "/Prototypes/SunsVocLab/src/Domain/Analysis.cpp",
+        _SST_ROOT .. "/Prototypes/SunsVocLab/src/Domain/Isc.cpp",
         _SST_ROOT .. "/Prototypes/SunsVocLab/src/Presentation/SunsVocPanel.cpp",
         _SST_ROOT .. "/Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp"
     }
@@ -176,7 +177,7 @@ project "SunsVocLabPython"
     targetprefix ""
     targetdir (_SST_ROOT .. "/build/bin/" .. outputdir .. "/SunsVocLabPython")
     objdir (_SST_ROOT .. "/build/bin-int/" .. outputdir .. "/SunsVocLabPython")
-    files { _SST_ROOT .. "/Prototypes/SunsVocLab/src/IO/**.cpp", _SST_ROOT .. "/Prototypes/SunsVocLab/src/Domain/Analysis.cpp" }
+    files { _SST_ROOT .. "/Prototypes/SunsVocLab/src/IO/**.cpp", _SST_ROOT .. "/Prototypes/SunsVocLab/src/Domain/Analysis.cpp", _SST_ROOT .. "/Prototypes/SunsVocLab/src/Domain/Isc.cpp" }
     includedirs { _SST_ROOT, _SST_ROOT .. "/Core", _SST_ROOT .. "/Prototypes/SunsVocLab/src",
         _SST_ROOT .. "/Vendor/ImGui", _SST_ROOT .. "/Vendor/implot", _SST_ROOT .. "/Vendor/GLFW/include",
         _SST_ROOT .. "/Vendor/GLAD/generated/include", _SST_ROOT .. "/Vendor/spdlog/include",
@@ -202,10 +203,17 @@ project "SunsVocLabPython"
 for _, target in ipairs { "SunsVocLab", "SunsVocLabTests", "SunsVocLabPython" } do
     project(target)
     sst_link_libraries()
+    -- Shared SCAPS-format AM0 / AM1.5G spectra live once in SST-Physics/data/spectra.
+    defines { 'SST_SUNSVOC_SPECTRA_DIR="' .. _SST_ROOT .. '/../SST-Libraries/SST-Physics/data/spectra"' }
+    if target ~= "SunsVocLabPython" then
+        postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/../SST-Libraries/SST-Physics/data/spectra" "%{cfg.targetdir}/spectra"' }
+    end
     buildoptions { "/MP6" }
 end
 project "SunsVocLabTests"
-    defines { 'SUNSVOC_EXAMPLES="' .. _SST_ROOT .. '/Prototypes/SunsVocLab/example-data/R072"' }
+    defines { 'SUNSVOC_EXAMPLES="' .. _SST_ROOT .. '/Prototypes/SunsVocLab/example-data/R072"',
+              'SUNSVOC_LAB2026="' .. _SST_ROOT .. '/Prototypes/SunsVocLab/example-data/lab2026"',
+              'SUNSVOC_LABDAT="' .. _SST_ROOT .. '/Prototypes/SunsVocLab/example-data/labdat"' }
 
 project "SunsVocLab"
     objdir (_SST_ROOT .. "/build/bin-int/" .. outputdir .. "/SunsVocLabApp")

@@ -129,10 +129,19 @@ namespace SST::Prototypes::SunsVocLab {
 		if (request.operation == Operation::Preview) {
 			auto sources = CollectSources(request.paths, true, [](const Path &p) {
 				return p.Native().extension().empty() || p.Native().extension() == ".tsv" ||
-				       p.Native().extension() == ".txt";
+				       p.Native().extension() == ".txt" || p.Native().extension() == ".dat";
 			});
-			preview = PreviewSources<Data>(
-			    ctx, sources, [](const ImportSource &s) -> SST::Result<Data> { return importSinton(s.path.Utf8()); });
+			preview = PreviewSources<Data>(ctx, sources, [](const ImportSource &s) -> SST::Result<Data> {
+				try {
+					if (isLabDat(s.path.Utf8()))
+						return importLabDat(s.path.Utf8());
+					return importSinton(s.path.Utf8());
+				} catch (const AnalysisError &e) {
+					if (e.code != ErrorCode::InvalidFormat)
+						throw;
+					return importNumeric(s.path.Utf8()); // no Sinton headers: headerless numeric table
+				}
+			});
 			return;
 		}
 		if (request.operation == Operation::Open) {
@@ -275,6 +284,7 @@ namespace SST::Prototypes::SunsVocLab {
 		pendingDocumentVersion = documentVersion;
 		if (pending->request.operation == Operation::Save) {
 			pending->file = {*project, captureLayout ? captureLayout() : std::string{}, plots};
+			pending->file.profiles = profiles;
 			for (auto &[id, p] : results)
 				pending->file.results[id] = {p.result, p.error, p.revision != revision};
 		}
@@ -299,6 +309,8 @@ namespace SST::Prototypes::SunsVocLab {
 			if (i < enabled.size() && enabled[i] && preview[i].value) {
 				auto source = preview[i].source.path.Native();
 				std::string sample = Path::FromResolved(source.parent_path().filename()).Utf8();
+				if (preview[i].value->labFormat && !preview[i].value->sampleName.empty())
+					sample = preview[i].value->sampleName;
 				if (sample.empty())
 					sample = "Imported";
 				auto s = std::find_if(next->samples.begin(), next->samples.end(),
@@ -308,8 +320,23 @@ namespace SST::Prototypes::SunsVocLab {
 					s = std::prev(next->samples.end());
 				}
 				std::string id = "m" + std::to_string(next->measurements.size() + 1);
+				Inputs inputs = s->metadata;
+				const Data &raw = *preview[i].value;
+				if (raw.headerless) {
+					profiles[profileKey(raw)] = raw.map;
+					if (std::isfinite(raw.suggestedT_K) && raw.applySuggestedT)
+						inputs.temperature_K = raw.suggestedT_K;
+					if (raw.map.area_cm2 > 0 && !(inputs.area_cm2 > 0))
+						inputs.area_cm2 = raw.map.area_cm2;
+					if (raw.labFormat) { // metadata edited in the preview wins; select all points above the threshold
+						if (raw.suggestedArea_cm2 > 0)
+							inputs.area_cm2 = raw.suggestedArea_cm2;
+						inputs.use_threshold = true;
+						inputs.suns_threshold = raw.threshold_suns;
+					}
+				}
 				next->measurements.push_back({id, Path::FromResolved(source.filename()).Utf8(), s->id,
-				                              std::make_shared<const Data>(std::move(*preview[i].value)), s->metadata});
+				                              std::make_shared<const Data>(std::move(*preview[i].value)), inputs});
 				next->selected = id;
 				added = true;
 			}
@@ -399,6 +426,7 @@ namespace SST::Prototypes::SunsVocLab {
 							project = std::make_shared<const Project>(std::move(pending->file.project));
 							Select(project->selected);
 							plots = std::move(pending->file.plots);
+							profiles = std::move(pending->file.profiles);
 							path = pending->request.paths.at(0);
 							++revision;
 							++documentVersion;

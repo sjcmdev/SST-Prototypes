@@ -31,10 +31,22 @@ namespace {
 		FIELD(lower_suns)
 		FIELD(upper_suns)
 		FIELD(automatic)
+		FIELD(use_threshold)
+		FIELD(suns_threshold)
 		FIELD(trim_right) FIELD(min_points) FIELD(bandgap_eV) FIELD(barrier_eV) FIELD(nv_cm3) FIELD(nc_cm3)
-		    FIELD(na_cm3) FIELD(activation_eV) FIELD(ri0_cm2_s)
+		    FIELD(na_cm3) FIELD(activation_eV) FIELD(ri0_cm2_s) FIELD(isc_A) FIELD(suns_level) FIELD(ideality)
+		        FIELD(use_user_ideality) FIELD(generation_from_jsc) FIELD(eqe_nm) FIELD(eqe) FIELD(eqe_name)
 #undef FIELD
-		        validate(in);
+		if (j.contains("isc_source")) {
+			auto v = nb::cast<std::string>(j["isc_source"]);
+			in.isc_source = v == "manual"     ? IscSource::Manual
+			                : v == "fit"      ? IscSource::Fit
+			                : v == "spectrum" ? IscSource::Spectrum
+			                                  : IscSource::Auto;
+		}
+		if (j.contains("spectrum"))
+			in.spectrum = nb::cast<std::string>(j["spectrum"]) == "am0" ? SpectrumKind::AM0 : SpectrumKind::AM15G;
+		validate(in);
 		return in;
 	}
 	nb::dict inputDict(const Inputs &in)
@@ -45,11 +57,17 @@ namespace {
 		FIELD(area_cm2)
 		FIELD(thickness_cm)
 		FIELD(generation_cm3_s)
-		FIELD(jsc_A_cm2) FIELD(chi2_max_V2) FIELD(lower_suns) FIELD(upper_suns) FIELD(automatic) FIELD(trim_right)
+		FIELD(jsc_A_cm2) FIELD(chi2_max_V2) FIELD(lower_suns) FIELD(upper_suns) FIELD(automatic) FIELD(use_threshold) FIELD(suns_threshold) FIELD(trim_right)
 		    FIELD(min_points) FIELD(bandgap_eV) FIELD(barrier_eV) FIELD(nv_cm3) FIELD(nc_cm3) FIELD(na_cm3)
-		        FIELD(activation_eV) FIELD(ri0_cm2_s)
+		        FIELD(activation_eV) FIELD(ri0_cm2_s) FIELD(isc_A) FIELD(suns_level) FIELD(ideality)
+		            FIELD(use_user_ideality) FIELD(generation_from_jsc) FIELD(eqe_nm) FIELD(eqe) FIELD(eqe_name)
 #undef FIELD
-		            return j;
+		j["isc_source"] = in.isc_source == IscSource::Manual     ? "manual"
+		                  : in.isc_source == IscSource::Fit      ? "fit"
+		                  : in.isc_source == IscSource::Spectrum ? "spectrum"
+		                                                         : "auto";
+		j["spectrum"] = in.spectrum == SpectrumKind::AM0 ? "am0" : "am15g";
+		return j;
 	}
 	nb::object scalar(double x)
 	{
@@ -107,8 +125,8 @@ namespace {
 		nb::dict range;
 		range["begin"] = r.range.begin;
 		range["end_exclusive"] = r.range.end;
-		range["lower_suns"] = d.suns[r.range.begin];
-		range["upper_suns"] = d.suns[r.range.end - 1];
+		range["lower_suns"] = r.suns[r.range.begin];
+		range["upper_suns"] = r.suns[r.range.end - 1];
 		range["upper_steps"] = r.range.upper_steps;
 		range["lower_steps"] = r.range.lower_steps;
 		range["chi2_V2"] = scalar(r.range.chi2_V2);
@@ -127,6 +145,18 @@ namespace {
 		j["residual_V"] = array(r.residual_V);
 		j["pseudo_A_cm2"] = array(r.pseudo_A_cm2);
 		j["ideality"] = array(r.ideality);
+		j["suns"] = array(r.suns);
+		nb::dict isc;
+		isc["isc_A"] = scalar(r.isc.isc_A);
+		isc["jsc_A_cm2"] = scalar(r.isc.jsc_A_cm2);
+		isc["sigma_A"] = scalar(r.isc.sigma_A);
+		isc["source"] = r.isc.source;
+		isc["reason"] = r.isc.reason;
+		j["isc"] = isc;
+		j["diode_used"] = fit(r.diodeUsed, true);
+		j["ideality_source"] = r.ideality_source;
+		j["n_fitted"] = scalar(r.n_fitted);
+		j["generation_used_cm3_s"] = scalar(r.generation_used_cm3_s);
 		j["recombination_reason"] = r.recombinationReason;
 		j["pseudo_reason"] = r.pseudoReason;
 		nb::dict a;

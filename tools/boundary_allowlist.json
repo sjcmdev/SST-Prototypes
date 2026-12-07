@@ -5568,6 +5568,33 @@
       "sha256": "ef2c0b3fe9e5a8282eb5f395bf1ffa04f63dc03c61b2dfa3062edba2fdf68fa0",
       "count": 2,
       "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 39,
+      "code": "auto v = nb::cast<std::string>(j[\"isc_source\"]);",
+      "sha256": "f2050fdbeae8db345da2ba9c2d80641968d2d44c6779cbee5401dfc1530248a4",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 46,
+      "code": "in.spectrum = nb::cast<std::string>(j[\"spectrum\"]) == \"am0\" ? SpectrumKind::AM0 : SpectrumKind::AM15G;",
+      "sha256": "df3e823fbda2071d77e15b8675c05c9d47609ddbc52fa9a6814f4de3f668e13d",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/SunsVocLab/src/IO/PrototypePythonBindings.cpp",
+      "rule": "python",
+      "line": 147,
+      "code": "nb::dict isc;",
+      "sha256": "b0e9363b091613089a3260bb086cc010a67c8f86200c1953aa0a5d4afc843cae",
+      "count": 1,
+      "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
     }
   ],
   "known-debt": [

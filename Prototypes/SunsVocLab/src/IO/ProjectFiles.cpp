@@ -58,10 +58,18 @@ namespace sst::ui::plot {
 
 namespace SST::Prototypes::SunsVocLab {
 	using Json = nlohmann::json;
+	NLOHMANN_JSON_SERIALIZE_ENUM(Role, {{Role::Ignore, "ignore"}, {Role::Voc, "voc"}, {Role::Isc, "isc"},
+	                                    {Role::Jsc, "jsc"}, {Role::Suns, "suns"}, {Role::Time, "time"}})
+	NLOHMANN_JSON_SERIALIZE_ENUM(IscSource, {{IscSource::Auto, "auto"}, {IscSource::Manual, "manual"},
+	                                         {IscSource::Fit, "fit"}, {IscSource::Spectrum, "spectrum"}})
+	NLOHMANN_JSON_SERIALIZE_ENUM(SpectrumKind, {{SpectrumKind::AM15G, "am15g"}, {SpectrumKind::AM0, "am0"}})
+	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(ColumnMap, roles, area_cm2)
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Inputs, temperature_K, area_cm2, thickness_cm, generation_cm3_s,
 	                                                jsc_A_cm2, chi2_max_V2, lower_suns, upper_suns, automatic,
 	                                                trim_right, min_points, bandgap_eV, barrier_eV, nv_cm3, nc_cm3,
-	                                                na_cm3, activation_eV, ri0_cm2_s)
+	                                                na_cm3, activation_eV, ri0_cm2_s, isc_source, isc_A, suns_level, spectrum,
+	                                                eqe_nm, eqe, eqe_name, ideality, use_user_ideality,
+	                                                generation_from_jsc, use_threshold, suns_threshold)
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Sample, id, name, metadata)
 	namespace {
 		Json numbers(const std::vector<double> &v)
@@ -110,6 +118,11 @@ namespace SST::Prototypes::SunsVocLab {
 		{
 			Json j = {{"recombination", fitJson(r.recombination)},
 			          {"diode", fitJson(r.diode)},
+			          {"diode_used", fitJson(r.diodeUsed)},
+			          {"isc", {{"isc_A", r.isc.isc_A}, {"jsc_A_cm2", r.isc.jsc_A_cm2}, {"sigma_A", r.isc.sigma_A},
+			                   {"source", r.isc.source}, {"reason", r.isc.reason}}},
+			          {"suns", numbers(r.suns)},
+			          {"ideality_source", r.ideality_source},
 			          {"begin", r.range.begin},
 			          {"end", r.range.end},
 			          {"upper_steps", r.range.upper_steps},
@@ -124,6 +137,7 @@ namespace SST::Prototypes::SunsVocLab {
 			FIELD(file_jsc_A_cm2)
 			FIELD(jeq_rms_A_cm2)
 			FIELD(voc_1sun_V)
+			FIELD(generation_used_cm3_s) FIELD(n_fitted)
 			FIELD(pff)
 			FIELD(efficiency) FIELD(pmax_W_cm2)
 #undef FIELD
@@ -140,6 +154,22 @@ namespace SST::Prototypes::SunsVocLab {
 			Result r;
 			r.recombination = readFit(j.at("recombination"));
 			r.diode = readFit(j.at("diode"));
+			if (j.contains("diode_used"))
+				r.diodeUsed = readFit(j.at("diode_used"));
+			else
+				r.diodeUsed = r.diode;
+			if (j.contains("isc")) {
+				auto &q = j.at("isc");
+				r.isc.isc_A = optionalNumber(q, "isc_A");
+				r.isc.jsc_A_cm2 = optionalNumber(q, "jsc_A_cm2");
+				r.isc.sigma_A = optionalNumber(q, "sigma_A");
+				r.isc.source = q.value("source", std::string{});
+				r.isc.reason = q.value("reason", std::string{});
+			}
+			r.suns = j.contains("suns") ? values(j.at("suns")) : d.suns;
+			if (r.suns.size() != d.suns.size())
+				throw std::runtime_error("Invalid stored Suns length");
+			r.ideality_source = j.value("ideality_source", std::string{});
 			r.range = {j.at("begin"), j.at("end"), j.at("upper_steps"), j.at("lower_steps"),
 			           optionalNumber(j, "range_chi2_V2")};
 			if (r.range.end > d.suns.size() || r.range.begin >= r.range.end)
@@ -149,6 +179,7 @@ namespace SST::Prototypes::SunsVocLab {
 			r.pseudoReason = j.at("pseudo_reason");
 			r.advanced.reason = j.at("advanced_reason");
 #define FIELD(name) r.name = optionalNumber(j, #name);
+			FIELD(generation_used_cm3_s) FIELD(n_fitted)
 			FIELD(jsc_A_cm2)
 			FIELD(file_jsc_A_cm2)
 			FIELD(jeq_rms_A_cm2)
@@ -205,6 +236,17 @@ namespace SST::Prototypes::SunsVocLab {
 			                                 {{"suns", numbers(d.suns)},
 			                                  {"voltage_V", numbers(d.voltage_V)},
 			                                  {"jeq_A_cm2", numbers(d.jeq_A_cm2)},
+			                                  {"isc_A", numbers(d.isc_A)},
+			                                  {"headerless", d.headerless},
+			                                  {"suns_from_isc", d.sunsFromIsc},
+			                                  {"suggested_T_K", std::isfinite(d.suggestedT_K) ? Json(d.suggestedT_K) : Json(nullptr)},
+			                                  {"apply_suggested_T", d.applySuggestedT},
+			                                  {"lab_format", d.labFormat},
+			                                  {"suggested_area_cm2", std::isfinite(d.suggestedArea_cm2) ? Json(d.suggestedArea_cm2) : Json(nullptr)},
+			                                  {"threshold_suns", d.threshold_suns},
+			                                  {"sample_name", d.sampleName},
+			                                  {"time_s", numbers(d.time_s)},
+			                                  {"map", d.map},
 			                                  {"headers", d.headers},
 			                                  {"columns", std::move(cols)},
 			                                  {"source", d.source},
@@ -213,6 +255,7 @@ namespace SST::Prototypes::SunsVocLab {
 			                                  {"rejected", d.rejectedRows},
 			                                  {"duplicates", d.duplicateRows}}}});
 		}
+		root["import_profiles"] = file.profiles;
 		root["plots"] = Json::object();
 		for (auto &[id, p] : file.plots) {
 			root["plots"][id] = {{"x", p.spec.x},
@@ -247,6 +290,8 @@ namespace SST::Prototypes::SunsVocLab {
 		file.project.samples = root.at("samples").get<std::vector<Sample>>();
 		file.project.selected = root.value("selected", std::string{});
 		file.layout = root.value("window_layout", std::string{});
+		if (root.contains("import_profiles"))
+			file.profiles = root.at("import_profiles").get<std::map<std::string, ColumnMap>>();
 		std::set<std::string> ids, samples;
 		for (auto &s : file.project.samples) {
 			validate(s.metadata);
@@ -267,6 +312,24 @@ namespace SST::Prototypes::SunsVocLab {
 			d->suns = values(a.at("suns"));
 			d->voltage_V = values(a.at("voltage_V"));
 			d->jeq_A_cm2 = values(a.at("jeq_A_cm2"));
+			if (a.contains("isc_A"))
+				d->isc_A = values(a.at("isc_A"));
+			d->headerless = a.value("headerless", false);
+			d->sunsFromIsc = a.value("suns_from_isc", false);
+			d->suggestedT_K = a.contains("suggested_T_K") ? optionalNumber(a, "suggested_T_K") : NA;
+			d->applySuggestedT = a.value("apply_suggested_T", true);
+			d->labFormat = a.value("lab_format", false);
+			d->suggestedArea_cm2 = a.contains("suggested_area_cm2") ? optionalNumber(a, "suggested_area_cm2") : NA;
+			d->threshold_suns = a.value("threshold_suns", kDefaultSunsThreshold);
+			d->sampleName = a.value("sample_name", std::string());
+			if (a.contains("time_s"))
+				d->time_s = values(a.at("time_s"));
+			if (!d->time_s.empty() && d->time_s.size() != d->suns.size())
+				throw std::runtime_error("Invalid time column length");
+			if (a.contains("map"))
+				d->map = a.at("map").get<ColumnMap>();
+			if (!d->isc_A.empty() && d->isc_A.size() != d->suns.size())
+				throw std::runtime_error("Invalid Isc column length");
 			if (d->suns.size() != d->voltage_V.size() || d->suns.size() != d->jeq_A_cm2.size() || d->suns.size() < 4)
 				throw std::runtime_error("Invalid data columns");
 			for (size_t i = 0; i < d->suns.size(); ++i)
