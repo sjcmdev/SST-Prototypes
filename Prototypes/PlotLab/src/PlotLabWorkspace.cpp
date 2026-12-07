@@ -2169,7 +2169,10 @@ namespace SST::Prototypes::PlotLab
                     const ImVec2 a{origin.x+static_cast<float>(sourceFrame[0])*size.x,origin.y+static_cast<float>(1-sourceFrame[1]-sourceFrame[3])*size.y};
                     const ImVec2 b{a.x+static_cast<float>(sourceFrame[2])*size.x,a.y+static_cast<float>(sourceFrame[3])*size.y};
                     const ImRect target(a,b);
+                    // OWN-27: every layer shows a thin outline while a column is dragged; the hovered one gets a fill and a thick outline.
+                    ImGui::GetWindowDrawList()->AddRect(a,b,ImGui::GetColorU32(ImGuiCol_DragDropTarget,.6f),0,0,1);
                     if(ImGui::BeginDragDropTargetCustom(target,ImGui::GetID(("column-drop-"+std::to_string(layer)).c_str()))) {
+                        ImGui::GetWindowDrawList()->AddRectFilled(a,b,ImGui::GetColorU32(ImGuiCol_DragDropTarget,.15f));
                         ImGui::GetWindowDrawList()->AddRect(a,b,ImGui::GetColorU32(ImGuiCol_DragDropTarget),0,0,3);
                         if(const auto* payload=ImGui::AcceptDragDropPayload("SST_PLOT_COLUMNS"))Attempt([&]{
                             AcceptColumnDrop(*payload,pl::ColumnDropTarget::ExistingLayer,id,layer);

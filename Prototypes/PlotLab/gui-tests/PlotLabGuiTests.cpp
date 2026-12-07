@@ -2634,6 +2634,67 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+Z","edit.undo");ctx->Yield(2);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
         IM_CHECK_EQ(std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations.front().text,std::string("Fit parameters"));
     });
+    add("OWN-22_FormulaEditorPythonSyntaxColours",true,[f](ImGuiTestContext* ctx) {
+        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);Choose(ctx,"###Language","Python");
+        FormulaText(ctx,"np.cos(1.5) if x else \"a\" # note");ctx->Yield(2);
+        const auto has=[](ImU32 color) {
+            for(auto* window:GImGui->Windows)
+                if(window->Active && std::string_view(window->Name).find("Set Values")!=std::string_view::npos)
+                    for(const auto& v:window->DrawList->VtxBuffer)if(v.col==color)return true;
+            return false;
+        };
+        IM_CHECK(has(IM_COL32(125,170,235,255)));IM_CHECK(has(IM_COL32(180,205,150,255)));IM_CHECK(has(IM_COL32(210,165,110,255)));
+        IM_CHECK(has(IM_COL32(106,160,110,255)));IM_CHECK(has(IM_COL32(220,205,125,255)));
+        ctx->ItemClick("Cancel");ctx->Yield(2);
+    });
+    add("OWN-23_CtrlDAddsColumnsAndCtrlAltDAddsRows",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto before=doc.project->children(f->sheet);const auto depth=doc.undo->GetUndoDepth();
+        FocusSheet(ctx,*f);ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_D);ctx->Yield(3);
+        IM_CHECK(UiWindow("Add columns")!=nullptr);IM_CHECK(UiWindow("Add rows")==nullptr);
+        ctx->ItemInput(ImHashStr("###Count",0,UiWindow("Add columns")->ID),ImGuiTestOpFlags_MoveToEdgeL);ctx->KeyCharsReplace("3");
+        ctx->KeyPress(ImGuiKey_Tab);ctx->Yield(2);ctx->ItemClick(ImHashStr("OK",0,UiWindow("Add columns")->ID));ctx->Yield(3);
+        IM_CHECK_EQ(doc.project->children(f->sheet).size(),before.size()+3);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        const auto rows=std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows;
+        FocusSheet(ctx,*f);ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Alt|ImGuiKey_D);ctx->Yield(3);
+        IM_CHECK(UiWindow("Add rows")!=nullptr);IM_CHECK(UiWindow("Add columns")==nullptr);
+        ctx->ItemInput(ImHashStr("###Count",0,UiWindow("Add rows")->ID),ImGuiTestOpFlags_MoveToEdgeL);ctx->KeyCharsReplace("2");
+        ctx->KeyPress(ImGuiKey_Tab);ctx->Yield(2);ctx->ItemClick(ImHashStr("OK",0,UiWindow("Add rows")->ID));ctx->Yield(3);
+        IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows.size(),rows.size()+2);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+2);
+    });
+    add("OWN-25_SeriesPopupOpensFullPlotDetailsEditor",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);ctx->Yield(3);
+        const auto layer=pl::activeLayer(*f->session->document->project,f->graph);
+        auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.surface.has_value());
+        const auto surface=*editor.surface;
+        ctx->MouseMoveToPos({(surface.dataMin.x+surface.dataMax.x)*.5f,(surface.dataMin.y+surface.dataMax.y)*.5f});
+        ctx->MouseClick(ImGuiMouseButton_Right);ctx->Yield(2);
+        IM_CHECK(!GImGui->OpenPopupStack.empty());ctx->SetRef(GImGui->OpenPopupStack.back().Window);
+        GuiTests::ClickAndCheck(ctx,"Plot Details",[&]{return editor.details;},false);ctx->Yield(3);
+        auto* details=UiWindow("Plot Details");IM_CHECK(details!=nullptr);ctx->SetRef(details);
+        IM_CHECK(ctx->WindowInfo("##details-tree").Window!=nullptr);IM_CHECK(ctx->WindowInfo("##details-main").Window!=nullptr);
+        IM_CHECK_NE(Item(ctx,"OK"),0u);IM_CHECK_NE(Item(ctx,"Cancel"),0u);IM_CHECK_NE(Item(ctx,"Apply"),0u);IM_CHECK_NE(Item(ctx,"Workbook"),0u);
+        ctx->ItemClick(Item(ctx,"Cancel"));ctx->Yield(3);IM_CHECK(!editor.details);
+    });
+    add("OWN-27_ColumnHeaderDragOntoGraphAddsSeries",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        const auto extra=doc.AddColumn(f->sheet);doc.SetValues(extra,std::vector<double>{3,6,9,12});f->columns.push_back(extra);
+        auto windows=Application::Get().GetEditorLayer().GetWindows();if(windows->IsLocked())ctx->MenuClick("//##MainMenuBar/Window/Lock layout");
+        DockDocuments(ctx,*f);ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(5);FocusSheet(ctx,*f);
+        WorkspaceTestAccess::Columns(*f->panel,f->sheet,f->columns);ctx->Yield(3);
+        const auto layer=pl::activeLayer(p,f->graph);const auto before=p.children(layer);const auto depth=doc.undo->GetUndoDepth();
+        const auto header=Item(ctx,"C(Y)");IM_CHECK_NE(header,0u);const auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.surface.has_value());
+        const auto target=ImVec2((editor.surface->dataMin.x+editor.surface->dataMax.x)*.5f,(editor.surface->dataMin.y+editor.surface->dataMax.y)*.5f);
+        ctx->MouseMove(header);ctx->MouseDown();ctx->MouseMoveToPos(target);ctx->Yield(3);IM_CHECK(ImGui::GetDragDropPayload()!=nullptr);
+        const auto highlight=ImGui::GetColorU32(ImGuiCol_DragDropTarget);bool shown=false;
+        for(auto* window:GImGui->Windows)if(window->Active)for(const auto& v:window->DrawList->VtxBuffer)if(v.col==highlight)shown=true;
+        IM_CHECK(shown);
+        ctx->MouseUp();ctx->Yield(5);
+        IM_CHECK_EQ(p.children(layer).size(),before.size()+1);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        const auto added=p.children(layer).back();IM_CHECK_EQ(std::get<pl::Plot>(p.object(added).data).y,extra);IM_CHECK_EQ(std::get<pl::Plot>(p.object(added).data).x,f->columns[0]);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(p.children(layer)==before);IM_CHECK(doc.undo->Redo());ctx->Yield(3);IM_CHECK_EQ(p.children(layer).size(),before.size()+1);
+    });
     add("GAD-04_InterpolationMethodSelector",true,[f](ImGuiTestContext* ctx) {
         auto& workflow=f->session->document->Workflow();pl::AnalysisRecipe recipe;recipe.id="GAD-04";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::Interpolate;
         workflow.panel.SetRecipe(recipe);workflow.panel.open=true;ctx->Yield(4);
