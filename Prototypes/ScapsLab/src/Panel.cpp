@@ -72,7 +72,7 @@ void Panel::BeginAxes(const char* key,const char* x,const char* y,plot::AxisScal
     state.spec.customAxes=true;state.dataBounds.reset();state.rightBounds.reset();activeAxes=&state;
     auto* current=ImPlot::GetCurrentPlot();
     if(current->Axes[ImAxis_Y2].Enabled) {
-        if(!state.spec.right) {state.spec.right=plot::DefaultAxisSpec(false);state.spec.right->grid=false;state.spec.right->label=std::string(key)=="Nt(E) and occupancy"?"Occupation fraction":"G/omega [F]";state.spec.right->independentY=true;}
+        if(!state.spec.right || (!state.spec.right->labelsVisible && state.spec.right->label.empty())) {state.spec.right=plot::DefaultAxisSpec(false);state.spec.right->grid=state.spec.right->minorGrid=false;state.spec.right->label=std::string(key)=="Nt(E) and occupancy"?"Occupation fraction":"G/omega [F]";state.spec.right->independentY=true;}
         auto& right=*state.spec.right;auto& native=current->Axes[ImAxis_Y2];
         if(!right.range) right.range=std::array<double,2>{native.Range.Min,native.Range.Max};
         if(!right.independentY && state.view.viewport && right.rescale!=plot::RescaleMode::Fixed && !right.linked) right.range=std::array<double,2>{state.view.viewport->minY,state.view.viewport->maxY};
