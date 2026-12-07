@@ -240,6 +240,20 @@ namespace SST::Prototypes::SunsVocLab {
 			}
 		return NA;
 	}
+	double estimateSunsOffset(const std::vector<double> &v)
+	{
+		if (v.empty())
+			return 0;
+		const size_t n = std::min(v.size(), std::max<size_t>(5, v.size() / 10));
+		double sum = 0;
+		size_t cnt = 0;
+		for (size_t i = v.size() - n; i < v.size(); ++i)
+			if (std::isfinite(v[i])) {
+				sum += v[i];
+				++cnt;
+			}
+		return cnt ? sum / double(cnt) : 0;
+	}
 	ColumnMap defaultMap(size_t columns)
 	{
 		ColumnMap m;
@@ -277,6 +291,9 @@ namespace SST::Prototypes::SunsVocLab {
 		d.jeq_A_cm2.clear();
 		d.isc_A.clear();
 		d.time_s.clear();
+		d.riseSuns.clear();
+		d.riseVoltage_V.clear();
+		d.riseTime_s.clear();
 		d.rejectedRows = d.duplicateRows = 0;
 		ColumnMap map = requested;
 		map.roles.resize(raw.columns.size(), Role::Ignore);
@@ -306,10 +323,43 @@ namespace SST::Prototypes::SunsVocLab {
 		struct Row {
 			double s, v, i, t;
 		};
+		// Lab flash data: row order in time; subtract the baseline, keep the decay branch only.
+		std::vector<size_t> order(rows);
+		std::iota(order.begin(), order.end(), size_t(0));
+		size_t decayFrom = 0; // position in `order`
+		const bool flash = raw.labFormat && si >= 0;
+		if (flash) {
+			if (ti >= 0)
+				std::stable_sort(order.begin(), order.end(),
+				                 [&](size_t a, size_t b) { return raw.columns[ti][a] < raw.columns[ti][b]; });
+			std::vector<double> inTime;
+			for (size_t r : order)
+				inTime.push_back(raw.columns[si][r]);
+			if (d.useSunsOffset && !std::isfinite(d.sunsOffset))
+				d.sunsOffset = estimateSunsOffset(inTime);
+			const double off = d.useSunsOffset && std::isfinite(d.sunsOffset) ? d.sunsOffset : 0;
+			double best = -std::numeric_limits<double>::infinity();
+			for (size_t k = 0; k < order.size(); ++k)
+				if (std::isfinite(inTime[k]) && inTime[k] - off > best) {
+					best = inTime[k] - off;
+					decayFrom = k;
+				}
+		}
 		std::vector<Row> keep;
-		for (size_t r = 0; r < rows; ++r) {
+		for (size_t pos = 0; pos < rows; ++pos) {
+			const size_t r = order[pos];
 			double v = raw.columns[vi][r];
 			double s = si >= 0 ? raw.columns[si][r] : positive(current[r]) && top > 0 ? current[r] / top : NA;
+			if (flash && d.useSunsOffset && std::isfinite(d.sunsOffset))
+				s -= d.sunsOffset;
+			if (flash && pos < decayFrom) {
+				if (positive(s) && std::isfinite(v)) {
+					d.riseSuns.push_back(s);
+					d.riseVoltage_V.push_back(v);
+					d.riseTime_s.push_back(ti >= 0 ? raw.columns[ti][r] : NA);
+				}
+				continue;
+			}
 			if (!positive(s) || !std::isfinite(v)) {
 				++d.rejectedRows;
 				continue;

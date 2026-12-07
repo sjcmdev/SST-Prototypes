@@ -574,7 +574,20 @@ namespace SST::Prototypes::SunsVocLab {
 				           "From the file metadata; editable. Applied when the measurement is added");
 				raw.applySuggestedT = true;
 				ui::Text("Sample name", &raw.sampleName, 0, "Metadata 'Name'; becomes the sample when added");
-				thresholdSlider(raw.threshold_suns, "Suns threshold for the fit points; becomes the measurement input");
+				thresholdSlider(raw.threshold_suns, "Suns threshold (after the offset) for the fit points; becomes the measurement input");
+				bool offChanged = ui::Checkbox("Subtract Suns offset", &raw.useSunsOffset,
+				                               "Suns_true = Suns - offset; baseline = mean of the last 10% of rows (flash tail)");
+				if (raw.useSunsOffset)
+					offChanged |= ui::Double("Suns offset", &raw.sunsOffset, .001f, "%.4f",
+					                         "Estimated from the end of the file; editable");
+				if (offChanged) {
+					try {
+						*item.value = applyMap(raw, raw.map);
+						importError.clear();
+					} catch (const std::exception &e) {
+						importError = e.what();
+					}
+				}
 			} else if (std::isfinite(raw.suggestedT_K))
 				ui::Checkbox(("Use T = " + std::to_string(int(raw.suggestedT_K)) + " K from the file name").c_str(),
 				             &raw.applySuggestedT, "Suggestion only; applied to the measurement when added");
@@ -635,7 +648,14 @@ namespace SST::Prototypes::SunsVocLab {
 			all.kind = plt::SeriesKind::Scatter;
 			auto sel = series("Selected##preview", selSuns, selV, 1);
 			sel.kind = plt::SeriesKind::Scatter;
-			Plot("preview-suns", {all, sel}, "Illumination (Suns)", "Voc (V)", true);
+			std::vector<plt::SeriesEntryView> sers{all, sel};
+			if (!d.riseSuns.empty()) {
+				auto rise = series("Rise branch (not used)##preview", d.riseSuns, d.riseVoltage_V);
+				rise.kind = plt::SeriesKind::Scatter;
+				rise.style.color = {.6f, .6f, .6f, .5f}; // greyed: not used
+				sers.insert(sers.begin(), rise);
+			}
+			Plot("preview-suns", sers, "Illumination (Suns)", "Voc (V)", true);
 			ImGui::EndChild();
 			if (!timeOrdered.empty()) {
 				ImGui::BeginChild("preview-time", half);

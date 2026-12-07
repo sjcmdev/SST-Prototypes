@@ -244,6 +244,8 @@ namespace SST::Prototypes::SunsVocLab {
 			                                  {"lab_format", d.labFormat},
 			                                  {"suggested_area_cm2", std::isfinite(d.suggestedArea_cm2) ? Json(d.suggestedArea_cm2) : Json(nullptr)},
 			                                  {"threshold_suns", d.threshold_suns},
+			                                  {"use_suns_offset", d.useSunsOffset},
+			                                  {"suns_offset", std::isfinite(d.sunsOffset) ? Json(d.sunsOffset) : Json(nullptr)},
 			                                  {"sample_name", d.sampleName},
 			                                  {"time_s", numbers(d.time_s)},
 			                                  {"map", d.map},
@@ -321,6 +323,8 @@ namespace SST::Prototypes::SunsVocLab {
 			d->labFormat = a.value("lab_format", false);
 			d->suggestedArea_cm2 = a.contains("suggested_area_cm2") ? optionalNumber(a, "suggested_area_cm2") : NA;
 			d->threshold_suns = a.value("threshold_suns", kDefaultSunsThreshold);
+			d->useSunsOffset = a.value("use_suns_offset", true);
+			d->sunsOffset = a.contains("suns_offset") ? optionalNumber(a, "suns_offset") : NA;
 			d->sampleName = a.value("sample_name", std::string());
 			if (a.contains("time_s"))
 				d->time_s = values(a.at("time_s"));

@@ -35,6 +35,12 @@ namespace SST::Prototypes::SunsVocLab {
 		double suggestedArea_cm2 = NA, threshold_suns = kDefaultSunsThreshold;
 		std::string sampleName;
 		std::vector<double> time_s; // same order as suns; empty without a time column
+		// Lab flash data: Suns_true = Suns - sunsOffset (baseline = mean Suns of the last max(5, N/10) rows in time order;
+		// NA = estimate on import). Only the decay branch (Suns maximum -> end of file) is analysed; the rise
+		// branch is kept in rise* for the preview only.
+		bool useSunsOffset = true;
+		double sunsOffset = NA;
+		std::vector<double> riseSuns, riseVoltage_V, riseTime_s;
 		ColumnMap map;
 		std::vector<std::string> headers;
 		std::vector<std::vector<double>> columns;
@@ -98,6 +104,7 @@ namespace SST::Prototypes::SunsVocLab {
 	Data importNumeric(const std::string &utf8Path); // headerless tab file, raw columns kept
 	bool isLabDat(const std::string &utf8Path);
 	Data importLabDat(const std::string &utf8Path); // lab 3-line-header table via sst::physics::io
+	double estimateSunsOffset(const std::vector<double> &sunsInTimeOrder); // mean of the last max(5, N/10) values
 	ColumnMap defaultMap(size_t columns);
 	ColumnMap defaultMap(const std::vector<std::string> &headers); // by column names VOC / SunS / t / Isc / Jsc
 	Data applyMap(const Data &raw, const ColumnMap &); // re-derives suns / voltage / isc from raw columns

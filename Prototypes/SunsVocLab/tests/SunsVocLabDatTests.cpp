@@ -43,7 +43,7 @@ TEST(SunsVocLabDat, DetectionAndImportOfThreeCells)
 		EXPECT_NEAR(d.suggestedT_K, 295.12, .02);
 		EXPECT_EQ(d.sampleName, "Cell_" + std::to_string(i));
 		EXPECT_EQ(d.time_s.size(), d.suns.size());
-		EXPECT_GE(d.suns.size(), 40u); // duplicate Suns of the flash plateau merged
+		EXPECT_GE(d.suns.size(), 20u); // decay branch only
 		EXPECT_TRUE(std::is_sorted(d.suns.begin(), d.suns.end()));
 	}
 }
@@ -101,9 +101,31 @@ TEST(SunsVocLabDat, ThresholdOffKeepsAutomaticRange)
 	auto in = inputsFor(raw);
 	in.use_threshold = false;
 	in.automatic = false;
-	in.lower_suns = 1;
-	in.upper_suns = 4;
+	in.lower_suns = .5;
+	in.upper_suns = 4.5;
 	auto r = sv::analyze(raw, in);
-	EXPECT_GE(r.suns[r.range.begin], 1.);
-	EXPECT_LE(r.suns[r.range.end - 1], 4.);
+	EXPECT_GE(r.suns[r.range.begin], .5);
+	EXPECT_LE(r.suns[r.range.end - 1], 4.5);
+}
+
+TEST(SunsVocLabDat, OffsetAndDecayBranch)
+{
+	for (int i = 1; i <= 3; ++i) {
+		auto d = sv::importLabDat(cell(i));
+		EXPECT_TRUE(d.useSunsOffset);
+		EXPECT_TRUE(std::isfinite(d.sunsOffset));
+		EXPECT_NEAR(d.sunsOffset, 0.27, 0.15); // flat dark tail of the flash
+		EXPECT_FALSE(d.riseSuns.empty());
+		// the Suns maximum belongs to the analysed (decay) branch; the rise branch is not used
+		EXPECT_LE(d.riseSuns.size() + d.suns.size(), d.columns[0].size());
+		for (double s : d.riseSuns)
+			EXPECT_LE(s, d.suns.back());
+		std::cout << "Cell_" << i << " offset=" << d.sunsOffset << " decay=" << d.suns.size() << " rise=" << d.riseSuns.size() << "\n";
+		// disabling the toggle keeps raw Suns and the offset-free branch choice
+		auto raw = d;
+		raw.useSunsOffset = false;
+		auto n = sv::applyMap(raw, raw.map);
+		EXPECT_GT(n.suns.back(), d.suns.back());
+	}
+	EXPECT_NEAR(sv::estimateSunsOffset({5, 4, 3, 1, 1, 1, 1, 1}), 1., 1e-12);
 }
