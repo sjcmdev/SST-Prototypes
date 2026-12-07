@@ -59,6 +59,7 @@ namespace SST
 		// Global accessor for layers and demos
 		// Precondition: Application was created.
 		static Application &Get();
+		static Application* TryGet() { return s_Instance ? &s_Instance->get() : nullptr; }
 
 		// Runtime service accessors
 		// Precondition: CoreLayer initialized.
@@ -76,6 +77,7 @@ namespace SST
 		ProgressTracker &GetProgressTracker();
 		[[nodiscard]] WeakRef<ProgressTracker> GetProgressTrackerHandle() const;
 		[[nodiscard]] WeakRef<KeymapResolver> GetKeymapResolverHandle() const;
+		[[nodiscard]] std::string GetKeySequenceHint() const;
 		[[nodiscard]] WeakRef<ContextManager> GetContextManagerHandle() const;
 		[[nodiscard]] WeakRef<CommandRegistry> GetCommandRegistryHandle() const;
 		[[nodiscard]] IOLayer &GetIOLayer();
@@ -178,4 +180,6 @@ namespace SST
 		// Singleton ownership
 		static std::optional<std::reference_wrapper<Application>> s_Instance;
 	};
+	[[nodiscard]] std::optional<int> HandleEarlyApplicationArguments(int argc, char** argv);
+	int RunApplication(int argc, char** argv, Application::ApplicationSetup setup);
 } // namespace SST

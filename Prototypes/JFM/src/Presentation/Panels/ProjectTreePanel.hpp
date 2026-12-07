@@ -58,6 +58,7 @@ namespace SST::Prototypes::JFM
 		void StartShortNameEdit(const JFMProject &project, RenameTarget target, std::string id, const std::string &fallbackName);
 		void ExecuteCommand(const char *commandId, CommandContext context = {});
 		void QueuePlot(std::vector<CharacteristicId> ids, std::string title);
+        void RenderPlotTargets(const std::vector<CharacteristicId>&, const std::string&);
 		void OpenImportDialog(std::string targetSeriesId = {}, std::string targetGroupId = {});
 		void OpenImportFolderDialog(std::string targetSeriesId, std::string targetGroupId, bool recursive);
 		void QueuePlotsForProjectGroups(const JFMProject &project);
@@ -69,7 +70,7 @@ namespace SST::Prototypes::JFM
 		void RenderGroupingsNode(const JFMProject &project);
 		void OpenGroupingPopup(const JFMProject &project, const JFMGroupingDefinition *grouping = nullptr);
 		void RenderGroupingPopup(const JFMProject &project);
-		void QueueGroupingPlot(const JFMGroupingDefinition &grouping);
+		void QueueGroupingPlot(const JFMGroupingDefinition &grouping, bool addToActive = false);
 		void RenderScriptsNode(const JFMProject &project);
 		void RenderRenamePopup();
 		void CommitRename();

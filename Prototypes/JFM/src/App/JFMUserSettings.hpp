@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Core/Utils/Path.hpp"
+#include "Domain/JFMFitSettings.hpp"
 
 namespace SST::Prototypes::JFM
 {
@@ -16,63 +17,6 @@ namespace SST::Prototypes::JFM
 		std::string name;
 		std::array<float, 4> start = {0.15f, 0.75f, 1.00f, 1.00f};
 		std::array<float, 4> end = {1.00f, 0.12f, 0.55f, 1.00f};
-	};
-
-	struct JFMParameterSolverSetting
-	{
-		double minimum = 0.0;
-		double maximum = 1.0;
-		bool monteCarloFree = true;
-	};
-
-	struct JFMMonteCarloParameterPair
-	{
-		std::string x;
-		std::string y;
-
-		[[nodiscard]] bool operator==(const JFMMonteCarloParameterPair &) const = default;
-	};
-
-	struct JFMAutoPrefitSettings
-	{
-		// Width of the moving window used by the auto model/range selection's
-		// residual statistics and weights (docs/model-detection.md §6.2):
-		// window_size = odd(clamp(round(residualWindowFraction * pointCount),
-		// residualWindowMinPoints, residualWindowMaxPoints)).
-		double residualWindowFraction = 0.05;
-		int residualWindowMinPoints = 5;
-		int residualWindowMaxPoints = 21;
-	};
-
-	struct JFMFitMonteCarloSettings
-	{
-		std::string fitMethod = "lm";
-        std::string objectiveMode = "auto";
-        double objectiveSwitchK = 3.0;
-        double sigmaAbsolute = 0.0; // Zero selects 1e-4 of the median absolute measured current.
-		int fitMaxIterations = 2500;
-		double fitReducedChiSquaredTolerance = 1.0;
-		int monteCarloSamples = 512;
-		int monteCarloMaxIterations = 1500;
-		bool autoCalibrateGpuSimplexIterations = true;
-		int simplexCalibrationRuns = 100;
-		int simplexCalibrationExtraIterations = 50;
-		double monteCarloNoisePercent = 1.0;
-		double monteCarloStartPerturbationPercent = 5.0;
-		std::uint32_t monteCarloSeed = 42;
-		bool preferGpu = true;
-		bool saveSamples = true;
-		int savedSampleLimit = 0;
-		std::array<std::array<float, 4>, 5> sigmaColors = {{
-			{1.00f, 0.12156863f, 0.07843137f, 1.00f},
-			{1.00f, 0.90196078f, 0.05882353f, 1.00f},
-			{0.00f, 1.00f, 0.90980392f, 1.00f},
-            {0.65f, 0.45f, 0.85f, 1.0f}, {0.65f, 0.65f, 0.65f, 1.0f}}};
-		std::array<bool, 5> showSigmaClasses = {true, true, true, true, true};
-		std::array<bool, 3> showSigmaEllipses = {false, false, false};
-		float scatterZoomOut = 0.08f;
-		std::vector<JFMMonteCarloParameterPair> defaultParameterPairs = {{"A", "I0"}, {"Rs", "Rsh"}};
-		std::unordered_map<std::string, JFMParameterSolverSetting> parameters;
 	};
 
 	struct JFMUserSettings
@@ -121,6 +65,7 @@ namespace SST::Prototypes::JFM
 		[[nodiscard]] std::vector<Path> GetRecentProjects() const;
 
 		void Load();
+        [[nodiscard]] std::string GetLoadError() const;
 		void Save() const;
 		void SetDefaultImportDirectory(Path path);
 		void SetDefaultProjectsDirectory(Path path);
@@ -147,5 +92,6 @@ namespace SST::Prototypes::JFM
 		Path m_ConfigDirectory;
 		Path m_PrototypeRoot;
 		JFMUserSettings m_Settings;
+        std::string m_LoadError;
 	};
 } // namespace SST::Prototypes::JFM

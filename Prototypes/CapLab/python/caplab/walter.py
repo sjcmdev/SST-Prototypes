@@ -1,11 +1,10 @@
 """Walter selection, PCF mask-before-gradient, SST-Physics kernels and quadrature.
 Saved spectra replay does not reconstruct the unresolved historical GUI.
 """
-import json
 import math
 import numpy as np
 import sst_caplab as kernel
-from .analysis import column, positive, material, resolve_width, plot
+from .analysis import column, positive, material, resolve_width, plot, legacy_values
 
 
 def _range(options, key, default):
@@ -15,7 +14,7 @@ def _range(options, key, default):
     return lo, hi
 
 
-def analyze_walter(m, options, xd_measurement, cancelled, progress):
+def analyze_walter_data(m, options, xd_measurement, cancelled, progress):
     if cancelled():
         raise RuntimeError('Walter cancelled')
     saved = options['type'] == 'WalterSaved'
@@ -24,7 +23,7 @@ def analyze_walter(m, options, xd_measurement, cancelled, progress):
         raise ValueError('Unknown Walter model')
     compat = model == 'ProPho-compat'
     result = dict(type=options['type'], model=model, kernel_version=1, settings=options,
-                  constants=json.loads(kernel.constants()), inputs=[], status='valid', computed_status='valid',
+                  constants=kernel.constants_data(), inputs=[], status='valid', computed_status='valid',
                   diagnostics=[], spectra=[], plots=[])
     result['quantity'] = 'apparent DOS'
     result['interpretation'] = 'CL-04: apparent DOS under the selected emission and field model; not a unique microscopic defect density'
@@ -40,7 +39,7 @@ def analyze_walter(m, options, xd_measurement, cancelled, progress):
         lo, hi = _range(options, 'integration_range_eV', w['saved_integration_range'])
         integral = kernel.walter_integral_values(np.asarray(energy, dtype=float), np.asarray(density, dtype=float), lo, hi, True)
         result['spectra'] = [dict(energy_eV=energy, density_cm3_eV=density,
-            quality=['valid' if v is not None else 'historical_nonfinite' for v in density],
+            quality=['valid' if v is not None and math.isfinite(v) else 'historical_nonfinite' for v in density],
             integral=integral, saved_selection=w.get('selections', w.get('saved_idx')),
             measurement_id=spectrum.get('measurement_id'), saved_range_eV=w['saved_integration_range'])]
         result['diagnostics'].append('Historical slice replay only; full ProPho spectrum reconstruction unsupported')
@@ -63,7 +62,7 @@ def analyze_walter(m, options, xd_measurement, cancelled, progress):
                     raise ValueError('Walter1996 requires omega-T2 Arrhenius prefactor')
                 prefactor = fit['prefactor']
             for v in a['inputs']:
-                if v not in result['inputs']:
+                if all(known['id'] != v['id'] for known in result['inputs']):
                     result['inputs'].append(v)
         positive(vb, 'V_b_V'); positive(prefactor, 'B_s_1' if compat else 'zeta_s_1_K_2')
         if ef is None or not math.isfinite(ef):
@@ -126,18 +125,19 @@ def analyze_walter(m, options, xd_measurement, cancelled, progress):
             width_options.setdefault('xd_source', 'CV')
             xd = resolve_width(measurement, width_options, xd_measurement, epsilon, result)
             xd['fit_id'] = options.get('cv_fit_id') if xd['source'] == 'CV' else options.get('dlcp_fit_id') if xd['source'] == 'DLCP' else None
-            if measurement not in result['inputs']:
+            if all(known['id'] != measurement['id'] for known in result['inputs']):
                 result['inputs'].append(measurement)
             integration_range = _range(options, 'integration_range_eV', []) if 'integration_range_eV' in options else None
-            points = kernel.walter_measurement(omega, derivative, t, prefactor, vb, ef, xd['value_m'], compat,
+            points = kernel.walter_measurement_values(omega, derivative, t, prefactor, vb, ef, xd['value_m'], compat,
                                                [elo, ehi], integration_range)
             keep = points['selected_indices']
-            energy = points['energy_eV'].tolist()
-            density = [float(v) if q == 'valid' else None for v, q in zip(points['density_cm3_eV'], points['quality'])]
+            energy = points['energy_eV']
+            valid = np.asarray(points['quality']) == 'valid'
+            density = np.where(valid, points['density_cm3_eV'], np.nan)
             result['spectra'].append(dict(measurement_id=measurement['id'], temperature_K=t,
-                row_ids=[rows[indices[i]] for i in keep], frequency_Hz=f[keep].tolist(), x_d=xd,
-                energy_eV=energy, density_cm3_eV=density, D_c_F_m2=derivative[keep].tolist(),
-                field_factor_V_m_C=[float(v) if q == 'valid' else None for v, q in zip(points['field_factor_V_m_C'], points['quality'])],
+                row_ids=np.asarray(rows, dtype=np.uint64)[indices][keep], frequency_Hz=f[keep], x_d=xd,
+                energy_eV=energy, density_cm3_eV=density, D_c_F_m2=derivative[keep],
+                field_factor_V_m_C=np.where(valid, points['field_factor_V_m_C'], np.nan),
                 quality=points['quality'], integral=points['integral']))
             progress((mi+1)/len(measurements))
         if not result['spectra']:
@@ -152,3 +152,7 @@ def analyze_walter(m, options, xd_measurement, cancelled, progress):
         raise RuntimeError('Walter cancelled')
     progress(1.)
     return result
+
+
+def analyze_walter(m, options, xd_measurement, cancelled, progress):
+    return legacy_values(analyze_walter_data(m, options, xd_measurement, cancelled, progress))

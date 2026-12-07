@@ -18,33 +18,34 @@ inline void BuildASMapGraph(Project &p, const Json &request) {
     if (policy=="measured" && request.contains("frequency_Hz")) throw std::runtime_error("Select interpolate_log_f explicitly to use frequency_Hz.");
     struct Row {pl::Id id; double temperature; std::vector<double> f,z;};
     std::vector<Row> rows;
-    Json record{{"inputs",Json::array()},{"analysis_ids",Json::array()},{"diagnostics",Json::array()},
-        {"plot_type",request.at("plot_type")},{"grid_policy",policy},{"requested_view",view}};
+    std::vector<AnalysisMeasurementData> snapshots;
+    ComparisonRecord record;record.plot_type=request.at("plot_type");record.grid_policy=policy;record.requested_view=view;
+    record.present={"inputs","analysis_ids","diagnostics","plot_type","grid_policy","requested_view","view_kind","graph_id"};
     std::set<pl::Id> seen;
     pl::Id sample=0;
-    Json bias;
+    std::optional<double> bias;
     const double nan=std::numeric_limits<double>::quiet_NaN();
     for (const auto &value:request.value("measurement_ids",Json::array())) {
         const auto id=value.get<pl::Id>();
         if (!seen.insert(id).second) throw std::runtime_error("Duplicate measurement_id.");
         auto m=AnalysisMeasurement(p,id);
-        if (m.at("kind")!="FrequencySweep") throw std::runtime_error("AS maps require frequency sweeps.");
-        if (sample && (m.at("sample_id")!=sample || m.value("bias_V",Json(nullptr))!=bias))
+        if (m.metadata.kind!="FrequencySweep") throw std::runtime_error("AS maps require frequency sweeps.");
+        if (sample && (m.metadata.sample_id!=sample || m.metadata.bias_V!=bias))
             throw std::runtime_error("Select one sample and one bias for an AS temperature series.");
-        sample=m.at("sample_id"); bias=m.value("bias_V",Json(nullptr));
-        if (!m.at("temperature_K").is_number() || !std::isfinite(m.at("temperature_K").get<double>()) || m.at("temperature_K").get<double>()<=0)
+        sample=m.metadata.sample_id; bias=m.metadata.bias_V;
+        if (!m.metadata.temperature_K || !std::isfinite(m.metadata.temperature_K.value()) || m.metadata.temperature_K.value()<=0)
             throw std::runtime_error("AS maps require confirmed positive temperature_K for every measurement.");
         auto column=[&](const char *name) {
-            const auto names=m.at("names").get<std::vector<std::string>>();
+            const auto& names=m.metadata.names;
             auto it=std::find(names.begin(),names.end(),name);
             if (it==names.end()) throw std::runtime_error(std::string("AS measurement lacks ")+name);
             std::vector<double> out;
-            for (const auto &v:m.at("columns").at(std::distance(names.begin(),it))) out.push_back(v.is_null()?nan:v.get<double>());
+            out=*m.columns.at(std::distance(names.begin(),it));
             return out;
         };
         auto f=column("f");
         std::vector<double> z;
-        const std::string variant=m.at("variant");
+        const std::string variant=m.metadata.variant;
         if (variant=="ReZ_ImZ") {
             auto re=column("ReZ"),im=column("ImZ");
             for (std::size_t i=0;i<f.size();++i) {
@@ -66,12 +67,12 @@ inline void BuildASMapGraph(Project &p, const Json &request) {
         std::vector<std::size_t> order(f.size()); std::iota(order.begin(),order.end(),0);
         for (double v:f) if (!std::isfinite(v) || v<=0) throw std::runtime_error("AS frequency_Hz must be finite and positive.");
         std::sort(order.begin(),order.end(),[&](auto a,auto b) {return f[a]<f[b];});
-        Row row{id,m.at("temperature_K"),{}, {}};
+        Row row{id,m.metadata.temperature_K.value(),{}, {}};
         for (auto i:order) {
             if (!row.f.empty() && row.f.back()==f[i]) throw std::runtime_error("Duplicate AS frequency_Hz.");
             row.f.push_back(f[i]); row.z.push_back(std::isfinite(z[i])?z[i]:nan);
         }
-        rows.push_back(std::move(row)); record["inputs"].push_back(std::move(m));
+        rows.push_back(std::move(row)); record.inputs.push_back(m.metadata);snapshots.push_back(std::move(m));
     }
     if (rows.size()<2) throw std::runtime_error("Select at least two AS temperatures.");
     std::sort(rows.begin(),rows.end(),[](const auto &a,const auto &b) {return a.temperature<b.temperature;});
@@ -97,16 +98,16 @@ inline void BuildASMapGraph(Project &p, const Json &request) {
             }
             row.f=target; row.z=std::move(values);
         }
-        record["frequency_Hz"]=target;
-        record["diagnostics"].push_back("Explicit interpolation in log f only; no temperature interpolation, extrapolation or bridging missing cells.");
+        record.frequency_Hz=target;record.include("frequency_Hz");
+        record.diagnostics.push_back("Explicit interpolation in log f only; no temperature interpolation, extrapolation or bridging missing cells.");
     }
     const bool common=std::all_of(rows.begin(),rows.end(),[&](const auto &r) {return r.f==rows.front().f;});
     if (!common && view!="lines") {
         view="lines";
-        record["diagnostics"].push_back("Unequal measured frequency grids: showing per-temperature 3D lines. Select interpolate_log_f and an explicit frequency_Hz grid for surface/heatmap.");
+        record.diagnostics.push_back("Unequal measured frequency grids: showing per-temperature 3D lines. Select interpolate_log_f and an explicit frequency_Hz grid for surface/heatmap.");
     }
-    record["view_kind"]=view;
-    record["diagnostics"].push_back("Missing or nonconvertible values remain gaps; raw measurements are unchanged.");
+    record.view_kind=view;
+    record.diagnostics.push_back("Missing or nonconvertible values remain gaps; raw measurements are unchanged.");
     const auto graph=p.engine->reserveId(),layer=p.engine->reserveId();
     const std::string name=request.value("name",request.at("plot_type").get<std::string>()+" / "+view);
     pl::Layer axes; axes.spec.autoFit=plot::AutoFit::Once;
@@ -122,7 +123,7 @@ inline void BuildASMapGraph(Project &p, const Json &request) {
         data.source["AS_grid_policy"]=policy;
         for (std::size_t i=0;i<x.size();++i) data.rows.push_back(p.engine->reserveId());
         pl::Column a,b,c; a.role=pl::Role::X; b.role=pl::Role::Y; a.units="Hz"; b.units="K"; c.units="F";
-        a.values=std::move(x); b.values=std::move(y); c.values=std::move(z);
+        a.values()=std::move(x); b.values()=std::move(y); c.values()=std::move(z);
         pl::Plot curve{sheet,cx,cy,cz}; curve.gridColumns=columns;
         curve.kind=view=="lines"?plot::SeriesKind::Line3D:view=="surface"?plot::SeriesKind::Surface:plot::SeriesKind::Heatmap;
         curve.style.color=color;
@@ -149,7 +150,7 @@ inline void BuildASMapGraph(Project &p, const Json &request) {
         append(axes.spec.z.label,std::move(x),std::move(y),std::move(z),rows.front().f.size(),{});
     }
     p.engine->change(name,std::move(objects)).apply(*p.engine);
-    p.graph=graph; record["graph_id"]=graph; p.comparisons.push_back(std::move(record));
+    p.graph=graph; record.graph_id=graph; p.analysisInputs[graph]=std::move(snapshots); p.comparisons.push_back(std::move(record));
     Validate(p);
 }
 }

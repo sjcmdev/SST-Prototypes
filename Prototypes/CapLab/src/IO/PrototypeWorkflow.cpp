@@ -22,9 +22,9 @@ namespace SST::Prototypes::CapLab
             context.SetStage("Checking source provenance");
             std::string text;
             if (!TextFileIO::Load(path,text,error)) throw std::runtime_error(error);
-            const auto origin=ReadLabAS(text,path,decimal,context,Json::object(),true);
+            const auto origin=ReadLabAS(text,path,decimal,context,{},true);
             auto draft=std::move(input); RelinkSource(draft,measurementId,origin);
-            preview={{"measurement_id",measurementId},{"source",path.Utf8()},{"provenance_only",true}};
+            sourceDiff.measurementId=measurementId;sourceDiff.source=path.Utf8();
             context.ThrowIfCancellationRequested(); opened=std::move(draft); context.SetProgress(1,1); return;
         }
         if (operation == Operation::Open || operation == Operation::Preview || operation == Operation::OpenOrImport || operation==Operation::Reimport)
@@ -43,35 +43,42 @@ namespace SST::Prototypes::CapLab
                 const auto collected = CollectSources(sources, recursive, [&](const Path &source) {
                     return importer->recognizes(source.Utf8(), "");
                 });
-                sourcePreviews = PreviewSources<Json>(context, collected, [&](const ImportSource &source) -> Result<Json> {
+                sourcePreviews = PreviewSources<ImportData>(context, collected, [&](const ImportSource &source) -> Result<ImportData> {
                     std::string content, readError;
-                    if (!TextFileIO::Load(source.path, content, readError)) throw std::runtime_error(readError);
+                    if(sampleOnly && operation!=Operation::Reimport)content=ReadImportSample(source.path);
+                    else if (!TextFileIO::Load(source.path, content, readError)) throw std::runtime_error(readError);
                     auto parserOptions = importOptions;
                     if (parserOptions.empty()) {
                         auto extension = source.path.extension().Utf8();
                         std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                        if (extension == ".json") parserOptions={{"profile","propho_json"}};
-                        else if (extension == ".cf") parserOptions={{"profile","scaps_cf"}};
-                        else if (extension == ".cv") parserOptions={{"profile","scaps_cv"}};
+                        if (extension == ".json") parserOptions.profile="propho_json";
+                        else if (extension == ".cf") parserOptions.profile="scaps_cf";
+                        else if (extension == ".cv") parserOptions.profile="scaps_cv";
                     }
-                    auto value = importer->preview(content,source.path,decimal,parserOptions,context);
+                    const bool deferred=sampleOnly && operation!=Operation::Reimport && (parserOptions.profile.value_or("")=="propho_json" || source.path.extension().Utf8()==".json");
+                    ImportData value;
+                    if(deferred) {value.bundle=true;value.metadata.source=source.path.Utf8();value.metadata.raw_preview=content.substr(0,4096);value.metadata.present={"source","historical","raw_preview"};}
+                    else value=importer->preview(content,source.path,decimal,parserOptions,context);
+                    value.recipe=measurementProfile;
+                    if(value.bundle)for(auto& sample:value.samples)for(auto& m:sample.measurements)PrepareImportMetadata(m,measurementProfile);
+                    else PrepareImportMetadata(value.measurement,measurementProfile);
+                    value.path=source.path.Utf8();value.fingerprint=pl::importFingerprint(content);
+                    value.fullyValidated=!deferred && content.size()==std::filesystem::file_size(source.path.Native());
                     // Validate before rendering metadata from an untrusted file.
-                    if (value.contains("samples")) { Project checked; BundleChange validation(checked,value); }
-                    else {
-                        const auto temperature=Optional(value.at("temperature_K"));
-                        ValidatePreview(value,temperature);
-                        if (!temperature) (void)Optional(value.at("suggested_temperature_K"));
+                    if (value.bundle && value.fullyValidated) { Project checked; BundleChange validation(checked,value); }
+                    else if(!value.bundle) {
+                        const auto temperature=value.measurement.metadata.temperature_K;
+                        ValidatePreview(value.measurement,temperature);
+                        if (!temperature) (void)Optional(Nullable(value.measurement.metadata.suggested_temperature_K));
                     }
                     return value;
                 });
                 if (sourcePreviews.empty()) throw std::runtime_error("No supported CapLab data files were found.");
-                for (const auto &item : sourcePreviews) if (item.value) { preview=*item.value; break; }
+                for (const auto &item : sourcePreviews) if (item.value) { imported=*item.value; break; }
                 if (operation==Operation::Reimport) {
                     if (sourcePreviews.size()!=1 || !sourcePreviews[0].value) throw std::runtime_error("Source preview failed: "+(sourcePreviews[0].error ? sourcePreviews[0].error->technicalDetails : std::string{}));
                     auto draft=std::move(input);
-                    const auto imported=preview;
-                    preview=ReplaceMeasurement(draft,measurementId,imported);
-                    preview["import_preview"]=imported;
+                    sourceDiff=ReplaceMeasurement(draft,measurementId,*imported);
                     opened=std::move(draft);
                 }
             }
@@ -84,95 +91,111 @@ namespace SST::Prototypes::CapLab
             context.ThrowIfCancellationRequested();
             opened=std::move(p);
         }
+        else if (operation==Operation::SuggestCV || operation==Operation::AnalyzeCV)
+        {
+            context.SetStage(operation==Operation::SuggestCV?"Assessing CV range candidates":"Fitting CV preview");
+            if(!cvSettings)throw std::invalid_argument("Missing typed CV settings");
+            auto measurement=AnalysisMeasurement(input,cvSettings->measurement_id);
+            if(operation==Operation::SuggestCV)cvProposal=SuggestCVRange(measurement,*cvSettings,context);
+            else {
+                AnalysisMeasurementData xd;
+                if(cvSettings->contains("xd_measurement_id") && cvSettings->xd_measurement_id)xd=AnalysisMeasurement(input,cvSettings->xd_measurement_id);
+                auto result=AnalyzeCV(measurement,*cvSettings,xd,context);
+                result.record.input_revision=cvSettings->input_revision;result.record.include("input_revision");
+                AppendAnalysis(input,std::move(result));opened=std::move(input);
+            }
+        }
         else if (operation == Operation::Analyze)
         {
             auto p = std::move(input);
-            Json measurement;
+            AnalysisSettings options;ReadRecordField(analysisOptions,options);
+            AnalysisMeasurementData measurement;
+            std::vector<AnalysisMeasurementData> measurements,pointInputs;
             if (analysisOptions.at("type")=="WalterSaved") {
                 bool found=false;
-                for (const auto &h : p.historical) if (h.at("sample_id")==analysisOptions.at("sample_id")) {
+                for (const auto &h : p.historical) if (h.sample_id==analysisOptions.at("sample_id").get<pl::Id>()) {
                     if (found) throw std::runtime_error("Ambiguous historical Walter record");
-                    analysisOptions["historical"]=h; found=true;
+                    options.historical=h;options.include("historical"); found=true;
                 }
                 if (!found) throw std::runtime_error("Missing historical Walter record");
             } else if (analysisOptions.at("type")=="Walter") {
-                analysisOptions["measurements"]=Json::array();
                 const auto ids=analysisOptions.contains("measurement_ids") ? analysisOptions.at("measurement_ids") : Json::array({analysisOptions.at("measurement_id")});
                 std::set<pl::Id> seen;
                 for (const auto &id : ids) {
                     const auto mid=id.get<pl::Id>();
                     if (!seen.insert(mid).second) throw std::runtime_error("Duplicate Walter measurement");
-                    analysisOptions["measurements"].push_back(AnalysisMeasurement(p,mid));
+                    measurements.push_back(AnalysisMeasurement(p,mid));
                 }
                 if (ids.empty()) throw std::runtime_error("Select Walter measurements");
-                measurement=analysisOptions.at("measurements").at(0);
-                analysisOptions["source_analyses"]=Json::array();
+                measurement=measurements.front();
+                options.source_analyses.clear();options.include("source_analyses");
                 for (const auto *key : {"cv_fit_id","arrhenius_fit_id","dlcp_fit_id"}) if (analysisOptions.contains(key)) {
                     bool found=false;
-                    for (const auto &a : p.analyses) if (a.at("id")==analysisOptions.at(key)) {
-                        if (a.at("status")!="valid" || a.at("type")!=(std::string(key)=="cv_fit_id" ? "CV" : std::string(key)=="dlcp_fit_id" ? "DLCPPolynomial" : "Arrhenius"))
+                    for (const auto &a : p.analyses) if (a.id==analysisOptions.at(key).get<pl::Id>()) {
+                        if (a.status!="valid" || a.type!=(std::string(key)=="cv_fit_id" ? "CV" : std::string(key)=="dlcp_fit_id" ? "DLCPPolynomial" : "Arrhenius"))
                             throw std::runtime_error("Stale/invalid Walter source analysis");
-                        analysisOptions["source_analyses"].push_back(a); found=true;
+                        options.source_analyses.push_back(a); found=true;
                     }
                     if (!found) throw std::runtime_error("Missing Walter source analysis");
                 }
             } else if (analysisOptions.at("type")=="Arrhenius") {
                 bool found=false;
-                for (const auto &d : p.defects) if (d.at("id")==analysisOptions.at("defect_id")) { analysisOptions["defect"]=d; found=true; }
+                for (const auto &d : p.defects) if (d.id==analysisOptions.at("defect_id")) { options.defect=d;options.include("defect"); found=true; }
                 if (!found) throw std::runtime_error("Missing defect.");
-                analysisOptions["point_inputs"]=Json::array(); std::set<pl::Id> seen;
-                for (const auto &point : analysisOptions.at("defect").at("points"))
-                    if (point.at("enabled").get<bool>() && !point.at("measurement_id").is_null()) {
-                        const auto id=point.at("measurement_id").get<pl::Id>();
+                std::set<pl::Id> seen;
+                for (const auto &point : options.defect.points)
+                    if (point.enabled && point.measurement_id.has_value()) {
+                        const auto id=point.measurement_id.value();
                         const auto m=AnalysisMeasurement(p,id);
-                        const auto rows=m.at("row_ids").get<std::vector<pl::Id>>();
-                        const auto row=std::find(rows.begin(),rows.end(),point.at("row_id").get<pl::Id>());
-                        const auto names=m.at("names").get<std::vector<std::string>>();
+                        const auto &rows=*m.rowIds;
+                        const auto row=std::find(rows.begin(),rows.end(),point.row_id.value());
+                        const auto names=m.metadata.names;
                         const auto f=std::find(names.begin(),names.end(),"f");
-                        if (row==rows.end() || f==names.end() || m.at("temperature_K")!=point.at("temperature_K") ||
-                            m.at("columns").at(std::distance(names.begin(),f)).at(std::distance(rows.begin(),row))!=point.at("frequency_Hz"))
+                        if (row==rows.end() || f==names.end() || m.metadata.temperature_K!=point.temperature_K ||
+                            m.columns.at(std::distance(names.begin(),f))->at(std::distance(rows.begin(),row))!=point.frequency_Hz.value())
                             throw std::runtime_error("Point input changed; reassign the point before fitting.");
-                        if (seen.insert(id).second) analysisOptions["point_inputs"].push_back(m);
+                        if (seen.insert(id).second) pointInputs.push_back(m);
                     }
             } else if (analysisOptions.at("type")!="Circuit" || analysisOptions.value("fit",false) || analysisOptions.contains("measurement_id"))
                 measurement=AnalysisMeasurement(p,analysisOptions.at("measurement_id").get<pl::Id>());
-            Json xd;
+            AnalysisMeasurementData xd;
             if (analysisOptions.at("type")=="Walter" && analysisOptions.value("xd_source",std::string("CV"))=="CV" &&
                 !analysisOptions.contains("xd_measurement_id") && analysisOptions.contains("cv_fit_id"))
-                for (const auto &a : analysisOptions.at("source_analyses")) if (a.at("type")=="CV") {
-                    analysisOptions["xd_measurement_id"]=a.at("inputs").at(0).at("id");
+                for (const auto &a : options.source_analyses) if (a.type=="CV") {
+                    options.xd_measurement_id=a.inputs.at(0).id;options.include("xd_measurement_id");
                     if (!analysisOptions.contains("material")) {
-                        analysisOptions["material"]="project"; analysisOptions["project_material"]=a.at("material");
+                        options.material="project"; options.project_material=a.material;options.include("material");options.include("project_material");
                     }
                 }
             if (analysisOptions.at("type")=="Walter" && analysisOptions.value("xd_source",std::string("CV"))=="DLCP" && analysisOptions.contains("dlcp_fit_id"))
-                for (const auto &a : analysisOptions.at("source_analyses")) if (a.at("type")=="DLCPPolynomial")
-                    analysisOptions["xd_measurement_id"]=a.at("inputs").at(0).at("id");
-            if (analysisOptions.contains("xd_measurement_id")) xd = AnalysisMeasurement(p,analysisOptions.at("xd_measurement_id").get<pl::Id>());
-            Json result;
+                for (const auto &a : options.source_analyses) if (a.type=="DLCPPolynomial") {
+                    options.xd_measurement_id=a.inputs.at(0).id;options.include("xd_measurement_id");}
+            if (options.contains("xd_measurement_id")) xd = AnalysisMeasurement(p,options.xd_measurement_id);
+            AnalysisResult result;
             if (analysisOptions.at("type")=="Circuit") {
-                const auto it=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.at("id")==analysisOptions.at("circuit_id");});
+                const auto it=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.id==analysisOptions.at("circuit_id");});
                 if (it==p.circuits.end()) throw std::runtime_error("Missing circuit");
                 if (analysisOptions.value("fit",false)) {
-                    result=FitIS(measurement,*it,analysisOptions,context);
-                    *it=result.at("circuit");
+                    result=FitIS(measurement,*it,options,context);
+                    *it=*result.circuitData.circuit;
                     RefreshAnalyses(p);
                 } else {
-                    result=SimulateIS(measurement,*it,analysisOptions,context);
-                    if (measurement.is_null()) {
+                    result=SimulateIS(measurement,*it,options,context);
+                    if (measurement.empty()) {
                         auto overlay=[&](pl::Id id) {
                             context.ThrowIfCancellationRequested();
                             const auto m=AnalysisMeasurement(p,id);
-                            if (m.at("sample_id")==it->at("sample_id") && m.at("kind")=="FrequencySweep" &&
-                                (m.at("variant")=="ReZ_ImZ" || m.at("variant")=="C_G" || m.at("variant")=="Cp_Rp"))
+                            if (m.metadata.sample_id==it->sample_id && m.metadata.kind=="FrequencySweep" &&
+                                (m.metadata.variant=="ReZ_ImZ" || m.metadata.variant=="C_G" || m.metadata.variant=="Cp_Rp"))
                                 OverlayISMeasurement(result,m);
                         };
                         for (const auto &m : p.sweeps) overlay(m.id);
-                        for (const auto &m : p.measurements) overlay(m.at("id"));
+                        for (const auto &m : p.measurements) overlay(m.id);
                     }
                 }
-            } else result = ReadAnalysis(measurement,analysisOptions,xd,context);
-            result["input_revision"] = analysisOptions.at("input_revision");
+            } else if(options.type=="CV")result=AnalyzeCV(measurement,options,xd,context);
+            else result = ReadAnalysis(measurement,options,xd,measurements,pointInputs,p.analysisInputs,context);
+            result.record.input_revision=options.input_revision;result.record.include("input_revision");
             AppendAnalysis(p,std::move(result)); opened = std::move(p);
         }
         else if (operation == Operation::Save)
@@ -192,9 +215,9 @@ namespace SST::Prototypes::CapLab
         {
             const auto format=path.Native().extension().string();
             if (format==".csv" || format==".xlsx") {
-                preview=ExportData(input,path,context);
+                exportResult=ExportData(input,path,context);
             } else {
-            if (format!=".png" && format!=".svg" && format!=".pdf") throw std::runtime_error("Choose CSV, XLSX, PNG, SVG or PDF export.");
+            if (format.empty() || !sst::ui::plot::IsGraphExportFormat(format.substr(1))) throw std::runtime_error("Choose CSV, XLSX or a supported graph image format.");
             if (!snapshot && snapshots.empty()) throw std::runtime_error("No current graph snapshot.");
             if (snapshots.empty()) graphExport.graphs.push_back({snapshot,path});
             else {
@@ -211,9 +234,24 @@ namespace SST::Prototypes::CapLab
         if (!saveCommitted && operation!=Operation::Export) context.ThrowIfCancellationRequested();
         context.SetProgress(1,1);
     }
+    Result<void> CapLabWorkflow::RequestCV(AnalysisSettings settings,bool suggest) {
+        if(activeJob || analysisQueued || closeRequested)return StructuredError{ErrorCategory::Validation,Severity::Error,"CV is busy","Wait for the current job or resolve close","","CapLab","caplab.cv"};
+        settings.type="CV";settings.include("type");analysisDraft.reset();if(suggest)cvProposal.reset();cvSettings=std::move(settings);analysisQueued=true;
+        const auto result=commands->Execute(CommandID{suggest?"caplab.suggest_cv":"caplab.preview_cv"});
+        if(!result){cvSettings.reset();analysisQueued=false;return result.Error();}return {};
+    }
+    Result<void> CapLabWorkflow::PreviewCV(std::size_t candidate) {
+        if(!cvProposal || candidate>=cvProposal->candidates.size() || cvProposalRevision!=Document().revision || cvProposalSelectionRevision!=Document().selectionRevision)
+            return StructuredError{ErrorCategory::Validation,Severity::Error,"Stale CV suggestion","Propose again before preview","","CapLab","caplab.cv.stale"};
+        return RequestCV(cvProposal->candidates[candidate].settings,false);
+    }
     void CapLabWorkflow::Start(Operation operation, Path target, std::vector<Path> sources, bool recursive)
     {
-        if (operation==Operation::Analyze) analysisQueued=false;
+        if(operation==Operation::AnalyzeCV || operation==Operation::SuggestCV) {
+            analysisQueued=false;
+            if(!cvSettings){status="Discarded CV request.";return;}
+        }
+        if(operation==Operation::Analyze)analysisQueued=false;
         try
         {
             if (activeJob) throw std::runtime_error("Wait for the current job or cancel it.");
@@ -227,19 +265,24 @@ namespace SST::Prototypes::CapLab
             if (operation == Operation::Close) { (void)RequestClose(); return; }
             auto &document = Document();
             if (operation==Operation::Reimport || operation==Operation::Relink) {
+                if (!sourceMeasurement) sourceMeasurement=document.selectedMeasurement;
+                if(auto workspace=windows.lock())for(const auto& panel:workspace->Windows())if(panel->GetType()=="caplab.import")
+                    (void)workspace->Apply({WindowAction::Activate,panel->GetId()});
                 const auto meta=SourceMetadata(document.project,sourceMeasurement);
+                measurementProfile=document.project.sources.at(sourceMeasurement).measurementProfile.value_or(pl::ImportRecipe{});
                 if (target.Empty()) {
                     if (operation==Operation::Relink) {
                         const auto selected=OpenFileDialog({"Moved measurement source","dat,txt,csv,cf,cv,json"});
                         if (!selected) {status="Dialog cancelled."; return;}
                         target=*selected;
-                    } else target=Path::FromResolved(std::filesystem::u8path(meta.at("source").get<std::string>()));
+                    } else target=Path::FromResolved(std::filesystem::u8path(meta.source));
                 }
-                auto options=meta.value("parser_options",Json::object()); options["profile"]=meta.at("profile");
-                if (!meta.contains("parser_options") && meta.contains("temperature_K") && !meta.at("temperature_K").is_null()) options["temperature_K"]=meta.at("temperature_K");
-                importOptions=std::move(options); decimal=meta.value("decimal",std::string("."))[0];
-                sourceDraft.reset(); sourceDiff=nullptr;
-                sourceMetadataConfirmed=false;
+                const auto& source=document.project.sources.at(sourceMeasurement);
+                importOptions=source.parserOptions.value_or(MeasurementImportOptions{});importOptions.profile=source.profile;
+                if(!source.parserOptions && meta.temperature_K.has_value())importOptions.temperatureK=*meta.temperature_K;
+                decimal=source.decimal;
+                sourceDraft.reset(); sourceDiff={};
+                sourceMetadataConfirmed=false;sourceReplaceLocal=sourceAcceptGrid=false;
             }
             const bool saveAs = operation == Operation::SaveAs;
             if (saveAs) operation = Operation::Save;
@@ -254,12 +297,12 @@ namespace SST::Prototypes::CapLab
                 if (sources.empty()) { status="Dialog cancelled."; return; }
                 target=sources.front();
             }
-            if (operation != Operation::Analyze && operation != Operation::Plot && target.Empty())
+            if (operation != Operation::Analyze && operation != Operation::AnalyzeCV && operation != Operation::SuggestCV && operation != Operation::Plot && target.Empty())
             {
                 if (operation == Operation::Save && !saveAs) target = document.path.value_or(Path{});
                 if (target.Empty())
                 {
-                    const NativeFileDialogFilter filter{operation == Operation::Preview ? "CapLab measurements / ProPho" : operation == Operation::Export ? "CapLab export (choose extension)" : "CapLab project", operation == Operation::Preview ? "dat,txt,csv,cf,cv,json" : operation == Operation::Export ? "csv,xlsx,png,svg,pdf" : "json"};
+                    const NativeFileDialogFilter filter{operation == Operation::Preview ? "CapLab measurements / ProPho" : operation == Operation::Export ? "CapLab export (choose extension)" : "CapLab project", operation == Operation::Preview ? "dat,txt,csv,cf,cv,json" : operation == Operation::Export ? "csv,xlsx,png,svg,pdf,eps,jpg,jpeg,tif,tiff,bmp,webp" : "json"};
                     const auto selected = operation == Operation::Save || operation == Operation::Export
                         ? SaveFileDialog(filter,operation == Operation::Save ? "project.caplab.json" : ("graph."+exportFormat).c_str()) : OpenFileDialog(filter);
                     if (!selected) { status = "Dialog cancelled."; return; }
@@ -277,14 +320,20 @@ namespace SST::Prototypes::CapLab
                 if (document.project.graph && view.viewport) StoreGraphView(document.project.graph,view);
                 for (const auto &[id,value]:graphViews) StoreGraphView(id,value);
             }
-            auto job = CreateRef<DocumentJob>(operation,operation == Operation::Analyze || operation == Operation::Plot || operation == Operation::Save || operation == Operation::Reimport || operation == Operation::Relink ? EditSnapshot() : operation == Operation::Export ? CloneProject(document.project) : Project{},target);
+            auto job = CreateRef<DocumentJob>(operation,operation == Operation::Analyze || operation == Operation::AnalyzeCV || operation == Operation::SuggestCV || operation == Operation::Plot || operation == Operation::Save || operation == Operation::Reimport || operation == Operation::Relink ? EditSnapshot() : operation == Operation::Export ? CloneProject(document.project) : Project{},target);
             job->measurementId=sourceMeasurement;
             job->plotView=plotView;
-            job->analysisOptions = analysisOptions; job->analysisOptions["input_revision"] = document.revision;
+            if(cvSettings && (operation==Operation::AnalyzeCV || operation==Operation::SuggestCV)) {
+                job->cvSettings=std::move(cvSettings);cvSettings.reset();pendingCVGeneration=cvGeneration.Next();
+                job->cvSettings->input_revision=document.revision;job->cvSettings->include("input_revision");
+            } else {job->analysisOptions = analysisOptions; job->analysisOptions["input_revision"] = document.revision;}
             job->sources=std::move(sources); job->recursive=recursive;
+            job->measurementProfile=measurementProfile;
+            job->sampleOnly=!validateImport; validateImport=false;
             job->decimal = decimal; job->importOptions = importOptions; job->importer = labImporter;
+            if (operation == Operation::Save) if (auto owner = windows.lock()) job->windowSession = owner->CaptureProjectSession();
             const auto extension=target.Native().extension();
-            if (operation == Operation::Export && (extension==".png" || extension==".svg" || extension==".pdf")) {
+            if (operation == Operation::Export && !extension.empty() && sst::ui::plot::IsGraphExportFormat(extension.string().substr(1))) {
                 job->dpi=exportDpi;
                 if (exportGraphs.empty()) job->snapshot=pl::snapshotGraph(*document.project.engine,document.project.graph,view.viewport ? view : GraphView(document.project.graph));
                 else {
@@ -300,7 +349,7 @@ namespace SST::Prototypes::CapLab
             activeJob = jobs->Submit(job);
             if (!activeJob) throw std::runtime_error("Job submission failed.");
             pending = std::move(job); status.clear(); failure.reset();
-            if (operation==Operation::Analyze) analysisDraft.reset();
+            if (operation==Operation::Analyze || operation==Operation::AnalyzeCV) analysisDraft.reset();
             if (operation == Operation::Preview || operation == Operation::OpenOrImport) {
                 pendingGeneration=previewGeneration.Next();
                 metadataConfirmed=false;
@@ -328,31 +377,33 @@ namespace SST::Prototypes::CapLab
             return true;
         });
     }
-    Json CapLabWorkflow::ImportGroups() const
+    std::vector<ImportGroup> CapLabWorkflow::ImportGroups(bool includeRows) const
     {
-        std::map<std::string,Json> groups;
+        std::vector<ImportGroup> groups;
         for (const auto &source:sourcePreviews) if (source.value) {
-            auto add=[&](const Json &m, std::size_t sample, std::size_t measurement) {
-                auto partitions=m.value("groups",Json::array());
-                if (partitions.empty()) partitions.push_back(Json::object());
-                for (const auto &part:partitions) {
-                Json key{{"target_sample_id",importTargetSample},{"kind",m.value("kind",std::string("FrequencySweep"))},
-                    {"variant",m.value("variant",std::string("Cp_Rp"))},{"temperature_K",part.value("temperature_K",m.value("temperature_K",Json(nullptr)))},
-                    {"frequency_Hz",part.value("frequency_Hz",m.value("frequency_Hz",Json(nullptr)))},{"bias_V",part.value("bias_V",m.value("bias_V",Json(nullptr)))}};
-                const auto id=key.dump();
-                if (!groups.contains(id)) {key["sources"]=Json::array(); groups[id]=std::move(key);}
-                groups[id]["sources"].push_back({{"source_id",source.source.path.Utf8()},{"sample_index",sample},{"measurement_index",measurement},{"row_indices",part.value("rows",Json(nullptr))}});
-                }
+            auto add=[&](const MeasurementMetadata &m,std::size_t sample,std::size_t measurement) {
+                auto addPartition=[&](const MeasurementGroup* part) {
+                    ImportGroupKey key{importTargetSample,m.kind.empty()?"FrequencySweep":m.kind,
+                        m.variant.empty()?"Cp_Rp":m.variant,
+                        part && part->contains("temperature_K")?part->temperature_K:m.temperature_K,
+                        part && part->contains("frequency_Hz")?part->frequency_Hz:m.frequency_Hz,
+                        part && part->contains("bias_V")?part->bias_V:m.bias_V};
+                    auto group=std::find_if(groups.begin(),groups.end(),[&](const auto& item){return item.key==key;});
+                    if(group==groups.end()){groups.push_back({std::move(key),{}});group=std::prev(groups.end());}
+                    group->sources.push_back({source.source.path.Utf8(),sample,measurement,includeRows && part?part->rows:std::nullopt});
+                };
+                if(!m.groups || m.groups->empty())addPartition(nullptr);
+                else for(const auto& part:*m.groups)addPartition(&part);
             };
-            if (source.value->contains("samples")) {
-                const auto &samples=source.value->at("samples");
+            if (source.value->bundle) {
+                const auto &samples=source.value->samples;
                 for (std::size_t s=0;s<samples.size();++s) {
-                    const auto &measurements=samples[s].at("measurements");
-                    for (std::size_t m=0;m<measurements.size();++m) add(measurements[m],s,m);
+                    const auto &measurements=samples[s].measurements;
+                    for (std::size_t m=0;m<measurements.size();++m) add(measurements[m].metadata,s,m);
                 }
-            } else add(*source.value,0,0);
+            } else add(source.value->measurement.metadata,0,0);
         }
-        Json result=Json::array(); for (const auto &[key,value]:groups) result.push_back(value); return result;
+        return groups;
     }
     void CapLabWorkflow::SelectPreview(int index)
     {
@@ -362,7 +413,7 @@ namespace SST::Prototypes::CapLab
         previewSourceIndex=index; preview.reset(); temperature.reset();
         if (index<0 || index>=static_cast<int>(sourcePreviews.size())) return;
         preview=sourcePreviews[index].value;
-        if (preview && !preview->contains("samples")) {
+        if (preview && !preview->bundle) {
             temperature=sourceTemperatures.at(index);
         }
     }
@@ -389,23 +440,35 @@ namespace SST::Prototypes::CapLab
         if (job && (job->status == JobStatus::Queued || job->status == JobStatus::Running)) return;
         const bool saved = pending->saveCommitted;
         if (!job) status = "Job removed before completion.";
-        else if (pending->saveCommitted) { document.Saved(pending->path,pendingRevision); TouchRecent(recent,pending->path); status = "Saved."; }
+        else if (pending->saveCommitted) {
+            status = "Saved.";
+            Result<void> sessionResult;
+            if (auto owner = windows.lock(); owner && pending->windowSession)
+                sessionResult = owner->SaveProjectSession(pending->path.Native(), *pending->windowSession);
+            if (sessionResult) document.Saved(pending->path,pendingRevision);
+            else { status = sessionResult.Error().userMessage + ": " + sessionResult.Error().technicalDetails; failure = sessionResult.Error(); }
+            TouchRecent(recent,pending->path);
+        }
         else if (job->status == JobStatus::Completed)
         {
             status = "Completed.";
-            if (pending->operation == Operation::Export) {status = "Exported."; exportResult=std::move(pending->preview); graphExport=std::move(pending->graphExport);}
-            else if (document.revision != pendingRevision ||
-                (pending->analysisOptions.value("preview",false) && document.selectionRevision!=pendingSelectionRevision) ||
+            if (pending->operation == Operation::Export) {status = "Exported."; exportResult=std::move(pending->exportResult); graphExport=std::move(pending->graphExport);}
+            else if ((pending->cvSettings && !cvGeneration.IsCurrent(pendingCVGeneration)) || document.revision != pendingRevision ||
+                ((pending->cvSettings || pending->analysisOptions.value("preview",false)) && document.selectionRevision!=pendingSelectionRevision) ||
                 (pending->operation==Operation::Preview && !previewGeneration.IsCurrent(pendingGeneration))) status = "Stale revision: result discarded.";
+            else if(pending->operation==Operation::SuggestCV) {
+                cvProposal=std::move(pending->cvProposal);cvProposalRevision=pendingRevision;cvProposalSelectionRevision=pendingSelectionRevision;
+                status=cvProposal && cvProposal->status==CVProposalStatus::Ready?"Experimental CV suggestions; review a candidate before Accept.":"Needs input: no admissible CV window.";
+            }
             else if (pending->operation==Operation::Reimport || pending->operation==Operation::Relink) {
-                sourceDraft=std::move(pending->opened); sourceDiff=pending->preview;
-                sourceRevision=pendingRevision; sourceRelink=pending->operation==Operation::Relink; sourceMetadataConfirmed=false;
+                sourceDraft=std::move(pending->opened); sourceDiff=pending->sourceDiff; sourceImported=std::move(pending->imported);
+                sourceRevision=pendingRevision; sourceRelink=pending->operation==Operation::Relink; sourceMetadataConfirmed=false;sourceReplaceLocal=sourceAcceptGrid=false;
                 status="Source diff ready; review and confirm.";
             }
-            else if (pending->operation == Operation::Analyze || pending->operation == Operation::Plot)
+            else if (pending->operation == Operation::Analyze || pending->operation == Operation::AnalyzeCV || pending->operation == Operation::Plot)
             {
                 analysisDraft = std::move(pending->opened); analysisRevision = pendingRevision;
-                if (pending->analysisOptions.value("fit",false) || pending->analysisOptions.value("preview",false)) status="Preview ready; review and accept or discard. Accepted results are unchanged.";
+                if (pending->cvSettings || pending->analysisOptions.value("fit",false) || pending->analysisOptions.value("preview",false)) status="Preview ready; review and accept or discard. Accepted results are unchanged.";
                 else if (commands) (void)commands->Execute(CommandID{"caplab.accept_analysis"});
             }
             else if (pending->operation == Operation::Open)
@@ -417,6 +480,10 @@ namespace SST::Prototypes::CapLab
                 // Release the completed job before switching the active document.
                 activeJob = 0;
                 (void)Activate(handle);
+                if (auto owner = windows.lock()) {
+                    const auto result = owner->LoadProjectSession(pending->path.Native());
+                    if (!result) { status = result.Error().userMessage + ": " + result.Error().technicalDetails; failure = result.Error(); }
+                }
                 TouchRecent(recent,pending->path);
             }
             else if (pending->operation == Operation::Preview)
@@ -430,8 +497,8 @@ namespace SST::Prototypes::CapLab
                     if (sourcePreviews[i].value) {
                         selectedSources.push_back(i);
                         const auto &item=*sourcePreviews[i].value;
-                        if (!item.contains("samples")) {
-                            value=Optional(item.at("temperature_K"));
+                        if (!item.bundle) {
+                            value=item.measurement.metadata.temperature_K;
                         }
                     }
                     sourceTemperatures.push_back(value);
@@ -463,9 +530,9 @@ namespace SST::Prototypes::CapLab
 {
     void CapLabWorkflow::ResetProjectUI()
     {
-        sourceDraft.reset(); sourceDiff=nullptr; sourceMeasurement=0;
+        sourceDraft.reset(); sourceDiff={}; sourceMeasurement=0;
         ClearPreview(); graphViews.clear(); exportGraphs.clear(); importTargetSample=0;
-        analysisDraft.reset(); pendingCandidate = nullptr;
+        analysisDraft.reset(); cvProposal.reset();cvSettings.reset(); pendingCandidate = nullptr;
         analysisOptions = Json::object(); view = {}; failure.reset(); status = "Ready.";
         const auto &p = Document().project;
         if (p.graph) view=std::get<pl::Layer>(p.engine->object(p.engine->children(p.graph).at(0)).data).view;
@@ -610,19 +677,19 @@ void CapLabWorkflow::ReconcileSelection() {
         p.graph=0;
     }
     if (d.selectedMeasurement) {
-        try {d.selectedSample=AnalysisMeasurement(p,d.selectedMeasurement).at("sample_id");}
+        try {d.selectedSample=AnalysisMeasurement(p,d.selectedMeasurement).metadata.sample_id;}
         catch (const std::exception &) {d.selectedMeasurement=0; if (d.selectionKind=="measurement") p.graph=0;}
     }
-    auto exists=[&](const Json &items,pl::Id id) {return std::any_of(items.begin(),items.end(),[&](const auto &v) {return v.at("id")==id;});};
+    auto exists=[&](const auto &items,pl::Id id) {return std::any_of(items.begin(),items.end(),[&](const auto &v) {return v.id==id;});};
     if (!exists(p.defects,d.selectedDefect)) d.selectedDefect=0;
-    if (!exists(p.circuits,d.selectedCircuit)) d.selectedCircuit=0;
-    if (!exists(p.analyses,d.selectedAnalysis)) d.selectedAnalysis=0;
-    if (d.selectionKind=="analysis") for (const auto &a:p.analyses) if (a.at("id")==d.selectedAnalysis) d.selectedSample=AnalysisSample(a);
-    if (d.selectionKind=="circuit") for (const auto &c:p.circuits) if (c.at("id")==d.selectedCircuit) d.selectedSample=c.at("sample_id");
-    if (d.selectionKind=="defect") for (const auto &v:p.defects) if (v.at("id")==d.selectedDefect) d.selectedSample=v.at("sample_id");
-    if (d.selectedMeasurement && AnalysisMeasurement(p,d.selectedMeasurement).at("sample_id")!=d.selectedSample) d.selectedMeasurement=0;
-    for (const auto &c:p.circuits) if (c.at("id")==d.selectedCircuit && c.at("sample_id")!=d.selectedSample) d.selectedCircuit=0;
-    for (const auto &v:p.defects) if (v.at("id")==d.selectedDefect && v.at("sample_id")!=d.selectedSample) d.selectedDefect=0;
+    if (std::none_of(p.circuits.begin(),p.circuits.end(),[&](const auto& c){return c.id==d.selectedCircuit;})) d.selectedCircuit=0;
+    if (std::none_of(p.analyses.begin(),p.analyses.end(),[&](const auto& a){return a.id==d.selectedAnalysis;})) d.selectedAnalysis=0;
+    if (d.selectionKind=="analysis") for (const auto &a:p.analyses) if (a.id==d.selectedAnalysis) d.selectedSample=AnalysisSample(a);
+    if (d.selectionKind=="circuit") for (const auto &c:p.circuits) if (c.id==d.selectedCircuit) d.selectedSample=c.sample_id;
+    if (d.selectionKind=="defect") for (const auto &v:p.defects) if (v.id==d.selectedDefect) d.selectedSample=v.sample_id;
+    if (d.selectedMeasurement && AnalysisMeasurement(p,d.selectedMeasurement).metadata.sample_id!=d.selectedSample) d.selectedMeasurement=0;
+    for (const auto &c:p.circuits) if (c.id==d.selectedCircuit && c.sample_id!=d.selectedSample) d.selectedCircuit=0;
+    for (const auto &v:p.defects) if (v.id==d.selectedDefect && v.sample_id!=d.selectedSample) d.selectedDefect=0;
     if (importTargetSample && std::none_of(p.samples.begin(),p.samples.end(),[&](const auto &s) {return s.id==importTargetSample;})) importTargetSample=0;
     if (SelectionJson()!=before) ++d.selectionRevision;
 }
@@ -630,54 +697,56 @@ void CapLabWorkflow::Select(const Json &request) {
         auto &d=Document(); auto &p=d.project;
     if (!request.at("id").is_number_integer() || (request.at("id").is_number_integer() && request.at("id").get<std::int64_t>()<0)) throw std::runtime_error("Selection ID must be a nonnegative integer.");
     const std::string kind=request.at("kind"); const auto id=request.at("id").get<pl::Id>();
-    if (kind=="graph") {ShowGraph(id); analysisDraft.reset(); ++d.selectionRevision; return;}
+    if (kind=="graph") {ShowGraph(id); analysisDraft.reset(); cvProposal.reset(); ++d.selectionRevision; return;}
     pl::Id sample=0, graph=0, measurement=0, defect=0, analysis=0, circuit=0;
     if (kind=="clear") {if (id) throw std::runtime_error("Clear selection requires id=0.");}
     else if (kind=="sample") {
         for (const auto &s:p.samples) if (s.id==id) sample=id;
     } else if (kind=="measurement") {
-        sample=AnalysisMeasurement(p,id).at("sample_id"); measurement=id;
+        sample=AnalysisMeasurement(p,id).metadata.sample_id; measurement=id;
         for (auto it=p.analyses.rbegin();it!=p.analyses.rend();++it)
-            for (const auto &input:it->at("inputs")) if (input.at("id")==id && !graph && !it->at("graphs").empty()) graph=it->at("graphs").at(0);
+            for (const auto &input:it->inputs) if (input.id==id && !graph && !it->graphs.empty()) graph=it->graphs.at(0);
         if (!graph) for (const auto &[oid,o]:p.engine->objects()) if (const auto *plot=std::get_if<pl::Plot>(&o->data); plot && plot->worksheet==id) graph=p.engine->object(o->parent).parent;
         if (!graph) {
             std::vector<pl::Id> columns;
-            for (const auto &m:p.measurements) if (m.at("id")==id) columns=m.at("columns").get<std::vector<pl::Id>>();
+            for (const auto &m:p.measurements) if (m.id==id) columns=m.columns;
             for (const auto &m:p.sweeps) if (m.id==id) columns={m.frequency,m.capacitance};
             if (columns.size()>=2) {
                 p.engine=EditSnapshot().engine;
                 graph=p.engine->reserveId(); const auto layer=p.engine->reserveId();
                 pl::Layer axes; const auto m=AnalysisMeasurement(p,id);
-                axes.spec.x.label=m.at("names").at(0).get<std::string>()+" ["+m.at("units").at(0).get<std::string>()+"]";
-                axes.spec.y.label=m.at("names").at(1).get<std::string>()+" ["+m.at("units").at(1).get<std::string>()+"]";
-                if (m.at("names").at(0)=="f") axes.spec.x.scale=sst::ui::plot::AxisScale::Log10;
+                axes.spec.x.label=m.metadata.names.at(0)+" ["+m.metadata.units.at(0)+"]";
+                axes.spec.y.label=m.metadata.names.at(1)+" ["+m.metadata.units.at(1)+"]";
+                if (m.metadata.names.at(0)=="f") axes.spec.x.scale=sst::ui::plot::AxisScale::Log10;
                 auto op=p.engine->change("Measurement plot",{{graph,p.engine->root(),"Measurement "+std::to_string(id),0,pl::Graph{}},
                     {layer,graph,"Measured",0,axes},{p.engine->reserveId(),layer,"Measured",0,pl::Plot{id,columns[0],columns[1]}}});
                 op.apply(*p.engine); d.Changed(); d.identityHighWater=NextEntityId(*p.engine);
             }
         }
+    } else if(kind=="circuit") {
+        for(const auto& c:p.circuits)if(c.id==id){sample=c.sample_id;circuit=id;}
     } else {
-        const auto &items=kind=="defect" ? p.defects : kind=="analysis" ? p.analyses : kind=="circuit" ? p.circuits : throw std::runtime_error("Unknown selection kind.");
-        for (const auto &item:items) if (item.at("id")==id) {
-            if (kind=="analysis") {
+        if(kind=="analysis") {
+            for(const auto& item:p.analyses)if(item.id==id) {
                 analysis=id;
-                if (item.contains("circuit")) circuit=item.at("circuit").at("id");
-                if (item.contains("defect")) defect=item.at("defect").at("id");
-                if (item.contains("sample_id")) sample=item.at("sample_id");
-                else if (item.contains("defect")) sample=item.at("defect").at("sample_id");
-                else sample=item.at("inputs").at(0).at("sample_id");
-                if (!item.at("graphs").empty()) graph=item.at("graphs").at(0);
-                if (!item.at("inputs").empty()) measurement=item.at("inputs").at(0).at("id");
-            } else {sample=item.at("sample_id"); if (kind=="defect") defect=id; else circuit=id;}
-        }
+                if(const auto c=p.analysisCircuits.find(id);c!=p.analysisCircuits.end() && c->second.circuit)circuit=c->second.circuit->id;
+                if(item.contains("defect"))defect=item.defect.id;
+                sample=AnalysisSample(item);
+                if(!item.graphs.empty())graph=item.graphs.front();
+                if(!item.inputs.empty())measurement=item.inputs.front().id;
+            }
+        } else if(kind=="defect") {
+            for(const auto& item:p.defects)if(item.id==id){sample=item.sample_id;defect=id;}
+        } else throw std::runtime_error("Unknown selection kind.");
     }
+
     if (kind!="clear" && !sample) throw std::runtime_error("Missing selection ID.");
     if (kind=="sample" || kind=="circuit" || kind=="defect") {
         for (auto it=p.analyses.rbegin();it!=p.analyses.rend();++it) {
             const bool matches=kind=="sample" ? AnalysisSample(*it)==sample : kind=="circuit" ?
-                it->contains("circuit") && it->at("circuit").at("id")==id :
-                it->contains("defect") && it->at("defect").at("id")==id;
-            if (matches && !it->at("graphs").empty()) {graph=it->at("graphs").at(0); break;}
+                p.analysisCircuits.contains(it->id) && p.analysisCircuits.at(it->id).circuit->id==id :
+                it->contains("defect") && it->defect.id==id;
+            if (matches && !it->graphs.empty()) {graph=it->graphs.at(0); break;}
         }
     }
     const bool sameSample=d.selectedSample==sample;
@@ -687,7 +756,7 @@ void CapLabWorkflow::Select(const Json &request) {
     d.selectedCircuit=circuit ? circuit : sameSample && kind!="sample" ? d.selectedCircuit : 0;
     d.selectedAnalysis=analysis;
     ShowGraph(graph);
-    analysisDraft.reset();
+    analysisDraft.reset(); cvProposal.reset();
     ++d.selectionRevision; ReconcileSelection();
 }
 sst::ui::plot::PlotViewState CapLabWorkflow::GraphView(pl::Id graph) const {

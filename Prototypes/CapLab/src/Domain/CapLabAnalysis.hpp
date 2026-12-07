@@ -1,55 +1,49 @@
-﻿#pragma once
+#pragma once
 #include "Storage/CapLabDocument.hpp"
 #include "Domain/CapLabPlotStyle.hpp"
 namespace SST::Prototypes::CapLab {
-inline pl::Id AnalysisSample(const Json &a) {
-    if (a.contains("sample_id")) return a.at("sample_id");
-    if (a.contains("defect")) return a.at("defect").at("sample_id");
-    return a.at("inputs").at(0).at("sample_id");
+inline pl::Id AnalysisSample(const AnalysisRecord &a) {
+    if (a.contains("sample_id")) return a.sample_id;
+    if (a.contains("defect")) return a.defect.sample_id;
+    return a.inputs.at(0).sample_id;
 }
-inline Json AnalysisMeasurement(const Project &p, pl::Id id, bool includeData = true) {
-    for (const auto &m : p.measurements) if (m.at("id") == id) {
-        auto data = m.at("metadata"); data["id"] = id; data["columns"] = Json::array();
-        if (includeData) for (const auto &column : m.at("columns"))
-            data["columns"].push_back(std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(column.get<pl::Id>()).data).values));
-        if (includeData) data["row_ids"] = std::get<pl::Worksheet>(p.engine->object(id).data).rows;
-        for (const auto &s : p.samples) if (m.at("sample_id") == s.id) {
-            data["sample_id"] = s.id; data["area_m2"] = Nullable(s.area_m2); data["sample_metadata"] = s.metadata;
-        }
-        return data;
-    }
-    for (const auto &m : p.sweeps) if (m.id==id) {
-        Json data{{"id",id},{"sample_id",m.sample_id},{"kind","FrequencySweep"},{"variant","Cp_Rp"},
-            {"temperature_K",Nullable(m.temperature_K)},{"names",{"f","C","Rp"}},{"units",{"Hz","F","Ohm"}},
-            {"columns",Json::array()},{"row_ids",std::get<pl::Worksheet>(p.engine->object(id).data).rows}};
-        for (const auto &sample : p.samples) if (sample.id==m.sample_id) {
-            data["area_m2"]=Nullable(sample.area_m2); data["sample_metadata"]=sample.metadata;
-        }
-        data["source_rows"]=p.sources.at(id).rows;
-        if (includeData) for (auto cid : {m.frequency,m.capacitance,m.resistance}) data["columns"].push_back(std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(cid).data).values));
-        else data.erase("row_ids");
-        return data;
-    }
-    throw std::runtime_error("Missing analysis measurement.");
-}
-inline bool SameAnalysisMeasurement(const Project &p, const Json &input, bool &sameSample) {
-    const auto id=input.at("id").get<pl::Id>();
-    const auto header=AnalysisMeasurement(p,id,false);
-    sameSample=header.at("sample_id")==input.at("sample_id");
-    if (input.size()!=header.size()+1) return false; // row_ids is omitted; columns is an empty placeholder.
-    for (const auto &[key,value] : header.items()) if (key!="columns" && (!input.contains(key) || input.at(key)!=value)) return false;
-    const auto &rows=std::get<pl::Worksheet>(p.engine->object(id).data).rows;
-    const auto &oldRows=input.at("row_ids");
-    if (rows.size()!=oldRows.size() || !std::equal(rows.begin(),rows.end(),oldRows.begin(),[](auto a,const auto &b) {return b==a;})) return false;
+inline AnalysisMeasurementData AnalysisMeasurement(const Project &p, pl::Id id, bool includeData = true) {
+    AnalysisMeasurementData result;
     std::vector<pl::Id> columns;
-    for (const auto &m : p.measurements) if (m.at("id")==id) columns=m.at("columns").get<std::vector<pl::Id>>();
-    for (const auto &m : p.sweeps) if (m.id==id) columns={m.frequency,m.capacitance,m.resistance};
-    const auto &old=input.at("columns");
-    if (columns.size()!=old.size()) return false;
-    for (std::size_t i=0;i<columns.size();++i) {
-        const auto &values=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(columns[i]).data).values);
-        if (values.size()!=old[i].size() || !std::equal(values.begin(),values.end(),old[i].begin(),[](double a,const auto &b) {return b==a;})) return false;
+    bool storedMeasurement=false;
+    for (const auto &m:p.measurements) if (m.id==id) {
+        storedMeasurement=true;
+        result.metadata=m.metadata; result.metadata.id=id;result.metadata.include("id");
+        result.metadata.sample_id=m.sample_id;result.metadata.include("sample_id");
+        columns=m.columns; break;
     }
+    if (result.empty()) for (const auto &m:p.sweeps) if(m.id==id) {
+        result.metadata.id=id;result.metadata.sample_id=m.sample_id;result.metadata.kind="FrequencySweep";result.metadata.variant="Cp_Rp";
+        result.metadata.temperature_K=m.temperature_K;result.metadata.names={"f","C","Rp"};result.metadata.units={"Hz","F","Ohm"};
+        result.metadata.present={"id","sample_id","kind","variant","temperature_K","names","units"};
+        if(includeData){result.metadata.source_rows=std::make_shared<const std::vector<std::size_t>>(p.sources.at(id).rows);result.metadata.include("source_rows");}
+        columns={m.frequency,m.capacitance,m.resistance};break;
+    }
+    if (result.empty()) throw std::runtime_error("Missing analysis measurement.");
+    if(const auto source=p.sources.find(id);source!=p.sources.end()) {result.parserOptions=source->second.parserOptions;result.sourceColumns=storedMeasurement?source->second.measurementSourceColumns:source->second.sourceColumns;}
+    for (const auto &sample:p.samples) if(result.metadata.sample_id==sample.id) {
+        result.metadata.area_m2=sample.area_m2;result.metadata.include("area_m2");result.sampleMetadata=sample.metadata;
+    }
+    if(includeData) {
+        const auto owner=p.engine->objects().at(id);
+        result.rowIds=std::shared_ptr<const std::vector<pl::Id>>(owner,&std::get<pl::Worksheet>(owner->data).rows);
+        for(auto cid:columns) {
+            const auto column=p.engine->objects().at(cid);
+            result.columns.emplace_back(column,&std::get<std::vector<double>>(std::get<pl::Column>(column->data).values()));
+        }
+    }
+    return result;
+}
+inline bool SameAnalysisMeasurement(const Project &p, const AnalysisMeasurementData &input, bool &sameSample) {
+    const auto current=AnalysisMeasurement(p,input.metadata.id);
+    sameSample=current.metadata.sample_id==input.metadata.sample_id;
+    if (current.metadata!=input.metadata || current.sampleMetadata!=input.sampleMetadata || current.parserOptions!=input.parserOptions || !SameSourceColumns(current.sourceColumns,input.sourceColumns) || !input.rowIds || *current.rowIds!=*input.rowIds || current.columns.size()!=input.columns.size()) return false;
+    for(std::size_t i=0;i<current.columns.size();++i) if(*current.columns[i]!=*input.columns[i])return false;
     return true;
 }
 inline void EditDefect(Project &p, const Json &edit) {
@@ -57,56 +51,56 @@ inline void EditDefect(Project &p, const Json &edit) {
     if (action=="create") {
         const auto sample=edit.at("sample_id").get<pl::Id>();
         if (std::none_of(p.samples.begin(),p.samples.end(),[&](const auto &s) {return s.id==sample;})) throw std::runtime_error("Missing sample.");
-        p.defects.push_back({{"id",p.engine->reserveId()},{"sample_id",sample},{"name",edit.at("name")},{"points",Json::array()}});
+        DefectRecord record;record.id=p.engine->reserveId();record.sample_id=sample;record.name=edit.at("name");record.present={"id","sample_id","name","points"};p.defects.push_back(std::move(record));
     } else {
-        auto it=std::find_if(p.defects.begin(),p.defects.end(),[&](const auto &d) { return d.at("id")==edit.at("defect_id"); });
+        auto it=std::find_if(p.defects.begin(),p.defects.end(),[&](const auto &d) { return d.id==edit.at("defect_id"); });
         if (it==p.defects.end()) throw std::runtime_error("Missing defect.");
         if (action=="delete") p.defects.erase(it);
-        else if (action=="rename") (*it)["name"]=edit.at("name");
+        else if (action=="rename") it->name=edit.at("name");
         else if (action=="add") {
             auto point=edit.at("point");
             if (point.contains("analysis_id")) {
-                const auto source=std::find_if(p.analyses.begin(),p.analyses.end(),[&](const auto &a) {return a.at("id")==point.at("analysis_id");});
-                if (source==p.analyses.end() || source->at("type")!="AS" || source->at("status")!="valid") throw std::runtime_error("Stale/missing AS candidate; recalculate AS.");
+                const auto source=std::find_if(p.analyses.begin(),p.analyses.end(),[&](const auto &a) {return a.id==point.at("analysis_id");});
+                if (source==p.analyses.end() || source->type!="AS" || source->status!="valid") throw std::runtime_error("Stale/missing AS candidate; recalculate AS.");
                 bool found=false;
-                for (const auto &c : source->at("candidates")) found |= c.at("measurement_id")==point.at("measurement_id") && c.at("row_id")==point.at("row_id");
+                for (const auto &c : source->candidates) found |= c.measurement_id==point.at("measurement_id") && c.row_id==point.at("row_id");
                 if (!found) throw std::runtime_error("Unknown AS candidate.");
             }
             if (!point.at("measurement_id").is_null()) {
                 const auto m=AnalysisMeasurement(p,point.at("measurement_id").get<pl::Id>());
-                if (m.at("sample_id")!=it->at("sample_id") || m.at("kind")!="FrequencySweep" || !m.at("names").is_array()) throw std::runtime_error("Invalid point measurement.");
-                const auto rows=m.at("row_ids").get<std::vector<pl::Id>>();
+                if (m.metadata.sample_id!=it->sample_id || m.metadata.kind!="FrequencySweep") throw std::runtime_error("Invalid point measurement.");
+                const auto &rows=*m.rowIds;
                 auto row=std::find(rows.begin(),rows.end(),point.at("row_id").get<pl::Id>());
                 if (row==rows.end()) throw std::runtime_error("Missing point row.");
-                const auto names=m.at("names").get<std::vector<std::string>>();
+                const auto names=m.metadata.names;
                 const auto f=std::find(names.begin(),names.end(),"f");
-                if (f==names.end() || m.at("temperature_K").is_null()) throw std::runtime_error("Missing point T/f.");
-                point["frequency_Hz"]=m.at("columns").at(std::distance(names.begin(),f)).at(std::distance(rows.begin(),row));
-                point["temperature_K"]=m.at("temperature_K");
+                if (f==names.end() || !m.metadata.temperature_K) throw std::runtime_error("Missing point T/f.");
+                point["frequency_Hz"]=m.columns.at(std::distance(names.begin(),f))->at(std::distance(rows.begin(),row));
+                point["temperature_K"]=Nullable(m.metadata.temperature_K);
             }
             point["id"]=p.engine->reserveId(); point["enabled"]=true;
-            it->at("points").push_back(std::move(point));
+            DefectPoint value;ReadRecordField(point,value);it->points.push_back(std::move(value));
         } else if (action=="remove" || action=="enable") {
-            auto &points=it->at("points");
-            auto point=std::find_if(points.begin(),points.end(),[&](const auto &v) {return v.at("id")==edit.at("point_id");});
+            auto &points=it->points;
+            auto point=std::find_if(points.begin(),points.end(),[&](const auto &v) {return v.id==edit.at("point_id");});
             if (point==points.end()) throw std::runtime_error("Missing defect point.");
-            if (action=="remove") points.erase(point); else (*point)["enabled"]=edit.at("enabled");
+            if (action=="remove") points.erase(point); else point->enabled=edit.at("enabled").get<bool>();
         } else throw std::runtime_error("Unknown defect edit.");
     }
     Validate(p);
 }
 inline void DeleteMeasurement(Project &p, pl::Id id) {
-    const bool found=std::any_of(p.measurements.begin(),p.measurements.end(),[&](const auto &m) {return m.at("id")==id;}) ||
+    const bool found=std::any_of(p.measurements.begin(),p.measurements.end(),[&](const auto &m) {return m.id==id;}) ||
         std::any_of(p.sweeps.begin(),p.sweeps.end(),[&](const auto &m) {return m.id==id;});
     if (!found) throw std::runtime_error("Missing measurement.");
     // Keep engine objects used by saved graphs; remove the domain input without rebinding IDs.
-    p.measurements.erase(std::remove_if(p.measurements.begin(),p.measurements.end(),[&](const auto &m) {return m.at("id")==id;}),p.measurements.end());
+    p.measurements.erase(std::remove_if(p.measurements.begin(),p.measurements.end(),[&](const auto &m) {return m.id==id;}),p.measurements.end());
     p.sweeps.erase(std::remove_if(p.sweeps.begin(),p.sweeps.end(),[&](const auto &m) {return m.id==id;}),p.sweeps.end());
 }
 inline void RefreshAnalyses(Project &p) {
     for (auto &a : p.analyses) {
         bool missing = false, stale = false;
-        for (const auto &input : a.at("inputs")) {
+        for (const auto &input : p.analysisInputs.at(a.id)) {
             try {
                 bool sameSample=false;
                 stale |= !SameAnalysisMeasurement(p,input,sameSample);
@@ -114,79 +108,95 @@ inline void RefreshAnalyses(Project &p) {
             }
             catch (const std::exception &) { missing = true; }
         }
-        if (a.contains("circuit")) {
+        if (const auto snapshot=p.analysisCircuits.find(a.id);snapshot!=p.analysisCircuits.end() && snapshot->second.circuit) {
             bool found=false;
-            for (const auto &c : p.circuits) if (c.at("id")==a.at("circuit").at("id")) { found=true; stale |= c!=a.at("circuit"); }
+            for (const auto &c : p.circuits) if (c.id==snapshot->second.circuit->id) { found=true; stale |= c!=*snapshot->second.circuit; }
             missing |= !found;
         }
         if (a.contains("defect")) {
             bool found=false;
-            for (const auto &d : p.defects) if (d.at("id")==a.at("defect").at("id")) { found=true; stale |= d!=a.at("defect"); }
+            for (const auto &d : p.defects) if (d.id==a.defect.id) { found=true; stale |= d!=a.defect; }
             missing |= !found;
         }
-        if (a.contains("source_analyses")) for (const auto &source : a.at("source_analyses")) {
+        if (a.contains("source_analyses")) for (const auto &source : a.source_analyses) {
             bool found=false;
-            for (const auto &current : p.analyses) if (current.at("id")==source.at("id")) {
-                found=true; stale |= current!=source || current.at("status")!="valid";
+            for (const auto &current : p.analyses) if (current.id==source.id) {
+                found=true; stale |= current!=source || current.status!="valid";
             }
             missing |= !found;
         }
         if (a.contains("historical")) {
             bool found=false;
-            for (const auto &h : p.historical) if (h.at("sample_id")==a.at("historical").at("sample_id")) {found=true; stale |= h!=a.at("historical");}
+            for (const auto &h : p.historical) if (h.sample_id==a.historical.sample_id) {found=true; stale |= h!=a.historical;}
             missing |= !found;
         }
-        a["status"] = missing ? "missing_input" : stale ? "stale" : a.at("computed_status").get<std::string>();
+        a.status = missing ? "missing_input" : stale ? "stale" : a.computed_status;
     }
 }
-inline pl::Id AnalysisPlot(Project &p, pl::Id workbook, const Json &spec) {
-    const std::string name = spec.at("name");
+inline pl::Id AnalysisPlot(Project &p, pl::Id workbook, AnalysisPlotData spec) {
+    const std::string &name = spec.name;
     const auto graph = p.engine->reserveId(), layer = p.engine->reserveId();
-    pl::Layer l; l.spec.x.label = spec.at("x_label"); l.spec.y.label = spec.at("y_label"); l.spec.autoFit = sst::ui::plot::AutoFit::Once;
-    l.spec.equalAspect=spec.value("equal_aspect",false);
-    if (spec.value("log_x",false)) l.spec.x.scale=sst::ui::plot::AxisScale::Log10;
-    if (spec.value("log_y",false)) l.spec.y.scale=sst::ui::plot::AxisScale::Log10;
+    pl::Layer l; l.spec.x.label = spec.xLabel; l.spec.y.label = spec.yLabel; l.spec.autoFit = sst::ui::plot::AutoFit::Once;
+    l.spec.equalAspect=spec.equalAspect;
+    if (spec.logX) l.spec.x.scale=sst::ui::plot::AxisScale::Log10;
+    if (spec.logY) l.spec.y.scale=sst::ui::plot::AxisScale::Log10;
     FormatCompareAxes(l.spec);
     std::vector<pl::Object> objects{{graph,p.engine->root(),name,0,pl::Graph{}},{layer,graph,name,0,l}};
-    for (const auto &curve : spec.at("curves")) {
+    for (auto &curve : spec.curves) {
         auto sheet = p.engine->reserveId(), x = p.engine->reserveId(), y = p.engine->reserveId();
         pl::Worksheet w;
-        if (curve.contains("temperature_K")) {
-            p.sources[sheet].temperatures["temperature_K"]=Optional(curve.at("temperature_K"));
-            if (curve.at("temperature_K").is_number_integer()) p.sources[sheet].integerTemperatures["temperature_K"]=curve.at("temperature_K").get<std::uint64_t>();
-        }
-        for (std::size_t i=0; i<curve.at("x").size(); ++i) w.rows.push_back(p.engine->reserveId());
-        pl::Column cx, cy; auto values=[](const Json &array) {std::vector<double> out; for (const auto &v : array) out.push_back(v.is_null() ? std::numeric_limits<double>::quiet_NaN() : v.get<double>()); return out;};
-        cx.values=values(curve.at("x")); cy.values=values(curve.at("y"));
+        if (curve.temperature_K) p.sources[sheet].temperatures["temperature_K"]=curve.temperature_K;
+        if (curve.integerTemperature) p.sources[sheet].integerTemperatures["temperature_K"]=*curve.integerTemperature;
+        for(std::size_t i=0;i<curve.x.size();++i)w.rows.push_back(p.engine->reserveId());
+        pl::Column cx,cy;cx.values()=std::move(curve.x);cy.values()=std::move(curve.y);
         cx.role = pl::Role::X; cy.role = pl::Role::Y;
         pl::Plot plot{sheet,x,y}; plot.kind = sst::ui::plot::SeriesKind::LineScatter;
-        if (curve.value("fit",false)) plot.kind=sst::ui::plot::SeriesKind::Line;
-        if (curve.value("candidates",false)) plot.kind=sst::ui::plot::SeriesKind::Scatter;
+        if (curve.fit) plot.kind=sst::ui::plot::SeriesKind::Line;
+        if (curve.candidates) plot.kind=sst::ui::plot::SeriesKind::Scatter;
         plot.style.marker=sst::ui::plot::Marker::Circle;
-        plot.style.color = curve.value("fit",false) ? sst::ui::plot::Color{.85f,.25f,.12f,1} : sst::ui::plot::Color{.12f,.45f,.78f,1};
-        if (curve.contains("color")) plot.style.color=curve.at("color").get<sst::ui::plot::Color>();
+        plot.style.color=curve.color;
         objects.push_back({sheet,workbook,name,0,std::move(w)});
         objects.push_back({x,sheet,"x",0,std::move(cx)}); objects.push_back({y,sheet,"y",0,std::move(cy)});
-        objects.push_back({p.engine->reserveId(),layer,curve.at("name").get<std::string>(),0,plot});
+        objects.push_back({p.engine->reserveId(),layer,curve.name,0,plot});
     }
     auto op = p.engine->change(name,std::move(objects)); op.apply(*p.engine); return graph;
 }
-inline void AppendAnalysis(Project &p, Json result) {
-    result["id"] = p.engine->reserveId();
-    if (result.contains("x_d") && result.at("type")!="Walter") result["x_d"]["fit_id"] = result.at("type")=="DLCPPolynomial" && result.at("x_d").at("measurement_id")==result.at("inputs").at(0).at("id") ? result.at("id") : Json(nullptr);
-    result["graphs"] = Json::array();
-    const auto sample=result.contains("sample_id") ? result.at("sample_id").get<pl::Id>() : result.at("inputs").at(0).at("sample_id").get<pl::Id>();
-    for (auto &plot : result.at("plots")) {
-        std::size_t i=0;
-        for (auto &curve:plot.at("curves")) {
-            Json temperature=curve.value("temperature_K",result.value("temperature_K",Json(nullptr)));
-            if (temperature.is_null() && !result.at("inputs").empty()) temperature=result.at("inputs").at(0).value("temperature_K",Json(nullptr));
-            if (result.at("type")=="Walter" && i<result.at("spectra").size()) temperature=result.at("spectra").at(i).value("temperature_K",Json(nullptr));
-            curve["temperature_K"]=temperature; curve["color"]=SampleTemperatureColor(sample,temperature); ++i;
-        }
-        result["graphs"].push_back(AnalysisPlot(p,sample,plot));
+inline void AppendAnalysis(Project &p, AnalysisResult result) {
+    auto &record=result.record;
+    const auto id=p.engine->reserveId();record.id=id;record.include("id");
+    record.inputs.clear();for(const auto& m:result.inputs)record.inputs.push_back(m.metadata);record.include("inputs");
+    if(record.contains("x_d") && record.type!="Walter") {
+        record.x_d.fit_id=record.type=="DLCPPolynomial" && record.x_d.measurement_id==record.inputs.at(0).id?std::optional(id):std::nullopt;
+        record.x_d.include("fit_id");
     }
-    p.graph = result.at("graphs").at(0).get<pl::Id>();
-    result.erase("plots"); p.analyses.push_back(std::move(result));
+    record.graphs.clear();record.include("graphs");
+    const auto sample=record.contains("sample_id")?record.sample_id:record.inputs.at(0).sample_id;
+    for(auto& plot:result.plots) {
+        std::size_t i=0;
+        for(auto& curve:plot.curves) {
+            auto temperature=curve.temperature_K;
+            auto integer=curve.integerTemperature;
+            if(!temperature) {temperature=record.temperature_K;if(temperature && record.integerFields.contains("temperature_K"))integer=static_cast<std::uint64_t>(*temperature);}
+            if(!temperature && !result.inputs.empty()) {
+                const auto& m=result.inputs.front().metadata;temperature=m.temperature_K;
+                if(temperature && m.integerFields.contains("temperature_K"))integer=static_cast<std::uint64_t>(*temperature);
+            }
+            if(record.type=="Walter" && i<record.spectra.size()) {
+                const auto& spectrum=record.spectra[i];temperature=spectrum.temperature_K;integer.reset();
+                if(temperature && spectrum.integerFields.contains("temperature_K"))integer=static_cast<std::uint64_t>(*temperature);
+            }
+            curve.temperature_K=temperature;curve.integerTemperature=integer;
+            if(temperature && (!std::isfinite(*temperature) || *temperature<=0))throw std::runtime_error("Expected positive finite metadata.");
+            curve.color=SampleTemperatureColor(sample,temperature);
+            if(record.type=="CV" && curve.name=="raw (masks retained)")curve.color={.5f,.5f,.5f,.65f};
+            else if(record.type=="CV" && curve.fit)curve.color={.95f,.45f,.1f,1};
+            ++i;
+        }
+        record.graphs.push_back(AnalysisPlot(p,sample,std::move(plot)));
+    }
+    p.graph=record.graphs.at(0);
+    p.analysisInputs[id]=std::move(result.inputs);
+    if(result.circuitData.circuit)p.analysisCircuits[id]=std::move(result.circuitData);
+    p.analyses.push_back(std::move(record));
 }
 }

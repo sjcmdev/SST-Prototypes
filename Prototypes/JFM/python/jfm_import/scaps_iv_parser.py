@@ -7,6 +7,7 @@ import numpy as np
 
 from .common import (
     ParseOptions,
+    read_source,
     make_columns,
     make_curve,
     make_result,
@@ -20,7 +21,7 @@ def parse_scaps_iv(path: str | Path, options: ParseOptions | dict[str, Any] | No
     """Parse SCAPS IV output, including batch files with multiple numeric blocks."""
     parse_options = normalize_options(options)
     source = Path(path)
-    lines = source.read_text(encoding=parse_options.encoding, errors="replace").splitlines()
+    lines = read_source(source, parse_options).splitlines()
     blocks, header_lines, warnings = _split_numeric_blocks(lines, parse_options)
     if not blocks:
         raise ValueError("No SCAPS numeric IV blocks found.")

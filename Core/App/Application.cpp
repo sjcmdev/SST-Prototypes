@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include "Core/Diagnostics/OperationOutcome.hpp"
 
 #include <functional>
 #include <optional>
@@ -15,6 +16,7 @@
 #include "IO/IOLayer.hpp"
 #include "Core/Logging/LogRegistry.hpp"
 #include "Core/Logging/Logger.hpp"
+#include "Core/Diagnostics/LocalDiagnostics.hpp"
 #include "Core/Threading/ThreadAffinity.hpp"
 #include "Core/Utils/Assert.hpp"
 #include "Core/Utils/RuntimeTuning.hpp"
@@ -25,6 +27,9 @@
 #include <GLFW/glfw3.h>
 #include <glad/gl.h>
 #include <imgui.h>
+#ifdef SST_GUI_TESTS
+#include "Core/Testing/GuiTestHarness.hpp"
+#endif
 
 namespace SST
 {
@@ -47,7 +52,7 @@ namespace SST
 	int Application::Run()
 	{
 		if (!m_Runtime.lifecycle.IsRunning())
-			return 1;
+			return CliExitCode(MakeOperationError(ErrorCategory::Internal));
 
 		ApplicationDetail::SetCrashStage("main loop");
 		try
@@ -56,19 +61,27 @@ namespace SST
 		}
 		catch (const std::exception &exception)
 		{
-			DS_LOG_CRITICAL("Unhandled exception in main loop: {}", exception.what());
+            CaptureLocalCrash();
+#ifdef SST_GUI_TESTS
+            GuiTests::FatalError(exception.what());
+#endif
+            DS_LOG_CRITICAL("Unhandled exception in main loop: {}", exception.what());
 			Logger::Flush();
 			ApplicationDetail::AppendCrashMarker("[CRASH] unhandled C++ exception in main loop");
 			shutdownInternal();
-			return 1;
+			return CliExitCode(MakeOperationError(ErrorCategory::Internal));
 		}
 		catch (...)
 		{
-			DS_LOG_CRITICAL("Unhandled non-standard exception in main loop");
+            CaptureLocalCrash();
+#ifdef SST_GUI_TESTS
+            GuiTests::FatalError("Unhandled non-standard exception in main loop");
+#endif
+            DS_LOG_CRITICAL("Unhandled non-standard exception in main loop");
 			Logger::Flush();
 			ApplicationDetail::AppendCrashMarker("[CRASH] unhandled unknown exception in main loop");
 			shutdownInternal();
-			return 1;
+			return CliExitCode(MakeOperationError(ErrorCategory::Internal));
 		}
 
 		ApplicationDetail::SetCrashStage("shutdown");
@@ -210,6 +223,11 @@ namespace SST
 		auto coreLayer = m_LayerStack.FindLayerAs<CoreLayer>(LayerId::Core).lock();
 		return coreLayer != nullptr ? coreLayer->GetKeymapResolverHandle() : WeakRef<KeymapResolver>{};
 	}
+	std::string Application::GetKeySequenceHint() const
+	{
+		auto coreLayer=m_LayerStack.FindLayerAs<CoreLayer>(LayerId::Core).lock();
+		return coreLayer?coreLayer->GetKeySequenceHint():"";
+	}
 
 
 	WeakRef<ContextManager> Application::GetContextManagerHandle() const
@@ -278,6 +296,9 @@ namespace SST
 	Application::Application(int argc, char **argv, ApplicationSetup setup)
 		: m_ProjectSetup(std::move(setup))
 	{
+		const auto spec = ApplicationDetail::ParseApplicationArguments(argc, argv);
+		try { InitializeLocalDiagnostics(); }
+		catch(const std::exception& error) { std::cerr<<"Local crash diagnostics unavailable: "<<error.what()<<'\n'; }
 		ApplicationDetail::InstallCrashFallbackHandlers();
 		Threading::SetMainThread();
 		ApplicationDetail::SetCrashStage("construct application");
@@ -287,7 +308,6 @@ namespace SST
 		m_Runtime.argc = argc;
 		m_Runtime.argv = argv;
 
-		ApplicationSpecification spec = ApplicationDetail::ParseApplicationArguments(m_Runtime.argc,m_Runtime.argv);
 		bool created = createFromSpecification(spec);
 		if (!created)
 			DS_LOG_ERROR("Application creation failed");
@@ -297,6 +317,7 @@ namespace SST
 	Application::~Application()
 	{
 		shutdownInternal();
+		FinishLocalDiagnostics();
 		if (s_Instance.has_value() && &s_Instance->get() == this)
 			s_Instance.reset();
 	}
@@ -370,7 +391,11 @@ namespace SST
 	void Application::runMainLoopFrame(const ImVec4 &clearColor, ImGuiIO &io)
 	{
 		const double now = glfwGetTime();
-		const float deltaTime = static_cast<float>(now - m_Runtime.lastFrameTime);
+		#ifdef SST_GUI_TESTS
+        const float deltaTime = 1.0f / 60.0f;
+#else
+        const float deltaTime = static_cast<float>(now - m_Runtime.lastFrameTime);
+#endif
 		m_Runtime.lastFrameTime = now;
 
 
@@ -472,6 +497,9 @@ namespace SST
 		}
 
 		m_Graphics.window->SwapBuffers();
+#ifdef SST_GUI_TESTS
+        GuiTests::PostSwap();
+#endif
 		FrameMark;
 	}
 

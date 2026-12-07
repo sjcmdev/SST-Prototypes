@@ -1,4 +1,6 @@
+#include "TestProject.hpp"
 #include <gtest/gtest.h>
+#include <imgui_internal.h>
 #include "Presentation/CircuitDisplay.hpp"
 #include "Presentation/CapLabISPlot.hpp"
 #include <limits>
@@ -19,9 +21,9 @@ TEST(CapLabISDisplay, ModelOnlyPlotAndControlsRenderWithoutMeasurementOrIdConfli
     auto undo=CreateRef<UndoStack>(); auto commands=CreateRef<CommandRegistry>();
     CapLabWorkflow workflow(jobs,bus,undo); RegisterCommands(commands,bus,workflow);
     auto& p=workflow.Document().project;
-    EditCircuit(p,{{"action","create"},{"sample_name","Simulation"},{"name","RC"},{"topology","R0-C0"}});
+    EditCircuit(p,CircuitEditFromJson({{"action","create"},{"sample_name","Simulation"},{"name","RC"},{"topology","R0-C0"}}));
     JobContext context({}, {}, {}, {}, [] {return false;});
-    AppendAnalysis(p,SimulateIS(nullptr,p.circuits[0],{{"frequency_Hz",{1.,10.,100.}},
+    AppendAnalysis(p,SimulateIS(AnalysisMeasurementData{},p.circuits[0],{{"frequency_Hz",{1.,10.,100.}},
         {"temperature_K",300.},{"bias_V",0.}},context));
     CapLabPrototypePanel panel(&workflow,commands,CapLabPrototypePanel::View::Plot);
     for (int frame=0;frame<3;++frame) {
@@ -37,7 +39,7 @@ TEST(CapLabISDisplay, ModelOnlyPlotAndControlsRenderWithoutMeasurementOrIdConfli
 }
 TEST(CapLabISDisplay, ConversionAnnotationIsNotAMeasurementPath) {
     Project p;
-    p.measurements.push_back({{"id",123u},{"metadata",{{"source","D:/data/cf_100K_7.dat (Cp/Rp -> C/G)"},{"temperature_K",100}}}});
+    p.measurements.push_back(MakeMeasurement(123u,0,{},MeasurementMetadataFromJson(Json{{"source","D:/data/cf_100K_7.dat (Cp/Rp -> C/G)"},{"temperature_K",100}})));
     EXPECT_EQ(SelectionLabel(p,123),"cf_100K_7, T = 100 K");
 }
 TEST(CapLabISDisplay, EngineeringRoundTripAndExplicitCPEExponent) {
@@ -119,7 +121,11 @@ TEST(CapLabISDisplay, SharedInteractiveEditorKeepsNyquistScaleAndFillsContentAtU
             const auto actual=SST::Prototypes::CapLab::RenderISPlot("Nyquist shared",spec,&series,1,state,preview.size,&editor,preview.metrics);
             EXPECT_NEAR(actual.xPixelsPerOhm,actual.yPixelsPerOhm,actual.xPixelsPerOhm*.01) << "scale " << scale << " frame " << frame;
             const auto* plot=ImPlot::GetPlot("Nyquist shared"); ASSERT_NE(plot,nullptr);
-            EXPECT_GE(plot->FrameRect.GetWidth(),available.x*.9f); EXPECT_GE(plot->FrameRect.GetHeight(),available.y*.9f);
+            float curvesWidth=0;
+            for(const auto* window:GImGui->Windows)
+                if(window->Active && window->ParentWindow==ImGui::GetCurrentWindow() && std::string_view(window->Name).find("##plot-curves-column")!=std::string_view::npos)curvesWidth=window->Size.x;
+            EXPECT_GT(curvesWidth,0);
+            EXPECT_GE(plot->FrameRect.GetWidth()+curvesWidth,available.x*.9f); EXPECT_GE(plot->FrameRect.GetHeight(),available.y*.9f);
             ImGui::End(); ImGui::Render();
         }
     }

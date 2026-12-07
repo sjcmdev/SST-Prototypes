@@ -1,4 +1,5 @@
 #include "Core/dspch.hpp"
+#include "Core/JobSystem/JobOutcome.hpp"
 
 #include "Core/Utils/Time.hpp"
 #include "Core/Utils/Memory.hpp"
@@ -6,12 +7,59 @@
 #include "Core/JobSystem/JobSystem.hpp"
 #include "Core/JobSystem/JobContext.hpp"
 #include "Core/JobSystem/JobEvents.hpp"
+#include "Core/JobSystem/JobSystemConfig.hpp"
+#include "Core/Logging/Logger.hpp"
 
 #include "Core/EventSystem/BusEventSystem/EventBus.hpp"
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <Windows.h>
+#undef GetJob
+#endif
 
 namespace SST
 {
 	namespace {
+#ifdef _WIN32
+		std::mutex g_PowerMutex;
+		std::size_t g_PoweredJobs = 0;
+		thread_local std::size_t g_PoweredThreadDepth = 0;
+
+		// A process-wide count also covers overlapping JobSystem instances and nested child jobs.
+		struct JobPowerGuard
+		{
+			THREAD_POWER_THROTTLING_STATE previousThread{THREAD_POWER_THROTTLING_CURRENT_VERSION, 0, 0};
+			JobPowerGuard()
+			{
+				std::lock_guard lock(g_PowerMutex);
+				if (g_PoweredJobs++ == 0) {
+					PROCESS_POWER_THROTTLING_STATE state{PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+						PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0};
+					if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state)))
+						DS_LOG_WARN("Could not disable process power throttling: {}", GetLastError());
+				}
+				if (g_PoweredThreadDepth++ == 0) {
+					GetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &previousThread, sizeof(previousThread));
+					THREAD_POWER_THROTTLING_STATE state{THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED, 0};
+					if (!SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &state, sizeof(state)))
+						DS_LOG_WARN("Could not disable worker power throttling: {}", GetLastError());
+				}
+			}
+			~JobPowerGuard()
+			{
+				std::lock_guard lock(g_PowerMutex);
+				if (--g_PoweredThreadDepth == 0 && !SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &previousThread, sizeof(previousThread)))
+					DS_LOG_WARN("Could not restore worker power throttling: {}", GetLastError());
+				if (--g_PoweredJobs == 0) {
+					PROCESS_POWER_THROTTLING_STATE state{PROCESS_POWER_THROTTLING_CURRENT_VERSION, 0, 0};
+					if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state)))
+						DS_LOG_WARN("Could not restore process power throttling: {}", GetLastError());
+				}
+			}
+		};
+#endif
+
 		void trimLogs(JobRecord &record)
 		{
 			// A job retains at most 64 KiB / 256 log messages, including lifecycle entries.
@@ -28,6 +76,7 @@ namespace SST
 	{
 		thread_local const JobSystem *g_CurrentJobSystem = nullptr;
 		thread_local JobId g_CurrentJobId = 0;
+		std::atomic<std::uint64_t> g_NextRunId{1};
 
 		struct WorkerContextGuard
 		{
@@ -52,8 +101,7 @@ namespace SST
 		if (requested != 0)
 			return requested;
 
-		const std::size_t detected = std::thread::hardware_concurrency(); 
-		return detected == 0 ? 1 : detected;
+		return static_cast<std::size_t>(DefaultComputeWorkerCount());
 	}
 
 	BS::priority_t JobSystem::toBackendPriority(JobPriority priority)
@@ -79,9 +127,10 @@ namespace SST
 		return status == JobStatus::Completed || status == JobStatus::Failed || status == JobStatus::Cancelled;
 	}
 
-	JobSystem::JobSystem(Ref<EventBus> eventBus, std::size_t threadCount)
+	JobSystem::JobSystem(Ref<EventBus> eventBus, std::size_t threadCount, bool reserveUrgentWorker)
 		: m_EventBus(std::move(eventBus)),
-		  m_Pool(resolveThreadCount(threadCount)) // todo: load it from config file
+		  m_Pool(resolveThreadCount(threadCount)), m_ThreadCount(m_Pool.get_thread_count()),
+		  m_ReserveUrgentWorker(reserveUrgentWorker)
 	{
 		m_ThreadCountWorker = std::jthread([this](std::stop_token stopToken) {
 			threadCountWorkerLoop(stopToken);
@@ -152,6 +201,10 @@ namespace SST
 		return id;
 	}
 
+    bool JobSystem::IsCurrentJobCancellationRequested()
+    {
+        return g_CurrentJobSystem && g_CurrentJobSystem->isCancellationRequested(g_CurrentJobId);
+    }
 	bool JobSystem::RequestCancel(JobId id)
 	{
 		ZoneScoped;
@@ -192,6 +245,7 @@ namespace SST
 				it->second.snapshot.startedAt = Time::TimePoint{};
 				it->second.snapshot.finishedAt = Time::TimePoint{};
 				it->second.snapshot.errorMessage.clear();
+            it->second.snapshot.error.reset();
 				it->second.snapshot.completedWork = 0.0f;
 				it->second.snapshot.currentStage.clear();
 				it->second.snapshot.currentMessage.clear();
@@ -233,6 +287,7 @@ namespace SST
 		it->second.snapshot.startedAt = Time::TimePoint{};
 		it->second.snapshot.finishedAt = Time::TimePoint{};
 		it->second.snapshot.errorMessage.clear();
+            it->second.snapshot.error.reset();
 		it->second.snapshot.cancellationRequested = false;
 		it->second.snapshot.completedWork = 0.0f;
 		it->second.snapshot.currentStage.clear();
@@ -266,6 +321,7 @@ namespace SST
 			it->second.snapshot.startedAt = Time::TimePoint{};
 			it->second.snapshot.finishedAt = Time::TimePoint{};
 			it->second.snapshot.errorMessage.clear();
+            it->second.snapshot.error.reset();
 			it->second.snapshot.cancellationRequested = false;
 			it->second.snapshot.completedWork = 0.0f;
 			it->second.snapshot.currentStage.clear();
@@ -297,7 +353,7 @@ namespace SST
 
 	std::size_t JobSystem::GetThreadCount() const
 	{
-		return m_Pool.get_thread_count();
+		return m_ThreadCount.load(std::memory_order_relaxed);
 	}
 
 	bool JobSystem::SetThreadCount(std::size_t threadCount)
@@ -306,8 +362,6 @@ namespace SST
 			return false;
 
 		const std::size_t resolved = resolveThreadCount(threadCount);
-		if (resolved == m_Pool.get_thread_count())
-			return true;
 
 		{
 			std::lock_guard<std::mutex> lock(m_ThreadCountMutex);
@@ -325,6 +379,16 @@ namespace SST
 			return std::nullopt;
 
 		return it->second.snapshot;
+	}
+
+	std::optional<JobStatus> JobSystem::TryGetStatus(JobId id) const
+	{
+		std::lock_guard<std::mutex> lock(m_RecordsMutex);
+		auto it = m_Records.find(id);
+		if (it == m_Records.end())
+			return std::nullopt;
+
+		return it->second.snapshot.status;
 	}
 
 	std::vector<JobSnapshot> JobSystem::GetAllJobs() const
@@ -410,8 +474,12 @@ namespace SST
 
 			cancelPendingDelayedSubmissions();
 			if (cancelJobs)
+			{
 				m_Pool.unpause();
+				m_UrgentPool.unpause();
+			}
 			m_Pool.wait();
+			m_UrgentPool.wait();
 			std::lock_guard lock(m_RecordsMutex);
 			trimHistory();
 		});
@@ -439,10 +507,14 @@ namespace SST
 			if (m_ShutdownRequested.load(std::memory_order_relaxed))
 				return;
 
+			if (requestedThreadCount == GetThreadCount())
+				continue;
+
 			// reset() pauses the backend pool, waits only for currently running tasks,
 			// applies the new thread count, and resumes queued work.
 			// Executing it on this dedicated jthread keeps caller threads responsive.
 			m_Pool.reset(requestedThreadCount);
+			m_ThreadCount.store(m_Pool.get_thread_count(), std::memory_order_relaxed);
 		}
 	}
 
@@ -458,6 +530,20 @@ namespace SST
 		record.snapshot.priority = priority;
 		record.snapshot.createdAt = now;
 		record.job = job;
+		record.logContext = job->GetLogContext();
+		if(record.logContext.runId.empty()) {
+			if(parentId != 0) {
+				const auto& parent=m_Records.at(parentId).logContext;
+				record.logContext.runId=parent.runId;
+				if(record.logContext.outputDirectory.Empty()) record.logContext.outputDirectory=parent.outputDirectory;
+			}
+			else record.logContext.runId = Logger::SessionId() + "-" + std::to_string(g_NextRunId.fetch_add(1));
+		}
+		record.logContext.jobId = id;
+		record.logContext.attempt = 0;
+		if(record.logContext.operation.empty()) record.logContext.operation = job->GetType();
+		if(record.logContext.engine.empty()) record.logContext.engine = job->GetType();
+		if(record.logContext.code.empty()) record.logContext.code = "job.lifecycle";
 		record.logs.push_back(JobLogEntry{JobLogLevel::Info, "Queued", now});
 		m_Records.emplace(id, std::move(record));
 	}
@@ -465,6 +551,14 @@ namespace SST
 	void JobSystem::runJob(JobId id, Ref<IJob> job)
 	{
 		ZoneScoped;
+		(void)Logger::Get();
+#ifdef _WIN32
+		JobPowerGuard power;
+#endif
+		LogContext logContext;
+		{ std::lock_guard lock(m_RecordsMutex); auto& stored=m_Records.at(id).logContext; ++stored.attempt; logContext=stored; }
+		ScopedLogContext logging(std::move(logContext));
+		DS_LOG_INFO("Job started");
 		const auto startedAt = Time::Now();
 		markRunning(id, startedAt);
 		publishStartedEvent(id, *job, startedAt);
@@ -498,12 +592,13 @@ namespace SST
 			onLog,
 			onCancelQuery,
 			onSubmitChild,
-			onWaitChild, m_Pool.get_thread_count(), cancellation);
+			onWaitChild, GetThreadCount(), cancellation);
 
 		WorkerContextGuard workerContext(this, id);
 
 		JobStatus finalStatus = JobStatus::Completed;
 		std::string errorMessage;
+        std::optional<StructuredError> error;
 
 		try
 		{
@@ -534,6 +629,30 @@ namespace SST
 			finalStatus = JobStatus::Cancelled;
 			errorMessage = ex.what();
 		}
+        catch (const OperationException &ex)
+        {
+            error = ex.error;
+            finalStatus = error->category == ErrorCategory::Cancelled ? JobStatus::Cancelled : JobStatus::Failed;
+            errorMessage = OperationErrorSummary(*error);
+        }
+        catch (const std::invalid_argument &ex)
+        {
+            finalStatus = JobStatus::Failed;
+            errorMessage = ex.what();
+            error = MakeOperationError(ErrorCategory::Validation, errorMessage, job->GetType());
+        }
+        catch (const std::filesystem::filesystem_error &ex)
+        {
+            finalStatus = JobStatus::Failed;
+            errorMessage = ex.what();
+            error = MakeOperationError(ErrorCategory::IO, errorMessage, job->GetType());
+        }
+        catch (const std::bad_alloc &)
+        {
+            finalStatus = JobStatus::Failed;
+            error = MakeOperationError(ErrorCategory::OutOfMemory, {}, job->GetType());
+            errorMessage = error->userMessage;
+        }
 		catch (const std::exception &ex)
 		{
 			finalStatus = JobStatus::Failed;
@@ -546,7 +665,9 @@ namespace SST
 		}
 
 		const auto finishedAt = Time::Now();
-		markFinished(id, finalStatus, errorMessage, finishedAt);
+		if(finalStatus == JobStatus::Failed) DS_LOG_ERROR("Job failed: {}. Review the task details and retry after correcting the input.", errorMessage);
+		else DS_LOG_INFO("Job finished status={}", static_cast<int>(finalStatus));
+		markFinished(id, finalStatus, errorMessage, finishedAt, std::move(error));
 		publishFinishedEvent(id, *job, finalStatus, errorMessage, finishedAt);
 	}
 
@@ -660,6 +781,14 @@ namespace SST
 
 	void JobSystem::appendLog(JobId id, JobLogLevel level, const std::string &message)
 	{
+		std::optional<ScopedLogContext> logging;
+		if(Logger::Context().jobId != id || Logger::Context().runId.empty()) {
+			LogContext context;
+			{ std::lock_guard lock(m_RecordsMutex); const auto it=m_Records.find(id); if(it==m_Records.end()) return; context=it->second.logContext; }
+			logging.emplace(std::move(context));
+		}
+		const auto severity = level == JobLogLevel::Error ? spdlog::level::err : level == JobLogLevel::Warning ? spdlog::level::warn : level == JobLogLevel::Debug ? spdlog::level::debug : spdlog::level::info;
+		Logger::Get()->log(spdlog::source_loc{__FILE__, __LINE__, SPDLOG_FUNCTION}, severity, "{}", JobHistoryText(message));
 		std::lock_guard<std::mutex> lock(m_RecordsMutex);
 		auto it = m_Records.find(id);
 		if (it == m_Records.end()) return;
@@ -677,7 +806,7 @@ namespace SST
 		return it->second.cancellationRequested->stop_requested();
 	}
 
-	void JobSystem::markFinished(JobId id, JobStatus finalStatus, const std::string &errorMessage, const Time::TimePoint &finishedAt)
+	void JobSystem::markFinished(JobId id, JobStatus finalStatus, const std::string &errorMessage, const Time::TimePoint &finishedAt, std::optional<StructuredError> error)
 	{
 		ZoneScoped;
 		std::lock_guard<std::mutex> lock(m_RecordsMutex);
@@ -686,6 +815,16 @@ namespace SST
 			return;
 
 		it->second.snapshot.status = finalStatus;
+        if (finalStatus != JobStatus::Completed) {
+            if (!error) error = MakeOperationError(finalStatus == JobStatus::Cancelled ? ErrorCategory::Cancelled : ErrorCategory::Internal, errorMessage, it->second.snapshot.type);
+            error->jobId = id; error->runId = it->second.logContext.runId;
+            error->technicalDetails = JobHistoryText(error->technicalDetails);
+            error->userMessage = JobHistoryText(error->userMessage);
+            error->suggestion = JobHistoryText(error->suggestion);
+            error->source = JobHistoryText(error->source); error->code = JobHistoryText(error->code);
+            error->fieldPath = JobHistoryText(error->fieldPath); error->runId = JobHistoryText(error->runId);
+        }
+        it->second.snapshot.error = std::move(error);
 		it->second.snapshot.finishedAt = finishedAt;
 		it->second.snapshot.cancellationRequested = it->second.cancellationRequested->stop_requested();
 
@@ -781,7 +920,11 @@ namespace SST
 		else if (status == JobStatus::Cancelled)
 			(*eventBus)->Queue(JobCancelledEvent{id, JobHistoryText(job.GetName()), JobHistoryText(job.GetType()), finishedAt});
 		else
-			(*eventBus)->Queue(JobFailedEvent{id, JobHistoryText(job.GetName()), JobHistoryText(job.GetType()), JobHistoryText(errorMessage), finishedAt});
+			{
+            JobFailedEvent event{id,JobHistoryText(job.GetName()),JobHistoryText(job.GetType()),JobHistoryText(errorMessage),finishedAt};
+            if(const auto snapshot=GetJob(id)) event.error=snapshot->error;
+            (*eventBus)->Queue(std::move(event));
+        }
 	}
 
 	void JobSystem::delayedWorkerLoop(std::stop_token stopToken)
@@ -865,7 +1008,8 @@ namespace SST
 
         const auto claimed = CreateRef<std::atomic_bool>(false);
         { std::lock_guard lock(m_RecordsMutex); m_Records.at(id).executionClaimed = claimed; }
-        m_Pool.detach_task(
+        auto &pool = m_ReserveUrgentWorker && priority >= JobPriority::High ? m_UrgentPool : m_Pool;
+        pool.detach_task(
             [this, id, job, claimed]() { if (!claimed->exchange(true)) runJob(id, job); },
 			toBackendPriority(priority));
 	}
@@ -880,6 +1024,7 @@ namespace SST
 			return true; // Already paused
 
 		m_Pool.pause();
+		m_UrgentPool.pause();
 		return true;
 	}
 
@@ -893,6 +1038,7 @@ namespace SST
 			return true; // Already resumed
 
 		m_Pool.unpause();
+		m_UrgentPool.unpause();
 		return true;
 	}
 
@@ -969,12 +1115,12 @@ namespace SST
 		}
 
 		const std::size_t resolved = resolveThreadCount(newThreadCount);
-		const std::size_t currentThreadCount = m_Pool.get_thread_count();
+		const std::size_t currentThreadCount = GetThreadCount();
 
 		if (resolved == currentThreadCount)
 		{
 			outMessage = "Thread count unchanged (already " + std::to_string(resolved) + ")";
-			return true;
+			return SetThreadCount(resolved);
 		}
 
 		// Step 1: Validate the new thread count

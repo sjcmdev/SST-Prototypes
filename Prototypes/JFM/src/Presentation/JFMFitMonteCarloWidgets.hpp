@@ -6,11 +6,12 @@
 
 #include <array>
 #include <string_view>
+#include <nlohmann/json.hpp>
 
 namespace SST::Prototypes::JFM
 {
     // Fitting retains imported values; current-density columns take precedence over current.
-    inline std::string JFMParameterLabel(std::string_view name, const JFMCharacteristicInfo* info = nullptr)
+    inline std::array<std::string,2> JFMMeasurementUnits(const JFMCharacteristicInfo* info)
     {
         auto columnIndex = [&](std::string_view role, std::size_t fallback) {
             if (info) for (std::size_t i = 0; i < info->columns.size(); ++i)
@@ -23,6 +24,11 @@ namespace SST::Prototypes::JFM
         };
         const auto voltage = unitAt(columnIndex("voltage", 0), "V");
         const auto current = unitAt(columnIndex("current_density", columnIndex("current", 1)), "A");
+        return {voltage,current};
+    }
+    inline std::string JFMParameterLabel(std::string_view name, const JFMCharacteristicInfo* info = nullptr)
+    {
+        const auto [voltage,current]=JFMMeasurementUnits(info);
         const auto resistance = voltage == "V" && current == "A" ? std::string("Ω")
             : voltage == "V" && (current == "A/cm2" || current == "A/cm^2") ? std::string("Ω·cm²")
             : voltage == "V" && (current == "A/m2" || current == "A/m^2") ? std::string("Ω·m²")
@@ -61,6 +67,10 @@ namespace SST::Prototypes::JFM
 			{0.00f, 1.00f, 0.90980392f, 1.00f},
             {0.65f, 0.45f, 0.85f, 1.0f}, {0.65f, 0.65f, 0.65f, 1.0f}}};
 	};
+
+    // Project window-session file codec; runtime snapshots keep this typed.
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(JFMMonteCarloScatterPlotOptions, xParameter, yParameter, autoFit, zoomOut,
+        hasAxisLimits, xMinimum, xMaximum, yMinimum, yMaximum, marker, showSigmaClasses, showSigmaEllipses, sigmaColors)
 
 	[[nodiscard]] bool RenderJFMCovariancePlot(
 		const JFMMonteCarloResult &result,

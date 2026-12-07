@@ -11,9 +11,9 @@
 #include <cstdlib>
 
 namespace SST::Prototypes::CapLab {
-static Json PlotSpec() {
-    return {{"name","C-V"},{"x_label","Voltage (V)"},{"y_label","Capacitance (F)"},
-        {"curves",Json::array({{{"name","CV"},{"x",{0.,1.}},{"y",{1e-9,2e-9}}}})}};
+static AnalysisPlotData PlotSpec() {
+    AnalysisPlotData p;p.name="C-V";p.xLabel="Voltage (V)";p.yLabel="Capacitance (F)";
+    AnalysisCurveData curve;curve.name="CV";curve.x={0.,1.};curve.y={1e-9,2e-9};p.curves.push_back(std::move(curve));return p;
 }
 TEST(CapLabCompare, ImportNeverAppendsFrequencyToVoltageGraph) {
     auto p=FixtureProject(); const auto cf=p.graph;
@@ -72,9 +72,9 @@ TEST(CapLabCompare, StableColorsAndNumericTemperatureLegendOrder) {
 TEST(CapLabCompare, ImpedancePlotsUseIndependentAnalyticValues) {
     auto p=FixtureProject();
     const auto id=p.sweeps[0].id;
-    const auto f=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(p.sweeps[0].frequency).data).values)[0];
-    const auto c=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(p.sweeps[0].capacitance).data).values)[0];
-    const auto r=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(p.sweeps[0].resistance).data).values)[0];
+    const auto f=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(p.sweeps[0].frequency).data).values())[0];
+    const auto c=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(p.sweeps[0].capacitance).data).values())[0];
+    const auto r=std::get<std::vector<double>>(std::get<pl::Column>(p.engine->object(p.sweeps[0].resistance).data).values())[0];
     for (const std::string type:{"C-f","G/omega-f","Nyquist","Bode magnitude","Bode phase"}) {
         BuildCompareGraph(p,Json{{"plot_type",type},{"measurement_ids",{id}}});
         auto layer=p.engine->children(p.graph).at(0);
@@ -88,7 +88,7 @@ TEST(CapLabCompare, ImpedancePlotsUseIndependentAnalyticValues) {
 TEST(CapLabCompare, PerGraphViewsSurviveSwitchSaveAndOpen) {
     auto p=FixtureProject(); const auto first=p.graph;
     pl::ImportOptions options; options.decimal=','; options.extra["options"]=R"({"profile":"lab_as_cp_rp"})";
-    p.importProfiles["lab"]={options,Json::parse(options.extra.at("options"))};
+    p.importProfiles["lab"]={options,ImportOptionsFromJson(Json::parse(options.extra.at("options")))};
     BuildCompareGraph(p,Json{{"plot_type","Nyquist"},{"measurement_ids",{p.sweeps[0].id}}}); const auto second=p.graph;
     CapLabWorkflow w(CreateRef<JobSystem>(nullptr,1)); w.Document().project=p;
     w.view.viewport=sst::ui::plot::Bounds{1,3,2,4}; w.view.fitted=true;

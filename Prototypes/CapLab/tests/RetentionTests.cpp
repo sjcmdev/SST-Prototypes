@@ -17,7 +17,7 @@ TEST(PerfRetain, HundredUndoStepsLargestFixture) {
     auto commands=CreateRef<CommandRegistry>(); auto undo=CreateRef<UndoStack>();
     CapLabWorkflow w(jobs,bus,undo); RegisterCommands(commands,bus,w);
     auto subscription=bus->Subscribe<DocumentRequested>([&](const auto& e){w.Start(e.operation,e.target);});
-    w.importOptions={{"profile","propho_json"}};
+    w.validateImport=true; w.importOptions.profile="propho_json";
     CommandContext request; request.Set("path",Path{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/m2/samples_Cd_diffusion.json"});
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.preview"},std::move(request)));
     bus->ProcessQueue(); jobs->Shutdown(); w.OnUpdate(0);
@@ -69,4 +69,12 @@ TEST(CapLabRetention, FailedStreamingSavePreservesDestination) {
     EXPECT_THROW(TextFileIO::Save(path,[](FILE*)->bool{throw std::runtime_error("interrupted");},error),std::runtime_error);
     ASSERT_TRUE(TextFileIO::Load(path,text,error));EXPECT_EQ(text,"original");
     std::filesystem::remove(path.Native());
+}
+
+TEST(PrototypePython, RuntimeRestartsWithoutAnOwnedGil) {
+    RegisterPrototypePythonModule();PythonInterpreter interpreter;
+    ASSERT_TRUE(interpreter.Start());EXPECT_FALSE(PyGILState_Check());
+    interpreter.Stop();
+    ASSERT_TRUE(interpreter.Start());EXPECT_FALSE(PyGILState_Check());
+    EXPECT_TRUE(PythonInterpreter::IsRuntimeInitialized());
 }

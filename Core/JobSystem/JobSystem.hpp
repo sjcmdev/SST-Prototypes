@@ -26,7 +26,7 @@ namespace SST
 	public:
 		using PreExecuteHook = std::function<Unique<IJobExecutionGuard>(const IJob &job)>;
 
-		explicit JobSystem(Ref<EventBus> eventBus = {}, std::size_t threadCount = 0);
+		explicit JobSystem(Ref<EventBus> eventBus = {}, std::size_t threadCount = 0, bool reserveUrgentWorker = false);
 		~JobSystem();
 
 		JobSystem(const JobSystem &) = delete;
@@ -37,12 +37,14 @@ namespace SST
 		[[nodiscard]] JobId Submit(const Ref<IJob> &job, JobPriority priority = JobPriority::Normal);
 		[[nodiscard]] JobId SubmitAfter(const Ref<IJob> &job, Time::Milliseconds delay, JobPriority priority = JobPriority::Normal);
 		[[nodiscard]] bool RequestCancel(JobId id);
+        [[nodiscard]] static bool IsCurrentJobCancellationRequested();
 		[[nodiscard]] bool Resume(JobId id);
 		[[nodiscard]] bool Reset(JobId id);
 		[[nodiscard]] bool Retry(JobId id, JobPriority priority = JobPriority::Normal);
 		[[nodiscard]] bool RemoveFromHistory(JobId id);
 		[[nodiscard]] std::size_t GetThreadCount() const;
 		[[nodiscard]] bool SetThreadCount(std::size_t threadCount);
+		void SetReserveUrgentWorker(bool reserve) { m_ReserveUrgentWorker = reserve; }
 		
 		// Safety features for job queue management
 		[[nodiscard]] bool PauseAllJobs();
@@ -53,6 +55,7 @@ namespace SST
 		[[nodiscard]] bool IsQueueFull() const;
 
 		[[nodiscard]] std::optional<JobSnapshot> GetJob(JobId id) const;
+        [[nodiscard]] std::optional<JobStatus> TryGetStatus(JobId id) const;
 		[[nodiscard]] std::vector<JobSnapshot> GetAllJobs() const;
 		[[nodiscard]] std::vector<JobSnapshot> GetActiveJobs() const;
 		[[nodiscard]] std::vector<JobSnapshot> GetFinishedJobs() const;
@@ -85,7 +88,7 @@ namespace SST
 		void updateMessage(JobId id, const std::string &message);
 		void appendLog(JobId id, JobLogLevel level, const std::string &message);
 		[[nodiscard]] bool isCancellationRequested(JobId id) const;
-		void markFinished(JobId id, JobStatus finalStatus, const std::string &errorMessage, const Time::TimePoint &finishedAt);
+		void markFinished(JobId id, JobStatus finalStatus, const std::string &errorMessage, const Time::TimePoint &finishedAt, std::optional<StructuredError> error = std::nullopt);
 
 		// Event publishing boundary.
 		[[nodiscard]] std::optional<Ref<EventBus>> lockEventBus() const;
@@ -111,6 +114,9 @@ namespace SST
 
 		// Execution backend.
 		BS::thread_pool<BS::tp::priority | BS::tp::pause> m_Pool;
+		std::atomic<std::size_t> m_ThreadCount;
+		BS::thread_pool<BS::tp::priority | BS::tp::pause> m_UrgentPool{1};
+		std::atomic_bool m_ReserveUrgentWorker{false};
 
 		// Runtime thread-count reconfiguration channel.
 		mutable std::mutex m_ThreadCountMutex;

@@ -15,41 +15,36 @@ inline void MoveMeasurements(Project &p, const std::vector<pl::Id> &ids, pl::Id 
     for (auto id:ids) {
         (void)AnalysisMeasurement(p,id);
         auto object=p.engine->object(id); object.parent=target; objects.push_back(std::move(object));
-        for (auto &m:p.measurements) if (m.at("id")==id) m["sample_id"]=target;
+        for (auto &m:p.measurements) if (m.id==id) m.sample_id=target;
         for (auto &m:p.sweeps) if (m.id==id) m.sample_id=target;
     }
     auto change=p.engine->change("Move measurements",std::move(objects)); change.apply(*p.engine);
-    for (auto &h:p.historical) if (h.at("sample_id")!=target) {
-        auto moved=[&](const Json &value) {return value.is_number_unsigned() && std::find(ids.begin(),ids.end(),value.get<pl::Id>())!=ids.end();};
-        auto remember=[&](const Json &id,const Json &row) {
-            if (!h.contains("moved_references")) h["moved_references"]=Json::array();
-            h["moved_references"].push_back({{"original_measurement_id",id},{"original_row_id",row},{"target_sample_id",target}});
+    for(auto& h:p.historical)if(h.sample_id!=target) {
+        auto moved=[&](std::optional<pl::Id> id){return id && std::find(ids.begin(),ids.end(),*id)!=ids.end();};
+        auto remember=[&](pl::Id id,std::optional<pl::Id> row) {
+            HistoricalMovedReference ref;ref.original_measurement_id=id;ref.original_row_id=row;ref.target_sample_id=target;
+            ref.present={"original_measurement_id","original_row_id","target_sample_id"};h.moved_references.push_back(std::move(ref));h.include("moved_references");
         };
-        std::function<void(Json&)> detach=[&](Json &value) {
-            if (value.is_array()) {for (auto &v:value) detach(v); return;}
-            if (!value.is_object()) return;
-            if (value.contains("measurement_id") && moved(value.at("measurement_id"))) {
-                remember(value.at("measurement_id"),value.value("row_id",Json(nullptr)));
-                value["measurement_id"]=nullptr;
-                if (value.contains("row_id")) value["row_id"]=nullptr;
+        HistoricalReferences(h.data,[&](auto& value) {
+            if(moved(value.measurement_id)) {
+                std::optional<pl::Id> row;
+                if constexpr(requires {value.row_id;}){row=value.row_id;value.row_id.reset();}
+                remember(*value.measurement_id,row);value.measurement_id.reset();
             }
-            if (value.contains("selections")) for (auto &[key,id]:value.at("selections").items())
-                if (moved(id)) {remember(id,nullptr); id=nullptr;}
-            if (value.contains("plot_browser_settings") && value.at("plot_browser_settings").is_object())
-                for (auto &[key,entries]:value.at("plot_browser_settings").items()) for (auto &id:entries)
-                    if (moved(id)) {remember(id,nullptr); id=nullptr;}
-            for (auto &[key,v]:value.items()) detach(v);
-        };
-        detach(h.at("data"));
+        });
+        auto detach=[&](auto& selections){for(auto& [key,id]:selections)if(moved(id)){remember(*id,{});id.reset();}};
+        detach(h.data.selections);if(h.data.walter)detach(h.data.walter->selections);
+        if(h.data.plot_browser_settings)for(auto& [key,entries]:*h.data.plot_browser_settings)if(entries)for(auto& v:*entries)
+            if(auto* id=std::get_if<std::uint64_t>(&v.value);id && moved(*id)){remember(*id,{});v={};}
     }
     // Keep the original IDs and measured values when a point leaves its defect's sample.
-    for (auto &d:p.defects) for (auto &point:d.at("points"))
-        if (!point.at("measurement_id").is_null() && d.at("sample_id")!=target &&
-            std::find(ids.begin(),ids.end(),point.at("measurement_id").get<pl::Id>())!=ids.end()) {
-            point["provenance"]=point.at("provenance").get<std::string>()+"; measurement moved: "+point.at("measurement_id").dump();
-            point["moved_from"]={{"measurement_id",point.at("measurement_id")},{"row_id",point.at("row_id")},{"sample_id",d.at("sample_id")}};
-            point["enabled"]=false;
-            point["measurement_id"]=nullptr; point["row_id"]=nullptr;
+    for (auto &d:p.defects) for (auto &point:d.points)
+        if (!!point.measurement_id && d.sample_id!=target &&
+            std::find(ids.begin(),ids.end(),*point.measurement_id)!=ids.end()) {
+            point.provenance=point.provenance+"; measurement moved: "+std::to_string(*point.measurement_id);
+            DefectMovedFrom origin;origin.measurement_id=*point.measurement_id;origin.row_id=point.row_id.value_or(0);origin.sample_id=d.sample_id;origin.present={"measurement_id","row_id","sample_id"};point.moved_from=std::move(origin);point.include("moved_from");
+            point.enabled=false;
+            point.measurement_id.reset(); point.row_id.reset();
         }
 }
 inline void DuplicateSample(Project &p, pl::Id source, const std::string &name) {
@@ -67,24 +62,30 @@ inline void DuplicateSample(Project &p, pl::Id source, const std::string &name) 
     };
     collect(source);
     for (const auto &a:p.analyses) if (AnalysisSample(a)==source) {
-        reserve(a.at("id")); for (const auto &g:a.at("graphs")) collect(g.get<pl::Id>());
+        reserve(a.id); for (const auto &g:a.graphs) collect(g);
     }
-    for (const auto &d:p.defects) if (d.at("sample_id")==source) {
-        reserve(d.at("id")); for (const auto &point:d.at("points")) reserve(point.at("id"));
+    for (const auto &d:p.defects) if (d.sample_id==source) {
+        reserve(d.id); for (const auto &point:d.points) reserve(point.id);
     }
-    for (const auto &c:p.circuits) if (c.at("sample_id")==source) reserve(c.at("id"));
-    for (const auto &h:p.historical) if (h.at("sample_id")==source) {
-        const auto &data=h.at("data");
-        for (const auto &d:data.value("defects",Json::array())) reserve(d.at("id"));
-        if (data.contains("walter") && data.at("walter").is_object())
-            for (const auto &f:data.at("walter").value("fits",Json::array())) reserve(f.at("id"));
+    for (const auto &c:p.circuits) if (c.sample_id==source) reserve(c.id);
+    for(const auto& h:p.historical)if(h.sample_id==source) {
+        if(h.data.defects)for(const auto& d:*h.data.defects)reserve(d.id);
+        if(h.data.walter && h.data.walter->fits)for(const auto& f:*h.data.walter->fits)reserve(f.id);
     }
-    auto mapped=[&](pl::Id id) {return ids.contains(id) ? ids.at(id) : id;};
-    std::function<void(Json&,std::string)> remap=[&](Json &j,std::string key) {
-        if (j.is_object()) { for (auto &[k,v]:j.items()) remap(v,key=="selections" || key=="plot_browser_settings" ? key : k); }
-        else if (j.is_array()) { for (auto &v:j) remap(v,key); }
-        else if (j.is_number_unsigned() && (key=="id" || key.ends_with("_id") || key.ends_with("_ids") || key=="graphs" || key=="columns" || key=="selections" || key=="plot_browser_settings")) j=mapped(j.get<pl::Id>());
-    };
+    auto mapped=[&](pl::Id id){return ids.contains(id)?ids.at(id):id;};
+    const auto snapshots=p.analysisInputs;
+    for(const auto &[oldId,inputs]:snapshots) if(ids.contains(oldId)) {
+        auto remapped=inputs;
+        for(auto &input:remapped) {
+            RemapMeasurementMetadata(input.metadata,mapped);
+            if(input.rowIds) {
+                auto rows=std::make_shared<std::vector<pl::Id>>(*input.rowIds);
+                for(auto &id:*rows)id=mapped(id);
+                input.rowIds=std::move(rows);
+            }
+        }
+        p.analysisInputs[ids.at(oldId)]=std::move(remapped);
+    }
     std::vector<pl::Object> objects;
     for (const auto &[oldId,newId]:ids) if (p.engine->objects().contains(oldId)) {
         auto o=p.engine->object(oldId); o.id=newId; o.parent=mapped(o.parent);
@@ -119,23 +120,46 @@ inline void DuplicateSample(Project &p, pl::Id source, const std::string &name) 
     for (auto m:sweeps) if (m.sample_id==source) {
         m.id=mapped(m.id); m.sample_id=sample.id; m.frequency=mapped(m.frequency); m.capacitance=mapped(m.capacitance); m.resistance=mapped(m.resistance); p.sweeps.push_back(m);
     }
-    for (auto *items:{&p.measurements,&p.defects,&p.circuits,&p.analyses,&p.historical}) {
+    const auto measurements=p.measurements;
+    for(auto m:measurements)if(m.sample_id==source) {
+        m.id=mapped(m.id);m.sample_id=sample.id;for(auto& cid:m.columns)cid=mapped(cid);
+        RemapMeasurementMetadata(m.metadata,mapped);
+        p.measurements.push_back(std::move(m));
+    }
+    const auto circuits=p.circuits;
+    for(auto c:circuits)if(c.sample_id==source) {
+        RemapCircuitRecord(c,mapped);
+        p.circuits.push_back(std::move(c));
+    }
+    const auto circuitSnapshots=p.analysisCircuits;
+    for(const auto& [id,data]:circuitSnapshots)if(ids.contains(id)) {
+        auto snapshot=data;
+        for(auto* owner:{&snapshot.circuit,&snapshot.initial})if(*owner) {
+            auto c=**owner;RemapCircuitRecord(c,mapped);
+            *owner=std::make_shared<const CircuitRecord>(std::move(c));
+        }
+        p.analysisCircuits[mapped(id)]=std::move(snapshot);
+    }
+    const auto defects=p.defects;for(auto d:defects)if(d.sample_id==source){RemapAnalysisRecord(d,mapped);p.defects.push_back(std::move(d));}
+    const auto analyses=p.analyses;for(auto a:analyses)if(AnalysisSample(a)==source){RemapAnalysisRecord(a,mapped);p.analyses.push_back(std::move(a));}
+    for (auto *items:{&p.historical}) {
         const auto original=*items;
-        for (auto item:original) if ((items==&p.analyses ? AnalysisSample(item) : item.at("sample_id").get<pl::Id>())==source) {
-            remap(item,""); items->push_back(std::move(item));
+        for (auto item:original) if (item.sample_id==source) {
+            RemapAnalysisRecord(item,mapped); items->push_back(std::move(item));
         }
     }
+
 }
 inline void EditProjectTree(Project &p, const Json &edit) {
     const std::string action=edit.at("action");
     if (action=="move_measurements") MoveMeasurements(p,edit.at("measurement_ids").get<std::vector<pl::Id>>(),edit.at("target_sample_id"));
     else if (action=="delete_analysis") {
-        for (const auto &a:p.analyses) if (a.at("id")==edit.at("analysis_id"))
-            for (const auto &g:a.at("graphs")) if (g==p.graph) p.graph=0;
+        for (const auto &a:p.analyses) if (a.id==edit.at("analysis_id"))
+            for (const auto &g:a.graphs) if (g==p.graph) p.graph=0;
         const auto count=p.analyses.size();
-        p.analyses.erase(std::remove_if(p.analyses.begin(),p.analyses.end(),[&](const auto &a) {return a.at("id")==edit.at("analysis_id");}),p.analyses.end());
+        p.analyses.erase(std::remove_if(p.analyses.begin(),p.analyses.end(),[&](const auto &a) {return a.id==edit.at("analysis_id");}),p.analyses.end());
         if (count==p.analyses.size()) throw std::runtime_error("Missing analysis_id.");
-    } else if (action=="delete_circuit") EditCircuit(p,{{"action","delete"},{"circuit_id",edit.at("circuit_id")}});
+    } else if (action=="delete_circuit") {CircuitEdit request;request.action=CircuitEditAction::Delete;request.circuit_id=edit.at("circuit_id");EditCircuit(p,request);}
     else if (action=="create_sample") {
         const std::string name=edit.at("name");
         if (name.find_first_not_of(" \t\r\n")==std::string::npos) throw std::runtime_error("Sample name is required.");
@@ -155,33 +179,53 @@ inline void EditProjectTree(Project &p, const Json &edit) {
             auto &sample=FindSample(p,id);
             if (edit.contains("area_m2")) {
                 const auto area=Optional(edit.at("area_m2"));
-                for (auto &m:p.measurements) if (m.at("sample_id")==id &&
-                    (!m.at("metadata").contains("normalization_area_m2") || m.at("metadata").at("normalization_area_m2").is_null()))
-                    m["metadata"]["normalization_area_m2"]=Nullable(sample.area_m2 ? sample.area_m2 : area);
+                for (auto &m:p.measurements) if (m.sample_id==id &&
+                    (!m.metadata.contains("normalization_area_m2") || !m.metadata.normalization_area_m2)) {
+                    m.metadata.normalization_area_m2=sample.area_m2?sample.area_m2:area;m.metadata.include("normalization_area_m2");
+                }
                 sample.area_m2=area;
             }
-            for (const auto *key:{"material","notes"}) if (edit.contains(key)) sample.metadata[key]=edit.at(key).get<std::string>();
+            for (const auto *key:{"material","notes"}) if (edit.contains(key)) sample.metadata[key].value=edit.at(key).get<std::string>();
         } else if (action=="merge_samples") {
             const auto target=edit.at("target_sample_id").get<pl::Id>(); FindSample(p,target);
             if (id==target) throw std::runtime_error("Choose a different target sample.");
             std::vector<pl::Id> measurements;
-            for (const auto &m:p.measurements) if (m.at("sample_id")==id) measurements.push_back(m.at("id"));
+            for (const auto &m:p.measurements) if (m.sample_id==id) measurements.push_back(m.id);
             for (const auto &m:p.sweeps) if (m.sample_id==id) measurements.push_back(m.id);
-            for (auto *items:{&p.defects,&p.circuits}) for (auto &item:*items) if (item.at("sample_id")==id) item["sample_id"]=target;
+            for(auto& c:p.circuits)if(c.sample_id==id)c.sample_id=target;
+            for(auto& item:p.defects)if(item.sample_id==id)item.sample_id=target;
             if (!measurements.empty()) MoveMeasurements(p,measurements,target);
             // Preserve source metadata and historical records under their original identity.
         } else if (action=="delete_sample") {
             for (const auto &a:p.analyses) if (AnalysisSample(a)==id)
-                for (const auto &g:a.at("graphs")) if (g==p.graph) p.graph=0;
+                for (const auto &g:a.graphs) if (g==p.graph) p.graph=0;
             std::vector<pl::Id> measurements;
-            for (const auto &m:p.measurements) if (m.at("sample_id")==id) measurements.push_back(m.at("id"));
+            for (const auto &m:p.measurements) if (m.sample_id==id) measurements.push_back(m.id);
             for (const auto &m:p.sweeps) if (m.sample_id==id) measurements.push_back(m.id);
             for (auto mid:measurements) DeleteMeasurement(p,mid);
-            for (auto *items:{&p.defects,&p.circuits,&p.historical,&p.analyses})
-                items->erase(std::remove_if(items->begin(),items->end(),[&](const auto &item) {return (items==&p.analyses ? AnalysisSample(item) : item.at("sample_id").template get<pl::Id>())==id;}),items->end());
+            for (auto *items:{&p.historical})
+                items->erase(std::remove_if(items->begin(),items->end(),[&](const auto &item) {return item.sample_id==id;}),items->end());
+            std::erase_if(p.defects,[&](const auto& d){return d.sample_id==id;});
+            std::erase_if(p.analyses,[&](const auto& a){return AnalysisSample(a)==id;});
+            std::erase_if(p.circuits,[&](const auto& c){return c.sample_id==id;});
             std::erase_if(p.samples,[&](const auto &s) {return s.id==id;});
         } else throw std::runtime_error("Unknown tree action.");
     }
+    std::set<pl::Id> retained;
+    std::function<void(const Json&)> retain=[&](const Json &r) {
+        if(r.is_array()) {for(const auto &v:r)retain(v);return;}
+        if(!r.is_object())return;
+        if(r.contains("inputs") && (r.contains("id") || r.contains("graph_id")))retained.insert(r.at(r.contains("id")?"id":"graph_id").get<pl::Id>());
+        for(const auto &[key,value]:r.items())if(key!="inputs")retain(value);
+    };
+    std::function<void(const AnalysisRecord&)> retainAnalysis=[&](const AnalysisRecord& a) {
+        retained.insert(a.id);for(const auto& source:a.source_analyses)retainAnalysis(source);
+        for(const auto& source:a.settings.source_analyses)retainAnalysis(source);
+        if(a.settings.dlcp_fit)retainAnalysis(*a.settings.dlcp_fit);
+    };
+    for(const auto& a:p.analyses)retainAnalysis(a);for(const auto& comparison:p.comparisons)retained.insert(comparison.graph_id);
+    std::erase_if(p.analysisInputs,[&](const auto &entry){return !retained.contains(entry.first);});
+    std::erase_if(p.analysisCircuits,[&](const auto &entry){return !retained.contains(entry.first);});
     RefreshAnalyses(p); Validate(p);
 }
 }

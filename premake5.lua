@@ -1,4 +1,5 @@
-﻿local function readActivePrototypeName()
+newoption { trigger = "gui-tests", description = "Build isolated instrumented GUI test targets (MSVC only)" }
+local function readActivePrototypeName()
     local file = io.open(".sst-prototype", "r")
     if file == nil then
         return "Core"
@@ -15,7 +16,8 @@ end
 workspace "SSTPrototypes"
     architecture "x86_64"
     filter "system:windows"
-        defines { "SPDLOG_WCHAR_FILENAMES" }
+        -- ON_DEMAND: without it Tracy keeps every event in memory until a profiler connects (4 MB per thread, ~10 GB per test run).
+        defines { "SPDLOG_WCHAR_FILENAMES", "TRACY_ON_DEMAND" }
     filter {}
     startproject (readActivePrototypeName())
     location "build/generated/%{_ACTION}"
@@ -32,8 +34,21 @@ else
     outputdir = "%{cfg.buildcfg}-%{cfg.system}-%{cfg.architecture}"
 end
 
+if _OPTIONS["gui-tests"] then
+    if _ACTION ~= "vs2022" then error("GUI tests require MSVC / vs2022") end
+    outputdir = outputdir .. "-gui-tests"
+    _SST_LIBRARIES_BUILD_ROOT = path.getabsolute("../SST-Libraries/build/gui-tests")
+end
+
 _SST_ROOT = path.getabsolute(".")
 _DS_ROOT = _SST_ROOT
+
+workspace "SSTPrototypes"
+    filter "system:windows"
+        symbols "On"
+    filter { "system:windows", "kind:WindowedApp or ConsoleApp", "configurations:Release or Dist" }
+        linkoptions { "/DEBUG:FULL" }
+    filter {}
 
 local function trim(value)
     return (value or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -47,7 +62,7 @@ local function pythonConfig(command)
     return trim(os.outputof(executable .. " -c \"" .. command .. "\"") or "")
 end
 
-_SST_PYTHON_CONFIG_EXE = "python"
+_SST_PYTHON_CONFIG_EXE = os.getenv("SST_PYTHON_CONFIG_EXE") or "python"
 if os.isfile(".venv/Scripts/python.exe") then
     _SST_PYTHON_CONFIG_EXE = path.getabsolute(".venv/Scripts/python.exe")
 elseif os.isfile(".venv/bin/python") then
@@ -187,8 +202,12 @@ project "Core"
     files {
         "Core/dspch.hpp",
         "Core/dspch.cpp",
+        "Core/Presentation/CommandMenu.cpp",
+        "Core/Presentation/CommandMenu.hpp",
         "Core/CoreLayer.hpp",
         "Core/CoreLayer.cpp",
+        "Core/BuildInfo.hpp",
+        "Core/BuildInfo.cpp",
         "Core/EntryPoint.hpp",
         "Core/Layer.hpp",
         "Core/Layer.cpp",
@@ -196,6 +215,7 @@ project "Core"
         "Core/LayerStack.cpp",
         "Core/App/Application.hpp",
         "Core/App/Application.cpp",
+        "Core/App/ApplicationArguments.cpp",
         "Core/App/ApplicationBootstrap.cpp",
         "Core/App/ApplicationInternals.hpp",
         "Core/App/ApplicationLifecycle.hpp",
@@ -222,8 +242,6 @@ project "Core"
         "Core/Capabilities/**.cpp",
         "Core/Commands/**.hpp",
         "Core/Commands/**.cpp",
-        "Core/PlotExport/PlotEditing.hpp",
-        "Core/PlotExport/PlotEditing.cpp",
         "Core/Configuration/**.hpp",
         "Core/Diagnostics/**.hpp",
         "Core/Diagnostics/**.cpp",
@@ -249,14 +267,14 @@ project "Core"
         "Core/Presentation/EditorUiState.hpp",
         "Core/Presentation/EditorLayer.hpp",
         "Core/Presentation/EditorLayer.cpp",
+        "Core/Presentation/ProjectRecoveryLayer.hpp",
+        "Core/Presentation/ProjectRecoveryLayer.cpp",
         "Core/Presentation/ImGuiLayer.hpp",
         "Core/Presentation/ImGuiLayer.cpp",
         "Core/Presentation/Panels/**.hpp",
         "Core/Presentation/Panels/**.cpp",
         "Core/ProgressTrackingSystem/**.hpp",
         "Core/ProgressTrackingSystem/**.cpp",
-        "Core/ScientificRuntime/PlotExport/**.hpp",
-        "Core/ScientificRuntime/PlotExport/**.cpp",
         "Core/ScientificRuntime/ScientificRuntimeLayer.hpp",
         "Core/ScientificRuntime/ScientificRuntimeLayer.cpp",
         "Core/ScientificRuntime/Python/PythonApi.hpp",
@@ -302,7 +320,9 @@ project "Core"
         "Vendor/yaml-cpp/include"
     }
 
-    defines { 'SST_PLOT_EXPORT_PYTHON_ROOT="' .. _SST_ROOT .. '/Core/ScientificRuntime/Python"' }
+    defines { 'SST_PLOT_EXPORT_PYTHON_ROOT="' .. _SST_ROOT .. '/../SST-Libraries/PlotLab-Host/python"' }
+    includedirs { _SST_ROOT .. "/build/generated/build-info" }
+    prebuildcommands { '"' .. _SST_PYTHON_CONFIG_EXE .. '" "' .. _SST_ROOT .. '/scripts/generate_build_info.py" --output "' .. _SST_ROOT .. '/build/generated/build-info/BuildInfo.generated.hpp"' }
     if _SST_PYTHON_EMBED_AVAILABLE == true then
         includedirs { _SST_PYTHON_INCLUDE_DIR, "Vendor/nanobind/include" }
         defines { "DS_PYTHON_CAPI_AVAILABLE=1", "Py_NO_LINK_LIB", "NB_STATIC" }
@@ -377,6 +397,7 @@ project "Core"
 
 
 include (_SST_ROOT .. "/../SST-Libraries/sst_libraries.lua")
+include (_SST_ROOT .. "/../SST-Libraries/PlotLab-Host/premake5.lua")
 project "Core"
     removefiles { "Core/IO/Hdf5/tests/**" }
     sst_link_hdf5()
@@ -394,11 +415,39 @@ for _, projectScript in ipairs(os.matchfiles("Prototypes/*/premake5.lua")) do
         include(projectScript)
     end
 end
+
+project "CoreProfessionalTests"
+    location (_SST_ROOT .. "/build/generated/%{_ACTION}/%{prj.name}")
+    kind "ConsoleApp"
+    language "C++"
+    cppdialect "C++latest"
+    staticruntime "off"
+    targetdir (_SST_ROOT .. "/build/bin/" .. outputdir .. "/%{prj.name}")
+    objdir (_SST_ROOT .. "/build/bin-int/" .. outputdir .. "/%{prj.name}")
+    files { _SST_ROOT .. "/Core/tests/**.cpp" }
+    includedirs { _SST_ROOT, _SST_ROOT .. "/Core", _SST_ROOT .. "/Vendor/GoogleTest/googletest/include", _SST_ROOT .. "/Vendor/spdlog/include", _SST_ROOT .. "/Vendor/thread-pool/include", _SST_ROOT .. "/Vendor/json/include", _SST_ROOT .. "/Vendor/yaml-cpp/include" }
+    links { "Core", "GoogleTest", "GoogleTestMain" }
+    sst_link_plotlab()
+    defines { "YAML_CPP_STATIC_DEFINE" }
+    sst_link_libraries()
+    filter "system:windows"
+        defines { "DS_PLATFORM_WINDOWS" }
+        buildoptions { "/utf-8" }
+    filter "configurations:Debug"
+        runtime "Debug"
+    filter "configurations:Release or Dist"
+        runtime "Release"
+        optimize "On"
+    filter {}
 group ""
 
 -- Core's HDF5 adapter needs the runtime beside each host executable.
 workspace "SSTPrototypes"
+    filter { "system:windows", "kind:ConsoleApp or WindowedApp" }
+        files { _SST_ROOT .. "/build/generated/build-info/BuildInfo.generated.rc" }
+        postbuildcommands { '"' .. _SST_PYTHON_CONFIG_EXE .. '" "' .. _SST_ROOT .. '/scripts/write_artifact_manifest.py" --artifact "%{cfg.buildtarget.abspath}" --pdb "%{cfg.targetdir}/%{prj.name}.pdb" --identity "' .. _SST_ROOT .. '/build/generated/build-info/BuildInfo.generated.json"' }
     filter "kind:ConsoleApp or WindowedApp"
+        sst_link_plotlab_host()
         sst_link_hdf5()
         if _SST_PYTHON_EMBED_AVAILABLE then
             libdirs { _SST_PYTHON_LIB_DIR }
@@ -410,3 +459,5 @@ workspace "SSTPrototypes"
     filter {}
 
 
+
+if _OPTIONS["gui-tests"] then include "Core/Testing/gui-tests.premake5.lua" end

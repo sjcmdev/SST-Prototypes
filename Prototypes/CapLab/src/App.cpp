@@ -1,8 +1,11 @@
+#include <sst/plotlab/host/HostServices.hpp>
 #include "Core/dspch.hpp"
+#include "Core/Presentation/ProjectRecoveryLayer.hpp"
 #include "App/Application.hpp"
 
 #include "Core/Commands/SystemCommandEvents.hpp"
 #include "Core/Input/KeymapResolver.hpp"
+#include "Core/Input/KeyBinding.hpp"
 #include "Core/IO/IOLayer.hpp"
 #include "Presentation/EditorLayer.hpp"
 #include "Presentation/CapLabPrototypePanel.hpp"
@@ -22,7 +25,7 @@ public:
     CapLabFileActions(Application &app, Prototypes::CapLab::CapLabWorkflow &state)
         : Layer("CapLab file actions"), app(app), state(state) {
         app.SetCloseGuard([this] { return this->state.RequestClose(true); });
-        if (const auto config=app.GetConfigManager().lock()) recentPath=config->GetConfigDirectory()/Path{"caplab-recent.json"};
+        if (const auto config=app.GetConfigManager().lock()) recentPath=config->GetPaths().userConfigDirectory/Path{"caplab-recent.json"};
         std::string text,error;
         if (TextFileIO::Load(recentPath,text,error)) {
             try {
@@ -95,6 +98,13 @@ private:
 };
 }
 void SetupApplication(Application &application) {
+        auto& plotEditor=application.GetEditorLayer();
+        const auto plotWindows=plotEditor.GetWindows();
+        const auto& plotRuntime=application.GetRuntimeServices();
+        ConfigurePlotHost(plotEditor, {plotRuntime.configDirectory.Native(), plotRuntime.commandRegistry,
+            plotRuntime.notifier, plotRuntime.jobSystem, plotRuntime.keymapResolver, [plotWindows] { return plotWindows->IsLocked(); },
+            [plotWindows] { return plotWindows->ClearProjectViewSettings(); }}, application.GetEventBusRef());
+
     using namespace Prototypes::CapLab;
     RegisterPrototypePythonModule();
     const auto &services = application.GetRuntimeServices();
@@ -107,7 +117,10 @@ void SetupApplication(Application &application) {
     const auto bound = services.keymapResolver.lock()->RegisterBinding({"caplab.open",
         {KeyCode::O, KeyModifiers::Ctrl}, CommandID{"caplab.open"}});
     if (!bound) throw std::runtime_error("Cannot register CapLab shortcut.");
+    if (!services.keymapResolver.lock()->RegisterBinding({"caplab.reimport",*ParseKeyChord("Ctrl+4"),CommandID{"caplab.reimport"},{},KeymapLayer::Project,true}))
+        throw std::runtime_error("Cannot register CapLab re-import shortcut.");
     auto &editor = application.GetEditorLayer();
+    state->windows = editor.GetWindows();
     ImGui::GetIO().ConfigDebugHighlightIdConflicts=true;
     editor.GetWindows()->SetDefaultLayout([owner=WeakRef<WindowWorkspace>(editor.GetWindows())] {
                 const auto windows=owner.lock(); if (!windows) return;
@@ -176,6 +189,8 @@ void SetupApplication(Application &application) {
                 ImGui::EndMenu();
             }
             ImGui::EndDisabled();
+            if (ImGui::MenuItem("Re-import with diff","Ctrl+4",false,state->activeJob==0 && !state->closeRequested))
+                (void)registry->Execute(CommandID{"caplab.reimport"});
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Edit")) {
@@ -192,14 +207,34 @@ void SetupApplication(Application &application) {
         editor.RegisterPanel<CapLabPrototypePanel>(state, registry, view);
     application.InsertLayerBefore(LayerId::ImGui, std::move(workflow));
     application.InsertLayerBefore(LayerId::ImGui, CreateUnique<CapLabFileActions>(application,*state));
+    application.InsertLayerBefore(LayerId::ImGui, CreateUnique<ProjectRecoveryLayer>(services.configDirectory/"recovery",services.jobSystem.lock(),
+        [state](ProjectRecoveryPlan& recovery) {
+            for (const auto& doc:state->workspace.projects) if(doc.IsDirty())
+                recovery.Save(doc.handle,doc.revision,doc.path.value_or(Path{}),".caplab.json",[&] {
+                    auto snapshot=CloneProject(doc.project);
+                    return [snapshot=std::move(snapshot)](const Path& target) {
+                        std::string error;
+                        if(!TextFileIO::Save(target,Serialize(snapshot),error)) throw std::runtime_error(error);
+                    };
+                });
+        },
+        [state](const RecoveryCandidate& candidate) {
+            std::string text,error;
+            if(!TextFileIO::Load(candidate.snapshot,text,error)) throw std::runtime_error(error);
+            CapLabDocument doc; doc.project=Parse(text); doc.Changed();
+            (void)state->workspace.Open(std::move(doc)); state->ReconcileSelection();
+            state->status="Recovered a project copy. Use Save As after checking it.";
+        }));
 }
 }
 
+#ifndef SST_CAPLAB_GUI_TEST_MAIN
 int main(int argc, char** argv) {
     // Keep the shared --open interface and accept the tester's positional path.
     std::vector<char*> arguments(argv,argv+argc+1);
     char open[]="--open";
     if (argc>1 && argv[1][0]!='-') arguments.insert(arguments.begin()+1,open);
-    auto app=SST::Application::Create(static_cast<int>(arguments.size()-1),arguments.data(),SST::SetupApplication);
-    return app.Run();
+    return SST::RunApplication(static_cast<int>(arguments.size()-1),arguments.data(),SST::SetupApplication);
 }
+
+#endif

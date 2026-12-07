@@ -30,8 +30,8 @@ void CapLabPrototypePanel::RenderAS() {
     sst::ui::widgets::Text("Defect name", name, sizeof(name));
     if (ImGui::Button("Create defect")) {edit({{"action","create"},{"sample_id",sample},{"name",name}}); return;}
     if (sst::ui::widgets::BeginCombo("AS measurement", SelectionLabel(p,measurement).c_str())) {
-        for (const auto &m : p.measurements) if (m.at("sample_id")==sample && m.at("metadata").at("kind")=="FrequencySweep") {
-            const auto id=m.at("id").get<pl::Id>();
+        for (const auto &m : p.measurements) if (m.sample_id==sample && m.metadata.kind=="FrequencySweep") {
+            const auto id=m.id;
             if (ImGui::Selectable((SelectionLabel(p,id)+"##"+std::to_string(id)).c_str(),measurement==id)) SelectObject("measurement",id);
         }
         for (const auto &m : p.sweeps) if (m.sample_id==sample)
@@ -42,11 +42,11 @@ void CapLabPrototypePanel::RenderAS() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sample index; derivative uses ln f.");
     if (smoothing) {sst::ui::widgets::Int("Smoothing window (odd)", &window); sst::ui::widgets::Int("Smoothing degree", &degree);}
     const bool calculate=ImGui::Button("Preview AS derivative / candidates");
-    if (measurement && AnalysisMeasurement(p,measurement).at("kind")=="FrequencySweep" && (state->Document().selectionKind!="defect" || calculate)) PreviewAfterEdit(Json{{"type","AS"},{"measurement_id",measurement},
+    if (measurement && AnalysisMeasurement(p,measurement).metadata.kind=="FrequencySweep" && (state->Document().selectionKind!="defect" || calculate)) PreviewAfterEdit(Json{{"type","AS"},{"measurement_id",measurement},
         {"smoothing",smoothing ? Json{{"method","Savitzky-Golay"},{"window",window},{"degree",degree}} : Json{{"method","none"}}}},calculate);
     if (sst::ui::widgets::BeginCombo("Active defect", SelectionLabel(p,selectedDefect,"no defects yet").c_str())) {
-        for (const auto &d : p.defects) if (d.at("sample_id")==sample)
-            if (ImGui::Selectable((SelectionLabel(p,d.at("id").get<pl::Id>())+"##"+std::to_string(d.at("id").get<pl::Id>())).c_str(),d.at("id")==selectedDefect)) {selectedDefect=d.at("id").get<pl::Id>(); SelectObject("defect",selectedDefect);}
+        for (const auto &d : p.defects) if (d.sample_id==sample)
+            if (ImGui::Selectable((SelectionLabel(p,d.id)+"##"+std::to_string(d.id)).c_str(),d.id==selectedDefect)) {selectedDefect=d.id; SelectObject("defect",selectedDefect);}
         sst::ui::widgets::EndCombo();
     }
     if (selectedDefect) {
@@ -66,12 +66,12 @@ void CapLabPrototypePanel::RenderAS() {
             }
         }
         // Edits replace the document; return immediately to avoid invalidating iterators.
-        for (const auto &d : p.defects) if (d.at("id")==selectedDefect) for (const auto &point : d.at("points")) {
-            const auto id=point.at("id").get<pl::Id>(); ImGui::PushID(static_cast<int>(id));
-            bool enabled=point.at("enabled");
-            if (point.contains("moved_from")) ImGui::TextWrapped("Measurement moved; point disabled. Original IDs: %s",point.at("moved_from").dump().c_str());
+        for (const auto &d : p.defects) if (d.id==selectedDefect) for (const auto &point : d.points) {
+            const auto id=point.id; ImGui::PushID(static_cast<int>(id));
+            bool enabled=point.enabled;
+            if (point.contains("moved_from")) ImGui::TextWrapped("Measurement moved; point disabled. Original IDs: %s",RecordFieldJson(point.moved_from).dump().c_str());
             if (sst::ui::widgets::Checkbox("Enabled", &enabled)) {edit({{"action","enable"},{"defect_id",selectedDefect},{"point_id",id},{"enabled",enabled}}); ImGui::PopID(); return;}
-            ImGui::Text("%s K / %s Hz",point.at("temperature_K").dump().c_str(),point.at("frequency_Hz").dump().c_str());
+            ImGui::Text("%s K / %s Hz",PhysicalText(point.temperature_K).c_str(),PhysicalText(point.frequency_Hz).c_str());
             ImGui::SameLine(); if (ImGui::Button("Remove")) {edit({{"action","remove"},{"defect_id",selectedDefect},{"point_id",id}}); ImGui::PopID(); return;}
             ImGui::PopID();
         }
@@ -90,26 +90,26 @@ void CapLabPrototypePanel::RenderAS() {
 
     }
     ImGui::TextWrapped("Candidates require approval. Select a candidate below or Ctrl+click its marker on the D-f graph (screen distance, 10 px). Default fit uses omega=2*pi*f; sigma needs explicit gamma. ProPho-compat uses Ncv=2e18 cm^-3 and vth=1e7 cm/s.");
-    for (const auto &a : p.analyses) if ((a.at("type")=="AS" || a.at("type")=="Arrhenius") && AnalysisSample(a)==sample) {
-        ImGui::PushID(static_cast<int>(a.at("id").get<pl::Id>()));
-        if (ImGui::TreeNode((a.at("model").get<std::string>()+" / "+a.at("status").get<std::string>()).c_str())) {
-            if (a.at("type")=="AS") for (const auto &c : a.at("candidates")) {
-                ImGui::PushID(static_cast<int>(c.at("row_id").get<pl::Id>()));
-                if (a.at("status")=="valid" && ImGui::Selectable((c.at("temperature_K").dump()+" K / "+c.at("frequency_Hz").dump()+" Hz").c_str())) {state->pendingCandidate=c; state->pendingCandidate["analysis_id"]=a.at("id");}
+    for (const auto &a : p.analyses) if ((a.type=="AS" || a.type=="Arrhenius") && AnalysisSample(a)==sample) {
+        ImGui::PushID(static_cast<int>(a.id));
+        if (ImGui::TreeNode((a.model+" / "+a.status).c_str())) {
+            if (a.type=="AS") for (const auto &c : a.candidates) {
+                ImGui::PushID(static_cast<int>(c.row_id));
+                if (a.status=="valid" && ImGui::Selectable((PhysicalText(c.temperature_K)+" K / "+std::to_string(c.frequency_Hz)+" Hz").c_str())) {state->pendingCandidate=RecordFieldJson(c); state->pendingCandidate["analysis_id"]=a.id;}
                 ImGui::PopID();
             }
-            if (a.contains("fits")) for (const auto &fit : a.at("fits")) {
-                ImGui::TextWrapped("%s: Ea: %s eV; dof=%d",fit.at("model").get<std::string>().c_str(),
-                    WithStandardError(fit,"E_a_eV","E_a_standard_error_eV").c_str(),fit.at("dof").get<int>());
-                ImGui::TextWrapped("Prefactor: %s %s",WithStandardError(fit,"prefactor","prefactor_standard_error").c_str(),fit.at("prefactor_unit").get<std::string>().c_str());
-                ImGui::TextWrapped("Capture cross-section sigma: %s cm^2. SE is standard error from residual covariance.",fit.at("sigma_cm2").dump().c_str());
+            if (a.contains("fits")) for (const auto &fit : a.fits) {
+                ImGui::TextWrapped("%s: Ea: %s eV; dof=%d",fit.model.c_str(),
+                    WithStandardError(fit.E_a_eV,fit.E_a_standard_error_eV).c_str(),fit.dof);
+                ImGui::TextWrapped("Prefactor: %s %s",WithStandardError(fit.prefactor,fit.prefactor_standard_error).c_str(),fit.prefactor_unit.c_str());
+                ImGui::TextWrapped("Capture cross-section sigma: %s cm^2. SE is standard error from residual covariance.",PhysicalText(fit.sigma_cm2).c_str());
             }
-            for (const auto &d : a.at("diagnostics")) ImGui::TextWrapped("%s",d.get<std::string>().c_str());
-            for (const auto &g : a.at("graphs")) {
-                auto id=g.get<pl::Id>();
+            for (const auto &d : a.diagnostics) ImGui::TextWrapped("%s",AnalysisDiagnosticMessage(d).c_str());
+            for (const auto &g : a.graphs) {
+                auto id=g;
                 if (ImGui::Button((p.engine->object(id).name+"##"+std::to_string(id)).c_str())) {p.graph=id; state->view={}; state->Document().Changed();}
             }
-            if (ImGui::TreeNode("AS / fit details and provenance")) {auto detail=a; detail.erase("inputs"); ImGui::TextWrapped("%s",detail.dump(2).c_str()); ImGui::TreePop();}
+            if (ImGui::TreeNode("AS / fit details and provenance")) {auto detail=RecordFieldJson(a); detail.erase("inputs"); ImGui::TextWrapped("%s",detail.dump(2).c_str()); ImGui::TreePop();}
             ImGui::TreePop();
         }
         ImGui::PopID();

@@ -101,16 +101,7 @@ JFM_HD inline lm::Result fit(GpuModelType model,GpuParamLayout layout,GpuNmConfi
     const int n_vertices = n_free + 1;
     int iteration = 0;
 
-    for (int j = 0; j < n_free; ++j)
-    {
-        const double start = layout.fixed_values[layout.free_to_total[j]];
-        const double scale = fabs(start) > 1.0e-300
-            ? fabs(start)
-            : fmax((layout.max_bounds[j] - layout.min_bounds[j]) * 1.0e-12, 1.0e-15);
-        const uint64_t bits = lm::mix(start_seed + static_cast<uint64_t>(run) * 0xD1B54A32D192ED03ULL + static_cast<uint64_t>(j));
-        const double centered = lm::unit(bits) * 2.0 - 1.0;
-        vertices[0][j] = fmin(fmax(start + centered * start_perturbation_pct * 0.01 * scale, layout.min_bounds[j]), layout.max_bounds[j]);
-    }
+    lm::start(layout, start_seed, run, start_perturbation_pct, vertices[0]);
     initSimplexFromStart_d_b(model, layout, vertices[0], voltages, measured_run, sigma, point_count, vertices, chi2);
 
 

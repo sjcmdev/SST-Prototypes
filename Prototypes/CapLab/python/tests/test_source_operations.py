@@ -126,7 +126,9 @@ def test_changed_grid_disables_approved_defect_points(tmp_path):
     source.write_text(source.read_text(encoding='utf-8').replace('100 3e-9', '200 3e-9'), encoding='utf-8')
     draft = run(p, 'reimport', measurement_id=mid)['source_draft']
     assert draft['diff']['grid_changed']
-    updated = run(p, 'accept_source', draft=draft)['project']
+    refused = execute(p, dict(operation='accept_source', draft=draft))
+    assert not refused['ok'] and refused['project'] == p
+    updated = run(p, 'accept_source', draft=draft, accept_grid=True)['project']
     point = updated['defects'][0]['points'][0]
     assert point['measurement_id'] is None and point['row_id'] is None and not point['enabled']
     assert point['previous_measurement_id'] == mid
@@ -204,7 +206,7 @@ def test_reimport_conflicts_require_confirmation_at_acceptance(tmp_path):
     assert updated['measurements'][0]['metadata']['temperature_K'] == 300
 
 
-@pytest.mark.parametrize('options', [dict(metadata_rules={'bad': '{stem}'}), dict(metadata_rules={'bias_V': 'nan'}),
+@pytest.mark.parametrize('options', [dict(metadata_rules={'': '{stem}'}), dict(metadata_rules={'bias_V': 'nan'}),
     dict(metadata_rules={'temperature_K': '-1'}), dict(metadata_rules={'sample_name': '{missing}'}), dict(variable_delimiter=3)])
 def test_metadata_rule_validation(options):
     with pytest.raises(ValueError):

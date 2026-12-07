@@ -1,4 +1,4 @@
-﻿"""M3 preprocessing and NumPy polynomial fit; all physical equations use SST-Physics.
+"""M3 preprocessing and NumPy polynomial fit; all physical equations use SST-Physics.
 References: PFS CV/DLCP; Capacitance Spectroscopy of Thin-Film Solar Cells,
 p.98 eq.4.1 and pp.110-111 eqs.4.15-4.16.
 """
@@ -30,7 +30,7 @@ def positive(value, name):
 def material(options, temperature):
     name = options.get('material')
     if name == 'ProPho-compat':
-        preset=json.loads(kernel.compat_material())
+        preset=kernel.compat_material_data()
         return dict(name=name, eps_r=preset['eps_r']['value'], N_ref_m3=preset['N_ref_m3']['value'],
                     source=preset['eps_r']['source'], reference_source=preset['N_ref_m3']['source'], reference_band='compat')
     if name == 'project':
@@ -44,7 +44,7 @@ def material(options, temperature):
             if m.get('reference_band') not in ('conduction', 'valence', 'compat'):
                 raise ValueError('Select reference band')
         return m
-    found = next((m for m in json.loads(kernel.materials(temperature or 300.)) if m['name'] == name), None)
+    found = next((m for m in kernel.materials_data(temperature or 300.) if m['name'] == name), None)
     if found is None:
         raise ValueError('Select a material; missing values block analysis')
     band = options.get('reference_band')
@@ -99,8 +99,11 @@ def plot(name, x_label, y_label, *curves):
 
 
 def curve(name, x, y, fit=False):
-    pairs = [(float(a), float(b)) for a, b in zip(x, y) if np.isfinite(a) and np.isfinite(b)]
-    return dict(name=name, x=[a for a, b in pairs], y=[b for a, b in pairs], fit=fit)
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    count = min(len(x), len(y))
+    x, y = x[:count], y[:count]
+    valid = np.isfinite(x) & np.isfinite(y)
+    return dict(name=name, x=x[valid], y=y[valid], fit=fit)
 
 
 def _standard_error(covariance, gradient):
@@ -112,18 +115,20 @@ def _standard_error(covariance, gradient):
     return math.sqrt(max(0., float(np.asarray(gradient) @ cov @ gradient)))
 
 
-def analyze(m, options, xd_measurement=None, cancelled=lambda: False, progress=lambda v: None):
+def analyze_data(m, options, xd_measurement=None, cancelled=lambda: False, progress=lambda v: None):
     if cancelled():
         raise RuntimeError('Analysis cancelled')
     if options['type'] in ('Walter', 'WalterSaved'):
-        from .walter import analyze_walter
-        return analyze_walter(m, options, xd_measurement, cancelled, progress)
+        from .walter import analyze_walter_data
+        return analyze_walter_data(m, options, xd_measurement, cancelled, progress)
     if options['type'] in ('AS', 'Arrhenius'):
-        from .admittance import analyze_as
-        return analyze_as(m, options, cancelled, progress)
+        from .admittance import analyze_as_data
+        return analyze_as_data(m, options, cancelled, progress)
+    if options['type'] == 'CV':
+        return kernel.analyze_cv_data(m, options, xd_measurement, cancelled, progress)
     area = positive(m.get('area_m2'), 'area_m2')
     mat = material(options, m.get('temperature_K'))
-    constants = dict(json.loads(kernel.constants()), **options.get('constants', {}))
+    constants = dict(kernel.constants_data(), **options.get('constants', {}))
     for k in ('q_C', 'eps0_F_m', 'kappa_eV_K'):
         positive(constants[k], k)
     epsilon = positive(mat['eps_r'], 'eps_r')*constants['eps0_F_m']
@@ -133,66 +138,10 @@ def analyze(m, options, xd_measurement=None, cancelled=lambda: False, progress=l
                   status='valid', computed_status='valid', diagnostics=[], plots=[])
     excluded = set(options.get('excluded_row_ids', []))
     row_ids = m.get('row_ids', m['source_rows'])
+    row_index = {int(r): i for i, r in enumerate(row_ids)}
     if not excluded.issubset(set(row_ids)):
         raise ValueError('Mask contains unknown row IDs')
-    if options['type'] == 'CV':
-        v, c, y = cv_data(m, area)
-        lo, hi = options['range_V']
-        if not math.isfinite(lo) or not math.isfinite(hi) or lo > hi:
-            raise ValueError('Invalid voltage range')
-        mask = np.array([lo <= x <= hi and r not in excluded for x, r in zip(v, row_ids)])
-        vx, yx = v[mask], y[mask]
-        if len(vx) < 2 or len(np.unique(vx)) != len(vx):
-            raise ValueError('CV needs distinct voltages in one sweep direction')
-        steps = np.diff(vx)
-        if not (np.all(steps > 0) or np.all(steps < 0)):
-            raise ValueError('Select a single CV sweep direction')
-        f = json.loads(kernel.cv_linear_fit(vx.tolist(), yx.tolist()))
-        slope, intercept = f['slope'], f['intercept']
-        if slope == 0:
-            raise ValueError('Zero CV slope')
-        density = kernel.cv_density(slope, epsilon, constants['q_C'])
-        fitted = intercept+slope*vx
-        residuals = yx-fitted
-        width = np.array([kernel.width(ci, area, epsilon) for ci in c])
-        # gradient follows acquisition order, never mixes opposite directions.
-        derivative = np.gradient(yx, vx, edge_order=1)
-        profile = [kernel.cv_density(float(d), epsilon, constants['q_C']) if d != 0 else None for d in derivative]
-        result.update(f, V_b_V=-intercept/slope, N_m3=density, E_F_eV=None,
-                      V_b_standard_error_V=_standard_error(f['covariance'], [-1/slope, intercept/slope**2]),
-                      N_standard_error_m3=_standard_error(f['covariance'], [0., -density/slope]),
-                      selected_row_ids=[r for r, use in zip(row_ids, mask) if use], residuals=residuals.tolist(),
-                      profile=dict(W_m=width[mask].tolist(), N_m3=profile,
-                          quality=['zero_slope' if n is None else 'nonphysical_density' if n <= 0 else 'valid' for n in profile]),
-                      residual_unit='m^4/F^2', coefficient_order=['intercept','slope'],
-                      covariance_scaling='relative residual variance; null when dof=0')
-        # This estimate belongs to the regression, not to the selected measured width.
-        target = options.get('as_bias_V', 0.)
-        if target is None:
-            target = 0.
-        if not math.isfinite(target):
-            raise ValueError('Invalid AS bias')
-        fit_y = intercept+slope*target
-        fit_width = epsilon*math.sqrt(fit_y) if min(vx) <= target <= max(vx) and fit_y > 0 else None
-        result['x_d_fit'] = dict(bias_V=target, value_m=fit_width,
-            standard_error_m=_standard_error(f['covariance'], [epsilon**2/(2*fit_width),
-                epsilon**2*target/(2*fit_width)]) if fit_width is not None else None,
-            uncertainty_status='residual_covariance' if fit_width is not None and f['dof'] > 0 else 'unavailable',
-            estimator='CV-linear-fit; no extrapolation')
-        result['uncertainty_scope'] = '1 standard error from residual covariance; area, material and calibration held fixed'
-        if density <= 0:
-            result['diagnostics'].append('Nonphysical CV density sign')
-            result['status'] = result['computed_status'] = 'invalid'
-        elif mat.get('N_ref_m3') is not None:
-            result['E_F_eV'] = kernel.fermi_energy(positive(m.get('temperature_K'), 'temperature_K'),
-                mat['N_ref_m3'], density, constants['kappa_eV_K'])
-        result['plots'] = [plot('C-V', 'Voltage (V)', 'Capacitance (F)', curve('CV', v, c)),
-            plot('CV fit', 'Voltage (V)', 'A2/C2 (m4/F2)', curve('measured', vx, yx), curve('fit', vx, fitted, True)),
-            plot('CV profile', 'Width (m)', 'N_CV (m^-3)', curve('CV', width[mask], [n if n is not None else np.nan for n in profile])),
-            plot('CV residuals', 'Voltage (V)', 'Residual (m4/F2)', curve('residuals', vx, residuals))]
-        if m['kind'] == 'DLCPProfile':
-            result['plots'][2]['curves'].append(curve('DLCP', column(m,'W'), column(m,'N_DL')))
-    elif options['type'] == 'DLCPPolynomial':
+    if options['type'] == 'DLCPPolynomial':
         if m['kind'] != 'DLCPRaw':
             raise ValueError('Select raw DLCP')
         degree = options.get('degree', 2)
@@ -210,7 +159,7 @@ def analyze(m, options, xd_measurement=None, cancelled=lambda: False, progress=l
             if cancelled():
                 raise RuntimeError('Analysis cancelled')
             ids = group.get('row_ids', [row_ids[i] for i in group.get('rows', [])])
-            indices = [row_ids.index(r) for r in ids if r not in excluded]
+            indices = [row_index[int(r)] for r in ids if r not in excluded]
             lo, hi = options.get('range_amplitude_V', [0, float(max(x))])
             indices = [i for i in indices if lo <= x[i] <= hi]
             xx, yy = x[indices], c[indices]
@@ -224,11 +173,11 @@ def analyze(m, options, xd_measurement=None, cancelled=lambda: False, progress=l
             fitted = design@coef; residual = yy-fitted
             powers = scale**np.arange(degree+1); coef /= powers
             dof = len(xx)-degree-1
-            cov = (np.linalg.inv(design.T@design)*float(residual@residual)/dof / np.outer(powers, powers)).tolist() if dof > 0 else None
+            cov = (np.linalg.inv(design.T@design)*float(residual@residual)/dof / np.outer(powers, powers)) if dof > 0 else None
             g = dict(bias_V=group['bias_V'], temperature_K=group['temperature_K'], frequency_Hz=group['frequency_Hz'],
-                coefficients=coef.tolist(), coefficient_units=['F','F/V','F/V^2'][:degree+1],
+                coefficients=coef, coefficient_units=['F','F/V','F/V^2'][:degree+1],
                 covariance=cov, covariance_scaling='relative residual variance; null when dof=0',
-                dof=dof, residuals=residual.tolist(), residual_unit='F',
+                dof=dof, residuals=residual, residual_unit='F',
                 row_ids=[row_ids[i] for i in indices], x_e_m=None, N_DL_m3=None, status='valid')
             g.update(x_e_standard_error_m=None, N_DL_standard_error_m3=None,
                 uncertainty_scope='1 standard error from residual covariance; area, material and calibration held fixed')
@@ -286,7 +235,7 @@ def resolve_width(m, options, xd_measurement, epsilon, result):
         sm = xd_measurement or m
         if sm.get('sample_id') != m.get('sample_id'):
             raise ValueError('x_d source must belong to the same sample')
-        if sm is not m and sm != m and sm not in inputs:
+        if all(v['id'] != sm['id'] for v in inputs):
             inputs.append(sm)
         sa = positive(sm.get('area_m2'), 'x_d source area')
         if source == 'CV':
@@ -327,6 +276,25 @@ def resolve_width(m, options, xd_measurement, epsilon, result):
     else:
         raise ValueError('Select x_d source')
     return xd
+
+
+def legacy_values(value):
+    """Explicit compatibility adapter; native analysis keeps NumPy buffers."""
+    if isinstance(value, np.ndarray):
+        return legacy_values(value.tolist())
+    if isinstance(value, dict):
+        return {key: legacy_values(v) for key, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [legacy_values(v) for v in value]
+    if isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        return float(value) if math.isfinite(value) else None
+    return value
+
+
+def analyze(m, options, xd_measurement=None, cancelled=lambda: False, progress=lambda v: None):
+    return legacy_values(analyze_data(m, options, xd_measurement, cancelled, progress))
 
 
 def analyze_json(measurement_json, options_json, xd_json, cancelled, progress):

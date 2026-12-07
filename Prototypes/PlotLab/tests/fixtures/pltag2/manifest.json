@@ -1,0 +1,50 @@
+[
+  {
+    "source": "D:\\STUDIA\\Semiconductor-Studio\\Analiza-Danych\\R072_15.04\\R072\\IV_temperaturowe\\Og002\\Og002_001_T290K.dat",
+    "fixture": "R072_15.04\\R072\\IV_temperaturowe\\Og002\\Og002_001_T290K.dat",
+    "bytes": 2150,
+    "sha256": "cb595f531230573da97c318c98172c453bb9e0079de871ba2b408933eb588bcc"
+  },
+  {
+    "source": "D:\\STUDIA\\Semiconductor-Studio\\Analiza-Danych\\R072_15.04\\R072\\IV_temperaturowe_after_light\\Og002_after_light\\Og002_001_T290K.dat",
+    "fixture": "R072_15.04\\R072\\IV_temperaturowe_after_light\\Og002_after_light\\Og002_001_T290K.dat",
+    "bytes": 2414,
+    "sha256": "a9ed4d497407edc99761f2af76f383878d9d0d1a7a48c627a586cdac9971ef58"
+  },
+  {
+    "source": "D:\\STUDIA\\Semiconductor-Studio\\Analiza-Danych\\R072_15.04\\R072\\IV_light\\Og002\\Og002_001_T290K_+blueLED100_dark.dat",
+    "fixture": "R072_15.04\\R072\\IV_light\\Og002\\Og002_001_T290K_+blueLED100_dark.dat",
+    "bytes": 2144,
+    "sha256": "1e6cf15423a5e48f80367c9b29a65f8f0ac8f2368cb9d7bb909d6a024145f241"
+  },
+  {
+    "source": "D:\\STUDIA\\Semiconductor-Studio\\Analiza-Danych\\C002\\IVT C002_Z035_02\\IV_C002_Z035_02_290,0K.dat",
+    "fixture": "C002\\IVT C002_Z035_02\\IV_C002_Z035_02_290,0K.dat",
+    "bytes": 9541,
+    "sha256": "228f5b4fc6578586696786a9caa67396cf845bedda0d88fb77613de4f6b275ba"
+  },
+  {
+    "source": "D:\\STUDIA\\Semiconductor-Studio\\Analiza-Danych\\C002\\IVT C002_Z035_02\\IV_C002_Z035_02_350,0K.dat",
+    "fixture": "C002\\IVT C002_Z035_02\\IV_C002_Z035_02_350,0K.dat",
+    "bytes": 9541,
+    "sha256": "ef8a25bb7e9ead7a99f9227e40219353ef11ea3580a52999a8f9eb62d35f065b"
+  },
+  {
+    "source": "D:\\STUDIA\\Semiconductor-Studio\\Analiza-Danych\\R084\\047_#R084_97C-B_Og002_3_REL_T300K_IVD_pm.dat",
+    "fixture": "R084\\047_#R084_97C-B_Og002_3_REL_T300K_IVD_pm.dat",
+    "bytes": 5615,
+    "sha256": "01ba0f168b9b70d1a37e1f9516767eec8f4cc9da751eb5ed3bd06552d4c1f819"
+  },
+  {
+    "source": "D:\\STUDIA\\Semiconductor-Studio\\Analiza-Danych\\R072_15.04\\R072\\SunsVoc\\Og002\\Og002-001-SunsVoc",
+    "fixture": "R072_15.04\\R072\\SunsVoc\\Og002\\Og002-001-SunsVoc",
+    "bytes": 12812,
+    "sha256": "d202ef76d17a45daec0a44c9819840bd8911c4c19f49a2ef2dda0983b965b4a4"
+  },
+  {
+    "source": "D:\\SJCM\\01_SemiconductorStudio\\tools\\ui-test\\testdata\\jfm\\HZB\\ivd_HZB25_T181_L0.dat",
+    "fixture": "HZB\\ivd_HZB25_T181_L0.dat",
+    "bytes": 7522,
+    "sha256": "8f30ef52f8e598a5647d5008bc92235006dc7aabf5118079b606386f99f27cdf"
+  }
+]

@@ -21,11 +21,15 @@ namespace SST::Prototypes::JFM
     bool RenderJFMFitMethod(JFMFitMonteCarloSettings &settings, const JFMCharacteristicInfo* characteristic)
     {
         bool changed = false;
-        if (sst::ui::widgets::BeginCombo("Fit method", settings.fitMethod == "nm" ? "NM" : "LM")) {
-            for (const auto *method : {"lm", "nm"})
+        constexpr const char *nmWarning = "In Monte Carlo, NM reached solver convergence in only 0-15% of fits and was 10-40x slower than LM in the HZB benchmark. LM is recommended for MC.";
+        if (sst::ui::widgets::BeginCombo("Fit method", settings.fitMethod == "nm" ? "NM" : "LM", 0,
+                settings.fitMethod == "nm" ? nmWarning : "LM is the default and recommended Monte Carlo fit method.")) {
+            for (const auto *method : {"lm", "nm"}) {
                 if (ImGui::Selectable(method[0] == 'l' ? "LM" : "NM", settings.fitMethod == method)) {
                     settings.fitMethod = method; changed = true;
                 }
+                if (method[0] == 'n' && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", nmWarning);
+            }
             sst::ui::widgets::EndCombo();
         }
         if (sst::ui::widgets::BeginCombo("Objective", settings.objectiveMode.c_str(), 0, "Auto: all fitted currents > 0 use log_legacy; signed fit-range data use isc_shift.\nisc_shift: constant measured -I(V=0), propagated sigma, tangent linear below k*sigma.\nsigned_sigma: (model-data)/(sigma_rel*abs(data)+sigma_abs).\nlog_legacy is a unit-dependent regression reference, not statistical chi squared.")) {
@@ -63,7 +67,11 @@ namespace SST::Prototypes::JFM
 			changed = true;
 		}
 		ImGui::SeparatorText("Monte Carlo");
-		changed |= sst::ui::widgets::Int("N", &settings.monteCarloSamples);
+		const int sampleLimit = JFMMonteCarloSampleLimit(modelId);
+		changed |= sst::ui::widgets::SliderInt("N", &settings.monteCarloSamples, 1, std::max(1, sampleLimit), "%d", 0,
+			"Samples per characteristic; limited to 64 MiB of parameter results. Ctrl+click to type an exact count.");
+		if (settings.monteCarloSamples < 1 || settings.monteCarloSamples > sampleLimit)
+			ImGui::TextWrapped("MC disabled: choose 1 to %d samples (64 MiB memory budget).", sampleLimit);
 		changed |= sst::ui::widgets::Checkbox("Save samples", &settings.saveSamples);
 		int seed = static_cast<int>(settings.monteCarloSeed);
 		if (sst::ui::widgets::Int("Seed", &seed))
@@ -86,6 +94,10 @@ namespace SST::Prototypes::JFM
 			}
 			sst::ui::widgets::EndCombo();
 		}
+
+        if (settings.preferGpu)
+            changed |= sst::ui::widgets::Checkbox("CPU + GPU", &settings.useCpuWithGpu,
+                "Share sample index ranges between CPU and CUDA using measured throughput. Each sample keeps its seed.");
 
 		if (showParameterBounds) ImGui::TextWrapped("Bounds retain the fitted voltage/current (or current-density) column units.");
 		const auto &names = JFMModelParameterNames(modelId);
@@ -293,7 +305,7 @@ namespace SST::Prototypes::JFM
 		}
 
         JFMPlotExportControls(document);
-        const bool plotFont = BeginJFMPlotFrame(document,{ImGui::GetContentRegionAvail().x,std::min(height,std::max(1.f,ImGui::GetContentRegionAvail().y))});
+        const bool plotFont = BeginPlotDocumentFrame(document,{ImGui::GetContentRegionAvail().x,std::min(height,std::max(1.f,ImGui::GetContentRegionAvail().y))});
         const auto xLabel = JFMParameterLabel(result.parameterNames[options.xParameter], characteristic);
         const auto yLabel = JFMParameterLabel(result.parameterNames[options.yParameter], characteristic);
         const auto bounds = PopulateJFMMonteCarloPlot(document, *statistics, options, xLabel, yLabel);
@@ -305,7 +317,7 @@ namespace SST::Prototypes::JFM
             ImPlot::SetupLegend(ImPlotLocation_NorthEast, ImPlotLegendFlags_Outside);
             if (options.autoFit)
                 ImPlot::SetupAxesLimits(bounds.minX, bounds.maxX, bounds.minY, bounds.maxY, ImGuiCond_Always);
-            SetupJFMPlotAxes(document);
+            SetupPlotDocumentAxes(document);
 			const ImPlotRect limits = ImPlot::GetPlotLimits();
 			options.xMinimum = limits.X.Min;
 			options.xMaximum = limits.X.Max;
@@ -314,9 +326,10 @@ namespace SST::Prototypes::JFM
 			options.hasAxisLimits = true;
 			sst::ui::plot::PlotSpec figureSpec;
 			figureSpec.x.label = xLabel;
-			figureSpec.y.label = yLabel;
+            figureSpec.y.label = yLabel;
+            figureSpec.legend.visible = false;
             figureSpec.legend.outside = true;
-			EndJFMPlot(document, figureSpec, "##Covariance");
+			EndPlotDocument(document, figureSpec, "##Covariance");
 		}
 		if (plotFont) ImGui::PopFont();
 		ImGui::PopID();

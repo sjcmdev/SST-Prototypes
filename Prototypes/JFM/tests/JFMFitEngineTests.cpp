@@ -4,12 +4,26 @@
 
 #include "Analysis/JFMArrheniusAnalysis.hpp"
 #include "Analysis/JFMFitEngine.hpp"
+#include "IO/JFMMonteCarloStorage.hpp"
+#include "IO/JFMProjectBundleSerializer.hpp"
+#include "IO/JFMProjectJobs.hpp"
 #include <sst/math/lambert_w.hpp>
+#include <sst/hdf5/storage.hpp>
 #include "solver/diode_model.hpp"
 #include "solver/objective.hpp"
 #include "solver/fit_solver.hpp"
 #include "IO/JFMFitJobs.hpp"
 #include "IO/JFMPythonBindings.hpp"
+#include "Core/JobSystem/JobSystem.hpp"
+#include "Core/JobSystem/JobContext.hpp"
+#include "Core/Diagnostics/OperationOutcome.hpp"
+#include "Core/JobSystem/JobEvents.hpp"
+#include "Core/IO/IOLayer.hpp"
+#include "Core/ProgressTrackingSystem/ProgressTracker.hpp"
+#include "IO/JFMIORegistration.hpp"
+#include "IO/JFMProjectYamlSerializer.hpp"
+#include "Events/JFMEvents.hpp"
+#include "JFMRealData.hpp"
 
 #include <array>
 #include <algorithm>
@@ -20,6 +34,8 @@
 #include <cmath>
 #include <string>
 #include <unordered_map>
+#include <chrono>
+#include <thread>
 
 namespace SST::Prototypes::JFM
 {
@@ -52,6 +68,46 @@ namespace SST::Prototypes::JFM
 		}
 	} // namespace
 
+    TEST(JFMFitEngineTests, NoiseRecipeRoundtripPreservesNewAndHistoricalCurves)
+    {
+        const auto file=std::filesystem::temp_directory_path()/"rngfix1-noise-recipe.h5";
+        const auto path=Path::FromResolved(file);
+        JFMMonteCarloResult result;result.parameterNames={"I0"};result.freeParameterCount=1;
+        result.voltage={.1,.2};result.idealCurrent={1.,2.};result.noiseAmplitude={.01,.02};result.noiseSeed=42;
+        result.samples.resize(3);for(auto& sample:result.samples)sample.parameters={1e-10};
+        ASSERT_TRUE(SaveJFMMonteCarloHdf5(path,result));
+        const auto current=ReadJFMMonteCarloHdf5(path);ASSERT_TRUE(current);
+        EXPECT_EQ(current->noiseRecipeVersion,2);
+        EXPECT_EQ(JFMMonteCarloNoisyCurve(*current,2),JFMMonteCarloNoisyCurve(result,2));
+        auto table=sst::hdf5::read(file,"/samples");
+        const std::vector<sst::hdf5::Dataset> datasets={
+            {"/samples",table.shape,table.values,table.units,{},{},0},
+            {"/voltage",{2},result.voltage,"V",{},{},0},
+            {"/ideal_current",{2},result.idealCurrent,"A",{},{},0},
+            {"/noise_amplitude",{2},result.noiseAmplitude,"A",{},{},0}};
+        EXPECT_EQ(table.fileAttributes.at("schema"),"jfm.mc.2");
+        table.fileAttributes.erase("noise_recipe_version");
+        sst::hdf5::save(file,datasets,table.fileAttributes);
+        EXPECT_FALSE(ReadJFMMonteCarloHdf5(path));
+        table.fileAttributes["schema"]="jfm.mc.1";
+        sst::hdf5::save(file,datasets,table.fileAttributes);
+        const auto historical=ReadJFMMonteCarloHdf5(path);ASSERT_TRUE(historical);
+        EXPECT_EQ(historical->noiseRecipeVersion,1);
+        for(int point=0;point<2;++point)
+            EXPECT_EQ(JFMMonteCarloNoisyCurve(*historical,2)[point],result.idealCurrent[point]+lm::legacyNormal(42+2*0xD1B54A32D192ED03ULL,point)*result.noiseAmplitude[point]);
+        EXPECT_NE(JFMMonteCarloNoisyCurve(*historical,2),JFMMonteCarloNoisyCurve(result,2));
+        ASSERT_TRUE(SaveJFMMonteCarloHdf5(path,*historical));
+        const auto resaved=ReadJFMMonteCarloHdf5(path);ASSERT_TRUE(resaved);
+        EXPECT_EQ(resaved->noiseRecipeVersion,1);
+        EXPECT_EQ(JFMMonteCarloNoisyCurve(*resaved,2),JFMMonteCarloNoisyCurve(*historical,2));
+        table.fileAttributes["noise_recipe_version"]="3";
+        sst::hdf5::save(file,datasets,table.fileAttributes);
+        EXPECT_FALSE(ReadJFMMonteCarloHdf5(path));
+        result.noiseRecipeVersion=3;EXPECT_FALSE(SaveJFMMonteCarloHdf5(path,result));
+        EXPECT_TRUE(JFMMonteCarloNoisyCurve(result,2).empty());
+        std::filesystem::remove(file);
+    }
+
 	TEST(JFMFitEngineTests, EvaluatesEveryRegisteredModel)
 	{
 		const std::array<const char *, 10> models = {
@@ -65,6 +121,215 @@ namespace SST::Prototypes::JFM
 			EXPECT_TRUE(std::isfinite(EvaluateJFMCurrent(model, 0.55, 300.0, Parameters)));
 		}
 	}
+
+    TEST(JFMFitEngineTests, MonteCarloJobsReportFailuresAndRetainCurvesOnCancel)
+    {
+        for (int outcome=0; outcome<4; ++outcome) {
+            SCOPED_TRACE(outcome);
+            auto bus=CreateRef<EventBus>(); auto store=CreateRef<JFMWorkspaceStore>();
+            IOLayer io(bus); RegisterJFMIOHandlers(io,{bus,store}); ProgressTracker tracker(bus);
+            auto record=MakeRecord("SD-0");
+            JFMFitState fit; fit.modelId="SD-0"; fit.status="completed"; fit.parameters=record.info.prefit->parameters;
+            record.info.fit=fit;
+            const JFMCharacteristicRef ref{store->GetActiveProjectHandle(),store->AddCharacteristicRecords(store->GetActiveProjectHandle(),{record}).front()};
+            auto retained=CreateRef<JFMMonteCarloResult>(); retained->parameterNames={"I0","A"};
+            retained->voltage=record.data->voltage; retained->idealCurrent=record.data->current;
+            retained->noiseSeed=42; retained->noiseAmplitude.resize(retained->voltage.size(),0.0);
+            JFMMonteCarloSample sample; sample.parameters={1e-10,1.5}; sample.accepted=sample.converged=true;
+            retained->samples.resize(7,sample);
+            const Ref<const JFMMonteCarloResult> previous=std::move(retained);
+            JFMMonteCarloState state; state.modelId="SD-0"; state.sampleCount=7; state.acceptedCount=7;
+            ASSERT_TRUE(store->ApplyMonteCarloResult(ref,store->BeginMonteCarlo(ref),state,previous));
+            const auto generation=store->BeginMonteCarlo(ref);
+            EXPECT_EQ(store->GetMonteCarloResult(ref),previous);
+            EXPECT_EQ(store->GetMonteCarloState(ref)->acceptedCount,7);
+            JFMFitMonteCarloSettings settings; settings.preferGpu=false; settings.saveSamples=false;
+            settings.monteCarloSamples=outcome==1?JFMMonteCarloSampleLimit("SD-0")+1:outcome==3?100000:2;
+            settings.monteCarloMaxIterations=10;
+            if(outcome==2)record.data.reset();
+            auto queue=CreateRef<JFMMonteCarloWorkQueue>();
+            auto output=std::filesystem::temp_directory_path()/"jfmfix1-mc";
+            if(outcome==4) {
+                std::filesystem::create_directories(output); output/="output-file";
+                std::ofstream file(output); file<<"Not a directory";
+            }
+            ASSERT_TRUE(queue->Enqueue({{ref,generation,record,*record.info.prefit,fit,settings,Path::FromResolved(output)}}));
+            JFMCharacteristicRef validRef;
+            if(outcome==1) {
+                validRef={ref.project,store->AddCharacteristicRecords(ref.project,{record}).front()};
+                auto validSettings=settings; validSettings.monteCarloSamples=2;
+                EXPECT_FALSE(queue->Enqueue({{validRef,store->BeginMonteCarlo(validRef),record,*record.info.prefit,fit,validSettings,Path::FromResolved(std::filesystem::temp_directory_path()/"jfmfix1-mc")}}));
+            }
+            auto job=CreateRef<JFMMonteCarloJob>(bus,store,queue); JobSystem jobs(bus,1);
+            const auto id=jobs.Submit(job);
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+            while(std::chrono::steady_clock::now()<deadline) {
+                const auto status=jobs.GetJob(id); ASSERT_TRUE(status);
+                if(outcome==3 && !status->currentStage.empty()) (void)jobs.RequestCancel(id);
+                if(status->status!=JobStatus::Queued && status->status!=JobStatus::Running) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            jobs.Shutdown(); bus->ProcessQueue();
+            const auto status=jobs.GetJob(id); ASSERT_TRUE(status);
+            const JobStatus expected=outcome==0?JobStatus::Completed:outcome==3?JobStatus::Cancelled:JobStatus::Failed;
+            EXPECT_EQ(status->status,expected);
+            const auto progress=tracker.GetSnapshot(id); ASSERT_TRUE(progress); EXPECT_EQ(progress->status,expected);
+            if(outcome==1) {
+                EXPECT_NE(store->GetMonteCarloResult(validRef),nullptr);
+                EXPECT_EQ(store->GetMonteCarloState(validRef)->status,"completed");
+            }
+            if(outcome==0) {EXPECT_NE(store->GetMonteCarloResult(ref),previous); EXPECT_EQ(store->GetMonteCarloState(ref)->status,"completed");}
+            else {
+                EXPECT_EQ(store->GetMonteCarloResult(ref),previous);
+                EXPECT_EQ(store->GetMonteCarloResult(ref)->idealCurrent,previous->idealCurrent);
+                EXPECT_EQ(JFMMonteCarloNoisyCurve(*store->GetMonteCarloResult(ref),0),previous->idealCurrent);
+                EXPECT_EQ(store->GetMonteCarloState(ref)->status,outcome==3?"cancelled":"failed");
+                EXPECT_FALSE(store->GetMonteCarloState(ref)->warnings.empty());
+                EXPECT_NE(store->GetStatusMessage().find(outcome==3?"cancelled":"failed"),std::string::npos);
+                if(outcome!=3) {
+                    EXPECT_EQ(progress->errorSummary,status->errorMessage);
+                    EXPECT_EQ(progress->currentMessage,status->errorMessage);
+                }
+                if(outcome==4) {
+                    EXPECT_NE(status->errorMessage.find("could not be saved"),std::string::npos);
+                    std::filesystem::remove(output);
+                }
+                const auto saved=JFMProjectYamlSerializer::Serialize(store->GetProjectSnapshot()); ASSERT_TRUE(saved);
+                const auto loaded=JFMProjectYamlSerializer::Deserialize(*saved); ASSERT_TRUE(loaded);
+                EXPECT_EQ(loaded->characteristics.front().monteCarlo->status,outcome==3?"cancelled":"failed");
+                EXPECT_EQ(loaded->characteristics.front().monteCarlo->acceptedCount,7);
+                EXPECT_FALSE(store->ApplyMonteCarloResult(ref,generation,state,previous));
+            }
+            EXPECT_TRUE(queue->Enqueue({{ref,store->BeginMonteCarlo(ref),record,*record.info.prefit,fit,settings,{}}}));
+            queue->Reset();
+        }
+    }
+
+    TEST(JFMFitEngineTests, PublishedSamplesSurvivePendingSaveRerunFailureAndCancellation) {
+        auto bus=CreateRef<EventBus>(); auto store=CreateRef<JFMWorkspaceStore>();
+        IOLayer io(bus); RegisterJFMIOHandlers(io,{bus,store});
+        auto record=MakeRecord("SD-0");
+        JFMFitState fit; fit.modelId="SD-0"; fit.status="completed"; fit.parameters=record.info.prefit->parameters;
+        record.info.fit=fit;
+        const JFMCharacteristicRef ref{store->GetActiveProjectHandle(),store->AddCharacteristicRecords(store->GetActiveProjectHandle(),{record}).front()};
+        const auto root=Path::FromResolved(std::filesystem::temp_directory_path()/"jfm-speed1-save");
+        auto context=JobContext({}, {}, {}, {}, {});
+        JFMFitMonteCarloSettings settings; settings.preferGpu=false; settings.saveSamples=true;
+        settings.monteCarloSamples=19; settings.monteCarloMaxIterations=10;
+        std::vector<Ref<IJob>> saves;
+        auto sub=bus->Subscribe<JobSubmitRequested>([&](const auto& event) { if (event.job->GetType()=="jfm.mc.save") saves.push_back(event.job); });
+        const auto run=[&] {
+            auto queue=CreateRef<JFMMonteCarloWorkQueue>();
+            EXPECT_TRUE(queue->Enqueue({{ref,store->BeginMonteCarlo(ref),record,*record.info.prefit,fit,settings,root}}));
+            JFMMonteCarloJob job(bus,store,queue); job.Execute(context); bus->ProcessQueue();
+        };
+        run(); ASSERT_EQ(saves.size(),1);
+        auto first=store->GetMonteCarloResult(ref); ASSERT_TRUE(first);
+        const auto firstPath=store->GetMonteCarloState(ref)->outputPath;
+        EXPECT_EQ(store->GetMonteCarloState(ref)->sampleSaveStatus,"pending");
+        EXPECT_FALSE(FileSystem::Exists((firstPath/Path("samples.h5")).Native()));
+        const auto snapshot=store->CaptureProjectBundle(ref.project); ASSERT_TRUE(snapshot);
+        ASSERT_TRUE(JFMProjectBundleSerializer::Save(root/Path("pending.jfm"),*snapshot));
+        auto reopened=JFMProjectBundleSerializer::Load(root/Path("pending.jfm")); ASSERT_TRUE(reopened);
+        ASSERT_EQ(reopened->snapshot.monteCarloResults.size(),1);
+        EXPECT_EQ(reopened->snapshot.monteCarloResults[0].result->samples[18].parameters,first->samples[18].parameters);
+        const auto yamlPath=root/Path("pending.jfm.yaml");
+        SaveProjectJob yamlSave(bus,yamlPath,snapshot->project,ref.project,0,snapshot->revision,snapshot->monteCarloResults);
+        yamlSave.Execute(context);
+        const auto sidecar=root/Path("pending.jfm.yaml.data")/Path(store->GetMonteCarloState(ref)->sampleStorageId)/Path(std::to_string(ref.characteristic))/Path("samples.h5");
+        const auto written=std::filesystem::last_write_time(sidecar.Native());
+        SaveProjectJob repeatedSave(bus,yamlPath,snapshot->project,ref.project,0,snapshot->revision,snapshot->monteCarloResults);
+        repeatedSave.Execute(context);
+        EXPECT_EQ(std::filesystem::last_write_time(sidecar.Native()),written);
+        auto invalid=*snapshot;
+        invalid.project.characteristics.front().monteCarlo->sampleStorageId="../outside";
+        SaveProjectJob invalidSave(nullptr,yamlPath,invalid.project,ref.project,0,invalid.revision,invalid.monteCarloResults);
+        EXPECT_THROW(invalidSave.Execute(context),std::invalid_argument);
+        std::vector<JFMMonteCarloBundleRecord> yamlSamples;
+        auto loadedSub=bus->Subscribe<ProjectLoadCompleted>([&](const auto& event) { yamlSamples=event.monteCarloResults; });
+        LoadProjectJob yamlLoad(bus,yamlPath); yamlLoad.Execute(context); bus->ProcessQueue();
+        ASSERT_EQ(yamlSamples.size(),1);
+        EXPECT_EQ(yamlSamples[0].result->samples[18].parameters,first->samples[18].parameters);
+        ++settings.monteCarloSeed; run(); ASSERT_EQ(saves.size(),2);
+        auto second=store->GetMonteCarloResult(ref); ASSERT_NE(first,second);
+        const auto secondPath=store->GetMonteCarloState(ref)->outputPath; EXPECT_NE(firstPath,secondPath);
+        saves[0]->Execute(context); bus->ProcessQueue();
+        EXPECT_EQ(store->GetMonteCarloResult(ref),second);
+        EXPECT_EQ(store->GetMonteCarloState(ref)->sampleSaveStatus,"pending");
+        auto oldDisk=ReadJFMMonteCarloHdf5(firstPath/Path("samples.h5")); ASSERT_TRUE(oldDisk);
+        EXPECT_EQ(oldDisk->samples[18].parameters,first->samples[18].parameters);
+        saves[1]->Execute(context); bus->ProcessQueue();
+        EXPECT_EQ(store->GetMonteCarloState(ref)->sampleSaveStatus,"saved");
+        const auto generation=store->BeginMonteCarlo(ref);
+        JFMMonteCarloState state; state.modelId="SD-0"; state.sampleSaveStatus="pending";
+        ASSERT_TRUE(store->ApplyMonteCarloResult(ref,generation,state,second));
+        const auto bad=root/Path("not-directory"); { std::ofstream file(bad.Native()); file << "keep"; }
+        JFMMonteCarloSaveJob failure(bus,ref,generation,bad,second);
+        EXPECT_THROW(failure.Execute(context),OperationException); bus->ProcessQueue();
+        EXPECT_EQ(store->GetMonteCarloResult(ref),second);
+        EXPECT_EQ(store->GetMonteCarloState(ref)->sampleSaveStatus,"failed");
+        EXPECT_FALSE(store->GetMonteCarloState(ref)->sampleSaveError.empty());
+        int cancelChecks=0;
+        JobContext cancelExport({}, {}, {}, {}, [&] { return ++cancelChecks>=3; });
+        JFMMonteCarloSaveJob cancelledExport(nullptr,ref,generation,root/Path("cancelled-export"),second,true,1.);
+        EXPECT_THROW(cancelledExport.Execute(cancelExport),JobCancelledException);
+        EXPECT_FALSE(FileSystem::Exists((root/Path("cancelled-export/parameters.tsv")).Native()));
+        int checkpoints=0;
+        EXPECT_THROW(SaveJFMMonteCarloHdf5(secondPath/Path("samples.h5"),*first,[&] {
+            if (++checkpoints==3) throw JobCancelledException();
+        }),JobCancelledException);
+        auto preserved=ReadJFMMonteCarloHdf5(secondPath/Path("samples.h5")); ASSERT_TRUE(preserved);
+        EXPECT_EQ(preserved->samples[18].parameters,second->samples[18].parameters);
+    }
+
+    TEST(JFMFitEngineTests, MonteCarloMemoryLimitMatchesRetainedSampleBudget)
+    {
+        for(const char* model:{"SD-0","SD-RsRsh","SD-RsRsh-alpha-Rsh2-I_ph"}) {
+            const auto bytes=sizeof(JFMMonteCarloSample)+JFMModelParameterNames(model).size()*sizeof(double)+128;
+            const auto limit=JFMMonteCarloSampleLimit(model);
+            EXPECT_LE(limit*bytes,64u*1024*1024); EXPECT_GT((limit+1)*bytes,64u*1024*1024);
+        }
+        EXPECT_EQ(JFMMonteCarloSampleLimit("unknown"),0);
+    }
+
+    TEST(JFMFitEngineTests, MonteCarloRejectedBeforeSubmissionPreservesPreviousResult)
+    {
+        auto bus=CreateRef<EventBus>(); auto store=CreateRef<JFMWorkspaceStore>();
+        auto record=MakeRecord("SD-0"); record.info.fit=JFMFitState{};
+        record.info.fit->modelId="SD-0"; record.info.fit->status="completed";
+        const JFMCharacteristicRef ref{store->GetActiveProjectHandle(),store->AddCharacteristicRecords(store->GetActiveProjectHandle(),{record}).front()};
+        JFMMonteCarloState state; state.modelId="SD-0";
+        const auto previous=CreateRef<const JFMMonteCarloResult>();
+        ASSERT_TRUE(store->ApplyMonteCarloResult(ref,store->BeginMonteCarlo(ref),state,previous));
+        auto settings=CreateRef<JFMUserSettingsStore>(Path::FromResolved(std::filesystem::temp_directory_path()/"jfmfix1-settings"));
+        auto options=settings->GetSnapshot().fitMonteCarlo; options.monteCarloSamples=1000000; settings->SetFitMonteCarloSettings(options);
+        int submissions=0; auto submitted=bus->Subscribe<JobSubmitRequested>([&](const auto&){++submissions;});
+        IOLayer io(bus); RegisterJFMIOHandlers(io,{bus,store,{},settings});
+        bus->PublishNew<MonteCarloRequested>(ref.project,std::vector<CharacteristicId>{ref.characteristic}); bus->ProcessQueue();
+        EXPECT_EQ(submissions,0); EXPECT_EQ(store->GetMonteCarloResult(ref),previous);
+        EXPECT_EQ(store->GetMonteCarloState(ref)->status,"completed");
+        EXPECT_NE(store->GetStatusMessage().find(std::to_string(JFMMonteCarloSampleLimit("SD-0"))),std::string::npos);
+    }
+
+    TEST(JFMFitEngineTests, MonteCarloCancelledBeforeExecuteReleasesQueueAndKeepsResult)
+    {
+        auto store=CreateRef<JFMWorkspaceStore>(); auto record=MakeRecord("SD-0");
+        record.info.fit=JFMFitState{}; record.info.fit->modelId="SD-0"; record.info.fit->status="completed";
+        const JFMCharacteristicRef ref{store->GetActiveProjectHandle(),store->AddCharacteristicRecords(store->GetActiveProjectHandle(),{record}).front()};
+        JFMMonteCarloState state; state.modelId="SD-0";
+        const auto previous=CreateRef<const JFMMonteCarloResult>();
+        ASSERT_TRUE(store->ApplyMonteCarloResult(ref,store->BeginMonteCarlo(ref),state,previous));
+        auto queue=CreateRef<JFMMonteCarloWorkQueue>();
+        ASSERT_TRUE(queue->Enqueue({{ref,store->BeginMonteCarlo(ref)}}));
+        JobSystem jobs({},1);
+        const auto id=jobs.SubmitAfter(CreateRef<JFMMonteCarloJob>(nullptr,store,queue),Time::Milliseconds(60000));
+        ASSERT_TRUE(jobs.RequestCancel(id)); jobs.Shutdown(true);
+        ASSERT_TRUE(jobs.GetJob(id)); EXPECT_EQ(jobs.GetJob(id)->status,JobStatus::Cancelled);
+        EXPECT_EQ(store->GetMonteCarloResult(ref),previous);
+        EXPECT_EQ(store->GetMonteCarloState(ref)->status,"cancelled");
+        EXPECT_TRUE(queue->Enqueue({{ref,store->BeginMonteCarlo(ref)}}));
+        queue->Reset();
+    }
 
 	TEST(JFMFitEngineTests, CurrentModelsMatchCanonicalLambertWEquations)
 	{
@@ -150,6 +415,7 @@ namespace SST::Prototypes::JFM
 	{
 		JFMCharacteristicRecord record = MakeRecord("SD-0");
 		JFMFitMonteCarloSettings settings;
+		settings.preferGpu = false;
 		settings.fitMaxIterations = 100;
 		settings.fitReducedChiSquaredTolerance = 1.0e-12;
 		settings.monteCarloNoisePercent = 1.0;
@@ -320,9 +586,11 @@ namespace SST::Prototypes::JFM
 
     TEST(JFMFitEngineTests, VoltageRangeMapsDescendingRealSweepWithoutReordering)
     {
-        const auto fixture = std::filesystem::current_path() / "Prototypes/JFM/example-data/real-measurement/C002/IVT C002_Z035_02/IV_C002_Z035_02_300,0K_100mW.dat";
-        std::ifstream input(fixture);
-        ASSERT_TRUE(input.is_open()) << fixture;
+        const auto fixture = RealDataPath("C002/IVT C002_Z035_02/IV_C002_Z035_02_300,0K_100mW.dat");
+        if (!FileSystem::Exists(fixture.Native()))
+            GTEST_SKIP() << "JFM real-measurement file missing: " << fixture.Utf8() << "; set SST_JFM_REAL_DATA to the data root";
+        std::ifstream input(fixture.Native());
+        ASSERT_TRUE(input.is_open()) << fixture.Utf8();
         auto record = MakeRecord("SD-0");
         auto data = CreateRef<JFMCharacteristicData>();
         std::string line;
@@ -500,6 +768,12 @@ namespace SST::Prototypes::JFM
         EXPECT_EQ(result.at("error").at("code"),"jfm.fit.validation");
         q["method"]="lm"; q["noise_percent"]=-1.; result=RunJFMFitRequest(q);
         EXPECT_FALSE(result.at("ok")); EXPECT_EQ(result.at("error").at("code"),"jfm.fit.validation");
+        q["noise_percent"]=0.5; q["samples"]=JFMMonteCarloSampleLimit("SD-0")+1;
+        result=RunJFMFitRequest(q);
+        EXPECT_FALSE(result.at("ok")); EXPECT_EQ(result.at("error").at("code"),"jfm.fit.failed");
+        EXPECT_NE(result.at("error").at("message").get<std::string>().find("64 MiB"),std::string::npos);
+        ASSERT_TRUE(result.contains("job_id")); EXPECT_GT(result.at("job_id").get<std::uint64_t>(),firstId);
+        EXPECT_TRUE(result.contains("project_id")); EXPECT_TRUE(result.contains("characteristic_id"));
     }
 
 } // namespace SST::Prototypes::JFM
@@ -706,7 +980,7 @@ TEST(PerfRetain, MonteCarlo4096) {
     const auto stats=CalculateJFMMonteCarloScatterStatistics(result->result,0,1);
     ASSERT_TRUE(stats); add(stats->meanX); add(stats->meanY); add(stats->covarianceXX); add(stats->covarianceXY); add(stats->covarianceYY);
     std::printf("RETAIN jfm numeric_hash=%llu\n",static_cast<unsigned long long>(hash));
-    EXPECT_EQ(hash,324877544310535566ULL); // Frozen MSVC baseline: all sample values, noise and scatter statistics.
+    EXPECT_EQ(hash,15741504047096830994ULL); // RNG v2 MSVC baseline: sample values, noise and scatter; v1 draws shared uniforms.
     EXPECT_TRUE(result->result.noisyCurrent.empty());
     PROCESS_MEMORY_COUNTERS_EX m{}; m.cb=sizeof(m);
     ASSERT_TRUE(K32GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m),sizeof(m)));

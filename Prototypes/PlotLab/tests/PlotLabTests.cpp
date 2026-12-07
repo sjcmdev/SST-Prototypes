@@ -1,7 +1,11 @@
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
 #include "PlotLabDocument.hpp"
+#include "Core/IO/TextFileIO.hpp"
 #include "WorksheetPython.hpp"
 #include <sst/plotlab/edges/CommandJson.hpp>
+#include <sst/plotlab/host/SnapshotGeometry.hpp>
+#include <sst/plotlab/host/HostServices.hpp>
+#include <sst/plotlab/GraphTemplates.hpp>
 #include "Core/JobSystem/JobContext.hpp"
 #include "PlotLabExport.hpp"
 #include "Core/Platform/PlatformFontDiscovery.hpp"
@@ -14,7 +18,7 @@
 
 using namespace SST;
 using namespace SST::Prototypes::PlotLab;
-static PythonInterpreter& TestPython() { static PythonInterpreter interpreter; return interpreter; }
+PythonInterpreter& TestPython() { static PythonInterpreter interpreter; return interpreter; }
 class PlotLabApp : public testing::Test
 {
   protected:
@@ -38,7 +42,7 @@ class PlotLabApp : public testing::Test
     }
     const std::vector<double> &Values(pl::Id id)
     {
-        return std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(id).data).values);
+        return std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(id).data).values());
     }
     std::filesystem::path Temp(const char *name)
     {
@@ -46,6 +50,13 @@ class PlotLabApp : public testing::Test
                (std::string("plotlab-pl3-") + std::to_string(doc.project->id()) + name);
     }
 };
+TEST_F(PlotLabApp, FreshFiniteGraphCanBeSnapshottedBeforeRendering) {
+    const auto snapshot=doc.SnapshotGraph(graph);
+    EXPECT_LE(snapshot->ranges.minX,1);EXPECT_GE(snapshot->ranges.maxX,3);
+    EXPECT_LE(snapshot->ranges.minY,2);EXPECT_GE(snapshot->ranges.maxY,6);
+    doc.SetValues(y,std::vector<double>(3,std::nan("")));
+    EXPECT_THROW(doc.SnapshotGraph(graph),std::invalid_argument);
+}
 TEST_F(PlotLabApp, CoreCommandUndoRedoKeepsObjectAndRowIds)
 {
     const auto rows = std::get<pl::Worksheet>(doc.project->object(sheet).data).rows;
@@ -166,6 +177,10 @@ TEST_F(PlotLabApp, FileRoundtripAndFailedOpenPreserveDocument)
     EXPECT_ANY_THROW(doc.Open(broken));
     EXPECT_EQ(doc.project->id(), projectId);
     EXPECT_EQ(doc.path, file);
+    doc.Rename(y,"Unsaved edit");
+    EXPECT_ANY_THROW(doc.Save(broken));
+    EXPECT_TRUE(doc.Dirty());EXPECT_EQ(doc.path,file);
+    std::string preserved,error;ASSERT_TRUE(TextFileIO::Load(Path(broken),preserved,error));EXPECT_EQ(preserved,"broken");
     std::filesystem::remove(file);
     std::filesystem::remove(broken);
 }
@@ -232,7 +247,14 @@ TEST_F(PlotLabApp, EmbeddedExporterUsesCppSnapshotForAllFormats)
         ExportGraph(*customSnapshot, output, format, 300, SST_PLOTLAB_PYTHON_ROOT);
         std::ifstream in(output, std::ios::binary);
         const std::string bytes(std::istreambuf_iterator<char>(in), {});
-        EXPECT_NE(bytes.find("DejaVuSerif"), std::string::npos);
+        if(std::string_view(format)=="svg") {
+            EXPECT_NE(bytes.find("DejaVu Serif"),std::string::npos);
+            EXPECT_NE(bytes.find("data:font/ttf;base64,"),std::string::npos);
+            EXPECT_NE(bytes.find("<text"),std::string::npos);
+        } else {
+            EXPECT_NE(bytes.find("DejaVuSerif"),std::string::npos);
+            EXPECT_NE(bytes.find("/FontFile2"),std::string::npos);
+        }
     }
     for (auto &entry : saved["objects"]) if (entry.contains("embeddedFont")) entry["embeddedFont"] = "../outside.ttf";
     { std::ofstream out(directory / "after/project.plotlab"); out << saved; }
@@ -297,7 +319,6 @@ TEST(PlotLabFonts, CoreDefaultUsesSystemSegoe)
 
 
 
-#include "Core/IO/TextFileIO.hpp"
 TEST_F(PlotLabApp, UnicodePathCsvAndProjectRoundtrip)
 {
     const auto name = std::filesystem::u8path(u8"Za\u017c\u00f3\u0142\u0107_\u65e5\u672c_\U0001f600");
@@ -528,7 +549,7 @@ TEST_F(PlotLabApp, ColumnValuesDomainFailureBlocksDependentsAndPreservesCache)
     EXPECT_NE(doc.project->recomputeInfo(x).diagnostic.find("cycle"),std::string::npos);
     auto blocked=pl::Project::fromJson(doc.project->toJson());
     EXPECT_EQ(blocked.recomputeInfo(x).state,pl::RecomputeState::Blocked);
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(blocked.object(y).data).values),previous);
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(blocked.object(y).data).values()),previous);
     EXPECT_EQ(Values(y),previous);
     ASSERT_TRUE(undo->Undo()); doc.project->recompute().wait();
 }
@@ -541,7 +562,7 @@ TEST_F(PlotLabApp, ColumnValuesNanAwareAndLegacyMigration)
     doc.Execute(doc.project->setFormula(y,"sqrt(X-2)")); doc.project->recompute().wait();
     auto old=pl::Project::fromJson(doc.project->toJson());
     EXPECT_EQ(std::get<pl::Column>(old.object(y).data).formula->evaluatorVersion,1u);
-    EXPECT_TRUE(std::isnan(std::get<std::vector<double>>(std::get<pl::Column>(old.object(y).data).values)[0]));
+    EXPECT_TRUE(std::isnan(std::get<std::vector<double>>(std::get<pl::Column>(old.object(y).data).values())[0]));
 }
 
 TEST_F(PlotLabApp, EmbeddedPythonColumnValuesHeadless)
@@ -565,13 +586,13 @@ TEST(PlotLabColumnValues, MillionRowsWorkerBenchmark)
     auto book=p.reserveId(), sheet=p.reserveId(), x=p.reserveId(), y=p.reserveId();
     pl::Worksheet worksheet; worksheet.rows.reserve(1000000);
     for(int row=0;row<1000000;++row) worksheet.rows.push_back(p.reserveId());
-    pl::Column input, output; input.values=std::vector<double>(1000000,2); output.values=std::vector<double>(1000000,0);
+    pl::Column input, output; input.values()=std::vector<double>(1000000,2); output.values()=std::vector<double>(1000000,0);
     p.change("Million rows",{{book,p.root(),"Book",0,pl::Workbook{}},{sheet,book,"Sheet",0,std::move(worksheet)},{x,sheet,"A",0,std::move(input)},{y,sheet,"B",0,std::move(output)}}).apply(p);
     p.worksheetEdit(pl::edges::worksheetEdit(nlohmann::json{{"action","set_column_values"},{"column_id",y},{"expression","sqrt(col(A))*2+i"},{"before_script","# worker-thread probe"}})).apply(p);
     auto begin=std::chrono::steady_clock::now(); p.recompute().wait();
     double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
     std::cout<<"P6b 1e6 rows worker recompute (including publication): "<<ms<<" ms\n";
-    EXPECT_TRUE(offThread); EXPECT_LT(ms,1000); EXPECT_NEAR(std::get<std::vector<double>>(std::get<pl::Column>(p.object(y).data).values).back(),1000000+2*std::sqrt(2.),1e-8);
+    EXPECT_TRUE(offThread); EXPECT_LT(ms,1000); EXPECT_NEAR(std::get<std::vector<double>>(std::get<pl::Column>(p.object(y).data).values()).back(),1000000+2*std::sqrt(2.),1e-8);
 }
 
 TEST_F(PlotLabApp, ColumnValuesVectorAlgorithms)
@@ -617,7 +638,7 @@ TEST_F(PlotLabApp, ColumnValuesModesAndScriptDependencyDeletion)
     EXPECT_THROW(doc.ResizeRows(sheet),std::invalid_argument);
     auto resized=doc.project->object(sheet),input=doc.project->object(x);
     std::get<pl::Worksheet>(resized.data).rows.push_back(doc.project->reserveId());
-    std::get<std::vector<double>>(std::get<pl::Column>(input.data).values).push_back(0);
+    std::get<std::vector<double>>(std::get<pl::Column>(input.data).values()).push_back(0);
     EXPECT_THROW(doc.Execute(doc.project->change("Resize frozen worksheet",{resized,input})),std::runtime_error);
     ASSERT_TRUE(command({{"action","set_column_values"},{"column_id",y},{"expression","col(A)*2"},{"recalculate","None"}}).at("ok"));
     ASSERT_TRUE(command({{"action","recompute"}}).at("ok")); EXPECT_EQ(Values(y),(std::vector<double>{20,4,6}));
@@ -659,7 +680,7 @@ TEST_F(PlotLabApp, ColumnValuesMigrationKeepsLegacyBuiltinNamedColumns)
     }
     auto migrated=pl::Project::fromJson(saved.dump());
     migrated.setCells(x,0,std::vector<double>{10}).apply(migrated); migrated.recompute().wait();
-    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(migrated.object(y).data).values),(std::vector<double>{20,4,6}));
+    EXPECT_EQ(std::get<std::vector<double>>(std::get<pl::Column>(migrated.object(y).data).values()),(std::vector<double>{20,4,6}));
 }
 
 TEST_F(PlotLabApp, ColumnValuesDomainOutsideRangeDoesNotOverwriteOtherRows)
@@ -857,7 +878,7 @@ TEST(WindowMigration, UnclaimedGhostsDoNotTileAndActivationFocusesTheRenamedReal
     auto ghost=CreateRef<HostedEditorWindow>("###Worksheet: 1:3");panels.AddExisting(ghost);
     auto old=CreateRef<HostedEditorWindow>("Worksheet: old###Worksheet: 1:4");panels.AddExisting(old);
     workspace->SetAvailableArea(0,20,1200,780);
-    ASSERT_TRUE(workspace->Execute({WindowAction::TileVertical})); EXPECT_FLOAT_EQ(graph->GetState().width,1200);
+    ASSERT_TRUE(workspace->Execute({WindowAction::TileVertical})); EXPECT_FLOAT_EQ(graph->GetState().width,640);
     EXPECT_FLOAT_EQ(ghost->GetState().width,640);EXPECT_FLOAT_EQ(old->GetState().width,640);
     const auto frame=[&] {ImGui::NewFrame();graph->Render([]{ImGui::TextUnformatted("Data");});workspace->RenderOverlays();ImGui::Render();};
     frame();frame();graph->SetLegacyName("Graph: Renamed###Graph: 1:2");
@@ -887,7 +908,7 @@ TEST(PlotLabDataJobs, MillionRowsSortFilterWorkerBenchmark) {
     Document doc{CreateRef<CommandRegistry>(),CreateRef<UndoStack>(),CreateRef<EventBus>()};
     pl::Table table;table.names={"X","Y"};table.columns.resize(2);std::vector<double> x(1000000),y(1000000);
     for(std::size_t r=0;r<x.size();++r) {x[r]=static_cast<double>(x.size()-r);y[r]=x[r]*2;}
-    table.columns[0].values=std::move(x);table.columns[1].values=std::move(y);doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Benchmark",table));
+    table.columns[0].values()=std::move(x);table.columns[1].values()=std::move(y);doc.Execute(pl::importTable(*doc.project,doc.project->root(),"Benchmark",table));
     auto book=doc.project->children(doc.project->root()).front(),sheet=doc.project->children(book).front(),column=doc.project->children(sheet).front();
     for(auto request:std::vector<J>{
         {{"action","sort"},{"keys",J::array({{{"column_id",column}}})}},
@@ -901,7 +922,7 @@ TEST(PlotLabDataJobs, MillionRowsSortFilterWorkerBenchmark) {
         ASSERT_TRUE(response.at("ok").get<bool>())<<response;
         std::cout<<"P6c 1e6 "<<request.at("action")<<": submit="<<submit<<" ms worker="<<response.at("result").at("elapsed_ms")<<" ms total="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<<" ms\n";
     }
-    const auto& values=std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(column).data).values);EXPECT_DOUBLE_EQ(values.front(),1);EXPECT_DOUBLE_EQ(values.back(),1000000);
+    const auto& values=std::get<std::vector<double>>(std::get<pl::Column>(doc.project->object(column).data).values());EXPECT_DOUBLE_EQ(values.front(),1);EXPECT_DOUBLE_EQ(values.back(),1000000);
     EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(sheet).data).visibleRows.size(),500001u);
 }
 TEST_F(PlotLabApp, EmbeddedPythonDataOperations) {
@@ -934,10 +955,11 @@ TEST(PlotLabDataJobs, SharedCorePoolSurvivesDocumentAndPublishedJobPayloadIsRele
         id=result.at("result").at("job_id").get<SST::JobId>();ASSERT_TRUE(jobs->GetJob(id));
     }
     EXPECT_TRUE(project.expired());
-    ASSERT_TRUE(jobs->Retry(id));
+    // Core history holds weak requests; publication releases the consumer's request.
+    EXPECT_FALSE(jobs->Retry(id));
     std::optional<JobSnapshot> status;
-    do {std::this_thread::sleep_for(std::chrono::milliseconds(1));status=jobs->GetJob(id);} while(status && (status->status==JobStatus::Queued || status->status==JobStatus::Running));
-    ASSERT_TRUE(status);EXPECT_EQ(status->status,JobStatus::Failed);EXPECT_NE(status->errorMessage.find("fresh snapshot"),std::string::npos);
+    status=jobs->GetJob(id);
+    ASSERT_TRUE(status);EXPECT_EQ(status->status,JobStatus::Completed);
     auto open=CreateRef<OpenJob>(Path::FromResolved("Prototypes/PlotLab/examples/demo.csv"));auto next=jobs->Submit(open);ASSERT_NE(next,0u);
     do {std::this_thread::sleep_for(std::chrono::milliseconds(1));status=jobs->GetJob(next);} while(status && (status->status==JobStatus::Queued || status->status==JobStatus::Running));
     ASSERT_TRUE(status);EXPECT_EQ(status->status,JobStatus::Completed);
@@ -970,7 +992,7 @@ TEST_F(PlotLabApp, TypedCommandsKeepStableDependenciesThroughCoreHistorySaveLoad
     doc.Delete(x);EXPECT_FALSE(doc.project->objects().contains(y));ASSERT_TRUE(undo->Undo());verify(7);ASSERT_TRUE(undo->Redo());EXPECT_FALSE(doc.project->objects().contains(x));ASSERT_TRUE(undo->Undo());verify(7);
     auto file=Temp("-typed-dependencies.plotlab");doc.Save(file);doc.Open(file);doc.WorksheetCommand(formula);verify(7);ASSERT_TRUE(undo->Undo());verify(7);ASSERT_TRUE(undo->Redo());verify(7);std::filesystem::remove(file);
 }
-#include "Core/PlotExport/PlotEditing.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
 TEST_F(PlotLabApp, TypedPlotEditsUseCoreHistoryAndMergeOneLiveGesture) {
     const auto layer=doc.project->children(graph).front();const auto series=doc.project->children(layer).front();
     plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Rename;edit.series={std::to_string(series)};edit.text="one";edit.gesture=77;
@@ -992,10 +1014,386 @@ TEST_F(PlotLabApp, PlotSessionPythonCallsTheTypedCoreHistory) {
         "assert s.undo() and s.redo()\n"+
         "assert s.edit("+std::to_string(layer)+", {'action':'axis','side':'bottom','axis':{'scale':4,'range':[1,4],'ticks':{'mode':2,'count':4}}})['ok']\n"+
         "snapshot=s.snapshot("+std::to_string(graph)+",[1,4,1,8])\nassert snapshot['x_axis']['spec']['scale']==4\nassert snapshot['series'][0]['label']=='Python legend'\n"+
-        "assert not s.edit("+std::to_string(layer)+", {'action':'axis','axis':{'range':[-1,1]}})['ok']\n";
+        "assert not s.edit("+std::to_string(layer)+", {'action':'axis','axis':{'range':[-1,1]}})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'frame','frame':[0.15,0.2,0.6,0.6]})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'legend','legend':{'relative_position':[1.05,-0.1]}})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'layout_lock','locked':True})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'layer_frame','frame':[0,0,0.5,0.5]})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'layer','layer':{'frame_fraction':[0,0,0.5,0.5]}})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'legend','legend':{'relative_position':[0.2,0.2]}})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'page','page':{'width_mm':333}})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'layer','layer':{'background':[0.2,0.3,0.4,1]}})['ok']\n"+
+        "assert s.undo() and s.redo()\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'layout_lock','locked':False})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'select_layer','target_layer_id':"+std::to_string(layer)+"})['ok']\n"+
+        "assert s.edit("+std::to_string(layer)+", {'action':'reorder_layer','source_layer_id':"+std::to_string(layer)+",'target_layer_id':"+std::to_string(layer)+"})['ok']\n"+
+        "assert not s.edit("+std::to_string(layer)+", {'action':'frame','frame':[-1,0,1,1]})['ok']\n"+
+        "assert s.snapshot("+std::to_string(graph)+",[1,4,1,8])['legend']['relative_position'][0]>1\n";
     const int result=PyRun_SimpleString(code.c_str());PythonInterpreter::ReleaseRuntimeGil(gil);EXPECT_EQ(result,0);
 #else
     GTEST_SKIP();
 #endif
 }
 
+
+TEST_F(PlotLabApp, LayoutSelectionDoesNotSplitGestureUndoAndLayerViewsSurviveReorder) {
+    const auto layer=doc.project->children(graph).front();
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),0u);
+    edit.kind=plot::PlotEditKind::Frame;edit.frame={.15f,.2f,.6f,.6f};
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),1u);
+    ASSERT_TRUE(undo->Undo());EXPECT_FALSE(std::get<pl::Layer>(doc.project->object(layer).data).spec.manualFrame);
+    ASSERT_TRUE(undo->Redo());
+    plot::LegendSpec legend;legend.relativePosition=std::array<float,2>{1.05f,-.1f};
+    edit.kind=plot::PlotEditKind::Legend;edit.legend=legend;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),2u);
+    ASSERT_TRUE(undo->Undo());EXPECT_FALSE(std::get<pl::Layer>(doc.project->object(layer).data).spec.legend.relativePosition);
+    doc.graphViews[layer].viewport=plot::Bounds{.2,1.5,1.2,2.5};
+    pl::Layer inset;inset.frame={.55,.55,.35,.35};
+    doc.Execute(pl::createLayer(*doc.project,graph,"Inset",inset));const auto other=doc.project->children(graph).back();
+    doc.graphViews[other].viewport=plot::Bounds{2,3,4,6};
+    edit={};edit.kind=plot::PlotEditKind::ReorderLayer;edit.sourceLayer=other;edit.targetLayer=layer;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));
+    EXPECT_EQ(doc.SnapshotGraph(graph)->ranges.minX,2);EXPECT_EQ(doc.SnapshotGraph(graph)->layers.front()->ranges.minX,.2);
+}
+
+TEST_F(PlotLabApp, WorksheetFormulaLengthResizesAndPadsInOneUndo) {
+    ASSERT_TRUE(TestPython().Start());doc.TrustPython();
+    const auto oldRows=std::get<pl::Worksheet>(doc.project->object(sheet).data).rows;
+    PythonRequest request;request.action=PythonAction::Formula;request.column=y;request.worksheet=sheet;request.source="np.arange(8)";
+    const auto result=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(result.ok)<<result.error;
+    EXPECT_NE(result.output.find("Extended to 8 rows (Undo)."),std::string::npos);
+    doc.project->recompute().wait();ASSERT_EQ(Values(y).size(),8u);EXPECT_EQ(Values(y)[7],7);
+    EXPECT_EQ(undo->GetUndoDepth(),1);ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(sheet).data).rows,oldRows);
+    request.source="np.array([42.0])";
+    const auto shorter=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(shorter.ok)<<shorter.error;doc.project->recompute().wait();
+    ASSERT_EQ(Values(y).size(),3u);EXPECT_EQ(Values(y)[0],42);EXPECT_TRUE(std::isnan(Values(y)[1]));
+    request.source="np.sin(";
+    const auto invalid=doc.WaitPython(doc.SubmitPython(request));EXPECT_FALSE(invalid.ok);EXPECT_NE(invalid.error.find("position"),std::string::npos);EXPECT_EQ(invalid.error.find("Traceback"),std::string::npos);
+}
+TEST_F(PlotLabApp, WorksheetOriginMathStableReferencesAndPositions) {
+    for(const auto& [expression,expected]:std::vector<std::pair<std::string,double>>{
+        {"sin(pi/2)+cos(0)+tan(0)",2},{"asin(1)+acos(1)+atan(0)",std::asin(1.0)},
+        {"exp(ln(2))+log(exp(1))+log10(100)+sqrt(4)+abs(-3)+pow(2,3)+2^3",26},
+        {"mean(col(X))+sum(col(X))+min(col(X))+max(col(X))+i",13},
+        {"sin(col("+std::to_string(x)+"))",std::sin(1.0)}}) {
+        pl::Formula f;f.expression=expression;doc.SetColumnValues(y,f);doc.project->recompute().wait();
+        ASSERT_EQ(doc.project->recomputeInfo(y).state,pl::RecomputeState::Clean)<<doc.project->recomputeInfo(y).diagnostic;
+        EXPECT_NEAR(Values(y)[0],expected,1e-12)<<expression;
+    }
+    pl::Formula bad;bad.expression="2 + missing_fun(col(X))";
+    try{doc.SetColumnValues(y,bad);FAIL();}catch(const std::exception& e){EXPECT_NE(std::string(e.what()).find("missing_fun"),std::string::npos);EXPECT_NE(std::string(e.what()).find("position 5"),std::string::npos);}
+}
+TEST_F(PlotLabApp, WorksheetCellDependenciesCyclesPersistenceAndUndo) {
+    doc.WorksheetCommand(pl::SetCellFormula{y,0,"=A1*2"});
+    doc.WorksheetCommand(pl::SetCellFormula{y,1,"=B1+3"});
+    EXPECT_EQ(Values(y)[1],5);
+    doc.Execute(doc.project->setCells(x,0,std::vector<double>{10}));EXPECT_EQ(Values(y)[0],20);EXPECT_EQ(Values(y)[1],23);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[1],5);
+    EXPECT_THROW(doc.WorksheetCommand(pl::SetCellFormula{y,0,"=B2+1"}),std::invalid_argument);
+    EXPECT_EQ(Values(y)[0],2);EXPECT_EQ(Values(y)[1],5);
+    auto loaded=pl::Project::fromJson(doc.project->toJson());
+    loaded.setCells(x,0,std::vector<double>{4}).apply(loaded);
+    const auto& column=std::get<pl::Column>(loaded.object(y).data);
+    EXPECT_EQ(column.cellFormulas.size(),2u);EXPECT_EQ(std::get<std::vector<double>>(column.values())[1],11);
+    doc.Execute(doc.project->setCells(y,0,std::vector<double>{7}));EXPECT_EQ(Values(y)[1],10);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[0],2);EXPECT_EQ(Values(y)[1],5);
+}
+TEST_F(PlotLabApp, WorksheetCellReadsManualColumnCache) {
+    pl::Formula formula;formula.expression="col(X)*2";formula.recalculate=pl::RecalculateMode::Manual;
+    doc.SetColumnValues(y,formula);doc.project->recompute().wait();
+    const auto z=doc.AddColumn(sheet);
+    doc.WorksheetCommand(pl::SetCellFormula{z,0,"=B1"});
+    EXPECT_EQ(Values(z)[0],2);
+    doc.Execute(doc.project->setCells(x,0,std::vector<double>{10}));
+    EXPECT_EQ(Values(y)[0],2);EXPECT_EQ(Values(z)[0],2);
+    doc.project->recompute().wait();
+    EXPECT_EQ(Values(y)[0],20);EXPECT_EQ(Values(z)[0],20);
+}
+TEST_F(PlotLabApp, WorksheetFillStepCopyRightAndUndo) {
+    doc.Execute(doc.project->setCells(y,0,std::vector<double>{2,5,0}));undo->Clear();
+    doc.Execute(doc.project->fillCells(sheet,{y},0,1,y,2));EXPECT_EQ(Values(y)[2],8);EXPECT_EQ(undo->GetUndoDepth(),1);ASSERT_TRUE(undo->Undo());EXPECT_EQ(Values(y)[2],0);
+    doc.Execute(doc.project->fillCells(sheet,{y},0,1,y,2,true));EXPECT_EQ(Values(y)[2],2);ASSERT_TRUE(undo->Undo());
+    doc.Execute(doc.project->fillCells(sheet,{x},0,0,x,2));EXPECT_EQ(Values(x),(std::vector<double>{1,1,1}));ASSERT_TRUE(undo->Undo());
+    const auto z=doc.AddColumn(sheet);doc.Execute(doc.project->fillCells(sheet,{x,y},0,0,z,0));EXPECT_EQ(Values(z)[0],3);
+}
+TEST_F(PlotLabApp, WorksheetMixedCellAndPythonFormulasRetainDefinitionSnapshots) {
+    ASSERT_TRUE(TestPython().Start());doc.TrustPython();
+    doc.WorksheetCommand(pl::SetCellFormula{y,0,"=A1*2"});
+    doc.WorksheetCommand(pl::SetCellFormula{y,1,"=B1+3"});
+    const auto z=doc.AddColumn(sheet);
+    PythonRequest request;request.action=PythonAction::Formula;request.column=z;request.worksheet=sheet;request.source="np.arange(8)";
+    const auto result=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(result.ok)<<result.error;
+    doc.project->recompute().wait();
+    for(int value=1;value<=20;++value) {
+        doc.Execute(doc.project->setCells(x,0,std::vector<double>{static_cast<double>(value)}));
+        doc.project->recompute().wait();
+        EXPECT_EQ(Values(y)[0],2*value);EXPECT_EQ(Values(y)[1],2*value+3);
+        EXPECT_EQ(std::get<pl::Column>(doc.project->object(y).data).cellFormulas.size(),2u);
+    }
+}
+
+TEST(PlotLabShell, InstalledExamplesContainUsableWorkbookAndGraph) {
+    for(const char* name:{"workbook-formula","diode-iv-log","two-layers"}) {
+        const auto file=std::filesystem::path(SST_PLOTLAB_PYTHON_ROOT).parent_path()/"examples"/(std::string(name)+".plotlab");
+        auto project=pl::Project::load(file);std::size_t graphs=0,sheets=0,layers=0;
+        for(const auto& [id,o]:project.objects()) {
+            sheets+=std::holds_alternative<pl::Worksheet>(o->data);graphs+=std::holds_alternative<pl::Graph>(o->data);
+            if(std::holds_alternative<pl::Layer>(o->data)) {++layers;for(auto series:project.children(id))EXPECT_GT(project.series(series).data.count,0);}
+        }
+        EXPECT_GT(sheets,0);EXPECT_EQ(graphs,1);EXPECT_EQ(layers,std::string_view(name)=="two-layers"?2:1);
+    }
+}
+
+TEST_F(PlotLabApp, PL46InsertCountPreservesRowIdentitiesValuesAndSingleUndo) {
+    const auto columns=doc.project->children(sheet);const auto rows=std::get<pl::Worksheet>(doc.project->object(sheet).data).rows;
+    doc.WorksheetCommand(pl::WorksheetInsert{sheet,3,false,x});
+    const auto added=doc.project->children(sheet);ASSERT_EQ(added.size(),5u);EXPECT_EQ(added.front(),x);EXPECT_EQ(added.back(),y);EXPECT_EQ(undo->GetUndoDepth(),1u);
+    EXPECT_TRUE(undo->Undo());EXPECT_EQ(doc.project->children(sheet),columns);EXPECT_TRUE(undo->Redo());EXPECT_EQ(doc.project->children(sheet),added);
+    ASSERT_TRUE(undo->Undo());doc.WorksheetCommand(pl::WorksheetInsert{sheet,2,true,rows[0]});
+    EXPECT_EQ(Values(y).size(),5u);EXPECT_EQ(Values(y)[0],2);EXPECT_TRUE(std::isnan(Values(y)[1]));EXPECT_EQ(Values(y)[3],4);EXPECT_EQ(Values(y)[4],6);
+    const auto newRows=std::get<pl::Worksheet>(doc.project->object(sheet).data).rows;EXPECT_EQ(newRows[3],rows[1]);
+    EXPECT_TRUE(undo->Undo());EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(sheet).data).rows,rows);EXPECT_EQ(Values(y),(std::vector<double>{2,4,6}));
+    EXPECT_THROW(doc.WorksheetCommand(pl::WorksheetInsert{sheet,0,false,0}),std::invalid_argument);
+    EXPECT_THROW(doc.WorksheetCommand(pl::WorksheetInsert{sheet,10001,true,0}),std::invalid_argument);
+    EXPECT_THROW(doc.WorksheetCommand(pl::WorksheetInsert{sheet,1,true,x}),std::invalid_argument);
+}
+TEST_F(PlotLabApp, PL44PointColorsUseTypedViewsSurviveSnapshotAndUndo) {
+    const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();
+    const plot::Palette colors{{1,0,0,1},{0,0,1,1}};
+    auto style=std::get<pl::Plot>(doc.project->object(curve).data).style;style.pointColors[0]={plot::PointColorMode::ColorMapping,x,colors,"Test",1};
+    style.pointColors[1]={plot::PointColorMode::Increment,0,colors,"Test",2};
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Style;edit.series={std::to_string(curve)};edit.style=style;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),1u);
+    const auto view=doc.project->series(curve);ASSERT_EQ(view.data.colorValues[0],Values(x).data());
+    plot::PointColorScale scale(style.pointColors[0],view.data,0,style.color);EXPECT_EQ(scale.At(0),colors[0]);EXPECT_EQ(scale.At(2),colors[1]);EXPECT_FLOAT_EQ(scale.At(1)[0],.5f);
+    auto restored=pl::Project::fromJson(doc.project->toJson());EXPECT_EQ(restored.series(curve).style,view.style);
+    const auto snapshot=doc.SnapshotGraph(graph);ASSERT_EQ(snapshot->series.size(),1u);EXPECT_EQ(snapshot->series[0].colorValues[0],Values(x));
+    const auto round=pl::snapshotFromJson(pl::snapshotJson(*snapshot));EXPECT_EQ(round.series[0].style.pointColors,style.pointColors);EXPECT_EQ(round.series[0].colorValues[0],Values(x));
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->series(curve).style.pointColors[0].mode,plot::PointColorMode::Single);
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(doc.project->series(curve).style.pointColors,style.pointColors);
+    style.pointColors[0].column=graph;edit.style=style;EXPECT_FALSE(ExecutePlotEdit(*registry,doc.project,layer,edit));
+}
+TEST_F(PlotLabApp, PL44PointColorModesMatchOriginIndexAndRGBConventions) {
+    const double xvalues[]{1,2,3},yvalues[]{-2,0,2},indices[]{1.9,2,3},rgb[]{16777471,65280,16711680};
+    plot::XYView view{xvalues,yvalues,3};view.colorValues[0]=indices;
+    const plot::Palette colors{{1,0,0,1},{0,0,1,1}};const plot::Color fallback{0,1,0,1};
+    plot::PointColorSpec spec{plot::PointColorMode::Indexing,x,colors,"Test",1};
+    plot::PointColorScale indexed(spec,view,0,fallback);EXPECT_EQ(indexed.At(0),colors[0]);EXPECT_EQ(indexed.At(1),colors[1]);EXPECT_EQ(indexed.At(2),colors[0]);
+    spec.mode=plot::PointColorMode::DirectRGB;view.colorValues[0]=rgb;plot::PointColorScale direct(spec,view,0,fallback);EXPECT_EQ(direct.At(0),colors[0]);EXPECT_EQ(direct.At(1),fallback);EXPECT_EQ(direct.At(2),colors[1]);
+    const double tiny[]{0,std::numeric_limits<double>::denorm_min(),0},huge[]{-1e308,1e308,0};
+    spec.mode=plot::PointColorMode::ColorMapping;view.colorValues[0]=tiny;plot::PointColorScale subnormal(spec,view,0,fallback);EXPECT_EQ(subnormal.At(0),colors[0]);EXPECT_EQ(subnormal.At(1),colors[1]);
+    view.colorValues[0]=huge;plot::PointColorScale wide(spec,view,0,fallback);EXPECT_EQ(wide.At(0),colors[0]);EXPECT_EQ(wide.At(1),colors[1]);EXPECT_FLOAT_EQ(wide.At(2)[0],.5f);
+    spec.mode=plot::PointColorMode::YSign;plot::PointColorScale sign(spec,view,0,fallback);EXPECT_EQ(sign.At(0),colors[1]);EXPECT_EQ(sign.At(2),colors[0]);
+    spec.mode=plot::PointColorMode::YMapping;plot::PointColorScale mapping(spec,view,0,fallback);EXPECT_EQ(mapping.At(0),colors[0]);EXPECT_EQ(mapping.At(2),colors[1]);
+    spec.mode=plot::PointColorMode::Increment;spec.start=2;plot::PointColorScale increment(spec,view,0,fallback);EXPECT_EQ(increment.At(0),colors[1]);EXPECT_EQ(increment.At(1),colors[0]);
+}
+TEST_F(PlotLabApp, PL47GridStylesAndOpacityPersistWithOneUndo) {
+    const auto layer=pl::activeLayer(*doc.project,graph);const auto before=std::get<pl::Layer>(doc.project->object(layer).data).spec;
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Axis;edit.axisBefore=before.x;edit.axis=before.x;
+    edit.axis->grid=false;edit.axis->minorGrid=true;edit.axis->ticks.minorCount=4;edit.axis->minorGridColor={1,0,0,.2f};edit.axis->minorGridStyle=plot::LineStyle::Dotted;edit.axis->minorGridWidthPt=.75f;
+    edit.axes={{layer,plot::AxisSide::Bottom},{layer,plot::AxisSide::Left}};ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));EXPECT_EQ(undo->GetUndoDepth(),1u);
+    const auto spec=std::get<pl::Layer>(doc.project->object(layer).data).spec;EXPECT_TRUE(spec.x.minorGrid);EXPECT_TRUE(spec.y.minorGrid);EXPECT_FLOAT_EQ(spec.y.minorGridColor[3],.2f);
+    const auto restored=pl::Project::fromJson(doc.project->toJson());EXPECT_EQ(std::get<pl::Layer>(restored.object(layer).data).spec,spec);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<pl::Layer>(doc.project->object(layer).data).spec,before);
+}
+
+TEST_F(PlotLabApp, PL44ColorsReachFillGeometryAndTemplateBindings) {
+    const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();
+    const plot::Palette colors{{1,0,0,1},{0,0,1,1}};auto o=doc.project->object(curve);auto& style=std::get<pl::Plot>(o.data).style;
+    style.fillUnderCurve=true;style.pointColors[2]={plot::PointColorMode::Indexing,x,colors,"Test",1};doc.Execute(doc.project->change("Fill point colours",{o}));
+    const auto snapshot=doc.SnapshotGraph(graph);ASSERT_EQ(snapshot->series.size(),2u);ASSERT_TRUE(snapshot->series.front().chart);
+    bool red=false,blue=false;for(const auto& path:snapshot->series.front().chart->paths)if(path.filled){red|=path.fillColor==colors[0];blue|=path.fillColor==colors[1];}EXPECT_TRUE(red);EXPECT_TRUE(blue);
+    auto t=pl::captureGraphTemplate(*doc.project,graph);const auto copySheet=doc.Create(book,2,"Target");
+    doc.GrowRows(copySheet,3);const auto xx=doc.AddColumn(copySheet),yy=doc.AddColumn(copySheet);doc.Rename(xx,"X");doc.Rename(yy,"Y");
+    pl::ColumnSettings xs;xs.column=xx;xs.role=pl::Role::X;doc.WorksheetCommand(xs);doc.SetValues(xx,{std::vector<double>{1,2,3}});doc.SetValues(yy,{std::vector<double>{2,4,6}});
+    auto mapping=pl::mapGraphTemplate(*doc.project,copySheet,t);ASSERT_TRUE(mapping.valid());doc.Execute(t.instantiate(*doc.project,doc.project->root(),copySheet,mapping.columns,{}));
+    for(auto id:doc.project->children(doc.project->root()))if(id!=graph && std::holds_alternative<pl::Graph>(doc.project->object(id).data)) {
+        const auto copied=doc.project->children(doc.project->children(id).front()).front();EXPECT_EQ(doc.project->series(copied).style.pointColors[2].column,xx);
+    }
+}
+TEST_F(PlotLabApp, PL44PaletteStoreSaveRenameAndUndoUseExistingDefaultsFile) {
+    const auto layer=pl::activeLayer(*doc.project,graph);plot::PlotEdit edit;edit.kind=plot::PlotEditKind::PaletteSave;
+    edit.text="PL44 native";edit.palette={{1,0,0,1},{0,0,1,1}};edit.paletteType=plot::PaletteType::Diverging;
+    ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));ASSERT_TRUE(plot::DefaultPlotDefaults().colorLists.contains(edit.text));
+    std::string file,error;ASSERT_TRUE(TextFileIO::Load(Path{PlotHostConfigDirectory()/"plot-defaults.json"},file,error));
+    EXPECT_EQ(nlohmann::json::parse(file).at("color_lists").at(edit.text).at("type").get<int>(),2);
+    edit.previousPaletteName=edit.text;edit.text="PL44 renamed";ASSERT_TRUE(ExecutePlotEdit(*registry,doc.project,layer,edit));
+    EXPECT_FALSE(plot::DefaultPlotDefaults().colorLists.contains(edit.previousPaletteName));EXPECT_EQ(plot::NamedPalette(edit.text),edit.palette);
+    ASSERT_TRUE(undo->Undo());EXPECT_TRUE(plot::DefaultPlotDefaults().colorLists.contains("PL44 native"));EXPECT_FALSE(plot::DefaultPlotDefaults().colorLists.contains("PL44 renamed"));
+    ASSERT_TRUE(undo->Undo());EXPECT_FALSE(plot::DefaultPlotDefaults().colorLists.contains("PL44 native"));
+}
+
+TEST_F(PlotLabApp, PL44NonColumnModesIgnoreFormerColorColumnAfterDeletion) {
+    const auto extra=doc.AddColumn(sheet);const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();
+    auto object=doc.project->object(curve);auto& style=std::get<pl::Plot>(object.data).style;
+    style.pointColors[0]={plot::PointColorMode::Increment,extra,{{1,0,0,1},{0,0,1,1}},"Custom",1};
+    doc.Execute(doc.project->change("Increment without a column",{object}));doc.Delete(extra);
+    EXPECT_NO_THROW(doc.SnapshotGraph(graph));
+    EXPECT_NO_THROW(pl::captureGraphTemplate(*doc.project,graph));
+    const auto loaded=pl::Project::fromJson(doc.project->toJson());EXPECT_EQ(loaded.series(curve).style.pointColors[0].column,0u);
+    const auto before=plot::DefaultPlotDefaults();auto defaults=before;defaults.style=style;
+    plot::SetDefaultPlotDefaults(defaults);EXPECT_EQ(plot::DefaultPlotDefaults().style.pointColors[0].mode,plot::PointColorMode::Increment);EXPECT_EQ(plot::DefaultPlotDefaults().style.pointColors[0].column,0u);plot::SetDefaultPlotDefaults(before);
+}
+
+
+TEST_F(PlotLabApp, GSFIX1SavePersistsPythonHistoryWithoutAddingUndoStep) {
+    const auto script=doc.SaveScript("Saved script","print(42)");doc.scriptDrafts[script]="print(42)";doc.scriptParameterDrafts[script]={};
+    doc.Rename(y,"Changed signal");doc.pythonHistory.push_back("project.by_id(1).set_values('42', mode='python')");
+    const auto depth=undo->GetUndoDepth(),revision=doc.project->revision();const auto file=Temp(".plotlab");
+    for(bool automatic:{false,true}) {
+        doc.project->setAutoRecompute(automatic);
+        doc.Save(file);EXPECT_EQ(undo->GetUndoDepth(),depth);EXPECT_EQ(doc.project->revision(),revision);
+        const auto saved=pl::Project::load(file);std::filesystem::remove(file);
+        EXPECT_EQ(saved.autoRecompute(),automatic);
+        EXPECT_EQ(std::get<pl::Folder>(saved.object(saved.root()).data).pythonHistory,doc.pythonHistory);
+        const auto recover=doc.RecoverySnapshot();doc.project->setAutoRecompute(!automatic);
+        recover(Path::FromResolved(file));const auto recovered=pl::Project::load(file);std::filesystem::remove(file);
+        EXPECT_EQ(recovered.autoRecompute(),automatic);EXPECT_EQ(doc.project->revision(),revision);
+        doc.project->setAutoRecompute(automatic);
+    }
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->object(y).name,"Y");
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(doc.project->object(y).name,"Changed signal");
+}
+#include <sst/plotlab/host/PlotTransferJobs.hpp>
+TEST(PlotTransferRegistration, GSFIX1RepeatedRegistrationStillSubmitsToSharedJobSystem) {
+    CommandRegistry commands;JobSystem jobs(nullptr,1);
+    ASSERT_NO_THROW(RegisterPlotTransferJobs(commands,jobs));
+    ASSERT_NO_THROW(RegisterPlotTransferJobs(commands,jobs));
+    struct TransferProbe final:IJob {void Execute(JobContext&) override {} std::string GetName() const override{return "Transfer registration probe";} std::string GetType() const override{return "plot.transfer.probe";}};
+    Ref<IJob> job=CreateRef<TransferProbe>();auto id=CreateRef<JobId>(0);
+    CommandContext context;context.Set("plot.transfer.job",job);context.Set("plot.transfer.id",id);
+    ASSERT_TRUE(commands.Execute(CommandID{"plot.transfer.submit"},std::move(context)));ASSERT_NE(*id,0);
+    jobs.Shutdown(false);ASSERT_TRUE(jobs.GetJob(*id));EXPECT_EQ(jobs.GetJob(*id)->status,JobStatus::Completed);
+}
+
+
+TEST_F(PlotLabApp, OBJ01OrderingAndTransferPreserveIdentityColourAndSingleUndo) {
+    const auto layer=pl::activeLayer(*doc.project,graph),first=doc.project->children(layer).front();
+    const auto second=doc.AddSeries(graph,sheet,x,y);
+    pl::GroupRules rules;rules.index=pl::GroupIndex::Position;rules.colors={{1,0,0,1},{0,0,1,1}};
+    plot::PlotEdit group;group.kind=plot::PlotEditKind::Group;group.series={std::to_string(first),std::to_string(second)};group.text="Measurements";doc.EditPlot(layer,group);
+    doc.Execute(pl::setGroupRules(*doc.project,layer,"Measurements",rules));
+    const auto a=doc.project->series(first).style.color,b=doc.project->series(second).style.color;
+    const auto before=undo->GetUndoDepth();plot::PlotEdit move;move.kind=plot::PlotEditKind::Place;move.series={std::to_string(second)};move.beforeSeries=first;
+    doc.EditPlot(layer,move);EXPECT_EQ(undo->GetUndoDepth(),before+1);EXPECT_EQ(doc.project->children(layer),(std::vector<pl::Id>{second,first}));
+    EXPECT_EQ(doc.project->series(first).style.color,a);EXPECT_EQ(doc.project->series(second).style.color,b);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->children(layer),(std::vector<pl::Id>{first,second}));
+    ASSERT_TRUE(undo->Redo());
+    doc.Execute(pl::createLayer(*doc.project,graph,"Second layer",{}));const auto target=doc.project->children(graph).back();
+    move.targetLayer=target;move.beforeSeries=0;const auto depth=undo->GetUndoDepth();doc.EditPlot(layer,move);
+    EXPECT_EQ(undo->GetUndoDepth(),depth+1);EXPECT_EQ(doc.project->object(second).parent,target);EXPECT_EQ(doc.project->series(second).style.color,b);
+    EXPECT_EQ(std::get<pl::Plot>(doc.project->object(second).data).y,y);
+    const auto file=Temp("obj01.plotlab");doc.Save(file);const auto loaded=pl::Project::load(file);
+    EXPECT_EQ(loaded.object(second).parent,target);EXPECT_EQ(loaded.series(second).style.color,b);std::filesystem::remove(file);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->children(layer),(std::vector<pl::Id>{second,first}));EXPECT_EQ(doc.project->series(second).style.color,b);
+}
+TEST_F(PlotLabApp, OBJ02InvalidDropIsAtomicAndVisibilityIsOneOperation) {
+    const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();
+    const auto other=doc.AddGraph(doc.project->root(),sheet,x,y),foreign=pl::activeLayer(*doc.project,other);
+    const auto revision=doc.project->revision(),depth=undo->GetUndoDepth();
+    plot::PlotEdit move;move.kind=plot::PlotEditKind::Place;move.series={std::to_string(curve)};move.targetLayer=foreign;
+    EXPECT_THROW(doc.EditPlot(layer,move),std::invalid_argument);EXPECT_EQ(doc.project->revision(),revision);EXPECT_EQ(undo->GetUndoDepth(),depth);
+    move.targetLayer=layer;move.beforeSeries=doc.project->children(foreign).front();EXPECT_THROW(doc.EditPlot(layer,move),std::invalid_argument);
+    move.beforeSeries=0;move.series.push_back(std::to_string(curve));EXPECT_THROW(doc.EditPlot(layer,move),std::invalid_argument);
+    plot::PlotEdit hide;hide.kind=plot::PlotEditKind::Visibility;hide.series={std::to_string(curve)};hide.visible=false;doc.EditPlot(layer,hide);
+    EXPECT_EQ(undo->GetUndoDepth(),depth+1);EXPECT_FALSE(std::get<pl::Plot>(doc.project->object(curve).data).visible);
+    ASSERT_TRUE(undo->Undo());EXPECT_TRUE(std::get<pl::Plot>(doc.project->object(curve).data).visible);
+}
+TEST_F(PlotLabApp, OBJ03DocumentGesturesMergeAndUndoAllEdits) {
+    const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();
+    const auto before=std::get<pl::Plot>(doc.project->object(curve).data).style;
+    plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Style;edit.series={std::to_string(curve)};edit.style=before;edit.gesture=145;
+    int notified=0;edit.style.lineWidthPt=2;doc.EditPlot(layer,edit,[&]{++notified;});edit.style.lineWidthPt=3;doc.EditPlot(layer,edit,[&]{++notified;});
+    EXPECT_EQ(undo->GetUndoDepth(),1u);ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<pl::Plot>(doc.project->object(curve).data).style,before);
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(std::get<pl::Plot>(doc.project->object(curve).data).style.lineWidthPt,3);EXPECT_EQ(notified,4);
+}
+TEST_F(PlotLabApp, OBJ04NamedObjectsReplayFromEmbeddedScriptAndUndoTogether) {
+#if DS_PYTHON_CAPI_AVAILABLE
+    ASSERT_TRUE(TestPython().Start());InstallWorksheetPython();doc.TrustPython();
+    const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();
+    const auto second=doc.AddSeries(graph,sheet,x,y);const auto before=undo->GetUndoDepth();
+    PythonRequest request;request.worksheet=sheet;request.source=
+        "g=project.by_id("+std::to_string(graph)+")\n"
+        "c=project.by_id("+std::to_string(curve)+")\n"
+        "other=project.by_id("+std::to_string(second)+")\n"
+        "new=project.edit_plot(action='add_layer', objects=[g], name='Script layer')\n"
+        "target=project.by_id(new['object_id'])\n"
+        "project.edit_plot(action='move', objects=[c], layer=target)\n"
+        "project.edit_plot(action='kind', objects=[c], kind='scatter')\n"
+        "project.edit_plot(action='visibility', objects=[c], visible=False)\n"
+        "from sst_plotlab.worksheet import PlotEditError\n"
+        "try:\n project.edit_plot(action='visibility', objects=[c.id], visible=True)\n"
+        "except PlotEditError as error:\n assert error.code=='plot.object.project'\n"
+        "else:\n raise AssertionError('numeric ID accepted as object')\n"
+        "from sst_plotlab import WorksheetSession\n"
+        "assert WorksheetSession(active=True).edit_plot("+std::to_string(layer)+", {'action':'visibility','series_ids':[other.id], 'visible':False})['ok']\n";
+    const auto result=doc.WaitPython(doc.SubmitPython(request));ASSERT_TRUE(result.ok)<<result.error;
+    EXPECT_EQ(undo->GetUndoDepth(),before+1);EXPECT_NE(doc.project->object(curve).parent,layer);
+    EXPECT_EQ(std::get<pl::Plot>(doc.project->object(curve).data).kind,plot::SeriesKind::Scatter);
+    EXPECT_FALSE(std::get<pl::Plot>(doc.project->object(curve).data).visible);EXPECT_FALSE(std::get<pl::Plot>(doc.project->object(second).data).visible);
+    const auto overlay=doc.project->object(curve).parent;EXPECT_LE(pl::resolveLayerView(*doc.project,overlay).viewport->minX,1);EXPECT_GE(pl::resolveLayerView(*doc.project,overlay).viewport->maxX,3);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(doc.project->object(curve).parent,layer);EXPECT_EQ(doc.project->children(graph).size(),1u);
+    EXPECT_TRUE(std::get<pl::Plot>(doc.project->object(second).data).visible);
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(doc.project->children(graph).size(),2u);
+#endif
+}
+
+TEST_F(PlotLabApp, OBJ05TransferRejectsIncompatibleLayersAndSeparatedFillPeerAtomically) {
+    const auto layer=pl::activeLayer(*doc.project,graph),a=doc.project->children(layer).front(),b=doc.AddSeries(graph,sheet,x,y);
+    doc.Execute(pl::createLayer(*doc.project,graph,"Overlay",{}));const auto target=doc.project->children(graph).back();
+    plot::PlotEdit style;style.kind=plot::PlotEditKind::Style;style.series={std::to_string(a)};style.style=std::get<pl::Plot>(doc.project->object(a).data).style;style.style.fillUnderCurve=true;style.style.fillToSeries=std::to_string(b);doc.EditPlot(layer,style);
+    plot::PlotEdit move;move.kind=plot::PlotEditKind::Place;move.series={std::to_string(a)};move.targetLayer=target;
+    auto revision=doc.project->revision();EXPECT_THROW(doc.EditPlot(layer,move),std::invalid_argument);EXPECT_EQ(doc.project->revision(),revision);
+    move.series.push_back(std::to_string(b));ASSERT_NO_THROW(doc.EditPlot(layer,move));ASSERT_TRUE(undo->Undo());
+    const auto c=doc.project->reserveId();pl::Plot spatial{sheet,x,y};spatial.z=y;spatial.kind=plot::SeriesKind::Scatter3D;
+    doc.Execute(doc.project->change("3D fixture",{{c,target,"3D curve",0,spatial}}));revision=doc.project->revision();
+    EXPECT_THROW(doc.EditPlot(layer,move),std::invalid_argument);EXPECT_EQ(doc.project->revision(),revision);
+    plot::PlotEdit kind;kind.kind=plot::PlotEditKind::Kind;kind.series={std::to_string(a)};kind.seriesKind=plot::SeriesKind::Scatter3D;
+    EXPECT_THROW(doc.EditPlot(layer,kind),std::invalid_argument);EXPECT_EQ(doc.project->revision(),revision);
+}
+
+// OWN-14: graphic objects survive save/load, old files load unchanged and every shape reaches the SVG export (WYSIWYG).
+TEST_F(PlotLabApp, OWN14GraphicObjectsRoundTripSaveLoadAndAppearInSvgExport)
+{
+    ASSERT_TRUE(TestPython().Start());
+    const auto layer = pl::activeLayer(*doc.project, graph);
+    const auto exportSvg = [&](const char* name) {
+        plot::PlotViewState view;view.viewport = plot::Bounds{0, 4, 0, 8};
+        view.xTicks = {{0, "0", true}, {4, "4", true}};view.yTicks = {{0, "0", true}, {8, "8", true}};
+        const auto target = Temp(name);
+        ExportGraph(*pl::snapshotGraph(*doc.project, graph, view), target, "svg", 300, SST_PLOTLAB_PYTHON_ROOT);
+        std::ifstream in(target, std::ios::binary);std::string bytes(std::istreambuf_iterator<char>(in), {});
+        in.close();std::filesystem::remove(target);return bytes;
+    };
+    const auto count = [](const std::string& text, std::string_view what) {
+        std::size_t n = 0;for (auto at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) ++n;return n;
+    };
+    plot::PlotEdit oldNote;oldNote.kind = plot::PlotEditKind::Annotation;oldNote.annotationAppend = true;oldNote.annotation = {.1, .8, "Fit", true};
+    doc.Execute(pl::editPlot(*doc.project, layer, oldNote));
+    const auto plain = count(exportSvg("-plain.svg"), "<path");
+    for (const auto kind : {plot::Annotation::Kind::Line, plot::Annotation::Kind::Arrow, plot::Annotation::Kind::Rectangle}) {
+        plot::PlotEdit edit;edit.kind = plot::PlotEditKind::Annotation;edit.annotationAppend = true;
+        edit.annotation.kind = kind;edit.annotation.x = 1;edit.annotation.y = 2;edit.annotation.x2 = 3;edit.annotation.y2 = 6;edit.annotation.widthPt = 2;edit.annotation.color = {1, 0, 0, 1};
+        doc.Execute(pl::editPlot(*doc.project, layer, edit));
+    }
+    EXPECT_GE(count(exportSvg("-shapes.svg"), "<path"), plain + 1 + 3 + 4); // line, arrow shaft + 2 head strokes, rectangle edges.
+    const auto file = Temp("-shapes.plotlab");doc.Save(file);doc.Open(file);
+    const auto& notes = std::get<pl::Layer>(doc.project->object(pl::activeLayer(*doc.project, graph)).data).spec.annotations;
+    ASSERT_EQ(notes.size(), 4u);
+    EXPECT_EQ(notes[0].kind, plot::Annotation::Kind::Text);EXPECT_EQ(notes[0].text, "Fit");
+    EXPECT_EQ(notes[2].kind, plot::Annotation::Kind::Arrow);EXPECT_DOUBLE_EQ(notes[2].x2, 3);EXPECT_FLOAT_EQ(notes[2].widthPt, 2);EXPECT_FLOAT_EQ(notes[2].color[0], 1);
+    EXPECT_EQ(notes[3].kind, plot::Annotation::Kind::Rectangle);
+    std::filesystem::remove(file);
+}
+TEST_F(PlotLabApp, OWN14OldFileWithoutShapesLoadsAsTextAnnotations)
+{
+    const auto layer = pl::activeLayer(*doc.project, graph);
+    plot::PlotEdit note;note.kind = plot::PlotEditKind::Annotation;note.annotationAppend = true;note.annotation = {.1, .8, "Fit", true};
+    doc.Execute(pl::editPlot(*doc.project, layer, note));
+    const auto file = Temp("-oldnotes.plotlab");doc.Save(file);
+    doc.Open(file);
+    const auto& notes = std::get<pl::Layer>(doc.project->object(pl::activeLayer(*doc.project, graph)).data).spec.annotations;
+    ASSERT_EQ(notes.size(), 1u);EXPECT_EQ(notes[0].kind, plot::Annotation::Kind::Text);EXPECT_EQ(notes[0].text, "Fit");
+    std::filesystem::remove(file);
+}

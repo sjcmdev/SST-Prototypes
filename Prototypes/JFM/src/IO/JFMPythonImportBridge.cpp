@@ -2,6 +2,7 @@
 #include "ScientificRuntime/Python/PythonGilScope.hpp"
 
 #include "IO/JFMPythonImportBridge.hpp"
+#include "IO/JFMNativeDat.hpp"
 
 #include "IO/JFMPythonRuntime.hpp"
 
@@ -27,7 +28,7 @@ namespace SST::Prototypes::JFM
 			Severity::Error,
 			std::move(message),
 			std::move(details),
-			"Enable embedded Python for the JFM project and make sure Prototypes/JFM/python is on sys.path.",
+			"Restore the bundled install/app/python runtime and python modules beside the executable, or run uv sync --locked in the worktree. Basic .dat files can use the native dat parser.",
 			"JFMPythonImportBridge",
 			"jfm.python_import"};
 	}
@@ -88,6 +89,11 @@ namespace SST::Prototypes::JFM
 
 	nb::dict makeImportOptionsDict(const JFMImportOptions &options)
 	{
+        auto delimiter=options.delimiter,decimal=options.decimalSeparator;
+        if(options.measurementProfile) {
+            if(delimiter.empty() && options.measurementProfile->options.delimiter)delimiter=std::string(1,options.measurementProfile->options.delimiter);
+            if(decimal=="auto" && options.measurementProfile->options.decimal)decimal=std::string(1,options.measurementProfile->options.decimal);
+        }
 		nb::dict dict;
 		dict["parser"] = nb::str(options.parser.c_str());
 		dict["name_pattern"] = nb::str(options.namePattern.c_str());
@@ -105,13 +111,13 @@ namespace SST::Prototypes::JFM
 			customVariables.append(item);
 		}
 		dict["custom_variables"] = customVariables;
-		dict["decimal_separator"] = nb::str(options.decimalSeparator.c_str());
+		dict["decimal_separator"] = nb::str(decimal.c_str());
 		dict["temperature_extraction"] = nb::str(options.temperatureExtraction.c_str());
 		dict["custom_script_path"] = nb::str(options.customScriptPath.c_str());
-		if (options.delimiter.empty())
+		if (delimiter.empty())
 			dict["delimiter"] = nb::none();
 		else
-			dict["delimiter"] = nb::str(options.delimiter.c_str());
+			dict["delimiter"] = nb::str(delimiter.c_str());
 		return dict;
 	}
 
@@ -119,14 +125,20 @@ namespace SST::Prototypes::JFM
 		const Path &pythonRoot,
 		const std::vector<Path> &paths,
 		const JFMImportOptions &options,
-		const JFMPythonImportBridge::ProgressCallback &progressCallback)
+		const JFMPythonImportBridge::ProgressCallback &progressCallback, bool sampleOnly = false)
 	{
 		if (!ConfigureJFMPythonPaths(pythonRoot))
 			return makePythonBridgeError("Python import failed.", "Could not append pythonRoot to sys.path: " + pythonRoot.Utf8());
 
 		JFMImportBatchResult batch;
 		const std::size_t total = paths.size();
+        if(options.measurementProfile) {
+            const auto& profile=*options.measurementProfile;
+            if(profile.encoding!="UTF-8" || sst::plotlab::hasImportHooks(profile) || !profile.mapping.empty() || profile.preambleLines || !profile.options.extra.empty() || profile.options.header!=sst::plotlab::RowMode::Detect || profile.options.units!=sst::plotlab::RowMode::Detect)
+                throw std::invalid_argument("Unsupported measurement profile layout/hooks for the scripted adapter; metadata rules are supported.");
+        }
 		nb::dict importOptions = makeImportOptionsDict(options);
+		if (sampleOnly) importOptions["preview_bytes"] = 256 * 1024;
 		for (std::size_t index = 0; index < paths.size(); ++index)
 		{
 			const Path &path = paths[index];
@@ -163,11 +175,16 @@ namespace SST::Prototypes::JFM
 			if (!characteristics)
 				return makeImportFileError(path, pythonRoot, parser, "Python adapter returned no characteristics list.");
 
+            const auto headers=asList(dictItem(result,"characteristic_headers"));
+            std::size_t recordIndex=0;
 			for (nb::handle characteristic : *characteristics)
 			{
 				try
 				{
 					JFMCharacteristic imported = nb::cast<JFMCharacteristic>(characteristic);
+                    const auto header=headers && recordIndex<headers->size()?pyString((*headers)[recordIndex]):std::string{};
+                    ++recordIndex;
+                    ApplyJFMImportMetadata(imported.info,path,header,options,sampleOnly);
 					imported.info.importOptions = options;
 					if (imported.info.importOptions.parser == "auto")
 						imported.info.importOptions.parser = parserName;
@@ -195,6 +212,25 @@ namespace SST::Prototypes::JFM
 	{
 	}
 
+	Result<JFMImportBatchResult> JFMPythonImportBridge::PreviewFile(const Path &path, const JFMImportOptions &options)
+	{
+		if (CanImportNativeDat({path}, options)) return ImportNativeDat({path}, options, {}, true);
+		if (options.parser == "custom") {
+			JFMImportBatchResult result;
+			result.warnings.push_back("Custom scripts run only during full staging; raw sample shown without executing arbitrary file reads.");
+			return result;
+		}
+#if DS_PYTHON_CAPI_AVAILABLE
+		if (!PythonInterpreter::IsRuntimeInitialized()) return makePythonBridgeError("Python preview unavailable", "Embedded Python runtime is unavailable");
+		PythonGilAcquireScope gil;
+		if (!gil.IsActive()) return makePythonBridgeError("Python preview unavailable", "Unable to acquire Python GIL");
+		try { return importWithPython(m_PythonRoot, {path}, options, {}, true); }
+		catch (const std::exception &error) { return makePythonBridgeError("Python preview failed", error.what()); }
+#else
+		return makePythonBridgeError("Python preview unavailable", "Embedded Python is unavailable");
+#endif
+	}
+
 	bool JFMPythonImportBridge::IsAvailable()
 	{
 #if DS_PYTHON_CAPI_AVAILABLE
@@ -209,6 +245,10 @@ namespace SST::Prototypes::JFM
 		const JFMImportOptions &options,
 		const ProgressCallback &progressCallback)
 	{
+        for (const auto& path : paths) if (!FileSystem::Exists(path.Native()))
+            return StructuredError{ErrorCategory::IO, Severity::Error, "Source file missing", path.Utf8(),
+                "Restore the source file at this path or reimport the curve from its new location.", "JFMImport", "jfm.import.source_missing"};
+        if (CanImportNativeDat(paths, options)) return ImportNativeDat(paths, options, progressCallback);
 #if DS_PYTHON_CAPI_AVAILABLE
 
 		if (m_PythonRoot.Empty() || !FileSystem::Exists(m_PythonRoot.Native()))
@@ -221,7 +261,7 @@ namespace SST::Prototypes::JFM
 		if (!PythonInterpreter::IsRuntimeInitialized())
 			return makePythonBridgeError(
 				"Python import failed.",
-				"Core ScientificRuntimeLayer has not initialized the embedded Python runtime.");
+				"Embedded Python runtime is unavailable (python.embed.runtime_missing or initialization failed); see the application log.");
 
         PythonGilAcquireScope gil;
         if (!gil.IsActive())

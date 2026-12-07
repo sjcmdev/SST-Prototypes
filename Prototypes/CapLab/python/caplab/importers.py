@@ -88,8 +88,8 @@ def metadata(header, source, options):
     add_custom_variables(variables, SimpleNamespace(variable_delimiter=delimiter, custom_variables=rules))
     candidates = {}
     for field, pattern in options.get('metadata_rules', {}).items():
-        if field not in ('sample_name', 'treatment', 'temperature_K', 'frequency_Hz', 'bias_V'):
-            raise ValueError(f'Unknown metadata field: {field}')
+        if not isinstance(field, str) or not field:
+            raise ValueError('Metadata field name must be nonempty text')
         try:
             value = pattern.format_map(variables)
             candidates[field] = float(value.replace(',', '.')) if field.endswith(('_K', '_Hz', '_V')) else value
@@ -273,14 +273,14 @@ def unwrap(value):
     return value
 
 
-def import_preview(text, source, decimal='.', options=None, cancelled=lambda: False, progress=lambda value: None):
+def import_preview(text, source, decimal='.', options=None, cancelled=lambda: False, progress=lambda value: None, source_observer=None):
     options = options or {}
     profile = options.get('profile', 'lab_as_cp_rp')
     if profile == 'auto':
         profile = {'.cf': 'scaps_cf', '.cv': 'scaps_cv', '.json': 'propho_json'}.get(Path(source).suffix.lower(), 'lab_as_cp_rp')
     if profile == 'propho_json':
         data = json.loads(text.lstrip('\ufeff'))
-        result = migrate_project(data, text, source, cancelled, progress, options) if 'samples' in data else import_manifest(data, text, source, decimal, options, cancelled, progress)
+        result = migrate_project(data, text, source, cancelled, progress, options) if 'samples' in data else import_manifest(data, text, source, decimal, options, cancelled, progress, source_observer)
         result['decimal'] = decimal
         return result
     measurements = []
@@ -304,8 +304,14 @@ def import_preview(text, source, decimal='.', options=None, cancelled=lambda: Fa
                 area_m2=positive(options.get('area_m2'), 'area_m2'), metadata={'treatment': measurements[0].get('treatment')}, measurements=measurements)], historical=[])
 
 
-def import_manifest(data, text, source, decimal, options, cancelled, progress):
+def import_manifest(data, text, source, decimal, options, cancelled, progress, source_observer=None):
     base = Path(options.get('base_dir') or Path(source).resolve().parent).resolve()
+    directories = [Path(s[key]) for s in data['textdata']['samples']
+                   for key in ('as_data_dir', 'dl_data_dir') if s.get(key)]
+    # Legacy manifests inside data_Cd retain paths relative to its parent.
+    if not options.get('base_dir') and directories and any(not (base / p).is_dir() for p in directories):
+        if all(p.is_absolute() or (p.parts and p.parts[0] == base.name) for p in directories) and all((base.parent / p).is_dir() for p in directories):
+            base = base.parent
     samples, jobs = [], []
     for s in data['textdata']['samples']:
         if cancelled():
@@ -325,7 +331,10 @@ def import_manifest(data, text, source, decimal, options, cancelled, progress):
     for i, (path, profile, measurements) in enumerate(jobs):
         confirmed = {k: options[k] for k in ('temperature_K', 'frequency_Hz', 'bias_V') if k in options}
         try:
-            measurements.append(parse_measurement(path.read_bytes().decode('utf-8'), str(path.resolve()), profile, decimal, confirmed, cancelled,
+            content = path.read_bytes().decode('utf-8')
+            if source_observer is not None:
+                source_observer(str(path.resolve()), content)
+            measurements.append(parse_measurement(content, str(path.resolve()), profile, decimal, confirmed, cancelled,
                                                    lambda value: progress((i + value) / len(jobs))))
         except ValueError as error:
             raise ValueError(f'{path}: {error}') from error

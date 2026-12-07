@@ -3,9 +3,26 @@
 #include "Core/IO/ImportSources.hpp"
 #include "Core/JobSystem/JobContext.hpp"
 #include <cstdint>
+#include <fstream>
 
 namespace SST
 {
+    // Read a physical sample, never the full file followed by truncation.
+    inline std::string ReadImportSample(const Path &path, std::size_t byteLimit = 256 * 1024)
+    {
+        std::ifstream input(path.Native(), std::ios::binary);
+        if (!input) throw std::runtime_error("Unable to open import source: " + path.Utf8());
+        std::string text(byteLimit, '\0');
+        input.read(text.data(), static_cast<std::streamsize>(text.size()));
+        text.resize(static_cast<std::size_t>(input.gcount()));
+        if (input.bad()) throw std::runtime_error("Unable to read import source: " + path.Utf8());
+        if (text.size() == byteLimit && input.peek() != std::char_traits<char>::eof()) {
+            const auto end = text.rfind('\n');
+            if (end == std::string::npos) throw std::runtime_error("Import preview line exceeds the sample byte limit; validate the full source explicitly.");
+            text.resize(end + 1);
+        }
+        return text;
+    }
     class PreviewGeneration
     {
     public:

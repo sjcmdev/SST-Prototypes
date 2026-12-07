@@ -1,9 +1,43 @@
 #include "Domain/CapLabBundleImport.hpp"
 #include "Domain/CapLabSourceOperations.hpp"
 #include "CapLabCommands.hpp"
+#include "sst/plotlab/host/PlotEditing.hpp"
 #include "Domain/CapLabIS.hpp"
 #include "Domain/CapLabProjectTree.hpp"
+#include "sst/plotlab/host/GraphExportUi.hpp"
 namespace SST::Prototypes::CapLab {
+GraphExportSource CapLabGraphExportSource(CapLabWorkflow& state,pl::Id graph) {
+    if(state.analysisDraft && !state.Document().project.engine->objects().contains(graph) && state.analysisDraft->engine->objects().contains(graph)) {
+        auto source=EngineGraphExportSource(state.analysisDraft->engine,graph);
+        // Preview settings must not mutate an engine retained later by Undo.
+        source.store={};source.clear={};source.clearView={};source.palette={};source.settingsScope="preview";
+        return source;
+    }
+    const auto require=[owner=&state,handle=state.workspace.active]() -> Project& {
+        if(owner->workspace.active!=handle)throw std::invalid_argument("The active project changed; select its graph before exporting");
+        return owner->Document().project;
+    };
+    auto source=EngineGraphExportSource(require().engine,graph);
+    source.settings=[require,graph]{return EngineGraphExportSource(require().engine,graph).settings();};
+    source.snapshot=[require,graph](std::array<double,2> size){return EngineGraphExportSource(require().engine,graph).snapshot(size);};
+    source.validateDestination=[require,graph](const auto& destination){EngineGraphExportSource(require().engine,graph).validateDestination(destination);};
+    source.store=[require,owner=&state](const sst::ui::plot::ExportOptions& options){
+        auto& p=require();const auto& stored=std::get<pl::Folder>(p.engine->object(p.engine->root()).data).exportOptions;
+        if(stored && *stored==options)return;
+        if(p.engine.use_count()>1)p.engine=CloneEngine(*p.engine);
+        StoreGraphExportSettings(*p.engine,options);owner->Document().Changed();
+    };
+    source.clear=[require,owner=&state]{
+        auto& p=require();if(!std::get<pl::Folder>(p.engine->object(p.engine->root()).data).exportOptions)return;
+        if(p.engine.use_count()>1)p.engine=CloneEngine(*p.engine);
+        ClearGraphExportSettings(*p.engine);owner->Document().Changed();
+    };
+    source.clearView=[require,owner=&state]{
+        auto& p=require();if(p.engine.use_count()>1)p.engine=CloneEngine(*p.engine);
+        ClearPlotViewSettings(*p.engine);owner->view={};owner->graphViews.clear();owner->Document().Changed();
+    };
+    return source;
+}
 namespace {
 class RequestCommand final : public ICommand {
 public:
@@ -36,9 +70,10 @@ class CancelCommand final : public ICommand {
 public:
     explicit CancelCommand(CapLabWorkflow &state) : state(state) {}
     Result<void> Execute(CommandContext &) override {
+        state.cvGeneration.Next();state.cvSettings.reset();
         if (state.activeJob && !state.jobs->RequestCancel(state.activeJob))
             return StructuredError{ErrorCategory::Validation,Severity::Error,"Nothing to cancel","The job has already stopped.","Review or discard its draft.","CapLab","caplab.not_running"};
-        state.analysisDraft.reset(); state.sourceDraft.reset(); state.sourceDiff=nullptr; return {};
+        state.analysisDraft.reset(); state.cvProposal.reset(); state.sourceDraft.reset(); state.sourceDiff={}; return {};
     }
     std::string Description() const override {return "Cancel CapLab operation/discard draft";}
 private:
@@ -56,28 +91,63 @@ std::size_t JsonBytes(const Json &j) {
 class ProjectCommand : public ICommand {
 protected:
     Project before,after;
-    static constexpr std::array<Json Project::*,7> fields={&Project::measurements,&Project::historical,&Project::imports,&Project::analyses,&Project::defects,&Project::circuits,&Project::comparisons};
-    std::array<Json,7> forward,backward;
+    static auto Collections(Project& p) {return std::tie(p.measurements,p.historical,p.imports,p.defects,p.circuits,p.comparisons);}
+    std::array<Json,6> forward,backward;
     std::size_t bytes=sizeof(ProjectCommand);
     void Compact() {
-        for(std::size_t i=0;i<fields.size();++i) {
-            const auto field=fields[i];
-            forward[i]=Json::diff(before.*field,after.*field);
-            backward[i]=Json::diff(after.*field,before.*field);
-            before.*field=nullptr; after.*field=nullptr;
-            bytes+=JsonBytes(forward[i])+JsonBytes(backward[i]);
-        }
+        // The Undo DOM is a retained legacy codec; live records stay typed.
+        auto oldCollections=Collections(before),newCollections=Collections(after);
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            ([&] {
+                auto& old=std::get<I>(oldCollections);auto& next=std::get<I>(newCollections);
+                const auto oldDom=RecordFieldJson(old),nextDom=RecordFieldJson(next);
+                forward[I]=Json::diff(oldDom,nextDom);backward[I]=Json::diff(nextDom,oldDom);
+                old=std::decay_t<decltype(old)>{};next=std::decay_t<decltype(next)>{};
+                bytes+=JsonBytes(forward[I])+JsonBytes(backward[I]);
+            }(),...);
+        }(std::make_index_sequence<6>{});
         for(const auto *p:{&before,&after}) {
             const auto &other=p==&before?after:before;
             bytes+=p->samples.capacity()*sizeof(Sample)+p->sweeps.capacity()*sizeof(FrequencySweep);
-            for(const auto &sample:p->samples)bytes+=sample.name.capacity()+JsonBytes(sample.metadata);
+            for(const auto &sample:p->samples) {
+                bytes+=sample.name.capacity();
+                for(const auto* fields:{&sample.metadata,&sample.extensions})for(const auto& [key,value]:*fields)bytes+=64+key.capacity()+value.storedBytes();
+            }
+            for(const auto& [key,value]:p->extensions)bytes+=64+key.capacity()+value.storedBytes();
+            for(const auto& sweep:p->sweeps)for(const auto& [key,value]:sweep.extensions)bytes+=64+key.capacity()+value.storedBytes();
             for(const auto &[id,source]:p->sources) {
                 bytes+=sizeof(source)+64+source.rows.capacity()*sizeof(std::size_t);
+                if(source.parserOptions)bytes+=source.parserOptions->storedBytes();
                 const auto peer=other.sources.find(id);
-                if(source.provenance && (peer==other.sources.end() || source.provenance!=peer->second.provenance))bytes+=JsonBytes(*source.provenance);
+                if(source.sourceColumns && (peer==other.sources.end() || source.sourceColumns!=peer->second.sourceColumns))bytes+=source.sourceColumns->storedBytes();
+                if(source.measurementSourceColumns && source.measurementSourceColumns!=source.sourceColumns && (peer==other.sources.end() || source.measurementSourceColumns!=peer->second.measurementSourceColumns))bytes+=source.measurementSourceColumns->storedBytes();
+                if(source.provenance && (peer==other.sources.end() || source.provenance!=peer->second.provenance))bytes+=RecordBytes(*source.provenance);
+                for(const auto& column:source.importColumns)if(peer==other.sources.end() || std::find(peer->second.importColumns.begin(),peer->second.importColumns.end(),column)==peer->second.importColumns.end())bytes+=column->capacity()*sizeof(double);
                 if(source.encoded && (peer==other.sources.end() || source.encoded!=peer->second.encoded))for(const auto &[key,value]:*source.encoded)bytes+=64+key.capacity()+value.capacity();
             }
-            for(const auto &[name,profile]:p->importProfiles)bytes+=128+name.capacity()+JsonBytes(profile.options)+(profile.encodedOptions?profile.encodedOptions->capacity():0);
+            for(const auto& a:p->analyses) {
+                const auto peer=std::find_if(other.analyses.begin(),other.analyses.end(),[&](const auto& v){return v.id==a.id;});
+                if(peer==other.analyses.end() || *peer!=a)bytes+=RecordBytes(a);
+            }
+            for(const auto& [id,inputs]:p->analysisInputs) {
+                bytes+=64+inputs.capacity()*sizeof(AnalysisMeasurementData);
+                const auto peer=other.analysisInputs.find(id);
+                for(std::size_t i=0;i<inputs.size();++i) {
+                    const auto& input=inputs[i];const auto* previous=peer!=other.analysisInputs.end() && i<peer->second.size()?&peer->second[i]:nullptr;
+                    bytes+=RecordBytes(input.metadata);
+                    if(input.rowIds && (!previous || input.rowIds!=previous->rowIds))bytes+=input.rowIds->capacity()*sizeof(pl::Id);
+                    for(const auto& column:input.columns)if(!previous || std::find(previous->columns.begin(),previous->columns.end(),column)==previous->columns.end())bytes+=column->capacity()*sizeof(double);
+                    if(input.sourceColumns && (!previous || input.sourceColumns!=previous->sourceColumns))bytes+=input.sourceColumns->storedBytes();
+                }
+            }
+            for(const auto& [id,data]:p->analysisCircuits) {
+                bytes+=sizeof(data)+64;
+                const auto peer=other.analysisCircuits.find(id);
+                if(data.circuit && (peer==other.analysisCircuits.end() || data.circuit!=peer->second.circuit))bytes+=RecordBytes(*data.circuit);
+                if(data.initial && (peer==other.analysisCircuits.end() || data.initial!=peer->second.initial))bytes+=RecordBytes(*data.initial);
+            }
+            for(const auto &[name,profile]:p->importProfiles)bytes+=128+name.capacity()+profile.options.storedBytes()+(profile.encodedOptions?profile.encodedOptions->capacity():0);
+            for(const auto& record:p->importHistory)bytes+=sizeof(record)+record.path.capacity()+record.targetSampleName.capacity()+record.options.storedBytes();
             // Charge changed Objects/arrays; unchanged immutable Objects stay shared with the document.
             for(const auto &[id,object]:p->engine->objects()) {
                 bytes+=64; // Snapshot map entry.
@@ -85,7 +155,7 @@ protected:
                 if(peer!=other.engine->objects().end() && peer->second==object)continue;
                 bytes+=sizeof(pl::Object)+object->name.capacity();
                 if(const auto *column=std::get_if<pl::Column>(&object->data))
-                    std::visit([&](const auto &values){bytes+=values.capacity()*sizeof(typename std::decay_t<decltype(values)>::value_type);},column->values);
+                    std::visit([&](const auto &values){bytes+=values.capacity()*sizeof(typename std::decay_t<decltype(values)>::value_type);},column->values());
                 if(const auto *sheet=std::get_if<pl::Worksheet>(&object->data))bytes+=sheet->rows.capacity()*sizeof(pl::Id);
             }
         }
@@ -93,11 +163,12 @@ protected:
     void Restore(Project &current,bool redo) const {
         Project next=redo?after:before;
         const auto &patches=redo?forward:backward;
-        // Finish allocations before moving unchanged DOMs, so failed patching is atomic.
-        for(std::size_t i=0;i<fields.size();++i)
-            if(!patches[i].empty())next.*fields[i]=(current.*fields[i]).patch(patches[i]);
-        for(std::size_t i=0;i<fields.size();++i)
-            if(patches[i].empty())std::swap(next.*fields[i],current.*fields[i]);
+        auto nextCollections=Collections(next),currentCollections=Collections(current);
+        // Decode every changed collection before moving unchanged ones (failure atomicity).
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            ([&] {if(!patches[I].empty())ReadRecordField(RecordFieldJson(std::get<I>(currentCollections)).patch(patches[I]),std::get<I>(nextCollections));}(),...);
+            ([&] {if(patches[I].empty())std::swap(std::get<I>(nextCollections),std::get<I>(currentCollections));}(),...);
+        }(std::make_index_sequence<6>{});
         current=std::move(next);
     }
 public:
@@ -178,9 +249,10 @@ public:
                 if (!id || !value) throw std::runtime_error("Missing area settings.");
                 Optional(Json(*value)); bool found = false;
                 for (auto &s : draft.samples) if (s.id == *id) {
-                    for (auto &m : draft.measurements) if (m.at("sample_id")==*id &&
-                        (!m.at("metadata").contains("normalization_area_m2") || m.at("metadata").at("normalization_area_m2").is_null()))
-                        m["metadata"]["normalization_area_m2"] = s.area_m2.value_or(*value);
+                    for (auto &m : draft.measurements) if (m.sample_id==*id &&
+                        (!m.metadata.contains("normalization_area_m2") || !m.metadata.normalization_area_m2)) {
+                        m.metadata.normalization_area_m2 = s.area_m2.value_or(*value);m.metadata.include("normalization_area_m2");
+                    }
                     s.area_m2 = *value; found = true;
                 }
                 if (!found) throw std::runtime_error("Missing sample.");
@@ -189,7 +261,7 @@ public:
                 if (!state.analysisDraft || state.analysisRevision != state.Document().revision) throw std::runtime_error("Stale analysis discarded.");
                 after = *state.analysisDraft; Validate(after);
             }
-            state.Document().project = after; state.Changed(area); state.analysisDraft.reset(); Compact(); return {};
+            state.Document().project = after; state.Changed(area); state.analysisDraft.reset(); state.cvProposal.reset(); Compact(); return {};
         } catch (const std::exception &e) {
             state.status=e.what(); return StructuredError{ErrorCategory::Validation,Severity::Error,"Analysis failed",e.what(),"Check analysis settings.","CapLab","caplab.analysis"};
         }
@@ -207,10 +279,11 @@ public:
     Result<void> Execute(CommandContext &context) override {
         try {
             const auto *edit=context.TryGet<Json>("edit");
-            if (!edit) throw std::runtime_error("Missing defect edit.");
+            const auto* typed=context.TryGet<CircuitEdit>("circuit_edit");
+            if (!edit && !(circuit && typed)) throw std::runtime_error("Missing defect edit.");
             before=state.Document().project;
             auto draft=state.EditSnapshot();
-            if (measurement) DeleteMeasurement(draft,edit->at("measurement_id").get<pl::Id>()); else if (circuit) EditCircuit(draft,*edit); else EditDefect(draft,*edit); RefreshAnalyses(draft); after=std::move(draft);
+            if (measurement) DeleteMeasurement(draft,edit->at("measurement_id").get<pl::Id>()); else if (circuit) EditCircuit(draft,typed ? *typed : CircuitEditFromJson(*edit)); else EditDefect(draft,*edit); RefreshAnalyses(draft); after=std::move(draft);
             state.Document().project=after; state.Changed(); Compact(); return {};
         } catch (const std::exception &e) {
             state.status=e.what(); return StructuredError{ErrorCategory::Validation,Severity::Error,measurement ? "Measurement removal failed" : circuit ? "Circuit edit failed" : "Defect edit failed",e.what(),"Check input and sample.","CapLab",measurement ? "caplab.measurement" : circuit ? "caplab.circuit" : "caplab.defect"};
@@ -233,29 +306,40 @@ public:
             before=state.Document().project;
             auto draft=state.EditSnapshot();
             const auto *requestedTarget=context.TryGet<pl::Id>("target_sample_id");
+            bool recordedNewSample=false;
             auto target=requestedTarget ? *requestedTarget : state.importTargetSample;
             if (const auto *name=context.TryGet<std::string>("target_sample_name"); name && !name->empty()) {
                 if (target) throw std::runtime_error("Choose a target sample ID or a new sample name, not both.");
                 EditProjectTree(draft,{{"action","create_sample"},{"name",*name}}); target=draft.samples.back().id;
                 const auto options=state.importOptions;
-                if (options.contains("area_m2")) EditProjectTree(draft,{{"action","sample_metadata"},{"sample_id",target},{"area_m2",options.at("area_m2")}});
+                if (options.areaM2) EditProjectTree(draft,{{"action","sample_metadata"},{"sample_id",target},{"area_m2",*options.areaM2}});
             }
             if (target) FindSample(draft,target);
-            auto append = [&](const Json &preview, std::optional<double> temperature) {
-                ConfirmMetadata(preview,state.metadataConfirmed);
+            auto append = [&](const ImportData &preview, std::optional<double> temperature) {
+                if(preview.recipe!=state.measurementProfile)throw std::runtime_error("Metadata profile changed; validate again.");
+                if(!preview.fullyValidated) throw std::runtime_error("Sample only; run Validate All before importing.");
+                if(!preview.path.empty()) {pl::ImportPlan source;source.path=preview.path;source.fingerprint=preview.fingerprint;source.constituentFiles=preview.constituentFiles;if(!pl::importSourceUnchanged(source))throw std::runtime_error("Source changed since Validate All; validate again.");}
+                const auto accepted=ReviewedImport(preview,state.metadataConfirmed);
+                RecordedImport record;record.path=preview.path;record.decimal=state.decimal;record.options=state.importOptions;
+                if(!preview.bundle)record.options=preview.measurement.parserOptions.value_or(record.options);
+                record.recipe=accepted.recipe;record.temperatureK=temperature;record.confirmMetadata=state.metadataConfirmed;record.targetSample=target;
+                if(const auto* name=context.TryGet<std::string>("target_sample_name");name && !name->empty() && !recordedNewSample) {
+                    record.targetSample=0;record.targetSampleName=*name;recordedNewSample=true;
+                }
                 std::set<pl::Id> original;
                 for (const auto &s:draft.samples) original.insert(s.id);
-                if (preview.contains("samples")) { BundleChange change(draft,preview); }
-                else { ImportChange change(draft,preview,temperature,CFTemplate{}); }
+                if (preview.bundle) { BundleChange change(draft,accepted); }
+                else { ImportChange change(draft,accepted.measurement,temperature,CFTemplate{},accepted.recipe!=pl::ImportRecipe{}?std::optional<pl::ImportRecipe>{accepted.recipe}:std::nullopt); }
                 if (target) {
-                    if (preview.contains("samples") && !preview.value("historical",Json::array()).empty())
+                    if (preview.bundle && !preview.metadata.historical.empty())
                         throw std::runtime_error("Historical bundles retain their own samples; move measurements explicitly after import.");
                     std::vector<pl::Id> measurements;
-                    for (const auto &m:draft.measurements) if (!original.contains(m.at("sample_id").get<pl::Id>())) measurements.push_back(m.at("id"));
+                    for (const auto &m:draft.measurements) if (!original.contains(m.sample_id)) measurements.push_back(m.id);
                     for (const auto &m:draft.sweeps) if (!original.contains(m.sample_id)) measurements.push_back(m.id);
                     if (!measurements.empty()) MoveMeasurements(draft,measurements,target);
                     std::erase_if(draft.samples,[&](const auto &s) {return !original.contains(s.id);});
                 }
+                if(!record.path.empty())draft.importHistory.push_back(std::move(record));
             };
             if (state.sourcePreviews.empty()) {
                 if (!state.preview) throw std::runtime_error("No import preview.");
@@ -267,7 +351,7 @@ public:
                     if (!item.value || item.error) throw std::runtime_error("Selected source has a preview error: "+item.source.path.Utf8());
                     append(*item.value,index==state.previewSourceIndex ? state.temperature :
                         index<static_cast<int>(state.sourceTemperatures.size()) ? state.sourceTemperatures[index] :
-                        item.value->contains("samples") ? std::nullopt : Optional(item.value->at("temperature_K")));
+                        item.value->bundle ? std::nullopt : item.value->measurement.metadata.temperature_K);
                 }
             }
             Validate(draft); after=std::move(draft);
@@ -300,12 +384,12 @@ public:
                 auto draft=state.EditSnapshot(); const std::string name=request->at("name");
                 if (request->at("action")=="save") {
                     const auto settings=state.importOptions;
-                    if (!settings.is_object()) throw std::runtime_error("Parser options must be a JSON object.");
                     ImportProfile options; options.parser.decimal=state.decimal; options.options=settings;
+                    options.measurementProfile=state.measurementProfile;
                     draft.importProfiles[name]=std::move(options);
                 } else if (request->at("action")=="load") {
                     const auto &options=draft.importProfiles.at(name);
-                    state.importOptions=options.options; state.decimal=options.parser.decimal;
+                    state.importOptions=options.options; state.decimal=options.parser.decimal; state.measurementProfile=options.measurementProfile;
                     state.ClearPreview(); return {};
                 } else if (request->at("action")=="delete") {
                     if (!draft.importProfiles.erase(name)) throw std::runtime_error("Unknown format profile.");
@@ -314,13 +398,36 @@ public:
                 after=std::move(draft);
             } else {
                 if (!state.sourceDraft || state.sourceRevision!=state.Document().revision) throw std::runtime_error("Stale source diff; refresh preview.");
-                if (!state.sourceRelink) ConfirmMetadata(state.sourceDiff.at("import_preview"),state.sourceMetadataConfirmed);
-                after=*state.sourceDraft; Validate(after);
+                if(!state.sourceRelink) {
+                    const auto& diff=state.sourceDiff.changes;
+                    if(!diff.canApply)throw std::runtime_error("Schema changed; import as new.");
+                    if(diff.localEdits && !state.sourceReplaceLocal)throw std::runtime_error("Local edits require explicit Replace after review.");
+                    if(diff.gridChanged && !state.sourceAcceptGrid)throw std::runtime_error("Grid changed; explicitly accept invalidation after review.");
+                    if(diff.unchanged){state.sourceDraft.reset();state.status="Same content - no-op.";return {};}
+                }
+                after=*state.sourceDraft;
+                if (!state.sourceRelink) {
+                    const auto& prepared=state.sourceImported.value();
+                    if(!prepared.path.empty()){pl::ImportPlan source;source.path=prepared.path;source.fingerprint=prepared.fingerprint;source.constituentFiles=prepared.constituentFiles;if(!pl::importSourceUnchanged(source))throw std::runtime_error("Source changed since diff; refresh again.");}
+                    const auto accepted=ReviewedImport(prepared,state.sourceMetadataConfirmed);
+                    const auto id=state.sourceDiff.measurementId;
+                    if(accepted.recipe!=pl::ImportRecipe{})after.sources[id].measurementProfile=accepted.recipe;
+                    const auto origin=SourceMetadata(after,id);const auto block=origin.block_index.value_or(0);
+                    auto object=after.engine->object(id);auto& metadata=object.tags;
+                    auto reviewed=accepted.samples.at(0).measurements.at(block).metadataFields;
+                    for(const auto& field:metadata)if(std::none_of(reviewed.begin(),reviewed.end(),[&](const auto& fresh){return fresh.name==field.name;}))reviewed.push_back(field);
+                    metadata=std::move(reviewed);
+                    after.engine->change("Record import metadata decision",{std::move(object)}).apply(*after.engine);
+                    RecordedImport record;record.path=prepared.path;record.decimal=state.decimal;record.options=state.importOptions;record.recipe=accepted.recipe;
+                    record.refreshMeasurement=id;record.replaceLocal=state.sourceReplaceLocal;record.acceptGrid=state.sourceAcceptGrid;record.confirmMetadata=state.sourceMetadataConfirmed;
+                    after.importHistory.push_back(std::move(record));
+                }
+                Validate(after);
             }
             inputChange=!profile && !state.sourceRelink;
             changed=true; state.Document().project=after; state.Changed(inputChange);
             if (profile) ++state.profileRevision;
-            if (!profile) {state.sourceDraft.reset(); state.sourceDiff=nullptr;}
+            if (!profile) {state.sourceDraft.reset(); state.sourceDiff={};}
             Compact();
             return {};
         } catch (const std::exception &e) {
@@ -336,6 +443,8 @@ private:
 };
 }
 Result<void> ExecuteCapLabPlotEdit(CapLabWorkflow& state, pl::Id layer, const sst::ui::plot::PlotEdit& edit) {
+    if(edit.kind==sst::ui::plot::PlotEditKind::DetailsDefault) return SavePlotDetailsDefault(edit);
+    if(edit.kind==sst::ui::plot::PlotEditKind::AxisDefault && edit.axis) return SavePlotAxisDefault(edit.side,*edit.axis);
     CommandContext context; context.Set("plot.layer",layer);context.Set("plot.edit",edit);
     auto result=state.commands->Execute(CommandID{"caplab.plot_edit"},std::move(context));
     return result ? Result<void>{} : Result<void>{result.Error()};
@@ -381,6 +490,8 @@ void RegisterCommands(Ref<CommandRegistry> registry, Ref<EventBus> bus, CapLabWo
         std::tuple{"caplab.save_as", "Save CapLab project as", Operation::SaveAs},
         std::tuple{"caplab.save", "Save CapLab project", Operation::Save},
         std::tuple{"caplab.analyze", "Analyze CapLab data", Operation::Analyze},
+        std::tuple{"caplab.suggest_cv", "Suggest experimental CV ranges", Operation::SuggestCV},
+        std::tuple{"caplab.preview_cv", "Preview typed CV analysis", Operation::AnalyzeCV},
         std::tuple{"caplab.plot", "Compare stored CapLab data", Operation::Plot},
         std::tuple{"caplab.preview", "Import measurements", Operation::Preview},
         std::tuple{"caplab.preview_folder", "Import measurement folders", Operation::PreviewFolder},

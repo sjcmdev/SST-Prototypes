@@ -149,7 +149,7 @@ namespace SST::Prototypes::JFM
 		return m_Workspace.Open(std::move(document), activate);
 	}
 
-	ProjectHandle JFMWorkspaceStore::AttachProjectBundle(JFMProjectBundleSnapshot snapshot, std::optional<Path> path, bool activate)
+	ProjectHandle JFMWorkspaceStore::AttachProjectBundle(JFMProjectBundleSnapshot snapshot, std::optional<Path> path, bool activate, bool recovered)
 	{
 		std::scoped_lock lock(m_Mutex);
 		if (path) {
@@ -165,7 +165,7 @@ namespace SST::Prototypes::JFM
 		document.path = std::move(path);
 		document.status = "Project bundle loaded.";
 		document.revision = m_NextRevision++;
-		document.savedRevision = document.revision;
+		document.savedRevision = recovered ? 0 : document.revision;
 		document.arrheniusLayout = std::move(snapshot.arrheniusLayout);
 		for (JFMCharacteristicRecord &record : snapshot.characteristics)
 		{
@@ -176,7 +176,7 @@ namespace SST::Prototypes::JFM
 		for (JFMMonteCarloBundleRecord &record : snapshot.monteCarloResults)
 		{
 			if (record.characteristic != InvalidCharacteristicId)
-				document.monteCarloResults[record.characteristic] = CreateRef<const JFMMonteCarloResult>(std::move(record.result));
+				document.monteCarloResults[record.characteristic] = std::move(record.result);
 		}
 		updateNextCharacteristicIdLocked(document);
 		ensureSelectionLocked(document);
@@ -270,7 +270,7 @@ namespace SST::Prototypes::JFM
 			value.selectedSeriesId,
 			value.selectedCharacteristicId,
 			value.selectedCharacteristicIds,
-			value.revision};
+			value.revision, value.prefitCurves, value.fitCurves, value.monteCarloResults};
 	}
 
 	std::optional<JFMProjectBundleSnapshot> JFMWorkspaceStore::CaptureProjectBundle(ProjectHandle handle) const
@@ -296,7 +296,7 @@ namespace SST::Prototypes::JFM
 		for (const auto &[id, result] : value.monteCarloResults)
 		{
 			if (result != nullptr)
-				snapshot.monteCarloResults.push_back(JFMMonteCarloBundleRecord{id, *result});
+				snapshot.monteCarloResults.push_back(JFMMonteCarloBundleRecord{id, result});
 		}
 		return snapshot;
 	}
@@ -308,15 +308,30 @@ namespace SST::Prototypes::JFM
 		if (!document)
 			return false;
 		ProjectDocument &value = document->get();
+		const bool historyChanged=snapshot.project.analysisRuns!=value.project.analysisRuns || snapshot.project.campaigns!=value.project.campaigns;
+        // Undo edits the working document; it cannot erase or rewind computation history.
+        const auto preserve=[](auto& incoming,const auto& current) {
+            for(const auto& record:current) {
+                const auto found=std::find_if(incoming.begin(),incoming.end(),[&](const auto& candidate){return candidate->id==record->id;});
+                if(found==incoming.end())incoming.push_back(record);else *found=record;
+            }
+        };
+        preserve(snapshot.project.analysisRuns,value.project.analysisRuns);
+        for(const auto& campaign:value.project.campaigns) {
+            const auto found=std::find_if(snapshot.project.campaigns.begin(),snapshot.project.campaigns.end(),[&](const auto& candidate){return candidate->definition.id==campaign->definition.id;});
+            if(found==snapshot.project.campaigns.end())snapshot.project.campaigns.push_back(campaign);else *found=campaign;
+        }
 		value.project = std::move(snapshot.project);
 		value.characteristicData = std::move(snapshot.characteristicData);
 		value.selectedSeriesId = std::move(snapshot.selectedSeriesId);
 		value.selectedCharacteristicId = snapshot.selectedCharacteristicId;
 		value.selectedCharacteristicIds = std::move(snapshot.selectedCharacteristicIds);
 		value.revision = snapshot.revision;
-		value.prefitCurves.clear();
-		value.fitCurves.clear();
-		value.monteCarloResults.clear();
+        m_NextRevision=std::max(m_NextRevision,value.revision+1);
+        if(historyChanged)bumpRevisionLocked(value);
+		value.prefitCurves = std::move(snapshot.prefitCurves);
+		value.fitCurves = std::move(snapshot.fitCurves);
+		value.monteCarloResults = std::move(snapshot.monteCarloResults);
 		for (auto &[id, generation] : value.prefitGenerations)
 		{
 			(void)id;
@@ -728,6 +743,8 @@ namespace SST::Prototypes::JFM
 		addedIds.reserve(characteristics.size());
 		for (JFMCharacteristicRecord &characteristic : characteristics)
 		{
+			if(!characteristic.info.importBaseline && characteristic.data)
+				characteristic.info.importBaseline=JFMDataFingerprint(*characteristic.data);
 			if (characteristic.info.id == InvalidCharacteristicId)
 				characteristic.info.id = document.nextCharacteristicId++;
 			else if (characteristic.info.id >= document.nextCharacteristicId)
@@ -767,8 +784,14 @@ namespace SST::Prototypes::JFM
 	}
 
 	bool JFMWorkspaceStore::DeleteCharacteristic(const CharacteristicId &id)
+    {
+        return DeleteCharacteristic(GetActiveProjectHandle(), id);
+    }
+
+    void JFMWorkspaceStore::RecordImport(ProjectHandle handle,JFMRecordedImport record)
 	{
-		return DeleteCharacteristic(GetActiveProjectHandle(), id);
+        std::scoped_lock lock(m_Mutex);
+        if(auto document=findDocumentLocked(handle))document->get().project.importHistory.push_back(std::move(record));
 	}
 
 	bool JFMWorkspaceStore::DeleteCharacteristic(ProjectHandle handle, const CharacteristicId &id)
@@ -1080,8 +1103,9 @@ namespace SST::Prototypes::JFM
 		return true;
 	}
 
-	bool JFMWorkspaceStore::SetCharacteristicPlotColor(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string color)
+	bool JFMWorkspaceStore::SetCharacteristicPlotColor(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::optional<sst::ui::plot::Color> color)
 	{
+		if (color) sst::ui::plot::ValidatePalette({*color});
 		std::scoped_lock lock(m_Mutex);
 		auto document = findDocumentLocked(handle);
 		if (!document)
@@ -1092,14 +1116,9 @@ namespace SST::Prototypes::JFM
 			auto info = findInfoLocked(document->get(), id);
 			if (!info)
 				continue;
-			if (color.empty())
-			{
-				changed = info->get().metadata.erase("plot_color") > 0 || changed;
+			if (info->get().plotColor == color)
 				continue;
-			}
-			if (info->get().metadata["plot_color"] == color)
-				continue;
-			info->get().metadata["plot_color"] = color;
+			info->get().plotColor = color;
 			changed = true;
 		}
 		if (changed)
@@ -1107,9 +1126,34 @@ namespace SST::Prototypes::JFM
 		return changed;
 	}
 
+    bool JFMWorkspaceStore::SetTemperature(ProjectHandle handle, const std::vector<CharacteristicId> &ids, double temperatureK)
+    {
+        if (!std::isfinite(temperatureK) || temperatureK <= 0) return false;
+        std::scoped_lock lock(m_Mutex);
+        auto document = findDocumentLocked(handle);
+        if (!document) return false;
+        bool changed = false;
+        for (auto id : ids)
+            if (auto info = findInfoLocked(document->get(), id))
+            {
+                info->get().temperatureK = temperatureK;
+                info->get().temperatureSource = "manual";
+                info->get().qc.hasMissingTemperature = false;
+                // Invalidate pending results and curves computed at the old temperature.
+                if (info->get().prefit) { info->get().prefit->parameters.clear(); info->get().prefit->status = "queued"; }
+                info->get().fit.reset(); info->get().monteCarlo.reset();
+                document->get().prefitCurves.erase(id); document->get().fitCurves.erase(id);
+                document->get().monteCarloResults.erase(id);
+                ++document->get().prefitGenerations[id]; ++document->get().fitGenerations[id];
+                ++document->get().monteCarloGenerations[id];
+                changed = true;
+            }
+        if (changed) bumpRevisionLocked(document->get());
+        return changed;
+    }
 	bool JFMWorkspaceStore::SetCharacteristicMetadata(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string key, std::string value)
 	{
-		if (key.empty())
+		if (key.empty() || key == "plot_color")
 			return false;
 		std::scoped_lock lock(m_Mutex);
 		auto document = findDocumentLocked(handle);
@@ -1452,10 +1496,7 @@ namespace SST::Prototypes::JFM
 		JFMMonteCarloState &state = info->get().monteCarlo.emplace(info->get().monteCarlo.value_or(JFMMonteCarloState{}));
 		state.modelId = info->get().fit->modelId;
 		state.status = "running";
-        state.acceptedCount = 0;
-        state.convergedCount = 0;
 		state.warnings.clear();
-		document->get().monteCarloResults.erase(ref.characteristic);
 		return ++document->get().monteCarloGenerations[ref.characteristic];
 	}
 
@@ -1495,7 +1536,7 @@ namespace SST::Prototypes::JFM
 		return true;
 	}
 
-	bool JFMWorkspaceStore::FailMonteCarlo(JFMCharacteristicRef ref, std::uint64_t generation, std::string error)
+	bool JFMWorkspaceStore::FailMonteCarlo(JFMCharacteristicRef ref, std::uint64_t generation, std::string error, bool cancelled)
 	{
 		std::scoped_lock lock(m_Mutex);
 		auto document = findDocumentLocked(ref.project);
@@ -1505,15 +1546,29 @@ namespace SST::Prototypes::JFM
 		if (current == document->get().monteCarloGenerations.end() || current->second != generation)
 			return false;
 		auto info = findInfoLocked(document->get(), ref.characteristic);
-		if (!info)
+		if (!info || !info->get().monteCarlo || info->get().monteCarlo->status != "running")
 			return false;
 		JFMMonteCarloState &state = info->get().monteCarlo.emplace(info->get().monteCarlo.value_or(JFMMonteCarloState{}));
-		state.status = "failed";
+		state.status = cancelled ? "cancelled" : "failed";
 		state.warnings = {std::move(error)};
-		document->get().monteCarloResults.erase(ref.characteristic);
+		document->get().status = "Monte Carlo " + state.status + ": " + state.warnings.front();
 		bumpRevisionLocked(document->get());
 		return true;
 	}
+
+    bool JFMWorkspaceStore::FinishMonteCarloSave(JFMCharacteristicRef ref, std::uint64_t generation, Path path, std::string status, std::string error) {
+        std::scoped_lock lock(m_Mutex);
+        auto document=findDocumentLocked(ref.project);
+        if (!document || document->get().monteCarloGenerations[ref.characteristic]!=generation) return false;
+        auto info=findInfoLocked(document->get(),ref.characteristic);
+        if (!info || !info->get().monteCarlo) return false;
+        auto& state=*info->get().monteCarlo;
+        state.sampleSaveStatus=std::move(status); state.sampleSaveError=std::move(error);
+        if (state.sampleSaveStatus=="saved") state.outputPath=std::move(path);
+        document->get().status="MC samples " + state.sampleSaveStatus + (state.sampleSaveError.empty() ? "" : ": " + state.sampleSaveError);
+        bumpRevisionLocked(document->get());
+        return true;
+    }
 
 	bool JFMWorkspaceStore::ClearMonteCarloResults(ProjectHandle handle, const std::vector<CharacteristicId> &ids)
 	{
@@ -1853,6 +1908,12 @@ namespace SST::Prototypes::JFM
 		if (!document)
 			return;
 		document->get().MarkSaved(std::move(path), revision == 0 ? document->get().revision : revision);
+	}
+
+	void JFMWorkspaceStore::MarkProjectUnsaved(ProjectHandle handle)
+	{
+		std::scoped_lock lock(m_Mutex);
+		if (auto document = findDocumentLocked(handle)) document->get().savedRevision = 0;
 	}
 
 	void JFMWorkspaceStore::SetStatusMessage(std::string message)
@@ -2222,3 +2283,72 @@ namespace SST::Prototypes::JFM
 		return value == info.metadata.end() || value->second.empty() ? std::nullopt : std::optional<std::string>{value->second};
 	}
 } // namespace SST::Prototypes::JFM
+
+namespace SST::Prototypes::JFM {
+void JFMWorkspaceStore::RememberAnalysisSettings(JFMCharacteristicRef ref,JFMFitMonteCarloSettings settings,bool monteCarlo,bool tunedStart) {
+    std::scoped_lock lock(m_Mutex);
+    auto document=findDocumentLocked(ref.project);
+    if (!document) return;
+    auto info=findInfoLocked(document->get(),ref.characteristic);
+    if (info) {
+        if (monteCarlo) info->get().lastMonteCarloSettings=std::move(settings);
+        else { info->get().lastFitSettings=std::move(settings); info->get().lastFitUsedTunedStart=tunedStart; }
+    }
+}
+}
+
+namespace SST::Prototypes::JFM {
+bool JFMWorkspaceStore::AddCampaign(ProjectHandle handle,Ref<const JFMCampaign> campaign) {
+    std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);
+    if(!document || !campaign) return false;
+    auto& d=document->get();
+    if(std::any_of(d.project.campaigns.begin(),d.project.campaigns.end(),[&](const auto& c){return c->definition.id==campaign->definition.id;})) return false;
+    d.project.campaigns.push_back(std::move(campaign));bumpRevisionLocked(d);return true;
+}
+bool JFMWorkspaceStore::AppendAnalysisRun(ProjectHandle handle,Ref<const JFMRunRecord> run) {
+    std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);
+    if(!document || !run || !run->input) return false;
+    auto& d=document->get();
+    if(std::any_of(d.project.analysisRuns.begin(),d.project.analysisRuns.end(),[&](const auto& r){return r->id==run->id;})) return false;
+    d.project.analysisRuns.push_back(std::move(run));bumpRevisionLocked(d);return true;
+}
+Ref<const JFMRunRecord> JFMWorkspaceStore::FindAnalysisRun(ProjectHandle handle,const std::string& id) const {
+    std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);if(!document)return {};
+    for(const auto& run:document->get().project.analysisRuns)if(run->id==id)return run;
+    return {};
+}
+bool JFMWorkspaceStore::BeginAnalysisRun(ProjectHandle handle,const std::string& id,std::uint64_t generation) {
+    std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);if(!document)return false;
+    for(auto& run:document->get().project.analysisRuns)if(run->id==id) {
+        if(run->status!=JFMRunStatus::Queued || run->executionGeneration!=generation)return false;
+        auto next=CreateRef<JFMRunRecord>(*run);next->status=JFMRunStatus::Prefitting;
+        run=std::move(next);bumpRevisionLocked(document->get());return true;
+    }
+    return false;
+}
+bool JFMWorkspaceStore::ResumeAnalysisRun(ProjectHandle handle,const std::string& id) {
+    std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);if(!document)return false;
+    for(auto& run:document->get().project.analysisRuns)if(run->id==id) {
+        if(run->status!=JFMRunStatus::Interrupted && run->status!=JFMRunStatus::Cancelled && run->status!=JFMRunStatus::Failed)return false;
+        auto next=CreateRef<JFMRunRecord>(*run);next->status=JFMRunStatus::Queued;next->cancelRequested=false;
+        next->finishedUtc.clear();next->error.clear();next->running=0;++next->executionGeneration;run=std::move(next);bumpRevisionLocked(document->get());return true;
+    }
+    return false;
+}
+bool JFMWorkspaceStore::PurgeCampaignCache(ProjectHandle handle,const std::string& id) {
+    std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);if(!document)return false;
+    for(auto& campaign:document->get().project.campaigns)if(campaign->definition.id==id) {
+        auto next=CreateRef<JFMCampaign>(*campaign);++next->definition.cacheGeneration;
+        campaign=std::move(next);bumpRevisionLocked(document->get());return true;
+    }
+    return false;
+}
+bool JFMWorkspaceStore::UpdateAnalysisRun(ProjectHandle handle,const std::string& id,const std::function<void(JFMRunRecord&)>& update) {
+    std::scoped_lock lock(m_Mutex);auto document=findDocumentLocked(handle);if(!document)return false;
+    for(auto& run:document->get().project.analysisRuns)if(run->id==id) {
+        if(run->status>=JFMRunStatus::Completed)return false;
+        auto next=CreateRef<JFMRunRecord>(*run);update(*next);run=std::move(next);bumpRevisionLocked(document->get());return true;
+    }
+    return false;
+}
+}

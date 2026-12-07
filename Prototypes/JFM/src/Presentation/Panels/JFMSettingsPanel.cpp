@@ -14,7 +14,7 @@
 namespace SST::Prototypes::JFM
 {
 	JFMSettingsPanel::JFMSettingsPanel(Ref<JFMUserSettingsStore> settings)
-		: EditorWindow("jfm.settings", "JFM Settings", false, {.duplicable = true}), m_Settings(std::move(settings))
+		: EditorWindow("jfm.settings", "JFM Settings", false, {.duplicable = true, .kind = PanelKind::Tool, .home = DockZone::Bottom}), m_Settings(std::move(settings))
 	{
 	}
 
@@ -28,7 +28,9 @@ namespace SST::Prototypes::JFM
 		if (m_Settings == nullptr)
 			return;
 
-		const JFMUserSettings settings = m_Settings->GetSnapshot();
+		const auto loadError=m_Settings->GetLoadError();
+        if(!loadError.empty()) ImGui::TextWrapped("%s",loadError.c_str());
+        const JFMUserSettings settings = m_Settings->GetSnapshot();
 		ImGui::SeparatorText("JFM Paths");
 		renderPathRow("Import directory", settings.defaultImportDirectory, &JFMUserSettingsStore::SetDefaultImportDirectory);
 		renderPathRow("Projects directory", settings.defaultProjectsDirectory, &JFMUserSettingsStore::SetDefaultProjectsDirectory);
@@ -68,13 +70,13 @@ namespace SST::Prototypes::JFM
 			m_PlotDraftInitialized = true;
 		}
 		bool changed = false;
-		changed |= ImGui::Checkbox("Semi-log by default", &m_DefaultPlotSemiLog);
-		changed |= ImGui::Checkbox("Auto fit by default", &m_DefaultPlotAutoFit);
-		changed |= ImGui::Checkbox("Show legend by default", &m_DefaultPlotShowLegend);
-		ImGui::SliderFloat("Default scroll out", &m_DefaultPlotFitPadding, 0.0f, 0.5f, "%.2f");
+		changed |= sst::ui::widgets::Checkbox("Semi-log by default", &m_DefaultPlotSemiLog);
+		changed |= sst::ui::widgets::Checkbox("Auto fit by default", &m_DefaultPlotAutoFit);
+		changed |= sst::ui::widgets::Checkbox("Show legend by default", &m_DefaultPlotShowLegend);
+		sst::ui::widgets::SliderFloat("Default scroll out", &m_DefaultPlotFitPadding, 0.0f, 0.5f, "%.2f");
 		const bool fitPaddingCommitted = ImGui::IsItemDeactivatedAfterEdit();
 		bool autoPlot = settings.autoPlotAfterImport;
-		if (ImGui::Checkbox("Plot after import by default", &autoPlot))
+		if (sst::ui::widgets::Checkbox("Plot after import by default", &autoPlot))
 			m_Settings->SetAutoPlotAfterImport(autoPlot);
 		if (changed)
 			m_Settings->SetPlotDefaults(m_DefaultPlotSemiLog, m_DefaultPlotAutoFit, m_DefaultPlotShowLegend, m_DefaultPlotFitPadding);
@@ -83,14 +85,17 @@ namespace SST::Prototypes::JFM
 
 		ImGui::SeparatorText("Prefit curves");
 		bool prefitChanged = false;
-		prefitChanged |= ImGui::Checkbox("Show prefit curves", &m_ShowPrefitCurves);
-		prefitChanged |= ImGui::Checkbox("Show only in fit range", &m_PrefitCurvesFitRangeOnly);
-		prefitChanged |= ImGui::ColorEdit4("Prefit curve color", m_PrefitCurveColor.data(), ImGuiColorEditFlags_NoInputs);
-		ImGui::SliderFloat("Prefit curve thickness", &m_PrefitCurveLineWeight, 0.5f, 8.0f, "%.1f");
+		prefitChanged |= sst::ui::widgets::Checkbox("Show prefit curves", &m_ShowPrefitCurves);
+		prefitChanged |= sst::ui::widgets::Checkbox("Show only in fit range", &m_PrefitCurvesFitRangeOnly);
+		if (sst::ui::widgets::BeginLabelledRow("Prefit curve color"))
+			(void)ImGui::ColorEdit4("##prefit_color", m_PrefitCurveColor.data(), ImGuiColorEditFlags_NoInputs);
+		const bool prefitColorCommitted = ImGui::IsItemDeactivatedAfterEdit();
+		sst::ui::widgets::EndLabelledRow();
+		sst::ui::widgets::SliderFloat("Prefit curve thickness", &m_PrefitCurveLineWeight, 0.5f, 8.0f, "%.1f");
 		const bool prefitWeightCommitted = ImGui::IsItemDeactivatedAfterEdit();
-		ImGui::SliderFloat("Hovered curve thickness", &m_HoveredCurveLineWeight, 0.5f, 10.0f, "%.1f");
+		sst::ui::widgets::SliderFloat("Hovered curve thickness", &m_HoveredCurveLineWeight, 0.5f, 10.0f, "%.1f");
 		const bool hoverWeightCommitted = ImGui::IsItemDeactivatedAfterEdit();
-		if (prefitChanged || prefitWeightCommitted || hoverWeightCommitted)
+		if (prefitChanged || prefitColorCommitted || prefitWeightCommitted || hoverWeightCommitted)
 			m_Settings->SetPrefitCurveDefaults(m_ShowPrefitCurves, m_PrefitCurveColor, m_PrefitCurveLineWeight, m_PrefitCurvesFitRangeOnly, m_HoveredCurveLineWeight);
 	}
 
@@ -121,7 +126,7 @@ namespace SST::Prototypes::JFM
 		ImGui::SeparatorText("JFM Color Presets");
 		std::vector<JFMColorPreset> presets = settings.colorPresets;
 		const char *defaultName = settings.defaultColorPresetName.empty() ? "<none>" : settings.defaultColorPresetName.c_str();
-		if (ImGui::BeginCombo("Default preset", defaultName))
+		if (sst::ui::widgets::BeginCombo("Default preset", defaultName))
 		{
 			for (const JFMColorPreset &preset : presets)
 			{
@@ -132,7 +137,7 @@ namespace SST::Prototypes::JFM
 				if (ImGui::Selectable(preset.name.c_str(), preset.name == settings.defaultColorPresetName))
 					m_Settings->SetDefaultColorPreset(preset.name);
 			}
-			ImGui::EndCombo();
+			sst::ui::widgets::EndCombo();
 		}
 		for (std::size_t index = 0; index < presets.size();)
 		{
@@ -157,10 +162,13 @@ namespace SST::Prototypes::JFM
 		ImGui::Separator();
 		if (m_NewPresetName[0] == '\0')
 			std::snprintf(m_NewPresetName.data(), m_NewPresetName.size(), "%s", "Custom");
-		ImGui::InputText("Preset name", m_NewPresetName.data(), m_NewPresetName.size());
-		ImGui::ColorEdit4("Start color", m_NewPresetStart.data(), ImGuiColorEditFlags_NoInputs);
-		ImGui::SameLine();
-		ImGui::ColorEdit4("End color", m_NewPresetEnd.data(), ImGuiColorEditFlags_NoInputs);
+		sst::ui::widgets::Text("Preset name", m_NewPresetName.data(), m_NewPresetName.size());
+		if (sst::ui::widgets::BeginLabelledRow("Start color"))
+            ImGui::ColorEdit4("##start_color", m_NewPresetStart.data(), ImGuiColorEditFlags_NoInputs);
+        sst::ui::widgets::EndLabelledRow();
+        if (sst::ui::widgets::BeginLabelledRow("End color"))
+            ImGui::ColorEdit4("##end_color", m_NewPresetEnd.data(), ImGuiColorEditFlags_NoInputs);
+        sst::ui::widgets::EndLabelledRow();
 		if (ImGui::Button("Add preset"))
 		{
 			JFMColorPreset preset;

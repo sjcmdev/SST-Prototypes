@@ -21,6 +21,9 @@ public:
         layout.height = view == View::Plot ? 430.0f : 630.0f;
         ApplyState(layout);
     }
+#ifdef SST_GUI_TESTS
+    CapLabWorkflow* WorkflowForTesting() const { return state; }
+#endif
     bool IsDirty() const override { return view == View::Project && state->IsDirty(); }
     void RenderContent() override;
     void RenderAnalysis();
@@ -28,6 +31,12 @@ public:
     void RenderIS();
     void RenderWalter();
 private:
+    void RenderCV(const AnalysisMeasurementData& measurement);
+    AnalysisSettings cvUI;
+    std::uint64_t cvUIProject=0;
+    int cvBranch=-1;
+    bool cvPreviewPending=false;
+    char cvOverrideReason[256]="";
     void RenderImport();
     void RenderTree();
     void RenderPlot();
@@ -43,7 +52,7 @@ private:
     int asMapView=0, asMapGrid=0, asMapPoints=101;
     double asMapMinHz=100, asMapMaxHz=1e6;
     std::string compareFilter;
-    void RenderISTabs(Project& project, const Json& analysis, sst::ui::plot::PlotViewState& viewState);
+    void RenderISTabs(Project& project, const AnalysisRecord& analysis, sst::ui::plot::PlotViewState& viewState);
     std::uint64_t shownProject = 0;
     View view;
     std::map<pl::Id, double> areaDraft;
@@ -53,9 +62,11 @@ private:
     pl::Id detailsSample=0, moveTarget=0;
     std::string sampleName, sampleMaterial, sampleNotes;
     std::map<std::string,Json> previousPreviewOptions;
-    std::string savedFormat;
+    std::string savedFormat,selectedImportProfile,profileMessage;
+    std::map<std::string,pl::ImportRecipe> importProfiles;
     char formatName[129]="", sampleRule[256]="", treatmentRule[256]="", temperatureRule[256]="", frequencyRule[256]="", biasRule[256]="";
-    char variableRules[2048]="[]", variableDelimiter[32]="_";
+    std::vector<ImportVariableRule> customVariables;
+    char variableDelimiter[32]="_";
     bool useMetadataCandidates=false;
     std::set<std::string> previewPending;
     sst::ui::plot::PlotViewState fitView, bodePhaseView;

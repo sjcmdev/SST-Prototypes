@@ -17,6 +17,8 @@
 #include "Events/JFMEvents.hpp"
 #include "Presentation/Panels/IPanel.hpp"
 #include "Workspace/JFMWorkspaceStore.hpp"
+#include "Presentation/JFMPlotDocument.hpp"
+#include "sst/plotlab/host/NativeGraph.hpp"
 
 namespace SST
 {
@@ -32,6 +34,8 @@ namespace SST::Prototypes::JFM
 	struct ImportFailed;
 	struct JFMImportPreviewItem;
 	struct JFMImportPreviewPayload;
+    struct JFMReimportPlan;
+    class JFMReimportJob;
 
 	struct JFMImportDialogRequest
 	{
@@ -41,12 +45,13 @@ namespace SST::Prototypes::JFM
 		ProjectHandle project = InvalidProjectHandle;
 		std::string targetGroupId;
 		JFMImportPlacement placement = JFMImportPlacement::NewSeries;
+        std::vector<CharacteristicId> reimportIds;
 	};
 
 	class JFMImportDialogState
 	{
 	public:
-		void Open(JFMImportDialogRequest request);
+		void Open(JFMImportDialogRequest request) { std::scoped_lock lock(m_Mutex); m_Request=std::move(request); }
 		[[nodiscard]] std::optional<JFMImportDialogRequest> ConsumeOpenRequest();
 
 	private:
@@ -69,6 +74,9 @@ namespace SST::Prototypes::JFM
 		void Render() override;
 
 	private:
+#ifdef SST_GUI_TESTS
+        friend struct JFMPlotSessionTestAccess;
+#endif
         HostedWindows m_Windows;
 		struct VariableRuleDraft
 		{
@@ -88,6 +96,8 @@ namespace SST::Prototypes::JFM
 		};
 
 		void loadRequest(JFMImportDialogRequest request);
+        void requestReimport();
+        void renderReimport();
 		void requestPreview();
 		void handleImportCompleted(const ImportCompleted &event);
 		void handleImportFailed(const ImportFailed &event);
@@ -102,6 +112,7 @@ namespace SST::Prototypes::JFM
 		void renderCustomVariables();
 		void renderVariablePreviewTable() const;
 		void renderPreviewPlot(const char *plotId, float plotHeight) const;
+        void bindPublicationExport(const char*, NativeSnapshotSource) const;
 		void renderPreviewWindow();
 		void renderAnalysisTab(bool fitMode);
 		void renderAnalysisTree(const JFMProject &project);
@@ -123,20 +134,26 @@ namespace SST::Prototypes::JFM
 		[[nodiscard]] Path selectedPreviewPath() const;
 		[[nodiscard]] std::vector<Path> selectedPreviewPaths() const;
 		[[nodiscard]] const JFMImportPreviewItem *previewItem(const Path &path) const;
-		[[nodiscard]] std::string previewOptionsKey() const;
 
 	private:
 		Ref<EventBus> m_EventBus;
 		Ref<JFMWorkspaceStore> m_Store;
 		Ref<JFMImportDialogState> m_State;
+        Ref<JFMPlotDocument> m_ExportDocument = CreateRef<JFMPlotDocument>();
+        mutable std::map<std::string, NativeGraphState> m_ExportViews;
 		Ref<JFMUserSettingsStore> m_Settings;
 		WeakRef<CommandRegistry> m_CommandRegistry;
 		WeakRef<UndoStack> m_UndoStack;
 		JFMImportDialogRequest m_Request;
+        Ref<JFMReimportJob> m_ReimportJob;
+        Ref<const JFMReimportPlan> m_ReimportPlan;
+        bool m_ReimportOpen=false,m_ReimportReplaceLocal=false,m_ReimportAcceptGrid=false;
+        std::string m_ReimportError;
 		bool m_Open = false;
 		bool m_PreviewOpen = false;
 		bool m_PlotAfterImport = true;
 		bool m_ImportSubmitted = false;
+        bool m_StagingFailed = false;
 		bool m_SelectImportTab = false;
 		bool m_SelectAnalysisTab = false;
 		bool m_SelectFitTab = false;
@@ -162,16 +179,21 @@ namespace SST::Prototypes::JFM
 		bool m_RangeInitialized = false;
 		bool m_RangeUndoGroupOpen = false;
 		sst::ui::plot::RangeSelectorState m_RangeInteraction;
+		std::optional<sst::plotlab::ImportRecipe> m_MeasurementProfile;
+        std::map<std::string,sst::plotlab::ImportRecipe> m_ImportProfiles;
+        std::string m_SelectedImportProfile,m_ProfileMessage;
 		int m_Parser = 0;
 		int m_DecimalSeparator = 0;
 		int m_TemperatureExtraction = 0;
+        int m_SeriesLayout = 0; bool m_SplitForwardReverse = true;
+        std::unordered_map<std::string,double> m_SeriesTemperaturesK;
 		int m_PreviewFileIndex = 0;
 		int m_PreviewScale = 0;
 		int m_PreviewFolderIndex = 0;
 		PreviewGeneration m_PreviewGeneration;
 		bool m_PreviewLoading = false;
 		std::string m_PreviewError;
-		std::string m_LastPreviewOptionsKey;
+		std::optional<JFMImportOptions> m_LastPreviewOptions;
 		Ref<const JFMImportPreviewPayload> m_PreviewPayload;
 		std::vector<ImportCompleted> m_StagedImportBatches;
 		std::vector<StagedSeries> m_StagedSeries;

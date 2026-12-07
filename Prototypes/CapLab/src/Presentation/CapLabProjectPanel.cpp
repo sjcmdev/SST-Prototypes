@@ -1,11 +1,31 @@
-﻿#include "Core/dspch.hpp"
+#include "Core/dspch.hpp"
 #include "Presentation/CapLabPrototypePanel.hpp"
 #include "Presentation/SelectionLabel.hpp"
 #include "Domain/CapLabProjectTree.hpp"
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <imgui.h>
 #include <tuple>
+#include <spdlog/fmt/fmt.h>
 namespace SST::Prototypes::CapLab {
+namespace {
+std::string MetadataText(const ImportExtensionValue& field, bool quoted=false) {
+    return std::visit([&](const auto& value)->std::string {
+        using T=std::decay_t<decltype(value)>;
+        if constexpr(std::is_same_v<T,std::monostate>)return "null";
+        else if constexpr(std::is_same_v<T,std::string>)return quoted?fmt::format("{:?}",value):value;
+        else if constexpr(std::is_same_v<T,ImportExtensionValue::Array> || std::is_same_v<T,ImportExtensionValue::Object>) {
+            std::string text;
+            for(const auto& item:value) {
+                if(!text.empty())text+=',';
+                if constexpr(std::is_same_v<T,ImportExtensionValue::Array>)text+=MetadataText(item,true);
+                else text+=fmt::format("{:?}:",item.first)+MetadataText(item.second,true);
+            }
+            if constexpr(std::is_same_v<T,ImportExtensionValue::Array>)return '['+text+']';
+            else return '{'+text+'}';
+        } else return fmt::format("{}",value);
+    },field.value);
+}
+}
 void CapLabPrototypePanel::SelectObject(const char *kind, pl::Id id) {
     CommandContext c; c.Set("edit",Json{{"kind",kind},{"id",id}});
     (void)commands->Execute(CommandID{"caplab.select"},std::move(c));
@@ -68,11 +88,11 @@ void CapLabPrototypePanel::RenderTree() {
                     using Group=std::tuple<std::string,double,double,double>;
                     std::map<Group,std::vector<pl::Id>> groups;
                     auto group=[&](pl::Id id) {
-                        const auto m=AnalysisMeasurement(p,id);
-                        auto value=[&](const char *key) {return m.contains(key) && m.at(key).is_number() ? m.at(key).get<double>() : -std::numeric_limits<double>::infinity();};
-                        groups[{m.at("kind").get<std::string>(),value("temperature_K"),value("frequency_Hz"),value("bias_V")}].push_back(id);
+                        const auto m=AnalysisMeasurement(p,id,false);
+                        const auto missing=-std::numeric_limits<double>::infinity();
+                        groups[{m.metadata.kind,m.metadata.temperature_K.value_or(missing),m.metadata.frequency_Hz.value_or(missing),m.metadata.bias_V.value_or(missing)}].push_back(id);
                     };
-                    for (const auto &m:p.measurements) if (m.at("sample_id")==sample.id) group(m.at("id"));
+                    for (const auto &m:p.measurements) if (m.sample_id==sample.id) group(m.id);
                     for (const auto &m:p.sweeps) if (m.sample_id==sample.id) group(m.id);
                     for (const auto &[key,ids]:groups) {
                         const auto &[kind,t,f,bias]=key;
@@ -88,15 +108,17 @@ void CapLabPrototypePanel::RenderTree() {
                     }
                     ImGui::TreePop();
                 }
-                for (const auto &[label,kind,items]:{std::tuple{"Defects","defect",&p.defects},{"Analyses","analysis",&p.analyses},{"Circuits","circuit",&p.circuits}}) {
-                    if (ImGui::TreeNode(label)) {
-                        for (const auto &v:*items) if ((items==&p.analyses ? AnalysisSample(v) : v.at("sample_id").get<pl::Id>())==sample.id) {
-                            const auto id=v.at("id").get<pl::Id>();
-                            item(kind,id,items==&p.analyses ? v.at("type").get<std::string>()+" / "+v.at("status").get<std::string>()+" ["+std::to_string(id)+"]" : v.at("name").get<std::string>(),
-                                id==doc.selectedDefect || id==doc.selectedAnalysis || id==doc.selectedCircuit);
-                        }
-                        ImGui::TreePop();
-                    }
+                if(ImGui::TreeNode("Defects")) {
+                    for(const auto& v:p.defects)if(v.sample_id==sample.id){const auto id=v.id;item("defect",id,v.name,id==doc.selectedDefect);}
+                    ImGui::TreePop();
+                }
+                if(ImGui::TreeNode("Analyses")) {
+                    for(const auto& v:p.analyses)if(AnalysisSample(v)==sample.id)item("analysis",v.id,v.type+" / "+v.status+" ["+std::to_string(v.id)+"]",v.id==doc.selectedAnalysis);
+                    ImGui::TreePop();
+                }
+                if(ImGui::TreeNode("Circuits")) {
+                    for(const auto& c:p.circuits)if(c.sample_id==sample.id)item("circuit",c.id,c.name,c.id==doc.selectedCircuit);
+                    ImGui::TreePop();
                 }
                 ImGui::TreePop();
             }
@@ -109,8 +131,7 @@ void CapLabPrototypePanel::RenderTree() {
         const auto &sample=FindSample(p,doc.selectedSample);
         auto metadataText=[&](const char *key) {
             if (!sample.metadata.contains(key)) return std::string{};
-            const auto &value=sample.metadata.at(key);
-            return value.is_string() ? value.get<std::string>() : value.dump();
+            return MetadataText(sample.metadata.at(key));
         };
         if (detailsSample!=sample.id) {detailsSample=sample.id; sampleName=sample.name; sampleMaterial=metadataText("material"); sampleNotes=metadataText("notes");}
         auto textEdit=[&](const char *label,std::string &value,const char *key,const std::string &saved) {
@@ -128,9 +149,9 @@ void CapLabPrototypePanel::RenderTree() {
         if (!sample.area_m2) ImGui::TextDisabled("Area unknown");
         if (doc.selectedMeasurement) {
             const auto m=AnalysisMeasurement(p,doc.selectedMeasurement);
-            ImGui::TextWrapped("%s; %zu rows",SelectionLabel(p,doc.selectedMeasurement).c_str(),m.at("row_ids").size());
+            ImGui::TextWrapped("%s; %zu rows",SelectionLabel(p,doc.selectedMeasurement).c_str(),m.rowIds->size());
             ImGui::BeginDisabled(state->activeJob!=0);
-            const std::string kind=m.at("kind");
+            const std::string kind=m.metadata.kind;
             const auto types=kind=="DLCPProfile" ? std::vector<const char*>{"C-V","Mott-Schottky","N_CV(W)","N_DLCP(W)"} :
                 kind=="CV-derived" ? std::vector<const char*>{"C-V","Mott-Schottky","N_CV(W)"} :
                 kind=="CVSweep" ? std::vector<const char*>{"C-V","Mott-Schottky"} :
@@ -157,9 +178,9 @@ void CapLabPrototypePanel::RenderTree() {
         }
         if (ImGui::Button("Merge all measurements")) edit={{"action","merge_samples"},{"sample_id",sample.id},{"target_sample_id",moveTarget}};
         ImGui::EndDisabled();
-        for (const auto &a:p.analyses) if (a.at("id")==doc.selectedAnalysis) {
-            ImGui::TextWrapped("Accepted result: %s",a.at("status").get<std::string>().c_str());
-            if (ImGui::TreeNode("Result / provenance")) {ImGui::TextWrapped("%s",a.dump(2).c_str()); ImGui::TreePop();}
+        for (const auto &a:p.analyses) if (a.id==doc.selectedAnalysis) {
+            ImGui::TextWrapped("Accepted result: %s",a.status.c_str());
+            if (ImGui::TreeNode("Result / provenance")) {ImGui::TextWrapped("%s",RecordFieldJson(a).dump(2).c_str()); ImGui::TreePop();}
         }
     } else {detailsSample=0; ImGui::TextWrapped("Select a sample, measurement or result. Ctrl+click selects measurements to move together.");}
     if (!edit.is_null()) {

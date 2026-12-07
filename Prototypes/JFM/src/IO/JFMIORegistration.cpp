@@ -1,8 +1,10 @@
 #include "Core/dspch.hpp"
+#include "IO/JFMRefresh.hpp"
 
 #include "IO/JFMIORegistration.hpp"
 
 #include "App/JFMCommands.hpp"
+#include "Analysis/JFMFitEngine.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Core/JobSystem/JobEvents.hpp"
 #include "Core/Logging/Logger.hpp"
@@ -12,6 +14,7 @@
 #include "IO/IOLayer.hpp"
 #include "IO/JFMExportRawTsvJob.hpp"
 #include "IO/JFMFitJobs.hpp"
+#include "IO/JFMCampaignJobs.hpp"
 #include "IO/JFMImportJob.hpp"
 #include "IO/JFMImportPreviewJob.hpp"
 #include "IO/JFMProjectJobs.hpp"
@@ -145,6 +148,8 @@ namespace SST::Prototypes::JFM
 		if (event.operation != state->importOperation || event.project != state->importProject)
 			return;
 
+        if (!event.warnings.empty()) NotifyFailure(state, NotificationCategory::Import, "JFM import needs attention",
+            event.warnings.front() + " See Import Status for every curve.");
 		state->importWarnings.insert(state->importWarnings.end(), event.warnings.begin(), event.warnings.end());
 		state->importBatches.push_back(event);
 		if (!event.finalBatch)
@@ -292,7 +297,7 @@ namespace SST::Prototypes::JFM
 				continue;
 			auto characteristic = state->store->FindCharacteristicRecord(ref);
 			if (characteristic)
-				items.push_back(JFMFitWorkItem{ref, generation, std::move(*characteristic), settings, event.useTunedStart});
+				{ state->store->RememberAnalysisSettings(ref,settings,false,event.useTunedStart); items.push_back(JFMFitWorkItem{ref, generation, std::move(*characteristic), settings, event.useTunedStart}); }
 		}
 		if (!prefitIds.empty())
 			state->eventBus->Queue(PrefitRequested{event.project, std::move(prefitIds)});
@@ -327,6 +332,19 @@ namespace SST::Prototypes::JFM
 		const JFMFitMonteCarloSettings settings = state->settings != nullptr
 			? state->settings->GetSnapshot().fitMonteCarlo
 			: JFMFitMonteCarloSettings{};
+		for (CharacteristicId id : ids)
+		{
+			const auto prefit = state->store->GetPrefitState({event.project, id});
+			const auto fit = state->store->GetFitState({event.project, id});
+			const int limit = JFMMonteCarloSampleLimit(fit ? fit->modelId : prefit ? prefit->modelId : "SD-RsRsh");
+			if (settings.monteCarloSamples < 1 || settings.monteCarloSamples > limit)
+			{
+				const std::string message = "Monte Carlo not started: sample count must be 1 to " + std::to_string(limit) + " (64 MiB memory budget).";
+				state->store->SetStatusMessage(event.project, message);
+				NotifyFailure(state, NotificationCategory::Import, "Monte Carlo rejected", message);
+				return;
+			}
+		}
 		Path outputRoot = state->settings != nullptr ? state->settings->GetDefaultProjectsDirectory() : Path{};
 		if (outputRoot.Empty())
 			outputRoot = Path{FileSystem::CurrentPath()};
@@ -347,7 +365,7 @@ namespace SST::Prototypes::JFM
 				continue;
 			auto characteristic = state->store->FindCharacteristicRecord(ref);
 			if (characteristic)
-				items.push_back(JFMMonteCarloWorkItem{ref, generation, std::move(*characteristic), *prefit, *fit, settings, outputRoot});
+				{ state->store->RememberAnalysisSettings(ref,settings,true); items.push_back(JFMMonteCarloWorkItem{ref, generation, std::move(*characteristic), *prefit, *fit, settings, outputRoot}); }
 		}
 		if (!fitIds.empty())
 			state->eventBus->Queue(FitRequested{event.project, std::move(fitIds)});
@@ -364,8 +382,8 @@ namespace SST::Prototypes::JFM
 
 	void HandleMonteCarloFailed(const Ref<JFMIOState> &state, const MonteCarloFailed &event)
 	{
-		if (state->store != nullptr && state->store->FailMonteCarlo(event.ref, event.generation, event.error))
-			DS_LOG_WARN("JFM Monte Carlo failed [{}:{}]: {}", event.ref.project, event.ref.characteristic, event.error);
+		if (state->store != nullptr && state->store->FailMonteCarlo(event.ref, event.generation, event.error, event.cancelled))
+			DS_LOG_WARN("JFM Monte Carlo {} [{}:{}]: {}", event.cancelled ? "cancelled" : "failed", event.ref.project, event.ref.characteristic, event.error);
 	}
 
 	void HandlePrefitFailed(const Ref<JFMIOState> &state, const PrefitFailed &event)
@@ -384,6 +402,17 @@ namespace SST::Prototypes::JFM
 		ioLayer.RegisterHandler<FitFailed>(std::bind_front(&HandleFitFailed, state));
 		ioLayer.RegisterHandler<MonteCarloRequested>(std::bind_front(&HandleMonteCarloRequested, state));
 		ioLayer.RegisterHandler<MonteCarloCompleted>(std::bind_front(&HandleMonteCarloCompleted, state));
+        ioLayer.RegisterHandler<ExportMonteCarloTsvRequested>([state](const auto& event) {
+            const auto result=state->store->GetMonteCarloResult(event.ref);
+            const auto mc=state->store->GetMonteCarloState(event.ref);
+            if (result) state->eventBus->Queue(JobSubmitRequested{
+                CreateRef<JFMMonteCarloSaveJob>(state->eventBus,event.ref,0,event.directory,result,true,mc ? mc->noisePercent : 0.),
+                JobPriority::Low,"jfm.mc.export"});
+        });
+        ioLayer.RegisterHandler<MonteCarloSamplesSaved>([state](const auto& event) {
+            if (state->store) (void)state->store->FinishMonteCarloSave(event.ref,event.generation,event.path,event.status,event.error);
+            if (!event.error.empty()) NotifyFailure(state, NotificationCategory::Export, "MC samples not saved", event.error);
+        });
 		ioLayer.RegisterHandler<MonteCarloFailed>(std::bind_front(&HandleMonteCarloFailed, state));
 	}
 
@@ -493,7 +522,7 @@ namespace SST::Prototypes::JFM
 		if (state->store != nullptr)
 			state->store->SetStatusMessage(project, "Saving project: " + event.path.Utf8());
 
-		auto job = CreateRef<SaveProjectJob>(state->eventBus, event.path, event.snapshot, project, operation, event.revision);
+		auto job = CreateRef<SaveProjectJob>(state->eventBus, event.path, event.snapshot, project, operation, event.revision, event.monteCarloResults);
 		state->eventBus->Queue(JobSubmitRequested{job, JobPriority::High, JFMIOJobSource});
 	}
 
@@ -597,10 +626,18 @@ namespace SST::Prototypes::JFM
 		ProjectHandle project = InvalidProjectHandle;
 		if (state->store != nullptr)
 		{
-			project = state->store->AttachProject(event.project, event.path);
+			            if (event.monteCarloResults.empty()) project=state->store->AttachProject(event.project,event.path);
+            else {
+                JFMProjectBundleSnapshot snapshot; snapshot.project=event.project; snapshot.monteCarloResults=event.monteCarloResults;
+                project=state->store->AttachProjectBundle(std::move(snapshot),event.path);
+            }
 			if (state->settings != nullptr)
 				state->store->EnsureDefaultScripts(state->settings->GetDefaultScriptsDirectory());
 			state->store->SetStatusMessage(project, "Project loaded; raw data materialization queued.");
+            if(auto commands=state->commandRegistry.lock()) {
+                auto resumed=ResumeInterruptedJFMCampaignRuns(*commands,state->store,project);
+                if(!resumed)state->store->SetStatusMessage(project,"Campaign resume: "+resumed.Error().technicalDetails);
+            }
 		}
 		if (state->settings != nullptr)
 			state->settings->AddRecentProject(event.path);
@@ -621,6 +658,10 @@ namespace SST::Prototypes::JFM
 			state->store->SetLastImportWarnings(project, event.warnings);
 			const std::string suffix = event.warnings.empty() ? std::string{} : " with warnings";
 			state->store->SetStatusMessage(project, "Project bundle loaded" + suffix + ".");
+            if(auto commands=state->commandRegistry.lock()) {
+                auto resumed=ResumeInterruptedJFMCampaignRuns(*commands,state->store,project);
+                if(!resumed)state->store->SetStatusMessage(project,"Campaign resume: "+resumed.Error().technicalDetails);
+            }
 		}
 		if (state->settings != nullptr)
 			state->settings->AddRecentProject(event.path);
@@ -647,6 +688,8 @@ namespace SST::Prototypes::JFM
 		if (state->store == nullptr)
 			return;
 
+        if (!event.warnings.empty()) NotifyFailure(state, NotificationCategory::Import, "JFM curve reload needs attention",
+            event.warnings.front() + " See Import Status for every curve.");
 		const std::size_t updated = state->store->UpdateCharacteristicRecords(event.project, event.characteristics);
 		state->store->SetLastImportWarnings(event.project, event.warnings);
 		if (event.warnings.empty())
@@ -686,6 +729,42 @@ namespace SST::Prototypes::JFM
 		state->pythonRoot = std::move(context.pythonRoot);
 
 		RegisterImportHandlers(ioLayer, state);
+        ioLayer.RegisterHandler<RefreshRequested>([state](const RefreshRequested& event) {
+            auto snapshot=state->store->CaptureProjectState(event.project);
+            if (!snapshot) return;
+            state->store->SetStatusMessage(event.project,"Refresh queued; previous results remain visible.");
+            state->eventBus->Queue(JobSubmitRequested{CreateRef<JFMRefreshJob>(state->eventBus,event.project,
+                std::move(*snapshot),event.ids,event.force,state->pythonRoot),JobPriority::Normal,JFMIOJobSource});
+        });
+        ioLayer.RegisterHandler<RefreshCompleted>([state](const RefreshCompleted& event) {
+            if (!event.snapshot) return;
+            if (state->store->GetProjectRevision(event.project)!=event.revision) {
+                state->store->SetStatusMessage(event.project,"Refresh discarded: project changed during analysis. Refresh again."); return;
+            }
+            if (event.refreshed || !event.warnings.empty()) if (auto commands=state->commandRegistry.lock()) {
+                CommandContext ctx;
+                ctx.Set("edit",JFMProjectEditRequest{event.project,"Refresh "+std::to_string(event.refreshed)+" characteristics",
+                    [snapshot=event.snapshot](JFMWorkspaceStore& store,ProjectHandle handle) -> Result<void> {
+                        auto next=*snapshot;
+                        if (auto current=store.CaptureProjectState(handle)) {
+                            next.selectedSeriesId=current->selectedSeriesId;
+                            next.selectedCharacteristicId=current->selectedCharacteristicId;
+                            next.selectedCharacteristicIds=current->selectedCharacteristicIds;
+                        }
+                        ++next.revision;
+                        store.RestoreProjectState(handle,std::move(next),false); return {};
+                    },{}});
+                (void)commands->Execute(CommandID{JFMApplyProjectEditCommandId},std::move(ctx));
+            }
+            state->store->SetLastImportWarnings(event.project,event.warnings);
+            for (const auto& warning:event.warnings) {
+                const StructuredError error{ErrorCategory::IO,Severity::Warning,"Refresh kept the previous characteristic",warning,
+                    "Restore the source file or its original columns, then refresh again.","JFMRefresh","jfm.refresh.source"};
+                state->eventBus->Queue(NotificationRequestedEvent{ToNotification(error)});
+                DS_LOG_WARN("{}: {}",error.code,error.technicalDetails);
+            }
+            state->store->SetStatusMessage(event.project,"Refresh: "+std::to_string(event.refreshed)+" updated, "+std::to_string(event.skipped)+" unchanged, "+std::to_string(event.warnings.size())+" warnings.");
+        });
 		RegisterPrefitHandlers(ioLayer, state);
 		RegisterExportHandlers(ioLayer, state);
 		RegisterProjectSaveHandlers(ioLayer, state);

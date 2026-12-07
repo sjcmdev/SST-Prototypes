@@ -8,12 +8,17 @@
 #include "Core/Undo/UndoStack.hpp"
 #include "Domain/CapLabImport.hpp"
 #include "Domain/CapLabAnalysis.hpp"
+#include "Domain/CapLabCV.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "IO/LabASImporter.hpp"
+#include "Storage/ImportDiff.hpp"
+#include "Storage/ImportGroups.hpp"
+#include "Storage/DataExportResult.hpp"
 #include <sst/plotlab/GraphSnapshot.hpp>
+#include "Core/Presentation/Panels/WindowWorkspace.hpp"
 namespace SST::Prototypes::CapLab
 {
-    enum class Operation { Preview, PreviewFolder, Open, OpenOrImport, Save, SaveAs, New, Close, Export, Analyze, Plot, Reimport, Relink };
+    enum class Operation { Preview, PreviewFolder, Open, OpenOrImport, Save, SaveAs, New, Close, Export, Analyze, Plot, Reimport, Relink, SuggestCV, AnalyzeCV };
     struct DocumentRequested : BusEvent { Operation operation = Operation::Preview; Path target; std::vector<Path> sources; bool recursive = false; };
     struct DocumentChanged : BusEvent { pl::Id project; std::uint64_t revision; };
     class DocumentJob final : public IJob
@@ -26,18 +31,24 @@ namespace SST::Prototypes::CapLab
         Operation operation;
         Project input;
         Path path;
-        Json preview;
+        DataExportResult exportResult;
+        ImportSourceDiff sourceDiff;
+        std::optional<ImportData> imported;
         std::vector<Path> sources;
-        bool recursive = false;
-        std::vector<ImportPreviewItem<Json>> sourcePreviews;
+        bool recursive = false, sampleOnly = true;
+        std::vector<ImportPreviewItem<ImportData>> sourcePreviews;
         Json analysisOptions;
+        std::optional<AnalysisSettings> cvSettings;
+        std::optional<CVRangeProposal> cvProposal;
         std::optional<sst::ui::plot::PlotViewState> plotView;
         pl::Id measurementId=0;
         std::shared_ptr<const LabASImporter> importer = std::make_shared<LabASImporter>();
         std::optional<Project> opened;
         char decimal = '.';
-        Json importOptions = Json::object();
+        MeasurementImportOptions importOptions;
+        pl::ImportRecipe measurementProfile;
         bool saveCommitted = false;
+        std::optional<ProjectWindowSession> windowSession;
         GraphExportResult graphExport;
         std::shared_ptr<const pl::GraphSnapshot> snapshot;
         std::vector<std::shared_ptr<const pl::GraphSnapshot>> snapshots;
@@ -46,11 +57,14 @@ namespace SST::Prototypes::CapLab
     class CapLabWorkflow final : public Layer
     {
     public:
+        WeakRef<WindowWorkspace> windows;
         Json pendingCandidate;
         explicit CapLabWorkflow(Ref<JobSystem> jobs, Ref<EventBus> bus = {}, Ref<UndoStack> undo = {})
             : Layer("CapLabWorkflow"), jobs(std::move(jobs)), bus(std::move(bus)), undo(std::move(undo))
         { (void)workspace.Open(CapLabDocument{}); if(this->undo)this->undo->SetLimits(CapLabDocument::UndoSteps,CapLabDocument::UndoBytes); }
         void Start(Operation operation, Path target = {}, std::vector<Path> sources = {}, bool recursive = false);
+        Result<void> RequestCV(AnalysisSettings settings,bool suggest);
+        Result<void> PreviewCV(std::size_t candidate);
         void SelectPreview(int index);
         void ClearPreview();
         void OnUpdate(float) override;
@@ -63,13 +77,15 @@ namespace SST::Prototypes::CapLab
         void ShowGraph(pl::Id graph);
         sst::ui::plot::PlotViewState GraphView(pl::Id graph) const;
         Json SelectionJson() const;
-        Json ImportGroups() const;
+        std::vector<ImportGroup> ImportGroups(bool includeRows=false) const;
         pl::Id importTargetSample = 0;
         pl::Id sourceMeasurement=0;
         bool metadataConfirmed=false;
         bool sourceMetadataConfirmed=false;
         std::optional<Project> sourceDraft;
-        Json sourceDiff;
+        ImportSourceDiff sourceDiff;
+        bool sourceReplaceLocal=false,sourceAcceptGrid=false;
+        std::optional<ImportData> sourceImported;
         std::uint64_t sourceRevision=0;
         bool sourceRelink=false;
         std::uint64_t profileRevision=0;
@@ -94,26 +110,31 @@ namespace SST::Prototypes::CapLab
         std::string status;
         std::optional<StructuredError> failure;
         Json analysisOptions = Json::object();
+        std::optional<AnalysisSettings> cvSettings;
+        std::optional<CVRangeProposal> cvProposal;
+        std::uint64_t cvProposalRevision=0,cvProposalSelectionRevision=0;
+        PreviewGeneration cvGeneration;
         std::optional<sst::ui::plot::PlotViewState> plotView;
         bool analysisQueued = false;
-        Json exportResult;
+        DataExportResult exportResult;
         GraphExportResult graphExport;
         std::optional<Project> analysisDraft;
         std::uint64_t analysisRevision = 0;
         Ref<CommandRegistry> commands;
-        std::optional<Json> preview;
-        std::vector<ImportPreviewItem<Json>> sourcePreviews;
+        std::optional<ImportData> preview;
+        std::vector<ImportPreviewItem<ImportData>> sourcePreviews;
         std::vector<int> selectedSources;
         std::vector<std::optional<double>> sourceTemperatures;
         int previewSourceIndex = -1;
-        bool recursiveImport = false;
+        bool recursiveImport = false, validateImport = false;
         std::vector<Path> previewInputs;
         bool previewRecursive = false;
         PreviewGeneration previewGeneration;
         std::uint64_t previewRevision = 0;
         std::optional<double> temperature;
         char decimal = '.';
-        Json importOptions = Json::object();
+        MeasurementImportOptions importOptions;
+        pl::ImportRecipe measurementProfile;
         sst::ui::plot::PlotViewState view;
         std::map<pl::Id, sst::ui::plot::PlotViewState> graphViews;
         std::vector<pl::Id> exportGraphs;
@@ -121,7 +142,7 @@ namespace SST::Prototypes::CapLab
         std::string exportFormat = "png";
     private:
         Ref<DocumentJob> pending;
-        std::uint64_t pendingRevision = 0;
+        std::uint64_t pendingRevision = 0,pendingCVGeneration=0;
         std::uint64_t pendingGeneration = 0;
         std::uint64_t pendingProject = 0;
         std::uint64_t pendingSelectionRevision = 0;

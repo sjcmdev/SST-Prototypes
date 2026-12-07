@@ -13,6 +13,8 @@ namespace SST
 
 		virtual void OnAttach() {}
 		virtual void OnDetach() {}
+		// Release UI-thread work queues before joining workers that may be waiting on them.
+		virtual void OnBeforeJobsShutdown() {}
 		virtual void OnUpdate(float) {}
 		virtual void OnEvent(Event &) {}
 		virtual void OnImGuiRender() {}

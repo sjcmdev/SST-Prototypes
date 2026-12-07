@@ -1,4 +1,4 @@
-﻿#include <gtest/gtest.h>
+#include <gtest/gtest.h>
 #include "TestProject.hpp"
 #include "CapLabCommands.hpp"
 #include "Domain/CapLabProjectTree.hpp"
@@ -25,9 +25,9 @@ TEST_F(TreeFixture, MetadataDuplicateMoveDeleteUndoAndStableIds) {
     ASSERT_TRUE(Edit({{"action","duplicate_sample"},{"sample_id",source},{"name","copy"}}));
     ASSERT_EQ(p.samples.size(),2); ASSERT_EQ(p.sweeps.size(),2);
     const auto target=p.samples.back().id, copyMid=p.sweeps.back().id;
-    EXPECT_NE(copyMid,mid); EXPECT_EQ(p.samples.back().metadata.at("notes"),"wafer A");
-    EXPECT_EQ(AnalysisMeasurement(p,copyMid).at("columns"),AnalysisMeasurement(p,mid).at("columns"));
-    EXPECT_NE(AnalysisMeasurement(p,copyMid).at("row_ids"),AnalysisMeasurement(p,mid).at("row_ids"));
+    EXPECT_NE(copyMid,mid); EXPECT_EQ(std::get<std::string>(p.samples.back().metadata.at("notes").value),"wafer A");
+    EXPECT_EQ(MeasurementJson(AnalysisMeasurement(p,copyMid)).at("columns"),MeasurementJson(AnalysisMeasurement(p,mid)).at("columns"));
+    EXPECT_NE(MeasurementJson(AnalysisMeasurement(p,copyMid)).at("row_ids"),MeasurementJson(AnalysisMeasurement(p,mid)).at("row_ids"));
     state.Select({{"kind","measurement"},{"id",mid}});
     ASSERT_TRUE(Edit({{"action","move_measurements"},{"measurement_ids",{mid}},{"target_sample_id",target}}));
     EXPECT_EQ(state.Document().selectedSample,target); EXPECT_EQ(p.sweeps[0].sample_id,target);
@@ -82,18 +82,18 @@ TEST_F(TreeFixture, SaveAfterUndoDoesNotReuseDiscardedIdentityOnReopen) {
 }
 TEST_F(TreeFixture, MovingHistoricalMeasurementPreservesOriginalReferencesWithoutRebinding) {
     auto &p=state.Document().project; const auto source=p.samples[0].id, mid=p.sweeps[0].id;
-    const auto row=AnalysisMeasurement(p,mid).at("row_ids").at(0);
-    p.historical.push_back({{"sample_id",source},{"status","historical"},{"data",{
-        {"selections",{{"AS",mid}}},{"points",Json::array({Json{{"measurement_id",mid},{"row_id",row}}})}}}});
+    const auto row=MeasurementJson(AnalysisMeasurement(p,mid)).at("row_ids").at(0);
+    HistoricalRecord historical;ReadRecordField(Json{{"sample_id",source},{"status","historical"},{"data",{
+        {"selections",{{"AS",mid}}},{"points",Json::array({Json{{"measurement_id",mid},{"row_id",row}}})}}}},historical);p.historical.push_back(std::move(historical));
     ASSERT_TRUE(Edit({{"action","create_sample"},{"name","target"}}));
     const auto target=p.samples.back().id;
     ASSERT_TRUE(Edit({{"action","move_measurements"},{"measurement_ids",{mid}},{"target_sample_id",target}}));
-    EXPECT_TRUE(p.historical[0].at("data").at("selections").at("AS").is_null());
-    EXPECT_TRUE(p.historical[0].at("data").at("points")[0].at("measurement_id").is_null());
-    EXPECT_EQ(p.historical[0].at("moved_references")[0].at("original_measurement_id"),mid);
+    EXPECT_TRUE(!p.historical[0].data.selections.at("AS"));
+    EXPECT_TRUE(!p.historical[0].data.points[0].measurement_id);
+    EXPECT_EQ(p.historical[0].moved_references[0].original_measurement_id,mid);
     EXPECT_NO_THROW(Parse(Serialize(p)));
     ASSERT_TRUE(undo->Undo());
-    EXPECT_EQ(p.historical[0].at("data").at("points")[0].at("row_id"),row);
+    EXPECT_EQ(p.historical[0].data.points[0].row_id,row.get<pl::Id>());
 }
 TEST_F(TreeFixture, SelectionSurvivesProjectSwitchAndDoesNotRebindAfterDelete) {
     const auto first=state.workspace.active, mid=state.Document().project.sweeps[0].id;
@@ -110,11 +110,11 @@ TEST_F(TreeFixture, SelectionSurvivesProjectSwitchAndDoesNotRebindAfterDelete) {
 TEST_F(TreeFixture, DeletingCircuitInvalidatesAcceptedResultAndUndoRestoresIt) {
     auto &p=state.Document().project; const auto sample=p.samples[0].id;
     EditCircuit(p,{{"action","create"},{"sample_id",sample},{"name","R"},{"topology","R0"}});
-    const auto cid=p.circuits[0].at("id");
+    const auto cid=p.circuits[0].id;
     JobContext context({}, {}, {}, {}, [] {return false;});
-    AppendAnalysis(p,SimulateIS(nullptr,p.circuits[0],{{"frequency_Hz",{1.,10.,100.}},
+    AppendAnalysis(p,SimulateIS(AnalysisMeasurementData{},p.circuits[0],{{"frequency_Hz",{1.,10.,100.}},
         {"temperature_K",300.},{"bias_V",0.}},context));
-    state.Select({{"kind","analysis"},{"id",p.analyses[0].at("id")}});
+    state.Select({{"kind","analysis"},{"id",p.analyses[0].id}});
     EXPECT_EQ(state.Document().selectedCircuit,cid);
     ASSERT_TRUE(Edit({{"action","create_sample"},{"name","empty"}}));
     state.Select({{"kind","sample"},{"id",p.samples.back().id}});
@@ -123,9 +123,9 @@ TEST_F(TreeFixture, DeletingCircuitInvalidatesAcceptedResultAndUndoRestoresIt) {
     EXPECT_NE(p.graph,0);
     ASSERT_TRUE(Edit({{"action","delete_circuit"},{"circuit_id",cid}}));
     EXPECT_TRUE(p.circuits.empty()); EXPECT_EQ(state.Document().selectedCircuit,0);
-    EXPECT_EQ(p.analyses[0].at("status"),"missing_input");
-    ASSERT_TRUE(undo->Undo()); EXPECT_EQ(p.circuits.size(),1); EXPECT_EQ(p.circuits[0].at("id"),cid);
-    EXPECT_EQ(p.analyses[0].at("status"),"valid");
+    EXPECT_EQ(p.analyses[0].status,"missing_input");
+    ASSERT_TRUE(undo->Undo()); EXPECT_EQ(p.circuits.size(),1); EXPECT_EQ(p.circuits[0].id,cid);
+    EXPECT_EQ(p.analyses[0].status,"valid");
 }
 TEST_F(TreeFixture, TreeAndModuleWindowsShareSelectionWithoutIdConflicts) {
     const auto oldGui=ImGui::GetCurrentContext(); const auto oldPlot=ImPlot::GetCurrentContext();

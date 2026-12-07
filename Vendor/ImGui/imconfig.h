@@ -14,6 +14,11 @@
 
 #pragma once
 
+// Test targets override IM_ASSERT in GuiTestConfig; production uses ImGui's recoverable user errors.
+#if !defined(_DEBUG) && !defined(DS_DEBUG) && !defined(SST_GUI_TESTS) && !defined(IM_ASSERT)
+#define IM_ASSERT(_EXPR) ((void)0)
+#endif
+
 //---- Define assertion handler. Defaults to calling assert().
 // - If your macro uses multiple statements, make sure is enclosed in a 'do { .. } while (0)' block so it can be used as a single statement.
 // - Compiling with NDEBUG will usually strip out assert() to nothing, which is NOT recommended because we use asserts to notify of programmer mistakes.
@@ -118,7 +123,7 @@
 // Your renderer backend will need to support it (most example renderer backends support both 16/32-bit indices).
 // Another way to allow large meshes while keeping 16-bit indices is to handle ImDrawCmd::VtxOffset in your renderer.
 // Read about ImGuiBackendFlags_RendererHasVtxOffset for details.
-//#define ImDrawIdx unsigned int
+#define ImDrawIdx unsigned int
 
 //---- Override ImDrawCallback signature (will need to modify renderer backends accordingly)
 //struct ImDrawList;

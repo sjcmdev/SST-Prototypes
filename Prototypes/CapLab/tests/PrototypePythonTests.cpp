@@ -13,12 +13,17 @@
 #include <imgui_internal.h>
 #include <implot.h>
 #include "TestProject.hpp"
+#include "sst/plotlab/host/PlotRaster.hpp"
+#include "Core/Threading/ThreadAffinity.hpp"
+#include <thread>
 
 namespace SST::Prototypes::CapLab
 {
     TEST(PrototypePython, EmbeddedRoundtrip)
     {
 #if DS_PYTHON_CAPI_AVAILABLE
+        Threading::SetMainThread();PlotRaster::Start();
+        struct StopRaster {~StopRaster(){PlotRaster::Stop();}} stopRaster;
         RegisterPrototypePythonModule();
         PythonInterpreter interpreter;
         ASSERT_TRUE(interpreter.Start());
@@ -29,11 +34,26 @@ namespace SST::Prototypes::CapLab
             CapLabWorkflow cold(jobs,bus,undo); RegisterCommands(commands,bus,cold);
             auto subscription=bus->Subscribe<DocumentRequested>([&](const auto& e) {cold.Start(e.operation,e.target);});
             CommandContext request; request.Set("path",Path{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/m2/samples_Cd_diffusion.json"});
-            cold.importOptions=Json::parse(R"({"profile":"propho_json"})");
+            cold.validateImport=true; cold.importOptions=ImportOptionsFromJson(Json::parse(R"({"profile":"propho_json"})"));
             ASSERT_TRUE(commands->Execute(CommandID{"caplab.preview"},std::move(request)));
             bus->ProcessQueue(); jobs->Shutdown(); cold.OnUpdate(0);
             ASSERT_TRUE(cold.preview) << cold.status;
+            ASSERT_FALSE(cold.preview->samples.empty());
+            const auto& imported=cold.preview->samples.front().measurements.front();
+            ASSERT_TRUE(imported.sourceColumns);
+            EXPECT_FALSE(imported.metadata.contains("source_columns"));
+            EXPECT_FALSE(imported.metadata.contains("source_column_rows"));
+            const auto raw=imported.sourceColumns;
             ASSERT_TRUE(commands->Execute(CommandID{"caplab.import"})) << cold.status;
+            const auto id=cold.Document().project.measurements.front().id;
+            EXPECT_EQ(cold.Document().project.sources.at(id).sourceColumns,raw);
+            EXPECT_EQ(AnalysisMeasurement(cold.Document().project,id).sourceColumns,raw);
+            EXPECT_EQ(CloneProject(cold.Document().project).sources.at(id).sourceColumns,raw);
+            ASSERT_TRUE(undo->Undo());
+            ASSERT_TRUE(undo->Redo());
+            EXPECT_EQ(cold.Document().project.sources.at(id).sourceColumns,raw);
+            const auto saved=Serialize(cold.Document().project);
+            EXPECT_EQ(Serialize(Parse(saved)),saved);
         }
         {
         PythonGilAcquireScope gil;
@@ -91,7 +111,8 @@ namespace SST::Prototypes::CapLab
             };
             render();
             const Path path{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures"/filename};
-            if (path.Native().extension()==".json") w.importOptions=Json::parse(R"({"profile":"propho_json"})");
+            if (path.Native().extension()==".json") {w.validateImport=true;}
+            if (path.Native().extension()==".json") w.importOptions=ImportOptionsFromJson(Json::parse(R"({"profile":"propho_json"})"));
             CommandContext request; request.Set("path",path);
             ASSERT_TRUE(commands->Execute(CommandID{"caplab.preview"},std::move(request)));
             bus->ProcessQueue(); ASSERT_NE(w.activeJob,0);
@@ -113,7 +134,8 @@ namespace SST::Prototypes::CapLab
             auto commands=CreateRef<CommandRegistry>(); auto undo=CreateRef<UndoStack>();
             CapLabWorkflow invalid(jobs,bus,undo); RegisterCommands(commands,bus,invalid);
             auto subscription=bus->Subscribe<DocumentRequested>([&](const auto& e) {invalid.Start(e.operation,e.target);});
-            if (path.Native().extension()==".json") invalid.importOptions=Json::parse(R"({"profile":"propho_json"})");
+            if (path.Native().extension()==".json") {invalid.validateImport=true;}
+            if (path.Native().extension()==".json") invalid.importOptions=ImportOptionsFromJson(Json::parse(R"({"profile":"propho_json"})"));
             CommandContext request; request.Set("path",path);
             ASSERT_TRUE(commands->Execute(CommandID{"caplab.preview"},std::move(request)));
             bus->ProcessQueue(); jobs->Shutdown();
@@ -135,10 +157,10 @@ namespace SST::Prototypes::CapLab
         jobs->Shutdown(); workflow.OnUpdate(0);
         ASSERT_TRUE(workflow.preview) << workflow.status;
         EXPECT_TRUE(workflow.Document().project.sweeps.empty());
-        ASSERT_EQ(workflow.preview->at("columns").at(0).size(),40);
-        EXPECT_DOUBLE_EQ(workflow.preview->at("columns")[0][0].get<double>(),100);
-        EXPECT_DOUBLE_EQ(workflow.preview->at("columns")[1][0].get<double>(),8.8601e-10);
-        EXPECT_DOUBLE_EQ(workflow.preview->at("columns")[2][0].get<double>(),134160);
+        ASSERT_EQ(ImportDataJson(*workflow.preview).at("columns").at(0).size(),40);
+        EXPECT_DOUBLE_EQ(ImportDataJson(*workflow.preview).at("columns")[0][0].get<double>(),100);
+        EXPECT_DOUBLE_EQ(ImportDataJson(*workflow.preview).at("columns")[1][0].get<double>(),8.8601e-10);
+        EXPECT_DOUBLE_EQ(ImportDataJson(*workflow.preview).at("columns")[2][0].get<double>(),134160);
         EXPECT_FALSE(workflow.temperature); // Filename temperature remains a candidate until confirmed.
         workflow.temperature=100;
         ASSERT_TRUE(commands->Execute(CommandID{"caplab.import"}));
@@ -176,6 +198,13 @@ namespace SST::Prototypes::CapLab
             CommandContext request; request.Set("path",Path::FromResolved(destination));
             ASSERT_TRUE(commands->Execute(CommandID{"caplab.export"},std::move(request)));
             bus->ProcessQueue(); ASSERT_NE(workflow.activeJob,0) << workflow.status;
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::minutes(1);
+            while(true) {
+                const auto job=workflow.jobs->GetJob(workflow.activeJob);
+                if(!job || (job->status!=JobStatus::Queued && job->status!=JobStatus::Running))break;
+                if(std::chrono::steady_clock::now()>deadline){PlotRaster::Stop();break;}
+                PlotRaster::Pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
             workflow.jobs->Shutdown(); workflow.OnUpdate(0);
             ASSERT_TRUE(workflow.graphExport.batch) << workflow.status;
             ASSERT_EQ(workflow.graphExport.graphs.size(),1);
@@ -191,11 +220,11 @@ namespace SST::Prototypes::CapLab
         CapLabWorkflow bundleWorkflow(bundleJobs,bundleBus,bundleUndo);
         RegisterCommands(bundleCommands,bundleBus,bundleWorkflow);
         auto analysisRequest=bundleBus->Subscribe<DocumentRequested>([&](const auto &e) { bundleWorkflow.Start(e.operation,e.target); });
-        bundleWorkflow.importOptions = Json::parse(R"({"profile":"propho_dl","temperature_K":360,"frequency_Hz":1000})");
+        bundleWorkflow.importOptions=ImportOptionsFromJson(Json::parse(R"({"profile":"propho_dl","temperature_K":360,"frequency_Hz":1000})"));
         bundleWorkflow.Start(Operation::Preview,Path{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/m2/#132_DL_1e3Hz_360K.dat"});
         bundleJobs->Shutdown(); bundleWorkflow.OnUpdate(0);
         ASSERT_TRUE(bundleWorkflow.preview) << bundleWorkflow.status;
-        ASSERT_EQ(bundleWorkflow.preview->at("samples").at(0).at("measurements").size(),1);
+        ASSERT_EQ(ImportDataJson(*bundleWorkflow.preview).at("samples").at(0).at("measurements").size(),1);
         ASSERT_TRUE(bundleCommands->Execute(CommandID{"caplab.import"})) << bundleWorkflow.status;
         EXPECT_EQ(bundleWorkflow.Document().project.measurements.size(),1);
         const auto imported = Serialize(bundleWorkflow.Document().project);
@@ -205,7 +234,7 @@ namespace SST::Prototypes::CapLab
         area.Set("sample_id",bundleWorkflow.Document().project.samples.at(0).id); area.Set("area_m2",3.7e-6);
         ASSERT_TRUE(bundleCommands->Execute(CommandID{"caplab.area"},std::move(area)));
         bundleWorkflow.jobs=CreateRef<JobSystem>(nullptr,1);
-        bundleWorkflow.analysisOptions={{"measurement_id",bundleWorkflow.Document().project.measurements.at(0).at("id")},
+        bundleWorkflow.analysisOptions={{"measurement_id",bundleWorkflow.Document().project.measurements.at(0).id},
             {"type","CV"},{"range_V",{0,.25}},{"material","ProPho-compat"},{"xd_source","DLCP"},{"xd_policy","block"}};
         const auto beforeAnalysis=Serialize(bundleWorkflow.Document().project);
         ASSERT_TRUE(bundleCommands->Execute(CommandID{"caplab.analyze"})); bundleBus->ProcessQueue();
@@ -213,15 +242,15 @@ namespace SST::Prototypes::CapLab
         ASSERT_EQ(bundleWorkflow.Document().project.analyses.size(),1) << bundleWorkflow.status;
         const auto analyzed=Serialize(bundleWorkflow.Document().project);
         EXPECT_EQ(Serialize(Parse(analyzed)),analyzed);
-        EXPECT_EQ(bundleWorkflow.Document().project.analyses.at(0).at("status"),"valid");
-        EXPECT_EQ(bundleWorkflow.Document().project.analyses.at(0).at("graphs").size(),4);
+        EXPECT_EQ(bundleWorkflow.Document().project.analyses.at(0).status,"valid");
+        EXPECT_EQ(bundleWorkflow.Document().project.analyses.at(0).graphs.size(),4);
         ASSERT_TRUE(bundleUndo->Undo()); EXPECT_EQ(Serialize(bundleWorkflow.Document().project),beforeAnalysis);
         ASSERT_TRUE(bundleUndo->Redo()); EXPECT_EQ(Serialize(bundleWorkflow.Document().project),analyzed);
         CommandContext changedArea;
         changedArea.Set("sample_id",bundleWorkflow.Document().project.samples.at(0).id); changedArea.Set("area_m2",7.4e-6);
         ASSERT_TRUE(bundleCommands->Execute(CommandID{"caplab.area"},std::move(changedArea)));
-        EXPECT_EQ(bundleWorkflow.Document().project.analyses.at(0).at("status"),"stale");
-        ASSERT_TRUE(bundleUndo->Undo()); EXPECT_EQ(bundleWorkflow.Document().project.analyses.at(0).at("status"),"valid");
+        EXPECT_EQ(bundleWorkflow.Document().project.analyses.at(0).status,"stale");
+        ASSERT_TRUE(bundleUndo->Undo()); EXPECT_EQ(bundleWorkflow.Document().project.analyses.at(0).status,"valid");
         bundleWorkflow.jobs=CreateRef<JobSystem>(nullptr,1);
         ASSERT_TRUE(bundleCommands->Execute(CommandID{"caplab.analyze"})); bundleBus->ProcessQueue();
         bundleWorkflow.Changed(); // A later edit must win over this worker result.
@@ -239,14 +268,14 @@ namespace SST::Prototypes::CapLab
         ASSERT_TRUE(commands->Execute(CommandID{"caplab.analyze"})); bus->ProcessQueue();
         workflow.jobs->Shutdown(); workflow.OnUpdate(0);
         ASSERT_EQ(workflow.Document().project.analyses.size(),1) << workflow.status;
-        EXPECT_EQ(workflow.Document().project.analyses[0]["raw_D_F"].size(),40);
+        EXPECT_EQ(workflow.Document().project.analyses[0].raw_D_F->size(),40);
         const auto asText=Serialize(workflow.Document().project);
         EXPECT_EQ(Serialize(Parse(asText)),asText);
         CommandContext removeMeasurement;
         removeMeasurement.Set("edit",Json{{"measurement_id",workflow.Document().project.sweeps[0].id}});
         ASSERT_TRUE(commands->Execute(CommandID{"caplab.measurement"},std::move(removeMeasurement)));
         EXPECT_TRUE(workflow.Document().project.sweeps.empty());
-        EXPECT_EQ(workflow.Document().project.analyses[0]["status"],"missing_input");
+        EXPECT_EQ(workflow.Document().project.analyses[0].status,"missing_input");
         const auto deletedText=Serialize(workflow.Document().project);
         EXPECT_EQ(Serialize(Parse(deletedText)),deletedText);
         ASSERT_TRUE(undo->Undo()); EXPECT_EQ(Serialize(workflow.Document().project),asText);
@@ -256,12 +285,12 @@ namespace SST::Prototypes::CapLab
         const auto sampleId=workflow.Document().project.samples[0].id;
         auto edit=[&](Json value) {CommandContext c; c.Set("edit",std::move(value)); return commands->Execute(CommandID{"caplab.defect"},std::move(c));};
         ASSERT_TRUE(edit({{"action","create"},{"sample_id",sampleId},{"name","M4 synthetic"}}));
-        const auto did=workflow.Document().project.defects[0]["id"];
+        const auto did=workflow.Document().project.defects[0].id;
         for (auto point : {std::pair{200.,100.},std::pair{250.,1000.},std::pair{300.,10000.}})
             ASSERT_TRUE(edit({{"action","add"},{"defect_id",did},{"point",{{"measurement_id",nullptr},{"row_id",nullptr},
                 {"temperature_K",point.first},{"frequency_Hz",point.second},{"provenance","independent manual fixture"}}}}));
         const auto mid=workflow.Document().project.sweeps[0].id;
-        const auto measuredRow=AnalysisMeasurement(workflow.Document().project,mid).at("row_ids").at(0);
+        const auto measuredRow=MeasurementJson(AnalysisMeasurement(workflow.Document().project,mid)).at("row_ids").at(0);
         ASSERT_TRUE(edit({{"action","add"},{"defect_id",did},{"point",{{"measurement_id",mid},{"row_id",measuredRow},
             {"provenance","approved measured point"}}}}));
         const auto preFit=Serialize(workflow.Document().project);
@@ -272,24 +301,24 @@ namespace SST::Prototypes::CapLab
         ASSERT_EQ(workflow.Document().project.analyses.size(),2) << workflow.status;
         auto fitted=Serialize(workflow.Document().project);
         EXPECT_EQ(Serialize(Parse(fitted)),fitted);
-        EXPECT_EQ(workflow.Document().project.analyses[1]["fits"].size(),2);
-        EXPECT_TRUE(workflow.Document().project.analyses[1]["fits"][0]["sigma_cm2"].is_null());
+        EXPECT_EQ(workflow.Document().project.analyses[1].fits.size(),2);
+        EXPECT_TRUE(workflow.Document().project.analyses[1].fits[0].sigma_cm2.has_value()==false);
         ASSERT_TRUE(undo->Undo()); EXPECT_EQ(Serialize(workflow.Document().project),preFit);
         ASSERT_TRUE(undo->Redo()); EXPECT_EQ(Serialize(workflow.Document().project),fitted);
-        const auto pid=workflow.Document().project.defects[0]["points"][0]["id"];
+        const auto pid=workflow.Document().project.defects[0].points[0].id;
         ASSERT_TRUE(edit({{"action","enable"},{"defect_id",did},{"point_id",pid},{"enabled",false}}));
-        EXPECT_EQ(workflow.Document().project.analyses[1]["status"],"stale");
-        ASSERT_TRUE(undo->Undo()); EXPECT_EQ(workflow.Document().project.analyses[1]["status"],"valid");
+        EXPECT_EQ(workflow.Document().project.analyses[1].status,"stale");
+        ASSERT_TRUE(undo->Undo()); EXPECT_EQ(workflow.Document().project.analyses[1].status,"valid");
         ASSERT_TRUE(edit({{"action","delete"},{"defect_id",did}}));
-        EXPECT_EQ(workflow.Document().project.analyses[1]["status"],"missing_input");
-        ASSERT_TRUE(undo->Undo()); EXPECT_EQ(workflow.Document().project.analyses[1]["status"],"valid");
+        EXPECT_EQ(workflow.Document().project.analyses[1].status,"missing_input");
+        ASSERT_TRUE(undo->Undo()); EXPECT_EQ(workflow.Document().project.analyses[1].status,"valid");
         const auto savedInputs=Serialize(workflow.Document().project);
         workflow.Document().project.sweeps.clear(); RefreshAnalyses(workflow.Document().project);
-        EXPECT_EQ(workflow.Document().project.analyses[0]["status"],"missing_input");
-        EXPECT_EQ(workflow.Document().project.analyses[1]["status"],"missing_input");
+        EXPECT_EQ(workflow.Document().project.analyses[0].status,"missing_input");
+        EXPECT_EQ(workflow.Document().project.analyses[1].status,"missing_input");
         workflow.Document().project=Parse(savedInputs);
         workflow.Document().project.sweeps[0].temperature_K=101; RefreshAnalyses(workflow.Document().project);
-        EXPECT_EQ(workflow.Document().project.analyses[1]["status"],"stale");
+        EXPECT_EQ(workflow.Document().project.analyses[1].status,"stale");
         JobContext m4context({}, {}, {}, {}, [] {return false;});
         DocumentJob changedPoint(Operation::Analyze,CloneProject(workflow.Document().project));
         changedPoint.analysisOptions=workflow.analysisOptions;
@@ -317,7 +346,7 @@ namespace SST::Prototypes::CapLab
         };
         runWalter();
         ASSERT_EQ(workflow.Document().project.analyses.size(),3) << workflow.status;
-        EXPECT_EQ(workflow.Document().project.analyses.back().at("model"),"Walter1996-linear-field");
+        EXPECT_EQ(workflow.Document().project.analyses.back().model,"Walter1996-linear-field");
         const auto afterWalter=Serialize(workflow.Document().project);
         EXPECT_EQ(Serialize(Parse(afterWalter)),afterWalter);
         ASSERT_TRUE(undo->Undo()); EXPECT_EQ(Serialize(workflow.Document().project),beforeWalter);
@@ -328,7 +357,7 @@ namespace SST::Prototypes::CapLab
         EXPECT_EQ(workflow.Document().project.analyses.size(),3);
         EXPECT_NE(workflow.status.find("Stale revision"),std::string::npos);
         workflow.Document().project.sweeps.clear(); RefreshAnalyses(workflow.Document().project);
-        EXPECT_EQ(workflow.Document().project.analyses.back().at("status"),"missing_input");
+        EXPECT_EQ(workflow.Document().project.analyses.back().status,"missing_input");
 
 #else
         EXPECT_FALSE(PythonInterpreter::IsEmbeddingAvailable());

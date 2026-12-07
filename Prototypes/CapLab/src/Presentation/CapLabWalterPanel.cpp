@@ -27,9 +27,9 @@ void CapLabPrototypePanel::RenderWalter() {
     }
     sst::ui::widgets::Combo("Model", &model, "Walter1996-linear-field\0ProPho-compat\0");
     Json options{{"type","Walter"},{"model",model ? "ProPho-compat" : "Walter1996-linear-field"}};
-    for (const auto &m : p.measurements) if (m.at("sample_id")==sample && m.at("metadata").at("kind")=="FrequencySweep") {
-        const auto id=m.at("id").get<pl::Id>(); bool enabled=selected.contains(id);
-        const std::string label=std::to_string(id)+" / "+m.at("metadata").at("temperature_K").dump()+" K";
+    for (const auto &m : p.measurements) if (m.sample_id==sample && m.metadata.kind=="FrequencySweep") {
+        const auto id=m.id; bool enabled=selected.contains(id);
+        const std::string label=std::to_string(id)+" / "+PhysicalText(m.metadata.temperature_K)+" K";
         if (sst::ui::widgets::Checkbox(label.c_str(), &enabled)) {if (enabled) selected.insert(id); else selected.erase(id);}
     }
     for (const auto &m : p.sweeps) if (m.sample_id==sample) {
@@ -39,9 +39,9 @@ void CapLabPrototypePanel::RenderWalter() {
     auto chooseFit=[&](const char *label, const char *type, pl::Id &value) {
         if (sst::ui::widgets::BeginCombo(label, value ? std::to_string(value).c_str() : "Manual")) {
             if (ImGui::Selectable("Manual",value==0)) value=0;
-            for (const auto &a : p.analyses) if (a.at("type")==type && a.at("status")=="valid") {
-                const auto sid=a.contains("sample_id") ? a.at("sample_id") : a.at("inputs").at(0).at("sample_id");
-                if (sid==sample && ImGui::Selectable(std::to_string(a.at("id").get<pl::Id>()).c_str(),a.at("id")==value)) value=a.at("id");
+            for (const auto &a : p.analyses) if (a.type==type && a.status=="valid") {
+                const auto sid=a.contains("sample_id") ? a.sample_id : a.inputs.at(0).sample_id;
+                if (sid==sample && ImGui::Selectable(std::to_string(a.id).c_str(),a.id==value)) value=a.id;
             }
             sst::ui::widgets::EndCombo();
         }
@@ -67,8 +67,8 @@ void CapLabPrototypePanel::RenderWalter() {
         options["xd_manual_m"]=width*1e-6; options["xd_description"]=description;
     } else {
         if (sst::ui::widgets::BeginCombo("Width measurement", std::to_string(xdMeasurement).c_str())) {
-            for (const auto &m : p.measurements) if (m.at("sample_id")==sample && m.at("metadata").at("kind")!="FrequencySweep")
-                if (ImGui::Selectable(std::to_string(m.at("id").get<pl::Id>()).c_str(),m.at("id")==xdMeasurement)) xdMeasurement=m.at("id");
+            for (const auto &m : p.measurements) if (m.sample_id==sample && m.metadata.kind!="FrequencySweep")
+                if (ImGui::Selectable(std::to_string(m.id).c_str(),m.id==xdMeasurement)) xdMeasurement=m.id;
             sst::ui::widgets::EndCombo();
         }
         if (xdMeasurement) options["xd_measurement_id"]=xdMeasurement;
@@ -93,21 +93,21 @@ void CapLabPrototypePanel::RenderWalter() {
     options["energy_range_eV"]={elo,ehi}; options["integration_range_eV"]={ilo,ihi}; options["measurement_ids"]=selected;
     const bool calculate=ImGui::Button("Preview Walter");
     if (!selected.empty()) PreviewAfterEdit(options,calculate);
-    for (const auto &h : p.historical) if (h.at("sample_id")==sample) {
-        if (ImGui::Button(("Integrate saved ProPho slice##"+h.at("sample_id").dump()).c_str())) {
-            state->analysisOptions={{"type","WalterSaved"},{"sample_id",h.at("sample_id")}};
+    for (const auto &h : p.historical) if (h.sample_id==sample) {
+        if (ImGui::Button(("Integrate saved ProPho slice##"+std::to_string(h.sample_id)).c_str())) {
+            state->analysisOptions={{"type","WalterSaved"},{"sample_id",h.sample_id}};
             (void)commands->Execute(CommandID{"caplab.analyze"});
         }
     }
     ImGui::TextWrapped("ProPho compatibility: saved W1-W3 integrals only. Full historical spectrum reconstruction unsupported.");
-    for (const auto &a : p.analyses) if ((a.at("type")=="Walter" || a.at("type")=="WalterSaved") && AnalysisSample(a)==sample) {
-        ImGui::PushID(a.at("id").dump().c_str());
-        if (ImGui::TreeNode((a.at("model").get<std::string>()+" / "+a.at("status").get<std::string>()).c_str())) {
+    for (const auto &a : p.analyses) if ((a.type=="Walter" || a.type=="WalterSaved") && AnalysisSample(a)==sample) {
+        ImGui::PushID(std::to_string(a.id).c_str());
+        if (ImGui::TreeNode((a.model+" / "+a.status).c_str())) {
             ImGui::TextWrapped("CL-04: apparent DOS under the selected emission and field model.");
             ImGui::TextWrapped("W1-W3 check saved-slice integrals only. Full historical spectra and parabolic-field reconstruction are unsupported.");
-            for (const auto &s : a.at("spectra")) ImGui::TextWrapped("Integrated apparent DOS: %s cm^-3; %s",s.at("integral").at("density_cm3").dump().c_str(),s.at("integral").at("semantics").get<std::string>().c_str());
-            for (const auto &g : a.at("graphs")) if (ImGui::Button(("Show spectrum##"+g.dump()).c_str())) {p.graph=g; state->view={}; state->Document().Changed();}
-            if (ImGui::TreeNode("Parameters / invalid points / provenance")) {auto detail=a; detail.erase("settings"); detail.erase("historical"); ImGui::TextWrapped("%s",detail.dump(2).c_str()); ImGui::TreePop();}
+            for (const auto &s : a.spectra) ImGui::TextWrapped("Integrated apparent DOS: %s cm^-3; %s",PhysicalText(s.integral.density_cm3).c_str(),s.integral.semantics.c_str());
+            for (const auto &g : a.graphs) if (ImGui::Button(("Show spectrum##"+std::to_string(g)).c_str())) {p.graph=g; state->view={}; state->Document().Changed();}
+            if (ImGui::TreeNode("Parameters / invalid points / provenance")) {auto detail=RecordFieldJson(a); detail.erase("settings"); detail.erase("historical"); ImGui::TextWrapped("%s",detail.dump(2).c_str()); ImGui::TreePop();}
             ImGui::TreePop();
         }
         ImGui::PopID();

@@ -4,6 +4,7 @@
 
 #include "Analysis/JFMFitEngine.hpp"
 #include "App/JFMCommands.hpp"
+#include "Core/Platform/NativeFileDialog.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Domain/JFMPrefitModels.hpp"
 #include "Events/JFMEvents.hpp"
@@ -14,6 +15,7 @@
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <cmath>
 #include <optional>
+#include <limits>
 #include <random>
 
 namespace SST::Prototypes::JFM
@@ -109,7 +111,7 @@ namespace SST::Prototypes::JFM
 		WeakRef<CommandRegistry> commandRegistry,
 		std::string title,
 		bool visibleByDefault)
-		: EditorWindow("jfm.mc-settings", std::move(title), visibleByDefault, {.duplicable = true}),
+		: EditorWindow("jfm.mc-settings", std::move(title), visibleByDefault, {.duplicable = true, .kind = PanelKind::Tool, .home = DockZone::Right}),
 		  m_Store(std::move(store)),
 		  m_Settings(std::move(settings)),
 		  m_EventBus(std::move(eventBus)),
@@ -174,11 +176,21 @@ namespace SST::Prototypes::JFM
 			allIds.push_back(info.id);
 		std::vector<CharacteristicId> selectedIds = m_Store->GetSelectedCharacteristicIds();
 		const ImVec2 buttonSize{std::max(150.0f, ImGui::CalcTextSize("Perform MC selected").x + 2 * ImGui::GetStyle().FramePadding.x), 0.0f};
-		if (ImGui::Button("Perform MC selected", buttonSize))
-			RunMonteCarlo(project, selectedIds);
+		const auto runButton = [&](const char *label, const std::vector<CharacteristicId> &ids) {
+			int limit = std::numeric_limits<int>::max();
+			for (const auto &info : snapshot.characteristics)
+				if (std::find(ids.begin(), ids.end(), info.id) != ids.end())
+					limit = std::min(limit, JFMMonteCarloSampleLimit(info.fit ? info.fit->modelId : info.prefit ? info.prefit->modelId : "SD-RsRsh"));
+			const bool invalid = m_Draft.monteCarloSamples < 1 || m_Draft.monteCarloSamples > limit;
+			ImGui::BeginDisabled(ids.empty() || invalid);
+			if (ImGui::Button(label, buttonSize)) RunMonteCarlo(project, ids);
+			ImGui::EndDisabled();
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+				ImGui::SetTooltip(ids.empty() ? "Select characteristics first." : "Sample count: 1 to %d per characteristic (64 MiB memory budget).", limit);
+		};
+		runButton("Perform MC selected", selectedIds);
 		sst::ui::widgets::SameLineIfFits(buttonSize.x);
-		if (ImGui::Button("Perform MC all", buttonSize))
-			RunMonteCarlo(project, allIds);
+		runButton("Perform MC all", allIds);
 		sst::ui::widgets::SameLineIfFits(buttonSize.x);
 		if (ImGui::Button("Save MC config", buttonSize))
 		{
@@ -289,6 +301,21 @@ namespace SST::Prototypes::JFM
 						ImGui::Text("Prefit: %s", info.prefit->status.c_str());
 					if (info.fit)
 						ImGui::Text("Fit: %s", info.fit->status.c_str());
+                    if (info.monteCarlo) {
+                        ImGui::Text("Samples: %s",info.monteCarlo->sampleSaveStatus.c_str());
+                        if (!info.monteCarlo->sampleSaveError.empty()) ImGui::TextWrapped("%s",info.monteCarlo->sampleSaveError.c_str());
+                    }
+                    if (m_Store->GetMonteCarloResult({project,info.id})) {
+                        ImGui::PushID(static_cast<int>(info.id));
+                        if (ImGui::Button("Export samples TSV")) {
+                            const auto folders=PickFoldersDialog(false);
+                            if (!folders.empty()) {
+                                CommandContext context; context.Set("project",project); context.Set("characteristic_id",info.id);
+                                context.Set("directory",folders.front()); Execute(JFMExportMonteCarloTsvCommandId,std::move(context));
+                            }
+                        }
+                        ImGui::PopID();
+                    }
 					if (!m_BulkMode && selected)
 						(void)RenderJFMFitMonteCarloSettings(m_Draft, itemModel, ("mc_list_settings_" + std::to_string(info.id)).c_str(), true, &info);
 				}
@@ -296,5 +323,6 @@ namespace SST::Prototypes::JFM
 		}
 		if (!m_Status.empty())
 			ImGui::TextUnformatted(m_Status.c_str());
+		ImGui::TextWrapped("%s", m_Store->GetStatusMessage(project).c_str());
 	}
 } // namespace SST::Prototypes::JFM

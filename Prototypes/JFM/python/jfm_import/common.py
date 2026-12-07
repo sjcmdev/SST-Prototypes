@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
+import math
 from typing import Any
 
 import numpy as np
@@ -18,6 +19,7 @@ class ParseOptions:
     column_roles: list[str] | None = None
     column_units: list[str | None] | None = None
     encoding: str = "utf-8"
+    preview_bytes: int = 0
     strict: bool = False
     name_pattern: str = "{stem}"
     short_name_pattern: str = ""
@@ -31,6 +33,21 @@ _TEMP_PATTERNS = [
     re.compile(r"(?P<temp>\d+(?:[.,]\d+)?)\s*K\b", re.IGNORECASE),
     re.compile(r"T(?:emp(?:erature)?)?\s*[_:= -]?\s*(?P<temp>\d+(?:[.,]\d+)?)", re.IGNORECASE),
 ]
+
+
+def read_source(source: Path, options: ParseOptions) -> str:
+    if not options.preview_bytes:
+        return source.read_text(encoding=options.encoding, errors="replace")
+    if not 0 < options.preview_bytes <= 256 * 1024:
+        raise ValueError("Invalid preview byte limit")
+    with source.open("rb") as stream:
+        raw = stream.read(options.preview_bytes + 1)
+    if len(raw) > options.preview_bytes:
+        raw = raw[:options.preview_bytes]
+        if b"\n" not in raw:
+            raise ValueError("Import preview line exceeds the sample byte limit")
+        raw = raw[:raw.rfind(b"\n") + 1]
+    return raw.decode(options.encoding, errors="replace")
 
 
 def normalize_options(options: ParseOptions | dict[str, Any] | None) -> ParseOptions:
@@ -227,6 +244,27 @@ def make_curve(
     if extra_metadata:
         metadata.update(extra_metadata)
     add_custom_variables(metadata, options)
+    custom_values = [(str(rule.get("name") or "").strip(), metadata.get(str(rule.get("name") or "").strip()))
+                     for rule in options.custom_variables if isinstance(rule, dict)]
+    for name, custom_value in custom_values:
+        if not name or name not in metadata:
+            continue
+        metadata[f"variable_source.{name}"] = "custom"
+        if name in ("T", "temperature_K"):
+            raw = str(custom_value).strip().removesuffix("K").strip().replace(",", ".")
+            try:
+                resolved = float(raw)
+            except ValueError as exc:
+                # Legacy T labels may be text when the physical temperature is already known.
+                if name == "T" and temperature is not None and math.isfinite(temperature) and temperature > 0:
+                    continue
+                raise ValueError(f"Invalid custom temperature {metadata[name]!r}") from exc
+            if not math.isfinite(resolved) or resolved <= 0:
+                raise ValueError(f"Invalid custom temperature {metadata[name]!r}")
+            metadata["T"] = metadata["temperature_K"] = resolved
+            metadata["temperature_source"] = "custom"
+            metadata["variable_source.T"] = metadata["variable_source.temperature_K"] = "custom"
+            all_warnings = [w for w in all_warnings if w != "temperature_missing"]
     short_name = build_curve_name(metadata, options.short_name_pattern, options.user_overrides)
     if options.short_name_pattern and short_name:
         metadata["short_name"] = short_name
@@ -242,6 +280,7 @@ def make_curve(
             "v_stop": float(voltage[-1]) if voltage.size else None,
             "n_points": int(data.shape[0]),
         },
+        "header_lines": header_lines,
         "metadata": metadata,
         "warnings": all_warnings,
     }

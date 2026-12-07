@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 from .adaptive_range import optimize_range_for_model
 from .blocks import estimate_photocurrent
-from .model_registry import BLOCK_REGISTRY, MODEL_REGISTRY
+from .model_registry import BLOCK_REGISTRY, MODEL_REGISTRY, ModelSpec
 from .model_selection import (
     choose_better_candidate,
     fallback_next_model,
@@ -21,12 +22,32 @@ from .types import (
     PrefitContext,
     PrefitOptions,
     PrefitResult,
+    RangeWindow,
     Sample,
 )
 
 
 class PrefitError(RuntimeError):
     pass
+
+
+# Same alpha domain as the scaled refinement and the fitter bounds.
+_ALPHA_DOMAIN = (0.1, 10.0)
+
+
+def _seed_from_parent(context: PrefitContext, sample: Sample, spec: ModelSpec, options: PrefitOptions) -> None:
+    """Seed a nonlinear-shunt model from its parent (Rs+Rsh) prefit, as the automatic path does.
+
+    The coarse quarter segmentation assumes the middle half of the range is exponential. At low temperature with a
+    strong shunt the diode shows only in the top few points, so the semilog/series blocks see shunt current and fall
+    back to values decades off; an unbounded refinement from there can end in an alpha >> 10 power law that mimics
+    the diode exponential (HZB T191/T217 closure cases, 2026-12-05).
+    """
+    parent = run_prefit(sample, spec.parent, options)
+    for name in ("I0", "A", "Rs", "Rsh"):
+        context.estimates[name] = parent.parameters[name]
+    context.estimates["alpha"] = ParameterEstimate(spec.defaults["alpha"], None, "default")
+    context.estimates["Rsh2"] = ParameterEstimate(parent.parameters["Rsh"].value, None, "parent_prefit_seed")
 
 
 def run_auto_prefit(
@@ -51,6 +72,8 @@ def run_auto_prefit(
 
     branch_sample = replace(sample, characteristic_type=branch)
     eligible_range = detect_fit_range(branch_sample, options.range_options).fit_range
+    if branch == "light" and options.range_options.manual_lower_voltage is None:
+        eligible_range = RangeWindow(0, sample.voltage.size, "automatic")
     current_model: str | None = "SD-0-I_ph" if branch == "light" else "SD-0"
     initial_parameters: dict[str, float] = {}
     if branch == "light":
@@ -63,8 +86,17 @@ def run_auto_prefit(
         candidate, structural_problem = optimize_range_for_model(
             branch_sample, current_model, initial_parameters, options
         )
+        usable = candidate.is_valid and (best is None or should_promote_to_child(best, candidate, options.selection))
+        if MODEL_REGISTRY[current_model].is_nonlinear_shunt and not usable:
+            # A flat shunt can trap the unscaled search. Retry with physical
+            # bounds and Jacobian scaling before rejecting the extended model.
+            alternative, alternative_problem = optimize_range_for_model(
+                branch_sample, current_model, initial_parameters, options, scaled=True
+            )
+            if alternative.is_valid and (best is None or should_promote_to_child(best, alternative, options.selection)):
+                candidate, structural_problem = alternative, alternative_problem
         tested.append(candidate)
-        if candidate.is_valid:
+        if candidate.is_valid and (best is None or should_promote_to_child(best, candidate, options.selection)):
             best = choose_better_candidate(best, candidate, options.adaptive_range)
 
         next_model = select_child_model(current_model, structural_problem)
@@ -81,25 +113,10 @@ def run_auto_prefit(
         }
         if branch == "light":
             child_parameters.setdefault("I_ph", photo.initial_i_ph)
-        child_candidate, _ = optimize_range_for_model(
-            branch_sample, next_model, child_parameters, options
-        )
-        tested.append(child_candidate)
-
-        if not candidate.is_valid:
-            # Nothing valid yet to protect -- keep climbing the hierarchy
-            # unconditionally. should_promote_to_child()'s "must earn the
-            # extra parameter" rule only makes sense once there's a working
-            # simpler baseline to compare against.
-            current_model = next_model
-            if child_candidate.is_valid:
-                best = choose_better_candidate(best, child_candidate, options.adaptive_range)
-        elif should_promote_to_child(candidate, child_candidate, options.selection):
-            current_model = next_model
-            if child_candidate.is_valid:
-                best = choose_better_candidate(best, child_candidate, options.adaptive_range)
-        else:
-            break
+        # Continue through an invalid intermediate model: a nonlinear shunt can
+        # fit a wider range even when the linear shunt cannot. Fit each model once.
+        initial_parameters = child_parameters
+        current_model = next_model
 
     if best is not None:
         reason = (
@@ -152,9 +169,25 @@ def run_prefit(
     missing = [name for name in spec.parameter_names if name not in context.estimates]
     if missing:
         raise PrefitError(f"model {model_id!r} did not estimate {missing}")
-    refine_parameters(
-        context, sample, spec, fit_range.fit_range.lo, fit_range.fit_range.hi
-    )
+    lo, hi = fit_range.fit_range.lo, fit_range.fit_range.hi
+    first_warning = len(context.warnings)
+    refine_parameters(context, sample, spec, lo, hi)
+    if spec.is_nonlinear_shunt and (
+            "semilog_fit_failed" in context.warnings
+            or "nonlinear_refinement_failed" in context.warnings[first_warning:]
+            or not _ALPHA_DOMAIN[0] <= context.estimates["alpha"].value <= _ALPHA_DOMAIN[1]):
+        # Suspect seeds or result: also refine from the parent prefit and keep the lower cost.
+        first = (dict(context.estimates), context.diagnostics.pop("nonlinear_refinement_cost", math.inf), len(context.warnings))
+        _seed_from_parent(context, sample, spec, options)
+        refine_parameters(context, sample, spec, lo, hi)
+        if context.diagnostics.get("nonlinear_refinement_cost", math.inf) >= first[1]:
+            context.estimates.clear()
+            context.estimates.update(first[0])
+            if math.isfinite(first[1]):
+                context.diagnostics["nonlinear_refinement_cost"] = first[1]
+            del context.warnings[first[2]:]
+        else:  # the first attempt's failure no longer describes the result
+            del context.warnings[first_warning:first[2]]
     warnings = tuple(dict.fromkeys((*fit_range.warnings, *context.warnings)))
     return PrefitResult(
         model_id,

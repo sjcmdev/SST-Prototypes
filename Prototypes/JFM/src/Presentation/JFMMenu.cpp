@@ -1,10 +1,12 @@
 #include "Core/dspch.hpp"
 
 #include "Presentation/JFMMenu.hpp"
+#include "Presentation/JFMPlotWidgets.hpp"
 
 #include <imgui.h>
 
 #include "App/JFMCommands.hpp"
+#include "Events/JFMEvents.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Core/EventSystem/BusEventSystem/EventBus.hpp"
 #include "Core/Logging/Logger.hpp"
@@ -84,7 +86,7 @@ namespace SST::Prototypes::JFM
 	{
 		if (ImGui::BeginMenu("File"))
 		{
-			commandMenuItem(services, "New Project", "Ctrl+N", "jfm.project.new");
+			commandMenuItem(services, "New Project", "Ctrl+N, Ctrl+P", "jfm.project.new");
 			commandMenuItem(services, "Open New Project Window", nullptr, "jfm.project.open_new_window");
 			commandMenuItem(services, "Open Project...", "Ctrl+O", "jfm.project.open");
 			commandMenuItem(services, "Open Project Bundle...", nullptr, JFMOpenProjectBundleCommandId);
@@ -99,7 +101,7 @@ namespace SST::Prototypes::JFM
 			}
 			ImGui::Separator();
 			commandMenuItem(services, "Save Project", "Ctrl+S", "jfm.project.save");
-			commandMenuItem(services, "Save Project As...", "Ctrl+Shift+S", "jfm.project.save_as");
+			commandMenuItem(services, "Save Project As...", "Ctrl+Shift+S, Ctrl+S", "jfm.project.save_as");
 			commandMenuItem(services, "Save Project Bundle As...", nullptr, JFMSaveProjectBundleAsCommandId);
 			ImGui::Separator();
 			if (ImGui::BeginMenu("Import"))
@@ -122,20 +124,45 @@ namespace SST::Prototypes::JFM
 				ImGui::EndMenu();
 			}
 			ImGui::Separator();
-			commandMenuItem(services, "Quit", "Ctrl+Shift+W", "app.quit");
+            commandMenuItem(services, "Quit", "Ctrl+Shift+W", "app.quit");
 			ImGui::EndMenu();
 		}
 
 		if (ImGui::BeginMenu("Edit"))
 		{
-			commandMenuItem(services, "Undo", "Ctrl+Z", "edit.undo");
+			commandMenuItem(services,"Copy Page","Ctrl+J","plot.copy_page");
+            commandMenuItem(services,"Copy Graph as Image...","Ctrl+Alt+J","plot.copy_image");
+            commandMenuItem(services,"Python Console","Ctrl+`","python.console.show");
+            commandMenuItem(services, "Undo", "Ctrl+Z", "edit.undo");
 			commandMenuItem(services, "Redo", "Ctrl+Y", "edit.redo");
 			commandMenuItem(services, "Redo", "Ctrl+Shift+Z", "edit.redo");
 			ImGui::Separator();
 			commandMenuItem(services, "Command Palette", "Ctrl+Shift+P", "app.command_palette");
+            const auto document=ActivePlotDocument();
+            if (ImGui::BeginMenu("Paste Format",document!=nullptr)) {
+                const char* scopes[]={"All","Series styles","Axes","Legend","Text"};
+                for(int scope=0;scope<5;++scope) if(ImGui::MenuItem(scopes[scope])) {
+                    try {
+                        document->editor.formatFocus=static_cast<sst::ui::plot::FormatScope>(scope);
+                        sst::ui::plot::PastePlotFormat(document->editor);
+                        document->ApplyEdits();
+                    } catch(const std::exception& error) { document->editor.error=error.what(); }
+                }
+                ImGui::EndMenu();
+            }
 			ImGui::EndMenu();
 		}
 
+        if (ImGui::BeginMenu("Data")) {
+            commandMenuItem(services,"Refresh","F5",JFMRefreshCommandId);
+            commandMenuItem(services,"Re-import with diff","Ctrl+4",JFMReimportCommandId);
+            commandMenuItem(services,"Force Refresh",nullptr,JFMForceRefreshCommandId);
+            const auto project=workspace->GetProjectSnapshot();
+            const auto found=project.metadata.find("auto_refresh");
+            const bool enabled=found!=project.metadata.end() && found->second=="true";
+            if (ImGui::MenuItem("Auto-refresh source files",nullptr,enabled)) execute(services,JFMAutoRefreshCommandId,"Data");
+            ImGui::EndMenu();
+        }
 		if (ImGui::BeginMenu("Analysis"))
 		{
 			commandMenuItem(services, "Fit", nullptr, "jfm.analysis.fit", false);
@@ -149,11 +176,13 @@ namespace SST::Prototypes::JFM
 			panelMenuItem(editorLayer, panelIds.projectTree, "Project Tree");
 			panelMenuItem(editorLayer, panelIds.overview, "JFM Overview");
 			panelMenuItem(editorLayer, panelIds.importStatus, "Import Status");
-			panelMenuItem(editorLayer, panelIds.rawPlot, "Raw Plot");
+			if (ImGui::MenuItem("New Plot"))
+                services.eventBus->Queue(PlotRequested{workspace->GetActiveProjectHandle(), {}, {}});
 			panelMenuItem(editorLayer, panelIds.details, "Characteristic Details");
 			panelMenuItem(editorLayer, panelIds.control, "Control Panel");
+            panelMenuItem(editorLayer, panelIds.campaigns, "Campaigns");
 			panelMenuItem(editorLayer, panelIds.monteCarloSettings, "MC Settings");
-			panelMenuItem(editorLayer, panelIds.monteCarloScatter, "MC Scatter");
+			panelMenuItem(editorLayer, panelIds.monteCarloScatter, "Monte Carlo");
 			panelMenuItem(editorLayer, panelIds.arrhenius, "Arrhenius Plots");
 			ImGui::Separator();
 			editorLayer.RenderCorePanelMenuItems();

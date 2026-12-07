@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "Domain/CapLabIS.hpp"
+#include "IO/AnalysisResultJson.hpp"
 #include "Domain/CapLabAnalysis.hpp"
 #include "CapLabCommands.hpp"
 #include "AnalysisRunner.h"
@@ -189,12 +190,12 @@ TEST(CapLabIS, CircuitCommandsPersistenceUndoAndLateJobRejection) {
     const auto sample=w.Document().project.samples[0].id, mid=w.Document().project.sweeps[0].id;
     auto edit=[&](Json value) {CommandContext c; c.Set("edit",value); return commands->Execute(CommandID{"caplab.circuit"},std::move(c));};
     ASSERT_TRUE(edit({{"action","create"},{"sample_id",sample},{"name","Randles"},{"topology","R0-p(R1,C1)"}}));
-    const auto cid=w.Document().project.circuits[0].at("id");
+    const auto cid=w.Document().project.circuits[0].id;
     const auto created=Serialize(w.Document().project);
     EXPECT_EQ(Serialize(Parse(created)),created);
     ASSERT_TRUE(undo->Undo()); EXPECT_TRUE(w.Document().project.circuits.empty());
     ASSERT_TRUE(undo->Redo()); EXPECT_EQ(Serialize(w.Document().project),created);
-    auto schematic=w.Document().project.circuits[0].at("schematic"); schematic["elements"][0]["x"]=321.;
+    auto schematic=RecordFieldJson(w.Document().project.circuits[0].schematic); schematic["elements"][0]["x"]=321.;
     ASSERT_TRUE(edit({{"action","replace"},{"circuit_id",cid},{"schematic",schematic}}));
     ASSERT_TRUE(undo->Undo()); EXPECT_EQ(Serialize(w.Document().project),created);
     auto invalid=schematic; invalid["elements"][0]["value_unit"]="F";
@@ -212,16 +213,16 @@ TEST(CapLabIS, CircuitCommandsPersistenceUndoAndLateJobRejection) {
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.analyze"})); bus->ProcessQueue();
     w.jobs->Shutdown(); w.OnUpdate(0);
     ASSERT_EQ(w.Document().project.analyses.size(),1) << w.status;
-    EXPECT_EQ(w.Document().project.analyses[0]["status"],"valid");
-    EXPECT_EQ(w.Document().project.analyses[0]["circuit"],w.Document().project.circuits[0]);
+    EXPECT_EQ(w.Document().project.analyses[0].status,"valid");
+    EXPECT_EQ(*w.Document().project.analysisCircuits.at(w.Document().project.analyses[0].id).circuit,w.Document().project.circuits[0]);
     const auto analyzed=Serialize(w.Document().project);
     EXPECT_EQ(Serialize(Parse(analyzed)),analyzed);
     ASSERT_TRUE(undo->Undo()); EXPECT_TRUE(w.Document().project.analyses.empty());
     ASSERT_TRUE(undo->Redo()); EXPECT_EQ(Serialize(w.Document().project),analyzed);
     schematic["elements"][0]["value"]=200.;
     ASSERT_TRUE(edit({{"action","replace"},{"circuit_id",cid},{"schematic",schematic}}));
-    EXPECT_EQ(w.Document().project.analyses[0]["status"],"stale");
-    ASSERT_TRUE(edit({{"action","delete"},{"circuit_id",cid}})); EXPECT_EQ(w.Document().project.analyses[0]["status"],"missing_input");
+    EXPECT_EQ(w.Document().project.analyses[0].status,"stale");
+    ASSERT_TRUE(edit({{"action","delete"},{"circuit_id",cid}})); EXPECT_EQ(w.Document().project.analyses[0].status,"missing_input");
     ASSERT_TRUE(undo->Undo()); EXPECT_EQ(w.Document().project.circuits.size(),1);
 }
 }
@@ -320,7 +321,7 @@ TEST(CapLabISFit, DraftRequiresAcceptanceUndoRedoStaleAndCancel) {
     CapLabWorkflow w(jobs,bus,undo); RegisterCommands(commands,bus,w); w.Document().project=FixtureProject();
     CommandContext edit; edit.Set("edit",Json{{"action","create"},{"sample_id",w.Document().project.samples[0].id},{"name","R"},{"topology","R0"}});
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.circuit"},std::move(edit)));
-    w.analysisOptions={{"type","Circuit"},{"fit",true},{"circuit_id",w.Document().project.circuits[0]["id"]},
+    w.analysisOptions={{"type","Circuit"},{"fit",true},{"circuit_id",w.Document().project.circuits[0].id},
         {"measurement_id",w.Document().project.sweeps[0].id},{"bias_V",0},{"Z_floor_Ohm",1.},{"max_iterations",1},
         {"parameters",Json::array({{{"element","R0"},{"field","value"},{"unit","ohm"},{"free",true},{"min",1.},{"max",1e9}}})}};
     const auto before=Serialize(w.Document().project);
@@ -328,7 +329,7 @@ TEST(CapLabISFit, DraftRequiresAcceptanceUndoRedoStaleAndCancel) {
     ASSERT_TRUE(w.analysisDraft) << w.status; EXPECT_EQ(Serialize(w.Document().project),before);
     ASSERT_TRUE(commands->Execute(CommandID{"caplab.accept_analysis"})) << w.status;
     const auto accepted=Serialize(w.Document().project); EXPECT_NE(accepted,before);
-    EXPECT_EQ(w.Document().project.analyses.back()["status"],"valid");
+    EXPECT_EQ(w.Document().project.analyses.back().status,"valid");
     ASSERT_TRUE(undo->Undo()); EXPECT_EQ(Serialize(w.Document().project),before);
     ASSERT_TRUE(undo->Redo()); EXPECT_EQ(Serialize(w.Document().project),accepted);
     EXPECT_EQ(Serialize(Parse(accepted)),accepted);

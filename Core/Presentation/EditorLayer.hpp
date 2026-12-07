@@ -73,7 +73,13 @@ namespace SST
 		[[nodiscard]] WeakRef<IPanel> FindPanel(PanelId panelId);
 		[[nodiscard]] WeakRef<const IPanel> FindPanel(PanelId panelId) const;
 		void RenderCorePanelMenuItems();
-		void RegisterMenuRenderer(std::string id, EditorMenuRenderer renderer);
+#ifdef SST_GUI_TESTS
+        const std::vector<Entry>& PanelsForTesting() const { return m_Panels.Entries(); }
+#endif
+		void RegisterMenuRenderer(std::string id, EditorMenuRenderer renderer,
+		                          EditorMenuRenderer dialogs = {}, std::function<void()> reset = {},
+                                  std::function<void()> beforeJobsShutdown = {});
+		void ShowAbout() { m_ShowAbout = true; }
 		void RegisterSettingsTab(SettingsTabExtension extension);
 		[[nodiscard]] Ref<WindowWorkspace> GetWindows() const { return m_Windows; }
 		[[nodiscard]] Ref<ViewHost> GetViews() const { return m_Views; }
@@ -86,6 +92,7 @@ namespace SST
         bool UnregisterWindow(WindowId id) { return m_Panels.Remove(id); }
 
 		void OnDetach() override;
+		void OnBeforeJobsShutdown() override;
 		void OnEvent(Event &event) override;
 		void OnImGuiRender() override;
 
@@ -95,6 +102,7 @@ namespace SST
 		void bindEvents();
 		void handleFontShortcuts(Event &event);
 		void renderMenuBar();
+		void renderSupportDialogs();
 		void renderCommandPalettePopup();
 		void executeCommandFromPalette(const CommandID &id);
 		void onConfigApplied(const AppEvents::Config::Applied &event);
@@ -105,6 +113,9 @@ namespace SST
 		{
 			std::string id;
 			EditorMenuRenderer renderer;
+            EditorMenuRenderer dialogs;
+            std::function<void()> reset;
+            std::function<void()> beforeJobsShutdown;
 		};
 
 		PanelRegistry m_Panels;
@@ -126,6 +137,12 @@ namespace SST
 		PanelId m_LoggingPanelId = 0;
 		PanelId m_SettingsPanelId = 0;
 		bool m_PanelsInitialized = false;
+		bool m_ShowAbout = false;
+		bool m_ShowDiagnostics = false;
+		bool m_RecoveryChecked = false;
+		std::vector<Path> m_InterruptedSessions;
+		std::string m_DiagnosticPreview;
+		std::string m_SupportError;
 		bool m_CommandPaletteOpenRequested = false;
 		int m_CommandPaletteSelection = 0;
 		std::array<char, 128> m_CommandPaletteSearchBuffer = {};

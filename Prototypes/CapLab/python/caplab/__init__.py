@@ -1,6 +1,7 @@
 """Laboratory AS import; no document or UI mutation."""
 import json
 from .importers import import_preview, parse_measurement, provenance as _source_provenance
+from sst_caplab import Session
 
 
 def parse_lab_as(text, source="", decimal=".", cancelled=lambda: False, progress=lambda value: None):
@@ -11,26 +12,44 @@ def parse_lab_as(text, source="", decimal=".", cancelled=lambda: False, progress
     return result
 
 
-def preview_json(text, source, decimal, cancelled=lambda: False, progress=lambda value: None, options_json="", provenance_only=False):
+def preview_data(text, source, decimal, cancelled=lambda: False, progress=lambda value: None, options=None, provenance_only=False, source_observer=None):
+    """Binding edge: dictionaries are converted directly to typed C++ import buffers."""
     if cancelled():
         raise RuntimeError('Import cancelled')
     if provenance_only:
-        result = _source_provenance(text, source, '')
-    elif options_json:
-        result = import_preview(text, source, decimal, json.loads(options_json), cancelled, progress)
-    else:
-        result = parse_lab_as(text, source, decimal, cancelled, progress)
-    return json.dumps(result, allow_nan=False)
+        return _source_provenance(text, source, '')
+    if options:
+        return import_preview(text, source, decimal, options, cancelled, progress, source_observer)
+    return parse_lab_as(text, source, decimal, cancelled, progress)
+
+
+def preview_json(text, source, decimal, cancelled=lambda: False, progress=lambda value: None, options_json="", provenance_only=False):
+    return json.dumps(preview_data(text, source, decimal, cancelled, progress,
+                                  json.loads(options_json) if options_json else None, provenance_only), allow_nan=False)
 
 
 def project_from_preview(preview, temperature=None):
     """Exercise the actual embedded C++ model and validation."""
     import sst_caplab
-    return json.loads(sst_caplab.project_from_preview(json.dumps(preview), temperature))
+    return sst_caplab.project_from_preview_dict(preview, temperature)
+
+
+def empty_project():
+    import sst_caplab
+    return sst_caplab.empty_project_dict()
+
+
+def import_history(project):
+    """Export accepted native import operations as executable Python source."""
+    import sst_caplab
+    return sst_caplab.import_history_dict(project)
 
 
 def execute(project, request):
-    """Headless Core command/job operation; JSON values in/out, typed error envelope.
+    """Headless Core command/job operation on a live Session, with a typed result.
+
+    Passing a project dict retains the legacy snapshot response as a thin adapter.
+    Session calls preserve workspace, drafts and Undo without project snapshots.
 
     operation=preview/import: path or paths, recursive=False, optional parser options
     and decimal ("." or ","). Preview returns sources with stable source_id (absolute
@@ -134,7 +153,7 @@ def execute(project, request):
     cancel=True requests cancellation before queued work and preserves the project.
     Known measurement T/bias take precedence over confirmations.
     """
-    import json
     import sst_caplab
-    return json.loads(sst_caplab.execute(json.dumps(project, allow_nan=False),
-                                         json.dumps(request, allow_nan=False)))
+    if isinstance(project, Session):
+        return project.execute(request)
+    return sst_caplab.execute_dict(project, request)

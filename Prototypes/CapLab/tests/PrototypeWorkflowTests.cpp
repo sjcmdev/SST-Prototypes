@@ -5,7 +5,35 @@
 #include "TestProject.hpp"
 #include "IO/PrototypePythonBindings.hpp"
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
+#include "Core/IO/ProjectRecovery.hpp"
+#include "Core/Diagnostics/LocalDiagnostics.hpp"
+#include <thread>
 namespace SST::Prototypes::CapLab {
+TEST(CapLabRecovery, RestartRestoresCopyWithoutOverwritingOriginal) {
+    const auto* configured=std::getenv("SST_CAP_RECOVERY_ROOT");
+    const auto root=configured ? Path::FromResolved(std::filesystem::u8path(configured)) : DiagnosticsDirectory()/"caplab-recovery";
+    const auto original=root.parent_path()/"original.caplab.json";
+    const auto* mode=std::getenv("SST_CAP_RECOVERY_TEST_MODE");
+    std::string text,error;
+    if(!mode || std::string_view(mode)=="write") {
+        Project source;auto object=source.engine->object(source.engine->root());object.name="Original retained";
+        source.engine->change("Original title",{object}).apply(*source.engine);
+        ASSERT_TRUE(TextFileIO::Save(original,Serialize(source),error))<<error;
+        auto snapshot=CloneProject(source);object=snapshot.engine->object(snapshot.engine->root());object.name="Recovered checkpoint";
+        snapshot.engine->change("Unsaved title",{object}).apply(*snapshot.engine);
+        { ProjectRecovery store(root);store.Begin();store.Save(1,7,original,".caplab.json",[&](const Path& target) {
+            if(!TextFileIO::Save(target,Serialize(snapshot),error))throw std::runtime_error(error);
+          });store.End();
+          if(mode) {ASSERT_TRUE(TextFileIO::Save(root/"kill-ready","ready",error));for(;;)std::this_thread::sleep_for(std::chrono::milliseconds(100));}
+        }
+    }
+    const auto candidates=ProjectRecovery::Candidates(root);ASSERT_EQ(candidates.size(),1u);
+    ASSERT_TRUE(TextFileIO::Load(candidates.front().snapshot,text,error));const auto recovered=Parse(text);
+    EXPECT_EQ(recovered.engine->object(recovered.engine->root()).name,"Recovered checkpoint");
+    ASSERT_TRUE(TextFileIO::Load(original,text,error));const auto preserved=Parse(text);
+    EXPECT_EQ(preserved.engine->object(preserved.engine->root()).name,"Original retained");
+    if(!mode)ProjectRecovery::Discard(candidates.front());
+}
 static Path Temp(const char *name) { return Path{FileSystem::TempDirectoryPath()/name}; }
 TEST(CapLabDocument, OlderSaveAndStaleOpenKeepNewerRevision) {
     CapLabDocument d; d.project=FixtureProject(); d.Changed(); const auto revision=d.revision;
@@ -130,26 +158,26 @@ TEST(CapLabDefects, CommandsUndoValidationAndPersistentReferences) {
     auto execute=[&](Json edit) {CommandContext c; c.Set("edit",std::move(edit)); return commands->Execute(CommandID{"caplab.defect"},std::move(c));};
     const auto sample=p.samples[0].id, mid=p.sweeps[0].id;
     ASSERT_TRUE(execute({{"action","create"},{"sample_id",sample},{"name","D1"}}));
-    const auto did=p.defects[0].at("id").get<pl::Id>();
-    const auto row=AnalysisMeasurement(p,mid).at("row_ids").at(0);
+    const auto did=p.defects[0].id;
+    const auto row=MeasurementJson(AnalysisMeasurement(p,mid)).at("row_ids").at(0);
     ASSERT_TRUE(execute({{"action","add"},{"defect_id",did},{"point",{{"measurement_id",mid},{"row_id",row},
         {"temperature_K",1},{"frequency_Hz",1},{"provenance","AS candidate approved"}}}}));
-    EXPECT_EQ(p.defects[0]["points"][0]["temperature_K"],100);
-    EXPECT_EQ(p.defects[0]["points"][0]["frequency_Hz"],100);
-    const auto pid=p.defects[0]["points"][0]["id"];
+    EXPECT_EQ(p.defects[0].points[0].temperature_K,100);
+    EXPECT_EQ(p.defects[0].points[0].frequency_Hz,100);
+    const auto pid=p.defects[0].points[0].id;
     const auto assigned=Serialize(p); EXPECT_EQ(Serialize(Parse(assigned)),assigned);
-    ASSERT_TRUE(undo->Undo()); EXPECT_TRUE(p.defects[0]["points"].empty());
+    ASSERT_TRUE(undo->Undo()); EXPECT_TRUE(p.defects[0].points.empty());
     ASSERT_TRUE(undo->Redo()); EXPECT_EQ(Serialize(p),assigned);
     ASSERT_TRUE(execute({{"action","enable"},{"defect_id",did},{"point_id",pid},{"enabled",false}}));
-    EXPECT_FALSE(p.defects[0]["points"][0]["enabled"].get<bool>());
+    EXPECT_FALSE(p.defects[0].points[0].enabled);
     ASSERT_TRUE(execute({{"action","rename"},{"defect_id",did},{"name","renamed"}}));
-    EXPECT_EQ(p.defects[0]["name"],"renamed");
+    EXPECT_EQ(p.defects[0].name,"renamed");
     const auto valid=Serialize(p);
     EXPECT_FALSE(execute({{"action","add"},{"defect_id",did},{"point",{{"measurement_id",nullptr},{"row_id",nullptr},
         {"temperature_K",0},{"frequency_Hz",100},{"provenance","manual"}}}}));
     EXPECT_EQ(Serialize(p),valid);
     ASSERT_TRUE(execute({{"action","remove"},{"defect_id",did},{"point_id",pid}}));
-    EXPECT_TRUE(p.defects[0]["points"].empty());
+    EXPECT_TRUE(p.defects[0].points.empty());
     ASSERT_TRUE(undo->Undo());
     ASSERT_TRUE(execute({{"action","delete"},{"defect_id",did}})); EXPECT_TRUE(p.defects.empty());
     ASSERT_TRUE(undo->Undo()); EXPECT_EQ(Serialize(p),valid);

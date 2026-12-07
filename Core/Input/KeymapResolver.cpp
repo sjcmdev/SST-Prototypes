@@ -60,7 +60,8 @@ namespace SST
 		for (const RegisteredBinding &registered : m_Bindings)
 		{
 			const KeyBinding &existing = registered.binding;
-			if (existing.chord == binding.chord
+			if (existing.enabled && binding.enabled && existing.chord.key==binding.chord.key && existing.chord.modifiers==binding.chord.modifiers
+				&& (existing.chord==binding.chord || existing.chord.secondKey==KeyCode::Unknown || binding.chord.secondKey==KeyCode::Unknown)
 				&& existing.when.GetExpression() == binding.when.GetExpression()
 				&& existing.layer == binding.layer)
 			{
@@ -82,6 +83,20 @@ namespace SST
 		m_Bindings.clear();
 		m_Conflicts.clear();
 		m_NextOrder = 1;
+	}
+	Result<void> KeymapResolver::ReplaceBinding(KeyBinding binding)
+	{
+		KeymapResolver replacement;
+		for(const auto &entry:m_Bindings)if(entry.binding.id!=binding.id) {
+			auto result=replacement.RegisterBinding(entry.binding);if(!result)return result;
+		}
+		auto result=replacement.RegisterBinding(std::move(binding));if(!result)return result;
+		if(!replacement.GetConflicts().empty())return makeKeymapError("keymap.replace.conflict","Shortcut conflicts with another binding.","Sequence or prefix collision.","Choose another shortcut.");
+		*this=std::move(replacement);return {};
+	}
+	bool KeymapResolver::IsPrefix(const KeyChord &chord,const ContextManager &contextManager) const
+	{
+		return std::any_of(m_Bindings.begin(),m_Bindings.end(),[&](const auto &entry){const auto &b=entry.binding;return b.enabled && b.chord.secondKey!=KeyCode::Unknown && b.chord.key==chord.key && b.chord.modifiers==chord.modifiers && b.when.Matches(contextManager);});
 	}
 
 	std::optional<KeyBinding> KeymapResolver::Resolve(const KeyChord &chord, const ContextManager &contextManager) const

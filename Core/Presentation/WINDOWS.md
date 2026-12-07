@@ -44,3 +44,30 @@ PlotLab and JFM application panels use the shared chrome. Static panels implemen
 Existing identities remain unchanged for hosted views; duplicated owners receive separate IDs. Static panels with plain legacy names import their INI geometry and dock ID into `###sst-window-ID` on first render. The hosted factory restores workspace entries before owners reattach their content. JFM's standalone `solver-to-integrate/gui.cpp` is outside the application build and retains its own windows.
 
 No ImGui patch. Pin freezes floating geometry and preserves docking; maximize uses the main viewport and retains the docking reference for restore. Arrangement skips pinned/minimized/closed views. The minimized strip has one row. Short names label titles; long names appear in context menus. Proposal removal points are listed in WindowChromeLab/REPORT.md.
+
+## Dock zones (opt-in)
+Call `editor.GetWindows()->EnableDockZones()` before the first frame; other apps keep their current layout.
+Register an `EditorWindow` with `WindowCapabilities{.kind=PanelKind::Document,.home=DockZone::Main}` (tools use Left/Right/Bottom).
+The existing `editor.RegisterWindow(window)` API captures visibility defaults; new windows and Reset use their home.
+`RegisterBuiltinWorkspace("Simulation")` uses defaults; pass document IDs for an analysis workspace (shown and tiled as a grid).
+Main uses stable `WindowWorkspace::MainDockId`; native floating/viewports and cross-zone dragging remain enabled.
+`WindowRequest{WindowAction::MoveTo,id}` plus `.zone` moves a window; Tile/Tabbed affect visible Main documents only.
+Side-zone pins control auto-hide; the edge tabs activate overlays, outside clicks dismiss them, and pin restores docking.
+Commands, typed undo snapshots and Core INI settings own the state; named workspaces persist per app, project INI wins on open.
+
+Main groups are occupied leaf dock nodes, ordered by row (top to bottom), then left to right within a row.
+Ctrl+1 through Ctrl+9 focus the selected tab in that group; missing groups show a short status hint.
+Ctrl+E, Ctrl+N / Ctrl+E, Ctrl+P cycle tabs inside the active Main group and wrap; Ctrl+Tab remains global.
+These commands appear in Window, Command Palette and Keybindings. Side zones and floating windows are excluded.
+
+## Plot layout and floating-window arrangement
+
+Window > Cascade, Tile horizontally, Tile vertically, Arrange as Grid, Minimize All and Restore All use the existing Core command/undo workspace. Tile horizontally/vertically arrange visible panels docked in the main window; floating windows and floating dockspaces retain their geometry. Cascade, Arrange as Grid, Minimize All and Restore All continue to operate on floating/undocked windows. Pinned and hidden windows retain their state. Arrangements also leave minimized windows in the minimized strip. Floating singleton dock nodes are classified by ImGui's actual DockIsActive state. Named commands are window.cascade, window.tile_horizontal, window.tile_vertical, window.grid, window.minimize_all and window.restore_all.
+
+UI-Library's shared plot editor selects a data frame and draws eight yellow diamond handles. Drag the border to move, a diamond to resize, Shift to preserve aspect, Ctrl to snap to 2% of the page, and Esc to cancel. Preview stays local until release, which dispatches one typed PlotEdit through Core history. PlotLab applies the same gesture to Layer.frame on the graph page, including insets. PlotLab captures editor geometry and series metadata, then draws objects in a transparent child overlay after its layers; inset legends can use the whole graph canvas. Source arrays stay in their renderer. The 3D renderer supplies a typed PlotEditorSurface to the same editor; it shares the frame/legend gestures and suppresses camera input while they are active. Domain hosts use PlotSpec.manualFrame. Set PlotEditorState.layoutEditable=false for a fixed dashboard. ScapsLab's current simulation dashboards retain their fixed plots; its floating windows use the shared Window menu.
+
+ConfigurePlotLayout connects the graph's persisted layoutLocked flag and the existing Core workspace lock to the shared controls. The effective lock is their union; a graph icon cannot unlock the application workspace. The same lock button renders the Core "Layout locked - Unlock" indicator. Number buttons select a layer, their context menu targets that layer, and drag/drop changes the persisted layer order. Legend dragging snaps its box to data-frame corners and edge centres; double-click opens the existing legend editor. Legend position uses top-left data-frame fractions (Y down), so negative values and values above one place it outside the axes. Project files and existing graph-template/default files preserve manual frame, legend position and graph lock. Publication export uses the existing measured LegendLayout and relative anchor.
+
+Python sst_application.execute accepts command_id window.cascade, window.tile_horizontal, window.tile_vertical, window.grid, window.minimize_all and window.restore_all through the existing nanobind edge and Core command registry. The same main-thread requirement and structured errors as app.layout.reset apply; headless hosts can bind a workspace without a native window.
+
+Python PlotSession.edit(layer_id, request) and PlotLab's plot_edit use the same Core command path. Added actions: frame / layer_frame with frame=[left,bottom,width,height] in page fractions, select_layer with target_layer_id, reorder_layer with source_layer_id and target_layer_id, and layout_lock with locked. Legend edits accept legend.relative_position=[x_fraction,y_fraction], or null to restore a preset. A GUI legend drag also captures data_frame=[left,bottom,width,height] fractions to preserve the existing axes geometry. Invalid, non-finite, out-of-page frames and stale/cross-graph layer IDs are rejected atomically.

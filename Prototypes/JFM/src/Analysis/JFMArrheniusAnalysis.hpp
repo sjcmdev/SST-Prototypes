@@ -2,6 +2,7 @@
 
 #include "Analysis/JFMFitEngine.hpp"
 #include "Domain/JFMTypes.hpp"
+#include "Analysis/JFMLightAnalysis.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -22,7 +23,8 @@ namespace SST::Prototypes::JFM
 		Rs,
 		Rsh,
 		Alpha,
-		Rsh2
+		Rsh2,
+        Voc
 	};
 
 	enum class JFMArrheniusParameterSource
@@ -44,7 +46,52 @@ namespace SST::Prototypes::JFM
 		std::optional<double> aStd;
 		std::optional<double> i0;
 		std::optional<double> i0Std;
+        bool excluded = false;
+        CharacteristicId id = InvalidCharacteristicId;
 	};
+
+    struct JFMLinearFit
+    {
+        double slope, intercept, slopeStd, interceptStd, rSquared;
+        double eaEv, eaStd, prefactor;
+        std::size_t count;
+    };
+
+    inline std::optional<JFMLinearFit> FitJFMArrhenius(
+        const std::vector<JFMArrheniusPoint> &points, JFMArrheniusQuantity quantity)
+    {
+        std::size_t count = 0;
+        bool weighted = true;
+        for (const auto &p : points)
+            if (!p.excluded && std::isfinite(p.x) && std::isfinite(p.y))
+            { ++count; weighted &= p.uncertainty && std::isfinite(*p.uncertainty) && *p.uncertainty > 0; }
+        if (count < 2) return std::nullopt;
+        const auto weight = [&](const auto &p) { return weighted ? 1.0/(*p.uncertainty * *p.uncertainty) : 1.0; };
+        double sw = 0, sx = 0, sy = 0;
+        for (const auto &p : points)
+            if (!p.excluded && std::isfinite(p.x) && std::isfinite(p.y))
+            { const double w = weight(p); sw += w; sx += w*p.x; sy += w*p.y; }
+        const double mx = sx/sw, my = sy/sw;
+        double xx = 0, xy = 0, yy = 0;
+        for (const auto &p : points)
+            if (!p.excluded && std::isfinite(p.x) && std::isfinite(p.y))
+            { const double w = weight(p); xx += w*(p.x-mx)*(p.x-mx); xy += w*(p.x-mx)*(p.y-my); yy += w*(p.y-my)*(p.y-my); }
+        if (!(xx > 0) || !std::isfinite(xx)) return std::nullopt;
+        const double slope = xy/xx, intercept = my-slope*mx;
+        double residual = 0;
+        for (const auto &p : points)
+            if (!p.excluded && std::isfinite(p.x) && std::isfinite(p.y))
+            { const double d = p.y-intercept-slope*p.x; residual += weight(p)*d*d; }
+        const double variance = weighted ? 1.0 : count > 2 ? residual/(count-2) : 0.0;
+        const double slopeStd = std::sqrt(variance/xx), interceptStd = std::sqrt(variance*(1/sw+mx*mx/xx));
+        // Plot x is 1000/T; convert slope to the slope against 1/(k_B T).
+        constexpr double scale = 1000*8.617333262145e-5;
+        return JFMLinearFit{slope, intercept, slopeStd, interceptStd,
+            yy > 0 ? 1-residual/yy : 1.0,
+            quantity == JFMArrheniusQuantity::Voc ? intercept : -slope*scale,
+            quantity == JFMArrheniusQuantity::Voc ? interceptStd : slopeStd*scale,
+            std::exp(intercept), count};
+    }
 
 	inline constexpr const char *JFMArrheniusQuantityName(JFMArrheniusQuantity quantity)
 	{
@@ -58,6 +105,7 @@ namespace SST::Prototypes::JFM
 		case JFMArrheniusQuantity::Rsh: return "Rsh(T)";
 		case JFMArrheniusQuantity::Alpha: return "alpha(T)";
 		case JFMArrheniusQuantity::Rsh2: return "Rsh2(T)";
+        case JFMArrheniusQuantity::Voc: return "Voc(T)";
 		}
 		return "";
 	}
@@ -304,7 +352,8 @@ namespace SST::Prototypes::JFM
 		{
 			if (!record.info.temperatureK || *record.info.temperatureK <= 0.0)
 				continue;
-			const auto value = JFMArrheniusValue(quantity, record.info, preferFit);
+            const auto light = quantity == JFMArrheniusQuantity::Voc && record.data ? AnalyzeJFMLight(*record.data) : std::nullopt;
+			const auto value = quantity == JFMArrheniusQuantity::Voc ? (light ? std::optional<double>(light->vocV) : std::nullopt) : JFMArrheniusValue(quantity, record.info, preferFit);
 			if (!value || !std::isfinite(*value))
 				continue;
 			std::string source;
@@ -317,6 +366,8 @@ namespace SST::Prototypes::JFM
 				*value,
 				JFMArrheniusUncertainty(quantity, record.info, preferFit),
 				source});
+            points.back().id = record.info.id;
+            points.back().excluded = record.info.metadata.contains("arrhenius.excluded") && record.info.metadata.at("arrhenius.excluded") == "true";
 		}
 		std::sort(points.begin(), points.end(), [](const JFMArrheniusPoint &lhs, const JFMArrheniusPoint &rhs) {
 			return lhs.x < rhs.x;
@@ -359,6 +410,10 @@ namespace SST::Prototypes::JFM
 			error = "No fitted/prefitted characteristics with temperature found.";
 			return false;
 		}
+        out << "\nquantity\tslope\tintercept\tslope_std\tintercept_std\tR_squared\tEa_eV\tEa_std_eV\tprefactor\tn\n";
+        for (auto q : {JFMArrheniusQuantity::LnI0, JFMArrheniusQuantity::ALnI0, JFMArrheniusQuantity::Voc})
+            if (const auto fit = FitJFMArrhenius(BuildJFMArrheniusPoints(records, q), q))
+                out << JFMArrheniusQuantityName(q) << '\t' << fit->slope << '\t' << fit->intercept << '\t' << fit->slopeStd << '\t' << fit->interceptStd << '\t' << fit->rSquared << '\t' << fit->eaEv << '\t' << fit->eaStd << '\t' << fit->prefactor << '\t' << fit->count << '\n';
 		text = out.str();
 		return true;
 	}

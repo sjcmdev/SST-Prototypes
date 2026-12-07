@@ -16,7 +16,10 @@
 #include "Core/JobSystem/JobEvents.hpp"
 #include "Core/ProgressTrackingSystem/ProgressTracker.hpp"
 #include "Core/Commands/SystemCommands.hpp"
+#include "Core/Notifications/NotificationEvents.hpp"
 #include "Core/Utils/Input.hpp"
+#include <imgui.h>
+#include <imgui_internal.h>
 
 namespace SST
 {
@@ -33,8 +36,7 @@ namespace SST
 
 		std::size_t resolveWorkerThreadCount(const JobsConfig &jobsConfig)
 		{
-			const std::size_t urgentWorkerCount = static_cast<std::size_t>(jobsConfig.reserveUrgentWorker ? 1 : 0);
-			return static_cast<std::size_t>(std::max(1, jobsConfig.defaultWorkerThreadCount)) + urgentWorkerCount;
+			return static_cast<std::size_t>(std::max(1, jobsConfig.defaultWorkerThreadCount));
 		}
 
 	}
@@ -91,7 +93,7 @@ namespace SST
 			workerThreadCount,
 			jobsConfig.defaultWorkerThreadCount,
 			jobsConfig.reserveUrgentWorker);
-		m_JobSystem = CreateRef<JobSystem>(m_EventBus, workerThreadCount);
+		m_JobSystem = CreateRef<JobSystem>(m_EventBus, workerThreadCount, jobsConfig.reserveUrgentWorker);
 
 		DS_LOG_INFO("Init: ProgressTracker");
 		m_ProgressTracker = CreateRef<ProgressTracker>(m_EventBus);
@@ -99,9 +101,14 @@ namespace SST
 		m_UndoStack = CreateRef<UndoStack>();
 		m_CommandRegistry = CreateRef<CommandRegistry>();
 		m_CommandRegistry->SetUndoStack(CreateWeakRef(m_UndoStack));
+        (void)m_CommandRegistry->AddObserver([bus = WeakRef<EventBus>(m_EventBus)](const CommandExecutionEvent& event) {
+            if (event.error && event.error->displayPolicy == DisplayPolicy::Notification)
+                if (auto target = bus.lock()) target->Queue(NotificationRequestedEvent{ToNotification(*event.error)});
+        });
 		m_CommandService = CreateRef<CommandService>(m_CommandRegistry, CreateWeakRef(m_UndoStack));
 		m_KeymapResolver = CreateRef<KeymapResolver>();
 		m_ContextManager = CreateRef<ContextManager>();
+		m_KeyInputProcessor = CreateRef<KeyInputProcessor>(*m_KeymapResolver,*m_ContextManager);
 		registerSystemCommands();
 
 		AddSubscription(subscribeCoreLayer<JobSystemConfigAppliedEvent>(
@@ -132,6 +139,7 @@ namespace SST
 
 		DS_LOG_INFO("Shutdown: ProgressTracker");
 		m_ProgressTracker.reset();
+		m_KeyInputProcessor.reset();
 		m_ContextManager.reset();
 		m_KeymapResolver.reset();
 		m_CommandService.reset();
@@ -245,6 +253,7 @@ namespace SST
 
 		const std::size_t targetThreadCount = resolveWorkerThreadCount(jobsConfig);
 		const std::size_t previousThreadCount = m_JobSystem->GetThreadCount();
+		m_JobSystem->SetReserveUrgentWorker(jobsConfig.reserveUrgentWorker);
 		if (!m_JobSystem->SetThreadCount(targetThreadCount))
 		{
 			DS_LOG_WARN(
@@ -330,9 +339,7 @@ namespace SST
 
 		for (const KeyBinding &binding : event.bindings)
 		{
-			if (binding.id.rfind("system.", 0) == 0)
-				continue;
-			auto result = m_KeymapResolver->RegisterBinding(binding);
+			auto result = m_KeymapResolver->ReplaceBinding(binding);
 			if (!result)
 				DS_LOG_WARN("CoreLayer: loaded binding conflict: {}", result.Error().technicalDetails);
 		}
@@ -343,10 +350,10 @@ namespace SST
 	{
 		if (m_CommandService == nullptr || m_KeymapResolver == nullptr || m_ContextManager == nullptr)
 			return false;
+		if(ImGui::GetCurrentContext())if(auto *modal=ImGui::GetTopMostPopupModal();modal && std::string_view(modal->Name).starts_with("Edit shortcut"))return true;
 
 		const KeyChord chord = Input::MakeKeyChord(static_cast<KeyCode>(event.GetKeyCode()));
-		KeyInputProcessor processor(*m_KeymapResolver, *m_ContextManager);
-		auto inputResult = processor.HandleKeyPressed(chord);
+		auto inputResult = m_KeyInputProcessor->HandleKeyPressed(chord,Input::IsKeyDown(KeyCode::RightAlt),ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput);
 		if (!inputResult)
 		{
 			DS_LOG_WARN("CoreLayer key input failed: {}", inputResult.Error().technicalDetails);
@@ -354,7 +361,7 @@ namespace SST
 		}
 
 		if (!inputResult->handled || !inputResult->commandId)
-			return false;
+			return inputResult->handled;
 
 		CommandContext context(ContextID{"core.keybinding"});
 		context.SetSource("CoreLayer shortcut " + ToString(chord));
@@ -364,6 +371,7 @@ namespace SST
 
 		return true;
 	}
+	std::string CoreLayer::GetKeySequenceHint() const {return m_KeyInputProcessor?m_KeyInputProcessor->PendingHint():"";}
 
 	Unique<ICommand> CoreLayer::createUndoCommand(CommandContext &)
 	{

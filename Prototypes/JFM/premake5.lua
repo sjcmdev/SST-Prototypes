@@ -1,11 +1,48 @@
 include (_SST_ROOT .. "/../SST-Libraries/sst_libraries.lua")
 
-project "JFM"
-    local jfmCudaPath = os.getenv("CUDA_PATH")
-    local jfmCudaAvailable = _ACTION == "vs2022"
-        and jfmCudaPath ~= nil
-        and os.isfile(path.join(jfmCudaPath, "bin/nvcc.exe"))
-    local jfmSolverRoot = _SST_ROOT .. "/Prototypes/JFM/src/Analysis/Solver"
+local jfmCudaPath = os.getenv("CUDA_PATH")
+local jfmCudaAvailable = _ACTION == "vs2022"
+    and jfmCudaPath ~= nil
+    and os.isfile(path.join(jfmCudaPath, "bin/nvcc.exe"))
+local jfmSolverRoot = _SST_ROOT .. "/Prototypes/JFM/src/Analysis/Solver"
+
+local function configureJfmCuda()
+if jfmCudaAvailable then
+    filter { "files:**.cu" }
+        buildmessage "NVCC: %{file.relpath}"
+        buildoutputs { "$(IntDir)%{file.basename}.obj" }
+
+    filter { "files:**.cu", "configurations:Debug" }
+        buildcommands {
+            '"$(CUDA_PATH)/bin/nvcc" -c -G -g -O0 --fmad=false -allow-unsupported-compiler -std=c++17 -Xcompiler "/MDd /Zi /FS /fp:strict /utf-8"'
+            .. ' -I"$(CUDA_PATH)/include"'
+            .. ' -I"' .. _SST_ROOT .. '/../SST-Libraries/SST-Math/include"'
+            .. ' -I"' .. _SST_ROOT .. '/../SST-Libraries/SST-Physics/include"'
+            .. ' -I"' .. jfmSolverRoot .. '"'
+            .. ' -I"' .. jfmSolverRoot .. '/gpu"'
+            .. ' -I"' .. jfmSolverRoot .. '/lambertw-gpu"'
+            .. ' -o "$(IntDir)%{file.basename}.obj" "%{file.abspath}"'
+        }
+
+    filter { "files:**.cu", "configurations:Release or Dist" }
+        buildcommands {
+            '"$(CUDA_PATH)/bin/nvcc" -c -O2 --fmad=false -allow-unsupported-compiler -std=c++17 -Xcompiler "/MD /FS /fp:strict /utf-8" -DNDEBUG'
+            .. ' -I"$(CUDA_PATH)/include"'
+            .. ' -I"' .. _SST_ROOT .. '/../SST-Libraries/SST-Math/include"'
+            .. ' -I"' .. _SST_ROOT .. '/../SST-Libraries/SST-Physics/include"'
+            .. ' -I"' .. jfmSolverRoot .. '"'
+            .. ' -I"' .. jfmSolverRoot .. '/gpu"'
+            .. ' -I"' .. jfmSolverRoot .. '/lambertw-gpu"'
+            .. ' -o "$(IntDir)%{file.basename}.obj" "%{file.abspath}"'
+        }
+end
+
+    filter {}
+end
+
+local jfmApps = _OPTIONS["gui-tests"] and {"JFM", "JFMGuiTests"} or {"JFM"}
+for _, appTarget in ipairs(jfmApps) do
+project(appTarget)
 
     location (_SST_ROOT .. "/build/generated/%{_ACTION}/%{prj.name}")
     kind "ConsoleApp"
@@ -60,6 +97,7 @@ project "JFM"
     end
 
     sst_link_libraries()
+    sst_link_hdf5()
 
     links {
         "Core",
@@ -82,6 +120,11 @@ project "JFM"
         defines { "DS_PYTHON_CAPI_AVAILABLE=0" }
     end
 
+    if _SST_PYTHON_EMBED_AVAILABLE == true and os.host() == "windows" then
+        postbuildcommands {
+            '"' .. _SST_PYTHON_CONFIG_EXE .. '" "' .. _SST_ROOT .. '/scripts/python/bundle_python.py" --destination "%{cfg.targetdir}/install/app/python"'
+        }
+    end
     postbuildcommands {
         '{COPYDIR} "' .. _SST_ROOT .. '/Prototypes/JFM/install" "%{cfg.targetdir}/install"',
         '{COPYDIR} "' .. _SST_ROOT .. '/Prototypes/JFM/python" "%{cfg.targetdir}/python"'
@@ -93,35 +136,7 @@ project "JFM"
         systemversion "latest"
         buildoptions { "/utf-8" }
 
-    if jfmCudaAvailable then
-        filter { "files:**.cu" }
-            buildmessage "NVCC: %{file.relpath}"
-            buildoutputs { "$(IntDir)%{file.basename}.obj" }
-
-        filter { "files:**.cu", "configurations:Debug" }
-            buildcommands {
-                '"$(CUDA_PATH)/bin/nvcc" -c -G -g -O0 --fmad=false -allow-unsupported-compiler -std=c++17 -Xcompiler "/MDd /Zi /FS /fp:strict /utf-8"'
-                .. ' -I"$(CUDA_PATH)/include"'
-                .. ' -I"' .. _SST_ROOT .. '/../SST-Libraries/SST-Math/include"'
-                .. ' -I"' .. _SST_ROOT .. '/../SST-Libraries/SST-Physics/include"'
-                .. ' -I"' .. jfmSolverRoot .. '"'
-                .. ' -I"' .. jfmSolverRoot .. '/gpu"'
-                .. ' -I"' .. jfmSolverRoot .. '/lambertw-gpu"'
-                .. ' -o "$(IntDir)%{file.basename}.obj" "%{file.abspath}"'
-            }
-
-        filter { "files:**.cu", "configurations:Release or Dist" }
-            buildcommands {
-                '"$(CUDA_PATH)/bin/nvcc" -c -O2 --fmad=false -allow-unsupported-compiler -std=c++17 -Xcompiler "/MD /FS /fp:strict /utf-8" -DNDEBUG'
-                .. ' -I"$(CUDA_PATH)/include"'
-                .. ' -I"' .. _SST_ROOT .. '/../SST-Libraries/SST-Math/include"'
-                .. ' -I"' .. _SST_ROOT .. '/../SST-Libraries/SST-Physics/include"'
-                .. ' -I"' .. jfmSolverRoot .. '"'
-                .. ' -I"' .. jfmSolverRoot .. '/gpu"'
-                .. ' -I"' .. jfmSolverRoot .. '/lambertw-gpu"'
-                .. ' -o "$(IntDir)%{file.basename}.obj" "%{file.abspath}"'
-            }
-    end
+    configureJfmCuda()
 
     filter "system:windows"
         defines { "DS_PLATFORM_WINDOWS" }
@@ -145,6 +160,8 @@ project "JFM"
         optimize "Full"
 
     filter {}
+
+end
 
 project "JFMTests"
     location (_SST_ROOT .. "/build/generated/%{_ACTION}/%{prj.name}")
@@ -173,14 +190,18 @@ project "JFMTests"
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMProjectYamlSerializer.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMProjectYamlSerializer.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMProjectBundleSerializer.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMMonteCarloStorage.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMProjectJobs.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMProjectJobs.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMReimport.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMIORegistration.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMFitJobs.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMImportPaths.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMImportPaths.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMPythonImportBridge.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMPythonImportBridge.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMNativeDat.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/ImportStatusPanel.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMPythonRuntime.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMPythonRuntime.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMPythonPrefitBridge.hpp",
@@ -203,6 +224,8 @@ project "JFMTests"
 		jfmSolverRoot .. "/solver/diode_model.hpp",
 		jfmSolverRoot .. "/solver/diode_objective.hpp",
 		jfmSolverRoot .. "/solver/diode_objective.cpp",
+        jfmSolverRoot .. "/solver/cpu_kernel.cpp",
+        jfmSolverRoot .. "/solver/cpu_kernel_avx2.cpp",
         jfmSolverRoot .. "/gpu/gpu_types.hpp",
         jfmSolverRoot .. "/gpu/gpu_backend.hpp",
         jfmSolverRoot .. "/gpu/gpu_backend_stub.cpp",
@@ -211,6 +234,7 @@ project "JFMTests"
     }
 
     includedirs {
+        _SST_ROOT .. "/Vendor/GLAD/generated/include",
         _SST_ROOT,
         _SST_ROOT .. "/Core",
         _SST_ROOT .. "/Prototypes/JFM/src",
@@ -226,9 +250,19 @@ project "JFMTests"
         _SST_ROOT .. "/Vendor/yaml-cpp/include"
     }
 
-    defines { "JFM_CUDA_AVAILABLE=0" }
+    if jfmCudaAvailable then
+        files { jfmSolverRoot .. "/gpu/gpu_backend.cu" }
+        includedirs { jfmCudaPath .. "/include", jfmSolverRoot .. "/lambertw-gpu" }
+        libdirs { jfmCudaPath .. "/lib/x64" }
+        links { "cudart" }
+        defines { "JFM_CUDA_AVAILABLE=1" }
+        configureJfmCuda()
+    else
+        defines { "JFM_CUDA_AVAILABLE=0" }
+    end
 
     sst_link_libraries()
+    sst_link_hdf5()
 
     links {
         "Core",
@@ -279,27 +313,65 @@ project "JFMTests"
 
     filter {}
 
-for _, target in ipairs { "JFM", "JFMTests" } do
+for _, target in ipairs(_OPTIONS["gui-tests"] and {"JFM", "JFMTests", "JFMGuiTests"} or {"JFM", "JFMTests"}) do
     project(target)
     defines { 'SST_IMPORT_PYTHON_ROOT="' .. _SST_ROOT .. '/Core/ScientificRuntime/Python"' }
     postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/Core/ScientificRuntime/Python/sst_import_metadata" "%{cfg.targetdir}/python/sst_import_metadata"' }
     sst_link_plotlab()
+    sst_link_plotlab_host()
 end
 project "JFMTests"
     files {
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/JFMPlotDocument.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/JFMPlotWidgets.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/JFMFitMonteCarloWidgets.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/RawPlotPanel.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/ControlPanel.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/JFMSettingsPanel.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/ArrheniusPlotPanel.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/MonteCarloScatterPanel.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/MonteCarloCurvesPanel.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMPlotExport.cpp"
     }
 project "JFM"
     postbuildcommands {
-        '{COPYDIR} "' .. _SST_ROOT .. '/Core/ScientificRuntime/Python/sst_plot_export" "%{cfg.targetdir}/python/sst_plot_export"',
+        '{COPYDIR} "' .. _SST_ROOT .. '/../SST-Libraries/PlotLab-Host/python/sst_plot_export" "%{cfg.targetdir}/python/sst_plot_export"',
         '{COPYDIR} "' .. _SST_ROOT .. '/Prototypes/JFM/install/app/assets/fonts" "%{cfg.targetdir}/install/app/assets/fonts"'
     }
 
-for _, target in ipairs { "JFM", "JFMTests" } do
+for _, target in ipairs(_OPTIONS["gui-tests"] and {"JFM", "JFMTests", "JFMGuiTests"} or {"JFM", "JFMTests"}) do
     project(target)
     filter { "system:windows" }
+        includedirs { _SST_ROOT .. "/Vendor/Tracy/public" }
+        defines { "TRACY_ENABLE", "TRACY_ONLY_LOCALHOST" }
+        links { "Tracy" }
         floatingpoint "Strict"
+    filter { "system:windows", "files:**/cpu_kernel_avx2.cpp" }
+        vectorextensions "AVX2"
     filter {}
 end
+
+project "JFMTests"
+    filter "system:windows"
+        buildoptions { "/bigobj" }
+    filter {}
+
+project "JFMTests"
+    files { _SST_ROOT .. "/Prototypes/JFM/src/App/JFMCommands.cpp" }
+
+if _OPTIONS["gui-tests"] then
+    project "JFMGuiTests"
+        kind "ConsoleApp"
+        files { _SST_ROOT .. "/Prototypes/JFM/gui-tests/**.cpp",
+            _SST_ROOT .. "/Core/Testing/GuiTestHarness.cpp", _SST_ROOT .. "/Core/Testing/GuiTestFileDialogs.cpp" }
+        includedirs { _SST_ROOT .. "/Vendor/ImGuiTestEngine" }
+        defines { "SST_GUI_TEST_MAIN" }
+        defines { 'SST_JFM_GUI_FIXTURES="' .. _SST_ROOT .. '/Prototypes/JFM/tests/fixtures"' }
+        links { "ImGuiTestEngine", "GLFW", "GLAD", "opengl32" }
+end
+
+project "JFMTests"
+    files { _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMCampaign.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMCampaignJobs.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMCampaignStorage.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/CampaignPanel.cpp" }

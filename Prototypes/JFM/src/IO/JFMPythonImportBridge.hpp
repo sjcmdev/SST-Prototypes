@@ -24,6 +24,7 @@ namespace SST::Prototypes::JFM
 		explicit JFMPythonImportBridge(Path pythonRoot);
 
 		[[nodiscard]] static bool IsAvailable();
+		[[nodiscard]] Result<JFMImportBatchResult> PreviewFile(const Path &, const JFMImportOptions &);
 		[[nodiscard]] Result<JFMImportBatchResult> ImportFiles(
 			const std::vector<Path> &paths,
 			const JFMImportOptions &options,

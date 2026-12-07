@@ -1,8 +1,13 @@
+#include <sst/plotlab/edges/ImportRecipeJson.hpp>
 #include "Core/dspch.hpp"
 
 #include "IO/JFMProjectYamlSerializer.hpp"
+#include "IO/JFMImportOptionsJson.hpp"
+#include "Analysis/JFMCampaign.hpp"
+#include <sst/plotlab/host/PlotColours.hpp>
 
 #include <yaml-cpp/yaml.h>
+#include <cmath>
 
 namespace SST::Prototypes::JFM
 {
@@ -104,7 +109,10 @@ namespace SST::Prototypes::JFM
 		node["delimiter"] = options.delimiter;
 		node["decimal_separator"] = options.decimalSeparator;
 		node["temperature_extraction"] = options.temperatureExtraction;
+        node["series_layout"] = options.seriesLayout; node["split_forward_reverse"] = options.splitForwardReverse;
+        for (const auto& [key,t] : options.seriesTemperaturesK) node["series_temperatures_K"][key] = t;
 		node["custom_script_path"] = options.customScriptPath;
+        if(options.measurementProfile) node["measurement_profile_json"] = sst::plotlab::edges::importRecipeJson(*options.measurementProfile).dump();
 		YAML::Node variablesNode(YAML::NodeType::Sequence);
 		for (const JFMNameVariableRule &rule : options.customVariables)
 		{
@@ -123,6 +131,8 @@ namespace SST::Prototypes::JFM
 	JFMImportOptions readImportOptions(const YAML::Node &node, const std::string &fallbackParser)
 	{
 		JFMImportOptions options;
+        // Projects saved before series layouts used one record per source file.
+        options.seriesLayout = "single";
 		if (!node || !node.IsMap())
 		{
 			options.parser = fallbackParser.empty() ? "auto" : fallbackParser;
@@ -135,7 +145,12 @@ namespace SST::Prototypes::JFM
 		options.delimiter = readOr<std::string>(node, "delimiter", {});
 		options.decimalSeparator = readOr<std::string>(node, "decimal_separator", "auto");
 		options.temperatureExtraction = readOr<std::string>(node, "temperature_extraction", "auto");
+        options.seriesLayout = readOr<std::string>(node, "series_layout", options.seriesLayout);
+        options.splitForwardReverse = readOr<bool>(node, "split_forward_reverse", true);
+        if (const auto temperatures = node["series_temperatures_K"]; temperatures && temperatures.IsMap())
+            for (const auto& entry : temperatures) options.seriesTemperaturesK[entry.first.as<std::string>()] = entry.second.as<double>();
 		options.customScriptPath = readOr<std::string>(node, "custom_script_path", {});
+        if(node["measurement_profile_json"]) options.measurementProfile=sst::plotlab::edges::importRecipeFromJson(nlohmann::json::parse(node["measurement_profile_json"].as<std::string>()));
 		for (const YAML::Node &ruleNode : node["variables"])
 		{
 			options.customVariables.push_back(JFMNameVariableRule{
@@ -153,6 +168,7 @@ namespace SST::Prototypes::JFM
 		YAML::Node node(YAML::NodeType::Map);
 		node["model"] = prefit.modelId;
 		node["status"] = prefit.status;
+        node["auto_model_selection"] = prefit.autoModelSelection;
 		emitOptionalDouble(node, "manual_lower_voltage", prefit.manualLowerVoltage);
 		emitOptionalDouble(node, "manual_upper_voltage", prefit.manualUpperVoltage);
 		YAML::Node rangeNode(YAML::NodeType::Map);
@@ -184,6 +200,7 @@ namespace SST::Prototypes::JFM
 		JFMPrefitState prefit;
 		prefit.modelId = readOr<std::string>(node, "model", "SD-RsRsh");
 		prefit.status = readOr<std::string>(node, "status", "not_started");
+        prefit.autoModelSelection=readOr<bool>(node,"auto_model_selection",false);
 		prefit.manualLowerVoltage = readOptionalDouble(node, "manual_lower_voltage");
 		prefit.manualUpperVoltage = readOptionalDouble(node, "manual_upper_voltage");
 		const YAML::Node range = node["fit_range"];
@@ -329,6 +346,9 @@ namespace SST::Prototypes::JFM
 		node["objective_linear_points"] = state.objective.linearPoints;
 		node["objective_log_points"] = state.objective.logPoints;
 		node["output_path"] = state.outputPath.Utf8();
+        node["sample_save_status"] = state.sampleSaveStatus;
+        node["sample_save_error"] = state.sampleSaveError;
+        node["sample_storage_id"] = state.sampleStorageId;
 		node["total_milliseconds"] = state.totalMilliseconds;
 		node["warnings"] = state.warnings;
 		return node;
@@ -357,6 +377,9 @@ namespace SST::Prototypes::JFM
         state.objective.linearPoints = readOr<int>(node, "objective_linear_points", 0);
         state.objective.logPoints = readOr<int>(node, "objective_log_points", 0);
 		state.outputPath = Path::FromResolved(std::filesystem::u8path(readOr<std::string>(node, "output_path", {})));
+        state.sampleSaveStatus = readOr<std::string>(node,"sample_save_status","not_requested");
+        state.sampleSaveError = readOr<std::string>(node,"sample_save_error",{});
+        state.sampleStorageId = readOr<std::string>(node,"sample_storage_id",{});
 		state.totalMilliseconds = readOr<double>(node, "total_milliseconds", 0.0);
 		if (node["warnings"])
 			state.warnings = node["warnings"].as<std::vector<std::string>>();
@@ -375,6 +398,53 @@ namespace SST::Prototypes::JFM
 			: JFMGroupingMode::NumericStep;
 	}
 
+    YAML::Node refreshSettingsNode(const JFMFitMonteCarloSettings& settings) {
+        YAML::Node node(YAML::NodeType::Map);
+        node["autoCalibrateGpuSimplexIterations"]=settings.autoCalibrateGpuSimplexIterations;
+        node["fitMaxIterations"]=settings.fitMaxIterations;
+        node["fitMethod"]=settings.fitMethod;
+        node["fitReducedChiSquaredTolerance"]=settings.fitReducedChiSquaredTolerance;
+        node["monteCarloMaxIterations"]=settings.monteCarloMaxIterations;
+        node["monteCarloNoisePercent"]=settings.monteCarloNoisePercent;
+        node["monteCarloSamples"]=settings.monteCarloSamples;
+        node["monteCarloSeed"]=settings.monteCarloSeed;
+        node["monteCarloStartPerturbationPercent"]=settings.monteCarloStartPerturbationPercent;
+        node["objectiveMode"]=settings.objectiveMode;
+        node["objectiveSwitchK"]=settings.objectiveSwitchK;
+        node["preferGpu"]=settings.preferGpu;
+        node["savedSampleLimit"]=settings.savedSampleLimit;
+        node["saveSamples"]=settings.saveSamples;
+        node["sigmaAbsolute"]=settings.sigmaAbsolute;
+        node["simplexCalibrationExtraIterations"]=settings.simplexCalibrationExtraIterations;
+        node["simplexCalibrationRuns"]=settings.simplexCalibrationRuns;
+        node["useCpuWithGpu"]=settings.useCpuWithGpu;
+        for (const auto& [name,bound]:settings.parameters) { node["parameters"][name]["minimum"]=bound.minimum; node["parameters"][name]["maximum"]=bound.maximum; node["parameters"][name]["free"]=bound.monteCarloFree; }
+        return node;
+    }
+    std::optional<JFMFitMonteCarloSettings> readRefreshSettings(const YAML::Node& node) {
+        if (!node || !node.IsMap()) return std::nullopt;
+        JFMFitMonteCarloSettings settings;
+        settings.autoCalibrateGpuSimplexIterations=readOr<bool>(node,"autoCalibrateGpuSimplexIterations",settings.autoCalibrateGpuSimplexIterations);
+        settings.fitMaxIterations=readOr<int>(node,"fitMaxIterations",settings.fitMaxIterations);
+        settings.fitMethod=readOr<std::string>(node,"fitMethod",settings.fitMethod);
+        settings.fitReducedChiSquaredTolerance=readOr<double>(node,"fitReducedChiSquaredTolerance",settings.fitReducedChiSquaredTolerance);
+        settings.monteCarloMaxIterations=readOr<int>(node,"monteCarloMaxIterations",settings.monteCarloMaxIterations);
+        settings.monteCarloNoisePercent=readOr<double>(node,"monteCarloNoisePercent",settings.monteCarloNoisePercent);
+        settings.monteCarloSamples=readOr<int>(node,"monteCarloSamples",settings.monteCarloSamples);
+        settings.monteCarloSeed=readOr<std::uint32_t>(node,"monteCarloSeed",settings.monteCarloSeed);
+        settings.monteCarloStartPerturbationPercent=readOr<double>(node,"monteCarloStartPerturbationPercent",settings.monteCarloStartPerturbationPercent);
+        settings.objectiveMode=readOr<std::string>(node,"objectiveMode",settings.objectiveMode);
+        settings.objectiveSwitchK=readOr<double>(node,"objectiveSwitchK",settings.objectiveSwitchK);
+        settings.preferGpu=readOr<bool>(node,"preferGpu",settings.preferGpu);
+        settings.savedSampleLimit=readOr<int>(node,"savedSampleLimit",settings.savedSampleLimit);
+        settings.saveSamples=readOr<bool>(node,"saveSamples",settings.saveSamples);
+        settings.sigmaAbsolute=readOr<double>(node,"sigmaAbsolute",settings.sigmaAbsolute);
+        settings.simplexCalibrationExtraIterations=readOr<int>(node,"simplexCalibrationExtraIterations",settings.simplexCalibrationExtraIterations);
+        settings.simplexCalibrationRuns=readOr<int>(node,"simplexCalibrationRuns",settings.simplexCalibrationRuns);
+        settings.useCpuWithGpu=readOr<bool>(node,"useCpuWithGpu",settings.useCpuWithGpu);
+        if (node["parameters"]) for (const auto& pair:node["parameters"]) { const auto b=pair.second; settings.parameters[pair.first.as<std::string>()]={b["minimum"].as<double>(),b["maximum"].as<double>(),b["free"].as<bool>()}; }
+        return settings;
+    }
 	YAML::Node characteristicInfoNode(const JFMCharacteristicInfo &characteristic)
 	{
 		YAML::Node node(YAML::NodeType::Map);
@@ -388,6 +458,7 @@ namespace SST::Prototypes::JFM
 		emitOptionalDouble(node, "temperature_K", characteristic.temperatureK);
 		node["temperature_source"] = characteristic.temperatureSource;
 		node["metadata"] = stringMapNode(characteristic.metadata);
+		if (characteristic.plotColor) node["metadata"]["plot_color"] = WritePlotColour(*characteristic.plotColor);
 		YAML::Node columnsNode(YAML::NodeType::Sequence);
 		for (const JFMColumn &column : characteristic.columns)
 		{
@@ -409,6 +480,7 @@ namespace SST::Prototypes::JFM
 		qcNode["missing_temperature"] = characteristic.qc.hasMissingTemperature;
 		qcNode["warnings"] = characteristic.qc.warnings;
 		node["qc"] = qcNode;
+        if(!characteristic.importMetadata.empty()) node["import_metadata_json"]=sst::plotlab::edges::metadataJson(characteristic.importMetadata).dump();
 		if (characteristic.prefit)
 		{
 			node["prefit"] = prefitStateNode(*characteristic.prefit);
@@ -421,7 +493,13 @@ namespace SST::Prototypes::JFM
 		{
 			node["monte_carlo"] = monteCarloStateNode(*characteristic.monteCarlo);
 		}
-		node["raw_data"] = "external_only";
+		if (characteristic.lastFitSettings) node["refresh_fit_settings"]=refreshSettingsNode(*characteristic.lastFitSettings);
+        if (characteristic.lastFitSettings) node["refresh_tuned_start"]=characteristic.lastFitUsedTunedStart;
+        if (characteristic.lastMonteCarloSettings) node["refresh_mc_settings"]=refreshSettingsNode(*characteristic.lastMonteCarloSettings);
+        if (characteristic.sourceFingerprint) node["source_fingerprint"]=std::vector<std::uint64_t>(characteristic.sourceFingerprint->begin(),characteristic.sourceFingerprint->end());
+        node["refresh_warning"]=characteristic.refreshWarning;
+        if(characteristic.importBaseline)node["import_baseline"]=std::vector<std::uint64_t>(characteristic.importBaseline->begin(),characteristic.importBaseline->end());
+        node["raw_data"] = "external_only";
 		node["raw_point_count"] = characteristic.sweep.pointCount;
 		return node;
 	}
@@ -439,6 +517,12 @@ namespace SST::Prototypes::JFM
 		characteristic.temperatureK = readOptionalDouble(characteristicNode, "temperature_K");
 		characteristic.temperatureSource = readOr<std::string>(characteristicNode, "temperature_source", "missing");
 		characteristic.metadata = readStringMap(characteristicNode["metadata"]);
+        if(characteristicNode["import_metadata_json"]) characteristic.importMetadata=sst::plotlab::edges::metadataFromJson(nlohmann::json::parse(characteristicNode["import_metadata_json"].as<std::string>()));
+		if (const auto it = characteristic.metadata.find("plot_color"); it != characteristic.metadata.end())
+		{
+			characteristic.plotColor = ReadPlotColour(it->second);
+			characteristic.metadata.erase(it);
+		}
 
 		for (const YAML::Node &columnNode : characteristicNode["columns"])
 		{
@@ -459,12 +543,124 @@ namespace SST::Prototypes::JFM
 		characteristic.qc.hasMissingTemperature = readOr<bool>(qcNode, "missing_temperature", false);
 		if (qcNode && qcNode.IsMap() && qcNode["warnings"])
 			characteristic.qc.warnings = qcNode["warnings"].as<std::vector<std::string>>();
-		characteristic.prefit = readPrefitState(characteristicNode["prefit"]);
+		characteristic.lastFitSettings=readRefreshSettings(characteristicNode["refresh_fit_settings"]);
+        characteristic.lastFitUsedTunedStart=readOr<bool>(characteristicNode,"refresh_tuned_start",false);
+        characteristic.lastMonteCarloSettings=readRefreshSettings(characteristicNode["refresh_mc_settings"]);
+        characteristic.refreshWarning=readOr<std::string>(characteristicNode,"refresh_warning",{});
+        if(const auto baseline=characteristicNode["import_baseline"];baseline) {
+            if(!baseline.IsSequence() || baseline.size()!=3)throw std::runtime_error("Invalid import baseline.");
+            characteristic.importBaseline=std::array<std::uint64_t,3>{baseline[0].as<std::uint64_t>(),baseline[1].as<std::uint64_t>(),baseline[2].as<std::uint64_t>()};
+        }
+        if (const auto stamp=characteristicNode["source_fingerprint"]; stamp && stamp.IsSequence() && stamp.size()==3) characteristic.sourceFingerprint=std::array<std::uint64_t,3>{stamp[0].as<std::uint64_t>(),stamp[1].as<std::uint64_t>(),stamp[2].as<std::uint64_t>()};
+        characteristic.prefit = readPrefitState(characteristicNode["prefit"]);
 		characteristic.fit = readFitState(characteristicNode["fit"]);
 		characteristic.monteCarlo = readMonteCarloState(characteristicNode["monte_carlo"]);
 
 		return characteristic;
 	}
+
+
+    YAML::Node campaignInputNode(const JFMRunInput& input) {
+        YAML::Node n;
+        n["characteristic"]=characteristicInfoNode(input.characteristic.info);
+        n["settings"]=refreshSettingsNode(input.settings);
+        n["artifact"]=input.artifact.Utf8();n["model_revision"]=input.modelRevision;
+        n["build_identity"]=input.buildIdentity;n["solver_policy"]=input.solverPolicy;
+        n["rng_contract"]=input.rngContract;n["output"]=static_cast<int>(input.output);
+        return n;
+    }
+    Ref<const JFMRunInput> readCampaignInput(const YAML::Node& n) {
+        auto input=CreateRef<JFMRunInput>();
+        input->characteristic.info=readCharacteristicInfo(n["characteristic"]);
+        if(!input->characteristic.info.prefit || !input->characteristic.info.temperatureK
+            || !std::isfinite(*input->characteristic.info.temperatureK) || *input->characteristic.info.temperatureK<=0)
+            throw std::runtime_error("Frozen campaign model/prefit policy or temperature_K is missing or invalid.");
+        const auto settings=readRefreshSettings(n["settings"]);
+        if(!settings)throw std::runtime_error("Missing frozen campaign settings.");
+        input->settings=*settings;input->artifact=Path(n["artifact"].as<std::string>());
+        input->modelRevision=n["model_revision"].as<std::string>();input->buildIdentity=n["build_identity"].as<std::string>();
+        input->solverPolicy=n["solver_policy"].as<std::string>();input->rngContract=n["rng_contract"].as<std::string>();
+        const int output=n["output"].as<int>();if(output<0 || output>1)throw std::runtime_error("Invalid campaign output policy.");
+        input->output=static_cast<JFMCampaignOutput>(output);return input;
+    }
+    YAML::Node campaignNode(const JFMCampaign& campaign) {
+        const auto& d=campaign.definition;YAML::Node n;
+        n["id"]=d.id;n["name"]=d.name;n["revision"]=d.revision;n["type"]=static_cast<int>(d.type);
+        n["curves"]=d.curves;n["noise_percent"]=d.noisePercent;n["sample_counts"]=d.sampleCounts;n["seeds"]=d.seeds;
+        n["settings"]=refreshSettingsNode(d.settings);n["backend"]=static_cast<int>(d.backend);n["output"]=static_cast<int>(d.output);
+        n["chunk_size"]=d.chunkSize;n["disk_budget_bytes"]=d.diskBudgetBytes;n["cache_generation"]=d.cacheGeneration;
+        n["truth_fixture_revision"]=d.truthFixtureRevision;n["confirmation_family"]=d.confirmationFamily;n["outer_measurements"]=d.outerMeasurements;
+        for(const auto& model:d.models) {YAML::Node m;m["id"]=model.modelId;m["revision"]=model.revision;n["models"].push_back(m);}
+        for(const auto& cell:campaign.cells) {YAML::Node c;c["id"]=cell.id;c["input"]=campaignInputNode(*cell.input);n["cells"].push_back(c);}
+        return n;
+    }
+    Ref<const JFMCampaign> readCampaign(const YAML::Node& n) {
+        auto campaign=CreateRef<JFMCampaign>();auto& d=campaign->definition;
+        d.id=n["id"].as<std::string>();d.name=n["name"].as<std::string>();d.revision=n["revision"].as<std::uint64_t>();
+        const int type=n["type"].as<int>(),backend=n["backend"].as<int>(),output=n["output"].as<int>();
+        if(type<0 || type>2 || backend<0 || backend>1 || output<0 || output>1)throw std::runtime_error("Invalid campaign enums.");
+        d.type=static_cast<JFMCampaignType>(type);d.backend=static_cast<JFMCampaignBackend>(backend);d.output=static_cast<JFMCampaignOutput>(output);
+        d.curves=n["curves"].as<std::vector<CharacteristicId>>();d.noisePercent=n["noise_percent"].as<std::vector<double>>();
+        d.sampleCounts=n["sample_counts"].as<std::vector<int>>();d.seeds=n["seeds"].as<std::vector<std::uint32_t>>();
+        const auto settings=readRefreshSettings(n["settings"]);if(!settings)throw std::runtime_error("Missing campaign settings.");d.settings=*settings;
+        d.truthFixtureRevision=readOr<std::string>(n,"truth_fixture_revision",{});d.confirmationFamily=readOr<std::string>(n,"confirmation_family",{});
+        d.outerMeasurements=readOr<std::uint64_t>(n,"outer_measurements",0);
+        d.chunkSize=readOr<int>(n,"chunk_size",256);d.diskBudgetBytes=readOr<std::uint64_t>(n,"disk_budget_bytes",1024ULL*1024*1024);
+        d.cacheGeneration=readOr<std::uint64_t>(n,"cache_generation",0);
+        if(d.chunkSize<1 || d.chunkSize>1048576 || !d.diskBudgetBytes)throw std::runtime_error("Invalid campaign storage limits.");
+        for(const auto& m:n["models"])d.models.push_back({m["id"].as<std::string>(),m["revision"].as<std::string>()});
+        for(const auto& c:n["cells"])campaign->cells.push_back({c["id"].as<std::string>(),readCampaignInput(c["input"])});
+        return campaign;
+    }
+    YAML::Node chunkNode(const JFMChunkRecord& c) {
+        YAML::Node n;n["work_id"]=c.workId;n["first_sample_id"]=c.firstSampleId;n["count"]=c.count;
+        n["artifact"]=c.artifact.Utf8();n["committed"]=c.committed;n["backend"]=c.backend;n["content_hash"]=c.contentHash;return n;
+    }
+    JFMChunkRecord readChunk(const YAML::Node& n) {
+        JFMChunkRecord c;c.workId=readOr<std::string>(n,"work_id",{});
+        c.firstSampleId=readOr<std::uint64_t>(n,"first_sample_id",0);c.count=readOr<std::uint64_t>(n,"count",0);
+        c.artifact=Path(readOr<std::string>(n,"artifact",{}));c.committed=readOr<bool>(n,"committed",false);
+        c.backend=readOr<std::string>(n,"backend",{});c.contentHash=readOr<std::string>(n,"content_hash",{});return c;
+    }
+    YAML::Node analysisRunNode(const JFMRunRecord& r) {
+        YAML::Node n;n["id"]=r.id;n["attempt_id"]=r.attemptId;n["campaign_id"]=r.campaignId;n["cell_id"]=r.cellId;n["work_id"]=r.workId;
+        n["created_utc"]=r.createdUtc;n["finished_utc"]=r.finishedUtc;n["status"]=static_cast<int>(r.status);
+        n["attempted"]=r.attempted;n["durable"]=r.durable;n["error"]=r.error;n["reused_point_run_id"]=r.reusedPointRunId;
+        if(r.prefit)n["prefit"]=prefitStateNode(*r.prefit);
+        if(r.pointFit)n["point_fit"]=fitStateNode(*r.pointFit);
+        n["summary"]=monteCarloStateNode(r.summary);
+        n["chunk"]=chunkNode(r.chunk);
+        for(const auto& c:r.chunks)n["chunks"].push_back(chunkNode(c));
+        n["live_checkpoint_directory"]=r.liveCheckpointDirectory.Utf8();n["checkpoint_directory"]=r.checkpointDirectory.Utf8();n["chunk_size"]=r.chunkSize;
+        n["disk_budget_bytes"]=r.diskBudgetBytes;n["cache_generation"]=r.cacheGeneration;
+        n["reused_population_run_id"]=r.reusedPopulationRunId;
+        return n;
+    }
+    Ref<const JFMRunRecord> readAnalysisRun(const YAML::Node& n,const JFMProject& project) {
+        auto r=CreateRef<JFMRunRecord>();r->id=n["id"].as<std::string>();r->attemptId=n["attempt_id"].as<std::string>();
+        r->campaignId=n["campaign_id"].as<std::string>();r->cellId=n["cell_id"].as<std::string>();r->workId=n["work_id"].as<std::string>();
+        r->createdUtc=n["created_utc"].as<std::string>();r->finishedUtc=n["finished_utc"].as<std::string>();
+        const int status=n["status"].as<int>();if(status<0 || status>static_cast<int>(JFMRunStatus::Interrupted))throw std::runtime_error("Invalid Run state.");
+        r->status=static_cast<JFMRunStatus>(status);
+        if(!JFMRunFinished(r->status)) {r->status=JFMRunStatus::Interrupted;r->error="Execution interrupted; resume verifies committed chunks before continuing this Attempt.";}
+        else r->error=readOr<std::string>(n,"error",{});
+        r->attempted=n["attempted"].as<int>();r->durable=n["durable"].as<int>();r->reusedPointRunId=readOr<std::string>(n,"reused_point_run_id",{});
+        if(auto prefit=readPrefitState(n["prefit"]))r->prefit=CreateRef<const JFMPrefitState>(std::move(*prefit));
+        if(auto fit=readFitState(n["point_fit"]))r->pointFit=CreateRef<const JFMFitState>(std::move(*fit));
+        if(auto summary=readMonteCarloState(n["summary"]))r->summary=std::move(*summary);
+        r->chunk=readChunk(n["chunk"]);
+        for(const auto& c:n["chunks"])r->chunks.push_back(readChunk(c));
+        r->checkpointDirectory=Path(readOr<std::string>(n,"checkpoint_directory",{}));
+        r->liveCheckpointDirectory=Path(readOr<std::string>(n,"live_checkpoint_directory",{}));
+        r->chunkSize=readOr<int>(n,"chunk_size",256);r->diskBudgetBytes=readOr<std::uint64_t>(n,"disk_budget_bytes",1024ULL*1024*1024);
+        r->cacheGeneration=readOr<std::uint64_t>(n,"cache_generation",0);
+        r->reusedPopulationRunId=readOr<std::string>(n,"reused_population_run_id",{});
+        if(r->chunkSize<1 || r->chunkSize>1048576 || !r->diskBudgetBytes)throw std::runtime_error("Invalid Run storage limits.");
+        for(const auto& c:project.campaigns)if(c->definition.id==r->campaignId)
+            for(const auto& cell:c->cells)if(cell.id==r->cellId)r->input=cell.input;
+        if(!r->input)throw std::runtime_error("Run references an absent campaign cell.");
+        return r;
+    }
 
 	YAML::Node JFMProjectYamlSerializer::ToNode(const JFMProject &project)
 	{
@@ -475,6 +671,10 @@ namespace SST::Prototypes::JFM
 		projectNode["name"] = project.name;
 		projectNode["metadata"] = stringMapNode(project.metadata);
 		node["project"] = projectNode;
+        if(!project.importHistory.empty()) {
+            nlohmann::json history=nlohmann::json::array();for(const auto& record:project.importHistory)history.push_back(ImportEdge::Record(record));
+            node["import_history_json"]=history.dump();
+        }
 
 		YAML::Node characteristicsNode(YAML::NodeType::Sequence);
 		for (const JFMCharacteristicInfo &characteristic : project.characteristics)
@@ -568,6 +768,8 @@ namespace SST::Prototypes::JFM
 			groupingNode["include_missing"] = grouping.includeMissing;
 			groupingsNode.push_back(groupingNode);
 		}
+        for(const auto& campaign:project.campaigns)node["campaigns"].push_back(campaignNode(*campaign));
+        for(const auto& run:project.analysisRuns)node["analysis_runs"].push_back(analysisRunNode(*run));
 		node["groupings"] = groupingsNode;
 		return node;
 	}
@@ -613,6 +815,7 @@ namespace SST::Prototypes::JFM
 			project.id = readOr<std::string>(projectNode, "id", "jfm-project");
 			project.name = readOr<std::string>(projectNode, "name", "Untitled JFM Project");
 			project.metadata = readStringMap(projectNode["metadata"]);
+            if(root["import_history_json"])for(const auto& record:nlohmann::json::parse(root["import_history_json"].as<std::string>()))project.importHistory.push_back(ImportEdge::Record(record));
 
 			for (const YAML::Node &characteristicNode : root["characteristics"])
 				project.characteristics.push_back(readCharacteristicInfo(characteristicNode));
@@ -681,6 +884,8 @@ namespace SST::Prototypes::JFM
 				project.groupings.push_back(std::move(grouping));
 			}
 
+            for(const auto& n:root["campaigns"])project.campaigns.push_back(readCampaign(n));
+            for(const auto& n:root["analysis_runs"])project.analysisRuns.push_back(readAnalysisRun(n,project));
 			if (project.series.empty())
 				project.series.push_back(JFMSeries{"series-1", "Series 1", {}, {}});
 			return project;

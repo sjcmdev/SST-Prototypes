@@ -2,6 +2,9 @@
 
 #include "Presentation/Panels/MonteCarloScatterPanel.hpp"
 #include "IO/JFMPlotExport.hpp"
+#include "IO/JFMCampaignJobs.hpp"
+#include <sst/ui/Widgets/LabelledControls.hpp>
+#include "Presentation/JFMPlotWidgets.hpp"
 
 #include "Analysis/JFMMonteCarloStatistics.hpp"
 #include "Core/Platform/NativeFileDialog.hpp"
@@ -92,7 +95,7 @@ namespace SST::Prototypes::JFM
 		Ref<EventBus> eventBus,
 		std::string title,
 		bool visibleByDefault)
-		: EditorWindow("jfm.mc_scatter", std::move(title), visibleByDefault, {.duplicable = true}),
+		: EditorWindow("jfm.mc_scatter", std::move(title), visibleByDefault, {.duplicable = true, .kind = PanelKind::Document, .home = DockZone::Main}),
 		  m_Store(std::move(store)),
 		  m_Settings(std::move(settings)),
 		  m_EventBus(std::move(eventBus))
@@ -101,12 +104,12 @@ namespace SST::Prototypes::JFM
 		if (m_EventBus != nullptr)
 		{
 			AddSubscription(m_EventBus->Subscribe<MonteCarloRequested>([this](const MonteCarloRequested &event) {
+                if(m_RunView)return;
 				SetVisible(true);
 				AddPlots(event.project, event.ids);
 			}));
 			AddSubscription(m_EventBus->Subscribe<MonteCarloCompleted>([this](const MonteCarloCompleted &event) {
-				SetVisible(true);
-				AddPlot(event.ref);
+                if(!m_RunView)AddPlot(event.ref);
 			}));
 		}
 	}
@@ -115,6 +118,7 @@ namespace SST::Prototypes::JFM
 	{
 		auto copy = CreateRef<MonteCarloScatterPanel>(m_Store, m_Settings, m_EventBus, GetTitle(), IsVisible());
         copy->m_Windows.UseInstanceIdentity();
+        (void)copy->RestoreViewState(CaptureViewState());
         return {copy, {}};
 	}
 
@@ -126,6 +130,111 @@ namespace SST::Prototypes::JFM
 		m_Groups.push_back(std::move(group));
 		m_ActiveGroup = m_Groups.size() - 1;
 	}
+
+    std::any MonteCarloScatterPanel::CaptureViewState() const {
+        ViewState state{m_Groups, {}, m_ActiveGroup, m_ActivePlot, m_RunView};
+        if(state.run) {
+            if(state.run->project!=m_Store->GetActiveProjectHandle())return ViewState{};
+            state.run->document=state.run->document->Clone();
+            if(!state.run->sampleFile.empty())if(const auto project=m_Store->GetProjectPath(state.run->project)) {
+                std::error_code error;const auto relative=std::filesystem::relative(std::filesystem::u8path(state.run->sampleFile),project->Native().parent_path(),error);
+                if(!error)state.run->sampleFile=relative.generic_string();
+            }
+            return state;
+        }
+        const auto project = m_Store->GetActiveProjectHandle();
+        for (auto& group : state.groups) {
+            std::erase_if(group.plots, [project](const auto& plot) { return plot.ref.project != project; });
+            for (auto& plot : group.plots) {
+                state.characteristics.push_back(plot.ref.characteristic);
+                plot.document = plot.document->Clone();
+            }
+        }
+        return state;
+    }
+    bool MonteCarloScatterPanel::ClearProjectViewSettings() {
+        if(m_RunView) {m_RunView->curves={};m_RunView->scatter={};m_RunView->document->ClearViewSettings();return true;}
+        for(auto& group:m_Groups)for(auto& plot:group.plots)if(plot.ref.project==m_Store->GetActiveProjectHandle()) {
+            const auto x=plot.options.xParameter,y=plot.options.yParameter;plot.options={};plot.options.xParameter=x;plot.options.yParameter=y;
+            plot.axesInitialized=false;plot.document->ClearViewSettings();
+        }
+        return true;
+    }
+    bool MonteCarloScatterPanel::RestoreViewState(const std::any& value) {
+        if (!value.has_value()) return true;
+        const auto* saved = std::any_cast<ViewState>(&value);
+        if (!saved) return false;
+        auto state = *saved;
+        m_RunView=state.run;
+        if(m_RunView) {
+            m_RunView->project=m_Store->GetActiveProjectHandle();m_RunView->document=m_RunView->document->Clone();
+            if(!m_RunView->sampleFile.empty() && std::filesystem::u8path(m_RunView->sampleFile).is_relative())
+                if(const auto project=m_Store->GetProjectPath())m_RunView->sampleFile=(project->Native().parent_path()/std::filesystem::u8path(m_RunView->sampleFile)).string();
+            return true;
+        }
+        const auto project=m_Store->GetActiveProjectHandle();
+        std::erase_if(m_Groups,[project](const auto& group){return !group.plots.empty() && std::all_of(group.plots.begin(),group.plots.end(),[project](const auto& plot){return plot.ref.project==project;});});
+        for(auto& group:m_Groups)std::erase_if(group.plots,[project](const auto& plot){return plot.ref.project==project;});
+        if(m_Groups.size()==1 && m_Groups.front().plots.empty() && m_Groups.front().title=="MC group 1")m_Groups.clear();
+        std::set<std::uint64_t> groupIds,plotIds;
+        for(const auto& group:m_Groups) {groupIds.insert(group.id);for(const auto& plot:group.plots)plotIds.insert(plot.id);}
+        const auto offset=m_Groups.size();
+        auto active=state.activePlot;
+        std::size_t index = 0;
+        for (auto& group : state.groups) {
+            if(groupIds.contains(group.id)) {while(groupIds.contains(m_NextGroupId))++m_NextGroupId;group.id=m_NextGroupId++;}
+            groupIds.insert(group.id);
+            m_NextGroupId = std::max(m_NextGroupId, group.id + 1);
+            for (auto& plot : group.plots) {
+                const auto oldId=plot.id;
+                if(plotIds.contains(plot.id)) {while(plotIds.contains(m_NextPlotId))++m_NextPlotId;plot.id=m_NextPlotId++;}
+                plotIds.insert(plot.id);if(state.activePlot==oldId)active=plot.id;
+                plot.ref = {project, state.characteristics.at(index++)};
+                plot.document = plot.document->Clone();
+                m_NextPlotId = std::max(m_NextPlotId, plot.id + 1);
+            }
+        }
+        m_ActiveGroup = state.groups.empty() ? (offset ? offset-1 : 0) : offset+state.activeGroup;
+        for(auto& group:state.groups)m_Groups.push_back(std::move(group));
+        m_ActivePlot=active;
+        m_RebuildDockLayout = false;
+        return true;
+    }
+    std::string MonteCarloScatterPanel::EncodeViewState(const std::any& state) const {
+        return state.has_value() ? nlohmann::json(std::any_cast<const ViewState&>(state)).dump() : std::string{};
+    }
+    std::any MonteCarloScatterPanel::DecodeViewState(const std::string& text) const {
+        if (text.empty()) return {};
+        auto state = nlohmann::json::parse(text).get<ViewState>();
+        if(state.run && !state.run->sampleFile.empty() && std::filesystem::u8path(state.run->sampleFile).is_relative())
+            if(const auto project=m_Store->GetProjectPath())state.run->sampleFile=(project->Native().parent_path()/std::filesystem::u8path(state.run->sampleFile)).string();
+        if(state.run && (state.run->runId.empty() || !state.run->characteristic || state.run->kind<0 || state.run->kind>2 || state.run->sampleCount<0 ||
+            (state.run->temperatureK && (!std::isfinite(*state.run->temperatureK) || *state.run->temperatureK<=0))))
+            throw std::invalid_argument("Invalid MC run view");
+        if(state.run) {
+            const auto& o=state.run->scatter;
+            for(const auto& color:o.sigmaColors)ValidateSessionColor(color);
+            if(state.run->curves.iteration<0 || o.xParameter<0 || o.yParameter<0 || !std::isfinite(o.zoomOut) || o.zoomOut<0 || o.zoomOut>1 ||
+                (o.hasAxisLimits && (!std::isfinite(o.xMinimum) || !std::isfinite(o.xMaximum) || !std::isfinite(o.yMinimum) || !std::isfinite(o.yMaximum) || o.xMinimum>=o.xMaximum || o.yMinimum>=o.yMaximum)))
+                throw std::invalid_argument("Invalid MC run plot options");
+        }
+        std::size_t count = 0; std::set<std::uint64_t> plots, groups;
+        for (const auto& group : state.groups) {
+            if (!group.id || group.id == UINT64_MAX || !groups.insert(group.id).second) throw std::invalid_argument("Invalid MC group ID");
+            for (const auto& plot : group.plots) {
+                const auto& o = plot.options;
+                for(const auto& color:o.sigmaColors)ValidateSessionColor(color);
+                if (!plot.id || plot.id == UINT64_MAX || !plots.insert(plot.id).second || o.xParameter < 0 || o.yParameter < 0 ||
+                    !std::isfinite(o.zoomOut) || o.zoomOut < 0 || o.zoomOut > 1 ||
+                    (o.hasAxisLimits && (!std::isfinite(o.xMinimum) || !std::isfinite(o.xMaximum) || !std::isfinite(o.yMinimum) || !std::isfinite(o.yMaximum) || o.xMinimum >= o.xMaximum || o.yMinimum >= o.yMaximum)))
+                    throw std::invalid_argument("Invalid MC plot state");
+                ++count;
+            }
+        }
+        if (count != state.characteristics.size() || (!state.groups.empty() && state.activeGroup >= state.groups.size()))
+            throw std::invalid_argument("Invalid MC plot source references");
+        return state;
+    }
 
 	void MonteCarloScatterPanel::AddPlot(JFMCharacteristicRef ref)
 	{
@@ -525,11 +634,19 @@ namespace SST::Prototypes::JFM
 	void MonteCarloScatterPanel::RenderPlotWindow(PlotState &plot)
 	{
 		const Ref<const JFMMonteCarloResult> result = m_Store != nullptr ? m_Store->GetMonteCarloResult(plot.ref) : nullptr;
-		if (result == nullptr)
-			return;
+        if(!result) {
+            if(plot.document->project.children(plot.document->layer).empty())return;
+            const auto title=(plot.title.empty()?std::string("MC scatter"):plot.title)+"###mc_scatter_plot_"+std::to_string(plot.document->project.id());
+            m_Windows.Render(title,plot.open,ImGuiWindowFlags_HorizontalScrollbar,[&] {
+                ImGui::TextDisabled("Saved plot. Run Monte Carlo to update samples.");
+                JFMPlotExportControls(*plot.document);RenderStoredPlotDocument(*plot.document);
+            });
+            return;
+        }
 		if (!plot.axesInitialized)
 			InitializeAxes(plot, *result);
-		const std::string title = PlotWindowTitle(plot, *result) + "###mc_scatter_plot_" + std::to_string(plot.id);
+        plot.title=PlotWindowTitle(plot,*result);
+		const std::string title = plot.title + "###mc_scatter_plot_" + std::to_string(plot.document->project.id());
 		if (plot.needsDock && m_DockspaceId != 0)
 		{
 			const ImGuiID target = plot.dockSlot == 1 ? m_RightDockId : m_LeftDockId;
@@ -577,7 +694,117 @@ namespace SST::Prototypes::JFM
 		});
 	}
 
-	void MonteCarloScatterPanel::RenderContent()
+    void MonteCarloScatterPanel::OpenRunDocuments(JFMCharacteristicRef ref) {
+        const auto result=m_Store->GetMonteCarloResult(ref);
+        const auto record=m_Store->FindCharacteristicRecord(ref);
+        if(!result || !record || !record->info.monteCarlo)return;
+        const auto& mc=*record->info.monteCarlo;
+        if(const auto run=m_Store->FindAnalysisRun(ref.project,mc.sampleStorageId)) {OpenRunDocuments(ref.project,*run);return;}
+        OpenRunDocuments(ref,mc.sampleStorageId.empty()?"legacy-"+std::to_string(ref.characteristic):mc.sampleStorageId,record->info,result);
+    }
+    void MonteCarloScatterPanel::OpenRunDocuments(ProjectHandle project,const JFMRunRecord& run) {
+        if(!run.input)return;
+        auto info=run.input->characteristic.info;info.monteCarlo=run.summary;
+        auto result=run.result;
+        if(!result && run.summary.sampleStorageId==run.id) {
+            const auto record=m_Store->FindCharacteristicRecord({project,info.id});
+            if(record && record->info.monteCarlo && record->info.monteCarlo->sampleStorageId==run.id)
+                result=m_Store->GetMonteCarloResult({project,info.id});
+        }
+        OpenRunDocuments({project,info.id},run.id,info,std::move(result),run.chunk.artifact,run.chunk.contentHash,run.input->output==JFMCampaignOutput::SummaryOnly);
+    }
+    void MonteCarloScatterPanel::OpenRunDocuments(JFMCharacteristicRef ref,const std::string& runId,
+        const JFMCharacteristicInfo& info,Ref<const JFMMonteCarloResult> result,const Path& artifact,const std::string& contentHash,bool summaryOnly) {
+        if(!info.monteCarlo || runId.empty())return;
+        const auto& mc=*info.monteCarlo;
+        RunView run;run.project=ref.project;run.storageId=mc.sampleStorageId;
+        run.runId=runId;
+        run.sampleFile=!artifact.Empty()?artifact.Utf8():mc.outputPath.Empty()?std::string{}:(mc.outputPath/Path("samples.h5")).Utf8();
+        run.contentHash=contentHash;run.summaryOnly=summaryOnly;run.acceptedCount=mc.acceptedCount;
+        run.characteristic=ref.characteristic;run.name=info.name;run.modelId=mc.modelId;
+        run.temperatureK=info.temperatureK;run.columns=info.columns;run.sampleCount=result?int(result->samples.size()):mc.sampleCount;run.result=std::move(result);
+        for(int kind=0;kind<3;++kind) {
+            const std::string kindName=kind==0?"Curves":kind==1?"Scatter":"Summary";
+            const auto separator=run.runId.rfind('-');
+            const auto shortRun=separator==std::string::npos?run.runId:run.runId.substr(separator+1);
+            auto panel=CreateRef<MonteCarloScatterPanel>(m_Store,m_Settings,m_EventBus,kindName+" / Run "+shortRun+" / "+run.name,true);
+            panel->m_RunView=run;panel->m_RunView->kind=kind;panel->m_RunView->document=CreateRef<JFMPlotDocument>();
+            auto state=panel->GetState();state.longName=kindName+" / "+run.runId+" / "+run.name;
+            state.dockId=GetState().dockId;state.width=1000;state.height=700;panel->ApplyState(state);
+            Application::Get().GetEditorLayer().RegisterWindow(panel);
+        }
+    }
+    void MonteCarloScatterPanel::LoadRunView(const Path& artifact) {
+        auto& view=*m_RunView;view.loadAttempted=true;
+        JFMRunRecord saved;saved.id=view.runId;
+        saved.chunk={view.runId,0,static_cast<std::uint64_t>(view.sampleCount),Path(view.sampleFile),true,{},view.contentHash};
+        const auto manifest=m_Store->FindAnalysisRun(view.project,view.runId);
+        if(artifact.Empty()) {
+            const auto record=m_Store->FindCharacteristicRecord({view.project,view.characteristic});
+            if(record && record->info.monteCarlo && record->info.monteCarlo->sampleStorageId==view.runId)
+                if(auto result=m_Store->GetMonteCarloResult({view.project,view.characteristic})) {view.result=std::move(result);view.error.clear();return;}
+        }
+        const auto file=!artifact.Empty()?artifact:!view.sampleFile.empty()?Path(view.sampleFile):Path{};
+        auto loaded=ReadJFMCampaignSamples(manifest?*manifest:saved,manifest && manifest->result && artifact.Empty()?Path{}:file);
+        if(loaded) {view.result=*loaded;view.error.clear();if(manifest)view.contentHash=manifest->chunk.contentHash;}
+        else view.error=loaded.Error().userMessage;
+    }
+    void MonteCarloScatterPanel::RenderRunView() {
+        auto& run=*m_RunView;
+        if(run.kind!=2 && !run.summaryOnly && !run.result && !run.loadAttempted)LoadRunView();
+        ImGui::Text("Run: %s | %s | %d samples",run.runId.c_str(),run.modelId.c_str(),run.sampleCount);
+        if(ImGui::Button("Undock"))Request({WindowAction::Float,GetId()});
+        ImGui::SameLine();if(ImGui::Button("Dock as tab"))Request({WindowAction::Dock,GetId(),{},{},WindowWorkspace::MainDockId});
+        ImGui::SameLine();if(ImGui::Button("Duplicate view"))Request({WindowAction::Duplicate,GetId()});
+        if(run.kind==2) {
+            ImGui::Text("Finite accepted samples: %d / %d",run.acceptedCount,run.sampleCount);
+            ImGui::TextUnformatted("Interval calibration: unknown");return;
+        }
+        if(run.summaryOnly) {ImGui::TextUnformatted("Summary-only Run: samples were not retained.");return;}
+        if(!run.result) {
+            ImGui::TextWrapped("Samples unavailable for this Run. %s",run.error.c_str());
+            if(ImGui::Button("Locate samples..."))if(auto path=OpenFileDialog({"MC samples","h5"})) {
+                LoadRunView(*path);
+                if(run.result)run.sampleFile=path->Utf8();
+            }
+            (void)RenderStoredPlotDocument(*run.document);return;
+        }
+        JFMCharacteristicInfo info;info.id=run.characteristic;info.name=run.name;info.temperatureK=run.temperatureK;
+        info.columns=run.columns;
+        info.monteCarlo=JFMMonteCarloState{};info.monteCarlo->modelId=run.modelId;
+        if(run.kind==0) {
+            JFMPlotExportControls(*run.document);
+            namespace w=sst::ui::widgets;
+            if(ImGui::BeginTable("##curve-options",3,ImGuiTableFlags_SizingStretchSame)) {
+                ImGui::TableNextColumn();w::Checkbox("Ideal",&run.curves.showIdeal);
+                ImGui::TableNextColumn();w::Checkbox("Noisy",&run.curves.showNoisy);
+                ImGui::TableNextColumn();w::Checkbox("Fitted",&run.curves.showFitted);
+                ImGui::TableNextColumn();w::Checkbox("Show rejected (dimmed)",&run.curves.showRejected);
+                ImGui::TableNextColumn();w::Checkbox("Semi-log",&run.curves.semiLog);
+                ImGui::TableNextColumn();w::Checkbox("Single iteration",&run.curves.singleIteration);
+                ImGui::EndTable();
+            }
+            if(run.curves.singleIteration)w::Int("Iteration",&run.curves.iteration,1,0,std::max(0,run.sampleCount-1));
+            PopulateJFMMonteCarloCurves(*run.document,run.result,info,run.curves,m_RunCurveCache);
+            (void)RenderStoredPlotDocument(*run.document);
+        } else (void)RenderJFMCovariancePlot(*run.result,run.scatter,"run-scatter",std::max(160.f,ImGui::GetContentRegionAvail().y),*run.document,&info);
+    }
+    void MonteCarloScatterPanel::RenderContent() {
+        if(!m_Store) {ImGui::TextDisabled("Workspace unavailable");return;}
+        if(m_RunView) {RenderRunView();return;}
+        const auto ids=m_Store->GetSelectedCharacteristicIds();
+        const auto project=m_Store->GetActiveProjectHandle();
+        const bool available=std::any_of(ids.begin(),ids.end(),[&](auto id){return bool(m_Store->GetMonteCarloResult({project,id}));});
+        ImGui::BeginDisabled(!available);
+        if(ImGui::Button("Open result documents")) {
+            for(const auto id:ids)OpenRunDocuments({project,id});
+        }
+        ImGui::EndDisabled();
+        if(!available && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Select a characteristic with a completed MC result.");
+        RenderScatterContent();
+    }
+
+    void MonteCarloScatterPanel::RenderScatterContent()
 	{
         m_Windows.BeginFrame();
 		if (m_Store == nullptr)

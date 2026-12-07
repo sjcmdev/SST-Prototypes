@@ -33,6 +33,9 @@ namespace SST::Prototypes::JFM
 		CharacteristicId selectedCharacteristicId = InvalidCharacteristicId;
 		std::vector<CharacteristicId> selectedCharacteristicIds;
 		std::uint64_t revision = 0;
+		std::unordered_map<CharacteristicId, Ref<const JFMPrefitCurve>> prefitCurves;
+		std::unordered_map<CharacteristicId, Ref<const JFMFitCurve>> fitCurves;
+		std::unordered_map<CharacteristicId, Ref<const JFMMonteCarloResult>> monteCarloResults;
 	};
 
 	class JFMWorkspaceStore
@@ -46,7 +49,7 @@ namespace SST::Prototypes::JFM
 		[[nodiscard]] ProjectHandle CreateProject(std::string name = "Untitled JFM Project");
 		[[nodiscard]] ProjectHandle CreateTransientProject(std::string name = "Transient JFM Project");
 		[[nodiscard]] ProjectHandle AttachProject(JFMProject project, std::optional<Path> path, bool activate = true);
-		[[nodiscard]] ProjectHandle AttachProjectBundle(JFMProjectBundleSnapshot snapshot, std::optional<Path> path, bool activate = true);
+		[[nodiscard]] ProjectHandle AttachProjectBundle(JFMProjectBundleSnapshot snapshot, std::optional<Path> path, bool activate = true, bool recovered = false);
 		[[nodiscard]] std::optional<ProjectHandle> FindProjectByPath(const Path &path) const;
 
 		[[nodiscard]] JFMProject GetProjectSnapshot() const;
@@ -90,6 +93,13 @@ namespace SST::Prototypes::JFM
 		[[nodiscard]] Ref<const JFMFitCurve> GetFitCurve(JFMCharacteristicRef ref) const;
 		[[nodiscard]] std::optional<JFMMonteCarloState> GetMonteCarloState(JFMCharacteristicRef ref) const;
 		[[nodiscard]] Ref<const JFMMonteCarloResult> GetMonteCarloResult(JFMCharacteristicRef ref) const;
+        bool AddCampaign(ProjectHandle handle, Ref<const JFMCampaign> campaign);
+        bool AppendAnalysisRun(ProjectHandle handle, Ref<const JFMRunRecord> run);
+        Ref<const JFMRunRecord> FindAnalysisRun(ProjectHandle handle, const std::string& id) const;
+        bool BeginAnalysisRun(ProjectHandle handle, const std::string& id, std::uint64_t generation);
+        bool ResumeAnalysisRun(ProjectHandle handle, const std::string& id);
+        bool PurgeCampaignCache(ProjectHandle handle, const std::string& campaignId);
+        bool UpdateAnalysisRun(ProjectHandle handle, const std::string& id, const std::function<void(JFMRunRecord&)>& update);
 
 		JFMGroup AddGroup(std::string name, std::string parentId = {});
 		JFMGroup AddGroup(ProjectHandle handle, std::string name, std::string parentId = {});
@@ -101,6 +111,7 @@ namespace SST::Prototypes::JFM
 		std::vector<CharacteristicId> AddCharacteristics(std::vector<JFMCharacteristic> characteristics, std::string targetSeriesId = {});
 		std::vector<CharacteristicId> AddCharacteristics(ProjectHandle handle, std::vector<JFMCharacteristic> characteristics, std::string targetSeriesId = {});
 		std::vector<CharacteristicId> AddCharacteristicRecords(ProjectHandle handle, std::vector<JFMCharacteristicRecord> characteristics, std::string targetSeriesId = {});
+        void RecordImport(ProjectHandle handle, JFMRecordedImport record);
 		bool DeleteCharacteristic(const CharacteristicId &id);
 		bool DeleteCharacteristic(ProjectHandle handle, const CharacteristicId &id);
 		bool DeleteSeries(const std::string &seriesId);
@@ -123,8 +134,10 @@ namespace SST::Prototypes::JFM
 		bool SetSeriesShortName(ProjectHandle handle, const std::string &seriesId, std::string shortName);
 		bool SetCharacteristicShortName(const CharacteristicId &id, std::string shortName);
 		bool SetCharacteristicShortName(ProjectHandle handle, const CharacteristicId &id, std::string shortName);
-		bool SetCharacteristicPlotColor(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string color);
+		bool SetCharacteristicPlotColor(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::optional<sst::ui::plot::Color> color);
 		bool SetCharacteristicMetadata(ProjectHandle handle, const std::vector<CharacteristicId> &ids, std::string key, std::string value);
+		bool SetTemperature(ProjectHandle handle, const std::vector<CharacteristicId> &ids, double temperatureK);
+        void RememberAnalysisSettings(JFMCharacteristicRef ref, JFMFitMonteCarloSettings settings, bool monteCarlo, bool tunedStart = false);
 		bool SetPrefitModel(ProjectHandle handle, const std::vector<CharacteristicId> &ids, const std::string &modelId);
 		bool SetManualFitRange(ProjectHandle handle, CharacteristicId id, double lowerVoltage, double upperVoltage);
 		bool ResetFitRange(ProjectHandle handle, CharacteristicId id);
@@ -140,7 +153,8 @@ namespace SST::Prototypes::JFM
 		[[nodiscard]] std::uint64_t BeginMonteCarlo(JFMCharacteristicRef ref);
 		[[nodiscard]] bool IsMonteCarloGenerationCurrent(JFMCharacteristicRef ref, std::uint64_t generation) const;
 		bool ApplyMonteCarloResult(JFMCharacteristicRef ref, std::uint64_t generation, JFMMonteCarloState state, Ref<const JFMMonteCarloResult> result);
-		bool FailMonteCarlo(JFMCharacteristicRef ref, std::uint64_t generation, std::string error);
+		bool FailMonteCarlo(JFMCharacteristicRef ref, std::uint64_t generation, std::string error, bool cancelled = false);
+		bool FinishMonteCarloSave(JFMCharacteristicRef ref, std::uint64_t generation, Path path, std::string status, std::string error);
 		bool ClearMonteCarloResults(ProjectHandle handle, const std::vector<CharacteristicId> &ids);
 
 		JFMGroupingDefinition AddGrouping(ProjectHandle handle, JFMGroupingDefinition grouping);
@@ -164,6 +178,7 @@ namespace SST::Prototypes::JFM
 		void SetProjectPath(Path path);
 		void SetProjectPath(ProjectHandle handle, Path path);
 		void MarkProjectSaved(ProjectHandle handle, Path path, std::uint64_t revision = 0);
+		void MarkProjectUnsaved(ProjectHandle handle);
 		void SetStatusMessage(std::string message);
 		void SetStatusMessage(ProjectHandle handle, std::string message);
 		void SetImportRunning(bool running);
