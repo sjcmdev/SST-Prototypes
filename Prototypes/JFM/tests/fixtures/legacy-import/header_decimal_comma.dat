@@ -1,0 +1,9 @@
+# Sample: test cell
+# Temperature = 310.5 K
+Voltage (V);Current [A];J (A/cm2)
+-1,0;-1,5e-3;-2,5e-3
+0,0;0,0;0,0
+1,0;2,5e-3;3,5e-3
+bad;line;here
+0,5;1,0e-3
+0,0;0,0;0,0

@@ -3,6 +3,7 @@
 
 #include "IO/JFMPythonImportBridge.hpp"
 #include "IO/JFMNativeDat.hpp"
+#include "IO/JFMLegacyImport.hpp"
 
 #include "IO/JFMPythonRuntime.hpp"
 
@@ -215,6 +216,7 @@ namespace SST::Prototypes::JFM
 	Result<JFMImportBatchResult> JFMPythonImportBridge::PreviewFile(const Path &path, const JFMImportOptions &options)
 	{
 		if (CanImportNativeDat({path}, options)) return ImportNativeDat({path}, options, {}, true);
+		if (CanImportLegacy(options)) return ImportLegacy({path}, options, {}, true);
 		if (options.parser == "custom") {
 			JFMImportBatchResult result;
 			result.warnings.push_back("Custom scripts run only during full staging; raw sample shown without executing arbitrary file reads.");
@@ -249,6 +251,7 @@ namespace SST::Prototypes::JFM
             return StructuredError{ErrorCategory::IO, Severity::Error, "Source file missing", path.Utf8(),
                 "Restore the source file at this path or reimport the curve from its new location.", "JFMImport", "jfm.import.source_missing"};
         if (CanImportNativeDat(paths, options)) return ImportNativeDat(paths, options, progressCallback);
+        if (CanImportLegacy(options)) return ImportLegacy(paths, options, progressCallback);
 #if DS_PYTHON_CAPI_AVAILABLE
 
 		if (m_PythonRoot.Empty() || !FileSystem::Exists(m_PythonRoot.Native()))
