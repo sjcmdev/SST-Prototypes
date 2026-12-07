@@ -151,6 +151,7 @@ namespace SST::Prototypes::PlotLab
         pl::ReaderPoint ReaderPick(pl::Id layer,pl::Id curve,pl::Id row,int cursor,bool toggle=false);
         pl::ReaderReadout ReaderReadout(pl::Id layer) const;
         void EndReader();
+        void SetTool(pl::Id layer,plot::PlotTool tool); // OWN-14: Tools toolbar; ends Data Reader, Esc / EndReader returns to Pointer.
         std::shared_ptr<const pl::GraphSnapshot> SnapshotGraph(pl::Id,std::optional<std::array<double,2>> sizeMm={}) const;
         WorkflowState workflowState;
         bool workflowDirty=false;

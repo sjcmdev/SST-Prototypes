@@ -1352,3 +1352,48 @@ TEST_F(PlotLabApp, OBJ05TransferRejectsIncompatibleLayersAndSeparatedFillPeerAto
     plot::PlotEdit kind;kind.kind=plot::PlotEditKind::Kind;kind.series={std::to_string(a)};kind.seriesKind=plot::SeriesKind::Scatter3D;
     EXPECT_THROW(doc.EditPlot(layer,kind),std::invalid_argument);EXPECT_EQ(doc.project->revision(),revision);
 }
+
+// OWN-14: graphic objects survive save/load, old files load unchanged and every shape reaches the SVG export (WYSIWYG).
+TEST_F(PlotLabApp, OWN14GraphicObjectsRoundTripSaveLoadAndAppearInSvgExport)
+{
+    ASSERT_TRUE(TestPython().Start());
+    const auto layer = pl::activeLayer(*doc.project, graph);
+    const auto exportSvg = [&](const char* name) {
+        plot::PlotViewState view;view.viewport = plot::Bounds{0, 4, 0, 8};
+        view.xTicks = {{0, "0", true}, {4, "4", true}};view.yTicks = {{0, "0", true}, {8, "8", true}};
+        const auto target = Temp(name);
+        ExportGraph(*pl::snapshotGraph(*doc.project, graph, view), target, "svg", 300, SST_PLOTLAB_PYTHON_ROOT);
+        std::ifstream in(target, std::ios::binary);std::string bytes(std::istreambuf_iterator<char>(in), {});
+        in.close();std::filesystem::remove(target);return bytes;
+    };
+    const auto count = [](const std::string& text, std::string_view what) {
+        std::size_t n = 0;for (auto at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) ++n;return n;
+    };
+    plot::PlotEdit oldNote;oldNote.kind = plot::PlotEditKind::Annotation;oldNote.annotationAppend = true;oldNote.annotation = {.1, .8, "Fit", true};
+    doc.Execute(pl::editPlot(*doc.project, layer, oldNote));
+    const auto plain = count(exportSvg("-plain.svg"), "<path");
+    for (const auto kind : {plot::Annotation::Kind::Line, plot::Annotation::Kind::Arrow, plot::Annotation::Kind::Rectangle}) {
+        plot::PlotEdit edit;edit.kind = plot::PlotEditKind::Annotation;edit.annotationAppend = true;
+        edit.annotation.kind = kind;edit.annotation.x = 1;edit.annotation.y = 2;edit.annotation.x2 = 3;edit.annotation.y2 = 6;edit.annotation.widthPt = 2;edit.annotation.color = {1, 0, 0, 1};
+        doc.Execute(pl::editPlot(*doc.project, layer, edit));
+    }
+    EXPECT_GE(count(exportSvg("-shapes.svg"), "<path"), plain + 1 + 3 + 4); // line, arrow shaft + 2 head strokes, rectangle edges.
+    const auto file = Temp("-shapes.plotlab");doc.Save(file);doc.Open(file);
+    const auto& notes = std::get<pl::Layer>(doc.project->object(pl::activeLayer(*doc.project, graph)).data).spec.annotations;
+    ASSERT_EQ(notes.size(), 4u);
+    EXPECT_EQ(notes[0].kind, plot::Annotation::Kind::Text);EXPECT_EQ(notes[0].text, "Fit");
+    EXPECT_EQ(notes[2].kind, plot::Annotation::Kind::Arrow);EXPECT_DOUBLE_EQ(notes[2].x2, 3);EXPECT_FLOAT_EQ(notes[2].widthPt, 2);EXPECT_FLOAT_EQ(notes[2].color[0], 1);
+    EXPECT_EQ(notes[3].kind, plot::Annotation::Kind::Rectangle);
+    std::filesystem::remove(file);
+}
+TEST_F(PlotLabApp, OWN14OldFileWithoutShapesLoadsAsTextAnnotations)
+{
+    const auto layer = pl::activeLayer(*doc.project, graph);
+    plot::PlotEdit note;note.kind = plot::PlotEditKind::Annotation;note.annotationAppend = true;note.annotation = {.1, .8, "Fit", true};
+    doc.Execute(pl::editPlot(*doc.project, layer, note));
+    const auto file = Temp("-oldnotes.plotlab");doc.Save(file);
+    doc.Open(file);
+    const auto& notes = std::get<pl::Layer>(doc.project->object(pl::activeLayer(*doc.project, graph)).data).spec.annotations;
+    ASSERT_EQ(notes.size(), 1u);EXPECT_EQ(notes[0].kind, plot::Annotation::Kind::Text);EXPECT_EQ(notes[0].text, "Fit");
+    std::filesystem::remove(file);
+}

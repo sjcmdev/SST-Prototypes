@@ -2544,6 +2544,60 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->ItemClick(button("rescale",ICON_FA_EXPAND));ctx->Yield(4);IM_CHECK_NE(Item(ctx,ICON_FA_EXPAND),0u);(void)before;
         ctx->SetRef("");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
+    add("OWN14_NewToolButtonsActivateToolsAndEscReturnsToPointer",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);
+        auto* tools=UiWindow("Tools");IM_CHECK(tools!=nullptr);
+        const auto button=[&](const char* action,const char* icon){return ImHashStr(icon,0,ImHashStr(action,0,tools->ID));};
+        struct Case {const char* action;const char* icon;plot::PlotTool tool;};
+        const Case cases[]={{"tool_screen",ICON_FA_LOCATION_CROSSHAIRS,plot::PlotTool::ScreenReader},{"tool_zoom",ICON_FA_MAGNIFYING_GLASS_PLUS,plot::PlotTool::Zoom},
+            {"tool_pan",ICON_FA_HAND,plot::PlotTool::Pan},{"tool_text",ICON_FA_FONT,plot::PlotTool::Text},{"tool_line",ICON_FA_SLASH,plot::PlotTool::Line},
+            {"tool_arrow",ICON_FA_ARROW_RIGHT_LONG,plot::PlotTool::Arrow},{"tool_rect",ICON_FA_VECTOR_SQUARE,plot::PlotTool::Rectangle}};
+        for(const auto& c:cases) {
+            ctx->SetRef(tools);ctx->ItemClick(button(c.action,c.icon));ctx->Yield(4);
+            IM_CHECK(doc.graphViews.at(layer).reader.tool==c.tool);IM_CHECK(!doc.graphViews.at(layer).reader.enabled);
+            ctx->ItemClick(button("reader_end",ICON_FA_ARROW_POINTER));ctx->Yield(4);IM_CHECK(doc.graphViews.at(layer).reader.tool==plot::PlotTool::Pointer);
+        }
+        ctx->ItemClick(button("tool_rect",ICON_FA_VECTOR_SQUARE));ctx->Yield(3);
+        ctx->ItemClick(button("reader",ICON_FA_CROSSHAIRS));ctx->Yield(3);IM_CHECK(doc.graphViews.at(layer).reader.tool==plot::PlotTool::Pointer);IM_CHECK(doc.graphViews.at(layer).reader.enabled);
+        ctx->ItemClick(button("reader_end",ICON_FA_ARROW_POINTER));ctx->Yield(3);
+        ctx->SetRef("");ctx->MenuClick("//##MainMenuBar/Graph/Line Tool");ctx->Yield(4);IM_CHECK(doc.graphViews.at(layer).reader.tool==plot::PlotTool::Line);
+        ctx->SetRef(tools);ctx->ItemClick(button("reader_end",ICON_FA_ARROW_POINTER));ctx->Yield(3);
+        ctx->SetRef("");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("OWN14_TextAndRectangleToolsCreateObjectsAndUndo",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);
+        auto& editor=f->session->plotEditors[layer];
+        const auto notes=[&]()->const std::vector<plot::Annotation>&{return std::get<pl::Layer>(p.object(layer).data).spec.annotations;};
+        const auto depth=doc.undo->GetUndoDepth();const auto before=notes().size();
+        doc.SetTool(layer,plot::PlotTool::Text);ctx->Yield(4);IM_CHECK(editor.dataRect.has_value());
+        const auto& r=*editor.dataRect;const ImVec2 centre{(r[0]+r[2])*.5f,(r[1]+r[3])*.5f};
+        ctx->MouseMoveToPos(centre);ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(3);
+        IM_CHECK(editor.inlineEdit.has_value());ctx->KeyCharsReplace("Peak");ctx->KeyPress(ImGuiKey_Enter);ctx->Yield(5);
+        IM_CHECK_EQ(notes().size(),before+1);IM_CHECK_EQ(notes().back().text,std::string("Peak"));IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        // Esc with empty text leaves nothing behind.
+        ctx->MouseMoveToPos({centre.x+30,centre.y+30});ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(3);
+        IM_CHECK(editor.inlineEdit.has_value());ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(4);
+        IM_CHECK(!editor.inlineEdit.has_value());IM_CHECK_EQ(notes().size(),before+1);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        doc.SetTool(layer,plot::PlotTool::Rectangle);ctx->Yield(3);
+        ctx->MouseMoveToPos({centre.x-40,centre.y-40});ctx->Yield(2);ctx->MouseDown(0);ctx->MouseMoveToPos({centre.x+40,centre.y+40});ctx->Yield(2);ctx->MouseUp(0);ctx->Yield(4);
+        IM_CHECK_EQ(notes().size(),before+2);IM_CHECK(notes().back().kind==plot::Annotation::Kind::Rectangle);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+2);
+        doc.EndReader();ctx->Yield(2);
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+Z","edit.undo");ctx->Yield(2);IM_CHECK_EQ(notes().size(),before+1);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1); // The text edit stays one undo entry (unit test OWN14TextLineArrowRectangle... undoes each).
+    });
+    add("OWN14_ZoomToolDragSetsGraphRangesAsOneUndo",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
+        doc.SetTool(layer,plot::PlotTool::Zoom);ctx->Yield(4);IM_CHECK(editor.dataRect.has_value());
+        const auto& r=*editor.dataRect;const auto depth=doc.undo->GetUndoDepth();
+        ctx->MouseMoveToPos({r[0]+(r[2]-r[0])*.25f,r[1]+(r[3]-r[1])*.25f});ctx->Yield(2);ctx->MouseDown(0);
+        ctx->MouseMoveToPos({r[0]+(r[2]-r[0])*.5f,r[1]+(r[3]-r[1])*.5f});ctx->Yield(2);ctx->MouseUp(0);ctx->Yield(5);
+        const auto& spec=std::get<pl::Layer>(p.object(layer).data).spec;
+        IM_CHECK(spec.x.range.has_value());IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        doc.EndReader();ctx->Yield(2);
+    });
     add("OWN15_InlineAxisTitleEditCommitsAndUndoes",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
         auto object=p.object(layer);auto& spec=std::get<pl::Layer>(object.data).spec;spec.x.label="Voltage";spec.x.title.text.clear();
