@@ -423,3 +423,22 @@ TEST(OwnerRemarksGraphState, OWN11bSwitchingBackToSingleDropsPerPointMapping) {
     const auto& after=doc.project->series(curve).style.pointColors[1];
     EXPECT_EQ(after.mode,plot::PointColorMode::Single);EXPECT_TRUE(after.colors.empty());EXPECT_EQ(after.column,0u);
 }
+
+TEST(OwnerRemarks, OWN15InlineTitleEditProducesOneAxisEditAndKeepsOldValueForUndo) {
+    sst::ui::plot::PlotSpec spec;spec.x.label="Voltage";
+    sst::ui::plot::InlineTextTarget target;target.side=sst::ui::plot::AxisSide::Bottom;target.text="Voltage";
+    EXPECT_FALSE(sst::ui::plot::InlineTextEdit(spec,target,"Voltage").has_value());
+    const auto edit=sst::ui::plot::InlineTextEdit(spec,target,"Bias");
+    ASSERT_TRUE(edit.has_value());
+    EXPECT_EQ(edit->kind,sst::ui::plot::PlotEditKind::Axis);EXPECT_EQ(edit->side,sst::ui::plot::AxisSide::Bottom);
+    EXPECT_EQ(edit->axis->title.text,"Bias");EXPECT_EQ(edit->axisBefore->title.text,"");
+    target.side=sst::ui::plot::AxisSide::Top;EXPECT_FALSE(sst::ui::plot::InlineTextEdit(spec,target,"x").has_value()); // No top axis.
+}
+TEST(OwnerRemarks, OWN15InlineAnnotationEditKeepsPositionAndRejectsStaleIndex) {
+    sst::ui::plot::PlotSpec spec;spec.annotations={{.1,.8,"Fit",true}};
+    sst::ui::plot::InlineTextTarget target;target.annotation=true;target.index=0;target.text="Fit";
+    const auto edit=sst::ui::plot::InlineTextEdit(spec,target,"Fit parameters");
+    ASSERT_TRUE(edit.has_value());EXPECT_EQ(edit->kind,sst::ui::plot::PlotEditKind::Annotation);
+    EXPECT_EQ(edit->offset,0);EXPECT_EQ(edit->annotation.text,"Fit parameters");EXPECT_DOUBLE_EQ(edit->annotation.x,.1);
+    target.index=3;EXPECT_FALSE(sst::ui::plot::InlineTextEdit(spec,target,"x").has_value());
+}

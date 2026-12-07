@@ -77,6 +77,7 @@ namespace SST::Prototypes::PlotLab
         bool runtimeChecked = false;
         int frames = 0;
     };
+    const char* FolderItemIcon(pl::FolderItemKind); // Icon-font glyph for tree and Folder Contents rows (OWN-04).
     class WorkspacePanel final : public IPanel
     {
       public:
@@ -111,8 +112,8 @@ namespace SST::Prototypes::PlotLab
         friend struct WorkspaceTestAccess;
         HostedWindows windows;
         bool layoutReady = false, layoutRebuilt = false, resetLayoutRequested = false;
-        ImGuiID explorerDock = 0, contentDock = 0, objectDock = 0, plotToolbarDock = 0;
-        bool objectManagerOpen = true, plotToolbarOpen = true;
+        ImGuiID explorerDock = 0, contentDock = 0, objectDock = 0, plotToolbarDock = 0, contentsPanelDock = 0, toolsDock = 0;
+        bool objectManagerOpen = true, plotToolbarOpen = true, contentsPanelOpen = true, toolsToolbarOpen = true;
         pl::Id objectGraph = 0;
         Ref<TagPanel> tagPanel;
         pl::Id contentsFolder = 0, contentsView = 0, contentsAnchor = 0, moveFolder = 0;
@@ -143,6 +144,7 @@ namespace SST::Prototypes::PlotLab
         std::map<pl::Id,RangeGesture> rangeGestures;
         std::uint64_t rangeGestureToken=1;
         void PlotToolbar();
+        void ToolsToolbar();
         const char* PlotTypeDisabledReason(plot::SeriesKind) const;
         void PrepareLayout();
         void Activate(pl::Id);

@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include <imgui_internal.h>
 #include <fstream>
+#include <set>
 
 using namespace SST;
 using namespace SST::Prototypes::PlotLab;
@@ -95,4 +96,12 @@ TEST_F(FolderContentsTest, MoreThanTwoHundredItemsRenderOnlyVisibleRows) {
     EXPECT_NE(table,nullptr);if(table)EXPECT_LT(table->DrawList->VtxBuffer.Size,6000);EXPECT_EQ(GImGui->DebugDrawIdConflictsCount,0);
     ImGui::DestroyContext();
 }
+}
+
+TEST(OwnerRemarks, OWN04FolderItemKindsHaveDistinctIcons) {
+    std::set<std::string> icons;
+    for(auto kind:{pl::FolderItemKind::Folder,pl::FolderItemKind::Workbook,pl::FolderItemKind::Graph,pl::FolderItemKind::Script,pl::FolderItemKind::Note}) {
+        const std::string icon=SST::Prototypes::PlotLab::FolderItemIcon(kind);
+        EXPECT_FALSE(icon.empty());EXPECT_TRUE(icons.insert(icon).second);
+    }
 }

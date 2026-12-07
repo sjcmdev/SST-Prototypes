@@ -67,12 +67,12 @@ namespace SST::Prototypes::PlotLab
             {"undo", "Undo", "Edit", "Ctrl+Z"}, {"redo", "Redo", "Edit", "Ctrl+Y"},
             {"copy_format", "Copy Format", "Edit", "Ctrl+Shift+C"}, {"paste_format", "Paste Format (all)", "Edit", "Ctrl+Shift+V"},
             {"cut", "Cut", "Edit", "Ctrl+X"}, {"copy", "Copy", "Edit", "Ctrl+C"}, {"paste", "Paste", "Edit", "Ctrl+V"}, {"paste_special", "Paste Special...", "Column"}, {"clear", "Delete", "Edit", "Delete"},
-            {"explorer", "Project Explorer", "View"}, {"object_manager", "Object Manager", "View"}, {"plot_toolbar", "2D Graphs Toolbar", "View"},
+            {"explorer", "Project Explorer", "View"}, {"folder_contents", "Folder Contents", "View"}, {"object_manager", "Object Manager", "View"}, {"plot_toolbar", "2D Graphs Toolbar", "View"}, {"tools_toolbar", "Tools", "View"},
             {"python_console", "Python Console", "View"}, {"python_script", "Python Script", "View"}, {"python_history", "History as Python", "View"},
             {"add_layer", "Add Layer", "Graph"}, {"map", "Heatmap / 3D gallery...", "Plot"}, {"templates", "Graph templates / batch...", "Graph"},
             {"map_settings", "Map / contour settings...", "Graph"}, {"delete_graph", "Delete Graph...", "Graph"},
             {"layers", "Layers / inset...", "Graph"}, {"uncertainty", "Series / errors...", "Graph"},
-            {"reader", "Data Reader", "Graph"}, {"reader_end", "End Data Reader", "Graph", "Esc"},
+            {"reader", "Data Reader", "Graph", "Ctrl+Shift+D"}, {"reader_end", "Pointer / End Data Reader", "Graph", "Esc"}, {"add_range", "Region selector (X range)", "Graph"},
             {"analysis", "Fit model / scientific analysis...", "Analysis"},
             {"global_fit", "Global fit (shared / local)...", "Analysis"},
             {"extrapolate", "Extrapolate (explicit range)...", "Analysis"},
@@ -342,10 +342,10 @@ namespace SST::Prototypes::PlotLab
         const auto type = o.data.index();
         if (type != 0)
             return;
-        const auto label = "Folder: " + o.name + "##" + std::to_string(id);
         auto flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_DefaultOpen;
         if (state->selected == id)
             flags |= ImGuiTreeNodeFlags_Selected;
+        const auto label = std::string(ICON_FA_FOLDER) + " " + o.name + "##" + std::to_string(id);
         const bool open = ImGui::TreeNodeEx(label.c_str(), flags);
         AcceptFolderDrop(id);
         if (ImGui::IsItemClicked())
@@ -465,7 +465,7 @@ namespace SST::Prototypes::PlotLab
                 ImGui::TextWrapped("Subproject: %s",p.object(scope).name.c_str());
                 if(ImGui::Button("Show whole project"))Attempt([&]{state->EnterSubproject(0);contentsFolder=p.root();contentsView=0;});
             }
-            ImGui::BeginChild("FolderTree",{0,std::max(80.f,ImGui::GetContentRegionAvail().y*.32f)},ImGuiChildFlags_Borders);
+            ImGui::BeginChild("FolderTree",{0,0},ImGuiChildFlags_Borders);
             Tree(pl::enteredFolder(p));
             ImGui::EndChild();
             if (ImGui::BeginPopupContextWindow("Explorer actions", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
@@ -473,13 +473,16 @@ namespace SST::Prototypes::PlotLab
                     if (ImGui::MenuItem(item.name, item.shortcut)) Attempt([&] { RunAction(item.action); });
                 ImGui::EndPopup();
             }
+        }, false, explorerDock, layoutRebuilt);
+        SetVisible(explorerOpen);
+        ImGui::SetNextWindowSize({330, 360}, ImGuiCond_FirstUseEver);
+        windows.Render("Folder Contents", contentsPanelOpen, 0, [&] {
             FolderContents();
             ImGui::Separator();
             ImGui::TextWrapped("%s", state->status.c_str());
             if (state->exporting)
                 ImGui::TextUnformatted("Export in progress (see Core Progress Monitor)");
-        }, false, explorerDock, layoutRebuilt);
-        SetVisible(explorerOpen);
+        }, false, contentsPanelDock, layoutRebuilt, PanelKind::Tool, DockZone::Left);
         if (state->document->project != frameProject) {
             windows.EndFrame(); ImGui::PopStyleColor(); ImGui::PopStyleVar(); return;
         }
@@ -500,6 +503,7 @@ namespace SST::Prototypes::PlotLab
         NoteWindows();
         ObjectManager();
         PlotToolbar();
+        ToolsToolbar();
         Dialogs();
         FolderDialogs();
         if(tagPanel)tagPanel->Render();
@@ -524,7 +528,7 @@ namespace SST::Prototypes::PlotLab
         layoutReady = true;
         auto workspace=state->document->windows.lock();
         if(workspace && workspace->HasDockZones()) {
-            explorerDock=workspace->ZoneNode(DockZone::Left);contentDock=WindowWorkspace::MainDockId;
+            explorerDock=contentsPanelDock=toolsDock=workspace->ZoneNode(DockZone::Left);contentDock=WindowWorkspace::MainDockId;
             objectDock=workspace->ZoneNode(DockZone::Right);plotToolbarDock=workspace->ZoneNode(DockZone::Bottom);return;
         }
         // A stale imgui.ini can hold a split dockspace without a central node: rebuild instead of dereferencing null.
@@ -535,8 +539,8 @@ namespace SST::Prototypes::PlotLab
         if (!resetLayoutRequested && ((node && (central || !node->Windows.empty())) || savedLayout)) {
             explorerDock = node?(node->IsSplitNode()?node->ChildNodes[0]->ID:node->ID):0;
             contentDock = central?central->ID:node?node->ID:0;
-            objectDock=plotToolbarDock=0;
-            if(workspace)for(const auto& window:workspace->Windows()) {if(window->GetType()=="hosted.Object Manager")objectDock=window->GetState().dockId;if(window->GetType()=="hosted.2D Graphs Toolbar")plotToolbarDock=window->GetState().dockId;} 
+            objectDock=plotToolbarDock=0;contentsPanelDock=toolsDock=explorerDock;
+            if(workspace)for(const auto& window:workspace->Windows()) {if(window->GetType()=="hosted.Object Manager")objectDock=window->GetState().dockId;if(window->GetType()=="hosted.2D Graphs Toolbar")plotToolbarDock=window->GetState().dockId;if(window->GetType()=="hosted.Folder Contents"&&window->GetState().dockId)contentsPanelDock=window->GetState().dockId;if(window->GetType()=="hosted.Tools"&&window->GetState().dockId)toolsDock=window->GetState().dockId;} 
             return;
         }
         SetVisible(true);
@@ -545,10 +549,12 @@ namespace SST::Prototypes::PlotLab
         ImGui::DockBuilderSetNodePos(viewport->ID, viewport->WorkPos);
         ImGui::DockBuilderSetNodeSize(viewport->ID, viewport->WorkSize);
         ImGui::DockBuilderSplitNode(viewport->ID, ImGuiDir_Left, .22f, &explorerDock, &contentDock);
+        ImGui::DockBuilderSplitNode(explorerDock, ImGuiDir_Down, .55f, &contentsPanelDock, &explorerDock);
         ImGuiID main=contentDock;
+        ImGui::DockBuilderSplitNode(main,ImGuiDir_Left,.035f,&toolsDock,&main);
         ImGui::DockBuilderSplitNode(main,ImGuiDir_Down,.105f,&plotToolbarDock,&main);
         ImGui::DockBuilderSplitNode(main,ImGuiDir_Right,.26f,&objectDock,&contentDock);
-        objectManagerOpen=plotToolbarOpen=true;
+        objectManagerOpen=plotToolbarOpen=contentsPanelOpen=toolsToolbarOpen=true;
         ImGui::DockBuilderFinish(viewport->ID);
         layoutRebuilt = true;
         resetLayoutRequested = false;
@@ -592,7 +598,7 @@ namespace SST::Prototypes::PlotLab
         if(contentsFocused && (action=="cut" || action=="copy" || action=="paste"))return false;
         if(contentsFocused && action=="clear")return !contentsSelection.empty();
         if(action.starts_with("set_"))return !p.selectedColumns().empty();
-        if(action=="reader")return Exists(p,state->selected,4);
+        if(action=="reader" || action=="add_range")return Exists(p,state->selected,4);
         if(action=="reader_end")return true;
         if(action=="enter_subproject")return Exists(p,state->selected,0);
         if(action=="leave_subproject")return pl::enteredFolder(p)!=p.root();
@@ -673,6 +679,40 @@ namespace SST::Prototypes::PlotLab
             if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s",maps?"Heatmap / 3D gallery":"Heatmap / 3D gallery - activate a worksheet to select measured X, Y and Z columns.");
         },false,plotToolbarDock,layoutRebuilt,PanelKind::Tool,DockZone::Bottom);
     }
+    void WorkspacePanel::ToolsToolbar() {
+        // OWN-14: one button per existing command; the active tool is the shared Data Reader state of the active layer.
+        windows.Render("Tools",toolsToolbarOpen,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse,[&] {
+            auto& p=*state->document->project;bool reader=false;
+            if(Exists(p,state->selected,4)) {
+                const auto layer=state->document->ReaderLayer(state->selected)?state->document->ReaderLayer(state->selected):pl::activeLayer(p,state->selected);
+                const auto view=state->views.find(layer);
+                reader=view!=state->views.end()?view->second.reader.enabled:std::get<pl::Layer>(p.object(layer).data).view.reader.enabled;
+            }
+            struct Tool {const char* action;const char* icon;const char* tip;bool active;};
+            const Tool tools[]={
+                {"reader_end",ICON_FA_ARROW_POINTER,"Pointer",!reader},
+                {"reader",ICON_FA_CROSSHAIRS,"Data Reader",reader},
+                {"add_range",ICON_FA_ARROWS_LEFT_RIGHT,"Region selector (X range)",false},
+                {"rescale",ICON_FA_EXPAND,"Rescale",false}};
+            const ImVec2 size{ImGui::GetFrameHeight()*1.3f,ImGui::GetFrameHeight()*1.3f};
+            for(const auto& tool:tools) {
+                ImGui::PushID(tool.action);const bool enabled=ActionEnabled(tool.action);
+                ImGui::BeginDisabled(!enabled);
+                if(tool.active)ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+                if(ImGui::Button(tool.icon,size))Attempt([&]{
+                    const auto result=state->document->commands->Execute(CommandID{"plotlab.ui."+std::string(tool.action)});
+                    if(!result)throw std::runtime_error(result.Error().technicalDetails);
+                });
+                if(tool.active)ImGui::PopStyleColor();
+                ImGui::EndDisabled();
+                if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    const char* shortcut="";for(const auto& item:menuCommands)if(std::string_view(item.action)==tool.action)shortcut=item.shortcut;
+                    ImGui::SetTooltip("%s%s%s%s%s",tool.tip,*shortcut?" (":"",shortcut,*shortcut?")":"",enabled?"":" - activate a graph first.");
+                }
+                ImGui::PopID();
+            }
+        },false,toolsDock,layoutRebuilt,PanelKind::Tool,DockZone::Left);
+    }
     void WorkspacePanel::ObjectManager() {
         auto& doc=*state->document;auto& p=*doc.project;
         if(Exists(p,state->selected,4))objectGraph=state->selected;
@@ -738,7 +778,7 @@ namespace SST::Prototypes::PlotLab
                 const auto meta = registry->GetMeta(CommandID{"plotlab.ui." + std::string(item.action)});
                 if (!meta || meta->category != category || std::string_view(item.action)=="copy_page") continue;
                 const bool enabled = ActionEnabled(item.action);
-                const bool checked=std::string_view(item.action)=="object_manager"?objectManagerOpen:std::string_view(item.action)=="plot_toolbar"?plotToolbarOpen:false;
+                const bool checked=std::string_view(item.action)=="object_manager"?objectManagerOpen:std::string_view(item.action)=="plot_toolbar"?plotToolbarOpen:std::string_view(item.action)=="folder_contents"?contentsPanelOpen:std::string_view(item.action)=="tools_toolbar"?toolsToolbarOpen:std::string_view(item.action)=="explorer"?IsVisible():false;
                 if (ImGui::MenuItem(meta->name.c_str(), meta->description.c_str(), checked, enabled)) Attempt([&] {
                     const auto result = registry->Execute(meta->id); if (!result) throw std::runtime_error(result.Error().technicalDetails);
                 });
@@ -813,6 +853,9 @@ namespace SST::Prototypes::PlotLab
         else if(action=="enter_subproject" || action=="leave_subproject"){state->EnterSubproject(action=="enter_subproject"?state->selected:0);contentsFolder=pl::enteredFolder(p);contentsView=0;}
         else if(action=="object_manager")objectManagerOpen=!objectManagerOpen;
         else if(action=="plot_toolbar")plotToolbarOpen=!plotToolbarOpen;
+        else if(action=="folder_contents")contentsPanelOpen=!contentsPanelOpen;
+        else if(action=="tools_toolbar")toolsToolbarOpen=!toolsToolbarOpen;
+        else if(action=="add_range") {const auto layer=pl::activeLayer(p,graph);AddRange(layer,false);}
         else if(action=="add_layer")doc.AddLayer(graph,doc.NextName(5,"Layer",graph),&state->views);
         else if(action=="copy_page") { OpenGraphExport(WorkspaceExportSource(state,graph),true); }
         else if (action == "new") state->File(FileAction::New);

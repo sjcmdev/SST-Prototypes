@@ -1321,7 +1321,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         for(const auto& hosted:Application::Get().GetEditorLayer().GetWindows()->Windows())
             if(hosted->GetTitle()=="Project Explorer")explorer=ImGui::FindWindowByName(hosted->ImGuiName().c_str());
         IM_CHECK(explorer!=nullptr);ctx->SetRef(explorer);
-        const auto label=std::string("Folder: ")+f->session->document->project->object(f->session->document->project->root()).name+"##"+std::to_string(f->session->document->project->root());
+        const auto label=std::string(ICON_FA_FOLDER " ")+f->session->document->project->object(f->session->document->project->root()).name+"##"+std::to_string(f->session->document->project->root());
         ctx->ItemClick(Item(ctx,label.c_str()),ImGuiMouseButton_Right);ctx->Yield(2);
         IM_CHECK(!GImGui->OpenPopupStack.empty());ctx->SetRef(GImGui->OpenPopupStack.back().Window);
         GuiTests::ClickAndCheck(ctx,"New Folder",[&]{return Effects(*f)!=before;},false);
@@ -1332,7 +1332,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         for(const auto& hosted:Application::Get().GetEditorLayer().GetWindows()->Windows())
             if(hosted->GetTitle()=="Project Explorer")explorer=ImGui::FindWindowByName(hosted->ImGuiName().c_str());
         IM_CHECK(explorer!=nullptr);ctx->SetRef(explorer);
-        const auto label=std::string("Folder: ")+f->session->document->project->object(f->session->document->project->root()).name+"##"+std::to_string(f->session->document->project->root());
+        const auto label=std::string(ICON_FA_FOLDER " ")+f->session->document->project->object(f->session->document->project->root()).name+"##"+std::to_string(f->session->document->project->root());
         ctx->ItemClick(Item(ctx,label.c_str()),ImGuiMouseButton_Right);ctx->Yield(2);
         IM_CHECK(!GImGui->OpenPopupStack.empty());ctx->SetRef(GImGui->OpenPopupStack.back().Window);
         GuiTests::ClickAndCheck(ctx,"New Workbook",[&]{return Effects(*f)!=before;},false);
@@ -1343,7 +1343,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         for(const auto& hosted:Application::Get().GetEditorLayer().GetWindows()->Windows())
             if(hosted->GetTitle()=="Project Explorer")explorer=ImGui::FindWindowByName(hosted->ImGuiName().c_str());
         IM_CHECK(explorer!=nullptr);ctx->SetRef(explorer);
-        const auto label=std::string("Folder: ")+f->session->document->project->object(f->session->document->project->root()).name+"##"+std::to_string(f->session->document->project->root());
+        const auto label=std::string(ICON_FA_FOLDER " ")+f->session->document->project->object(f->session->document->project->root()).name+"##"+std::to_string(f->session->document->project->root());
         ctx->ItemClick(Item(ctx,label.c_str()),ImGuiMouseButton_Right);ctx->Yield(2);
         IM_CHECK(!GImGui->OpenPopupStack.empty());ctx->SetRef(GImGui->OpenPopupStack.back().Window);
         GuiTests::ClickAndCheck(ctx,"New Graph...",[&]{return Effects(*f)!=before;},false);
@@ -2508,6 +2508,77 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         Choose(ctx,Item(ctx,"###Baseline"),"Line between range ends");ctx->ItemClick(Item(ctx,"###Absolute area"));ctx->Yield(3);
         IM_CHECK_EQ(workflow.panel.Recipe().settings.integralBaseline,pl::IntegralBaseline::Endpoints);IM_CHECK(workflow.panel.Recipe().settings.absoluteArea);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-03-integral.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("OWN04_ExplorerAndFolderContentsAreDockedPanels",true,[f](ImGuiTestContext* ctx) {
+        auto* explorer=UiWindow("Project Explorer");auto* contents=UiWindow("Folder Contents");
+        IM_CHECK(explorer!=nullptr);IM_CHECK(contents!=nullptr);IM_CHECK(explorer!=contents);
+        IM_CHECK(explorer->DockNode!=nullptr);IM_CHECK(contents->DockNode!=nullptr);IM_CHECK(explorer->DockNode!=contents->DockNode);
+        IM_CHECK_GT(contents->Pos.y,explorer->Pos.y);
+        const auto root=f->session->document->project->root();
+        const auto label=std::string(ICON_FA_FOLDER " ")+f->session->document->project->object(root).name+"##"+std::to_string(root);
+        ctx->SetRef(explorer);IM_CHECK_NE(Item(ctx,label.c_str()),0u);
+        ctx->SetRef("");
+        ctx->MenuClick("//##MainMenuBar/View/Folder Contents");ctx->Yield(4);IM_CHECK(UiWindow("Folder Contents")==nullptr);
+        bool hostedHidden=false;
+        for(const auto& hosted:Application::Get().GetEditorLayer().GetWindows()->Windows())if(hosted->GetTitle()=="Folder Contents")hostedHidden=!hosted->GetState().visible;
+        IM_CHECK(hostedHidden);
+        ctx->MenuClick("//##MainMenuBar/View/Folder Contents");ctx->Yield(4);IM_CHECK(UiWindow("Folder Contents")!=nullptr);
+        ctx->MenuClick("//##MainMenuBar/View/Project Explorer");ctx->Yield(4);IM_CHECK(UiWindow("Project Explorer")==nullptr);
+        ctx->MenuClick("//##MainMenuBar/View/Project Explorer");ctx->Yield(4);IM_CHECK(UiWindow("Project Explorer")!=nullptr);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("OWN14_ToolsToolbarButtonsMatchMenuCommands",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);
+        auto* tools=UiWindow("Tools");IM_CHECK(tools!=nullptr);
+        const auto button=[&](const char* action,const char* icon){return ImHashStr(icon,0,ImHashStr(action,0,tools->ID));};
+        ctx->SetRef(tools);
+        ctx->ItemClick(button("reader",ICON_FA_CROSSHAIRS));ctx->Yield(4);IM_CHECK(doc.graphViews.at(layer).reader.enabled);
+        ctx->ItemClick(button("reader_end",ICON_FA_ARROW_POINTER));ctx->Yield(4);IM_CHECK(!doc.graphViews.at(layer).reader.enabled);
+        ctx->SetRef("");
+        ctx->MenuClick("//##MainMenuBar/Graph/Data Reader");ctx->Yield(4);IM_CHECK(doc.graphViews.at(layer).reader.enabled);
+        ctx->SetRef(tools);ctx->ItemClick(button("reader_end",ICON_FA_ARROW_POINTER));ctx->Yield(4);IM_CHECK(!doc.graphViews.at(layer).reader.enabled);
+        ctx->ItemClick(button("add_range",ICON_FA_ARROWS_LEFT_RIGHT));ctx->Yield(4);
+        IM_CHECK(!std::get<pl::Layer>(p.object(layer).data).ranges.empty());
+        const auto before=f->session->plotEditors[layer].pending.size();
+        ctx->ItemClick(button("rescale",ICON_FA_EXPAND));ctx->Yield(4);IM_CHECK_NE(Item(ctx,ICON_FA_EXPAND),0u);(void)before;
+        ctx->SetRef("");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("OWN15_InlineAxisTitleEditCommitsAndUndoes",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        auto object=p.object(layer);auto& spec=std::get<pl::Layer>(object.data).spec;spec.x.label="Voltage";spec.x.title.text.clear();
+        doc.Execute(p.change("Title fixture",{std::move(object)}));FocusGraph(ctx,*f);ctx->Yield(6);
+        auto& editor=f->session->plotEditors[layer];
+        const plot::InlineTextTarget* target=nullptr;
+        for(const auto& candidate:editor.inlineTargets)if(!candidate.annotation && candidate.side==plot::AxisSide::Bottom)target=&candidate;
+        IM_CHECK(target!=nullptr);
+        const ImVec2 centre{target->anchor[0],target->anchor[1]};const auto depth=doc.undo->GetUndoDepth();
+        ctx->MouseMoveToPos(centre);ctx->Yield(2);ctx->MouseDoubleClick(0);ctx->Yield(3);
+        IM_CHECK(editor.inlineEdit.has_value());
+        ctx->KeyCharsReplace("Bias");ctx->KeyPress(ImGuiKey_Enter);ctx->Yield(5);
+        IM_CHECK(!editor.inlineEdit.has_value());
+        IM_CHECK_EQ(std::get<pl::Layer>(p.object(layer).data).spec.x.title.text,std::string("Bias"));IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+Z","edit.undo");ctx->Yield(2);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
+        IM_CHECK(std::get<pl::Layer>(p.object(layer).data).spec.x.title.text.empty());
+        // Esc cancels without an edit.
+        for(const auto& candidate:editor.inlineTargets)if(!candidate.annotation && candidate.side==plot::AxisSide::Bottom)target=&candidate;
+        ctx->MouseMoveToPos({target->anchor[0],target->anchor[1]});ctx->Yield(2);ctx->MouseDoubleClick(0);ctx->Yield(3);
+        IM_CHECK(editor.inlineEdit.has_value());ctx->KeyCharsReplace("Nope");ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(4);
+        IM_CHECK(!editor.inlineEdit.has_value());IM_CHECK(std::get<pl::Layer>(p.object(layer).data).spec.x.title.text.empty());
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
+    });
+    add("OWN15_InlineAnnotationEditCommitsAndUndoes",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph);
+        auto object=doc.project->object(layer);std::get<pl::Layer>(object.data).spec.annotations={{.1,.8,"Fit parameters",true}};
+        doc.Execute(doc.project->change("Annotation fixture",{std::move(object)}));FocusGraph(ctx,*f);ctx->Yield(6);
+        auto& editor=f->session->plotEditors[layer];const plot::InlineTextTarget* target=nullptr;
+        for(const auto& candidate:editor.inlineTargets)if(candidate.annotation)target=&candidate;
+        IM_CHECK(target!=nullptr);const auto depth=doc.undo->GetUndoDepth();
+        ctx->MouseMoveToPos({target->rect[0]+4,target->rect[1]+4});ctx->Yield(2);ctx->MouseDoubleClick(0);ctx->Yield(3);
+        IM_CHECK(editor.inlineEdit.has_value());ctx->KeyCharsReplace("Edited in place");ctx->KeyPress(ImGuiKey_Enter);ctx->Yield(5);
+        IM_CHECK_EQ(std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations.front().text,std::string("Edited in place"));IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+Z","edit.undo");ctx->Yield(2);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
+        IM_CHECK_EQ(std::get<pl::Layer>(doc.project->object(layer).data).spec.annotations.front().text,std::string("Fit parameters"));
     });
     add("GAD-04_InterpolationMethodSelector",true,[f](ImGuiTestContext* ctx) {
         auto& workflow=f->session->document->Workflow();pl::AnalysisRecipe recipe;recipe.id="GAD-04";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::Interpolate;

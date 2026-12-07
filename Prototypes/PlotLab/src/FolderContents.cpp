@@ -1,3 +1,4 @@
+#include "Vendor/ImGuiNotify/win32Example/fonts/IconsFontAwesome6.h"
 #include "PlotLabWorkspace.hpp"
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <algorithm>
@@ -5,6 +6,10 @@
 #include <misc/cpp/imgui_stdlib.h>
 
 namespace SST::Prototypes::PlotLab {
+const char* FolderItemIcon(pl::FolderItemKind kind) {
+    constexpr const char* icons[]={ICON_FA_FOLDER,ICON_FA_TABLE,ICON_FA_CHART_LINE,ICON_FA_FILE_CODE,ICON_FA_NOTE_STICKY};
+    return icons[static_cast<unsigned>(kind)];
+}
 namespace {
 const char* KindName(pl::FolderItemKind kind) {
     constexpr const char* names[]={"Folder","Workbook","Graph","Script","Note"};
@@ -149,7 +154,7 @@ void WorkspacePanel::FolderContents() {
             if(ImGui::IsItemClicked(ImGuiMouseButton_Right)){if(!contentsSelection.contains(row.id))SelectContentsItem(row.id,false,false);state->selected=row.id;}
             if(row.id==state->selected && ImGui::IsWindowFocused() && ImGui::GetIO().KeyShift && ImGui::IsKeyPressed(ImGuiKey_F10))ImGui::OpenPopup("Actions");
             if(ImGui::BeginPopupContextItem("Actions")){ContentsMenu();ImGui::EndPopup();}
-            ImGui::GetWindowDrawList()->AddText(textPos,ImGui::GetColorU32(ImGuiCol_Text),row.name.c_str());
+            {const auto label=std::string(FolderItemIcon(row.kind))+" "+row.name;ImGui::GetWindowDrawList()->AddText(textPos,ImGui::GetColorU32(ImGuiCol_Text),label.c_str());}
             ImGui::TableSetColumnIndex(1);ImGui::TextUnformatted(KindName(row.kind));
             ImGui::TableSetColumnIndex(2);ImGui::TextUnformatted(p.object(row.folder).name.c_str());
             ImGui::TableSetColumnIndex(3);ImGui::Text("%llu",static_cast<unsigned long long>(row.id));
