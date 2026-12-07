@@ -5,6 +5,7 @@
 #include <sst/physics/materials.hpp>
 #include <cstdlib>
 #include <cstdio>
+#include <cmath>
 namespace SST::Prototypes::CapLab {
 void CapLabPrototypePanel::RenderAS() {
     if (!ImGui::CollapsingHeader("AS / defects / Arrhenius",ImGuiTreeNodeFlags_DefaultOpen)) return;
@@ -19,6 +20,12 @@ void CapLabPrototypePanel::RenderAS() {
     static bool useGamma=false;
     static bool smoothing=false, compare=true, compat=false;
     static int window=5, degree=3;
+    // AS automation (experimental): peak quality gate and multi-Gaussian fit of the spectrum.
+    static bool peakFilter=false, gaussFit=false, gaussBaseline=false, manualMode=false;
+    static ASPeakSettings peakSettings;
+    static int maxComponents=4, spectrumChoice=0;
+    static std::vector<double> manualFrequencies;
+    static double addFrequency=1000;
     auto edit=[&](Json value) {
         CommandContext context; context.Set("edit",std::move(value));
         (void)commands->Execute(CommandID{"caplab.defect"},std::move(context));
@@ -41,9 +48,62 @@ void CapLabPrototypePanel::RenderAS() {
     sst::ui::widgets::Checkbox("Savitzky-Golay smoothing", &smoothing);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sample index; derivative uses ln f.");
     if (smoothing) {sst::ui::widgets::Int("Smoothing window (odd)", &window); sst::ui::widgets::Int("Smoothing degree", &degree);}
+    sst::ui::widgets::Checkbox("Peak quality filter (noise, prominence, width, persistence)", &peakFilter);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Candidates are accepted only above the noise floor, wide enough and stable under light smoothing. Rejected peaks stay listed with the reason. Thresholds are experimental.");
+    if (peakFilter) {
+        sst::ui::widgets::Double("Minimum prominence / noise [1]", &peakSettings.min_snr, .1f, "%.4g");
+        sst::ui::widgets::Double("Minimum width (decades of f)", &peakSettings.min_width_decades, .01f, "%.4g");
+        sst::ui::widgets::Double("Minimum persistence under smoothing [0..1]", &peakSettings.min_persistence, .05f, "%.3g");
+        sst::ui::widgets::Int("Maximum accepted peaks", &peakSettings.max_peaks);
+    }
+    sst::ui::widgets::Checkbox("Gaussian fit of the AS spectrum (components chosen by BIC)", &gaussFit);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Fits a sum of Gaussians to the spectrum against ln f. f_t of each component with its standard error goes to the candidate list; Arrhenius then weights points by it. No defect is assigned automatically.");
+    if (gaussFit) {
+        sst::ui::widgets::Combo("Spectrum", &spectrumChoice, "-dC/dln f\0G/omega\0");
+        sst::ui::widgets::Int("Maximum components", &maxComponents, 1, 1, 8);
+        sst::ui::widgets::Checkbox("Constant baseline", &gaussBaseline);
+        if (manualMode) {
+            ImGui::TextWrapped("Manual component list: %zu components.", manualFrequencies.size());
+            if (ImGui::Button("Back to automatic (BIC)")) {manualMode=false; manualFrequencies.clear();}
+        }
+        sst::ui::widgets::LogValue("Add component at f (Hz)", &addFrequency);
+        ImGui::SameLine();
+        if (ImGui::Button("Add component")) {manualFrequencies.push_back(addFrequency); manualMode=true;}
+    }
     const bool calculate=ImGui::Button("Preview AS derivative / candidates");
-    if (measurement && AnalysisMeasurement(p,measurement).metadata.kind=="FrequencySweep" && (state->Document().selectionKind!="defect" || calculate)) PreviewAfterEdit(Json{{"type","AS"},{"measurement_id",measurement},
-        {"smoothing",smoothing ? Json{{"method","Savitzky-Golay"},{"window",window},{"degree",degree}} : Json{{"method","none"}}}},calculate);
+    if (measurement && AnalysisMeasurement(p,measurement).metadata.kind=="FrequencySweep" && (state->Document().selectionKind!="defect" || calculate)) {
+        Json asOptions{{"type","AS"},{"measurement_id",measurement},
+            {"smoothing",smoothing ? Json{{"method","Savitzky-Golay"},{"window",window},{"degree",degree}} : Json{{"method","none"}}}};
+        if (peakFilter || gaussFit) asOptions["peak_detection"]={{"min_snr",peakSettings.min_snr},{"min_width_decades",peakSettings.min_width_decades},
+            {"min_persistence",peakSettings.min_persistence},{"max_peaks",peakSettings.max_peaks}};
+        if (gaussFit) asOptions["gaussian_fit"]={{"spectrum",spectrumChoice?"G/omega":"-dC/dlnf"},{"max_components",maxComponents},{"baseline",gaussBaseline},
+            {"component_frequencies_Hz",manualMode ? Json(manualFrequencies) : Json::array()}};
+        PreviewAfterEdit(asOptions,calculate);
+    }
+    // Draft (preview) components: remove one to switch to a manual list; BIC values show why the count was chosen.
+    if (gaussFit && state->analysisDraft && !state->analysisDraft->analyses.empty() && state->analysisDraft->analyses.back().type=="AS" && state->analysisDraft->analyses.back().gaussian_fit) {
+        const auto &fit=*state->analysisDraft->analyses.back().gaussian_fit;
+        ImGui::SeparatorText("Gaussian components (preview)");
+        ImGui::TextWrapped("%s: %d component(s) by %s; rss %.4g F^2, dof %d, noise %.4g F; covariance %s.",fit.status.c_str(),fit.components_selected,fit.selection.c_str(),fit.rss,fit.dof,fit.noise_sigma,fit.covariance_status.c_str());
+        std::string bic="BIC by count:";
+        for (std::size_t k=0;k<fit.bic_by_count.size();++k) bic+=std::isfinite(fit.bic_by_count[k]) ? " "+std::to_string(k+1)+": "+std::to_string(fit.bic_by_count[k]).substr(0,8) : " "+std::to_string(k+1)+": n/a";
+        ImGui::TextWrapped("%s",bic.c_str());
+        for (std::size_t c=0;c<fit.components.size();++c) {
+            const auto &comp=fit.components[c]; ImGui::PushID(static_cast<int>(c));
+            ImGui::TextWrapped("%zu: f_t = %s Hz, FWHM %.3g decades, amplitude %.4g F",c+1,WithStandardError(comp.frequency_Hz,comp.frequency_standard_error_Hz).c_str(),comp.fwhm_decades,comp.amplitude_F);
+            ImGui::SameLine();
+            if (ImGui::Button("Remove component")) {
+                manualFrequencies.clear();
+                for (std::size_t o=0;o<fit.components.size();++o) if (o!=c) manualFrequencies.push_back(fit.components[o].frequency_Hz);
+                manualMode=!manualFrequencies.empty(); ImGui::PopID(); return;
+            }
+            ImGui::PopID();
+        }
+        for (const auto &note : fit.notes) ImGui::TextWrapped("%s",note.c_str());
+        if (!manualMode && ImGui::Button("Freeze components as manual list")) {
+            manualFrequencies.clear(); for (const auto &comp : fit.components) manualFrequencies.push_back(comp.frequency_Hz); manualMode=true;
+        }
+    }
     if (sst::ui::widgets::BeginCombo("Active defect", SelectionLabel(p,selectedDefect,"no defects yet").c_str())) {
         for (const auto &d : p.defects) if (d.sample_id==sample)
             if (ImGui::Selectable((SelectionLabel(p,d.id)+"##"+std::to_string(d.id)).c_str(),d.id==selectedDefect)) {selectedDefect=d.id; SelectObject("defect",selectedDefect);}
@@ -93,10 +153,23 @@ void CapLabPrototypePanel::RenderAS() {
     for (const auto &a : p.analyses) if ((a.type=="AS" || a.type=="Arrhenius") && AnalysisSample(a)==sample) {
         ImGui::PushID(static_cast<int>(a.id));
         if (ImGui::TreeNode((a.model+" / "+a.status).c_str())) {
-            if (a.type=="AS") for (const auto &c : a.candidates) {
-                ImGui::PushID(static_cast<int>(c.row_id));
-                if (a.status=="valid" && ImGui::Selectable((PhysicalText(c.temperature_K)+" K / "+std::to_string(c.frequency_Hz)+" Hz").c_str())) {state->pendingCandidate=RecordFieldJson(c); state->pendingCandidate["analysis_id"]=a.id;}
+            if (a.type=="AS") for (std::size_t ci=0;ci<a.candidates.size();++ci) {
+                const auto &c=a.candidates[ci];
+                ImGui::PushID(static_cast<int>(ci));
+                std::string label=PhysicalText(c.temperature_K)+" K / "+std::to_string(c.frequency_Hz)+" Hz";
+                if (c.ln_frequency_standard_error) label+=" (ln f +/- "+std::to_string(*c.ln_frequency_standard_error).substr(0,7)+")";
+                if (c.snr) label+="; SNR "+std::to_string(*c.snr).substr(0,5);
+                if (c.accepted && !*c.accepted) ImGui::TextDisabled("%s rejected: %s",label.c_str(),c.reason.value_or("").c_str());
+                else if (a.status=="valid" && ImGui::Selectable(label.c_str())) {
+                    state->pendingCandidate=RecordFieldJson(c); state->pendingCandidate["analysis_id"]=a.id;
+                    for (const char *key : {"accepted","reason","snr","prominence_F","width_decades","persistence"}) state->pendingCandidate.erase(key);
+                }
                 ImGui::PopID();
+            }
+            if (a.gaussian_fit) {
+                const auto &g=*a.gaussian_fit;
+                ImGui::TextWrapped("Gaussian fit (%s): %d component(s) by %s; noise %.4g F; covariance %s.",g.spectrum.c_str(),g.components_selected,g.selection.c_str(),g.noise_sigma,g.covariance_status.c_str());
+                for (const auto &comp : g.components) ImGui::TextWrapped("f_t = %s Hz; FWHM %.3g decades",WithStandardError(comp.frequency_Hz,comp.frequency_standard_error_Hz).c_str(),comp.fwhm_decades);
             }
             if (a.contains("fits")) for (const auto &fit : a.fits) {
                 ImGui::TextWrapped("%s: Ea: %s eV; dof=%d",fit.model.c_str(),

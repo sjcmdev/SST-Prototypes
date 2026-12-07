@@ -2,6 +2,7 @@
 #include "IO/PrototypePythonBindings.hpp"
 #include "IO/PythonSession.hpp"
 #include "IO/CapLabMaterials.hpp"
+#include "IO/LabCvDat.hpp"
 #include <sst/plotlab/edges/ViewJson.hpp>
 #include "IO/ImportGroupsJson.hpp"
 #include "IO/ImportScript.hpp"
@@ -776,12 +777,14 @@ NB_MODULE(sst_caplab, module)
     nb::class_<CVRangeCandidate>(module,"CVRangeCandidate")
         .def_ro("settings",&CVRangeCandidate::settings).def_ro("quality",&CVRangeCandidate::quality)
         .def_ro("N_m3",&CVRangeCandidate::N_m3).def_ro("V_b_V",&CVRangeCandidate::V_b_V)
-        .def_ro("slope",&CVRangeCandidate::slope).def_ro("intercept",&CVRangeCandidate::intercept);
+        .def_ro("slope",&CVRangeCandidate::slope).def_ro("intercept",&CVRangeCandidate::intercept)
+        .def_ro("N_standard_error_m3",&CVRangeCandidate::N_standard_error_m3).def_ro("V_b_standard_error_V",&CVRangeCandidate::V_b_standard_error_V);
     nb::enum_<CVProposalStatus>(module,"CVProposalStatus").value("Ready",CVProposalStatus::Ready).value("NeedsInput",CVProposalStatus::NeedsInput);
     nb::class_<CVRangeProposal>(module,"CVRangeProposal")
         .def_ro("status",&CVRangeProposal::status).def_ro("settings",&CVRangeProposal::settings)
         .def_ro("candidates",&CVRangeProposal::candidates).def_ro("reasons",&CVRangeProposal::reasons)
-        .def_ro("scanned_windows",&CVRangeProposal::scanned_windows).def_ro("experimental",&CVRangeProposal::experimental);
+        .def_ro("scanned_windows",&CVRangeProposal::scanned_windows).def_ro("experimental",&CVRangeProposal::experimental)
+        .def_ro("N_spread_relative",&CVRangeProposal::N_spread_relative).def_ro("V_b_spread_V",&CVRangeProposal::V_b_spread_V);
     nb::class_<PythonSession>(module,"Session")
         .def(nb::init<>())
         .def_static("from_dict",[](nb::dict project){auto session=std::make_unique<PythonSession>();session->state.Document().project=ProjectFromJson(AnalysisValue(project));return session;})
@@ -839,6 +842,13 @@ NB_MODULE(sst_caplab, module)
         Project project;const auto imported=ImportDataFromJson(AnalysisValue(preview));
         if(imported.bundle){BundleChange change(project,imported);}else{ImportChange change(project,imported.measurement,temperature,CFTemplate{});}
         return PythonValue(ProjectJson(project));
+    });
+    module.def("looks_like_lab_cv_dat",[](const std::string& text){return LooksLikeLabCvDat(text);});
+    module.def("parse_lab_cv_dat",[](const std::string& text){
+        const auto t=ParseLabCvDat(text);nb::dict d;
+        d["sample_name"]=t.sample_name;d["area_m2"]=t.area_m2;d["temperature_K"]=t.temperature_K;d["frequency_Hz"]=t.frequency_Hz;d["eps_r"]=t.eps_r;
+        d["wait_ms"]=t.wait_ms?nb::cast(*t.wait_ms):nb::none();
+        d["V"]=t.V;d["C"]=t.C_F;d["instrument_x_um"]=t.instrument_x_um;d["instrument_N_cm3"]=t.instrument_N_cm3;return d;
     });
     module.def("cv_linear_fit", [](const std::vector<double> &x, const std::vector<double> &y) {
         try {

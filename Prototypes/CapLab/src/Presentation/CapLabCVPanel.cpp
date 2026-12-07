@@ -197,10 +197,12 @@ void CapLabPrototypePanel::RenderCV(const AnalysisMeasurementData& m) {
     if(state->cvProposal) {
         const auto& proposal=*state->cvProposal;
         ImGui::Text("%s; scanned %d windows",proposal.status==CVProposalStatus::Ready?"Experimental candidates":"Needs input",proposal.scanned_windows);
+        if(proposal.candidates.size()>1)ImGui::TextWrapped("Selection uncertainty (spread over the admissible windows): N %.3g %%, Vbi %.4g V. Per-window errors below are conditional on the window.",100*proposal.N_spread_relative,proposal.V_b_spread_V);
         for(const auto& reason:proposal.reasons)ImGui::TextWrapped("%s",reason.c_str());
         for(std::size_t i=0;i<proposal.candidates.size();++i) {
             const auto& c=proposal.candidates[i];ImGui::PushID(static_cast<int>(i));
-            ImGui::TextWrapped("%zu: %.6g .. %.6g V; %d points, dof %d; N %.6g m^-3, Vbi %.6g V",i+1,c.settings.range_V[0],c.settings.range_V[1],c.quality.points,c.quality.dof,c.N_m3,c.V_b_V);
+            ImGui::TextWrapped("%zu: %.6g .. %.6g V; %d points, dof %d; N %s m^-3, Vbi %s V",i+1,c.settings.range_V[0],c.settings.range_V[1],c.quality.points,c.quality.dof,
+                WithStandardError(c.N_m3,c.N_standard_error_m3).c_str(),WithStandardError(c.V_b_V,c.V_b_standard_error_V).c_str());
             ImGui::TextWrapped("RMS/signal %.4g, max residual/signal %.4g, curvature %.4g; boundary delta N/N %.4g, delta Vbi/span %.4g (%d neighbors)",c.quality.relative_rms,c.quality.relative_residual,c.quality.curvature,c.quality.density_sensitivity,c.quality.vbi_sensitivity,c.quality.neighbors);
             ImGui::BeginDisabled(state->activeJob!=0 || state->cvProposalRevision!=doc.revision);
             if(ImGui::Button(("Preview candidate "+std::to_string(i+1)).c_str())) {

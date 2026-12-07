@@ -41,7 +41,9 @@ struct DefectPoint : RecordFields {
     std::optional<double> D_F{};
     std::string provenance{};
     bool enabled{};
-#define CAPLAB_DEFECTPOINT_FIELDS(F) F(moved_from) F(id) F(measurement_id) F(row_id) F(analysis_id) F(temperature_K) F(frequency_Hz) F(D_F) F(provenance) F(enabled)
+    // Standard error of ln(f) from the Gaussian fit; Arrhenius weights points with it when every enabled point has one.
+    std::optional<double> ln_frequency_standard_error{};
+#define CAPLAB_DEFECTPOINT_FIELDS(F) F(moved_from) F(id) F(measurement_id) F(row_id) F(analysis_id) F(temperature_K) F(frequency_Hz) F(D_F) F(provenance) F(enabled) F(ln_frequency_standard_error)
     CAPLAB_RECORD_FIELDS(CAPLAB_DEFECTPOINT_FIELDS)
     bool operator==(const DefectPoint& other) const {
         if(!RecordFields::operator==(other))return false;
@@ -140,6 +142,36 @@ struct AnalysisFrequencySweep : RecordFields {
         return true;
     }
 };
+struct ASGaussianComponent : RecordFields {
+    double amplitude_F=0,mean_ln_f=0,sigma_ln_f=0,frequency_Hz=0,fwhm_decades=0;
+    std::optional<double> amplitude_standard_error_F,mean_standard_error,sigma_standard_error,ln_frequency_standard_error,frequency_standard_error_Hz;
+#define CAPLAB_ASGAUSSIANCOMPONENT_FIELDS(F) F(amplitude_F) F(mean_ln_f) F(sigma_ln_f) F(frequency_Hz) F(fwhm_decades) F(amplitude_standard_error_F) F(mean_standard_error) F(sigma_standard_error) F(ln_frequency_standard_error) F(frequency_standard_error_Hz)
+    CAPLAB_RECORD_FIELDS(CAPLAB_ASGAUSSIANCOMPONENT_FIELDS)
+    ASGaussianComponent() { fields([&](const char* key,const auto&){include(key);}); }
+    bool operator==(const ASGaussianComponent& other) const {
+        if(!RecordFields::operator==(other))return false;
+        CAPLAB_ASGAUSSIANCOMPONENT_FIELDS(CAPLAB_EQUAL_ANALYSIS_FIELD)
+        return true;
+    }
+};
+// Multi-Gaussian fit of the AS spectrum against ln f. covariance order per component: amplitude, mean, sigma (then baseline).
+struct ASGaussianFit : RecordFields {
+    std::string status,spectrum,selection,covariance_status,uncertainty_scope;
+    int components_selected=0,dof=0;
+    double rss=0,noise_sigma=0,baseline=0,bic=0;
+    std::vector<double> bic_by_count;
+    std::vector<ASGaussianComponent> components;
+    AnalysisNumbers ln_frequency,spectrum_values,fitted,residuals,covariance;
+    std::vector<std::string> notes;
+#define CAPLAB_ASGAUSSIANFIT_FIELDS(F) F(status) F(spectrum) F(selection) F(covariance_status) F(uncertainty_scope) F(components_selected) F(dof) F(rss) F(noise_sigma) F(baseline) F(bic) F(bic_by_count) F(components) F(ln_frequency) F(spectrum_values) F(fitted) F(residuals) F(covariance) F(notes)
+    CAPLAB_RECORD_FIELDS(CAPLAB_ASGAUSSIANFIT_FIELDS)
+    ASGaussianFit() { fields([&](const char* key,const auto&){include(key);}); }
+    bool operator==(const ASGaussianFit& other) const {
+        if(!RecordFields::operator==(other))return false;
+        CAPLAB_ASGAUSSIANFIT_FIELDS(CAPLAB_EQUAL_ANALYSIS_FIELD)
+        return true;
+    }
+};
 struct AnalysisCandidate : RecordFields {
     Id measurement_id{};
     Id row_id{};
@@ -147,7 +179,11 @@ struct AnalysisCandidate : RecordFields {
     double frequency_Hz{};
     double D_F{};
     std::string provenance{};
-#define CAPLAB_ANALYSISCANDIDATE_FIELDS(F) F(measurement_id) F(row_id) F(temperature_K) F(frequency_Hz) F(D_F) F(provenance)
+    // Quality of an automatically detected peak / fitted component (absent for plain candidates).
+    std::optional<bool> accepted{};
+    std::optional<std::string> reason{};
+    std::optional<double> snr{},prominence_F{},width_decades{},persistence{},ln_frequency_standard_error{};
+#define CAPLAB_ANALYSISCANDIDATE_FIELDS(F) F(measurement_id) F(row_id) F(temperature_K) F(frequency_Hz) F(D_F) F(provenance) F(accepted) F(reason) F(snr) F(prominence_F) F(width_decades) F(persistence) F(ln_frequency_standard_error)
     CAPLAB_RECORD_FIELDS(CAPLAB_ANALYSISCANDIDATE_FIELDS)
     bool operator==(const AnalysisCandidate& other) const {
         if(!RecordFields::operator==(other))return false;
@@ -288,8 +324,30 @@ struct CVRangeQuality : RecordFields {
     CVRangeQuality() { fields([&](const char* key,const auto&){include(key);}); }
     bool operator==(const CVRangeQuality&) const = default;
 };
+// Peak acceptance: noise floor, prominence, width and persistence under light smoothing (experimental, owner calibrates).
+struct ASPeakSettings : RecordFields {
+    double min_snr=5,min_width_decades=.2,min_persistence=1;
+    int max_peaks=8;
+#define CAPLAB_ASPEAK_FIELDS(F) F(min_snr) F(min_width_decades) F(min_persistence) F(max_peaks)
+    CAPLAB_RECORD_FIELDS(CAPLAB_ASPEAK_FIELDS)
+    ASPeakSettings() { fields([&](const char* key,const auto&){include(key);}); }
+    bool operator==(const ASPeakSettings&) const = default;
+};
+// component_frequencies_Hz non-empty = manual component list (add/remove); empty = number chosen by BIC.
+struct ASGaussianSettings : RecordFields {
+    std::string spectrum="-dC/dlnf";
+    int max_components=4;
+    bool baseline=false;
+    std::vector<double> component_frequencies_Hz;
+#define CAPLAB_ASGAUSSIAN_FIELDS(F) F(spectrum) F(max_components) F(baseline) F(component_frequencies_Hz)
+    CAPLAB_RECORD_FIELDS(CAPLAB_ASGAUSSIAN_FIELDS)
+    ASGaussianSettings() { fields([&](const char* key,const auto&){include(key);}); }
+    bool operator==(const ASGaussianSettings&) const = default;
+};
 struct AnalysisSettings : RecordFields {
     std::optional<CVRangeSettings> cv_range;
+    std::optional<ASPeakSettings> peak_detection;
+    std::optional<ASGaussianSettings> gaussian_fit;
     std::string type{};
     std::string material{};
     std::string reference_band{};
@@ -347,7 +405,7 @@ struct AnalysisSettings : RecordFields {
     std::vector<AnalysisRecord> source_analyses{};
     std::shared_ptr<const AnalysisRecord> dlcp_fit{};
     HistoricalRecord historical{};
-#define CAPLAB_ANALYSISSETTINGS_FIELDS(F) F(cv_range) F(type) F(material) F(reference_band) F(xd_source) F(xd_policy) F(xd_description) F(model) F(parameter_source) F(emission_source) F(gamma_source) F(measurement_id) F(sample_id) F(circuit_id) F(defect_id) F(xd_measurement_id) F(cv_fit_id) F(arrhenius_fit_id) F(dlcp_fit_id) F(input_revision) F(measurement_ids) F(excluded_row_ids) F(range_V) F(range_amplitude_V) F(temperature_range_K) F(frequency_range_Hz) F(energy_range_eV) F(integration_range_eV) F(frequency_Hz) F(sigma_Ohm) F(models) F(as_bias_V) F(xd_manual_m) F(V_b_V) F(E_F_eV) F(B_s_1) F(zeta_s_1_K_2) F(temperature_K) F(bias_V) F(gamma_cm_2_s_K_2) F(Z_floor_Ohm) F(score_tolerance) F(frequency_min_Hz) F(frequency_max_Hz) F(degree) F(max_iterations) F(fit) F(smoothing) F(project_material) F(frequency_sweep) F(constants) F(parameters) F(defect) F(measurements) F(point_inputs) F(source_analyses) F(dlcp_fit) F(historical)
+#define CAPLAB_ANALYSISSETTINGS_FIELDS(F) F(cv_range) F(peak_detection) F(gaussian_fit) F(type) F(material) F(reference_band) F(xd_source) F(xd_policy) F(xd_description) F(model) F(parameter_source) F(emission_source) F(gamma_source) F(measurement_id) F(sample_id) F(circuit_id) F(defect_id) F(xd_measurement_id) F(cv_fit_id) F(arrhenius_fit_id) F(dlcp_fit_id) F(input_revision) F(measurement_ids) F(excluded_row_ids) F(range_V) F(range_amplitude_V) F(temperature_range_K) F(frequency_range_Hz) F(energy_range_eV) F(integration_range_eV) F(frequency_Hz) F(sigma_Ohm) F(models) F(as_bias_V) F(xd_manual_m) F(V_b_V) F(E_F_eV) F(B_s_1) F(zeta_s_1_K_2) F(temperature_K) F(bias_V) F(gamma_cm_2_s_K_2) F(Z_floor_Ohm) F(score_tolerance) F(frequency_min_Hz) F(frequency_max_Hz) F(degree) F(max_iterations) F(fit) F(smoothing) F(project_material) F(frequency_sweep) F(constants) F(parameters) F(defect) F(measurements) F(point_inputs) F(source_analyses) F(dlcp_fit) F(historical)
     CAPLAB_RECORD_FIELDS(CAPLAB_ANALYSISSETTINGS_FIELDS)
     bool operator==(const AnalysisSettings& other) const {
         if(!RecordFields::operator==(other))return false;
@@ -357,6 +415,8 @@ struct AnalysisSettings : RecordFields {
 };
 struct AnalysisRecord : RecordFields {
     std::optional<CVRangeQuality> cv_quality;
+    std::optional<ASGaussianFit> gaussian_fit;
+    std::optional<double> peak_noise_sigma_F;
     Id id{};
     Id sample_id{};
     Id input_revision{};
@@ -435,7 +495,7 @@ struct AnalysisRecord : RecordFields {
     std::vector<std::string> coefficient_order{};
     std::vector<std::string> covariance_parameters{};
     std::vector<std::variant<std::string,AnalysisDiagnostic>> diagnostics{};
-#define CAPLAB_ANALYSISRECORD_FIELDS(F) F(cv_quality) F(id) F(sample_id) F(input_revision) F(type) F(model) F(status) F(computed_status) F(source) F(grid_source) F(optimizer) F(weighting) F(score_kind) F(stop_status) F(covariance_status) F(residual_unit) F(covariance_scaling) F(uncertainty_scope) F(emission_unit) F(quantity) F(interpretation) F(historical_limits) F(compatibility) F(kernel_version) F(dof) F(iterations) F(invalid_evaluations) F(settings) F(constants) F(material) F(inputs) F(graphs) F(row_ids) F(selected_row_ids) F(frequency_Hz) F(capacitance_F) F(processed_capacitance_F) F(D_F) F(raw_D_F) F(G_over_omega_F) F(residuals) F(scale_Ohm) F(measured_ReZ_Ohm) F(measured_ImZ_Ohm) F(model_ReZ_Ohm) F(model_ImZ_Ohm) F(residual_ReZ_Ohm) F(residual_ImZ_Ohm) F(temperature_K) F(bias_V) F(V_b_V) F(N_m3) F(E_F_eV) F(V_b_standard_error_V) F(N_standard_error_m3) F(B_s_1) F(zeta_s_1_K_2) F(slope) F(intercept) F(sum_squared_residuals) F(score) F(initial_score) F(Z_floor_Ohm) F(smoothing) F(profile) F(x_d) F(x_d_fit) F(groups) F(fits) F(spectra) F(candidates) F(defect) F(historical) F(source_analyses) F(covariance) F(parameters) F(coefficient_order) F(covariance_parameters) F(diagnostics)
+#define CAPLAB_ANALYSISRECORD_FIELDS(F) F(cv_quality) F(gaussian_fit) F(peak_noise_sigma_F) F(id) F(sample_id) F(input_revision) F(type) F(model) F(status) F(computed_status) F(source) F(grid_source) F(optimizer) F(weighting) F(score_kind) F(stop_status) F(covariance_status) F(residual_unit) F(covariance_scaling) F(uncertainty_scope) F(emission_unit) F(quantity) F(interpretation) F(historical_limits) F(compatibility) F(kernel_version) F(dof) F(iterations) F(invalid_evaluations) F(settings) F(constants) F(material) F(inputs) F(graphs) F(row_ids) F(selected_row_ids) F(frequency_Hz) F(capacitance_F) F(processed_capacitance_F) F(D_F) F(raw_D_F) F(G_over_omega_F) F(residuals) F(scale_Ohm) F(measured_ReZ_Ohm) F(measured_ImZ_Ohm) F(model_ReZ_Ohm) F(model_ImZ_Ohm) F(residual_ReZ_Ohm) F(residual_ImZ_Ohm) F(temperature_K) F(bias_V) F(V_b_V) F(N_m3) F(E_F_eV) F(V_b_standard_error_V) F(N_standard_error_m3) F(B_s_1) F(zeta_s_1_K_2) F(slope) F(intercept) F(sum_squared_residuals) F(score) F(initial_score) F(Z_floor_Ohm) F(smoothing) F(profile) F(x_d) F(x_d_fit) F(groups) F(fits) F(spectra) F(candidates) F(defect) F(historical) F(source_analyses) F(covariance) F(parameters) F(coefficient_order) F(covariance_parameters) F(diagnostics)
     CAPLAB_RECORD_FIELDS(CAPLAB_ANALYSISRECORD_FIELDS)
     bool operator==(const AnalysisRecord& other) const {
         if(!RecordFields::operator==(other))return false;

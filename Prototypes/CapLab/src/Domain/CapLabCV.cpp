@@ -55,7 +55,7 @@ AnalysisMaterial Material(const AnalysisMeasurementData& m,const AnalysisSetting
     }
     if(!std::isfinite(mat.eps_r) || mat.eps_r<=0)throw std::invalid_argument("Missing/invalid eps_r; select explicit permittivity");if(mat.N_ref_m3)positiveCapacitanceInput(*mat.N_ref_m3);return mat;
 }
-struct Data { std::vector<double> v,c,y;std::vector<Id> rows;double area=0,epsilon=0;AnalysisMaterial material;AnalysisConstants constants; };
+struct Data { std::vector<double> v,c,y;std::vector<Id> rows,nonpositive_rows;double area=0,epsilon=0;AnalysisMaterial material;AnalysisConstants constants; };
 Data Prepare(const AnalysisMeasurementData& m,const AnalysisSettings& o,bool range,bool keepCapacitance=true) {
     Data d;
     if(!m.metadata.area_m2 || !std::isfinite(*m.metadata.area_m2) || *m.metadata.area_m2<=0)throw std::invalid_argument("Missing/invalid area_m2; select explicit sample geometry");
@@ -80,6 +80,7 @@ Data Prepare(const AnalysisMeasurementData& m,const AnalysisSettings& o,bool ran
         if(excluded.contains((*m.rowIds)[i]))continue;
         if(!std::isfinite(v[i]))throw std::invalid_argument("Nonfinite CV voltage");
         if(range && (v[i]<o.range_V[0] || v[i]>o.range_V[1]))continue;
+        if(raw && std::isfinite(values[i]) && values[i]<=0){d.nonpositive_rows.push_back((*m.rowIds)[i]);continue;}  // excluded automatically, reported as nonpositive_C
         const double c=raw?positiveCapacitanceInput(values[i]):capacitanceFromAreaInverseSquare(values[i],normalization);
         const double y=areaInverseCapacitanceSquared(c,d.area);
         if(!std::isfinite(y))throw std::invalid_argument("Nonfinite inverse capacitance");
@@ -191,7 +192,7 @@ CVRangeProposal SuggestCVRange(const AnalysisMeasurementData& m,const AnalysisSe
         std::size_t boundaries=2;while(boundaries*(boundaries-1)/2<static_cast<std::size_t>(s.max_windows) && boundaries<n+1)++boundaries;
         if(boundaries*(boundaries-1)/2>static_cast<std::size_t>(s.max_windows))--boundaries;
         std::vector<std::size_t> edges;for(std::size_t i=0;i<boundaries;++i)edges.push_back(i*n/(boundaries-1));
-        std::vector<CVRangeCandidate> accepted;std::set<std::string> reasons;
+        std::vector<CVRangeCandidate> accepted;std::set<std::string> reasons;if(!d.nonpositive_rows.empty())reasons.insert("nonpositive_C: "+std::to_string(d.nonpositive_rows.size())+" point(s) with C <= 0 excluded from the scan");
         for(std::size_t i=0;i<edges.size();++i)for(std::size_t j=i+1;j<edges.size();++j) {
             context.ThrowIfCancellationRequested();const auto a=edges[i],b=edges[j];if(b-a<need)continue;++out.scanned_windows;
             auto quality=Quality(d,a,b,s);
@@ -199,6 +200,10 @@ CVRangeProposal SuggestCVRange(const AnalysisMeasurementData& m,const AnalysisSe
             const auto f=Fit(d,a,b);CVRangeCandidate candidate;candidate.settings=out.settings;
             candidate.settings.range_V={std::min(d.v[a],d.v[b-1]),std::max(d.v[a],d.v[b-1])};candidate.settings.include("range_V");
             candidate.quality=std::move(quality);candidate.N_m3=cvDensity(f.slope,d.epsilon,d.constants.q_C);candidate.V_b_V=-f.intercept/f.slope;candidate.slope=f.slope;candidate.intercept=f.intercept;
+            if(f.degreesOfFreedom>0) {
+                auto se=[&](double a,double b){return std::sqrt(std::max(0.,a*a*f.covariance[0]+2*a*b*f.covariance[1]+b*b*f.covariance[3]));};
+                candidate.V_b_standard_error_V=se(-1/f.slope,f.intercept/(f.slope*f.slope));candidate.N_standard_error_m3=se(0,-candidate.N_m3/f.slope);
+            }
             accepted.push_back(std::move(candidate));
         }
         std::stable_sort(accepted.begin(),accepted.end(),[](const auto& a,const auto& b){if(a.quality.span_V!=b.quality.span_V)return a.quality.span_V>b.quality.span_V;return a.quality.relative_rms<b.quality.relative_rms;});
@@ -210,6 +215,12 @@ CVRangeProposal SuggestCVRange(const AnalysisMeasurementData& m,const AnalysisSe
             }
             if(similar)continue;
             out.candidates.push_back(std::move(c));if(out.candidates.size()==static_cast<std::size_t>(s.max_candidates))break;
+        }
+        if(out.candidates.size()>1) {
+            const auto [lo,hi]=std::minmax_element(out.candidates.begin(),out.candidates.end(),[](const auto& a,const auto& b){return a.N_m3<b.N_m3;});
+            out.N_spread_relative=(hi->N_m3-lo->N_m3)/lo->N_m3;
+            const auto [vlo,vhi]=std::minmax_element(out.candidates.begin(),out.candidates.end(),[](const auto& a,const auto& b){return a.V_b_V<b.V_b_V;});
+            out.V_b_spread_V=vhi->V_b_V-vlo->V_b_V;
         }
         out.reasons.assign(reasons.begin(),reasons.end());
         if(out.candidates.empty())out.reasons.emplace_back("Needs input: no admissible window; adjust explicit thresholds / mask / manual range");
@@ -224,7 +235,7 @@ AnalysisResult AnalyzeCV(const AnalysisMeasurementData& m,const AnalysisSettings
     AnalysisResult result;result.inputs.push_back(m);auto& r=result.record;
     r.type="CV";r.model="CV-linear";r.kernel_version=1;r.settings=o;r.constants=d.constants;r.material=d.material;r.status=r.computed_status="valid";
     r.slope=f.slope;r.intercept=f.intercept;r.dof=f.degreesOfFreedom;r.sum_squared_residuals=f.chiSquared;
-    r.V_b_V=-f.intercept/f.slope;r.N_m3=cvDensity(f.slope,d.epsilon,d.constants.q_C);r.selected_row_ids=d.rows;
+    r.V_b_V=-f.intercept/f.slope;r.N_m3=cvDensity(f.slope,d.epsilon,d.constants.q_C);r.selected_row_ids=d.rows;if(!d.nonpositive_rows.empty())r.diagnostics.emplace_back("nonpositive_C: "+std::to_string(d.nonpositive_rows.size())+" point(s) with C <= 0 excluded from the fit");
     if(!std::isfinite(*r.N_m3) || !std::isfinite(*r.V_b_V))throw std::invalid_argument("Nonfinite CV density / intercept estimate; check material and voltage scale");
     r.residual_unit="m^4/F^2";r.coefficient_order={"intercept","slope"};r.covariance_scaling="relative residual variance; null when dof=0";
     r.uncertainty_scope="1 standard error from residual covariance; area, material and calibration held fixed";

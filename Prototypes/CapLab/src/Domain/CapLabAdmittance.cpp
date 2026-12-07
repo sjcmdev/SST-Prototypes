@@ -1,5 +1,7 @@
 #include "Core/dspch.hpp"
 #include "Domain/CapLabSpectroscopy.hpp"
+#include "Domain/CapLabASPeaks.hpp"
+#include <sst/math/gaussian_sum.hpp>
 #include <sst/math/signal.hpp>
 #include <sst/physics/arrhenius.hpp>
 #include <algorithm>
@@ -131,7 +133,42 @@ AnalysisResult AnalyzeAS(const AnalysisMeasurementData& m,const AnalysisSettings
     result.inputs.push_back(m);r.settings=options;r.sample_id=md.sample_id;r.model="AS-ln-frequency-gradient";
     r.frequency_Hz=Numbers(f);r.capacitance_F=Numbers(c);r.processed_capacitance_F=Numbers(derivative.processed);
     r.D_F=Numbers(derivative.derivative);r.raw_D_F=Numbers(derivative.raw);r.row_ids=rows;r.smoothing=smoothing;r.G_over_omega_F=Numbers(go);
-    for(const auto& p:derivative.peaks) {
+    std::optional<ASGaussianFit> gaussian;
+    if(options.peak_detection || options.gaussian_fit) {
+        // Quality-gated candidates (noise floor / prominence / width / persistence); rejected peaks stay visible with the reason.
+        const bool useGo=options.gaussian_fit && options.gaussian_fit->spectrum=="G/omega";
+        if(options.gaussian_fit && options.gaussian_fit->spectrum!="G/omega" && options.gaussian_fit->spectrum!="-dC/dlnf")throw std::invalid_argument("AS Gaussian spectrum must be -dC/dlnf or G/omega");
+        std::vector<double> spectrum(f.size());
+        for(std::size_t i=0;i<f.size();++i)spectrum[i]=useGo?go[i]:-derivative.derivative[i];
+        const auto detection=DetectASPeaks(f,spectrum,options.peak_detection.value_or(ASPeakSettings{}));
+        r.peak_noise_sigma_F=detection.noise_sigma;r.include("peak_noise_sigma_F");
+        for(const auto& p:detection.peaks) {
+            AnalysisCandidate k;k.measurement_id=md.id;k.row_id=rows[p.index];k.temperature_K=md.temperature_K;k.frequency_Hz=p.frequency_Hz;k.D_F=derivative.derivative[p.index];
+            k.provenance=p.accepted?"AS peak; noise/prominence/width/persistence accepted":"AS peak rejected";
+            k.accepted=p.accepted;k.reason=p.reason;k.snr=p.snr;k.prominence_F=p.prominence;k.width_decades=p.width_decades;k.persistence=p.persistence;
+            k.present={"measurement_id","row_id","temperature_K","frequency_Hz","D_F","provenance","accepted","reason","snr","prominence_F","width_decades","persistence"};
+            if(md.integerFields.contains("temperature_K"))k.integerFields.insert("temperature_K");
+            r.candidates.push_back(std::move(k));
+        }
+        if(options.gaussian_fit) {
+            auto fit=FitASGaussians(f,spectrum,detection,*options.gaussian_fit,[&]{return context.IsCancellationRequested();});
+            context.ThrowIfCancellationRequested();
+            if(fit.status!="ok")r.diagnostics.emplace_back("AS Gaussian fit "+fit.status+": "+(fit.notes.empty()?std::string{}:fit.notes.front()));
+            for(std::size_t c=0;c<fit.components.size();++c) {
+                const auto& comp=fit.components[c];
+                std::size_t nearest=0;for(std::size_t i=1;i<f.size();++i)if(std::abs(std::log(f[i]/comp.frequency_Hz))<std::abs(std::log(f[nearest]/comp.frequency_Hz)))nearest=i;
+                AnalysisCandidate k;k.measurement_id=md.id;k.row_id=rows[nearest];k.temperature_K=md.temperature_K;k.frequency_Hz=comp.frequency_Hz;k.D_F=derivative.derivative[nearest];
+                k.provenance="Gaussian component "+std::to_string(c+1)+"/"+std::to_string(fit.components.size())+" ("+fit.selection+"); f_t=exp(mean ln f)";
+                k.accepted=true;k.reason=fit.covariance_status;k.snr=detection.noise_sigma>0?comp.amplitude_F/detection.noise_sigma:0;k.width_decades=comp.fwhm_decades;
+                k.ln_frequency_standard_error=comp.ln_frequency_standard_error;
+                k.present={"measurement_id","row_id","temperature_K","frequency_Hz","D_F","provenance","accepted","reason","snr","width_decades"};
+                if(k.ln_frequency_standard_error)k.present.insert("ln_frequency_standard_error");
+                if(md.integerFields.contains("temperature_K"))k.integerFields.insert("temperature_K");
+                r.candidates.push_back(std::move(k));
+            }
+            gaussian=std::move(fit);
+        }
+    } else for(const auto& p:derivative.peaks) {
         AnalysisCandidate k;k.measurement_id=md.id;k.row_id=rows[p.index];k.temperature_K=md.temperature_K;k.frequency_Hz=p.frequency_Hz;k.D_F=p.D_F;
         k.provenance="AS candidate; three-point log-frequency refinement";
         k.present={"measurement_id","row_id","temperature_K","frequency_Hz","D_F","provenance"};
@@ -148,6 +185,20 @@ AnalysisResult AnalyzeAS(const AnalysisMeasurementData& m,const AnalysisSettings
         result.plots[0].curves.push_back(Curve("smoothed "+t,f,derivative.processed));
         result.plots[1].curves.push_back(Curve("smoothed "+t,f,derivative.derivative));
     }
+    if(gaussian && gaussian->status=="ok") {
+        const std::string tag=gaussian->spectrum+" "+t;
+        std::vector<double> hz,model;for(double x:*gaussian->ln_frequency){hz.push_back(std::exp(x));}
+        std::vector<AnalysisCurveData> curves{Curve(tag,hz,*gaussian->spectrum_values),Curve("Gaussian sum ("+std::to_string(gaussian->components_selected)+" comp.)",hz,*gaussian->fitted,true)};
+        for(std::size_t c=0;c<gaussian->components.size();++c) {
+            const auto& comp=gaussian->components[c];std::vector<double> one;
+            const sst::math::GaussianComponent g{comp.amplitude_F,comp.mean_ln_f,comp.sigma_ln_f};
+            for(double x:*gaussian->ln_frequency)one.push_back(sst::math::gaussianSumValue(std::span(&g,1),gaussian->baseline,x));
+            curves.push_back(Curve("component "+std::to_string(c+1),hz,one));
+        }
+        result.plots.push_back(Plot("AS Gaussian fit "+t,"Frequency (Hz)",gaussian->spectrum=="G/omega"?"G/omega (F)":"-dC/dln(f) (F)",std::move(curves)));
+        result.plots.push_back(Plot("AS Gaussian residuals "+t,"Frequency (Hz)","Residual (F)",{Curve("residuals",hz,*gaussian->residuals)}));
+        r.gaussian_fit=std::move(gaussian);r.include("gaussian_fit");
+    }
     for(auto& p:result.plots)p.logX=true;
     // Shared screen picking breaks equal-distance ties in series order.
     result.plots[1].curves[0].candidates=true;
@@ -158,10 +209,13 @@ AnalysisResult AnalyzeAS(const AnalysisMeasurementData& m,const AnalysisSettings
 AnalysisResult AnalyzeArrhenius(const AnalysisSettings& options,const std::vector<AnalysisMeasurementData>& pointInputs,JobContext& context) {
     context.ThrowIfCancellationRequested();
     const auto& defect=options.defect;
-    std::vector<double> t,f;std::vector<Id> ids;
+    std::vector<double> t,f,sigmaLogF;std::vector<Id> ids;bool allSigma=true;
     for(const auto& p:defect.points)if(p.enabled) {
         t.push_back(Positive(p.temperature_K,"temperature_K"));f.push_back(Positive(p.frequency_Hz,"frequency_Hz"));ids.push_back(p.id);
+        // Gaussian-fit sigma(ln f) is the sigma of the transformed y = ln(rate/T^2) (T held fixed).
+        if(p.ln_frequency_standard_error && std::isfinite(*p.ln_frequency_standard_error) && *p.ln_frequency_standard_error>0)sigmaLogF.push_back(*p.ln_frequency_standard_error);else allSigma=false;
     }
+    const bool weighted=allSigma && !sigmaLogF.empty();
     if(std::set<double>(t.begin(),t.end()).size()<2)throw std::invalid_argument("Arrhenius requires at least two distinct temperatures");
     std::vector<std::string> models=options.contains("models")?options.models:std::vector<std::string>{"omega-T2"};
     if(models.empty() || std::set<std::string>(models.begin(),models.end()).size()!=models.size() ||
@@ -173,7 +227,7 @@ AnalysisResult AnalyzeArrhenius(const AnalysisSettings& options,const std::vecto
         const bool compat=model=="ProPho-compat";
         std::vector<double> rates=f;if(!compat)for(auto& v:rates)v=2*std::numbers::pi*v;
         const auto transform=compat?sst::physics::ArrheniusTransform::ProPhoLogFrequency:sst::physics::ArrheniusTransform::EmissionOverTemperatureSquared;
-        const auto k=sst::physics::fitArrhenius(t,rates,{},false,transform);const auto& l=k.linearFit;
+        const auto k=sst::physics::fitArrhenius(t,rates,weighted?std::span<const double>(sigmaLogF):std::span<const double>{},weighted,transform);const auto& l=k.linearFit;
         if((l.status!=sst::math::LinearFitStatus::Success && l.status!=sst::math::LinearFitStatus::InsufficientDegreesOfFreedom) ||
             !std::isfinite(k.activationEnergyEv) || !std::isfinite(k.prefactor) || k.prefactor<=0)
             throw std::invalid_argument("Arrhenius needs at least two distinct temperatures and finite positive rates.");
@@ -185,8 +239,9 @@ AnalysisResult AnalyzeArrhenius(const AnalysisSettings& options,const std::vecto
         AnalysisFit fit;fit.model=model;fit.prefactor_unit=compat?"Hz":"s^-1 K^-2";fit.slope=l.slope;fit.intercept=l.intercept;fit.E_a_eV=k.activationEnergyEv;fit.prefactor=k.prefactor;
         fit.dof=l.degreesOfFreedom;fit.sum_squared_residuals=l.chiSquared;fit.inverse_temperature_K=Numbers(x);fit.log_rate=Numbers(y);fit.residuals=Numbers(residuals);
         fit.point_ids=ids;fit.covariance_order={"E_a_eV","prefactor"};fit.linear_covariance_order={"intercept","slope"};
-        fit.covariance_scaling="relative residual variance; unavailable when dof=0";
-        fit.uncertainty_scope="1 standard error from residual covariance; temperature and frequency calibration held fixed";
+        fit.covariance_scaling=weighted?"absolute: weights are the Gaussian-fit sigma(ln f) of each point":"relative residual variance; unavailable when dof=0";
+        fit.uncertainty_scope=weighted?"1 standard error propagated from the AS Gaussian-fit covariance (sigma of ln f per point); temperature held fixed; scatter beyond these errors is reported as reduced chi^2"
+            :"1 standard error from residual covariance; temperature and frequency calibration held fixed";
         if(l.degreesOfFreedom) {
             fit.covariance=Numbers(std::vector<double>(k.covariance.begin(),k.covariance.end()));
             fit.linear_covariance=Numbers(std::vector<double>(l.covariance.begin(),l.covariance.end()));
@@ -206,7 +261,8 @@ AnalysisResult AnalyzeArrhenius(const AnalysisSettings& options,const std::vecto
             fit.sigma_cm2=fit.prefactor/gamma;
             fit.assumptions={{"gamma_cm_2_s_K_2",ImportExtensionValue{gamma}},{"source",ImportExtensionValue{options.gamma_source}}};fit.include("assumptions");
         }
-        if(fit.dof==0)r.diagnostics.emplace_back(model+": two points; no residual degrees of freedom, covariance unavailable");
+        if(weighted && fit.dof>0)r.diagnostics.emplace_back(model+": reduced chi^2 = "+std::to_string(l.chiSquared/fit.dof)+" (>> 1: point scatter exceeds the fitted frequency uncertainties)");
+        if(fit.dof==0)r.diagnostics.emplace_back(model+": two points; no residual degrees of freedom"+std::string(weighted?"":", covariance unavailable"));
         std::vector<double> x1000(x.size());for(std::size_t i=0;i<x.size();++i)x1000[i]=1000*x[i];
         const std::string label=compat?"ln(f / Hz)":"ln(omega / T^2 [s^-1 K^-2])";
         result.plots.push_back(Plot(defect.name+" "+model,"1000/T (K^-1)",label,{Curve(defect.name,x1000,y),Curve("fit",x1000,predicted,true)}));
