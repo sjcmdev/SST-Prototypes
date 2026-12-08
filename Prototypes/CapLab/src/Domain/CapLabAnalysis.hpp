@@ -59,11 +59,15 @@ inline void EditDefect(Project &p, const Json &edit) {
         else if (action=="rename") it->name=edit.at("name");
         else if (action=="add") {
             auto point=edit.at("point");
+            std::optional<std::pair<double,double>> gaussianFt;   // (f_t, SE of ln f) of an AS Gaussian component
             if (point.contains("analysis_id")) {
                 const auto source=std::find_if(p.analyses.begin(),p.analyses.end(),[&](const auto &a) {return a.id==point.at("analysis_id");});
                 if (source==p.analyses.end() || source->type!="AS" || source->status!="valid") throw std::runtime_error("Stale/missing AS candidate; recalculate AS.");
                 bool found=false;
-                for (const auto &c : source->candidates) found |= c.measurement_id==point.at("measurement_id") && c.row_id==point.at("row_id");
+                for (const auto &c : source->candidates) if (c.measurement_id==point.at("measurement_id") && c.row_id==point.at("row_id")) {
+                    found=true;
+                    if (c.ln_frequency_standard_error && std::isfinite(c.frequency_Hz)) gaussianFt=std::pair<double,double>{c.frequency_Hz,*c.ln_frequency_standard_error};
+                }
                 if (!found) throw std::runtime_error("Unknown AS candidate.");
             }
             if (!point.at("measurement_id").is_null()) {
@@ -77,6 +81,7 @@ inline void EditDefect(Project &p, const Json &edit) {
                 if (f==names.end() || !m.metadata.temperature_K) throw std::runtime_error("Missing point T/f.");
                 point["frequency_Hz"]=m.columns.at(std::distance(names.begin(),f))->at(std::distance(rows.begin(),row));
                 point["temperature_K"]=Nullable(m.metadata.temperature_K);
+                if (gaussianFt) {point["frequency_Hz"]=gaussianFt->first; point["ln_frequency_standard_error"]=gaussianFt->second;}   // f_t of the component, not the anchor row
             }
             point["id"]=p.engine->reserveId(); point["enabled"]=true;
             DefectPoint value;ReadRecordField(point,value);it->points.push_back(std::move(value));

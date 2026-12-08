@@ -30,7 +30,19 @@ public:
     void RenderAS();
     void RenderIS();
     void RenderWalter();
+    void RenderBatch(BatchRule rule);
+    void RenderBranches();
 private:
+    struct BatchUI {
+        std::optional<BatchPlan> plan;
+        std::uint64_t project=0,planRevision=0,serial=0;
+        int policy=0;
+        std::set<std::size_t> checked;
+        double maxSpread=0.2;
+        ASPeakSettings peaks;
+        ASGaussianSettings gauss;
+    };
+    BatchUI batchUI[2];
     void RenderCV(const AnalysisMeasurementData& measurement);
     AnalysisSettings cvUI;
     std::uint64_t cvUIProject=0;

@@ -105,6 +105,14 @@ namespace SST::Prototypes::CapLab
                 AppendAnalysis(input,std::move(result));opened=std::move(input);
             }
         }
+        else if (operation==Operation::Batch)
+        {
+            context.SetStage("Running the series rule");
+            if(!batchPlan)throw std::invalid_argument("Missing batch plan");
+            const auto p=std::move(input);
+            batchRun=RunBatch(*batchPlan,batchSettings,[&p](Id id){return AnalysisMeasurement(p,id);},context);
+            context.SetProgress(1,1);
+        }
         else if (operation == Operation::Analyze)
         {
             auto p = std::move(input);
@@ -231,7 +239,8 @@ namespace SST::Prototypes::CapLab
             ExportGraphs(graphExport,dpi,context);
             }
         }
-        if (!saveCommitted && operation!=Operation::Export) context.ThrowIfCancellationRequested();
+        // A cancelled batch keeps the items finished before Stop (run.cancelled marks the rest).
+        if (!saveCommitted && operation!=Operation::Export && operation!=Operation::Batch) context.ThrowIfCancellationRequested();
         context.SetProgress(1,1);
     }
     Result<void> CapLabWorkflow::RequestCV(AnalysisSettings settings,bool suggest) {
@@ -239,6 +248,32 @@ namespace SST::Prototypes::CapLab
         settings.type="CV";settings.include("type");analysisDraft.reset();if(suggest)cvProposal.reset();cvSettings=std::move(settings);analysisQueued=true;
         const auto result=commands->Execute(CommandID{suggest?"caplab.suggest_cv":"caplab.preview_cv"});
         if(!result){cvSettings.reset();analysisQueued=false;return result.Error();}return {};
+    }
+    Result<void> CapLabWorkflow::RequestBatch(BatchPlan plan,BatchRunSettings settings) {
+        if(activeJob || analysisQueued || closeRequested)return StructuredError{ErrorCategory::Validation,Severity::Error,"Batch is busy","Wait for the current job or resolve close","","CapLab","caplab.batch"};
+        if(plan.IncludedCount()==0)return StructuredError{ErrorCategory::Validation,Severity::Error,"Nothing to run","The accepted plan has no included measurement","","CapLab","caplab.batch"};
+        analysisDraft.reset();batchRun.reset();batchRequest=std::move(plan);batchRequestSettings=std::move(settings);analysisQueued=true;
+        const auto result=commands->Execute(CommandID{"caplab.batch"});
+        if(!result){batchRequest.reset();analysisQueued=false;return result.Error();}return {};
+    }
+    Result<void> CapLabWorkflow::DraftBatch(const std::vector<std::size_t>& items) {
+        if(!batchRun || batchRevision!=Document().revision)
+            return StructuredError{ErrorCategory::Validation,Severity::Error,"Stale batch","Run the batch again","","CapLab","caplab.batch.stale"};
+        try {
+            auto draft=EditSnapshot();
+            std::size_t count=0;
+            for(const auto index:items) {
+                if(index>=batchRun->items.size() || !batchRun->items[index].result)continue;
+                AppendAnalysis(draft,AnalysisResult(*batchRun->items[index].result));++count;
+            }
+            if(!count)throw std::runtime_error("No selected item has a result to accept.");
+            Validate(draft);
+            analysisDraft=std::move(draft);analysisRevision=Document().revision;
+            status="Batch preview of "+std::to_string(count)+" analysis(es); review and accept (one Undo step) or discard.";
+            return {};
+        } catch(const std::exception& e) {
+            status=e.what();return StructuredError{ErrorCategory::Validation,Severity::Error,"Batch accept failed",e.what(),"","CapLab","caplab.batch"};
+        }
     }
     Result<void> CapLabWorkflow::PreviewCV(std::size_t candidate) {
         if(!cvProposal || candidate>=cvProposal->candidates.size() || cvProposalRevision!=Document().revision || cvProposalSelectionRevision!=Document().selectionRevision)
@@ -252,6 +287,7 @@ namespace SST::Prototypes::CapLab
             if(!cvSettings){status="Discarded CV request.";return;}
         }
         if(operation==Operation::Analyze)analysisQueued=false;
+        if(operation==Operation::Batch){analysisQueued=false;if(!batchRequest){status="Discarded batch request.";return;}}
         try
         {
             if (activeJob) throw std::runtime_error("Wait for the current job or cancel it.");
@@ -297,7 +333,7 @@ namespace SST::Prototypes::CapLab
                 if (sources.empty()) { status="Dialog cancelled."; return; }
                 target=sources.front();
             }
-            if (operation != Operation::Analyze && operation != Operation::AnalyzeCV && operation != Operation::SuggestCV && operation != Operation::Plot && target.Empty())
+            if (operation != Operation::Analyze && operation != Operation::AnalyzeCV && operation != Operation::SuggestCV && operation != Operation::Batch && operation != Operation::Plot && target.Empty())
             {
                 if (operation == Operation::Save && !saveAs) target = document.path.value_or(Path{});
                 if (target.Empty())
@@ -320,12 +356,16 @@ namespace SST::Prototypes::CapLab
                 if (document.project.graph && view.viewport) StoreGraphView(document.project.graph,view);
                 for (const auto &[id,value]:graphViews) StoreGraphView(id,value);
             }
-            auto job = CreateRef<DocumentJob>(operation,operation == Operation::Analyze || operation == Operation::AnalyzeCV || operation == Operation::SuggestCV || operation == Operation::Plot || operation == Operation::Save || operation == Operation::Reimport || operation == Operation::Relink ? EditSnapshot() : operation == Operation::Export ? CloneProject(document.project) : Project{},target);
+            auto job = CreateRef<DocumentJob>(operation,operation == Operation::Analyze || operation == Operation::AnalyzeCV || operation == Operation::SuggestCV || operation == Operation::Batch || operation == Operation::Plot || operation == Operation::Save || operation == Operation::Reimport || operation == Operation::Relink ? EditSnapshot() : operation == Operation::Export ? CloneProject(document.project) : Project{},target);
             job->measurementId=sourceMeasurement;
             job->plotView=plotView;
             if(cvSettings && (operation==Operation::AnalyzeCV || operation==Operation::SuggestCV)) {
                 job->cvSettings=std::move(cvSettings);cvSettings.reset();pendingCVGeneration=cvGeneration.Next();
                 job->cvSettings->input_revision=document.revision;job->cvSettings->include("input_revision");
+            } else if(operation==Operation::Batch) {
+                job->analysisOptions=Json::object();
+                job->batchPlan=std::move(batchRequest);batchRequest.reset();job->batchSettings=std::move(batchRequestSettings);
+                job->batchSettings.input_revision=document.revision;
             } else {job->analysisOptions = analysisOptions; job->analysisOptions["input_revision"] = document.revision;}
             job->sources=std::move(sources); job->recursive=recursive;
             job->measurementProfile=measurementProfile;
@@ -456,6 +496,10 @@ namespace SST::Prototypes::CapLab
             else if ((pending->cvSettings && !cvGeneration.IsCurrent(pendingCVGeneration)) || document.revision != pendingRevision ||
                 ((pending->cvSettings || pending->analysisOptions.value("preview",false)) && document.selectionRevision!=pendingSelectionRevision) ||
                 (pending->operation==Operation::Preview && !previewGeneration.IsCurrent(pendingGeneration))) status = "Stale revision: result discarded.";
+            else if(pending->operation==Operation::Batch) {
+                batchRun=std::move(pending->batchRun);batchRevision=pendingRevision;++batchSerial;
+                if(batchRun)status=std::string(batchRun->cancelled?"Batch stopped: ":"Batch finished: ")+std::to_string(batchRun->ready)+" ready, "+std::to_string(batchRun->needs_decision)+" need a decision, "+std::to_string(batchRun->refused)+" refused; review and accept the items you choose.";
+            }
             else if(pending->operation==Operation::SuggestCV) {
                 cvProposal=std::move(pending->cvProposal);cvProposalRevision=pendingRevision;cvProposalSelectionRevision=pendingSelectionRevision;
                 status=cvProposal && cvProposal->status==CVProposalStatus::Ready?"Experimental CV suggestions; review a candidate before Accept.":"Needs input: no admissible CV window.";
@@ -514,6 +558,10 @@ namespace SST::Prototypes::CapLab
         }
         else {
             status = job->status == JobStatus::Cancelled ? "Cancelled." : job->errorMessage;
+            // Stop keeps the batch items finished before it (accepted results survive Stop).
+            if (job->status==JobStatus::Cancelled && pending->operation==Operation::Batch && pending->batchRun && document.revision==pendingRevision) {
+                batchRun=std::move(pending->batchRun);batchRevision=pendingRevision;++batchSerial;status="Batch stopped; the finished items are kept for review.";
+            }
             if (job->status!=JobStatus::Cancelled)
                 failure=StructuredError{ErrorCategory::Validation,Severity::Error,"Document operation failed",status,"Check the file and import settings.","CapLab",pending->operation==Operation::Preview ? "caplab.preview" : "caplab.document"};
         }
@@ -532,7 +580,7 @@ namespace SST::Prototypes::CapLab
     {
         sourceDraft.reset(); sourceDiff={}; sourceMeasurement=0;
         ClearPreview(); graphViews.clear(); exportGraphs.clear(); importTargetSample=0;
-        analysisDraft.reset(); cvProposal.reset();cvSettings.reset(); pendingCandidate = nullptr;
+        analysisDraft.reset(); cvProposal.reset();cvSettings.reset(); batchRun.reset(); batchRequest.reset(); pendingCandidate = nullptr;
         analysisOptions = Json::object(); view = {}; failure.reset(); status = "Ready.";
         const auto &p = Document().project;
         if (p.graph) view=std::get<pl::Layer>(p.engine->object(p.engine->children(p.graph).at(0)).data).view;
