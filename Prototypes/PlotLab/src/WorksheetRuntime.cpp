@@ -348,7 +348,7 @@ public:
             } catch(...) {}
         } catch(const std::exception& error) {result.error=error.what();}
 #else
-        result.error="Embedded Python is unavailable";
+        result.error="Built without embedded Python (DS_PYTHON_CAPI_AVAILABLE=0): run scripts\\Windows\\Setup.bat, regenerate, rebuild";
 #endif
         result.running=false;
         if(!result.ok)result.errorCode=result.error.find("time limit")!=std::string::npos?PythonErrorCode::Timeout:result.error.find("Cancelled")!=std::string::npos?PythonErrorCode::Cancelled:PythonErrorCode::Execution;
@@ -372,7 +372,7 @@ void Document::InstallPythonEvaluator() {
             (void)rows;auto [values,reads,references]=Evaluate(objects,sheet,formula,stop);return pl::PythonFormulaResult{std::move(values),std::move(reads),std::move(references)};
 #else
             (void)formula;(void)sheet;(void)objects;(void)rows;(void)stop;
-            throw std::runtime_error("Embedded Python is unavailable");return pl::PythonFormulaResult{};
+            throw std::runtime_error("Built without embedded Python (DS_PYTHON_CAPI_AVAILABLE=0): run scripts\\Windows\\Setup.bat, regenerate, rebuild");return pl::PythonFormulaResult{};
 #endif
         }}:pl::Project::PythonFormulaRunner{});
 }

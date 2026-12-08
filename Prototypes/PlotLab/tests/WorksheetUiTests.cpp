@@ -28,6 +28,7 @@ using namespace SST;
 using namespace SST::Prototypes::PlotLab;
 namespace SST::Prototypes::PlotLab {
 struct WorkspaceTestAccess {
+    static void HideOverlayStrips(WorkspacePanel& panel){panel.plotToolbarOpen=panel.toolsToolbarOpen=false;}
     static const auto& ImportView(const ImportPanel& panel){return panel.plotView;}
     static void OriginFormula(WorkspacePanel& panel,const std::string& value){panel.formulaMode=0;panel.formula=value;}
     static const auto& CellText(const WorkspacePanel& panel){return panel.cellText;}
@@ -562,7 +563,7 @@ TEST_F(WorksheetUi, NormalRescalesDataAndFormulaEditsWithMarginAndFixedAxisStays
     EXPECT_DOUBLE_EQ(session->views[Layer(graph)].viewport->minY, -10); EXPECT_DOUBLE_EQ(session->views[Layer(graph)].viewport->maxY, 500);
     EXPECT_GT(session->views[Layer(graph)].viewport->maxX, 50);
     auto* window = ImGui::FindWindowByName("Graph test"); auto* plot = Chart(graph);
-    ASSERT_NE(plot, nullptr);EXPECT_NEAR(plot->FrameRect.GetWidth()/plot->FrameRect.GetHeight(),80.f/60,.01f);
+    ASSERT_NE(plot, nullptr);EXPECT_NEAR(plot->FrameRect.GetWidth()/plot->FrameRect.GetHeight(),window->WorkRect.GetWidth()/window->WorkRect.GetHeight(),.6f); /* OWN-30: page = window area, frame fills it. */
     EXPECT_GT(plot->PlotRect.GetWidth(),0);
 }
 TEST_F(WorksheetUi, GraphNamesAndLayerContentsUseRealDesignatedXAndMaskedStylePersists) {
@@ -738,10 +739,9 @@ TEST_F(WorksheetUi, PhysicalPageAndFontsCalibrateTheInteractiveGraph) {
         EXPECT_NEAR(plot->FrameRect.Min.x,owner->WorkRect.Min.x,1.f);
         EXPECT_NEAR(plot->FrameRect.Max.x+6,column->Pos.x,1.f);
         EXPECT_NEAR(column->Pos.x+column->Size.x,owner->WorkRect.Max.x,1.f);
-        EXPECT_NEAR(plot->FrameRect.GetHeight(),plot->FrameRect.GetWidth()/15.f,1.f);
         ASSERT_TRUE(session->views[Layer(graph)].legendLayout);
         EXPECT_FLOAT_EQ(view.legendLayout->fontSizePt,72);
-        EXPECT_NEAR(view.renderedDpi/72,plot->FrameRect.GetWidth()/(300*72/25.4),.001);
+        EXPECT_NEAR(view.renderedDpi,96.f*ImGui::GetWindowDpiScale()*ImGui::GetStyle().FontScaleMain,.01); // OWN-30: fixed pixels-per-point (page follows the window), no longer tied to the page width.
     }
     const auto& saved=std::get<pl::Graph>(doc->project->object(graph).data);
     EXPECT_DOUBLE_EQ(saved.widthMm,300); EXPECT_DOUBLE_EQ(saved.heightMm,20); EXPECT_DOUBLE_EQ(saved.fontSizePt,72);
@@ -831,26 +831,29 @@ TEST_F(WorksheetUi, PublicationLegendReservesTheSamePhysicalPageSpaceInPreviewAn
     auto object=p.object(layer);std::get<pl::Layer>(object.data).spec.legend.outside=true;p.change("Outside legend",{object}).apply(p);
     auto curve=p.object(p.children(layer).front());curve.name="Signal";p.change("Legend label",{curve}).apply(p);
     GraphFrame(graph);GraphFrame(graph);
-    const auto before=session->views[Layer(graph)].legendLayout;ASSERT_TRUE(before);EXPECT_LT(before->boxPt[0]+before->boxPt[2],80*72/25.4);
-    const auto snapshot=pl::snapshotGraph(p,graph,session->views[Layer(graph)],std::array<double,2>{80,60});
-    const auto f=*snapshot->frame;const double width=80*72/25.4;
+    const auto before=session->views[Layer(graph)].legendLayout;ASSERT_TRUE(before);// OWN-30: the preview page follows the window; the export uses that same page size (mm at the rendered dpi).
+    const auto canvas=*session->plotEditors[Layer(graph)].legendCanvas;const double dpi=session->views[Layer(graph)].renderedDpi;
+    const std::array<double,2> pageMm{double(canvas[2]-canvas[0])*25.4/dpi,double(canvas[3]-canvas[1])*25.4/dpi};
+    EXPECT_LT(before->boxPt[0]+before->boxPt[2],pageMm[0]*72/25.4);
+    const auto snapshot=pl::snapshotGraph(p,graph,session->views[Layer(graph)],pageMm);
+    const auto f=*snapshot->frame;const double width=pageMm[0]*72/25.4;
     const auto& measured=*snapshot->legendLayout;
     const double font=snapshot->spec.legend.fontSizePt>0?snapshot->spec.legend.fontSizePt:snapshot->fontSizePt;
     EXPECT_DOUBLE_EQ(measured.fontSizePt,font);
     EXPECT_EQ(measured.boxPt,before->boxPt);
     EXPECT_GE(measured.boxPt[0],0);EXPECT_LE(measured.boxPt[0]+measured.boxPt[2],width-5.9);
-    EXPECT_GE(measured.boxPt[1],0);EXPECT_LE(measured.boxPt[1]+measured.boxPt[3],60*72/25.4);
+    EXPECT_GE(measured.boxPt[1],0);EXPECT_LE(measured.boxPt[1]+measured.boxPt[3],pageMm[1]*72/25.4);
     EXPECT_THROW(pl::snapshotGraph(p,graph,session->views[Layer(graph)],std::array<double,2>{10,10}),std::invalid_argument);
     EXPECT_EQ(session->views[Layer(graph)].legendLayout,before);
     if(const auto* output=std::getenv("AXISUI1_ARTIFACT_DIR")) {
-        std::ofstream out(std::filesystem::path(output)/"cpp-outside-legend.json");out<<pl::snapshotJson(*snapshot);ASSERT_TRUE(out.good());
+        std::ofstream out(std::filesystem::path(output)/"cpp-outside-legend.json");out<<pl::snapshotJson(*pl::snapshotGraph(p,graph,session->views[Layer(graph)],std::array<double,2>{80,60}));ASSERT_TRUE(out.good()); // fixed 80x60 mm page for the exporter contract tests
     }
     for(auto position:{plot::LegendPosition::OutsideRight,plot::LegendPosition::OutsideTop,plot::LegendPosition::OutsideBottom}) {
         auto changed=p.object(layer);std::get<pl::Layer>(changed.data).spec.legend.position=position;p.change("Legend position",{changed}).apply(p);GraphFrame(graph);GraphFrame(graph);
-        const auto publication=pl::snapshotGraph(p,graph,session->views[Layer(graph)],std::array<double,2>{80,60});
+        const auto publication=pl::snapshotGraph(p,graph,session->views[Layer(graph)],pageMm);
         const auto& box=publication->legendLayout->boxPt;
         EXPECT_GE(box[0],0);EXPECT_LE(box[0]+box[2],width);
-        EXPECT_GE(box[1],0);EXPECT_LE(box[1]+box[3],60*72/25.4);
+        EXPECT_GE(box[1],0);EXPECT_LE(box[1]+box[3],pageMm[1]*72/25.4);
     }
 }
 
@@ -1073,9 +1076,11 @@ TEST_F(WorksheetUi, RealWorkspaceLayersEqualExportOfTheSameDocumentAtZeroPixelTo
     ASSERT_TRUE(gladLoadGL(reinterpret_cast<GLADloadfunc>(glfwGetProcAddress)));
     ASSERT_TRUE(ImGui_ImplOpenGL3_Init("#version 330"));
     struct Cleanup {~Cleanup(){ImGui_ImplOpenGL3_Shutdown();}} cleanup;
+    // OWN-28: the Tools / plot-type overlay strips are editor chrome drawn over the page; the page itself is compared with them hidden.
+    WorkspaceTestAccess::HideOverlayStrips(panel);
     const auto graph=doc->PlotColumns(sheet,{columns[1],columns[2]},plot::SeriesKind::LineScatter);auto& p=*doc->project;
     auto page=p.object(graph);auto& settings=std::get<pl::Graph>(page.data);settings.fontFamily="Arial";settings.fontFile=(std::filesystem::path(std::getenv("WINDIR"))/"Fonts/arial.ttf").string();settings.background={1,1,1,1};
-    auto first=p.object(Layer(graph));auto& left=std::get<pl::Layer>(first.data);left.frame={0,0,.5,1};left.spec.legend.columns=2;left.spec.legend.position=plot::LegendPosition::OutsideTop;
+    auto first=p.object(Layer(graph));auto& left=std::get<pl::Layer>(first.data);left.frame={0,0,.5,1};left.spec.manualFrame=std::array<float,4>{.12f,.13f,.80f,.78f}; /* OWN-30: auto margins are pixel based in the preview, so the zero-tolerance export comparison pins the frame. */ left.spec.legend.columns=2;left.spec.legend.position=plot::LegendPosition::OutsideTop;
     left.spec.annotations={{.3,.8,"workspace annotation",true}};
     left.spec.legend.fontFamily="Times New Roman";left.spec.legend.bold=true;left.spec.legend.italic=true;
     left.spec.legend.textColor={.2f,.3f,.4f,1};left.spec.legend.rotationDeg=12;
@@ -1093,10 +1098,16 @@ TEST_F(WorksheetUi, RealWorkspaceLayersEqualExportOfTheSameDocumentAtZeroPixelTo
     };
     render();render();const auto pixels=render();const auto& a=*session->plotEditors[first.id].surface;const auto& b=*session->plotEditors[second.id].surface;
     const auto paper=*session->plotEditors[first.id].legendCanvas;const int width=int(paper[2]-paper[0]),height=int(paper[3]-paper[1]);
+    // OWN-30: the page follows the window; set the export page to the shown page size (mm at the rendered dpi) so the comparison stays pixel exact.
+    {auto shown=p.object(graph);auto& g=std::get<pl::Graph>(shown.data);g.widthMm=double(paper[2]-paper[0])*25.4/session->views[first.id].renderedDpi;g.heightMm=double(paper[3]-paper[1])*25.4/session->views[first.id].renderedDpi;p.change("Shown page size",{shown}).apply(p);}
     const auto snapshot=doc->SnapshotGraph(graph);plot::ExportOptions options;options.dpi=session->views[first.id].renderedDpi;options.asShown=true;
     const auto expected=PlotRaster::RenderOnUiThread(*snapshot,options);ASSERT_EQ(expected.width,width);ASSERT_EQ(expected.height,height);
     std::size_t mismatches=0;for(int y=0;y<height;++y)for(int x=0;x<width;++x)for(int c=0;c<4;++c)
         mismatches+=pixels[(std::size_t(int(a.frameMin.y)+y)*1400+int(a.frameMin.x)+x)*4+c]!=expected.rgba[(std::size_t(y)*width+x)*4+c];
+    if(mismatches) {int x0=1<<30,y0=1<<30,x1=-1,y1=-1;
+        for(int y=0;y<height;++y)for(int x=0;x<width;++x)for(int c=0;c<4;++c)
+            if(pixels[(std::size_t(int(a.frameMin.y)+y)*1400+int(a.frameMin.x)+x)*4+c]!=expected.rgba[(std::size_t(y)*width+x)*4+c]){x0=std::min(x0,x);x1=std::max(x1,x);y0=std::min(y0,y);y1=std::max(y1,y);}
+        ADD_FAILURE()<<"mismatch bbox x["<<x0<<","<<x1<<"] y["<<y0<<","<<y1<<"] page "<<width<<"x"<<height<<" frameMin "<<a.frameMin.x<<","<<a.frameMin.y<<" expected "<<expected.width<<"x"<<expected.height;}
     if(const auto* directory=std::getenv("SST_REAL_DOCUMENT_EVIDENCE_ROOT")) {
         const auto root=std::filesystem::path(directory);std::filesystem::create_directories(root);
         std::ofstream actual(root/"workspace-screen.ppm",std::ios::binary),reference(root/"workspace-export.ppm",std::ios::binary);

@@ -143,8 +143,10 @@ namespace SST::Prototypes::PlotLab
         struct RangeGesture {plot::RangeSelectorState selector;std::uint64_t token=0,controlToken=0;double submitted=0;bool pending=false,restored=false;std::map<pl::Id,RangeCurvePreview> curves;};
         std::map<pl::Id,RangeGesture> rangeGestures;
         std::uint64_t rangeGestureToken=1;
-        void PlotToolbar();
-        void ToolsToolbar();
+        void PlotTypeStrip(pl::Id owner,ImVec2 origin,ImVec2 size); // OWN-28 overlay strips (children of the graph / worksheet window).
+        void ToolsStrip(pl::Id graph,ImVec2 origin);
+        struct StripRect {ImVec2 min{},max{};bool Contains(ImVec2 p) const {return p.x>=min.x && p.y>=min.y && p.x<=max.x && p.y<=max.y;}};
+        StripRect toolsStripRect,plotStripRect;float plotStripHeight=40;
         const char* PlotTypeDisabledReason(plot::SeriesKind) const;
         void PrepareLayout();
         void Activate(pl::Id);

@@ -273,7 +273,11 @@ namespace SST::Prototypes::PlotLab
         if (!runtimeChecked) {
             runtimeChecked = true;
             if (!Application::Get().GetCapabilityService().IsAvailable(PythonBridgeCapabilityId))
+#if DS_PYTHON_CAPI_AVAILABLE
                 state->status="Python is unavailable: formulas and scripts need Python. Saving and autosave remain available.";
+#else
+                state->status="Built without embedded Python (DS_PYTHON_CAPI_AVAILABLE=0): run scripts\\Windows\\Setup.bat, regenerate, rebuild. Formulas and scripts need Python; saving and autosave remain available.";
+#endif
         }
         state->document->project->pollRecompute();
         state->document->PollDataOperation();
@@ -505,8 +509,6 @@ namespace SST::Prototypes::PlotLab
         }
         NoteWindows();
         ObjectManager();
-        PlotToolbar();
-        ToolsToolbar();
         Dialogs();
         FolderDialogs();
         if(tagPanel)tagPanel->Render();
@@ -553,9 +555,7 @@ namespace SST::Prototypes::PlotLab
         ImGui::DockBuilderSetNodeSize(viewport->ID, viewport->WorkSize);
         ImGui::DockBuilderSplitNode(viewport->ID, ImGuiDir_Left, .22f, &explorerDock, &contentDock);
         ImGui::DockBuilderSplitNode(explorerDock, ImGuiDir_Down, .55f, &contentsPanelDock, &explorerDock);
-        ImGuiID main=contentDock;
-        ImGui::DockBuilderSplitNode(main,ImGuiDir_Left,.035f,&toolsDock,&main);
-        ImGui::DockBuilderSplitNode(main,ImGuiDir_Down,.105f,&plotToolbarDock,&main);
+        ImGuiID main=contentDock; // OWN-28: the Tools / plot-type palettes are overlay strips on the graph, not layout columns.
         ImGui::DockBuilderSplitNode(main,ImGuiDir_Right,.26f,&objectDock,&contentDock);
         objectManagerOpen=plotToolbarOpen=contentsPanelOpen=toolsToolbarOpen=true;
         ImGui::DockBuilderFinish(viewport->ID);
@@ -666,9 +666,20 @@ namespace SST::Prototypes::PlotLab
         }
         return nullptr;
     }
-    void WorkspacePanel::PlotToolbar() {
-        ImGui::SetNextWindowSize({860,72},ImGuiCond_FirstUseEver);
-        windows.Render("2D Graphs Toolbar",plotToolbarOpen,ImGuiWindowFlags_HorizontalScrollbar,[&] {
+    // OWN-28: the Tools palette and the plot-type palette are slim overlay strips drawn on the graph (Origin style), not dock windows:
+    // no title bar, no layout column. Every button still runs the same `plotlab.ui.*` command as the menu item and its shortcut.
+    void WorkspacePanel::PlotTypeStrip(pl::Id owner,ImVec2 origin,ImVec2 size) {
+        if(!plotToolbarOpen)return;
+        const auto saved=ImGui::GetCursorScreenPos();
+        const float bottom=std::min(origin.y+size.y,ImGui::GetCurrentWindow()->ClipRect.Max.y); // A window partly outside the screen keeps its strip on screen.
+        ImGui::SetCursorScreenPos({origin.x+4,bottom-plotStripHeight-4});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(3,3));ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding,4);
+        auto background=ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);background.w=.88f;ImGui::PushStyleColor(ImGuiCol_ChildBg,background);
+        if(ImGui::BeginChild("##plot-types-overlay",{std::max(40.f,size.x-8),0},ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_Borders|ImGuiChildFlags_AlwaysUseWindowPadding,
+            ImGuiWindowFlags_HorizontalScrollbar|ImGuiWindowFlags_NoSavedSettings)) {
+            plotStripRect={ImGui::GetWindowPos(),{ImGui::GetWindowPos().x+ImGui::GetWindowSize().x,ImGui::GetWindowPos().y+ImGui::GetWindowSize().y}};
+            plotStripHeight=ImGui::GetWindowSize().y;
+            if(ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseClicked(0))state->selected=owner;
             bool first=true;
             for(const auto& type:plot::PlotTypeCommands) {
                 if(!first)ImGui::SameLine(0.0f,2.0f*ImGui::GetStyle().ItemSpacing.x);first=false;
@@ -685,14 +696,24 @@ namespace SST::Prototypes::PlotLab
             ImGui::SameLine();const bool maps=ActionEnabled("map");ImGui::BeginDisabled(!maps);
             if(ImGui::Button(ICON_FA_CUBE "##gallery"))Attempt([&]{RunAction("map");});ImGui::EndDisabled();
             if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s",maps?"Heatmap / 3D gallery":"Heatmap / 3D gallery - activate a worksheet to select measured X, Y and Z columns.");
-        },false,plotToolbarDock,layoutRebuilt,PanelKind::Tool,DockZone::Bottom);
+        }
+        ImGui::EndChild();ImGui::PopStyleColor();ImGui::PopStyleVar(2);
+        ImGui::SetCursorScreenPos(saved);
     }
-    void WorkspacePanel::ToolsToolbar() {
-        // OWN-14: one button per existing command; the active tool is the shared Data Reader state of the active layer.
-        windows.Render("Tools",toolsToolbarOpen,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse,[&] {
+    void WorkspacePanel::ToolsStrip(pl::Id graph,ImVec2 origin) {
+        if(!toolsToolbarOpen)return;
+        const auto saved=ImGui::GetCursorScreenPos();
+        ImGui::SetCursorScreenPos({origin.x+4,origin.y+4});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(2,2));ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(2,2));ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding,4);
+        auto background=ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);background.w=.88f;ImGui::PushStyleColor(ImGuiCol_ChildBg,background);
+        if(ImGui::BeginChild("##tools-overlay",{0,0},ImGuiChildFlags_AutoResizeX|ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_Borders|ImGuiChildFlags_AlwaysUseWindowPadding,
+            ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoSavedSettings)) {
+            toolsStripRect={ImGui::GetWindowPos(),{ImGui::GetWindowPos().x+ImGui::GetWindowSize().x,ImGui::GetWindowPos().y+ImGui::GetWindowSize().y}};
+            if(ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseClicked(0))state->selected=graph;
+            // OWN-14: one button per existing command; the active tool is the shared Data Reader state of the active layer.
             auto& p=*state->document->project;bool reader=false;plot::PlotTool active=plot::PlotTool::Pointer;
-            if(Exists(p,state->selected,4)) {
-                const auto layer=state->document->ReaderLayer(state->selected)?state->document->ReaderLayer(state->selected):pl::activeLayer(p,state->selected);
+            if(Exists(p,graph,4)) {
+                const auto layer=state->document->ReaderLayer(graph)?state->document->ReaderLayer(graph):pl::activeLayer(p,graph);
                 const auto view=state->views.find(layer);
                 const auto& state_=view!=state->views.end()?view->second.reader:std::get<pl::Layer>(p.object(layer).data).view.reader;
                 reader=state_.enabled;active=state_.tool;
@@ -713,10 +734,11 @@ namespace SST::Prototypes::PlotLab
                 {"tool_rect",ICON_FA_VECTOR_SQUARE,"Rectangle",active==plot::PlotTool::Rectangle}};
             const ImVec2 size{ImGui::GetFrameHeight()*1.3f,ImGui::GetFrameHeight()*1.3f};
             for(const auto& tool:tools) {
-                ImGui::PushID(tool.action);const bool enabled=ActionEnabled(tool.action);
+                ImGui::PushID(tool.action);const bool enabled=Exists(p,graph,4) || std::string_view(tool.action)=="reader_end";
                 ImGui::BeginDisabled(!enabled);
                 if(tool.active)ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
                 if(ImGui::Button(tool.icon,size))Attempt([&]{
+                    state->selected=graph;
                     const auto result=state->document->commands->Execute(CommandID{"plotlab.ui."+std::string(tool.action)});
                     if(!result)throw std::runtime_error(result.Error().technicalDetails);
                 });
@@ -728,7 +750,9 @@ namespace SST::Prototypes::PlotLab
                 }
                 ImGui::PopID();
             }
-        },false,toolsDock,layoutRebuilt,PanelKind::Tool,DockZone::Left);
+        }
+        ImGui::EndChild();ImGui::PopStyleColor();ImGui::PopStyleVar(3);
+        ImGui::SetCursorScreenPos(saved);
     }
     void WorkspacePanel::ObjectManager() {
         auto& doc=*state->document;auto& p=*doc.project;
@@ -759,7 +783,11 @@ namespace SST::Prototypes::PlotLab
     }
     void WorkspacePanel::RenderToolbar() {
         auto* viewport=ImGui::GetMainViewport();
-        if(ImGui::BeginViewportSideBar("##plotlab-app-toolbar",viewport,ImGuiDir_Up,ImGui::GetFrameHeightWithSpacing()+4,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse)) {
+        // OWN-26: Origin "Standard toolbar" - one slim flat strip of icon buttons on the main frame (not a dock window), available before any document is open.
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(4,2));ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(2,2));
+        ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(0,0,0,0));
+        const bool toolbarVisible=ImGui::BeginViewportSideBar("##plotlab-app-toolbar",viewport,ImGuiDir_Up,ImGui::GetFrameHeight()+4,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoDocking);
+        if(toolbarVisible) {
             const auto button=[&](const char* icon,const char* label,const char* action) {
                 ImGui::PushID(action);const bool enabled=ActionEnabled(action);
                 ImGui::BeginDisabled(!enabled);
@@ -768,6 +796,7 @@ namespace SST::Prototypes::PlotLab
                 if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s%s",label,enabled?"":" - activate a graph first.");
                 ImGui::PopID();ImGui::SameLine();
             };
+            button(ICON_FA_FILE,"New Project (Ctrl+N)","new");
             button(ICON_FA_TABLE,"New Workbook","new_book");
             button(ICON_FA_CHART_LINE,"New Graph","new_graph");
             button(ICON_FA_FILE_IMPORT,"Import","import");
@@ -780,7 +809,7 @@ namespace SST::Prototypes::PlotLab
             button(ICON_FA_FILE_EXPORT,"Export","export");
         }
         const float bottom=ImGui::GetWindowPos().y+ImGui::GetWindowSize().y;
-        ImGui::End();
+        ImGui::End();ImGui::PopStyleColor();ImGui::PopStyleVar(2);
         const float reserved=std::max(0.f,bottom-viewport->WorkPos.y);
         viewport->WorkPos.y+=reserved;viewport->WorkSize.y=std::max(1.f,viewport->WorkSize.y-reserved);
         if(auto* dock=ImGui::DockBuilderGetNode(viewport->ID);dock && dock->Pos.y<bottom) {
@@ -1548,7 +1577,11 @@ namespace SST::Prototypes::PlotLab
         ImGui::SetNextWindowPos({ImGui::GetMainViewport()->WorkPos.x + 350, ImGui::GetMainViewport()->WorkPos.y + 10}, ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize({std::max(900.0f, ImGui::GetMainViewport()->WorkSize.x - 370), std::max(600.0f, ImGui::GetMainViewport()->WorkSize.y - 60)}, ImGuiCond_FirstUseEver);
         const auto book = p.object(id).parent;
-        windows.Render(Title("Workbook: ", p.object(book), p.id()), open, 0, [&] { WorksheetContents(id); }, false, contentDock, layoutRebuilt, PanelKind::Document);
+        windows.Render(Title("Workbook: ", p.object(book), p.id()), open, 0, [&] {
+            WorksheetContents(id);
+            const auto inner=ImGui::GetCurrentWindow()->InnerRect;
+            PlotTypeStrip(id,inner.Min,inner.GetSize());ImGui::Dummy({0,0});
+        }, false, contentDock, layoutRebuilt, PanelKind::Document);
         if (!open) for (auto sheet : p.children(book)) state->sheets.erase(sheet);
     }
     void WorkspacePanel::WorksheetContents(pl::Id id)
@@ -1951,7 +1984,11 @@ namespace SST::Prototypes::PlotLab
             if (editor.selected.empty() && !plotsInLayer.empty()) editor.Select(std::to_string(plotsInLayer.front()), false);
             editor.details = true;
         };
-        if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F2)) details();
+        if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F2)) {
+            // OWN-31: F2 edits the selected drawn object first; Plot Details otherwise.
+            if(editor.shapeSelected && *editor.shapeSelected<std::get<pl::Layer>(p.object(active).data).spec.annotations.size())editor.shapePropertiesRequest=true;
+            else details();
+        }
         const auto toolbarAction=RenderPlotToolbar(!plotsInLayer.empty(),ImGui::GetFrameHeightWithSpacing()*float(p.children(id).size()+1));
         if (toolbarAction=="rescale") { plot::PlotEdit edit; edit.kind = plot::PlotEditKind::Rescale; editor.pending.push_back(std::move(edit)); }
         if (toolbarAction=="contents") BeginGraphDialog(id);
@@ -2114,12 +2151,17 @@ namespace SST::Prototypes::PlotLab
             const auto available=plot::RenderCurvesColumn(curves.data(),curves.size(),view,indicator,ImGui::GetContentRegionAvail());
             ImGui::PopID();ApplyPlotEdits(id,active);
             const auto origin=ImGui::GetCursorScreenPos();
-            auto paper=plot::PublicationPreview(fontSettings.widthMm,fontSettings.heightMm,available);paper.metrics.interactive=true;const auto size=paper.size;
+            // OWN-30: the interactive page IS the window area (no aspect-locked letterbox) at a fixed pixels-per-point, so resizing the Curves / Legend column
+            // moves exactly that many pixels between column and plot while fonts and margins stay constant. Export keeps the page size in mm.
+            auto paper=plot::InteractivePreview(available);paper.size={std::floor(paper.size.x),std::floor(paper.size.y)}; // whole pixels, like the export page
+            const auto size=paper.size;
+            const std::array<float,2> pagePt{size.x/paper.metrics.pixelsPerPoint,size.y/paper.metrics.pixelsPerPoint};paper.metrics.physicalSizePt=pagePt;
             pl::Id legendTarget=0;bool captureInput=false;
             const auto mouse=ImGui::GetMousePos();
             const bool graphHovered=ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows|ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+            const bool overActiveStrip=toolsStripRect.Contains(mouse) || plotStripRect.Contains(mouse); // Strips from the previous frame: plot tools must not start under them.
             for(auto layer:layers) {
-                auto& editor=state->plotEditors[layer];captureInput|=editor.legendDragging || editor.frameGesture.active;
+                auto& editor=state->plotEditors[layer];captureInput|=editor.legendDragging || editor.frameGesture.active || overActiveStrip;
                 if(graphHovered && std::get<pl::Layer>(p.object(layer).data).spec.legend.visible && editor.legendRect){const auto& r=*editor.legendRect;if(mouse.x>=r[0] && mouse.y>=r[1] && mouse.x<=r[2] && mouse.y<=r[3])legendTarget=layer;}
             }
             if(legendTarget && (ImGui::IsMouseClicked(0)||ImGui::IsMouseClicked(1))) {
@@ -2137,7 +2179,7 @@ namespace SST::Prototypes::PlotLab
                 ImGui::PushID(static_cast<int>(layer));
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(0,0));
                 if(ImGui::BeginChild("##layer",{static_cast<float>(f[2])*size.x,static_cast<float>(f[3])*size.y},ImGuiChildFlags_None,ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse)) {
-                    auto metrics=paper.metrics;metrics.physicalSizePt=std::array<float,2>{float(fontSettings.widthMm*72/25.4*f[2]),float(fontSettings.heightMm*72/25.4*f[3])};
+                    auto metrics=paper.metrics;metrics.physicalSizePt=std::array<float,2>{pagePt[0]*float(f[2]),pagePt[1]*float(f[3])};
                     GraphLayer(id,layer,metrics);
                     if(editor.surface){const auto& surface=*editor.surface;state->views[layer].renderedLayerRectPx=std::array<double,4>{surface.frameMin.x-origin.x,surface.frameMin.y-origin.y,surface.frameMax.x-surface.frameMin.x,surface.frameMax.y-surface.frameMin.y};}
                     if(ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))hoveredLayers.insert(layer);
@@ -2149,7 +2191,7 @@ namespace SST::Prototypes::PlotLab
             if(ImGui::BeginChild("##graph-object-overlay",size,ImGuiChildFlags_None,ImGuiWindowFlags_NoInputs|ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoSavedSettings)) {
                 for(auto layer:layers) {
                     ImGui::PushID(static_cast<int>(layer));auto& editor=state->plotEditors[layer];
-                    auto metrics=paper.metrics;const auto& frame=std::get<pl::Layer>(p.object(layer).data).frame;metrics.physicalSizePt=std::array<float,2>{float(fontSettings.widthMm*72/25.4*frame[2]),float(fontSettings.heightMm*72/25.4*frame[3])};metrics.paperRectPx=editor.legendCanvas;
+                    auto metrics=paper.metrics;const auto& frame=std::get<pl::Layer>(p.object(layer).data).frame;metrics.physicalSizePt=std::array<float,2>{pagePt[0]*float(frame[2]),pagePt[1]*float(frame[3])};metrics.paperRectPx=editor.legendCanvas;
                     const auto& font=std::get<pl::Graph>(p.object(id).data);metrics.font=graphFonts[id].Asset();metrics.fontSizePt=float(font.fontSizePt);
                     if(metrics.font) {
                         ImGui::PushFont(graphFonts[id].Get(font.fontFamily,font.fontFile,font.fontWeight,metrics.ToPixels(float(font.fontSizePt)),font.fontFaceIndex),metrics.ToPixels(float(font.fontSizePt)));
@@ -2195,6 +2237,7 @@ namespace SST::Prototypes::PlotLab
                 }
                 ImGui::PopID();
             }
+            ToolsStrip(id,origin);PlotTypeStrip(id,origin,size);
             ImGui::SetCursorScreenPos(origin);ImGui::Dummy(size);
     }
     void WorkspacePanel::ApplyPlotEdits(pl::Id id,pl::Id layer) {
@@ -2281,8 +2324,16 @@ namespace SST::Prototypes::PlotLab
             }
         auto [savedView,insertedView]=state->views.try_emplace(viewId,std::get<pl::Layer>(p.object(layer).data).view);
         auto& view=savedView->second;if(insertedView && view.viewport)view.fitted=true;
-        if(!view.frame && !spec.manualFrame && !spec.legend.outside && spec.legend.position<plot::LegendPosition::OutsideRight)
-            spec.manualFrame=std::array<float,4>{.12f,.13f,.80f,.78f};
+        if(!view.frame && !spec.manualFrame && !spec.legend.outside && spec.legend.position<plot::LegendPosition::OutsideRight && metrics.physicalSizePt) {
+            // OWN-30: small FIXED margins (in graph-font units, constant in pixels) around the data frame; the plot absorbs every size change.
+            // The earlier fixed page fractions (.12 .13 .80 .78) scaled with the window and bypassed the pixel margins of ImPlotRenderer.
+            const float em=metrics.ToPixels(float(std::get<pl::Graph>(p.object(id).data).fontSizePt));
+            const float pageW=std::max(1.f,metrics.ToPixels((*metrics.physicalSizePt)[0])),pageH=std::max(1.f,metrics.ToPixels((*metrics.physicalSizePt)[1]));
+            // Opposite axes with tick labels (the default Origin look) need their label strip; without them a hair of margin is enough.
+            const float left=std::min(pageW*.35f,em*5.f),right=std::min(pageW*.3f,em*(spec.right && spec.right->labelsVisible?4.5f:1.5f));
+            const float bottom=std::min(pageH*.35f,em*4.f),top=std::min(pageH*.3f,em*(spec.top && spec.top->labelsVisible?2.5f:1.2f));
+            spec.manualFrame=std::array<float,4>{left/pageW,bottom/pageH,1-(left+right)/pageW,1-(bottom+top)/pageH};
+        }
             if(editor.details)editor.context=pl::describePlotDetails(p,layer);else editor.context.graph=0;
             const auto& page=std::get<pl::Graph>(p.object(id).data);
             editor.context.page={page.widthMm,page.heightMm,page.background};

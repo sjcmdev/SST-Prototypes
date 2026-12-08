@@ -248,8 +248,21 @@ ImGuiID ObjectItem(pl::Id layer,pl::Id curve,const char* label,const char* group
     if(curve)key=ImHashStr(std::to_string(curve).c_str(),0,key);
     return ImHashStr(label,0,key);
 }
+// OWN-28: the Tools / plot-type palettes are child strips of the graph (or worksheet) window, found by their child name.
+ImGuiWindow* OverlayWindow(const char* name) {
+    for(auto* window:GImGui->Windows)
+        if(window->Active && (window->Flags&ImGuiWindowFlags_ChildWindow) && std::string_view(window->Name).find(name)!=std::string_view::npos)return window;
+    return nullptr;
+}
+// The plot-type strip owned by the window of the given graph (every open graph and worksheet has its own strip).
+ImGuiID PlotTypeItemOfGraph(const std::string& graphName,const char* action) {
+    for(auto* window:GImGui->Windows)
+        if(window->Active && (window->Flags&ImGuiWindowFlags_ChildWindow) && std::string_view(window->Name).find("##plot-types-overlay")!=std::string_view::npos
+            && window->RootWindow && std::string_view(window->RootWindow->Name).find("Graph: "+graphName)!=std::string_view::npos)return ImHashStr("##plot-type",0,ImHashStr(action,0,window->ID));
+    return 0;
+}
 ImGuiID PlotTypeItem(const char* action) {
-    auto* window=UiWindow("2D Graphs Toolbar");return window?ImHashStr("##plot-type",0,ImHashStr(action,0,window->ID)):0;
+    auto* window=OverlayWindow("##plot-types-overlay");return window?ImHashStr("##plot-type",0,ImHashStr(action,0,window->ID)):0;
 }
 void Register(ImGuiTestEngine* engine,Application& app) {
     GuiTests::RegisterAppearanceTest(engine, app, "PlotLab");
@@ -851,16 +864,16 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         pl::Id graph=0;for(auto id:f->session->graphs)if(id!=f->graph)graph=id;IM_CHECK_NE(graph,0u);
         const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();IM_CHECK(std::get<pl::Plot>(doc.project->object(curve).data).kind==plot::SeriesKind::Scatter);
         f->session->selected=graph;f->session->activate=graph;ctx->Yield(5);ctx->ItemClick(ObjectItem(layer,curve,"##curve","Worksheet selection"));ctx->Yield(3);
-        const auto before=doc.undo->GetUndoDepth();ctx->ItemClick(PlotTypeItem("line"));ctx->Yield(5);
+        const auto before=doc.undo->GetUndoDepth();ctx->ItemClick(PlotTypeItemOfGraph(doc.project->object(graph).name,"line"));ctx->Yield(5);
         IM_CHECK(std::get<pl::Plot>(doc.project->object(curve).data).kind==plot::SeriesKind::Line);IM_CHECK(std::get<pl::Plot>(doc.project->object(curve).data).style.marker==plot::Marker::None);IM_CHECK_EQ(doc.undo->GetUndoDepth(),before+1);
         ObjectCapture(ctx,"OBJ-05-after.png");IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(std::get<pl::Plot>(doc.project->object(curve).data).kind==plot::SeriesKind::Scatter);
     });
     add("OBJ-06_ViewPersistenceAndThemes",true,[f](ImGuiTestContext* ctx) {
         FocusGraph(ctx,*f);ctx->Yield(4);ObjectCapture(ctx,"OBJ-06-dark-before.png");auto workspace=Application::Get().GetEditorLayer().GetWindows();
-        auto* manager=UiWindow("Object Manager");auto* toolbar=UiWindow("2D Graphs Toolbar");IM_CHECK(manager && toolbar);IM_CHECK_NE(manager->DockId,0u);IM_CHECK_NE(toolbar->DockId,0u);
+        auto* manager=UiWindow("Object Manager");auto* toolbar=OverlayWindow("##plot-types-overlay");IM_CHECK(manager && toolbar);IM_CHECK_NE(manager->DockId,0u);IM_CHECK_EQ(toolbar->DockId,0u);
         const auto dock=manager->DockId;const auto size=manager->Size;
         ctx->MenuClick("//##MainMenuBar/View/Object Manager");ctx->Yield(4);IM_CHECK(!UiWindow("Object Manager"));
-        ctx->MenuClick("//##MainMenuBar/View/2D Graphs Toolbar");ctx->Yield(4);IM_CHECK(!UiWindow("2D Graphs Toolbar"));
+        ctx->MenuClick("//##MainMenuBar/View/2D Graphs Toolbar");ctx->Yield(4);IM_CHECK(!OverlayWindow("##plot-types-overlay"));
         const auto saved=workspace->CaptureLayout();IM_CHECK(workspace->LoadLayout(saved));ctx->Yield(3);
         ctx->MenuClick("//##MainMenuBar/View/Object Manager");ctx->MenuClick("//##MainMenuBar/View/2D Graphs Toolbar");ctx->Yield(5);
         manager=UiWindow("Object Manager");IM_CHECK(manager!=nullptr);IM_CHECK_EQ(manager->DockId,dock);IM_CHECK_LT(std::abs(manager->Size.x-size.x),2.f);
@@ -976,6 +989,20 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->ItemClick(button);ctx->Yield(3);
         IM_CHECK_EQ(f->session->document->project->children(f->session->document->project->root()).size(),1u);
         IM_CHECK(!f->session->sheets.empty());
+    });
+    add("OWN26_AppToolbar",false,[f](ImGuiTestContext* ctx) {
+        // OWN-26: Origin "Standard toolbar" - slim strip on the main frame, not a dock window, usable before any document window is open.
+        auto* toolbar=UiWindow("##plotlab-app-toolbar");IM_CHECK(toolbar!=nullptr);
+        const auto* main=ImGui::GetMainViewport();
+        IM_CHECK(toolbar->Flags&ImGuiWindowFlags_NoTitleBar);IM_CHECK(!toolbar->DockIsActive);
+        IM_CHECK(toolbar->Size.y<=ImGui::GetFrameHeight()+8.f);IM_CHECK(toolbar->Size.x>=main->Size.x-2.f);
+        const auto icon=[&](const char* action,const char* glyph){return ImHashStr(glyph,0,ImHashStr(action,0,toolbar->ID));};
+        for(const auto& [action,glyph]:{std::pair{"new",ICON_FA_FILE},{"new_book",ICON_FA_TABLE},{"new_graph",ICON_FA_CHART_LINE},{"import",ICON_FA_FILE_IMPORT},{"open",ICON_FA_FOLDER_OPEN},{"save",ICON_FA_FLOPPY_DISK}})
+            IM_CHECK(ctx->ItemInfo(icon(action,glyph),ImGuiTestOpFlags_NoError).ID!=0);
+        auto& p=*f->session->document->project;const auto before=p.children(p.root()).size();
+        ctx->ItemClick(icon("new_book",ICON_FA_TABLE));ctx->Yield(3);
+        IM_CHECK_EQ(p.children(p.root()).size(),before+1);
+        ctx->SetRef(toolbar->ID);ObjectCapture(ctx,"OWN-26-app-toolbar.png");
     });
     add("PL_19_SetValuesCtrlEnter",true,[f](ImGuiTestContext* ctx) {
         ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);
@@ -2530,7 +2557,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     add("OWN14_ToolsToolbarButtonsMatchMenuCommands",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
         FocusGraph(ctx,*f);ctx->Yield(4);
-        auto* tools=UiWindow("Tools");IM_CHECK(tools!=nullptr);
+        auto* tools=OverlayWindow("##tools-overlay");IM_CHECK(tools!=nullptr);
         const auto button=[&](const char* action,const char* icon){return ImHashStr(icon,0,ImHashStr(action,0,tools->ID));};
         ctx->SetRef(tools);
         ctx->ItemClick(button("reader",ICON_FA_CROSSHAIRS));ctx->Yield(4);IM_CHECK(doc.graphViews.at(layer).reader.enabled);
@@ -2547,7 +2574,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     add("OWN14_NewToolButtonsActivateToolsAndEscReturnsToPointer",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
         FocusGraph(ctx,*f);ctx->Yield(4);
-        auto* tools=UiWindow("Tools");IM_CHECK(tools!=nullptr);
+        auto* tools=OverlayWindow("##tools-overlay");IM_CHECK(tools!=nullptr);
         const auto button=[&](const char* action,const char* icon){return ImHashStr(icon,0,ImHashStr(action,0,tools->ID));};
         struct Case {const char* action;const char* icon;plot::PlotTool tool;};
         const Case cases[]={{"tool_screen",ICON_FA_LOCATION_CROSSHAIRS,plot::PlotTool::ScreenReader},{"tool_zoom",ICON_FA_MAGNIFYING_GLASS_PLUS,plot::PlotTool::Zoom},
@@ -2694,6 +2721,162 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK_EQ(p.children(layer).size(),before.size()+1);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
         const auto added=p.children(layer).back();IM_CHECK_EQ(std::get<pl::Plot>(p.object(added).data).y,extra);IM_CHECK_EQ(std::get<pl::Plot>(p.object(added).data).x,f->columns[0]);
         IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(p.children(layer)==before);IM_CHECK(doc.undo->Redo());ctx->Yield(3);IM_CHECK_EQ(p.children(layer).size(),before.size()+1);
+    });
+    add("OWN28_ToolsAndPlotTypesAreOverlayStripsOnTheGraph",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(5);auto& editor=f->session->plotEditors[layer];
+        IM_CHECK(editor.legendCanvas.has_value());const auto page=*editor.legendCanvas;
+        auto* tools=OverlayWindow("##tools-overlay");auto* types=OverlayWindow("##plot-types-overlay");
+        IM_CHECK(tools!=nullptr);IM_CHECK(types!=nullptr);
+        // Neither palette is a dock / floating window any more: no title bar, no layout column.
+        for(auto* window:GImGui->Windows)if(window->Active && !(window->Flags&ImGuiWindowFlags_ChildWindow)) {
+            const std::string_view name=window->Name;
+            IM_CHECK(!name.starts_with("Tools") && name.find("Graphs Toolbar")==std::string_view::npos);
+        }
+        IM_CHECK_EQ(tools->DockId,0u);IM_CHECK_EQ(types->DockId,0u);IM_CHECK(tools->ParentWindow!=nullptr);
+        // Both strips sit on the page rectangle of the graph, slim: the tools strip is a narrow column, the plot-type strip a bottom row.
+        IM_CHECK_GE(tools->Pos.x,page[0]);IM_CHECK_GE(tools->Pos.y,page[1]);
+        IM_CHECK_LE(tools->Pos.x+tools->Size.x,page[2]);IM_CHECK_LE(tools->Pos.y+tools->Size.y,page[3]);
+        IM_CHECK_LT(tools->Size.x,(page[2]-page[0])*.12f);
+        IM_CHECK_GE(types->Pos.y,page[1]);IM_CHECK_LE(types->Pos.y+types->Size.y,page[3]+1.f);IM_CHECK_GT(types->Pos.y,(page[1]+page[3])*.5f);
+        // The page keeps the whole graph area (no column was carved out for the palettes).
+        IM_CHECK_LT(std::abs(page[0]-tools->ParentWindow->InnerRect.Min.x),16.f);
+        // Buttons still run the shared commands; the View menu entry (keyboard reachable) hides and restores the strip.
+        ctx->SetRef(tools);ctx->ItemClick(ImHashStr(ICON_FA_LOCATION_CROSSHAIRS,0,ImHashStr("tool_screen",0,tools->ID)));ctx->Yield(3);
+        IM_CHECK(doc.graphViews.at(layer).reader.tool==plot::PlotTool::ScreenReader);
+        ctx->SetRef("");ObjectCapture(ctx,"OWN-28-tools-overlay-after.png");
+        ctx->SetRef(OverlayWindow("##tools-overlay"));ctx->ItemClick(ImHashStr(ICON_FA_ARROW_POINTER,0,ImHashStr("reader_end",0,OverlayWindow("##tools-overlay")->ID)));ctx->Yield(3);
+        IM_CHECK(doc.graphViews.at(layer).reader.tool==plot::PlotTool::Pointer);
+        ctx->SetRef("");ctx->MenuClick("//##MainMenuBar/View/Tools");ctx->Yield(4);IM_CHECK(OverlayWindow("##tools-overlay")==nullptr);
+        ctx->MenuClick("//##MainMenuBar/View/Tools");ctx->Yield(4);IM_CHECK(OverlayWindow("##tools-overlay")!=nullptr);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("OWN29_InPlaceTextEditorHasNoBackgroundBox",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        auto object=p.object(layer);std::get<pl::Layer>(object.data).spec.annotations={{.1,.8,"Fit parameters",true}};
+        doc.Execute(p.change("Annotation fixture",{std::move(object)}));FocusGraph(ctx,*f);ctx->Yield(6);
+        auto& editor=f->session->plotEditors[layer];const plot::InlineTextTarget* target=nullptr;
+        for(const auto& candidate:editor.inlineTargets)if(candidate.annotation)target=&candidate;
+        IM_CHECK(target!=nullptr);const auto text=target->rect;const float fontPx=target->fontPx;
+        ObjectCapture(ctx,"OWN-29-before-edit.png");
+        ctx->MouseMoveToPos({text[0]+4,text[1]+4});ctx->Yield(2);ctx->MouseDoubleClick(0);ctx->Yield(4);
+        IM_CHECK(editor.inlineEdit.has_value());
+        const auto field=Item(ctx,"##inline-text");IM_CHECK_NE(field,0u);
+        const auto info=ctx->ItemInfo(field);IM_CHECK_NE(info.ID,0u);
+        // In place: the field starts exactly where the text is painted and is as tall as the text itself (no frame padding), in the text's own size.
+        IM_CHECK_LT(std::abs(info.RectFull.Min.x-text[0]),2.f);IM_CHECK_LT(std::abs(info.RectFull.Min.y-text[1]),2.f);
+        IM_CHECK_LT(std::abs(info.RectFull.GetHeight()-fontPx),1.5f);
+        // No filled box: no vertex of the hosting window paints any frame-background colour inside the field.
+        ImGuiWindow* host=info.Window;IM_CHECK(host!=nullptr);
+        const ImU32 frames[]={ImGui::GetColorU32(ImGuiCol_FrameBg),ImGui::GetColorU32(ImGuiCol_FrameBgHovered),ImGui::GetColorU32(ImGuiCol_FrameBgActive)};
+        int filled=0;
+        for(const auto& v:host->DrawList->VtxBuffer)
+            if(info.RectFull.Contains(v.pos))for(const auto colour:frames)if(v.col==colour)++filled;
+        IM_CHECK_EQ(filled,0);
+        ObjectCapture(ctx,"OWN-29-editing.png");
+        ctx->KeyCharsReplace("Edited in place");ctx->KeyPress(ImGuiKey_Enter);ctx->Yield(5);
+        IM_CHECK_EQ(std::get<pl::Layer>(p.object(layer).data).spec.annotations.front().text,std::string("Edited in place"));
+    });
+    add("OWN30_PlotAbsorbsCurvesColumnResizeWithFixedMargins",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(5);auto& editor=f->session->plotEditors[layer];
+        auto& view=f->session->views[layer];view.curvesColumn=true;
+        struct Rects {std::array<float,4> plot,page;};
+        const auto measure=[&](float curves)->Rects {
+            view.curvesWidth=curves;ctx->Yield(6);
+            IM_CHECK_RETV(editor.dataRect.has_value() && editor.legendCanvas.has_value(),(Rects{}));
+            return {*editor.dataRect,*editor.legendCanvas};
+        };
+        const auto wide=measure(300),narrow=measure(200),widest=measure(400);
+        ObjectCapture(ctx,"OWN-30-margins-after.png");
+        const auto width=[](const std::array<float,4>& r){return r[2]-r[0];};
+        // Shrinking the column by 100 px grows the page and the plot by exactly 100 px; growing it by 100 px takes exactly 100 px back.
+        IM_CHECK_LT(std::abs((width(narrow.plot)-width(wide.plot))-100.f),1.5f);
+        IM_CHECK_LT(std::abs((width(widest.plot)-width(wide.plot))+100.f),1.5f);
+        IM_CHECK_LT(std::abs((width(narrow.page)-width(wide.page))-100.f),1.5f);
+        // Margins stay constant in pixels on all four sides...
+        for(const auto& other:{narrow,widest}) {
+            IM_CHECK_LT(std::abs((other.plot[0]-other.page[0])-(wide.plot[0]-wide.page[0])),1.f);
+            IM_CHECK_LT(std::abs((other.page[2]-other.plot[2])-(wide.page[2]-wide.plot[2])),1.f);
+            IM_CHECK_LT(std::abs((other.plot[1]-other.page[1])-(wide.plot[1]-wide.page[1])),1.f);
+            IM_CHECK_LT(std::abs((other.page[3]-other.plot[3])-(wide.page[3]-wide.plot[3])),1.f);
+        }
+        // ...and are small: the plot fills most of the page (the old fractional frame plus aspect letterbox left far more empty).
+        IM_CHECK_GT(width(wide.plot)/width(wide.page),.7f);
+        IM_CHECK_GT((wide.plot[3]-wide.plot[1])/(wide.page[3]-wide.page[1]),.7f);
+    });
+    add("OWN31_DrawnObjectsSelectResizeEditAnchorAndPersist",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
+        const auto notes=[&]()->const std::vector<plot::Annotation>&{return std::get<pl::Layer>(p.object(layer).data).spec.annotations;};
+        const auto before=notes().size();const auto index=before;
+        doc.SetTool(layer,plot::PlotTool::Arrow);ctx->Yield(4);IM_CHECK(editor.dataRect.has_value());
+        const auto r=*editor.dataRect;const ImVec2 centre{(r[0]+r[2])*.5f,(r[1]+r[3])*.5f};
+        const ImVec2 start{centre.x-80,centre.y+40},end{centre.x+80,centre.y-40};
+        ctx->MouseMoveToPos(start);ctx->Yield(2);ctx->MouseDown(0);ctx->MouseMoveToPos(end);ctx->Yield(2);ctx->MouseUp(0);ctx->Yield(4);
+        IM_CHECK_EQ(notes().size(),before+1);IM_CHECK(notes().back().kind==plot::Annotation::Kind::Arrow);
+        doc.EndReader();ctx->Yield(4);
+        // Select by clicking the line: handles appear on both endpoints.
+        ctx->MouseMoveToPos(centre);ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(3);
+        IM_CHECK(editor.shapeSelected.has_value());IM_CHECK_EQ(*editor.shapeSelected,index);
+        ObjectCapture(ctx,"OWN-31-selected-handles.png");
+        // Dragging the end handle moves only that endpoint, as one undoable edit.
+        const auto original=notes()[index];auto depth=doc.undo->GetUndoDepth();
+        ctx->MouseMoveToPos(end);ctx->Yield(2);ctx->MouseDown(0);ctx->MouseMoveToPos({end.x-50,end.y+30});ctx->Yield(2);ctx->MouseUp(0);ctx->Yield(4);
+        IM_CHECK_EQ(notes()[index].x,original.x);IM_CHECK_EQ(notes()[index].y,original.y);
+        IM_CHECK(notes()[index].x2!=original.x2 && notes()[index].y2!=original.y2);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK_EQ(notes()[index].x2,original.x2);IM_CHECK(doc.undo->Redo());ctx->Yield(3);
+        // Double click on an endpoint opens the properties; every property is its own undoable edit.
+        ctx->MouseMoveToPos(start);ctx->Yield(2);ctx->MouseDoubleClick(0);ctx->Yield(4);
+        const auto propertiesOpen=[&] {for(auto* w:GImGui->Windows)if(w->Active && (w->Flags&ImGuiWindowFlags_Popup))return true;return false;};
+        IM_CHECK(propertiesOpen());ObjectCapture(ctx,"OWN-31-properties.png");
+        depth=doc.undo->GetUndoDepth();
+        ctx->ItemInputValue(Item(ctx,"###Width (pt)"),3.f);ctx->Yield(3);IM_CHECK_LT(std::abs(notes()[index].widthPt-3.f),1e-4f);
+        Choose(ctx,Item(ctx,"###Head"),"Filled");ctx->Yield(3);IM_CHECK(notes()[index].head==plot::Annotation::Head::Filled);
+        Choose(ctx,Item(ctx,"###Anchored to"),"Page");ctx->Yield(3);
+        IM_CHECK(notes()[index].pageRelative);
+        const auto& canvas=*editor.legendCanvas;
+        IM_CHECK_LT(std::abs(notes()[index].x-(start.x-canvas[0])/(canvas[2]-canvas[0])),.01);          // anchoring changed, the object did not move
+        IM_CHECK_LT(std::abs(notes()[index].y-(canvas[3]-start.y)/(canvas[3]-canvas[1])),.01);
+        IM_CHECK_GE(doc.undo->GetUndoDepth(),depth+3);
+        // Persisted in the project and shared with the export path (WYSIWYG): same annotation in the saved project and in the graph snapshot.
+        const auto file=std::filesystem::absolute("own31-objects.plotlab");doc.Save(file);const auto saved=pl::Project::load(file);std::filesystem::remove(file);
+        const auto& reloaded=std::get<pl::Layer>(saved.object(layer).data).spec.annotations[index];
+        IM_CHECK(reloaded==notes()[index]);IM_CHECK(reloaded.head==plot::Annotation::Head::Filled);IM_CHECK(reloaded.pageRelative);
+        const auto snapshot=doc.SnapshotGraph(f->graph);IM_CHECK(snapshot!=nullptr);IM_CHECK(snapshot->annotations[index]==notes()[index]);
+        // Delete from the properties popup, then undo.
+        const auto count=notes().size();ctx->ItemClick(Item(ctx,"Delete"));ctx->Yield(4);
+        IM_CHECK_EQ(notes().size(),count-1);GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+Z","edit.undo");ctx->Yield(3);IM_CHECK_EQ(notes().size(),count);
+        // F2 reopens the properties of the selected object instead of Plot Details.
+        ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);
+        editor.shapeSelected=index;FocusGraph(ctx,*f);ctx->Yield(3);ctx->KeyPress(ImGuiKey_F2);ctx->Yield(4);IM_CHECK(propertiesOpen());IM_CHECK(!editor.details);
+        ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);
+    });
+    add("OWN21_PythonColumnFormulaReferencingAFormulaColumnCommitsAndClearsStale",true,[f](ImGuiTestContext* ctx) {
+        // 2026-12-07 remark 21 (laptop screenshot): A = np.arange(..) formula, C635 = np.sin(A) filled, then C643 = np.cos(A) previewed correctly but
+        // stayed Dirty ("previous values retained"), the column empty and the graph stale. Same chain here: formula column -> formula column -> new column.
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        const auto numbers=[&](pl::Id column)->std::vector<double> {return std::get<std::vector<double>>(std::get<pl::Column>(p.object(column).data).values());};
+        const auto setFormula=[&](pl::Id column,const char* source) {
+            ctx->SetRef("");FocusSheet(ctx,*f);WorkspaceTestAccess::Select(*f->panel,f->sheet,column);ctx->Yield(2);
+            ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);Choose(ctx,"###Language","Python");
+            FormulaText(ctx,source);ctx->Yield(3);ctx->ItemClick("OK");ctx->SetRef("");ctx->Yield(3);
+        };
+        const auto waitClean=[&](pl::Id column) {
+            for(int frame=0;frame<900 && !(p.recomputeInfo(column).state==pl::RecomputeState::Clean && !p.recomputeInfo(column).stale && !numbers(column).empty() && numbers(column).front()==numbers(column).front());++frame)ctx->Yield();
+        };
+        setFormula(f->columns[0],"np.arange(4)*0.01");waitClean(f->columns[0]);
+        IM_CHECK_LT(std::abs(numbers(f->columns[0])[3]-0.03),1e-12);
+        setFormula(f->columns[1],"np.sin(X)");waitClean(f->columns[1]);
+        IM_CHECK_LT(std::abs(numbers(f->columns[1])[3]-std::sin(0.03)),1e-12);
+        doc.WorksheetCommand(pl::WorksheetInsert{f->sheet,1,false,f->columns[1]});ctx->Yield(3);
+        const auto third=p.children(f->sheet).back();IM_CHECK(third!=f->columns[1]);
+        setFormula(third,"np.cos(X)");waitClean(third);
+        const auto& info=p.recomputeInfo(third);
+        IM_CHECK_EQ(numbers(third).size(),4u);IM_CHECK_LT(std::abs(numbers(third)[3]-std::cos(0.03)),1e-12);
+        IM_CHECK(info.state==pl::RecomputeState::Clean);IM_CHECK(!info.stale);
+        FocusGraph(ctx,*f);ctx->Yield(3);
+        for(auto column:p.children(f->sheet))IM_CHECK(!p.recomputeInfo(column).stale);
     });
     add("GAD-04_InterpolationMethodSelector",true,[f](ImGuiTestContext* ctx) {
         auto& workflow=f->session->document->Workflow();pl::AnalysisRecipe recipe;recipe.id="GAD-04";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::Interpolate;
