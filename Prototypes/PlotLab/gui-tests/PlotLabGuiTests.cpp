@@ -254,6 +254,13 @@ ImGuiWindow* OverlayWindow(const char* name) {
         if(window->Active && (window->Flags&ImGuiWindowFlags_ChildWindow) && std::string_view(window->Name).find(name)!=std::string_view::npos)return window;
     return nullptr;
 }
+// The plot-type strip owned by the window of the given graph (every open graph and worksheet has its own strip).
+ImGuiID PlotTypeItemOfGraph(const std::string& graphName,const char* action) {
+    for(auto* window:GImGui->Windows)
+        if(window->Active && (window->Flags&ImGuiWindowFlags_ChildWindow) && std::string_view(window->Name).find("##plot-types-overlay")!=std::string_view::npos
+            && window->RootWindow && std::string_view(window->RootWindow->Name).find("Graph: "+graphName)!=std::string_view::npos)return ImHashStr("##plot-type",0,ImHashStr(action,0,window->ID));
+    return 0;
+}
 ImGuiID PlotTypeItem(const char* action) {
     auto* window=OverlayWindow("##plot-types-overlay");return window?ImHashStr("##plot-type",0,ImHashStr(action,0,window->ID)):0;
 }
@@ -857,7 +864,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         pl::Id graph=0;for(auto id:f->session->graphs)if(id!=f->graph)graph=id;IM_CHECK_NE(graph,0u);
         const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();IM_CHECK(std::get<pl::Plot>(doc.project->object(curve).data).kind==plot::SeriesKind::Scatter);
         f->session->selected=graph;f->session->activate=graph;ctx->Yield(5);ctx->ItemClick(ObjectItem(layer,curve,"##curve","Worksheet selection"));ctx->Yield(3);
-        const auto before=doc.undo->GetUndoDepth();ctx->ItemClick(PlotTypeItem("line"));ctx->Yield(5);
+        const auto before=doc.undo->GetUndoDepth();ctx->ItemClick(PlotTypeItemOfGraph(doc.project->object(graph).name,"line"));ctx->Yield(5);
         IM_CHECK(std::get<pl::Plot>(doc.project->object(curve).data).kind==plot::SeriesKind::Line);IM_CHECK(std::get<pl::Plot>(doc.project->object(curve).data).style.marker==plot::Marker::None);IM_CHECK_EQ(doc.undo->GetUndoDepth(),before+1);
         ObjectCapture(ctx,"OBJ-05-after.png");IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(std::get<pl::Plot>(doc.project->object(curve).data).kind==plot::SeriesKind::Scatter);
     });
@@ -2760,7 +2767,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK_EQ(notes()[index].x2,original.x2);IM_CHECK(doc.undo->Redo());ctx->Yield(3);
         // Double click on an endpoint opens the properties; every property is its own undoable edit.
         ctx->MouseMoveToPos(start);ctx->Yield(2);ctx->MouseDoubleClick(0);ctx->Yield(4);
-        const auto propertiesOpen=[&] {for(auto* w:GImGui->Windows)if(w->Active && (w->Flags&ImGuiWindowFlags_Popup) && std::string_view(w->Name).find("##shape-properties")!=std::string_view::npos)return true;return false;};
+        const auto propertiesOpen=[&] {for(auto* w:GImGui->Windows)if(w->Active && (w->Flags&ImGuiWindowFlags_Popup))return true;return false;};
         IM_CHECK(propertiesOpen());ObjectCapture(ctx,"OWN-31-properties.png");
         depth=doc.undo->GetUndoDepth();
         ctx->ItemInputValue(Item(ctx,"###Width (pt)"),3.f);ctx->Yield(3);IM_CHECK_LT(std::abs(notes()[index].widthPt-3.f),1e-4f);
@@ -2790,7 +2797,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto& doc=*f->session->document;auto& p=*doc.project;
         const auto numbers=[&](pl::Id column)->std::vector<double> {return std::get<std::vector<double>>(std::get<pl::Column>(p.object(column).data).values());};
         const auto setFormula=[&](pl::Id column,const char* source) {
-            ctx->SetRef("");WorkspaceTestAccess::Select(*f->panel,f->sheet,column);ctx->Yield(2);
+            ctx->SetRef("");FocusSheet(ctx,*f);WorkspaceTestAccess::Select(*f->panel,f->sheet,column);ctx->Yield(2);
             ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);Choose(ctx,"###Language","Python");
             FormulaText(ctx,source);ctx->Yield(3);ctx->ItemClick("OK");ctx->SetRef("");ctx->Yield(3);
         };

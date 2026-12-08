@@ -671,7 +671,8 @@ namespace SST::Prototypes::PlotLab
     void WorkspacePanel::PlotTypeStrip(pl::Id owner,ImVec2 origin,ImVec2 size) {
         if(!plotToolbarOpen)return;
         const auto saved=ImGui::GetCursorScreenPos();
-        ImGui::SetCursorScreenPos({origin.x+4,origin.y+size.y-plotStripHeight-4});
+        const float bottom=std::min(origin.y+size.y,ImGui::GetCurrentWindow()->ClipRect.Max.y); // A window partly outside the screen keeps its strip on screen.
+        ImGui::SetCursorScreenPos({origin.x+4,bottom-plotStripHeight-4});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(3,3));ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding,4);
         auto background=ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);background.w=.88f;ImGui::PushStyleColor(ImGuiCol_ChildBg,background);
         if(ImGui::BeginChild("##plot-types-overlay",{std::max(40.f,size.x-8),0},ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_Borders|ImGuiChildFlags_AlwaysUseWindowPadding,
