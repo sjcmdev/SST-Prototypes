@@ -35,6 +35,8 @@ struct GpuParamLayout
     const double* point_sigma = nullptr;
 };
 
+enum class JfmRecovery : int { SingleStart = 0, Local2V1 = 1, HybridV1 = 2 };
+
 struct GpuNmConfig
 {
     double alpha = 1.0;
@@ -43,6 +45,7 @@ struct GpuNmConfig
     double sigma_shrink = 0.5;
     double degenerate_tol = 1e-12;
     int max_iter = 5000;
+    JfmRecovery recovery = JfmRecovery::HybridV1;
     double reduced_chi2_tol = 1.0;
     bool sa_enabled = false;
     double sa_T_initial = 0.0;
@@ -64,6 +67,7 @@ struct GpuMcResult
     int lm_status = -1;
     int lm_fallback = 0;
     int flat_directions = 0;
+    int restartCount = 0;
     double objective_chi2 = 0;
     int linear_points = 0;
     int log_points = 0;

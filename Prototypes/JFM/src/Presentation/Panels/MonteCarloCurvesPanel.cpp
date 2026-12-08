@@ -242,12 +242,20 @@ namespace SST::Prototypes::JFM
             if (convergencePercent < 50.0) ImGui::PopStyleColor();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Solver convergence is separate from accepted finite samples. Below 50%%: review the stop reasons and fit method.");
 			std::map<std::string, int> reasons;
-            int fallback = 0, flat = 0;
-            for (const auto &s : result->samples) { ++reasons[s.stopReason]; fallback += s.fitMethod == "LM→NM"; flat += s.flatDirections; }
+            int fallback = 0, flat = 0, recovered = 0;
+            for (const auto &s : result->samples) {
+                ++reasons[s.stopReason]; fallback += s.fitMethod == "LM→NM"; flat += s.flatDirections;
+                recovered += s.restartCount>0 && (s.stopReason=="converged" || s.stopReason=="flat_direction");
+            }
+            ImGui::Text("Recovery: %d/%zu (%.2f%%)",recovered,result->samples.size(),100.*recovered/std::max(std::size_t{1},result->samples.size()));
             ImGui::Text("LM fallback: %d | Flat directions: %d", fallback, flat);
             for (const auto &[reason, count] : reasons) ImGui::Text("%s: %d", reason.c_str(), count);
             if (options.singleIteration) {
                 const auto &s = result->samples[std::min(static_cast<std::size_t>(std::max(0,options.iteration)),result->samples.size()-1)];
+                if(s.restartCount) {
+                    if(s.stopReason=="converged" || s.stopReason=="flat_direction") ImGui::Text("Recovered after %d restarts",s.restartCount);
+                    else ImGui::TextUnformatted("Restart budget exhausted");
+                }
                 ImGui::Text("Method: %s | Stop: %s", s.fitMethod.c_str(), s.stopReason.c_str());
             }
             const std::size_t pointCount = result->voltage.size();

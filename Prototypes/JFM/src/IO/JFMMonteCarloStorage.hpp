@@ -11,5 +11,6 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
     const std::function<void()>& checkpoint = {});
 Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file);
 Result<JFMMonteCarloResult> ReadJFMMonteCarloTsv(const Path& directory);
+Result<void> ExportJFMUncertaintyTsv(const Path& file, const JFMMonteCarloResult& result);
 Result<void> ExportJFMMonteCarloTsv(const Path& directory, const JFMMonteCarloResult& result, double noisePercent, const std::function<void()>& checkpoint = {});
 }

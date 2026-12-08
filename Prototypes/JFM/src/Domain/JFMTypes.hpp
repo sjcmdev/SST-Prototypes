@@ -2,6 +2,7 @@
 
 #include "Core/Utils/Memory.hpp"
 #include "Domain/JFMFitSettings.hpp"
+#include "Domain/JFMRuntimeTypes.hpp"
 #include "Core/Utils/Path.hpp"
 
 #include <sst/ui/Plot/Model.hpp>
@@ -17,7 +18,7 @@
 
 namespace SST::Prototypes::JFM
 {
-	inline constexpr int JFMProjectSchemaVersion = 6;
+	inline constexpr int JFMProjectSchemaVersion = 7;
 	using ProjectHandle = std::uint64_t;
 	inline constexpr ProjectHandle InvalidProjectHandle = 0;
 	using JFMOperationId = std::uint64_t;
@@ -179,8 +180,10 @@ namespace SST::Prototypes::JFM
         bool accepted = false;
         bool flatDirections = false;
         std::string fitMethod = "NM";
+        std::string recoveryStrategy = "single_start";
         std::string stopReason = "unknown";
         int lmStatus = -1;
+        int restartCount = 0;
 		std::string backend = "cpu";
 		std::vector<std::string> warnings;
 	};
@@ -225,9 +228,23 @@ namespace SST::Prototypes::JFM
         bool flatDirections = false;
         bool usedGpu = false;
         int lmStatus = -1;
+        int restartCount = 0;
         double objectiveChiSquared = 0.0;
         int linearPoints = 0;
         int logPoints = 0;
+    };
+
+    enum class JFMUncertaintyQuality { Ok, Boundary, Multimodal, Weak };
+
+    struct JFMParameterUncertainty
+    {
+        std::size_t sampleCount = 0, finiteCount = 0;
+        std::size_t lowerBoundCount = 0, upperBoundCount = 0, nonStationaryCount = 0;
+        JFMUncertaintyQuality quality = JFMUncertaintyQuality::Weak;
+        bool conductance = false; // Rsh/Rsh2 summaries use G=1/R, with physical lower bound zero.
+        double mean = 0.0, standardDeviation = 0.0;
+        std::array<double, 5> quantiles{}; // Empirical p2.5, p16, p50, p84, p97.5; not calibrated CI.
+        std::optional<double> resistanceLowerLimit; // 1 / G(p97.5), an empirical one-sided spread limit.
     };
 
     struct JFMMonteCarloResult
@@ -236,6 +253,9 @@ namespace SST::Prototypes::JFM
 		int freeParameterCount = 0;
 		bool confidenceAvailable = true;
 		std::vector<JFMMonteCarloSample> samples;
+        std::vector<double> parameterLowerBounds, parameterUpperBounds;
+        std::vector<bool> parameterFree;
+        std::vector<JFMParameterUncertainty> uncertainty;
 		std::vector<double> voltage;
 		std::vector<double> idealCurrent;
         std::vector<double> currentSigma;
@@ -246,6 +266,7 @@ namespace SST::Prototypes::JFM
 		std::optional<std::uint64_t> firstSampleId; // Present only in campaign chunk schema jfm.mc.3.
 		int noiseRecipeVersion = 2; // HDF5 without a version uses the historical v1 recipe.
 		std::vector<double> noiseAmplitude;
+        std::string currentUnit; // Runtime metadata comes from the objective/project manifest, not numeric HDF5 datasets.
 	};
 
 	struct JFMMonteCarloBundleRecord
@@ -548,6 +569,9 @@ namespace SST::Prototypes::JFM
         std::vector<JFMRecordedImport> importHistory;
         std::vector<Ref<const JFMCampaign>> campaigns;
         std::vector<Ref<const JFMRunRecord>> analysisRuns;
+        std::vector<JFMRuntimeModel> runtimeModels;
+        std::vector<JFMRuntimeRun> runtimeRuns;
+        std::optional<JFMModelDraft> runtimeDraft;
 	};
 
 	struct JFMProjectBundleSnapshot

@@ -1,3 +1,4 @@
+#include "IO/JFMRuntimeProject.hpp"
 #include "Core/dspch.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMCampaignJobs.hpp"
@@ -153,6 +154,8 @@ namespace SST::Prototypes::JFM
                 info.monteCarlo->sampleSaveStatus="saved"; info.monteCarlo->sampleSaveError.clear();
             }
         }
+        auto runtime=SaveJFMRuntimeFiles(m_Snapshot,m_Path.parent_path(),Path(m_Path.filename().Utf8()+".jfm-data"));
+        if(!runtime)throw std::runtime_error(runtime.Error().technicalDetails);
         auto campaigns=SaveJFMCampaignFiles(m_Snapshot,m_Path.parent_path(),Path(m_Path.filename().Utf8()+".jfm-data"));
         if(!campaigns) {
             if(m_EventBus)m_EventBus->Queue(ProjectSaveFailed{m_Path,campaigns.Error().technicalDetails,m_Project,m_Operation});
@@ -223,6 +226,8 @@ namespace SST::Prototypes::JFM
 			return;
 		}
 
+        auto runtime=LoadJFMRuntimeFiles(*project,m_Path.parent_path());
+        if(!runtime)throw std::runtime_error(runtime.Error().technicalDetails);
         auto campaigns=LoadJFMCampaignFiles(*project,m_Path.parent_path());
         if(!campaigns)throw std::runtime_error(campaigns.Error().technicalDetails);
 		context.SetProgress(2.0f, 2.0f);
@@ -235,7 +240,7 @@ namespace SST::Prototypes::JFM
             const bool binary=FileSystem::Exists(file.Native());
             if (binary || FileSystem::Exists((directory/Path("parameters.tsv")).Native())) {
                 auto loaded=binary ? ReadJFMMonteCarloHdf5(file) : ReadJFMMonteCarloTsv(directory);
-                if (loaded) { samples.push_back({info.id,CreateRef<const JFMMonteCarloResult>(std::move(*loaded))}); info.monteCarlo->sampleSaveStatus="saved"; }
+                if (loaded) { loaded->currentUnit=info.monteCarlo->objective.currentUnit; samples.push_back({info.id,CreateRef<const JFMMonteCarloResult>(std::move(*loaded))}); info.monteCarlo->sampleSaveStatus="saved"; }
                 else { info.monteCarlo->sampleSaveStatus="failed"; info.monteCarlo->sampleSaveError=loaded.Error().technicalDetails; }
                 info.monteCarlo->outputPath=directory;
             } else if (info.monteCarlo->sampleSaveStatus=="saved" || info.monteCarlo->sampleSaveStatus=="pending") {
@@ -529,13 +534,14 @@ void JFMRefreshJob::Execute(JobContext& context) {
                 auto settings=info.lastFitSettings.value_or(JFMFitMonteCarloSettings{});
                 if (!info.lastFitSettings && info.fit) {
                     settings.fitMethod=info.fit->fitMethod=="NM"?"nm":"lm";
+                    settings.recoveryStrategy=info.fit->recoveryStrategy;
                     settings.objectiveMode=info.fit->objective.mode;
                     settings.sigmaAbsolute=info.fit->objective.sigmaAbsolute;
                     settings.objectiveSwitchK=info.fit->objective.switchK;
                     settings.monteCarloNoisePercent=info.fit->objective.sigmaRelative*100;
                     settings.preferGpu=info.fit->backend!="cpu";
                 }
-                auto computed=RunJFMSimplexFit(record,settings,info.lastFitUsedTunedStart);
+                auto computed=RunJFMSimplexFit(record,settings,info.lastFitUsedTunedStart,&context);
                 if (!computed) throw std::runtime_error(computed.Error().technicalDetails);
                 record.info.fit=std::move(computed->state);
                 fitCurve=CreateRef<const JFMFitCurve>(std::move(computed->curve));

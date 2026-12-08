@@ -72,6 +72,7 @@ namespace SST::Prototypes::JFM
     NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(JFMMonteCarloScatterPlotOptions, xParameter, yParameter, autoFit, zoomOut,
         hasAxisLimits, xMinimum, xMaximum, yMinimum, yMaximum, marker, showSigmaClasses, showSigmaEllipses, sigmaColors)
 
+    void RenderJFMUncertainty(const JFMMonteCarloResult& result, const JFMCharacteristicInfo* characteristic = nullptr);
 	[[nodiscard]] bool RenderJFMCovariancePlot(
 		const JFMMonteCarloResult &result,
 		JFMMonteCarloScatterPlotOptions &options,

@@ -243,6 +243,9 @@ namespace SST::Prototypes::JFM
 			const auto sampleParameter = [&](std::optional<std::size_t> index) -> std::optional<double> {
 				if (!index || *index >= sample.parameters.size() || !std::isfinite(sample.parameters[*index]))
 					return std::nullopt;
+                if(!result.uncertainty.empty() && (*index>=result.uncertainty.size()
+                    || result.uncertainty[*index].quality!=JFMUncertaintyQuality::Ok
+                    || result.uncertainty[*index].resistanceLowerLimit))return std::nullopt;
 				return sample.parameters[*index];
 			};
 			const auto a = sampleParameter(aIndex);

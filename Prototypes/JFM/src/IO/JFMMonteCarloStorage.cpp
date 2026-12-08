@@ -6,6 +6,7 @@
 #include <iomanip>
 #include "Core/IO/TextFileIO.hpp"
 #include "Analysis/JFMFitEngine.hpp"
+#include "Analysis/JFMMonteCarloStatistics.hpp"
 #include "Core/JobSystem/JobSystemTypes.hpp"
 #include <limits>
 
@@ -45,7 +46,7 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
         }
         for (std::size_t i=0; i<parameters; ++i) attributes["parameter_"+std::to_string(i)] = result.parameterNames[i];
         std::vector<double> values;
-        std::vector<std::int64_t> ids, diagnostics;
+        std::vector<std::int64_t> ids, diagnostics, restarts;
         values.reserve(result.samples.size()*(parameters+SampleFields));
         std::map<std::string, int> reasons, methods;
         auto dictionary = [&](const std::string& value, std::map<std::string,int>& entries, const char* prefix) {
@@ -56,6 +57,7 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
         for (std::size_t id=0; id<result.samples.size(); ++id) {
             if (checkpoint && id%256 == 0) checkpoint();
             const auto& s=result.samples[id];
+            restarts.push_back(s.restartCount);
             if (s.parameters.size()!=parameters) throw std::runtime_error("Inconsistent MC parameter count.");
             values.insert(values.end(),s.parameters.begin(),s.parameters.end());
             values.insert(values.end(), {static_cast<double>(result.firstSampleId.value_or(0)+id), s.chiSquared, s.reducedChiSquared, static_cast<double>(s.iterations),
@@ -68,7 +70,17 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
                     reasons.at(s.stopReason),methods.at(s.fitMethod),s.flatDirections,s.lmStatus,s.linearPoints,s.logPoints,s.usedGpu});
             }
         }
+        attributes["has_restart_count"]="1";
         std::vector<sst::hdf5::Dataset> datasets;
+        std::vector<double> bounds;
+        if(!result.parameterLowerBounds.empty()) {
+            if(result.parameterLowerBounds.size()!=parameters || result.parameterUpperBounds.size()!=parameters || result.parameterFree.size()!=parameters)
+                throw std::runtime_error("Invalid MC parameter bounds dimensions.");
+            for(std::size_t j=0;j<parameters;++j)bounds.insert(bounds.end(),{result.parameterLowerBounds[j],result.parameterUpperBounds[j],double(result.parameterFree[j])});
+            datasets.push_back({"/parameter_bounds",{parameters,3},bounds,"parameter units; free mask",{},{},0});
+            attributes["has_parameter_bounds"]="1";
+        }
+        datasets.push_back({"/restart_count",{restarts.size()},{},"attempted restarts",{},{},0,restarts});
         datasets.push_back({"/samples", {result.samples.size(),parameters+SampleFields}, values, "per parameter; fit input units", {}, {}, 0});
         if(result.firstSampleId) {
             datasets.push_back({"/sample_ids",{ids.size()},{},"global sample ID",{},{},0,ids});
@@ -129,6 +141,21 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
                 throw std::runtime_error("Invalid campaign integer dataset dimensions.");
             ids=std::move(idData.values);diagnostics=std::move(statusData.values);
         }
+        std::vector<std::int64_t> restarts(table.shape[0],0);
+        if (a.contains("has_restart_count") && a.at("has_restart_count")=="1") {
+            auto data=sst::hdf5::readIntegers(file.Native(),"/restart_count");
+            if(data.shape!=sst::hdf5::Shape{table.shape[0]}) throw std::runtime_error("Invalid restart dataset dimensions.");
+            restarts=std::move(data.values);
+        }
+        if(a.contains("has_parameter_bounds") && a.at("has_parameter_bounds")=="1") {
+            auto bounds=sst::hdf5::read(file.Native(),"/parameter_bounds");
+            if(bounds.shape!=sst::hdf5::Shape{parameters,3})throw std::runtime_error("Invalid MC bounds dimensions.");
+            for(std::size_t j=0;j<parameters;++j) {
+                const double lo=bounds.values[j*3],hi=bounds.values[j*3+1],free=bounds.values[j*3+2];
+                if(!std::isfinite(lo) || !std::isfinite(hi) || !(lo<hi) || (free!=0 && free!=1))throw std::runtime_error("Invalid MC bounds.");
+                result.parameterLowerBounds.push_back(lo);result.parameterUpperBounds.push_back(hi);result.parameterFree.push_back(free!=0);
+            }
+        }
         result.samples.reserve(table.shape[0]);
         for (std::size_t id=0;id<table.shape[0];++id) {
             const auto begin=table.values.begin()+id*(parameters+SampleFields);
@@ -141,6 +168,8 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
                     if(diagnostics[id*11+column++]!=Integer(v[field]))throw std::runtime_error("Campaign diagnostics differ from sample table.");
             }
             JFMMonteCarloSample s;
+            if(restarts[id]<0 || restarts[id]>6) throw std::runtime_error("Invalid restart count.");
+            s.restartCount=static_cast<int>(restarts[id]);
             s.parameters.assign(begin,begin+parameters); s.chiSquared=v[1]; s.reducedChiSquared=v[2]; s.iterations=Integer(v[3]);
             s.converged=Integer(v[4])!=0; s.accepted=Integer(v[5])!=0; s.solverConverged=Integer(v[6])!=0;
             s.stopReason=a.at("reason_"+std::to_string(Integer(v[7]))); s.fitMethod=a.at("method_"+std::to_string(Integer(v[8])));
@@ -148,9 +177,30 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
             s.linearPoints=Integer(v[12]); s.logPoints=Integer(v[13]); s.usedGpu=Integer(v[14])!=0;
             result.samples.push_back(std::move(s));
         }
+        result.uncertainty=CalculateJFMUncertainty(result);
         return result;
     } catch (const std::exception& e) { return StorageError(e); }
 }
+
+        Result<void> ExportJFMUncertaintyTsv(const Path& file,const JFMMonteCarloResult& result) {
+            const auto calculated=result.uncertainty.empty()?CalculateJFMUncertainty(result):std::vector<JFMParameterUncertainty>{};
+            const auto& summaries=result.uncertainty.empty()?calculated:result.uncertainty;
+            std::string error;
+            if(!TextFileIO::Save(file,[&](FILE* stream) {
+                if(std::fprintf(stream,"parameter\tcoordinate\tquality\tdraws\tfinite\tlower_bound\tupper_bound\tnon_stationary\tmean\tsd_spread\tp025\tp16\tp50\tp84\tp975\tphysical_lower_bound\tR_lower_limit_p975_spread\n")<0)return false;
+                for(std::size_t j=0;j<summaries.size();++j) {
+                    const auto& s=summaries[j];
+                    if(std::fprintf(stream,"%s\t%s\t%s\t%zu\t%zu\t%zu\t%zu\t%zu\t%.17g\t%.17g",result.parameterNames[j].c_str(),s.conductance?"1/R":"physical",JFMUncertaintyQualityName(s.quality),
+                        s.sampleCount,s.finiteCount,s.lowerBoundCount,s.upperBoundCount,s.nonStationaryCount,s.mean,s.standardDeviation)<0)return false;
+                    for(double q:s.quantiles)if(std::fprintf(stream,"\t%.17g",q)<0)return false;
+                    if(std::fprintf(stream,"\t%s\t",s.conductance?"0":"")<0)return false;
+                    if(s.resistanceLowerLimit && std::fprintf(stream,"%.17g",*s.resistanceLowerLimit)<0)return false;
+                    if(std::fputc('\n',stream)==EOF)return false;
+                }
+                return true;
+            },error))return StorageError(std::runtime_error(error));
+            return {};
+        }
 
 		Result<void> ExportJFMMonteCarloTsv(const Path& directory, const JFMMonteCarloResult &result, double noisePercent, const std::function<void()>& checkpoint)
 		{
@@ -165,7 +215,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
 			parameters << std::setprecision(17) << "sample";
 			for (const std::string &name : result.parameterNames)
 				parameters << '\t' << name;
-			parameters << "\tchi_squared\treduced_chi_squared\titerations\tconverged\taccepted\tsolver_converged\tstop_reason\tconfidence_available\tfit_method\tflat_directions\tlm_status\tobjective_chi_squared\tlinear_points\tlog_points\n";
+			parameters << "\tchi_squared\treduced_chi_squared\titerations\tconverged\taccepted\tsolver_converged\tstop_reason\tconfidence_available\tfit_method\tflat_directions\tlm_status\tobjective_chi_squared\tlinear_points\tlog_points\trestart_count\n";
 			for (std::size_t index = 0; index < result.samples.size(); ++index)
 			{
 				if (checkpoint) checkpoint();
@@ -173,7 +223,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
 				parameters << result.firstSampleId.value_or(0)+index;
 				for (double value : sample.parameters)
 					parameters << '\t' << value;
-				parameters << '\t' << sample.chiSquared << '\t' << sample.reducedChiSquared << '\t' << sample.iterations << '\t' << (sample.solverConverged ? 1 : 0) << '\t' << (sample.accepted ? 1 : 0) << '\t' << (sample.solverConverged ? 1 : 0) << '\t' << sample.stopReason << '\t' << (result.confidenceAvailable ? 1 : 0) << '\t' << sample.fitMethod << '\t' << (sample.flatDirections ? 1 : 0) << '\t' << sample.lmStatus << '\t' << sample.objectiveChiSquared << '\t' << sample.linearPoints << '\t' << sample.logPoints << '\n';
+				parameters << '\t' << sample.chiSquared << '\t' << sample.reducedChiSquared << '\t' << sample.iterations << '\t' << (sample.solverConverged ? 1 : 0) << '\t' << (sample.accepted ? 1 : 0) << '\t' << (sample.solverConverged ? 1 : 0) << '\t' << sample.stopReason << '\t' << (result.confidenceAvailable ? 1 : 0) << '\t' << sample.fitMethod << '\t' << (sample.flatDirections ? 1 : 0) << '\t' << sample.lmStatus << '\t' << sample.objectiveChiSquared << '\t' << sample.linearPoints << '\t' << sample.logPoints << '\t' << sample.restartCount << '\n';
                 if(parameters.tellp()>=64*1024 && !flush(stream,parameters))return false;
 			}
             return flush(stream,parameters);
@@ -203,7 +253,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
             return flush(stream,noise);
             },error))
 				return StorageError(std::runtime_error("Monte Carlo noise TSV could not be saved: "+error));
-			return {};
+			return ExportJFMUncertaintyTsv(directory/Path("uncertainty.tsv"),result);
 		}
 
 }

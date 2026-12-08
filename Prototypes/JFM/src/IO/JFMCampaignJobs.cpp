@@ -117,7 +117,7 @@ public:
                     Update([&](auto& r){r.reusedPointRunId=reused->id;r.prefit=reused->prefit;r.pointFit=reused->pointFit;});
                 } else {
                     Stage(context,JFMRunStatus::Fitting);
-                    auto fitted=RunJFMSimplexFit(record,run->input->settings);if(!fitted)throw OperationException(fitted.Error());
+                    auto fitted=RunJFMSimplexFit(record,run->input->settings,false,&context);if(!fitted)throw OperationException(fitted.Error());
                     point=std::move(fitted->state);
                     if(!point.accepted)throw std::runtime_error("Point fit did not produce an accepted endpoint.");
                     Update([&](auto& r){r.prefit=CreateRef<const JFMPrefitState>(prefit);r.pointFit=CreateRef<const JFMFitState>(point);});

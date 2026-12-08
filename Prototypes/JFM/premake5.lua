@@ -11,6 +11,14 @@ if jfmCudaAvailable then
     filter { "files:**.cu" }
         buildmessage "NVCC: %{file.relpath}"
         buildoutputs { "$(IntDir)%{file.basename}.obj" }
+        buildinputs {
+            jfmSolverRoot .. "/solver/lm_core.hpp",
+            jfmSolverRoot .. "/solver/lm_policy425.hpp",
+            jfmSolverRoot .. "/solver/lm_shared_math.hpp",
+            _SST_ROOT .. "/../SST-Libraries/SST-Math/include/sst/math/detail/jfm_scalar_math.hpp",
+            _SST_ROOT .. "/../SST-Libraries/SST-Physics/include/sst/physics/detail/jfm_diode_kernel.hpp",
+            _SST_ROOT .. "/../SST-Libraries/SST-Physics/include/sst/physics/constants.hpp"
+        }
 
     filter { "files:**.cu", "configurations:Debug" }
         buildcommands {
@@ -180,6 +188,13 @@ project "JFMTests"
         _SST_ROOT .. "/Prototypes/JFM/src/Domain/JFMTypes.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMFitEngine.hpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMFitEngine.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMRuntimeFit.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMRuntimeGpu.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMModelFormula.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMModelNodes.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/App/JFMModelDocument.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMRuntimeJobs.cpp",
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
 		_SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMMonteCarloStatistics.hpp",
 		_SST_ROOT .. "/Prototypes/JFM/src/Analysis/JFMMonteCarloStatistics.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/App/JFMUserSettings.hpp",
@@ -316,6 +331,24 @@ project "JFMTests"
 
 for _, target in ipairs(_OPTIONS["gui-tests"] and {"JFM", "JFMTests", "JFMGuiTests"} or {"JFM", "JFMTests"}) do
     project(target)
+    if jfmCudaAvailable then
+        files { jfmSolverRoot .. "/gpu/runtime_kernel.cuh", _SST_ROOT .. "/Prototypes/JFM/scripts/bundle_runtime_gpu.py" }
+        includedirs { _SST_ROOT .. "/build/generated" }
+        local nvrtc = os.matchfiles(path.join(jfmCudaPath, "bin/nvrtc64_*.dll"))
+        local compiler = "nvrtc-unavailable.dll"
+        for _, dll in ipairs(nvrtc) do
+            if path.getbasename(dll):match("^nvrtc64_%d+_%d+$") then compiler = path.getname(dll) end
+        end
+        defines { 'SST_JFM_NVRTC_DLL=L"' .. compiler .. '"' }
+        for _, pattern in ipairs({"nvrtc64_*.dll", "nvrtc-builtins64_*.dll"}) do
+            for _, dll in ipairs(os.matchfiles(path.join(jfmCudaPath, "bin/" .. pattern))) do
+                if path.getname(dll) == compiler or path.getbasename(dll):match("^nvrtc%-builtins64_%d+$") then
+                    postbuildcommands { '{COPYFILE} "' .. dll .. '" "%{cfg.targetdir}"' }
+                end
+            end
+        end
+        prebuildcommands { '"' .. _SST_PYTHON_CONFIG_EXE .. '" "' .. _SST_ROOT .. '/Prototypes/JFM/scripts/bundle_runtime_gpu.py" "' .. _SST_ROOT .. '/build/generated/jfm_runtime_headers.hpp"' }
+    end
     defines { 'SST_IMPORT_PYTHON_ROOT="' .. _SST_ROOT .. '/Core/ScientificRuntime/Python"' }
     postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/Core/ScientificRuntime/Python/sst_import_metadata" "%{cfg.targetdir}/python/sst_import_metadata"' }
     sst_link_plotlab()
@@ -376,3 +409,10 @@ project "JFMTests"
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMCampaignJobs.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMCampaignStorage.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/Panels/CampaignPanel.cpp" }
+
+-- imnodes is UI-only; keep instrumented and normal objects in their existing targets.
+for _, target in ipairs(jfmApps) do
+    project(target)
+        files { _SST_ROOT .. "/Vendor/imnodes/imnodes.cpp" }
+        includedirs { _SST_ROOT .. "/Vendor/imnodes" }
+end

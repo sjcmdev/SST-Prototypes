@@ -10086,6 +10086,214 @@
             "code": "return json.dumps(nullable(value), ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(\",\", \":\"))",
             "sha256": "6fac19f7c3372b2e750838314c41a374528621b91a9944fdb2301f08a061c83f",
             "reason": "External CSV/XLSX file export: encode legacy string-valued provenance/profile fields only while preparing file cells; C++ passes typed records and NumPy buffers."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+            "rule": "python",
+            "line": 843,
+            "code": "auto type=static_cast<PyObject*>(payload);auto value=nb::borrow<nb::object>(type)(nb::str(error.what()));",
+            "sha256": "4cdeb5c862bb3ec15175d462f9d7a8c03eb74b5b5af9588ffff315d6187b1358",
+            "reason": "Nanobind exception edge: expose the native typed ModelError code as a Python exception attribute; no numeric text serialization."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+            "rule": "python",
+            "line": 844,
+            "code": "value.attr(\"code\")=int(error.code);PyErr_SetObject(type,value.ptr());",
+            "sha256": "e95d51ce44f2260e140500d85eb6cbed196b65c9dadb64ac88410943192c59e0",
+            "reason": "Nanobind exception edge: expose the native typed ModelError code as a Python exception attribute; no numeric text serialization."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 7,
+            "code": "YAML::Node signature(Signature s) {",
+            "sha256": "83403d88d86d0fe2d9c0a817da619edf61b9a2e8065a0e5325153a51cdb2a1b1",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 8,
+            "code": "YAML::Node n;for(int e:s.unit.powers)n[\"si\"].push_back(e);",
+            "sha256": "1bfe4358ab7f11cc832c8dc338b568911f8dea474ba5fb60ce5f2ae97cc5f677",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 11,
+            "code": "Signature signature(const YAML::Node& n) {",
+            "sha256": "0fb14a503da9cfdcb1f5685e8549963a601400311bb4f713af1e8299d2163867",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 16,
+            "code": "template<class T> void bounded(const YAML::Node& n,T max) {if(!n.IsSequence()||n.size()>std::size_t(max))throw std::runtime_error(\"runtime project sequence limit\");}",
+            "sha256": "d1156588b95c5e92ea10299a8142065cc1d1f23c0c339379887e549f8d08445b",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 17,
+            "code": "template<class E> E enumeration(const YAML::Node& n,int last) {",
+            "sha256": "6023fcec9ded4c08a2594a76ccb7bb4d45f384bd5238121a10ab1fd6ed19d233",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 20,
+            "code": "YAML::Node definition(const ModelDefinition& d) {",
+            "sha256": "8301605c14266de963164754d5bb92c8604f964ed02140e4197c1a8fc5d3bc77",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 21,
+            "code": "YAML::Node n;n[\"schema\"]=d.schemaVersion;n[\"math\"]=d.mathVersion;",
+            "sha256": "3083b19b6270262e44519a8c71548176509a639fcc10467597b3739f9f4b6405",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 22,
+            "code": "n[\"inputs\"]=YAML::Node(YAML::NodeType::Sequence);n[\"parameters\"]=YAML::Node(YAML::NodeType::Sequence);n[\"nodes\"]=YAML::Node(YAML::NodeType::Sequence);",
+            "sha256": "805ac5bf6c3db4d7de2b2e95def817574fcd9f134938a24ab6bbb3affa4c6f51",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 22,
+            "code": "n[\"inputs\"]=YAML::Node(YAML::NodeType::Sequence);n[\"parameters\"]=YAML::Node(YAML::NodeType::Sequence);n[\"nodes\"]=YAML::Node(YAML::NodeType::Sequence);",
+            "sha256": "805ac5bf6c3db4d7de2b2e95def817574fcd9f134938a24ab6bbb3affa4c6f51",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 22,
+            "code": "n[\"inputs\"]=YAML::Node(YAML::NodeType::Sequence);n[\"parameters\"]=YAML::Node(YAML::NodeType::Sequence);n[\"nodes\"]=YAML::Node(YAML::NodeType::Sequence);",
+            "sha256": "805ac5bf6c3db4d7de2b2e95def817574fcd9f134938a24ab6bbb3affa4c6f51",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 25,
+            "code": "YAML::Node q;q[\"id\"]=std::uint32_t(p.id);q[\"name\"]=p.name;q[\"signature\"]=signature(p.signature);",
+            "sha256": "7398bfb626a87c4c09eb50b5a0732e400bf8e4d80e7b06fd6082cc9d0f0b5e93",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 29,
+            "code": "YAML::Node q;q[\"id\"]=std::uint32_t(node.id);q[\"op\"]=int(node.op);q[\"signature\"]=signature(node.signature);",
+            "sha256": "e69e8ee57bd3ccf8b1432895cacaf3a7b3e5868cdee764974279d752ae339cc3",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 30,
+            "code": "q[\"operands\"]=YAML::Node(YAML::NodeType::Sequence);for(auto id:node.operands)q[\"operands\"].push_back(std::uint32_t(id));",
+            "sha256": "47f556d56a2193437e57d22544d23ae9a0b01036a915260c872fdac5dc9ec540",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 37,
+            "code": "ModelDefinition definition(const YAML::Node& n) {",
+            "sha256": "910f3a4c9fee30ac0d6e0ec869fd03e6f99f596a5f36e60f3cf4841aea3920fd",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 55,
+            "code": "void WriteJFMRuntimeProject(YAML::Node& root,const JFMProject& project) {",
+            "sha256": "870cd9f976b8ba6f35279c430166088a242eb6f7c68cc0200c15f08eaed7a520",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 58,
+            "code": "YAML::Node n;n[\"id\"]=model.id;n[\"revision\"]=model.revision;n[\"definition\"]=definition(model.definition);root[\"runtime_models\"].push_back(n);",
+            "sha256": "b59a5dd14473448e98f726c476901076bb2627c6e0c3730dfe94f00605620a78",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 61,
+            "code": "YAML::Node n;n[\"id\"]=run.id;n[\"model_id\"]=run.modelId;n[\"revision\"]=run.revision;n[\"generation\"]=run.generation;n[\"seed\"]=run.seed;",
+            "sha256": "aa52529846e3464e23c05aee279b3cb77e7cfa2cc41fbeed4e87af76b0de58de",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 64,
+            "code": "n[\"parameters\"]=YAML::Node(YAML::NodeType::Sequence);for(double p:run.parameters)n[\"parameters\"].push_back(p);",
+            "sha256": "5f18c0daa57d0823a540f938cc1b89295930807420650dc85364f9c3d78ff208",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 67,
+            "code": "n[\"reasons\"]=YAML::Node(YAML::NodeType::Sequence);for(auto r:a.reasons)n[\"reasons\"].push_back(int(r));",
+            "sha256": "a1a06c794370d256463cb83166bdef085b7c4b7705e13bb9bdfe11892bd79589",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 72,
+            "code": "void ReadJFMRuntimeProject(const YAML::Node& root,JFMProject& project) {",
+            "sha256": "f1b7d375fe598fa5d3c920429dd1421e16e93178bafb152792f0589372fa5bf6",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.hpp",
+            "rule": "text-yaml",
+            "line": 6,
+            "code": "void WriteJFMRuntimeProject(YAML::Node&, const JFMProject&);",
+            "sha256": "f8e2cb1ae7075cc05a2f5e9ba8a417b2f27f55637666b1ccd840c77d855436df",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.hpp",
+            "rule": "text-yaml",
+            "line": 7,
+            "code": "void ReadJFMRuntimeProject(const YAML::Node&, JFMProject&);",
+            "sha256": "50fdd1afc8569acef360434a85bb7b50a38e1128a7572eb3b38bea51354da979",
+            "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 70,
+            "code": "n[\"layout\"]=YAML::Node(YAML::NodeType::Sequence);",
+            "sha256": "a77065a8ef8b0d977a4d8e7ff878cfcafffb05f19eb84ddfd1d58a272ccec978",
+            "reason": "Project file edge only: persist editor node layout outside model semantics; typed draft, preview and jobs never exchange YAML."
+        },
+        {
+            "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+            "rule": "text-yaml",
+            "line": 71,
+            "code": "for(const auto& item:d.layout){YAML::Node q;q[\"node\"]=std::uint32_t(item.node);q[\"x\"]=item.x;q[\"y\"]=item.y;q[\"collapsed\"]=item.collapsed;n[\"layout\"].push_back(q);}",
+            "sha256": "0d00cde5cf426b269a22d37ab18bb37ecb42e5dbd5614f382ef01d8793fdc259",
+            "reason": "Project file edge only: persist editor node layout outside model semantics; typed draft, preview and jobs never exchange YAML."
         }
     ],
     "known-debt": [

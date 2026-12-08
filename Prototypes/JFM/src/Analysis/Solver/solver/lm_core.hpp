@@ -15,6 +15,7 @@ using std::isfinite;
 using std::isnan;
 #endif
 #include "lm_shared_math.hpp"
+#include "sst/physics/detail/jfm_diode_kernel.hpp"
 namespace lm {
 constexpr double K = 1.380649e-23 / 1.602176634e-19;
 constexpr double inf = std::numeric_limits<double>::infinity();
@@ -55,89 +56,10 @@ JFM_HD inline void start(const GpuParamLayout& l,uint64_t seed,int sample,double
   p[j]=fmin(fmax(s+(2*unit(rngBits(seed,RngDomain::Start,sample,j))-1)*pct*.01*scale,l.min_bounds[j]),l.max_bounds[j]);
  }
 }
-JFM_HD inline double wlog(double L,bool shared=false) {
- if(L < -40) { double x=mexp(L,shared); return x-x*x; }
- if(L<=1) {
-  double x=mexp(L,shared), w=L<0?mlog1p(x,shared):.5*L+.5;
-  for(int k=0;k<60;++k) {
-   double ew=mexp(w,shared),f=w*ew-x,n=w-f/(ew*(w+1)-(w+2)*f/(2*w+2));
-   if(fabs(n-w)<=4e-16*fabs(n))return n; w=n;
-  } return w;
- }
- double w=L>3?L-mlog(L,shared):1;
- for(int k=0;k<60;++k) { double n=w-(w+mlog(w,shared)-L)/(1+1/w); if(fabs(n-w)<=4e-16*fabs(n))return n; w=n; }
- return w;
-}
-// Expansion summation preserves the small current after cancellation with Iph.
-JFM_HD inline double sum4(const double* x,int count) {
- double partial[4]; int n=0;
- for(int k=0;k<count;++k) {
-  double v=x[k]; int m=0;
-  for(int j=0;j<n;++j) {
-   double y=partial[j]; if(fabs(v)<fabs(y)){double t=v;v=y;y=t;}
-   double hi=v+y,lo=y-(hi-v); if(lo!=0)partial[m++]=lo; v=hi;
-  } partial[m]=v; n=m+1;
- }
- double hi=0,lo=0;
- if(n) {
-  hi=partial[--n];
-  while(n) { double xh=hi,y=partial[--n]; hi=xh+y;lo=y-(hi-xh);if(lo!=0)break; }
-  if(n&&((lo<0&&partial[n-1]<0)||(lo>0&&partial[n-1]>0))) {
-   double y=lo*2,xh=hi+y;if(y==xh-hi)hi=xh;
-  }
- } return hi;
-}
-struct ScalarMath {
- using Value=double;
- bool shared;
- JFM_HD bool any(bool value) const {return value;}
- JFM_HD double choose(bool condition,double a,double b) const {return condition?a:b;}
- JFM_HD double abs(double x) const {return fabs(x);}
- JFM_HD double exp(double x) const {return mexp(x,shared);}
- JFM_HD double expm1(double x) const {return mexpm1(x,shared);}
- JFM_HD double log(double x) const {return mlog(x,shared);}
- JFM_HD double pow(double x,double y) const {return mpow(x,y,shared);}
- JFM_HD double wlog(double x) const {return lm::wlog(x,shared);}
- JFM_HD double fma(double a,double b,double x) const {return ::fma(a,b,x);}
- JFM_HD double sum(const double* terms) const {return sum4(terms,4);}
-};
-// Drobiazg (31)-(32): one typed model/Jacobian kernel for scalar, AVX2 and CUDA.
-template<class Math> JFM_HD inline typename Math::Value currentKernel(Math m,GpuModelType model,
- typename Math::Value v,const double* p,double T,typename Math::Value* jac) {
- using Value=typename Math::Value;
- bool series=model==GpuModelType::SDRs||model==GpuModelType::SDRsIph||model==GpuModelType::SDRsRsh||model==GpuModelType::SDRsRshIph||int(model)>=8;
- bool shunt=model==GpuModelType::SDRsh||model==GpuModelType::SDRshIph||model==GpuModelType::SDRsRsh||model==GpuModelType::SDRsRshIph||int(model)>=8;
- bool nonlinear=model==GpuModelType::SDRsRshAlphaRsh2||model==GpuModelType::SDRsRshAlphaRsh2Iph;
- double i0=p[0],n=p[1],rs=series?p[2]:0,rsh=shunt?p[3]:inf,alpha=nonlinear?p[4]:2,rsh2=nonlinear?p[5]:inf;
- if(!(i0>0&&n>0&&T>0&&rs>=0&&rsh>0))return NAN;
- bool light=(int(model)>=4&&int(model)<=7)||model==GpuModelType::SDRsRshAlphaRsh2Iph;
- double a=n*K*T;
- Value w=0,d=0,u=0;
- if(rs>0) { double c=mlog(i0,m.shared)+mlog(rs,m.shared)-mlog(a,m.shared);w=m.wlog(c+v/a); d=a/rs*w;u=m.choose(w>0,a*(m.log(m.choose(w>0,w,1))-c),v-rs*d); }
- else { d=i0*m.exp(v/a);u=v; }
- // Near u=0, log(w)-c cancels; solve u+b*expm1(u/a)=v-b instead.
- if(rs>0 && m.any(m.abs(u)<.1*a) && isfinite(rs*i0)) {
-  auto nearZero=m.abs(u)<.1*a;
-  double b=rs*i0;
-  Value rhs=m.choose(nearZero,m.fma(-rs,i0,v),0),refined=rhs/(1+b/a);
-  for(int k=0;k<4;++k)refined-=(refined+b*m.expm1(refined/a)-rhs)/(1+b/a*m.exp(refined/a));
-  u=m.choose(nearZero,refined,u);
-  d=m.choose(nearZero,i0*m.exp(m.choose(nearZero,u/a,0)),d);w=m.choose(nearZero,rs*m.choose(nearZero,d,0)/a,w);
- }
- if(nonlinear&&(!(alpha>0&&rsh2>0)||(m.any(u<0)&&alpha!=floor(alpha))))return NAN;
- Value s2=nonlinear?m.pow(u,alpha)/rsh2:Value(0);
- Value terms[4]={d,u/rsh,s2,light?-p[6]:0},val=m.sum(terms);
- if(jac) {
-  Value slope=1/rsh+(nonlinear?alpha*m.pow(u,alpha-1)/rsh2:Value(0));
-  Value dd[3]={d/i0/(1+w),-d*u/(a*n*(1+w)),-d*d/(a*(1+w))};
-  Value du[3]={-rs*dd[0],-rs*dd[1],-d/(1+w)};
-  for(int j=0;j<3;++j)jac[j]=dd[j]+slope*du[j];
-  if(!series)jac[2]=0;
-  jac[3]=shunt?-u/(rsh*rsh):Value(0);jac[4]=nonlinear?s2*m.log(m.choose(u==0,1,m.abs(u))):Value(0);
-  jac[5]=nonlinear?-s2/rsh2:Value(0);jac[6]=light?-1:0;
- }
- return val;
-}
+using sst::math::jfm::wlog;
+using sst::math::jfm::sum4;
+using sst::math::jfm::ScalarMath;
+using sst::physics::jfm::currentKernel;
 JFM_HD inline double current(GpuModelType model,double v,const double* p,double T,double* jac=nullptr,bool shared=false) {
  return currentKernel(ScalarMath{shared},model,v,p,T,jac);
 }

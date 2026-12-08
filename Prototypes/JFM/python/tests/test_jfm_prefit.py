@@ -307,3 +307,16 @@ def test_low_temperature_strong_shunt_prefit_stays_in_diode_basin(seed) -> None:
     assert .1 <= found["alpha"] <= 10.
     assert abs(np.log10(found["I0"]/truth["I0"])) < 1.
     assert found["Rs"] == pytest.approx(truth["Rs"], rel=.5)
+
+
+def test_native_bridge_arrays_and_legacy_view_are_bit_identical() -> None:
+    from jfm_prefit.cpp_adapter import prefit_characteristic_native
+    voltage, current = _sample()
+    voltage.flags.writeable = current.flags.writeable = False
+    native = prefit_characteristic_native(voltage, current, 300.0, "SD-RsRsh")
+    legacy = prefit_characteristic(voltage, current, 300.0, "SD-RsRsh")
+    assert isinstance(native.sample.voltage, np.ndarray)
+    assert isinstance(native.prefit_current, np.ndarray)
+    np.testing.assert_array_equal(native.sample.voltage, legacy["voltage"])
+    np.testing.assert_array_equal(native.prefit_current, legacy["prefit_current"])
+    assert {k:v.value for k,v in native.result.parameters.items()} == {k:v["value"] for k,v in legacy["parameters"].items()}

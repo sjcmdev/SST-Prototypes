@@ -1,13 +1,14 @@
 #include "Core/dspch.hpp"
 
 #include "Domain/JFMDomainLayer.hpp"
+#include "App/JFMModelDocument.hpp"
 
 #include "Core/Logging/Logger.hpp"
 
 namespace SST::Prototypes::JFM
 {
-	JFMDomainLayer::JFMDomainLayer(Ref<JFMWorkspaceStore> store, Ref<EventBus> bus)
-		: Layer("JFMDomain"), m_Store(std::move(store)), m_Bus(std::move(bus))
+	JFMDomainLayer::JFMDomainLayer(Ref<JFMWorkspaceStore> store, Ref<EventBus> bus, Ref<JFMModelDocuments> models)
+		: Layer("JFMDomain"), m_Store(std::move(store)), m_Models(std::move(models)), m_Bus(std::move(bus))
 	{
 	}
 
@@ -17,6 +18,7 @@ namespace SST::Prototypes::JFM
 		DS_LOG_INFO("JFM domain layer attached: project={}", snapshot.name);
 	}
     void JFMDomainLayer::OnUpdate(float deltaTime) {
+        if(m_Models)m_Models->OnUpdate(deltaTime);
         m_Elapsed+=deltaTime;
         if (m_Elapsed<0.25f || !m_Store || !m_Bus) return;
         m_Elapsed=0;

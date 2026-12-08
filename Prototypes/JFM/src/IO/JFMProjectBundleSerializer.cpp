@@ -1,3 +1,4 @@
+#include "IO/JFMRuntimeProject.hpp"
 #include "Core/dspch.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMCampaignJobs.hpp"
@@ -5,6 +6,7 @@
 #include "IO/JFMProjectBundleSerializer.hpp"
 #include <sst/plotlab/host/PlotColours.hpp>
 #include "Analysis/JFMFitEngine.hpp"
+#include "Analysis/JFMMonteCarloStatistics.hpp"
 
 #include "Core/IO/TextFileIO.hpp"
 #include "IO/JFMProjectYamlSerializer.hpp"
@@ -249,6 +251,7 @@ namespace SST::Prototypes::JFM
 			node["iterations"] = state.iterations;
 			node["converged"] = state.converged;
             node["lm_status"] = state.lmStatus;
+            node["restart_count"] = state.restartCount; node["recovery_strategy"]=state.recoveryStrategy;
             node["flat_directions"] = state.flatDirections;
             node["accepted"] = state.accepted;
             node["stop_reason"] = state.stopReason;
@@ -280,6 +283,8 @@ namespace SST::Prototypes::JFM
 			state.iterations = ReadOr<int>(node, "iterations", 0);
 			state.converged = ReadOr<bool>(node, "converged", false);
             state.lmStatus = ReadOr<int>(node, "lm_status", -1);
+            state.restartCount = ReadOr<int>(node, "restart_count", 0);
+            state.recoveryStrategy = ReadOr<std::string>(node,"recovery_strategy","single_start");
             state.flatDirections = ReadOr<bool>(node, "flat_directions", false);
             state.accepted = ReadOr<bool>(node, "accepted", state.converged);
             state.stopReason = ReadOr<std::string>(node, "stop_reason", "unknown");
@@ -503,6 +508,7 @@ namespace SST::Prototypes::JFM
                     sample.flatDirections = std::stoi(columns[chiIndex+9]) != 0;
                     sample.lmStatus = std::stoi(columns[chiIndex+10]);
                     sample.objectiveChiSquared = std::stod(columns[chiIndex+11]);
+                    if (columns.size()>chiIndex+14) sample.restartCount=std::stoi(columns[chiIndex+14]);
                     if (columns.size() > chiIndex+13) { sample.linearPoints=std::stoi(columns[chiIndex+12]); sample.logPoints=std::stoi(columns[chiIndex+13]); }
                 }
 				result.samples.push_back(std::move(sample));
@@ -534,6 +540,7 @@ namespace SST::Prototypes::JFM
 				}
 				result.noisyCurrent.push_back(std::stod(columns[3]));
 			}
+            result.uncertainty=CalculateJFMUncertainty(result);
 			return result;
 		}
 
@@ -721,6 +728,8 @@ namespace SST::Prototypes::JFM
                 if (result) {
                     result->freeParameterCount = ReadOr<int>(files, "free_parameter_count", result->freeParameterCount);
                     result->confidenceAvailable = ReadOr<bool>(files, "confidence_available", info.monteCarlo ? info.monteCarlo->noisePercent > 0.0 : result->confidenceAvailable);
+                    result->currentUnit=info.monteCarlo?info.monteCarlo->objective.currentUnit:std::string{};
+                    result->uncertainty=CalculateJFMUncertainty(*result);
                     snapshot.monteCarloResults.push_back(JFMMonteCarloBundleRecord{id, CreateRef<const JFMMonteCarloResult>(std::move(result).Value())});
                 }
 				else
@@ -756,6 +765,8 @@ namespace SST::Prototypes::JFM
 				return BundleError("JFM bundle directory could not be created.", directoryError.message());
 
 			JFMProject project = snapshot.project;
+            const auto runtime=SaveJFMRuntimeFiles(project,root,Path("campaigns.jfm-data"));
+            if(!runtime)return runtime.Error();
             const auto campaigns=SaveJFMCampaignFiles(project,root,Path("campaigns.jfm-data"));
             if(!campaigns)return campaigns.Error();
 			for (JFMCharacteristicInfo &info : project.characteristics)
@@ -841,6 +852,8 @@ namespace SST::Prototypes::JFM
 
 			JFMProjectBundleLoadResult loaded;
 			loaded.snapshot.project = std::move(project).Value();
+            const auto runtime=LoadJFMRuntimeFiles(loaded.snapshot.project,root);
+            if(!runtime)return runtime.Error();
             const auto campaigns=LoadJFMCampaignFiles(loaded.snapshot.project,root);
             if(!campaigns)return campaigns.Error();
 			std::unordered_map<CharacteristicId, JFMCharacteristicInfo *> infoById;

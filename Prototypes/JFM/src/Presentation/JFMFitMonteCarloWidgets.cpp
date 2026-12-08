@@ -32,6 +32,11 @@ namespace SST::Prototypes::JFM
             }
             sst::ui::widgets::EndCombo();
         }
+        if (sst::ui::widgets::BeginCombo("Recovery", settings.recoveryStrategy.c_str())) {
+            for (const auto* mode : {"single_start", "local2_v1", "hybrid_v1"})
+                if (ImGui::Selectable(mode,settings.recoveryStrategy==mode)) { settings.recoveryStrategy=mode; changed=true; }
+            sst::ui::widgets::EndCombo();
+        }
         if (sst::ui::widgets::BeginCombo("Objective", settings.objectiveMode.c_str(), 0, "Auto: all fitted currents > 0 use log_legacy; signed fit-range data use isc_shift.\nisc_shift: constant measured -I(V=0), propagated sigma, tangent linear below k*sigma.\nsigned_sigma: (model-data)/(sigma_rel*abs(data)+sigma_abs).\nlog_legacy is a unit-dependent regression reference, not statistical chi squared.")) {
             for (const auto *mode : {"auto", "isc_shift", "signed_sigma", "log_legacy"})
                 if (ImGui::Selectable(mode, settings.objectiveMode == mode)) { settings.objectiveMode = mode; changed = true; }
@@ -222,6 +227,33 @@ namespace SST::Prototypes::JFM
 		ImGui::PopID();
 		return changed;
 	}
+
+    void RenderJFMUncertainty(const JFMMonteCarloResult& result,const JFMCharacteristicInfo* characteristic) {
+        ImGui::TextUnformatted("MC spread (not calibrated CI); shunts: G >= 0");
+        if(result.uncertainty.empty()) {ImGui::TextDisabled("Quality unavailable: legacy result without bounds");return;}
+        if(ImGui::BeginTable("##uncertainty",7,ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_RowBg|ImGuiTableFlags_ScrollX,
+            ImVec2(0,(ImGui::GetTextLineHeightWithSpacing()+2*ImGui::GetStyle().CellPadding.y)*(result.uncertainty.size()+1)+ImGui::GetStyle().ScrollbarSize))) {
+            for(const char* label:{"Parameter / coordinate","Quality","sd / median","p2.5 / p97.5","p16 / p84","Lo / Hi / Nonstat / draws","R lower limit"})
+                ImGui::TableSetupColumn(label,ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableHeadersRow();
+            for(std::size_t j=0;j<result.uncertainty.size();++j) {
+                const auto& s=result.uncertainty[j];ImGui::TableNextRow();ImGui::TableNextColumn();
+                const auto parameterLabel=JFMParameterLabel(result.parameterNames[j],characteristic);
+                const auto label=s.conductance ? "1/("+parameterLabel+")" : parameterLabel;
+                ImGui::TextUnformatted(label.c_str());ImGui::TableNextColumn();
+                ImGui::TextUnformatted(JFMUncertaintyQualityName(s.quality));
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("All draws retained; finite %zu/%zu. Boundary counts use saved free bounds. Multimodal is a separated-cluster warning; weak includes nonstationarity or missing diagnostics.",s.finiteCount,s.sampleCount);
+                ImGui::TableNextColumn();ImGui::Text("%.3g / %.3g",s.standardDeviation,s.quantiles[2]);
+                ImGui::TableNextColumn();ImGui::Text("%.3g / %.3g",s.quantiles[0],s.quantiles[4]);
+                ImGui::TableNextColumn();ImGui::Text("%.3g / %.3g",s.quantiles[1],s.quantiles[3]);
+                ImGui::TableNextColumn();ImGui::Text("%zu / %zu / %zu / %zu",s.lowerBoundCount,s.upperBoundCount,s.nonStationaryCount,s.sampleCount);
+                const auto unit=parameterLabel.find('[');
+                ImGui::TableNextColumn();if(s.resistanceLowerLimit)ImGui::Text(">= %.3g %s",*s.resistanceLowerLimit,unit==std::string::npos?"":parameterLabel.c_str()+unit);else ImGui::TextUnformatted("--");
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("1/G(p97.5): empirical one-sided spread limit in resistance units, not a calibrated confidence limit.");
+            }
+            ImGui::EndTable();
+        }
+    }
 
 	bool RenderJFMCovariancePlot(const JFMMonteCarloResult &result, JFMMonteCarloScatterPlotOptions &options, const char *id, float height, JFMPlotDocument &document, const JFMCharacteristicInfo *characteristic)
 	{

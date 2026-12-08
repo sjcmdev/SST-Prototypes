@@ -3,6 +3,7 @@
 #include "Core/JobSystem/JobContext.hpp"
 #include "gpu/gpu_backend.hpp"
 #include "solver/fit_solver.hpp"
+#include "fixtures/Fitfix2DisabledShunt.hpp"
 #include <climits>
 #include <algorithm>
 #include <atomic>
@@ -74,6 +75,26 @@ TEST(JFMGpuBatch, ExplicitDeviceSelection) {
     EXPECT_EQ(device.device_id,selected ? std::atoi(selected) : 0);
 }
 
+TEST(JFMGpuBatch, DisabledNonlinearShuntRecoveryMatchesCpuForSixteenReplicas) {
+    if(!gpuQueryDevice().available)GTEST_SKIP()<<gpuQueryDevice().message;
+    for(const auto& f:fitfix2::fixtures()) {
+        SCOPED_TRACE(f.replica);
+        GpuMonteCarloRequest q;q.model_type=GpuModelType::SDRsRshAlphaRsh2Iph;q.generate_noise=false;
+        q.n_samples=1;q.voltages=f.v;q.true_current=f.y;q.sigma=f.sigma;q.noise_seed=f.seed;
+        q.layout.n_total=q.layout.n_free=7;q.layout.T=300;q.layout.dof=int(f.v.size())-7;
+        q.layout.objective=JfmObjective::SignedSigma;
+        for(int j=0;j<7;++j){q.layout.free_to_total[j]=j;q.layout.fixed_values[j]=f.p[j];q.layout.min_bounds[j]=f.lo[j];q.layout.max_bounds[j]=f.hi[j];}
+        q.nm_config.max_iter=2500;q.nm_config.reduced_chi2_tol=-1;q.nm_config.recovery=JfmRecovery::HybridV1;
+        const auto gpu=gpuRunMonteCarlo(q);ASSERT_TRUE(gpu.success)<<gpu.message;ASSERT_EQ(gpu.results.size(),1);
+        auto l=q.layout;l.point_sigma=f.sigma.data();
+        const auto cpu=lm::fitSample(q.model_type,l,q.nm_config,f.v.data(),f.y.data(),int(f.v.size()),f.seed,0,0,true);
+        EXPECT_EQ(gpu.results[0].restartCount,6);EXPECT_EQ(cpu.restartCount,gpu.results[0].restartCount);
+        EXPECT_EQ(cpu.result.chi,gpu.results[0].objective_chi2);EXPECT_LE(gpu.results[0].objective_chi2,f.expected+1e-8);
+        EXPECT_EQ(cpu.result.status,gpu.results[0].stop_status);
+        for(int j=0;j<7;++j)EXPECT_EQ(cpu.result.p[j],gpu.results[0].best_free_params[j]);
+    }
+}
+
 namespace {
 GpuMonteCarloRequest GpuRequest() {
     GpuMonteCarloRequest q; q.model_type=GpuModelType::SD0; q.n_samples=17; q.noise_pct=1.;
@@ -94,7 +115,7 @@ void ExpectSameGpuResult(const GpuMcResult& a, const GpuMcResult& b) {
     EXPECT_EQ(a.ref_reduced_chi2,b.ref_reduced_chi2); EXPECT_EQ(a.delta_reduced_chi2,b.delta_reduced_chi2);
     EXPECT_EQ(a.iterations,b.iterations); EXPECT_EQ(a.converged,b.converged);
     EXPECT_EQ(a.solver_converged,b.solver_converged); EXPECT_EQ(a.stop_status,b.stop_status);
-    EXPECT_EQ(a.lm_status,b.lm_status); EXPECT_EQ(a.lm_fallback,b.lm_fallback);
+    EXPECT_EQ(a.restartCount,b.restartCount); EXPECT_EQ(a.lm_status,b.lm_status); EXPECT_EQ(a.lm_fallback,b.lm_fallback);
     EXPECT_EQ(a.flat_directions,b.flat_directions); EXPECT_EQ(a.objective_chi2,b.objective_chi2);
     EXPECT_EQ(a.linear_points,b.linear_points); EXPECT_EQ(a.log_points,b.log_points); EXPECT_EQ(a.n_free,b.n_free);
 }
@@ -112,7 +133,7 @@ TEST(JFMGpuBatch, BackendInitializesEveryResultFieldAndPadding) {
             for (int j=result.n_free;j<GpuMcResult::MAX_FREE;++j) EXPECT_EQ(result.best_free_params[j],0.);
             EXPECT_EQ(result.ref_reduced_chi2,0.); EXPECT_EQ(result.delta_reduced_chi2,0.);
             const auto* bytes=reinterpret_cast<const unsigned char*>(&result);
-            for (auto i=offsetof(GpuMcResult,flat_directions)+sizeof(result.flat_directions);i<offsetof(GpuMcResult,objective_chi2);++i)
+            for (auto i=offsetof(GpuMcResult,restartCount)+sizeof(result.restartCount);i<offsetof(GpuMcResult,objective_chi2);++i)
                 EXPECT_EQ(bytes[i],0);
             for (auto i=offsetof(GpuMcResult,n_free)+sizeof(result.n_free);i<sizeof(result);++i) EXPECT_EQ(bytes[i],0);
         }
@@ -161,6 +182,7 @@ TEST(JFMGpuBatch, GlobalSampleOffsetPreservesNoiseAndCpuFp64Fit) {
             }
             const auto cpu=lm::fitSample(q.model_type,q.layout,q.nm_config,q.voltages.data(),y.data(),int(y.size()),
                 q.noise_seed,q.sample_offset+run,q.start_perturbation_pct,useLm);
+            EXPECT_EQ(cpu.restartCount,gpu.results[run].restartCount);
             EXPECT_EQ(cpu.result.status,gpu.results[run].stop_status);
             EXPECT_EQ(cpu.result.iterations,gpu.results[run].iterations);
             EXPECT_EQ(cpu.result.chi,gpu.results[run].objective_chi2);

@@ -70,7 +70,7 @@ namespace SST::Prototypes::JFM
 		characteristic.fit->status = "completed";
         characteristic.fit->objective={"isc_shift","A",.03,1e-6,.01,4.,12,30};
         characteristic.fit->fitMethod = "LMÃ¢â€ â€™NM"; characteristic.fit->stopReason = "converged";
-        characteristic.fit->accepted = true; characteristic.fit->lmStatus = 3;
+        characteristic.fit->accepted = true; characteristic.fit->restartCount=2; characteristic.fit->lmStatus = 3;
 		characteristic.fit->fitRange = characteristic.prefit->fitRange;
 		characteristic.fit->parameters["A"] = JFMParameterEstimate{1.58, 0.01, "simplex_cpu", {}};
 		characteristic.fit->reducedChiSquared = 0.98;
@@ -149,6 +149,7 @@ namespace SST::Prototypes::JFM
         EXPECT_DOUBLE_EQ(objective.sigmaAbsolute,1e-6); EXPECT_EQ(objective.linearPoints,12);
         EXPECT_EQ(loaded->characteristics.front().fit->fitMethod,"LMÃ¢â€ â€™NM");
         EXPECT_EQ(loaded->characteristics.front().fit->stopReason,"converged");
+        EXPECT_EQ(loaded->characteristics.front().fit->restartCount,2);
         EXPECT_TRUE(loaded->characteristics.front().fit->accepted); EXPECT_EQ(loaded->characteristics.front().fit->lmStatus,3);
 		ASSERT_TRUE(loaded->characteristics.front().monteCarlo.has_value());
 		EXPECT_EQ(loaded->characteristics.front().monteCarlo->acceptedCount, 490);

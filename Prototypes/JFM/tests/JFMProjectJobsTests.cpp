@@ -572,6 +572,33 @@ namespace SST::Prototypes::JFM
 		EXPECT_TRUE(std::all_of(result->curve.current.begin(), result->curve.current.end(), [](double value) {
 			return std::isfinite(value);
 		}));
+
+        gil.emplace();
+        ASSERT_EQ(PyRun_SimpleString(R"PY(
+import jfm_prefit.cpp_adapter as bridge_adapter
+_bridge_original=bridge_adapter.prefit_characteristic_native
+_bridge_held=None
+def _bridge_capture(voltage,current,*args):
+    global _bridge_held
+    import numpy as np
+    assert isinstance(voltage,np.ndarray) and isinstance(current,np.ndarray)
+    assert not voltage.flags.writeable and not current.flags.writeable
+    _bridge_held=(voltage,current)
+    return _bridge_original(voltage,current,*args)
+bridge_adapter.prefit_characteristic_native=_bridge_capture
+)PY"),0);
+        auto retained=bridge.Run(characteristic);
+        ASSERT_EQ(PyRun_SimpleString("bridge_adapter.prefit_characteristic_native=_bridge_original"),0);
+        ASSERT_TRUE(retained) << retained.Error().technicalDetails;
+        characteristic.data.reset();data.reset();
+        ASSERT_EQ(PyRun_SimpleString(R"PY(
+import gc
+gc.collect()
+assert _bridge_held[0].shape==(180,) and _bridge_held[0][0]==-.1
+assert _bridge_held[1].shape==(180,)
+del _bridge_held,_bridge_original,_bridge_capture
+)PY"),0);
+        gil.reset();
 #else
 		GTEST_SKIP() << "Embedded Python is unavailable in this build.";
 #endif
@@ -908,7 +935,7 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     JFMMonteCarloResult mc; mc.parameterNames = {"I0","A"}; mc.freeParameterCount = 2; mc.confidenceAvailable = false;
     JFMMonteCarloSample sample; sample.parameters = {1e-10,1.5}; sample.accepted = sample.converged = true;
     sample.solverConverged = false; sample.stopReason = "max_iter"; sample.fitMethod = "LMÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢NM";
-    sample.lmStatus = 0; sample.flatDirections = true; sample.objectiveChiSquared = .125; mc.samples.push_back(sample);
+    sample.lmStatus = 0; sample.restartCount=6; sample.flatDirections = true; sample.objectiveChiSquared = .125; mc.samples.push_back(sample);
     mc.voltage={0.,.1};mc.idealCurrent={-.03,.02};mc.currentSigma={.00123,.0006};mc.noisyCurrent={-.029,.021};
     snapshot.monteCarloResults.push_back({1,CreateRef<const JFMMonteCarloResult>(mc)});
     const auto bundle = root / "bundle.jfm";
@@ -931,6 +958,7 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     EXPECT_DOUBLE_EQ(opened->snapshot.project.characteristics[0].monteCarlo->objective.sigmaAbsolute,1e-5);
     EXPECT_FALSE(roundtrip.confidenceAvailable); ASSERT_EQ(roundtrip.samples.size(),1);
     EXPECT_TRUE(roundtrip.samples.front().accepted); EXPECT_FALSE(roundtrip.samples.front().solverConverged);
+    EXPECT_EQ(roundtrip.samples.front().restartCount,6);
     EXPECT_EQ(roundtrip.samples.front().stopReason,"max_iter");
     EXPECT_EQ(roundtrip.samples.front().fitMethod,"LMÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢NM"); EXPECT_EQ(roundtrip.samples.front().lmStatus,0);
     EXPECT_TRUE(roundtrip.samples.front().flatDirections); EXPECT_DOUBLE_EQ(roundtrip.samples.front().objectiveChiSquared,.125);
@@ -1015,6 +1043,7 @@ TEST_F(UnicodePaths, EmbeddedPythonPathAndImport) {
 import time
 _import_start = time.perf_counter()
 import json, math, sst_jfm
+import numpy as np
 print(f"JFM timing imports_ms={(time.perf_counter()-_import_start)*1000:.3f}", flush=True)
 def timed_fit(request, **kwargs):
     start = time.perf_counter()
@@ -1032,7 +1061,7 @@ for method in ("lm", "nm"):
     assert r["ok"], r
     assert r["fit_method"] in (("LM", "LM\u2192NM") if method == "lm" else ("NM",)), r
     assert "I0_A" in r["parameters"] and "ideality_factor" in r["parameters"], r
-    json.dumps(r,allow_nan=False)
+    json.dumps(r,allow_nan=False,default=lambda a:a.tolist())
 
 mc=timed_fit(dict(q,samples=2,noise_percent=0.,start_perturbation_percent=0.,
                    fixed_parameters=["I0_A"],bounds={"ideality_factor":[.5,3.]}),method="lm")
@@ -1046,8 +1075,31 @@ for mode in ("signed_sigma","isc_shift"):
     r=timed_fit(light)
     assert r["ok"], r
     assert r["objective"]["mode"]==mode and r["objective"]["sigma_abs_A"]==1e-5, r
-    json.dumps(r,allow_nan=False)
-json.dumps(mc,allow_nan=False)
+    json.dumps(r,allow_nan=False,default=lambda a:a.tolist())
+json.dumps(mc,allow_nan=False,default=lambda a:a.tolist())
+# Native MC uses the same command/job implementation and returns typed quality and NumPy bulk data.
+import numpy as np
+settings=sst_jfm.FitSettings()
+settings.samples=8; settings.save_samples=False; settings.prefer_gpu=False
+settings.objective="signed_sigma";settings.sigma_abs_A=1e-8
+settings.mc_iterations=40;settings.recovery="hybrid_v1"
+native=sst_jfm.fit_native(np.asarray(q["voltage_V"]),np.asarray(q["current_A"]),300.,"SD-0",dict(I0=1e-10,A=1.5),settings)
+assert native.job_id>0
+native_mc=native.monte_carlo
+assert len(native_mc.uncertainty)==2
+assert all(quality.draws==8 and quality.finite_count==8 for quality in native_mc.uncertainty)
+matrix=native_mc.parameters
+assert isinstance(matrix,np.ndarray) and matrix.shape==(8,2) and matrix.dtype==np.float64 and not matrix.flags.writeable
+saved_matrix=matrix.copy()
+del native_mc,native
+import gc;gc.collect()
+np.testing.assert_array_equal(matrix,saved_matrix)
+try:
+    sst_jfm.fit_native(np.array([.1]),np.array([.1,.2]),300.,"SD-0",dict(I0=1e-10,A=1.5),settings)
+    raise AssertionError("mismatched arrays accepted")
+except ValueError as error:
+    assert "jfm.fit.validation" in str(error)
+
 import pathlib, tempfile
 with tempfile.TemporaryDirectory(prefix="jfm-speed1-") as folder:
     stored=timed_fit(dict(q,samples=2,save_samples=True,output_directory=folder,
@@ -1056,7 +1108,7 @@ with tempfile.TemporaryDirectory(prefix="jfm-speed1-") as folder:
     assert (pathlib.Path(stored["sample_directory"])/"samples.h5").is_file(), stored
     assert (pathlib.Path(folder)/"export/parameters.tsv").is_file()
     assert (pathlib.Path(folder)/"export/noise.tsv").is_file()
-    json.dumps(stored,allow_nan=False)
+    json.dumps(stored,allow_nan=False,default=lambda a:a.tolist())
     assert stored["export_ok"], stored
     assert timed_fit(dict(q,export_samples_tsv_directory=folder))["error"]["code"]=="jfm.fit.validation"
     bad=pathlib.Path(folder)/"file"; bad.write_text("keep")
@@ -1069,13 +1121,13 @@ wrong_units=timed_fit(dict(density_q,sigma_abs_A=1e-6))
 assert not wrong_units["ok"] and wrong_units["error"]["code"]=="jfm.fit.validation", wrong_units
 floor_density=timed_fit(dict(density_q,objective_mode="signed_sigma",sigma_abs_A_per_cm2=1e-6))
 assert floor_density["ok"] and floor_density["objective"]["sigma_abs_A_per_cm2"]==1e-6, floor_density
-json.dumps(floor_density,allow_nan=False)
+json.dumps(floor_density,allow_nan=False,default=lambda a:a.tolist())
 density=timed_fit(dict(density_q,samples=2,noise_percent=0.,start_perturbation_percent=0.))
 assert density["ok"], density
 assert density["parameter_names"] == ["I0_A_per_cm2","ideality_factor"], density
-assert density["ideal_current_density_A_per_cm2"] == mc["ideal_current_A"], density
+np.testing.assert_array_equal(density["ideal_current_density_A_per_cm2"],mc["ideal_current_A"])
 assert "current_A" not in density and "noisy_current_A" not in density, density
-json.dumps(density,allow_nan=False)
+json.dumps(density,allow_nan=False,default=lambda a:a.tolist())
 
 assert timed_fit(q,method="invalid")["error"]["code"] == "jfm.fit.validation"
 bad=dict(q,parameters=dict(I0=1e-10,A=1.5))
@@ -1098,7 +1150,7 @@ while True:
 assert all(r["status"]=="completed" and r["durable"]==4 for r in state["runs"]), state
 result=sst_jfm.campaign(dict(operation="results",project_id=plan["project_id"],run_id=queued["run_ids"][0],include_samples=True))
 assert result["ok"] and len(result["samples"])==4, result
-json.dumps(result,allow_nan=False)
+json.dumps(result,allow_nan=False,default=lambda a:a.tolist())
 # JFMX-CMP-C2-Python: real nanobind dict calls verify multi-chunk persistence and exact cache.
 assert all(r["committed_chunks"]==4 and r["running"]==0 for r in state["runs"]), state
 cached=sst_jfm.campaign(dict(operation="submit",project_id=plan["project_id"],campaign_id=plan["campaign_id"],cell_ids=[plan["cells"][0]["cell_id"]]))
@@ -1112,9 +1164,85 @@ while True:
     time.sleep(.005)
 assert hit["status"]=="completed" and hit["reused_population_run_id"]==queued["run_ids"][0], hit
 copy=sst_jfm.campaign(dict(operation="results",project_id=plan["project_id"],run_id=hit["run_id"],include_samples=True))
-assert copy["samples"]==result["samples"], copy
+for a,b in zip(copy["samples"],result["samples"],strict=True):
+    np.testing.assert_array_equal(a["parameters"],b["parameters"])
+    assert {k:v for k,v in a.items() if k!="parameters"}=={k:v for k,v in b.items() if k!="parameters"}
 assert sst_jfm.campaign(dict(operation="purge_cache",project_id=plan["project_id"],campaign_id=plan["campaign_id"]))["ok"]
 assert not sst_jfm.campaign(dict(operation="resume",project_id=plan["project_id"],run_ids=[hit["run_id"]]))["ok"]
+
+# Runtime fit/campaign adapters must work with all text codecs disabled.
+def forbidden_codec(*args,**kwargs):
+    raise AssertionError("in-process JSON/text codec called")
+old_dumps,old_loads=json.dumps,json.loads
+json.dumps=json.loads=forbidden_codec
+try:
+    direct=sst_jfm.fit(dict(q,samples=2,include_noisy_current=False,noise_percent=0.,start_perturbation_percent=0.))
+    assert direct["ok"] and "noisy_current_A" not in direct,direct
+    assert isinstance(direct["voltage_V"],np.ndarray) and not direct["voltage_V"].flags.writeable
+    draws=direct["samples"][0]["parameters"];saved=draws.copy();del direct
+    gc.collect();np.testing.assert_array_equal(draws,saved)
+    try:
+        draws.flags.writeable=True
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("immutable owner allowed a writable view")
+    assert sst_jfm.campaign(dict(operation="status",project_id=plan["project_id"]))["ok"]
+    native_request=sst_jfm.CampaignRequest();native_request.project_id=plan["project_id"]
+    native_request.operation=sst_jfm.CampaignOperation.create
+    definition=sst_jfm.CampaignDefinition();definition.curves=[plan["cells"][0]["curve_id"]]
+    model=sst_jfm.ModelPlan();model.model_id="SD-0";definition.models=[model]
+    definition.noise_percent=[1.];definition.sample_counts=[4];definition.seeds=[42];definition.chunk_size=2
+    campaign_settings=sst_jfm.FitSettings();campaign_settings.fit_iterations=30;campaign_settings.mc_iterations=30;campaign_settings.sigma_absolute=0.
+    definition.settings=campaign_settings;native_request.definition=definition
+    native_plan=sst_jfm.campaign_native(native_request)
+    native_request.operation=sst_jfm.CampaignOperation.submit;native_request.campaign_id=native_plan.campaign_id
+    native_queued=sst_jfm.campaign_native(native_request)
+    end=time.monotonic()+30
+    while True:
+        records=sst_jfm.campaign_runs(native_request.project_id)
+        run=next(r for r in records if r.run_id==native_queued.run_ids[0])
+        if run.status in (sst_jfm.RunStatus.completed,sst_jfm.RunStatus.failed):break
+        assert time.monotonic()<end;time.sleep(.002)
+    assert run.status==sst_jfm.RunStatus.completed,run.error
+    samples=sst_jfm.campaign_samples(native_request.project_id,run.run_id)
+    assert samples.sample_count==4 and samples.current_unit=="A"
+    amp_matrix=samples.parameters
+    view=samples.sample(0).parameters;saved=view.copy();del samples,records,run,native_plan
+    gc.collect();np.testing.assert_array_equal(view,saved)
+    density_curve=dict(curve,current_density_A_per_cm2=curve["current_A"])
+    del density_curve["current_A"]
+    density_plan=sst_jfm.campaign(dict(operation="create",curves=[density_curve],models=["SD-0"],noise_percent=[1.],
+        sample_counts=[4],seeds=[42],chunk_size=2,fit_max_iterations=30,mc_max_iterations=30))
+    assert density_plan["ok"],density_plan
+    density_request=sst_jfm.CampaignRequest();density_request.operation=sst_jfm.CampaignOperation.submit
+    density_request.project_id=density_plan["project_id"];density_request.campaign_id=density_plan["campaign_id"]
+    density_queued=sst_jfm.campaign_native(density_request)
+    end=time.monotonic()+30
+    while True:
+        density_run=next(r for r in sst_jfm.campaign_runs(density_request.project_id) if r.run_id==density_queued.run_ids[0])
+        if density_run.status in (sst_jfm.RunStatus.completed,sst_jfm.RunStatus.failed):break
+        assert time.monotonic()<end;time.sleep(.002)
+    assert density_run.status==sst_jfm.RunStatus.completed,density_run.error
+    density_samples=sst_jfm.campaign_samples(density_request.project_id,density_run.run_id)
+    assert density_samples.current_unit=="A/cm2"
+    assert density_samples.parameter_fields==["I0_A_per_cm2","ideality_factor"]
+    np.testing.assert_array_equal(density_samples.parameters,amp_matrix)
+finally:
+    json.dumps,json.loads=old_dumps,old_loads
+for bad in (dict(q,seed=-1),dict(q,seed=2**32),dict(q,seed=1.5),dict(q,max_iterations=1.5),
+            dict(q,current_A=[float("nan")]*30),dict(q,fit_range_V=[.6,.1]),dict(q,temperature_K=True),dict(q,noise_percent=True),
+            dict(q,current_A=np.ones(30,dtype=np.complex128)),dict(q,voltage_V=np.ones(30,dtype=bool)),
+            dict(q,current_A=[True]+q["current_A"][1:]),dict(q,current_A=["1"]*30),dict(q,voltage_V=.1,current_A=.1,fit_range_V=[.1,.2])):
+    failure=sst_jfm.fit(bad)
+    assert not failure["ok"] and failure["error"]["code"]=="jfm.fit.validation",failure
+try:
+    sst_jfm.fit_native(np.ones(30,dtype=np.complex128),np.ones(30),300.,"SD-0",dict(I0=1e-10,A=1.5),settings)
+except TypeError:
+    pass
+else:
+    raise AssertionError("complex input silently cast to real")
+
 
 )PY");
         EXPECT_EQ(status,0);

@@ -26,6 +26,7 @@
 #include "IO/JFMProjectYamlSerializer.hpp"
 #include "IO/JFMPlotExport.hpp"
 #include "Analysis/JFMFitEngine.hpp"
+#include "Analysis/JFMMonteCarloStatistics.hpp"
 #include "Analysis/JFMCampaign.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
 #include <imgui_internal.h>
@@ -45,6 +46,7 @@
 
 namespace SST { void SetupApplication(Application&); }
 namespace SST::Prototypes::JFM {
+void RegisterJFMModelTests(ImGuiTestEngine*, SST::Application&, Ref<JFMUserSettingsStore>);
 // Reuse the existing test seam; application code and its normal setup stay unchanged.
 struct JFMPlotSessionTestAccess {
     static void CloseImport(JFMImportDialogPanel& p) { p.m_Open=false;p.m_PreviewOpen=false; }
@@ -374,6 +376,28 @@ void Register(ImGuiTestEngine* engine,Application& app) {
                 }
                 ctx->LogInfo("scatter data pixels: %d",points);IM_CHECK_GT(points,5);
             }
+        }
+    });
+    add("FITFIX2_UncertaintyQuality",[f](ImGuiTestContext* ctx) {
+        f->Select(247);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx,false,true);if(ctx->IsError())return;
+        auto result=CreateRef<JFMMonteCarloResult>(*f->store->GetMonteCarloResult(f->RefId()));
+        const auto it=std::find(result->parameterNames.begin(),result->parameterNames.end(),"Rsh");IM_CHECK(it!=result->parameterNames.end());if(it==result->parameterNames.end())return;
+        const auto j=std::size_t(it-result->parameterNames.begin());
+        result->parameterUpperBounds[j]=1e15;
+        result->parameterLowerBounds[j]=1e-6;
+        for(std::size_t i=0;i<result->samples.size();++i)result->samples[i].parameters[j]=100.+i;
+        for(std::size_t i=0;i<5 && i<result->samples.size();++i)result->samples[i].parameters[j]=1e15;
+        result->samples.back().solverConverged=false;result->uncertainty=CalculateJFMUncertainty(*result);
+        IM_CHECK_EQ(result->uncertainty[j].upperBoundCount,5);IM_CHECK(result->uncertainty[j].resistanceLowerLimit.has_value());
+        auto state=*f->store->FindCharacteristicRecord(f->RefId())->info.monteCarlo;
+        IM_CHECK(f->store->ApplyMonteCarloResult(f->RefId(),f->store->BeginMonteCarlo(f->RefId()),state,result));
+        f->Show(ctx,"Monte Carlo");Click(ctx,"Open result documents");ctx->Yield(6);
+        for(const auto& entry:f->app.GetEditorLayer().PanelsForTesting())if(auto panel=std::dynamic_pointer_cast<MonteCarloScatterPanel>(entry.panel);
+            panel && JFMPlotSessionTestAccess::RunResult(*panel)==result && JFMPlotSessionTestAccess::RunKind(*panel)==1) {
+            auto* window=ImGui::FindWindowByName(panel->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)continue;
+            ctx->WindowFocus(window->ID);ctx->Yield(6);ctx->CaptureReset();ctx->CaptureArgs->InCaptureRect=window->Rect();ImGuiCaptureImageBuf captured;
+            ctx->CaptureArgs->InOutputImageBuf=&captured;const bool ok=ctx->CaptureScreenshot();ctx->CaptureArgs->InOutputImageBuf=nullptr;
+            IM_CHECK(ok);if(ok)IM_CHECK(captured.SaveFile("FITFIX2-quality.png"));
         }
     });
     add("JFMX-FIX4_CampaignLayout",[f](ImGuiTestContext* ctx) {
@@ -937,6 +961,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         Wait(ctx,[&]{auto curve=f->store->GetFitCurve(f->RefId());return curve && curve!=before;});
         IM_CHECK(f->store->GetFitState(f->RefId())->status=="completed");
     });
+    RegisterJFMModelTests(engine,app,f->settings);
 }
 }
 int main(int argc,char** argv) {

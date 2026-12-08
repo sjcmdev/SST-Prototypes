@@ -47,6 +47,8 @@ namespace SST::Prototypes::JFM
 		[[nodiscard]] WindowDuplicate Duplicate() const override;
 		void Render() override;
         void RenderContent() override;
+        double RuntimePreviewFrameMs() const { return m_RuntimePreviewFrameMs; }
+        double PlotFrameMs() const { return m_PlotFrameMs; }
 
 	private:
         friend struct JFMPlotSessionTestAccess;
@@ -127,5 +129,7 @@ namespace SST::Prototypes::JFM
 		WeakRef<UndoStack> m_UndoStack;
 		std::vector<PlotArea> m_PlotAreas;
 		std::uint64_t m_NextPlotAreaId = 1;
+        double m_RuntimePreviewFrameMs = 0;
+        double m_PlotFrameMs = 0;
 	};
 } // namespace SST::Prototypes::JFM

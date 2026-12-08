@@ -74,10 +74,11 @@ namespace SST::Prototypes::JFM
         const auto path=Path::FromResolved(file);
         JFMMonteCarloResult result;result.parameterNames={"I0"};result.freeParameterCount=1;
         result.voltage={.1,.2};result.idealCurrent={1.,2.};result.noiseAmplitude={.01,.02};result.noiseSeed=42;
-        result.samples.resize(3);for(auto& sample:result.samples)sample.parameters={1e-10};
+        result.samples.resize(3);for(auto& sample:result.samples) { sample.parameters={1e-10}; sample.restartCount=2; }
         ASSERT_TRUE(SaveJFMMonteCarloHdf5(path,result));
         const auto current=ReadJFMMonteCarloHdf5(path);ASSERT_TRUE(current);
         EXPECT_EQ(current->noiseRecipeVersion,2);
+        EXPECT_EQ(current->samples.front().restartCount,2);
         EXPECT_EQ(JFMMonteCarloNoisyCurve(*current,2),JFMMonteCarloNoisyCurve(result,2));
         auto table=sst::hdf5::read(file,"/samples");
         const std::vector<sst::hdf5::Dataset> datasets={
@@ -87,12 +88,14 @@ namespace SST::Prototypes::JFM
             {"/noise_amplitude",{2},result.noiseAmplitude,"A",{},{},0}};
         EXPECT_EQ(table.fileAttributes.at("schema"),"jfm.mc.2");
         table.fileAttributes.erase("noise_recipe_version");
+        table.fileAttributes.erase("has_restart_count"); // Historical fixture omits the optional restart dataset.
         sst::hdf5::save(file,datasets,table.fileAttributes);
         EXPECT_FALSE(ReadJFMMonteCarloHdf5(path));
         table.fileAttributes["schema"]="jfm.mc.1";
         sst::hdf5::save(file,datasets,table.fileAttributes);
         const auto historical=ReadJFMMonteCarloHdf5(path);ASSERT_TRUE(historical);
         EXPECT_EQ(historical->noiseRecipeVersion,1);
+        EXPECT_EQ(historical->samples.front().restartCount,0);
         for(int point=0;point<2;++point)
             EXPECT_EQ(JFMMonteCarloNoisyCurve(*historical,2)[point],result.idealCurrent[point]+lm::legacyNormal(42+2*0xD1B54A32D192ED03ULL,point)*result.noiseAmplitude[point]);
         EXPECT_NE(JFMMonteCarloNoisyCurve(*historical,2),JFMMonteCarloNoisyCurve(result,2));
@@ -968,6 +971,7 @@ TEST(PerfRetain, MonteCarlo4096) {
     JFMFitState fit; fit.modelId="SD-0"; fit.parameters=record.info.prefit->parameters;
     JFMFitMonteCarloSettings settings; settings.preferGpu=false; settings.saveSamples=false;
     settings.monteCarloSamples=4096; settings.monteCarloMaxIterations=1;
+    settings.recoveryStrategy=fit.recoveryStrategy="single_start"; // Keep the RNG v2 golden on its original estimator.
     auto result=RunJFMMonteCarlo(record,*record.info.prefit,fit,settings); ASSERT_TRUE(result);
     std::uint64_t hash=14695981039346656037ULL;
     auto add=[&](double value){hash^=std::bit_cast<std::uint64_t>(value);hash*=1099511628211ULL;};
@@ -986,4 +990,21 @@ TEST(PerfRetain, MonteCarlo4096) {
     ASSERT_TRUE(K32GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m),sizeof(m)));
     std::printf("RETAIN jfm samples=%zu private_bytes=%zu peak_commit_bytes=%zu\n",result->result.samples.size(),m.PrivateUsage,m.PeakPagefileUsage);
 }
+TEST(JFMFitEngineTests, MonteCarloInheritsPointRecoveryAndRejectsUnknownVersion) {
+    auto record=MakeRecord("SD-0");record.info.prefit->parameters["I0"].value*=2;
+    JFMFitMonteCarloSettings settings;settings.preferGpu=false;settings.recoveryStrategy="single_start";
+    settings.fitMaxIterations=1;settings.monteCarloMaxIterations=1;settings.monteCarloSamples=4;
+    auto point=RunJFMSimplexFit(record,settings);ASSERT_TRUE(point);
+    EXPECT_EQ(point->state.restartCount,0);EXPECT_EQ(point->state.recoveryStrategy,"single_start");
+    settings.recoveryStrategy="hybrid_v1";
+    auto recovering=RunJFMSimplexFit(record,settings);ASSERT_TRUE(recovering);
+    EXPECT_EQ(recovering->state.restartCount,6);
+    EXPECT_NE(std::find(recovering->state.warnings.begin(),recovering->state.warnings.end(),"Restart budget exhausted"),recovering->state.warnings.end());
+    auto mc=RunJFMMonteCarlo(record,*record.info.prefit,point->state,settings);ASSERT_TRUE(mc);
+    for(const auto& sample:mc->result.samples)EXPECT_EQ(sample.restartCount,0);
+    settings.recoveryStrategy="unknown_v99";
+    EXPECT_FALSE(RunJFMSimplexFit(record,settings));
+    EXPECT_FALSE(RunJFMMonteCarlo(record,*record.info.prefit,point->state,settings));
+}
+
 }
