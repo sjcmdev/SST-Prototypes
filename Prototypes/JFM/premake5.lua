@@ -142,7 +142,8 @@ project(appTarget)
         kind "WindowedApp"
         entrypoint "mainCRTStartup"
         systemversion "latest"
-        buildoptions { "/utf-8" }
+        -- /bigobj: JFMPythonBindings.cpp exceeds the default COFF section limit (C1128) once modelrt and fitfix bindings meet.
+        buildoptions { "/utf-8", "/bigobj" }
 
     configureJfmCuda()
 
