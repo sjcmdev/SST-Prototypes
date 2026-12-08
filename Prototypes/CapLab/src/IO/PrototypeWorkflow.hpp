@@ -9,6 +9,7 @@
 #include "Domain/CapLabImport.hpp"
 #include "Domain/CapLabAnalysis.hpp"
 #include "Domain/CapLabCV.hpp"
+#include "Domain/CapLabBatch.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "IO/LabASImporter.hpp"
 #include "Storage/ImportDiff.hpp"
@@ -18,7 +19,7 @@
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
 namespace SST::Prototypes::CapLab
 {
-    enum class Operation { Preview, PreviewFolder, Open, OpenOrImport, Save, SaveAs, New, Close, Export, Analyze, Plot, Reimport, Relink, SuggestCV, AnalyzeCV };
+    enum class Operation { Preview, PreviewFolder, Open, OpenOrImport, Save, SaveAs, New, Close, Export, Analyze, Plot, Reimport, Relink, SuggestCV, AnalyzeCV, Batch };
     struct DocumentRequested : BusEvent { Operation operation = Operation::Preview; Path target; std::vector<Path> sources; bool recursive = false; };
     struct DocumentChanged : BusEvent { pl::Id project; std::uint64_t revision; };
     class DocumentJob final : public IJob
@@ -40,6 +41,9 @@ namespace SST::Prototypes::CapLab
         Json analysisOptions;
         std::optional<AnalysisSettings> cvSettings;
         std::optional<CVRangeProposal> cvProposal;
+        std::optional<BatchPlan> batchPlan;
+        BatchRunSettings batchSettings;
+        std::optional<BatchRun> batchRun;
         std::optional<sst::ui::plot::PlotViewState> plotView;
         pl::Id measurementId=0;
         std::shared_ptr<const LabASImporter> importer = std::make_shared<LabASImporter>();
@@ -65,6 +69,10 @@ namespace SST::Prototypes::CapLab
         void Start(Operation operation, Path target = {}, std::vector<Path> sources = {}, bool recursive = false);
         Result<void> RequestCV(AnalysisSettings settings,bool suggest);
         Result<void> PreviewCV(std::size_t candidate);
+        // Ranking 3: run the accepted rule over the (user-accepted) series plan; results stay a preview until accepted.
+        Result<void> RequestBatch(BatchPlan plan,BatchRunSettings settings);
+        // Builds one analysis draft from the chosen ready items (one Accept = one Undo step).
+        Result<void> DraftBatch(const std::vector<std::size_t>& items);
         void SelectPreview(int index);
         void ClearPreview();
         void OnUpdate(float) override;
@@ -113,6 +121,10 @@ namespace SST::Prototypes::CapLab
         std::optional<AnalysisSettings> cvSettings;
         std::optional<CVRangeProposal> cvProposal;
         std::uint64_t cvProposalRevision=0,cvProposalSelectionRevision=0;
+        std::optional<BatchPlan> batchRequest;
+        BatchRunSettings batchRequestSettings;
+        std::optional<BatchRun> batchRun;
+        std::uint64_t batchRevision=0,batchSerial=0;
         PreviewGeneration cvGeneration;
         std::optional<sst::ui::plot::PlotViewState> plotView;
         bool analysisQueued = false;

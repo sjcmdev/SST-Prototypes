@@ -1,6 +1,8 @@
 #include "Core/dspch.hpp"
 #include "Presentation/CapLabPrototypePanel.hpp"
 #include "Presentation/SelectionLabel.hpp"
+#include "Domain/CapLabWalterLink.hpp"
+#include "Domain/CapLabWalterAuto.hpp"
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <sst/physics/materials.hpp>
 #include <cstdlib>
@@ -29,12 +31,44 @@ void CapLabPrototypePanel::RenderWalter() {
     Json options{{"type","Walter"},{"model",model ? "ProPho-compat" : "Walter1996-linear-field"}};
     for (const auto &m : p.measurements) if (m.sample_id==sample && m.metadata.kind=="FrequencySweep") {
         const auto id=m.id; bool enabled=selected.contains(id);
-        const std::string label=std::to_string(id)+" / "+PhysicalText(m.metadata.temperature_K)+" K";
+        const std::string label=std::to_string(id)+" @ "+PhysicalText(m.metadata.temperature_K)+" K";
         if (sst::ui::widgets::Checkbox(label.c_str(), &enabled)) {if (enabled) selected.insert(id); else selected.erase(id);}
     }
     for (const auto &m : p.sweeps) if (m.sample_id==sample) {
         bool enabled=selected.contains(m.id);
-        if (sst::ui::widgets::Checkbox((std::to_string(m.id)+" / AS").c_str(), &enabled)) {if (enabled) selected.insert(m.id); else selected.erase(m.id);}
+        if (sst::ui::widgets::Checkbox((std::to_string(m.id)+" @ AS").c_str(), &enabled)) {if (enabled) selected.insert(m.id); else selected.erase(m.id);}
+    }
+    if (!selected.empty() && ImGui::TreeNodeEx("Link approved sources (provisional rules)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const std::vector<pl::Id> ids(selected.begin(),selected.end());
+        const auto proposal=ProposeWalterLinks(p,ids);
+        ImGui::TextWrapped("A source is compatible when sample, treatment, illumination and temperature (+-2 K, provisional) match. Several usable sources: you choose. Nothing is picked silently.");
+        static const WalterLinkRole roles[]={WalterLinkRole::CVFit,WalterLinkRole::ArrheniusFit,WalterLinkRole::DLCPFit,WalterLinkRole::WidthMeasurement};
+        for (const auto role:roles) {
+            const auto list=proposal.For(role);
+            if (list.empty()) continue;
+            ImGui::PushID(static_cast<int>(role));
+            ImGui::TextUnformatted(WalterLinkRoleName(role));
+            if (const auto it=proposal.proposed.find(role); it!=proposal.proposed.end() && it->second) {
+                ImGui::SameLine(); ImGui::TextColored(ImVec4(.35f,.8f,.4f,1),"proposed: %llu",static_cast<unsigned long long>(*it->second));
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Use proposed")) {auto& t=role==WalterLinkRole::CVFit?cv:role==WalterLinkRole::ArrheniusFit?arrhenius:role==WalterLinkRole::DLCPFit?dlcp:xdMeasurement; t=*it->second;}
+            } else if (const auto nc=proposal.needs_choice.find(role); nc!=proposal.needs_choice.end() && nc->second) {
+                ImGui::SameLine(); ImGui::TextColored(ImVec4(.95f,.75f,.2f,1),"choose one");
+            }
+            for (const auto* c:list) {
+                ImGui::PushID(static_cast<int>(c->id));
+                auto& target=role==WalterLinkRole::CVFit?cv:role==WalterLinkRole::ArrheniusFit?arrhenius:role==WalterLinkRole::DLCPFit?dlcp:xdMeasurement;
+                const bool usable=c->fit!=WalterLinkFit::Incompatible;
+                if (!usable) ImGui::BeginDisabled();
+                if (ImGui::RadioButton("##pick",target==c->id)) target=c->id;
+                if (!usable) ImGui::EndDisabled();
+                ImGui::SameLine(); ImGui::Text("%s [%s]",c->label.c_str(),WalterLinkFitName(c->fit));
+                for (const auto& r:c->reasons) {ImGui::Indent(); ImGui::TextDisabled("%s",r.c_str()); ImGui::Unindent();}
+                ImGui::PopID();
+            }
+            ImGui::PopID();
+        }
+        ImGui::TreePop();
     }
     auto chooseFit=[&](const char *label, const char *type, pl::Id &value) {
         if (sst::ui::widgets::BeginCombo(label, value ? std::to_string(value).c_str() : "Manual")) {
@@ -92,6 +126,44 @@ void CapLabPrototypePanel::RenderWalter() {
     options["temperature_range_K"]={tlo,thi}; options["frequency_range_Hz"]={flo,fhi};
     options["energy_range_eV"]={elo,ehi}; options["integration_range_eV"]={ilo,ihi}; options["measurement_ids"]=selected;
     const bool calculate=ImGui::Button("Preview Walter");
+    if (!selected.empty() && ImGui::TreeNodeEx("Walter Auto: shared smoothing and uncertainty bands (provisional)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        static bool smooth=true; static int window=9, degree=3, realizations=64; static std::optional<WalterAutoResult> autoResult; static std::uint64_t autoRevision=0; static std::string autoError;
+        ImGui::TextWrapped("Uses the AS smoothing (Savitzky-Golay on C) and propagates the capacitance noise (sigma_C from second differences) into a 1-sigma band per point. V_b, E_F and the emission prefactor are taken as exact: their uncertainty is not in the band. Thresholds are provisional.");
+        sst::ui::widgets::Checkbox("Savitzky-Golay smoothing (as in AS)", &smooth);
+        sst::ui::widgets::Int("Smoothing window (odd)", &window, 2.f, 3, 101); sst::ui::widgets::Int("Smoothing degree", &degree, 1.f, 0, 8);
+        sst::ui::widgets::Int("Noise realisations (provisional)", &realizations, 8.f, 8, 512);
+        if (ImGui::Button("Run Walter Auto")) {
+            try {
+                AnalysisSettings typed; auto json=options; ReadRecordField(json,typed);
+                typed.source_analyses.clear(); typed.include("source_analyses");
+                for (const auto id : {cv,arrhenius,dlcp}) if (id) for (const auto &a : p.analyses) if (a.id==id && a.status=="valid") typed.source_analyses.push_back(a);
+                std::vector<AnalysisMeasurementData> inputs; for (const auto id : selected) inputs.push_back(AnalysisMeasurement(p,id));
+                AnalysisMeasurementData xd; if (xdMeasurement) xd=AnalysisMeasurement(p,xdMeasurement);
+                else for (const auto &a : typed.source_analyses) if (a.type=="CV" && !a.inputs.empty()) xd=AnalysisMeasurement(p,a.inputs.front().id);
+                WalterAutoSettings autoSettings; autoSettings.realizations=realizations;
+                if (smooth) {autoSettings.smoothing.method="Savitzky-Golay"; autoSettings.smoothing.window=window; autoSettings.smoothing.degree=degree;} else autoSettings.smoothing.method="none";
+                JobContext context({}, {}, {}, {}, []{return false;});
+                autoResult=RunWalterAuto(inputs.front(),typed,xd,inputs,autoSettings,context); autoRevision=state->Document().revision; autoError.clear();
+            } catch (const std::exception &e) {autoResult.reset(); autoError=e.what();}
+        }
+        if (!autoError.empty()) ImGui::TextColored(ImVec4(.9f,.4f,.35f,1),"%s",autoError.c_str());
+        if (autoResult) {
+            if (autoRevision!=state->Document().revision) ImGui::TextColored(ImVec4(.95f,.75f,.2f,1),"The project changed after this run; run Walter Auto again.");
+            if (ImGui::BeginTable("walterAuto",5,ImGuiTableFlags_Borders|ImGuiTableFlags_SizingFixedFit)) {
+                ImGui::TableSetupColumn("T [K]"); ImGui::TableSetupColumn("sigma_C [F]"); ImGui::TableSetupColumn("Points with band"); ImGui::TableSetupColumn("Unstable"); ImGui::TableSetupColumn("Proposed window [eV]"); ImGui::TableHeadersRow();
+                for (std::size_t i=0;i<autoResult->bands.size();++i) {
+                    const auto &b=autoResult->bands[i]; const auto &w=autoResult->windows.at(i); int with=0; for (double v : b.lower) with+=std::isfinite(v);
+                    ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::Text("%.1f",b.temperature_K); ImGui::TableNextColumn(); ImGui::Text("%.3g",b.sigma_C_F);
+                    ImGui::TableNextColumn(); ImGui::Text("%d / %zu",with,b.lower.size()); ImGui::TableNextColumn(); ImGui::Text("%d",b.unstable_points);
+                    ImGui::TableNextColumn(); if (w.found) ImGui::Text("%.3f .. %.3f%s",w.lo_eV,w.hi_eV,w.partial?" (partial)":""); else ImGui::TextDisabled("none");
+                }
+                ImGui::EndTable();
+            }
+            for (const auto &w : autoResult->warnings) ImGui::TextColored(ImVec4(.95f,.75f,.2f,1),"%s",w.c_str());
+            if (!autoResult->windows.empty() && autoResult->windows.front().found && ImGui::Button("Use proposed integration window (first spectrum)")) {ilo=autoResult->windows.front().lo_eV; ihi=autoResult->windows.front().hi_eV;}
+        }
+        ImGui::TreePop();
+    }
     if (!selected.empty()) PreviewAfterEdit(options,calculate);
     for (const auto &h : p.historical) if (h.sample_id==sample) {
         if (ImGui::Button(("Integrate saved ProPho slice##"+std::to_string(h.sample_id)).c_str())) {

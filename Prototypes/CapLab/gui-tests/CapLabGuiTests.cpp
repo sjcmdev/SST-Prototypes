@@ -8,6 +8,7 @@
 #include "../tests/CVFixture.hpp"
 #include "../tests/ASFixture.hpp"
 #include "Domain/CapLabAnalysis.hpp"
+#include "Domain/CapLabWalterLink.hpp"
 #include "Core/ScientificRuntime/Python/PythonGilScope.hpp"
 #if DS_PYTHON_CAPI_AVAILABLE
 #include <Python.h>
@@ -96,7 +97,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto& doc=state->Document();doc.project=ASFixture::ProjectWithAS();doc.selectedSample=doc.project.samples.front().id;doc.selectedMeasurement=doc.project.measurements.front().id;state->Changed();
         auto layout=panel->GetState();layout.visible=false;panel->ApplyState(layout);
         layout=asPanel->GetState();layout.visible=true;layout.dockId=0;layout.x=12;layout.y=32;layout.width=1160;layout.height=680;asPanel->ApplyState(layout);
-        ctx->Yield(6);auto* window=ImGui::FindWindowByName(asPanel->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)return;
+        ctx->Yield(6);auto* window=ImGui::FindWindowByName(asPanel->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)return;ctx->WindowFocus(window->ID);
         ctx->SetRef(window->ID);
         const auto seed=ImHashStr(std::to_string(state->workspace.active).c_str(),0,window->ID);
         ctx->ItemCheck(ImHashStr("###Gaussian fit of the AS spectrum (components chosen by BIC)",0,seed));
@@ -111,6 +112,100 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->ItemClick("**/Remove component");Wait(ctx,[&]{return fitted(1);});if(ctx->IsError())return;
         IM_CHECK(state->analysisDraft->analyses.back().gaussian_fit->selection=="manual");
         Capture(ctx,"AUTO-AS-01-manual-one-component");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("CAP-R3_SeriesBatchPlanRunAcceptUndo",[state,panel,findAS](ImGuiTestContext* ctx){
+        ctx->Yield(2);auto asPanel=findAS();IM_CHECK(asPanel!=nullptr);if(!asPanel)return;
+        auto& doc=state->Document();doc.project=ASFixture::ProjectWithSeries(4);doc.selectedSample=doc.project.samples.front().id;doc.selectedMeasurement=doc.project.measurements.front().id;state->Changed();
+        auto layout=panel->GetState();layout.visible=false;panel->ApplyState(layout);
+        layout=asPanel->GetState();layout.visible=true;layout.dockId=0;layout.x=12;layout.y=32;layout.width=1160;layout.height=680;asPanel->ApplyState(layout);
+        ctx->Yield(6);auto* window=ImGui::FindWindowByName(asPanel->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)return;ctx->WindowFocus(window->ID);
+        ctx->SetRef(window->ID);
+        ctx->ItemOpen("**/Series batch: AS peaks and Gaussian fit");ctx->ItemClick("**/Plan series");ctx->Yield(2);
+        Capture(ctx,"CAP-R3-plan-preview");
+        ctx->ItemClick("**/Accept grouping and run the rule");Wait(ctx,[&]{return state->activeJob==0 && state->batchRun.has_value();});if(ctx->IsError())return;
+        IM_CHECK_EQ(state->batchRun->items.size(),4u);IM_CHECK_EQ(state->batchRun->ready,4);
+        IM_CHECK(state->Document().project.analyses.empty());  // results are a preview until the user chooses and accepts them
+        Capture(ctx,"CAP-R3-batch-results");
+        ctx->ItemClick("**/Preview selected results (one Undo step)");Wait(ctx,[&]{return state->analysisDraft.has_value();});if(ctx->IsError())return;
+        IM_CHECK_EQ(state->analysisDraft->analyses.size(),4u);IM_CHECK(state->Document().project.analyses.empty());
+        ctx->ItemClick("**/Accept preview (Undo)");ctx->Yield(3);
+        IM_CHECK_EQ(state->Document().project.analyses.size(),4u);
+        GuiTests::RunOnMainThread(ctx,[&]{IM_CHECK(state->undo->Undo().HasValue());});ctx->Yield(3);
+        IM_CHECK(state->Document().project.analyses.empty());  // all four items are one Undo step
+        Capture(ctx,"CAP-R3-undone");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("CAP-R4_WalterLinkProposesOneAndAsksForSeveral",[state,findAS](ImGuiTestContext* ctx){
+        ctx->Yield(2);
+        auto& doc=state->Document();
+        std::vector<AnalysisMeasurementData> cvSweeps;for(const double t:{200.,300.}){auto m=CVFixture::Measurement();m.metadata.temperature_K=t;cvSweeps.push_back(std::move(m));}
+        doc.project=ASFixture::ProjectWithSeries(4,{},cvSweeps);const Id sample=doc.project.samples.front().id;
+        Id asAt200=0;for(const auto& m:doc.project.measurements)if(m.metadata.kind=="FrequencySweep" && m.metadata.temperature_K && std::abs(*m.metadata.temperature_K-200)<1e-9)asAt200=m.id;
+        IM_CHECK(asAt200!=0);
+        Id cvAt200=0;
+        std::vector<Id> cvIds;for(const auto& m:doc.project.measurements)if(m.metadata.kind=="CVSweep")cvIds.push_back(m.id);
+        for(const Id id:cvIds) {
+            JobContext context({}, {}, {}, {}, []{return false;});auto settings=CVFixture::Settings();settings.measurement_id=id;
+            const auto input=AnalysisMeasurement(doc.project,id);
+            auto result=AnalyzeCV(input,settings,{},context);AppendAnalysis(doc.project,std::move(result));
+            if(input.metadata.temperature_K && std::abs(*input.metadata.temperature_K-200)<1e-9)cvAt200=doc.project.analyses.back().id;
+        }
+        IM_CHECK(cvAt200!=0);IM_CHECK_EQ(doc.project.analyses.size(),2u);
+        doc.selectedSample=sample;doc.selectedMeasurement=asAt200;state->Changed();
+        const std::vector<Id> ids{asAt200};const auto proposal=ProposeWalterLinks(doc.project,ids);
+        for(const auto* c:proposal.For(WalterLinkRole::CVFit)){std::printf("[capauto3] R4 gui candidate %llu fit=%s T=%g",static_cast<unsigned long long>(c->id),WalterLinkFitName(c->fit),c->temperature_K.value_or(0));for(const auto& r:c->reasons)std::printf(" | %s",r.c_str());std::printf("\n");}
+        IM_CHECK_EQ(proposal.For(WalterLinkRole::CVFit).size(),2u);
+        IM_CHECK(!proposal.proposed.at(WalterLinkRole::CVFit));IM_CHECK(proposal.needs_choice.at(WalterLinkRole::CVFit));   // a conditional 300 K source is also usable: the user must choose
+        {   // without the second source the single compatible one is proposed
+            const auto other=doc.project.analyses.back().id;doc.project.analyses.pop_back();doc.project.analysisInputs.erase(other);state->Changed();
+            const auto single=ProposeWalterLinks(doc.project,ids);IM_CHECK(single.proposed.at(WalterLinkRole::CVFit)==std::optional<Id>(cvAt200));
+        }
+        Ref<CapLabPrototypePanel> walter;for(auto& entry:Application::Get().GetEditorLayer().PanelsForTesting())if(auto p=std::dynamic_pointer_cast<CapLabPrototypePanel>(entry.panel);p && p->GetTitle()=="Walter")walter=p;
+        IM_CHECK(walter!=nullptr);if(!walter)return;
+        auto layout=walter->GetState();layout.visible=true;layout.dockId=0;layout.x=12;layout.y=32;layout.width=1160;layout.height=680;walter->ApplyState(layout);
+        ctx->Yield(6);auto* window=ImGui::FindWindowByName(walter->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)return;ctx->WindowFocus(window->ID);
+        ctx->SetRef(window->ID);
+        {const std::string box="**/###"+std::to_string(asAt200)+" @ 200.0 K";Capture(ctx,"CAP-walter-panel-before-check");IM_CHECK(ctx->ItemExists(box.c_str()));if(!ctx->ItemExists(box.c_str()))return;ctx->ItemCheck(box.c_str());}ctx->Yield(3);
+        Capture(ctx,"CAP-R4-link-sources");
+        ctx->ItemClick("**/Use proposed");ctx->Yield(3);
+        Capture(ctx,"CAP-R4-link-chosen");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("CAP-R5_BranchTrackingApproveAndUndo",[state,panel,findAS](ImGuiTestContext* ctx){
+        ctx->Yield(2);auto asPanel=findAS();IM_CHECK(asPanel!=nullptr);if(!asPanel)return;
+        auto& doc=state->Document();doc.project=ASFixture::ProjectWithSeries(4);doc.selectedSample=doc.project.samples.front().id;doc.selectedMeasurement=doc.project.measurements.front().id;state->Changed();
+        auto layout=panel->GetState();layout.visible=false;panel->ApplyState(layout);
+        layout=asPanel->GetState();layout.visible=true;layout.dockId=0;layout.x=12;layout.y=32;layout.width=1160;layout.height=680;asPanel->ApplyState(layout);
+        ctx->Yield(6);auto* window=ImGui::FindWindowByName(asPanel->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)return;ctx->WindowFocus(window->ID);
+        ctx->SetRef(window->ID);
+        ctx->ItemOpen("**/Series batch: AS peaks and Gaussian fit");ctx->ItemClick("**/Plan series");ctx->Yield(2);
+        ctx->ItemClick("**/Accept grouping and run the rule");Wait(ctx,[&]{return state->activeJob==0 && state->batchRun.has_value();});if(ctx->IsError())return;
+        ctx->ItemClick("**/Preview selected results (one Undo step)");Wait(ctx,[&]{return state->analysisDraft.has_value();});if(ctx->IsError())return;
+        ctx->ItemClick("**/Accept preview (Undo)");ctx->Yield(3);
+        IM_CHECK_EQ(state->Document().project.analyses.size(),4u);IM_CHECK(state->Document().project.defects.empty());
+        ctx->ItemOpen("**/Arrhenius branch tracking (proposal, provisional thresholds)");ctx->ItemClick("**/Track branches");ctx->Yield(3);
+        Capture(ctx,"CAP-R5-branch-proposal");
+        ctx->ItemInputValue("**/###Name of the approved defect","Trap A");
+        ctx->ItemClick("**/Approve branch as defect (one Undo step)");ctx->Yield(3);
+        std::printf("[capauto3] R5 gui status: %s; defects=%zu\n",state->status.c_str(),state->Document().project.defects.size());
+        IM_CHECK_EQ(state->Document().project.defects.size(),1u);if(state->Document().project.defects.empty())return;
+        IM_CHECK_EQ(state->Document().project.defects.front().points.size(),4u);
+        Capture(ctx,"CAP-R5-branch-approved");
+        GuiTests::RunOnMainThread(ctx,[&]{IM_CHECK(state->undo->Undo().HasValue());});ctx->Yield(3);
+        IM_CHECK(state->Document().project.defects.empty());IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("CAP-R9_WalterAutoSectionRunsAndRefusesMissingParameters",[state](ImGuiTestContext* ctx){
+        ctx->Yield(2);
+        auto& doc=state->Document();doc.project=ASFixture::ProjectWithSeries(3);const Id sample=doc.project.samples.front().id;
+        Id asAt200=0;for(const auto& m:doc.project.measurements)if(m.metadata.temperature_K && std::abs(*m.metadata.temperature_K-200)<1e-9)asAt200=m.id;
+        IM_CHECK(asAt200!=0);doc.selectedSample=sample;doc.selectedMeasurement=asAt200;state->Changed();
+        Ref<CapLabPrototypePanel> walter;for(auto& entry:Application::Get().GetEditorLayer().PanelsForTesting())if(auto p=std::dynamic_pointer_cast<CapLabPrototypePanel>(entry.panel);p && p->GetTitle()=="Walter")walter=p;
+        IM_CHECK(walter!=nullptr);if(!walter)return;
+        auto layout=walter->GetState();layout.visible=true;layout.dockId=0;layout.x=12;layout.y=32;layout.width=1160;layout.height=680;walter->ApplyState(layout);
+        ctx->Yield(6);auto* window=ImGui::FindWindowByName(walter->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)return;ctx->WindowFocus(window->ID);
+        ctx->SetRef(window->ID);
+        {const std::string box="**/###"+std::to_string(asAt200)+" @ 200.0 K";Capture(ctx,"CAP-walter-panel-before-check");IM_CHECK(ctx->ItemExists(box.c_str()));if(!ctx->ItemExists(box.c_str()))return;ctx->ItemCheck(box.c_str());}ctx->Yield(3);
+        Capture(ctx,"CAP-R9-walter-auto-section");
+        ctx->ItemClick("**/Run Walter Auto");ctx->Yield(3);   // no V_b / zeta chosen: the refusal is shown, nothing is guessed
+        Capture(ctx,"CAP-R9-walter-auto-refused");IM_CHECK(state->Document().project.analyses.empty());IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
     add("IMP-CVDAT_LabProgramFile",[state](ImGuiTestContext* ctx){
         state->Start(Operation::New);

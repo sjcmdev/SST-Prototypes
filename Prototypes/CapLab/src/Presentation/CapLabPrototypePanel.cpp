@@ -634,8 +634,8 @@ void CapLabPrototypePanel::RenderContent() {
     switch (view) {
     case View::Project: RenderTree(); break;
     case View::Plot: RenderPlot(); break;
-    case View::CV: RenderAnalysis(); break;
-    case View::AS: RenderAS(); break;
+    case View::CV: RenderAnalysis(); RenderBatch(BatchRule::CVAutoRange); break;
+    case View::AS: RenderAS(); RenderBatch(BatchRule::ASPeaksGauss); RenderBranches(); break;
     case View::Walter: ImGui::SetNextItemOpen(true,ImGuiCond_Once); RenderWalter(); break;
     case View::IS: ImGui::SetNextItemOpen(true,ImGuiCond_Once); RenderIS(); break;
     case View::Import: RenderImport(); break;

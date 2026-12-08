@@ -3,6 +3,7 @@
 #include "CapLabCommands.hpp"
 #include "sst/plotlab/host/PlotEditing.hpp"
 #include "Domain/CapLabIS.hpp"
+#include "Domain/CapLabBranchTracking.hpp"
 #include "Domain/CapLabProjectTree.hpp"
 #include "sst/plotlab/host/GraphExportUi.hpp"
 namespace SST::Prototypes::CapLab {
@@ -275,15 +276,17 @@ private:
 };
 class DefectChange final : public ProjectCommand {
 public:
-    DefectChange(CapLabWorkflow &state, bool circuit=false, bool measurement=false) : state(state), circuit(circuit), measurement(measurement) {}
+    DefectChange(CapLabWorkflow &state, bool circuit=false, bool measurement=false, bool branch=false) : state(state), circuit(circuit), measurement(measurement), branch(branch) {}
     Result<void> Execute(CommandContext &context) override {
         try {
             const auto *edit=context.TryGet<Json>("edit");
             const auto* typed=context.TryGet<CircuitEdit>("circuit_edit");
-            if (!edit && !(circuit && typed)) throw std::runtime_error("Missing defect edit.");
+            const auto* approval=context.TryGet<BranchApproval>("branch_approval");
+            if (branch && !approval) throw std::runtime_error("Missing branch approval.");
+            if (!branch && !edit && !(circuit && typed)) throw std::runtime_error("Missing defect edit.");
             before=state.Document().project;
             auto draft=state.EditSnapshot();
-            if (measurement) DeleteMeasurement(draft,edit->at("measurement_id").get<pl::Id>()); else if (circuit) EditCircuit(draft,typed ? *typed : CircuitEditFromJson(*edit)); else EditDefect(draft,*edit); RefreshAnalyses(draft); after=std::move(draft);
+            if (branch) ApproveBranch(draft,*approval); else if (measurement) DeleteMeasurement(draft,edit->at("measurement_id").get<pl::Id>()); else if (circuit) EditCircuit(draft,typed ? *typed : CircuitEditFromJson(*edit)); else EditDefect(draft,*edit); RefreshAnalyses(draft); after=std::move(draft);
             state.Document().project=after; state.Changed(); Compact(); return {};
         } catch (const std::exception &e) {
             state.status=e.what(); return StructuredError{ErrorCategory::Validation,Severity::Error,measurement ? "Measurement removal failed" : circuit ? "Circuit edit failed" : "Defect edit failed",e.what(),"Check input and sample.","CapLab",measurement ? "caplab.measurement" : circuit ? "caplab.circuit" : "caplab.defect"};
@@ -292,9 +295,9 @@ public:
     Result<void> Undo(CommandContext &) override {Restore(state.Document().project,false); state.Changed(); return {};}
     Result<void> Redo(CommandContext &) override {Restore(state.Document().project,true); state.Changed(); return {};}
     bool IsUndoable() const noexcept override {return true;}
-    std::string Description() const override {return measurement ? "Delete measurement" : circuit ? "Edit circuit" : "Edit defect";}
+    std::string Description() const override {return branch ? "Approve Arrhenius branch" : measurement ? "Delete measurement" : circuit ? "Edit circuit" : "Edit defect";}
 private:
-    CapLabWorkflow &state; bool circuit,measurement; 
+    CapLabWorkflow &state; bool circuit,measurement,branch; 
 };
 class ImportCommand final : public ProjectCommand {
 public:
@@ -478,6 +481,9 @@ void RegisterCommands(Ref<CommandRegistry> registry, Ref<EventBus> bus, CapLabWo
     auto defect=registry->Register({CommandID{"caplab.defect"},"Edit defect","CapLab","",{},CommandFlags::Undoable},
         [&state](CommandContext &) {return CreateUnique<DefectChange>(state);});
     if (!defect) throw std::runtime_error(defect.Error().technicalDetails);
+    auto approveBranch=registry->Register({CommandID{"caplab.approve_branch"},"Approve Arrhenius branch","CapLab","",{},CommandFlags::Undoable},
+        [&state](CommandContext &) {return CreateUnique<DefectChange>(state,false,false,true);});
+    if (!approveBranch) throw std::runtime_error(approveBranch.Error().technicalDetails);
     for (const auto &[id, area] : {std::pair{"caplab.accept_analysis",false}, {"caplab.area",true}}) {
         auto r = registry->Register({CommandID{id},area ? "Change sample area" : "Accept analysis","CapLab","",{},CommandFlags::Undoable},
             [&state,area](CommandContext &) { return CreateUnique<AnalysisChange>(state,area); });
@@ -492,6 +498,7 @@ void RegisterCommands(Ref<CommandRegistry> registry, Ref<EventBus> bus, CapLabWo
         std::tuple{"caplab.analyze", "Analyze CapLab data", Operation::Analyze},
         std::tuple{"caplab.suggest_cv", "Suggest experimental CV ranges", Operation::SuggestCV},
         std::tuple{"caplab.preview_cv", "Preview typed CV analysis", Operation::AnalyzeCV},
+        std::tuple{"caplab.batch", "Run an automatic rule over a series", Operation::Batch},
         std::tuple{"caplab.plot", "Compare stored CapLab data", Operation::Plot},
         std::tuple{"caplab.preview", "Import measurements", Operation::Preview},
         std::tuple{"caplab.preview_folder", "Import measurement folders", Operation::PreviewFolder},
