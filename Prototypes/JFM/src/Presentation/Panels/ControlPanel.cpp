@@ -134,7 +134,7 @@ namespace SST::Prototypes::JFM
             const auto index=static_cast<std::size_t>(parameter-result.parameterNames.begin());
             if(index>=result.uncertainty.size())return std::nullopt;
             const auto& summary=result.uncertainty[index];
-            if(summary.quality!=JFMUncertaintyQuality::Ok || summary.conductance)return std::nullopt;
+            if(summary.quality!=JFMUncertaintyQuality::Ok || summary.conductance || !summary.interval95)return std::nullopt;
             return summary.standardDeviation;
 		}
 	} // namespace ControlPanelDetail
@@ -696,11 +696,12 @@ namespace SST::Prototypes::JFM
 		ImGui::SeparatorText("Parameters");
 		sst::ui::widgets::Checkbox("Hide prefit parameters", &m_HidePrefitParameters);
 		const Ref<const JFMMonteCarloResult> monteCarlo = m_Store != nullptr ? m_Store->GetMonteCarloResult({project, activeInfo.id}) : Ref<const JFMMonteCarloResult>{};
-		if (ImGui::BeginTable("##jfm_control_parameters", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable))
+		if (ImGui::BeginTable("##jfm_control_parameters", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable))
 		{
 			ImGui::TableSetupColumn("Stage");
 			ImGui::TableSetupColumn("Parameter", ImGuiTableColumnFlags_WidthFixed, 190.0f);
 			ImGui::TableSetupColumn("Value");
+            ImGui::TableSetupColumn("Class",ImGuiTableColumnFlags_WidthFixed,ImGui::CalcTextSize("not determinable from this curve").x+2*ImGui::GetStyle().CellPadding.x);
 			ImGui::TableSetupColumn("Std. error");
 			ImGui::TableSetupColumn("Source");
 			ImGui::TableHeadersRow();
@@ -725,12 +726,12 @@ namespace SST::Prototypes::JFM
 					ImGui::TextUnformatted(name.c_str());
 					ImGui::TableSetColumnIndex(2);
 					ImGui::Text("%.8g", estimate.value);
-					ImGui::TableSetColumnIndex(3);
+					ImGui::TableSetColumnIndex(4);
 					if (estimate.standardError)
 						ImGui::Text("%.8g", *estimate.standardError);
 					else
 						ImGui::TextUnformatted("-");
-					ImGui::TableSetColumnIndex(4);
+					ImGui::TableSetColumnIndex(5);
 					ImGui::TextUnformatted(estimate.source.c_str());
 				}
 			}
@@ -748,22 +749,27 @@ namespace SST::Prototypes::JFM
 				for (const std::string &name : names)
 				{
 					const JFMParameterEstimate &estimate = activeInfo.fit->parameters.at(name);
+                    const auto found=activeInfo.fit->determinability.parameters.find(name);
+                    const auto* diagnostic=found==activeInfo.fit->determinability.parameters.end()?nullptr:&found->second;
+                    const bool determined=diagnostic && !diagnostic->fixed && diagnostic->classification==JFMParameterClass::Determined;
 					ImGui::TableNextRow();
 					ImGui::TableSetColumnIndex(0);
 					ImGui::TextUnformatted("fit");
 					ImGui::TableSetColumnIndex(1);
 					ImGui::TextUnformatted(name.c_str());
 					ImGui::TableSetColumnIndex(2);
-					ImGui::Text("%.8g", estimate.value);
-					ImGui::TableSetColumnIndex(3);
+					RenderJFMFitParameterValue(estimate.value,diagnostic);
+                    ImGui::TableSetColumnIndex(3);
+                    RenderJFMParameterClass(diagnostic,*activeInfo.fit);
+					ImGui::TableSetColumnIndex(4);
 					const std::optional<double> mcError = monteCarlo ? monteCarloStdError(*monteCarlo, name) : std::nullopt;
-					if (estimate.standardError)
+					if (determined && estimate.standardError)
 						ImGui::Text("%.8g", *estimate.standardError);
-					else if (mcError)
+					else if (determined && mcError)
 						ImGui::Text("%.8g", *mcError);
 					else
 						ImGui::TextUnformatted("-");
-					ImGui::TableSetColumnIndex(4);
+					ImGui::TableSetColumnIndex(5);
 					ImGui::TextUnformatted(estimate.source.c_str());
 				}
 			}
@@ -778,9 +784,9 @@ namespace SST::Prototypes::JFM
 				ImGui::TextUnformatted(std::string(nameView).c_str());
 				ImGui::TableSetColumnIndex(2);
 				ImGui::Text("%.8g", parameterValue(activeInfo, nameView));
-				ImGui::TableSetColumnIndex(3);
-				ImGui::TextUnformatted("-");
 				ImGui::TableSetColumnIndex(4);
+				ImGui::TextUnformatted("-");
+				ImGui::TableSetColumnIndex(5);
 				ImGui::TextUnformatted("manual");
 			}
 			ImGui::EndTable();

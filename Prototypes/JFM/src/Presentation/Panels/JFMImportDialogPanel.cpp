@@ -1258,11 +1258,12 @@ namespace SST::Prototypes::JFM
 		{
 			settingsChanged |= ApplySuggestedBounds(settings.fitMonteCarlo, prefit, fit, model, false);
 		}
-		if (ImGui::BeginTable("##jfm_import_parameters", 7, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
+		if (ImGui::BeginTable("##jfm_import_parameters", 8, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
 		{
 			ImGui::TableSetupColumn("Stage", ImGuiTableColumnFlags_WidthFixed, 64.0f);
 			ImGui::TableSetupColumn("Parameter");
 			ImGui::TableSetupColumn("Value");
+            ImGui::TableSetupColumn("Class",ImGuiTableColumnFlags_WidthFixed,ImGui::CalcTextSize("not determinable from this curve").x+2*ImGui::GetStyle().CellPadding.x);
 			ImGui::TableSetupColumn("Std. error");
 			ImGui::TableSetupColumn("Source");
 			ImGui::TableSetupColumn("Minimum");
@@ -1270,24 +1271,29 @@ namespace SST::Prototypes::JFM
 			ImGui::TableHeadersRow();
 			auto renderRow = [&](const char *stage, const std::string &name, const JFMParameterEstimate &estimate) {
 				JFMParameterSolverSetting &parameter = settings.fitMonteCarlo.parameters[name];
+                const bool fitted=std::string_view(stage)=="fit";
+                const auto* diagnostic=fitted && fit && fit->determinability.parameters.contains(name)?&fit->determinability.parameters.at(name):nullptr;
+                const bool determined=diagnostic && !diagnostic->fixed && diagnostic->classification==JFMParameterClass::Determined;
 				ImGui::TableNextRow();
 				ImGui::TableSetColumnIndex(0);
 				ImGui::TextUnformatted(stage);
 				ImGui::TableSetColumnIndex(1);
 				ImGui::TextUnformatted(name.c_str());
 				ImGui::TableSetColumnIndex(2);
-				ImGui::Text("%.8g", estimate.value);
-				ImGui::TableSetColumnIndex(3);
-				if (estimate.standardError)
+				if(fitted)RenderJFMFitParameterValue(estimate.value,diagnostic);else ImGui::Text("%.8g",estimate.value);
+                ImGui::TableSetColumnIndex(3);
+                if(fitted)RenderJFMParameterClass(diagnostic,*fit);else ImGui::TextUnformatted("--");
+				ImGui::TableSetColumnIndex(4);
+				if ((!fitted || determined) && estimate.standardError)
 					ImGui::Text("%.8g", *estimate.standardError);
 				else
 					ImGui::TextDisabled("-");
-				ImGui::TableSetColumnIndex(4);
-				ImGui::TextUnformatted(estimate.source.c_str());
 				ImGui::TableSetColumnIndex(5);
+				ImGui::TextUnformatted(estimate.source.c_str());
+				ImGui::TableSetColumnIndex(6);
 				ImGui::SetNextItemWidth(-1.0f);
 				settingsChanged |= ImGui::InputDouble(("##min_" + std::string(stage) + name).c_str(), &parameter.minimum, 0.0, 0.0, "%.6g");
-				ImGui::TableSetColumnIndex(6);
+				ImGui::TableSetColumnIndex(7);
 				ImGui::SetNextItemWidth(-1.0f);
 				settingsChanged |= ImGui::InputDouble(("##max_" + std::string(stage) + name).c_str(), &parameter.maximum, 0.0, 0.0, "%.6g");
 			};

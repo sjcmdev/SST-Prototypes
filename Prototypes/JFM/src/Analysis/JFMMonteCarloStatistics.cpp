@@ -9,6 +9,13 @@
 
 namespace SST::Prototypes::JFM
 {
+    const char* JFMMinimumStatusName(JFMMinimumStatus status) noexcept {
+        switch(status) {
+        case JFMMinimumStatus::Passed:return "passed";
+        case JFMMinimumStatus::Failed:return "failed";
+        default:return "unchecked";
+        }
+    }
     const char* JFMUncertaintyQualityName(JFMUncertaintyQuality quality) noexcept {
         switch (quality) {
         case JFMUncertaintyQuality::Ok: return "ok";
@@ -24,8 +31,16 @@ namespace SST::Prototypes::JFM
             && result.parameterUpperBounds.size()==summaries.size() && result.parameterFree.size()==summaries.size();
         for (std::size_t j=0;j<summaries.size();++j) {
             auto& s=summaries[j]; s.sampleCount=result.samples.size();
+            s.minimumStatus=result.pointMinimumStatus;
+            s.intervalUnavailableReason=result.pointMinimumStatus==JFMMinimumStatus::Failed ? "point_minimum_check_failed" :
+                result.pointMinimumStatus==JFMMinimumStatus::Unchecked ? "point_minimum_unchecked" :
+                !result.estimatorParity ? "legacy_mc_estimator" : !result.confidenceAvailable ? "zero_noise_variance" : "incomplete_draws";
             s.conductance=result.parameterNames[j]=="Rsh" || result.parameterNames[j]=="Rsh2";
-            std::vector<double> values; values.reserve(s.sampleCount);
+            s.profileLikelihood=j<result.determinability.size() && (result.determinability[j].nuisanceBoundary || (result.determinability[j].profileInterval68.has_value() && result.determinability[j].profileInterval95.has_value()));
+            const bool report=j>=result.determinability.size() || (!result.determinability[j].fixed && result.determinability[j].classification==JFMParameterClass::Determined);
+            std::vector<double> values;if(report)values.reserve(s.sampleCount);
+            s.mean=s.standardDeviation=std::numeric_limits<double>::quiet_NaN();
+            s.quantiles.fill(std::numeric_limits<double>::quiet_NaN());
             for (const auto& draw:result.samples) {
                 s.nonStationaryCount+=!draw.solverConverged;
                 if (!draw.converged || j>=draw.parameters.size() || !std::isfinite(draw.parameters[j])) continue;
@@ -35,11 +50,14 @@ namespace SST::Prototypes::JFM
                     s.lowerBoundCount+=value<=result.parameterLowerBounds[j]+std::abs(result.parameterLowerBounds[j])*1e-12;
                     s.upperBoundCount+=value>=result.parameterUpperBounds[j]-std::abs(result.parameterUpperBounds[j])*1e-12;
                 }
-                values.push_back(s.conductance ? 1.0/value : value);
+                ++s.finiteCount;
+                if(report)values.push_back(s.conductance ? 1.0/value : value);
             }
-            s.finiteCount=values.size();
-            s.mean=s.standardDeviation=std::numeric_limits<double>::quiet_NaN();
-            s.quantiles.fill(std::numeric_limits<double>::quiet_NaN());
+            if(!report) {
+                if(result.pointMinimumStatus==JFMMinimumStatus::Passed && result.estimatorParity && result.confidenceAvailable && s.finiteCount==s.sampleCount)
+                    s.intervalUnavailableReason=result.determinability[j].reason;
+                continue;
+            }
             // An incomplete draw set has no full-population moments; never shrink its denominator.
             if (values.empty() || s.finiteCount!=s.sampleCount) continue;
             // Welford keeps tiny currents and large resistances in their own physical scale.
@@ -54,6 +72,20 @@ namespace SST::Prototypes::JFM
             };
             constexpr double probabilities[]={.025,.16,.5,.84,.975};
             for(int q=0;q<5;++q)s.quantiles[q]=quantile(probabilities[q]);
+            if(result.pointMinimumStatus==JFMMinimumStatus::Passed && result.estimatorParity && result.confidenceAvailable && n>=3 && j<result.determinability.size()) {
+                const bool checked=std::all_of(result.samples.begin(),result.samples.end(),[](const auto& draw){return draw.minimumStatus==JFMMinimumStatus::Passed;});
+                if(checked) {
+                    const auto& diagnostic=result.determinability[j];
+                    // Boundary-coupled parameters never fall back to MC percentiles (inconsistent there, pilot4); others use MC only without LR sets.
+                    s.profileLikelihood=diagnostic.nuisanceBoundary || (diagnostic.profileInterval68.has_value() && diagnostic.profileInterval95.has_value());
+                    s.interval68=s.profileLikelihood?diagnostic.profileInterval68:std::optional{std::array<double,2>{s.quantiles[1],s.quantiles[3]}};
+                    s.interval95=s.profileLikelihood?diagnostic.profileInterval95:std::optional{std::array<double,2>{s.quantiles[0],s.quantiles[4]}};
+                    s.intervalUnavailableReason.clear();
+                    if(!s.interval68 || !s.interval95)s.intervalUnavailableReason="nuisance_profile_unavailable";
+                } else s.intervalUnavailableReason="mc_minimum_check_failed_or_unchecked";
+            }
+            if(j>=result.determinability.size() && result.pointMinimumStatus==JFMMinimumStatus::Passed && result.estimatorParity && result.confidenceAvailable)
+                s.intervalUnavailableReason="parameter_determinability_unavailable; refit";
             const bool boundary=s.lowerBoundCount || s.upperBoundCount;
             const bool weak=!boundsKnown || !result.confidenceAvailable || n<3 || n!=s.sampleCount || s.nonStationaryCount
                 || (s.conductance && s.standardDeviation>=s.mean);

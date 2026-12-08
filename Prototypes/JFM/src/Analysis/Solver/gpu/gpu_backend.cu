@@ -563,32 +563,37 @@ __global__ void simplexOneStepKernel(
 
 __global__ void sharedFitKernel(GpuModelType model, GpuParamLayout layout, GpuNmConfig config,
     const double* voltages, const double* measured, const double* reference_current,
-    int point_count, int sample_count, uint64_t seed, double perturb, double noise, bool use_lm, int sample_offset, GpuMcResult* result)
+    int point_count, int sample_count, uint64_t seed, double perturb, double noise, bool use_lm, int sample_offset, GpuMcResult* result,
+    const GpuPreparedSample* prepared, int reference_first, int reference_count)
 {
     const int run = blockIdx.x*blockDim.x+threadIdx.x;
     if (run >= sample_count) return;
     auto &out = result[run];
     // The whole result is copied to the host, including padding and unused fields.
     memset(&out, 0, sizeof(out));
-    const auto fit = lm::fitSample(model, layout, config, voltages, measured+size_t(run)*point_count,
-        point_count, seed, sample_offset+run, perturb, use_lm);
+    const auto generation=layout;
+    const int first=prepared?prepared[run].first_point:0;
+    const int count=prepared?prepared[run].point_count:point_count;
+    if(prepared)layout=prepared[run].layout;
+    const auto fit = lm::fitSample(model, layout, config, voltages+first, measured+size_t(run)*point_count+first,
+        count, seed, sample_offset+run, perturb, use_lm);
     for (int j = 0; j < layout.n_free; ++j) out.best_free_params[j] = fit.result.p[j];
     double full[8]; lm::full(layout, fit.result.p, full);
     double chi = 0;
-    for (int i = 0; i < point_count; ++i) {
+    for (int i = reference_first; i < reference_first+reference_count; ++i) {
         const double current = lm::current(model, voltages[i], full, layout.T, nullptr, true);
-        if (layout.objective == JfmObjective::LogLegacy && (!(current > 0) || !isfinite(current))) { chi = lm::inf; break; }
-        const double sigma = lm::currentSigma(layout, reference_current[i], i);
-        const double r = layout.objective == JfmObjective::LogLegacy ?
+        if (generation.objective == JfmObjective::LogLegacy && (!(current > 0) || !isfinite(current))) { chi = lm::inf; break; }
+        const double sigma = lm::currentSigma(generation, reference_current[i], i);
+        const double r = generation.objective == JfmObjective::LogLegacy ?
             (lm::shared_log(current)-lm::shared_log(reference_current[i]))/(noise == 0 ? 1 : noise) :
-            sigma > 0 ? lm::statisticalResidual(current, reference_current[i], sigma, layout) : 0;
+            sigma > 0 ? lm::statisticalResidual(current, reference_current[i], sigma, generation) : 0;
         chi += r*r;
     }
-    out.chi2_min = noise == 0 && layout.sigma_abs == 0 && isfinite(chi) ? 0 : chi;
+    out.chi2_min = noise == 0 && generation.sigma_abs == 0 && isfinite(chi) ? 0 : chi;
     out.reduced_chi2_min = layout.objective == JfmObjective::LogLegacy ? out.chi2_min : out.chi2_min / (layout.n_free > 0 ? layout.n_free : 1);
     out.linear_points = out.log_points = 0;
     out.objective_chi2 = fit.result.chi;
-    for (int i=0;i<point_count;++i) {
+    for (int i=first;i<first+count;++i) {
         const double y=measured[size_t(run)*point_count+i];
         if (layout.objective == JfmObjective::SignedSigma || (layout.objective == JfmObjective::IscShift && y+layout.shift <= layout.switch_k*lm::currentSigma(layout,y,i))) ++out.linear_points;
         else ++out.log_points;
@@ -596,6 +601,7 @@ __global__ void sharedFitKernel(GpuModelType model, GpuParamLayout layout, GpuNm
     out.converged = isfinite(out.chi2_min) && isfinite(fit.result.chi);
     out.solver_converged = out.converged && fit.result.status == 1 && !fit.flat;
     out.restartCount = fit.restartCount;
+    out.minimumStatus = fit.minimumStatus;
     out.stop_status = fit.result.status; out.lm_status = fit.lm_status;
     out.lm_fallback = fit.fallback; out.flat_directions = fit.flat;
     out.iterations = fit.result.iterations; out.n_free = layout.n_free;
@@ -929,7 +935,7 @@ GpuMonteCarloBatchPlan gpuPlanMonteCarlo(const GpuMonteCarloRequest& request)
     if (error != cudaSuccess) { plan.message = "GPU MC planning failed: " + cudaErrorMessage(error); return plan; }
 
     const std::size_t pointBytes = request.voltages.size()*sizeof(double);
-    plan.bytes_per_sample = pointBytes + sizeof(GpuMcResult) + attributes.localSizeBytes;
+    plan.bytes_per_sample = pointBytes + sizeof(GpuMcResult) + sizeof(GpuPreparedSample) + attributes.localSizeBytes;
     const auto reserve = std::max(std::size_t{256}*1024*1024, plan.free_bytes/4);
     const auto fixedBytes = 3*pointBytes;
     // Leave room for the desktop, other CUDA jobs and runtime stack allocation.
@@ -1630,6 +1636,14 @@ GpuMonteCarloOutput gpuRunMonteCarlo(const GpuMonteCarloRequest& request)
     if (!request.sigma.empty() && request.sigma.size() != request.true_current.size()) {
         output.message = "GPU MC: sigma length mismatch"; return output;
     }
+    if(!request.noise_amplitude.empty() && (request.noise_amplitude.size()!=request.true_current.size()
+        || std::any_of(request.noise_amplitude.begin(),request.noise_amplitude.end(),[](double x){return !std::isfinite(x);}))) {
+        output.message="GPU MC: invalid generation amplitudes";return output;
+    }
+    if(!request.noise_point_indices.empty() && (request.noise_point_indices.size()!=request.voltages.size()
+        || std::any_of(request.noise_point_indices.begin(),request.noise_point_indices.end(),[](int i){return i<0;}))) {
+        output.message="GPU MC: invalid noise counter mapping";return output;
+    }
     if (request.layout.n_free <= 0 || request.layout.n_free >= GpuSimplexStepResult::MAX_VERTICES)
     {
         output.message = "GPU MC: invalid free parameter count";
@@ -1637,6 +1651,10 @@ GpuMonteCarloOutput gpuRunMonteCarlo(const GpuMonteCarloRequest& request)
     }
 
     const int pointCount = static_cast<int>(request.voltages.size());
+    const int referenceCount=request.reference_count?request.reference_count:pointCount;
+    if(request.reference_first<0 || referenceCount<1 || request.reference_first>pointCount-referenceCount) {
+        output.message="GPU MC: invalid reference window";return output;
+    }
     const int sampleCount = request.n_samples;
     const size_t pointBytes = request.voltages.size() * sizeof(double);
     if (static_cast<size_t>(sampleCount) > std::numeric_limits<size_t>::max()/pointBytes) {
@@ -1651,6 +1669,7 @@ GpuMonteCarloOutput gpuRunMonteCarlo(const GpuMonteCarloRequest& request)
         sigma[i] = request.sigma.empty() ? std::abs(request.true_current[i]*request.layout.sigma_rel)+request.layout.sigma_abs : request.sigma[i];
         noiseAmplitude[i] = request.layout.objective == JfmObjective::LogLegacy ? request.true_current[i]*noiseFactor :
             !request.generate_noise ? 0 : sigma[i];
+        if(!request.noise_amplitude.empty())noiseAmplitude[i]=request.generate_noise?request.noise_amplitude[i]:0;
     }
 
     double* deviceVoltages = nullptr;
@@ -1658,6 +1677,7 @@ GpuMonteCarloOutput gpuRunMonteCarlo(const GpuMonteCarloRequest& request)
     double* deviceSigma = nullptr;
     double* deviceNoisy = nullptr;
     GpuMcResult* deviceResults = nullptr;
+    GpuPreparedSample* devicePrepared = nullptr;
     double stageStartMs = hostTimeMs();
     cudaError_t error = cudaMalloc(&deviceVoltages, pointBytes);
     if (error != cudaSuccess)
@@ -1689,10 +1709,34 @@ GpuMonteCarloOutput gpuRunMonteCarlo(const GpuMonteCarloRequest& request)
     {
         stageStartMs = hostTimeMs();
         std::vector<double> measured(size_t(pointCount)*sampleCount);
-        for (int run = 0; run < sampleCount; ++run)
+        std::vector<GpuPreparedSample> prepared;
+        std::vector<double> curve(pointCount);
+        for (int run = 0; run < sampleCount; ++run) {
             for (int i = 0; i < pointCount; ++i)
                 measured[size_t(run)*pointCount+i] = request.true_current[i] +
-                    lm::normal(request.noise_seed, request.sample_offset+run, i)*noiseAmplitude[i];
+                    lm::normal(request.noise_seed, request.sample_offset+run, request.noise_point_indices.empty()?i:request.noise_point_indices[i])*noiseAmplitude[i];
+            if(request.prepare_sample) {
+                std::copy_n(measured.data()+size_t(run)*pointCount,pointCount,curve.begin());
+                try {prepared.push_back(request.prepare_sample(curve));}
+                catch(const std::exception& e) {output.message=e.what();goto cuda_failure;}
+                const auto& p=prepared.back();
+                if(p.first_point<0 || p.point_count<=0 || p.first_point>pointCount-p.point_count) {
+                    output.message="GPU MC: invalid prepared fit window";goto cuda_failure;
+                }
+            } else if(request.generate_noise) {
+                auto layout=request.layout;
+                layout.point_sigma=nullptr; // Generation sigma is never an estimator weight.
+                if(layout.objective==JfmObjective::IscShift)
+                    layout.shift=lm::iscShift(request.voltages.data(),measured.data()+size_t(run)*pointCount,pointCount);
+                prepared.push_back({layout,0,pointCount});
+            }
+        }
+        if(!prepared.empty()) {
+            error=cudaMalloc(&devicePrepared,prepared.size()*sizeof(GpuPreparedSample));
+            if(error!=cudaSuccess)goto cuda_failure;
+            error=cudaMemcpy(devicePrepared,prepared.data(),prepared.size()*sizeof(GpuPreparedSample),cudaMemcpyHostToDevice);
+            if(error!=cudaSuccess)goto cuda_failure;
+        }
         error = cudaMemcpy(deviceNoisy, measured.data(), noisyBytes, cudaMemcpyHostToDevice);
         if (error != cudaSuccess) goto cuda_failure;
         if (request.noisy_samples) {
@@ -1706,7 +1750,7 @@ GpuMonteCarloOutput gpuRunMonteCarlo(const GpuMonteCarloRequest& request)
     auto layout = request.layout; layout.point_sigma = deviceSigma;
     sharedFitKernel<<<1+(sampleCount-1)/128, 128>>>(request.model_type, layout, request.nm_config,
         deviceVoltages, deviceNoisy, deviceTrueCurrent, pointCount, sampleCount, request.noise_seed,
-        request.start_perturbation_pct, noiseFactor, request.use_lm, request.sample_offset, deviceResults);
+        request.start_perturbation_pct, noiseFactor, request.use_lm, request.sample_offset, deviceResults,devicePrepared,request.reference_first,referenceCount);
     }
     error = cudaGetLastError();
     if (error != cudaSuccess)
@@ -1731,16 +1775,18 @@ GpuMonteCarloOutput gpuRunMonteCarlo(const GpuMonteCarloRequest& request)
     freeDevice(deviceSigma);
     freeDevice(deviceNoisy);
     freeDevice(deviceResults);
+    freeDevice(devicePrepared);
     return output;
 
 cuda_failure:
     output.success = false;
     output.total_ms = hostTimeMs() - totalStartMs;
-    output.message = "GPU MC failed: " + cudaErrorMessage(error);
+    if(output.message.empty())output.message = "GPU MC failed: " + cudaErrorMessage(error);
     freeDevice(deviceVoltages);
     freeDevice(deviceTrueCurrent);
     freeDevice(deviceSigma);
     freeDevice(deviceNoisy);
     freeDevice(deviceResults);
+    freeDevice(devicePrepared);
     return output;
 }

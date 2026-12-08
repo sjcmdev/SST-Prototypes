@@ -123,12 +123,18 @@ namespace SST::Prototypes::JFM
 			const auto found = state->parameters.find(name);
 			if (found == state->parameters.end())
 				return nullptr;
+            if constexpr(requires {state->determinability;}) {
+                const auto p=state->determinability.parameters.find(name);
+                if(p!=state->determinability.parameters.end() && (p->second.fixed || p->second.classification!=JFMParameterClass::Determined))return nullptr;
+            }
 			if (source != nullptr)
 				*source = stage;
 			return &found->second;
 		};
 		if (preferFit)
 		{
+            if(info.fit && info.fit->status=="completed" && info.fit->determinability.parameters.contains(name))
+                return fromState(info.fit,"fit"); // A rejected fitted measurement must not silently fall back to prefit.
 			if (const auto *value = fromState(info.fit, "fit"))
 				return value;
 			return fromState(info.prefit, "prefit");

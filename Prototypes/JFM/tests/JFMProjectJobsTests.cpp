@@ -1087,6 +1087,20 @@ native=sst_jfm.fit_native(np.asarray(q["voltage_V"]),np.asarray(q["current_A"]),
 assert native.job_id>0
 native_mc=native.monte_carlo
 assert len(native_mc.uncertainty)==2
+assert native.fit.minimum_status != sst_jfm.MinimumStatus.unchecked
+for quality in native_mc.uncertainty:
+    assert quality.minimum_status == native.fit.minimum_status
+    if native.fit.minimum_status == sst_jfm.MinimumStatus.failed:
+        assert quality.interval68 is None and quality.interval95 is None
+        assert quality.interval_unavailable_reason == "point_minimum_check_failed"
+    if quality.interval68 is None:
+        assert quality.interval95 is None and quality.interval_unavailable_reason
+    else:
+        if not quality.profile_likelihood:
+            assert quality.interval68 == [quality.quantiles[1], quality.quantiles[3]]
+            assert quality.interval95 == [quality.quantiles[0], quality.quantiles[4]]
+        assert quality.interval_unavailable_reason == ""
+
 assert all(quality.draws==8 and quality.finite_count==8 for quality in native_mc.uncertainty)
 matrix=native_mc.parameters
 assert isinstance(matrix,np.ndarray) and matrix.shape==(8,2) and matrix.dtype==np.float64 and not matrix.flags.writeable
@@ -1638,4 +1652,51 @@ TEST(JFMDockTests, ConsoleRetainsVariablesAndCapturesErrorsThroughBinding) {
     GTEST_SKIP()<<"Python embedding unavailable";
 #endif
 }
+    TEST(JFMProjectJobsTests, MonteCarloRepeatsFullCurvePrefitAndWindowOnCpuAndCuda) {
+#if DS_PYTHON_CAPI_AVAILABLE
+        ASSERT_TRUE(EnsurePythonRuntimeForBridgeTests());
+        const auto root=ResolveJFMPythonRoot(ApplicationConfig{},Path::FromResolved(FileSystem::CurrentPath()));
+        JFMPythonPrefitBridge bridge(root);JFMCharacteristicRecord record;record.info.temperatureK=300.;record.info.prefit=JFMPrefitState{};
+        record.info.prefit->modelId="SD-RsRsh-alpha-Rsh2-I_ph";
+        const std::unordered_map<std::string,double> values{{"I0",1e-10},{"A",1.5},{"Rs",10},{"Rsh",1e5},{"alpha",2},{"Rsh2",1e5},{"I_ph",1e-5}};
+        auto data=CreateRef<JFMCharacteristicData>();
+        for(int i=0;i<84;++i){const double v=.02+.83*i/83.;data->voltage.push_back(v);data->current.push_back(EvaluateJFMCurrent(record.info.prefit->modelId,v,300,values));}
+        record.data=data;auto pre=bridge.Run(record);ASSERT_TRUE(pre)<<pre.Error().technicalDetails;record.info.prefit=pre->state;record.info.prefit->status="completed";
+        EXPECT_FALSE(pre->state.recomputeForMonteCarlo);record.info.prefit->recomputeForMonteCarlo=true; // this test covers the opt-in per-draw path
+        JFMFitMonteCarloSettings settings;settings.preferGpu=false;settings.objectiveMode="signed_sigma";settings.sigmaAbsolute=1e-9;settings.monteCarloSamples=4;settings.monteCarloNoisePercent=5;
+        auto point=RunJFMSimplexFit(record,settings);ASSERT_TRUE(point);
+        auto cpu=RunJFMMonteCarlo(record,*record.info.prefit,point->state,settings);ASSERT_TRUE(cpu)<<cpu.Error().technicalDetails;
+        EXPECT_EQ(cpu->result.voltage,data->voltage);EXPECT_EQ(cpu->result.samples.size(),4);
+        for(std::size_t draw=0;draw<cpu->result.samples.size();++draw) {
+            auto full=CreateRef<JFMCharacteristicData>();full->voltage=data->voltage;full->current=JFMMonteCarloNoisyCurve(cpu->result,draw);auto noisy=record;noisy.data=full;
+            auto fresh=bridge.Run(noisy);ASSERT_TRUE(fresh);noisy.info.prefit=fresh->state;noisy.info.prefit->status="completed";
+            auto expected=RunJFMSimplexFit(noisy,settings);ASSERT_TRUE(expected);
+            EXPECT_DOUBLE_EQ(cpu->result.samples[draw].objectiveChiSquared,expected->state.chiSquared);
+            for(std::size_t j=0;j<cpu->result.parameterNames.size();++j)EXPECT_DOUBLE_EQ(cpu->result.samples[draw].parameters[j],expected->state.parameters.at(cpu->result.parameterNames[j]).value);
+        }
+        ASSERT_TRUE(JFMGpuAvailable());settings.preferGpu=true;
+        auto cuda=RunJFMMonteCarlo(record,*record.info.prefit,point->state,settings);ASSERT_TRUE(cuda);ASSERT_EQ(cuda->state.backend,"cuda");
+        for(std::size_t i=0;i<4;++i){EXPECT_EQ(cuda->result.samples[i].parameters,cpu->result.samples[i].parameters);EXPECT_DOUBLE_EQ(cuda->result.samples[i].objectiveChiSquared,cpu->result.samples[i].objectiveChiSquared);EXPECT_EQ(cuda->result.samples[i].minimumStatus,cpu->result.samples[i].minimumStatus);}
+#endif
+    }
+
+    TEST(JFMProjectJobsTests, MonteCarloReusesMeasuredPrefitByDefault) {
+#if DS_PYTHON_CAPI_AVAILABLE
+        ASSERT_TRUE(EnsurePythonRuntimeForBridgeTests());
+        const auto root=ResolveJFMPythonRoot(ApplicationConfig{},Path::FromResolved(FileSystem::CurrentPath()));
+        JFMPythonPrefitBridge bridge(root);JFMCharacteristicRecord record;record.info.temperatureK=300.;record.info.prefit=JFMPrefitState{};
+        record.info.prefit->modelId="SD-RsRsh-alpha-Rsh2-I_ph";
+        const std::unordered_map<std::string,double> values{{"I0",1e-10},{"A",1.5},{"Rs",10},{"Rsh",1e5},{"alpha",2},{"Rsh2",1e5},{"I_ph",1e-5}};
+        auto data=CreateRef<JFMCharacteristicData>();
+        for(int i=0;i<84;++i){const double v=.02+.83*i/83.;data->voltage.push_back(v);data->current.push_back(EvaluateJFMCurrent(record.info.prefit->modelId,v,300,values));}
+        record.data=data;auto pre=bridge.Run(record);ASSERT_TRUE(pre)<<pre.Error().technicalDetails;record.info.prefit=pre->state;record.info.prefit->status="completed";
+        JFMFitMonteCarloSettings settings;settings.preferGpu=false;settings.objectiveMode="signed_sigma";settings.sigmaAbsolute=1e-9;settings.monteCarloSamples=4;settings.monteCarloNoisePercent=5;
+        auto point=RunJFMSimplexFit(record,settings);ASSERT_TRUE(point);
+        auto cpu=RunJFMMonteCarlo(record,*record.info.prefit,point->state,settings);ASSERT_TRUE(cpu)<<cpu.Error().technicalDetails;
+        EXPECT_EQ(cpu->result.samples.size(),4u);
+#else
+        GTEST_SKIP()<<"Python embedding unavailable";
+#endif
+    }
+
 }

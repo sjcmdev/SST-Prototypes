@@ -337,7 +337,11 @@ Result<JFMHeadlessFitResult> RunJFMTypedFit(JFMCharacteristicRecord record,const
             (void)queue->Enqueue({{ref, store->BeginFit(ref), record, settings, false}});
             job = CreateRef<JFMFitJob>(bus, store, queue);
         } else {
-            JFMFitState fit; fit.modelId = record.info.prefit->modelId; fit.status = "completed"; fit.parameters = record.info.prefit->parameters;fit.recoveryStrategy=settings.recoveryStrategy;
+            auto pointSettings=settings;pointSettings.monteCarloSamples=0;pointSettings.saveSamples=false;
+            auto computed=RunJFMTypedFit(record,pointSettings,{},{});
+            if(!computed)return computed.Error();
+            if(computed->error)return *computed->error;
+            JFMFitState fit=std::move(computed->fit);result.fit=fit;
             if (!store->ApplyFitResult(ref, store->BeginFit(ref), fit, {})) throw std::runtime_error("Cannot initialize Monte Carlo fit");
             auto queue = CreateRef<JFMMonteCarloWorkQueue>();
             const auto output = outputDirectory;
@@ -427,7 +431,9 @@ nlohmann::json HeadlessFitJson(const JFMHeadlessFitResult& value) {
         }
         for(const auto& q:mc.uncertainty)quality.push_back({{"quality",JFMUncertaintyQualityName(q.quality)},{"draws",q.sampleCount},{"finite",q.finiteCount},
             {"lower_bound",q.lowerBoundCount},{"upper_bound",q.upperBoundCount},{"non_stationary",q.nonStationaryCount},{"conductance",q.conductance},
-            {"mean",q.mean},{"sd",q.standardDeviation},{"quantiles",q.quantiles},{"resistance_lower_limit",q.resistanceLowerLimit?Json(*q.resistanceLowerLimit):Json(nullptr)}});
+            {"mean",q.mean},{"sd",q.standardDeviation},{"quantiles",q.quantiles},{"resistance_lower_limit",q.resistanceLowerLimit?Json(*q.resistanceLowerLimit):Json(nullptr)},
+            {"profile_likelihood",q.profileLikelihood},{"minimum_status",JFMMinimumStatusName(q.minimumStatus)},{"interval68",q.interval68?Json(*q.interval68):Json(nullptr)},
+            {"interval95",q.interval95?Json(*q.interval95):Json(nullptr)},{"interval_unavailable_reason",q.intervalUnavailableReason}});
         Json noisy=Json::array();for(std::size_t i=0;i<mc.samples.size();++i)for(double v:JFMMonteCarloNoisyCurve(mc,i))noisy.push_back(v);
         result={{"ok",true},{"samples",std::move(samples)},{"uncertainty",std::move(quality)},{"parameter_names",mc.parameterNames},{"voltage_V",mc.voltage},
             {"ideal_current_A",mc.idealCurrent},{"noisy_current_A",std::move(noisy)},{"total_ms",state.totalMilliseconds},{"accepted_count",state.acceptedCount},
@@ -436,6 +442,13 @@ nlohmann::json HeadlessFitJson(const JFMHeadlessFitResult& value) {
             {"sample_save_status",state.sampleSaveStatus},{"sample_directory",state.outputPath.Utf8()}};
         if(value.saveError)result["sample_save_error"]=PythonBoundary::Failure(*value.saveError)["error"];
     }
+    Json classification=Json::object();
+    for(const auto& [name,p]:value.fit.determinability.parameters)classification[name]={
+        {"classification",JFMParameterClassName(p.classification)},{"reason",p.reason},{"profiled",p.profiled},{"fixed",p.fixed},
+        {"conductance",p.conductance},{"relative_crb",p.relativeCrb?Json(*p.relativeCrb):Json(nullptr)},
+        {"lower",p.lower?Json(*p.lower):Json(nullptr)},{"upper",p.upper?Json(*p.upper):Json(nullptr)},
+        {"nuisance_boundary",p.nuisanceBoundary},{"profile_interval68",p.profileInterval68?Json(*p.profileInterval68):Json(nullptr)},{"profile_interval95",p.profileInterval95?Json(*p.profileInterval95):Json(nullptr)},{"confidence",p.confidence},{"delta_chi_squared",p.deltaChiSquared},{"coupling_partners",p.couplingPartners}};
+    result["determinability"]=std::move(classification);
     if(value.exportJob){result["export_job_id"]=value.exportJob;result["export_ok"]=value.exportOk;}
     if(value.exportError)result["sample_export_error"]=PythonBoundary::Failure(*value.exportError)["error"];
     result["project_id"]=value.project;result["characteristic_id"]=value.characteristic;result["job_id"]=value.job;
@@ -636,7 +649,9 @@ nb::dict pyFitResult(const JFMHeadlessFitResult& value,bool density,bool include
             d["conductance"]=q.conductance;d["mean"]=std::isfinite(q.mean)?nb::object(nb::float_(q.mean)):nb::none();
             d["sd"]=std::isfinite(q.standardDeviation)?nb::object(nb::float_(q.standardDeviation)):nb::none();
             nb::list quantiles;for(double n:q.quantiles)quantiles.append(std::isfinite(n)?nb::object(nb::float_(n)):nb::none());
-            d["quantiles"]=quantiles;d["resistance_lower_limit"]=nb::cast(q.resistanceLowerLimit);quality.append(d);
+            d["quantiles"]=quantiles;d["resistance_lower_limit"]=nb::cast(q.resistanceLowerLimit);
+            d["profile_likelihood"]=q.profileLikelihood;d["minimum_status"]=JFMMinimumStatusName(q.minimumStatus);d["interval68"]=nb::cast(q.interval68);d["interval95"]=nb::cast(q.interval95);
+            d["interval_unavailable_reason"]=q.intervalUnavailableReason;quality.append(d);
         }
         out["ok"]=true;out["samples"]=samples;out["uncertainty"]=quality;out["parameter_names"]=names;
         out["voltage_V"]=pySharedArray(mc.voltage,value.samples);
@@ -1019,13 +1034,39 @@ NB_MODULE(sst_jfm, module)
     nb::enum_<JFMUncertaintyQuality>(module,"UncertaintyQuality")
         .value("ok",JFMUncertaintyQuality::Ok).value("boundary",JFMUncertaintyQuality::Boundary)
         .value("multimodal",JFMUncertaintyQuality::Multimodal).value("weak",JFMUncertaintyQuality::Weak);
+    nb::enum_<JFMMinimumStatus>(module,"MinimumStatus")
+        .value("unchecked",JFMMinimumStatus::Unchecked).value("passed",JFMMinimumStatus::Passed).value("failed",JFMMinimumStatus::Failed);
+    nb::enum_<JFMParameterClass>(module,"ParameterClass")
+        .value("determined",JFMParameterClass::Determined).value("one_sided_limit",JFMParameterClass::OneSidedLimit)
+        .value("not_determinable",JFMParameterClass::NotDeterminable).value("fit_unreliable",JFMParameterClass::FitUnreliable);
+    nb::class_<JFMParameterDeterminability>(module,"ParameterDeterminability")
+        .def_ro("classification",&JFMParameterDeterminability::classification)
+        .def_ro("relative_crb",&JFMParameterDeterminability::relativeCrb)
+        .def_ro("fixed",&JFMParameterDeterminability::fixed).def_ro("profiled",&JFMParameterDeterminability::profiled)
+        .def_ro("conductance",&JFMParameterDeterminability::conductance)
+        .def_ro("lower",&JFMParameterDeterminability::lower).def_ro("upper",&JFMParameterDeterminability::upper)
+        .def_ro("lower_closed",&JFMParameterDeterminability::lowerClosed).def_ro("upper_closed",&JFMParameterDeterminability::upperClosed)
+        .def_ro("confidence",&JFMParameterDeterminability::confidence).def_ro("delta_chi_squared",&JFMParameterDeterminability::deltaChiSquared)
+        .def_ro("nuisance_boundary",&JFMParameterDeterminability::nuisanceBoundary)
+        .def_ro("profile_interval68",&JFMParameterDeterminability::profileInterval68).def_ro("profile_interval95",&JFMParameterDeterminability::profileInterval95)
+        .def_ro("reason",&JFMParameterDeterminability::reason).def_ro("coupling_partners",&JFMParameterDeterminability::couplingPartners);
+    nb::class_<JFMDeterminability>(module,"FitDeterminability")
+        .def_ro("parameters",&JFMDeterminability::parameters).def_ro("parameter_names",&JFMDeterminability::parameterNames)
+        .def_ro("singular_values",&JFMDeterminability::singularValues).def_ro("weakest_directions",&JFMDeterminability::weakestDirections)
+        .def_ro("screening_ms",&JFMDeterminability::screeningMilliseconds).def_ro("profile_ms",&JFMDeterminability::profileMilliseconds)
+        .def_ro("profile_solves",&JFMDeterminability::profileSolves).def_ro("minimum_profile_delta",&JFMDeterminability::minimumProfileDelta).def_ro("adopted_lower_minima",&JFMDeterminability::adoptedLowerMinima)
+        .def_ro("shunt_sum",&JFMDeterminability::shuntSum).def_ro("shunt_sum_standard_error",&JFMDeterminability::shuntSumStandardError);
     nb::class_<JFMParameterUncertainty>(module,"ParameterUncertainty")
         .def_ro("quality",&JFMParameterUncertainty::quality).def_ro("draws",&JFMParameterUncertainty::sampleCount)
         .def_ro("finite_count",&JFMParameterUncertainty::finiteCount).def_ro("lower_bound_count",&JFMParameterUncertainty::lowerBoundCount)
         .def_ro("upper_bound_count",&JFMParameterUncertainty::upperBoundCount).def_ro("non_stationary_count",&JFMParameterUncertainty::nonStationaryCount)
         .def_ro("conductance",&JFMParameterUncertainty::conductance).def_ro("mean",&JFMParameterUncertainty::mean)
         .def_ro("sd",&JFMParameterUncertainty::standardDeviation).def_ro("quantiles",&JFMParameterUncertainty::quantiles)
-        .def_ro("resistance_lower_limit",&JFMParameterUncertainty::resistanceLowerLimit);
+        .def_ro("resistance_lower_limit",&JFMParameterUncertainty::resistanceLowerLimit)
+        .def_ro("minimum_status",&JFMParameterUncertainty::minimumStatus)
+        .def_ro("interval68",&JFMParameterUncertainty::interval68).def_ro("interval95",&JFMParameterUncertainty::interval95)
+        .def_ro("profile_likelihood",&JFMParameterUncertainty::profileLikelihood)
+        .def_ro("interval_unavailable_reason",&JFMParameterUncertainty::intervalUnavailableReason);
     nb::class_<JFMParameterSolverSetting>(module,"ParameterSolverSetting")
         .def(nb::init<>()).def_rw("minimum",&JFMParameterSolverSetting::minimum).def_rw("maximum",&JFMParameterSolverSetting::maximum)
         .def_rw("free",&JFMParameterSolverSetting::monteCarloFree);
@@ -1045,7 +1086,8 @@ NB_MODULE(sst_jfm, module)
         .def_ro("iterations",&JFMMonteCarloSample::iterations).def_ro("accepted",&JFMMonteCarloSample::accepted)
         .def_ro("solver_converged",&JFMMonteCarloSample::solverConverged).def_ro("stop_reason",&JFMMonteCarloSample::stopReason)
         .def_ro("restart_count",&JFMMonteCarloSample::restartCount).def_ro("lm_status",&JFMMonteCarloSample::lmStatus)
-        .def_ro("flat_directions",&JFMMonteCarloSample::flatDirections).def_ro("used_gpu",&JFMMonteCarloSample::usedGpu);
+        .def_ro("flat_directions",&JFMMonteCarloSample::flatDirections).def_ro("used_gpu",&JFMMonteCarloSample::usedGpu)
+        .def_ro("minimum_status",&JFMMonteCarloSample::minimumStatus);
     nb::class_<JFMMonteCarloResult>(module,"MonteCarloResult")
         .def_prop_ro("sample_count",[](const JFMMonteCarloResult& r){return r.samples.size();})
         .def("sample",[](const JFMMonteCarloResult& r,std::size_t i)->const JFMMonteCarloSample&{return r.samples.at(i);},nb::rv_policy::reference_internal)
@@ -1058,6 +1100,8 @@ NB_MODULE(sst_jfm, module)
             nb::capsule owner(data,[](void* p)noexcept{delete static_cast<std::vector<double>*>(p);});return pyArray(*data,owner);
         })
         .def_ro("parameter_names",&JFMMonteCarloResult::parameterNames).def_ro("uncertainty",&JFMMonteCarloResult::uncertainty)
+        .def_ro("determinability",&JFMMonteCarloResult::determinability)
+        .def_ro("adopted_lower_minima",&JFMMonteCarloResult::adoptedLowerMinima)
         .def_ro("current_unit",&JFMMonteCarloResult::currentUnit)
         .def_prop_ro("parameter_fields",[](const JFMMonteCarloResult& r){
             if(r.currentUnit.empty())return r.parameterNames;
@@ -1347,9 +1391,11 @@ NB_MODULE(sst_jfm, module)
 		.def_rw("warnings", &JFMQualityControl::warnings);
 
 	nb::class_<JFMFitState>(module,"JFMFitState")
-        .def_prop_ro("parameters",[](const JFMFitState& f){std::unordered_map<std::string,double> values;for(const auto& [name,p]:f.parameters)values[name]=p.value;return values;})
+        .def_ro("determinability",&JFMFitState::determinability)
+        .def_prop_ro("parameters",[](const JFMFitState& f){std::unordered_map<std::string,double> values;for(const auto& [name,p]:f.parameters)values[name]=p.value;return values;},"Raw optimizer candidates in model units. Report measured values and MC intervals only for determined parameters; one-sided limits use determinability profile coordinates.")
         .def_ro("chi_squared",&JFMFitState::chiSquared).def_ro("accepted",&JFMFitState::accepted)
         .def_ro("restart_count",&JFMFitState::restartCount)
+        .def_ro("minimum_status",&JFMFitState::minimumStatus)
         .def_ro("recovery_strategy",&JFMFitState::recoveryStrategy)
         .def_ro("converged",&JFMFitState::converged)
         .def_ro("stop_reason",&JFMFitState::stopReason)

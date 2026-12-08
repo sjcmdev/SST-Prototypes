@@ -12,6 +12,7 @@
 #include "solver/diode_model.hpp"
 #include "solver/objective.hpp"
 #include "solver/fit_solver.hpp"
+#include "fixtures/Fitclass1.hpp"
 #include "IO/JFMFitJobs.hpp"
 #include "IO/JFMPythonBindings.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
@@ -39,6 +40,83 @@
 
 namespace SST::Prototypes::JFM
 {
+    TEST(JFMFitEngineTests, EightPilotTruthClassesAgreeOnCpuAndCuda) {
+        for(int cell=0;cell<8;++cell) {
+            SCOPED_TRACE(cell);auto input=fitclass1::input(cell);const auto& fixture=fitclass1::cases[cell];
+            JFMCharacteristicRecord record;record.info.temperatureK=fixture.temperature;record.info.prefit=JFMPrefitState{};
+            auto& pre=*record.info.prefit;pre.modelId=fixture.n==4?"SD-RsRsh":fixture.n==6?"SD-RsRsh-alpha-Rsh2":"SD-RsRsh-alpha-Rsh2-I_ph";
+            pre.status="completed";pre.fitRange={0,input.voltage.size(),fixture.lo,fixture.hi,"pilot truth"};
+            const char* names[]={"I0","A","Rs","Rsh","alpha","Rsh2","I_ph"};
+            for(int j=0;j<fixture.n;++j)pre.parameters[names[j]]={input.accepted[j],{},"fixture",{}};
+            auto data=CreateRef<JFMCharacteristicData>();data->voltage=input.voltage;data->current=input.current;record.data=data;
+            JFMFitMonteCarloSettings settings;settings.objectiveMode="signed_sigma";settings.sigmaAbsolute=input.layout.sigma_abs;
+            settings.monteCarloNoisePercent=fixture.percent;settings.preferGpu=false;settings.useCpuWithGpu=false;
+            auto cpu=RunJFMSimplexFit(record,settings);ASSERT_TRUE(cpu);
+            for(int j=0;j<fixture.n;++j) {
+                const auto expected=cell<4 || (j!=3 && !(cell==5 && (j==4 || j==5)))?JFMParameterClass::Determined:
+                    cell==5 && j==4?JFMParameterClass::NotDeterminable:JFMParameterClass::OneSidedLimit;
+                EXPECT_EQ(cpu->state.determinability.parameters.at(names[j]).classification,expected);
+            }
+            if(JFMGpuAvailable()) {
+                settings.preferGpu=true;auto gpu=RunJFMSimplexFit(record,settings);ASSERT_TRUE(gpu);EXPECT_EQ(gpu->state.backend,"cuda");
+                EXPECT_EQ(gpu->state.determinability.parameters,cpu->state.determinability.parameters);
+                EXPECT_EQ(gpu->state.determinability.singularValues,cpu->state.determinability.singularValues);
+            }
+        }
+    }
+
+    TEST(JFMFitEngineTests, DeterminabilityCpuCudaAndProjectRoundtrip) {
+        auto input=fitclass1::input(7);
+        JFMCharacteristicRecord record;record.info.id=1;record.info.name="fitclass1";record.info.temperatureK=300;
+        record.info.prefit=JFMPrefitState{};auto& pre=*record.info.prefit;
+        pre.modelId="SD-RsRsh-alpha-Rsh2";pre.status="completed";pre.fitRange={0,input.voltage.size(),.11,.8,"fitclass1"};
+        const char* names[]={"I0","A","Rs","Rsh","alpha","Rsh2"};
+        for(int j=0;j<6;++j)pre.parameters[names[j]]={input.accepted[j],{},"fixture",{}};
+        auto data=CreateRef<JFMCharacteristicData>();data->voltage=input.voltage;data->current=input.current;record.data=data;
+        JFMFitMonteCarloSettings settings;settings.objectiveMode="signed_sigma";settings.sigmaAbsolute=input.layout.sigma_abs;
+        settings.monteCarloNoisePercent=1;settings.preferGpu=false;settings.useCpuWithGpu=false;
+        auto cpu=RunJFMSimplexFit(record,settings);ASSERT_TRUE(cpu);
+        ASSERT_EQ(cpu->state.determinability.parameters.size(),6);
+        EXPECT_EQ(cpu->state.determinability.parameters.at("Rsh").classification,JFMParameterClass::OneSidedLimit);
+        if(JFMGpuAvailable()) {
+            settings.preferGpu=true;auto gpu=RunJFMSimplexFit(record,settings);ASSERT_TRUE(gpu);EXPECT_EQ(gpu->state.backend,"cuda");
+            EXPECT_EQ(cpu->state.determinability.parameters,gpu->state.determinability.parameters);
+            EXPECT_EQ(cpu->state.determinability.singularValues,gpu->state.determinability.singularValues);
+            EXPECT_EQ(cpu->state.determinability.weakestDirections,gpu->state.determinability.weakestDirections);
+        }
+        record.info.fit=cpu->state;
+        JFMProject project;project.characteristics={record.info};
+        auto text=JFMProjectYamlSerializer::Serialize(project);ASSERT_TRUE(text);
+        auto reopened=JFMProjectYamlSerializer::Deserialize(*text);ASSERT_TRUE(reopened);
+        EXPECT_EQ(reopened->schemaVersion,7);
+        EXPECT_EQ(reopened->characteristics.front().fit->determinability.parameters,cpu->state.determinability.parameters);
+        JFMProjectBundleSnapshot snapshot;snapshot.project=project;snapshot.characteristics={record};
+        const auto folder=Path::FromResolved(std::filesystem::temp_directory_path()/"fitclass1-roundtrip");
+        ASSERT_TRUE(JFMProjectBundleSerializer::Save(folder,snapshot));auto bundle=JFMProjectBundleSerializer::Load(folder);ASSERT_TRUE(bundle);
+        EXPECT_EQ(bundle->snapshot.project.characteristics.front().fit->determinability.parameters,cpu->state.determinability.parameters);
+        EXPECT_EQ(bundle->snapshot.project.characteristics.front().fit->determinability.weakestDirections,cpu->state.determinability.weakestDirections);
+        std::filesystem::remove_all(folder.Native());
+        EXPECT_EQ(JFMFindParameter(record.info,"Rsh",true),nullptr);
+        EXPECT_NE(JFMFindParameter(record.info,"A",true),nullptr);
+    }
+    TEST(JFMFitEngineTests, CoincidentShuntsReportOnlyIdentifiableConductanceSum) {
+        auto input=fitclass1::input(7);
+        input.layout.fixed_values[3]=input.layout.fixed_values[5]=1e5;input.layout.fixed_values[4]=1;
+        JFMCharacteristicRecord record;record.info.temperatureK=300;record.info.prefit=JFMPrefitState{};
+        auto& pre=*record.info.prefit;pre.modelId="SD-RsRsh-alpha-Rsh2";pre.status="completed";pre.fitRange={0,input.voltage.size(),.11,.8,"fixture"};
+        const char* names[]={"I0","A","Rs","Rsh","alpha","Rsh2"};
+        for(int j=0;j<6;++j)pre.parameters[names[j]]={input.layout.fixed_values[j],{},"fixture",{}};
+        auto data=CreateRef<JFMCharacteristicData>();data->voltage=input.voltage;
+        for(double v:input.voltage)data->current.push_back(lm::current(input.model,v,input.layout.fixed_values,300,nullptr,true));record.data=data;
+        JFMFitMonteCarloSettings settings;settings.objectiveMode="signed_sigma";settings.preferGpu=false;
+        for(int j:{0,1,2,4})settings.parameters[names[j]]={j==0?1e-20:0.,j==0?1.:100.,false};
+        auto fit=RunJFMSimplexFit(record,settings);ASSERT_TRUE(fit);
+        ASSERT_TRUE(fit->state.determinability.shuntSum);EXPECT_NEAR(*fit->state.determinability.shuntSum,2e-5,1e-12);
+        ASSERT_TRUE(fit->state.determinability.shuntSumStandardError);
+        EXPECT_LT(*fit->state.determinability.shuntSumStandardError,1e-6);
+        EXPECT_TRUE(fit->state.determinability.parameters.at("alpha").fixed);
+        EXPECT_NE(fit->state.determinability.parameters.at("Rsh").classification,JFMParameterClass::Determined);
+    }
 	namespace
 	{
 		const std::unordered_map<std::string, double> Parameters = {
@@ -88,6 +166,7 @@ namespace SST::Prototypes::JFM
             {"/noise_amplitude",{2},result.noiseAmplitude,"A",{},{},0}};
         EXPECT_EQ(table.fileAttributes.at("schema"),"jfm.mc.2");
         table.fileAttributes.erase("noise_recipe_version");
+        table.fileAttributes.erase("has_minimum_status");
         table.fileAttributes.erase("has_restart_count"); // Historical fixture omits the optional restart dataset.
         sst::hdf5::save(file,datasets,table.fileAttributes);
         EXPECT_FALSE(ReadJFMMonteCarloHdf5(path));
@@ -612,7 +691,15 @@ namespace SST::Prototypes::JFM
         settings.parameters = {{"I0", {1e-15, 1e-5, false}}, {"A", {0.5, 3., false}}};
         auto result = RunJFMMonteCarlo(record, *record.info.prefit, fit, settings);
         ASSERT_TRUE(result) << result.Error().technicalDetails;
-        const auto [lo, hi] = std::minmax_element(result->result.voltage.begin(), result->result.voltage.end());
+        EXPECT_EQ(result->result.voltage,rawVoltage);
+        std::vector<double> window;
+        for(double v:rawVoltage)if(v>=0.0958904-1e-12 && v<=0.643379+1e-12)window.push_back(v);
+        ASSERT_EQ(result->result.noisePointIndices.size(),rawVoltage.size());
+        int counter=0;
+        for(std::size_t i=0;i<rawVoltage.size();++i)
+            if(rawVoltage[i]>=0.0958904-1e-12 && rawVoltage[i]<=0.643379+1e-12)EXPECT_EQ(result->result.noisePointIndices[i],counter++);
+        EXPECT_EQ(result->result.samples[0].linearPoints+result->result.samples[0].logPoints,window.size());
+        const auto [lo, hi] = std::minmax_element(window.begin(), window.end());
         EXPECT_NEAR(*lo, 0.0958904, 1e-8); EXPECT_NEAR(*hi, 0.643379, 1e-8);
         EXPECT_EQ(data->voltage, rawVoltage);
         data->current = rawCurrent;
@@ -655,7 +742,7 @@ namespace SST::Prototypes::JFM
         auto record = MakeRecord("SD-0");
         JFMFitState fit; fit.modelId = "SD-0"; fit.parameters = record.info.prefit->parameters;
         JFMFitMonteCarloSettings settings; settings.fitMethod = "nm"; settings.preferGpu = false;
-        settings.monteCarloSamples = 4; settings.monteCarloMaxIterations = 1;
+        settings.monteCarloSamples = 4; settings.fitMaxIterations = settings.monteCarloMaxIterations = 1;settings.monteCarloNoisePercent=20;
         auto result = RunJFMMonteCarlo(record, *record.info.prefit, fit, settings);
         ASSERT_TRUE(result); EXPECT_GT(result->state.acceptedCount, 0); EXPECT_EQ(result->state.convergedCount, 0);
         for (const auto &sample : result->result.samples) {
@@ -855,8 +942,8 @@ TEST(JFMObjectiveTests, StatisticalMonteCarloHandlesZeroCrossingAndAbsoluteNoise
     auto automatic=options;automatic.sigmaAbsolute=0;
     auto withFloor=RunJFMMonteCarlo(record,*record.info.prefit,fit,automatic);
     ASSERT_TRUE(withFloor);EXPECT_GT(withFloor->state.objective.sigmaAbsolute,0);
-    EXPECT_TRUE(withFloor->result.confidenceAvailable);
-    EXPECT_NE(withFloor->result.noisyCurrent[0],withFloor->result.idealCurrent[0]);
+    EXPECT_FALSE(withFloor->result.confidenceAvailable);
+    EXPECT_EQ(withFloor->result.noisyCurrent[0],withFloor->result.idealCurrent[0]);
     for(auto &s:result->result.samples) {
         EXPECT_TRUE(std::isfinite(s.objectiveChiSquared));
         EXPECT_DOUBLE_EQ(s.reducedChiSquared,s.chiSquared/5);
@@ -903,11 +990,25 @@ namespace SST::Prototypes::JFM {
 TEST(JFMObjectiveTests, DarkAutoIgnoresNegativePointsOutsideFitRangeBitwise) {
     auto record=MakeRecord("SD-RsRsh");JFMFitMonteCarloSettings options;options.preferGpu=false;
     auto original=RunJFMSimplexFit(record,options);ASSERT_TRUE(original);
+    options.monteCarloSamples=4;
+    auto originalMc=RunJFMMonteCarlo(record,*record.info.prefit,original->state,options);ASSERT_TRUE(originalMc);
     auto data=CreateRef<JFMCharacteristicData>(*record.data);data->voltage.insert(data->voltage.begin(),-.1);data->current.insert(data->current.begin(),-1e-8);record.data=data;
     auto extended=RunJFMSimplexFit(record,options);ASSERT_TRUE(extended);
     EXPECT_EQ(extended->state.objective.mode,"log_legacy");
     EXPECT_DOUBLE_EQ(original->state.chiSquared,extended->state.chiSquared);
     for(auto &[name,value]:original->state.parameters) EXPECT_DOUBLE_EQ(value.value,extended->state.parameters.at(name).value);
+    for(bool gpu:{false,true}) {
+        options.preferGpu=gpu;options.useCpuWithGpu=false;
+        auto mc=RunJFMMonteCarlo(record,*record.info.prefit,extended->state,options);ASSERT_TRUE(mc)<<mc.Error().technicalDetails;
+        EXPECT_EQ(mc->state.backend,gpu?"cuda":"cpu");EXPECT_EQ(mc->state.acceptedCount,4);
+        EXPECT_LT(mc->result.idealCurrent.front(),0);
+        for(std::size_t draw=0;draw<4;++draw) {
+            const auto full=JFMMonteCarloNoisyCurve(mc->result,draw),window=JFMMonteCarloNoisyCurve(originalMc->result,draw);
+            EXPECT_EQ(std::vector<double>(full.begin()+1,full.end()),window);
+            EXPECT_EQ(mc->result.samples[draw].parameters,originalMc->result.samples[draw].parameters);
+            EXPECT_DOUBLE_EQ(mc->result.samples[draw].objectiveChiSquared,originalMc->result.samples[draw].objectiveChiSquared);
+        }
+    }
 }
 }
 
@@ -971,7 +1072,7 @@ TEST(PerfRetain, MonteCarlo4096) {
     JFMFitState fit; fit.modelId="SD-0"; fit.parameters=record.info.prefit->parameters;
     JFMFitMonteCarloSettings settings; settings.preferGpu=false; settings.saveSamples=false;
     settings.monteCarloSamples=4096; settings.monteCarloMaxIterations=1;
-    settings.recoveryStrategy=fit.recoveryStrategy="single_start"; // Keep the RNG v2 golden on its original estimator.
+    settings.recoveryStrategy=fit.recoveryStrategy="single_start";
     auto result=RunJFMMonteCarlo(record,*record.info.prefit,fit,settings); ASSERT_TRUE(result);
     std::uint64_t hash=14695981039346656037ULL;
     auto add=[&](double value){hash^=std::bit_cast<std::uint64_t>(value);hash*=1099511628211ULL;};
@@ -984,7 +1085,7 @@ TEST(PerfRetain, MonteCarlo4096) {
     const auto stats=CalculateJFMMonteCarloScatterStatistics(result->result,0,1);
     ASSERT_TRUE(stats); add(stats->meanX); add(stats->meanY); add(stats->covarianceXX); add(stats->covarianceXY); add(stats->covarianceYY);
     std::printf("RETAIN jfm numeric_hash=%llu\n",static_cast<unsigned long long>(hash));
-    EXPECT_EQ(hash,15741504047096830994ULL); // RNG v2 MSVC baseline: sample values, noise and scatter; v1 draws shared uniforms.
+    EXPECT_EQ(hash,5330393226862919603ULL); // fitfix3 MSVC estimator golden; RNG v2 counters are unchanged.
     EXPECT_TRUE(result->result.noisyCurrent.empty());
     PROCESS_MEMORY_COUNTERS_EX m{}; m.cb=sizeof(m);
     ASSERT_TRUE(K32GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m),sizeof(m)));
@@ -1005,6 +1106,93 @@ TEST(JFMFitEngineTests, MonteCarloInheritsPointRecoveryAndRejectsUnknownVersion)
     settings.recoveryStrategy="unknown_v99";
     EXPECT_FALSE(RunJFMSimplexFit(record,settings));
     EXPECT_FALSE(RunJFMMonteCarlo(record,*record.info.prefit,point->state,settings));
+}
+
+TEST(JFMFitEngineTests, MonteCarloUsesObservedWeightsAndThePointEstimatorSettings) {
+    auto record=MakeRecord("SD-0");
+    JFMFitMonteCarloSettings settings;settings.preferGpu=false;settings.objectiveMode="signed_sigma";
+    settings.sigmaAbsolute=0;settings.monteCarloNoisePercent=20;settings.monteCarloSamples=4;
+    settings.fitMaxIterations=120;settings.monteCarloMaxIterations=1;settings.monteCarloStartPerturbationPercent=70;
+    settings.recoveryStrategy="hybrid_v1";
+    settings.parameters={{"I0",{1e-300,1,true}},{"A",{0,5,true}}};
+    auto point=RunJFMSimplexFit(record,settings);ASSERT_TRUE(point);
+    auto mc=RunJFMMonteCarlo(record,*record.info.prefit,point->state,settings);ASSERT_TRUE(mc);
+    for(std::size_t draw=0;draw<mc->result.samples.size();++draw) {
+        auto measured=CreateRef<JFMCharacteristicData>();measured->voltage=mc->result.voltage;
+        measured->current=JFMMonteCarloNoisyCurve(mc->result,draw);auto noisyRecord=record;noisyRecord.data=measured;
+        auto refit=RunJFMSimplexFit(noisyRecord,settings);ASSERT_TRUE(refit);
+        const auto& sample=mc->result.samples[draw];
+        EXPECT_DOUBLE_EQ(sample.objectiveChiSquared,refit->state.chiSquared);
+        EXPECT_EQ(sample.iterations,refit->state.iterations);
+        for(std::size_t j=0;j<mc->result.parameterNames.size();++j)
+            EXPECT_DOUBLE_EQ(sample.parameters[j],refit->state.parameters.at(mc->result.parameterNames[j]).value);
+        // Independent failure oracle: frozen generation sigma must give a different objective.
+        double frozen=0;
+        for(std::size_t j=0;j<measured->voltage.size();++j) {
+            std::unordered_map<std::string,double> values;
+            for(const auto& [name,p]:refit->state.parameters)values[name]=p.value;
+            const double r=(EvaluateJFMCurrent("SD-0",measured->voltage[j],300,values)-measured->current[j])/mc->result.currentSigma[j];frozen+=r*r;
+        }
+        EXPECT_GT(std::abs(frozen-sample.objectiveChiSquared),1e-3);
+        GpuParamLayout injected;injected.n_total=7;injected.n_free=2;injected.T=300;injected.dof=int(measured->voltage.size())-2;
+        injected.objective=JfmObjective::SignedSigma;injected.sigma_rel=.2;injected.sigma_abs=refit->state.objective.sigmaAbsolute;
+        injected.point_sigma=mc->result.currentSigma.data(); // Deliberately inject the historical frozen-weight defect.
+        for(int j=0;j<2;++j){injected.free_to_total[j]=j;const auto name=j==0?"I0":"A";injected.fixed_values[j]=record.info.prefit->parameters.at(name).value;const auto b=settings.parameters.at(name);injected.min_bounds[j]=b.minimum;injected.max_bounds[j]=b.maximum;}
+        GpuNmConfig config;config.max_iter=settings.fitMaxIterations;config.reduced_chi2_tol=-1;
+        const auto mutant=lm::fitSample(GpuModelType::SD0,injected,config,measured->voltage.data(),measured->current.data(),int(measured->voltage.size()),0,0,0,true);
+        EXPECT_GT(std::abs(mutant.result.chi-sample.objectiveChiSquared),1e-3);
+    }
+}
+
+TEST(JFMFitEngineTests, FailedPointMinimumKeepsDrawsButHasNoReportedInterval) {
+    auto record=MakeRecord("SD-0");record.info.prefit->parameters["I0"].value*=3;
+    JFMFitMonteCarloSettings settings;settings.preferGpu=false;settings.objectiveMode="signed_sigma";
+    settings.recoveryStrategy="hybrid_v1";settings.fitMaxIterations=1;settings.monteCarloSamples=4;
+    auto point=RunJFMSimplexFit(record,settings);ASSERT_TRUE(point);ASSERT_EQ(point->state.minimumStatus,JFMMinimumStatus::Failed);
+    auto mc=RunJFMMonteCarlo(record,*record.info.prefit,point->state,settings);ASSERT_TRUE(mc);ASSERT_EQ(mc->result.samples.size(),4);
+    for(const auto& q:mc->result.uncertainty){EXPECT_FALSE(q.interval68);EXPECT_FALSE(q.interval95);EXPECT_EQ(q.intervalUnavailableReason,"point_minimum_check_failed");}
+}
+
+TEST(JFMFitEngineTests, FailedBinarySaveDoesNotPublishFitOrProjectManifest) {
+    auto record=MakeRecord("SD-0");record.info.id=1;record.info.fit=JFMFitState{};record.info.fit->status="completed";
+    record.info.fit->modelId="SD-0";record.info.fit->parameters=record.info.prefit->parameters;
+    JFMProjectBundleSnapshot snapshot;snapshot.project.characteristics={record.info};snapshot.characteristics={record};
+    const auto folder=Path::FromResolved(std::filesystem::temp_directory_path()/"fitclass1-failed-save");
+    ASSERT_TRUE(JFMProjectBundleSerializer::Save(folder,snapshot));
+    const auto read=[](const Path& file) {std::ifstream input(file.Native());return std::string(std::istreambuf_iterator<char>(input),{});};
+    const auto project=read(folder/Path("project.yaml")),fit=read(folder/Path("analysis/fitting.yaml"));
+    snapshot.characteristics.front().info.fit->status="replacement";
+    snapshot.monteCarloResults.push_back({1,CreateRef<JFMMonteCarloResult>()});
+    EXPECT_FALSE(JFMProjectBundleSerializer::Save(folder,snapshot));
+    EXPECT_EQ(read(folder/Path("project.yaml")),project);EXPECT_EQ(read(folder/Path("analysis/fitting.yaml")),fit);
+    std::filesystem::remove_all(folder.Native());
+}
+
+TEST(JFMFitEngineTests, MonteCarloConditionsOnUnmodelledReversePointsOnCpuAndCuda) {
+    auto record=MakeRecord("SD-RsRsh-alpha-Rsh2");record.info.prefit->parameters["alpha"].value=1.7;
+    auto data=CreateRef<JFMCharacteristicData>(*record.data);
+    data->voltage.insert(data->voltage.begin(),-.1);data->current.insert(data->current.begin(),-1e-8);record.data=data;
+    JFMFitState fit;fit.modelId=record.info.prefit->modelId;fit.parameters=record.info.prefit->parameters;
+    JFMFitMonteCarloSettings settings;settings.preferGpu=false;settings.useCpuWithGpu=false;
+    settings.monteCarloSamples=4;settings.fitMaxIterations=120;settings.parameters["alpha"]={.1,10,false};
+    auto cpu=RunJFMMonteCarlo(record,*record.info.prefit,fit,settings);ASSERT_TRUE(cpu)<<cpu.Error().technicalDetails;
+    EXPECT_EQ(cpu->state.acceptedCount,4);EXPECT_FALSE(cpu->state.warnings.empty());
+    EXPECT_DOUBLE_EQ(cpu->result.idealCurrent.front(),data->current.front());EXPECT_EQ(cpu->result.noiseAmplitude.front(),0);
+    settings.preferGpu=true;
+    auto cuda=RunJFMMonteCarlo(record,*record.info.prefit,fit,settings);ASSERT_TRUE(cuda)<<cuda.Error().technicalDetails;
+    ASSERT_EQ(cuda->state.backend,"cuda");EXPECT_EQ(cuda->state.acceptedCount,4);
+    for(std::size_t draw=0;draw<4;++draw) {
+        const auto curve=JFMMonteCarloNoisyCurve(cpu->result,draw);
+        EXPECT_DOUBLE_EQ(curve.front(),data->current.front());EXPECT_NE(curve[1],cpu->result.idealCurrent[1]);
+        EXPECT_EQ(curve,JFMMonteCarloNoisyCurve(cuda->result,draw));
+        EXPECT_EQ(cpu->result.samples[draw].parameters,cuda->result.samples[draw].parameters);
+        EXPECT_DOUBLE_EQ(cpu->result.samples[draw].objectiveChiSquared,cuda->result.samples[draw].objectiveChiSquared);
+    }
+    const auto folder=Path::FromResolved(std::filesystem::temp_directory_path()/"fitfix3-domain-context");
+    const auto path=folder/Path("samples.h5");ASSERT_TRUE(SaveJFMMonteCarloHdf5(path,cpu->result));
+    auto read=ReadJFMMonteCarloHdf5(path);ASSERT_TRUE(read)<<read.Error().technicalDetails;
+    EXPECT_EQ(JFMMonteCarloNoisyCurve(*read,0),JFMMonteCarloNoisyCurve(cpu->result,0));
+    std::filesystem::remove_all(folder.Native());
 }
 
 }

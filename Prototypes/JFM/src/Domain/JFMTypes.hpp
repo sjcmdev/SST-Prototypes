@@ -146,6 +146,7 @@ namespace SST::Prototypes::JFM
 		// modelId above (docs/model-detection.md §12.3). Sticky across re-fits
 		// until an explicit manual model/range edit turns it back off.
 		bool autoModelSelection = false;
+        bool recomputeForMonteCarlo = false; // Default: MC draws reuse the measured curve's prefit window and start; true repeats the full prefit on each draw.
         bool operator==(const JFMPrefitState&) const = default;
 	};
 
@@ -154,6 +155,43 @@ namespace SST::Prototypes::JFM
 		std::vector<double> voltage;
 		std::vector<double> current;
 	};
+
+    enum class JFMMinimumStatus { Unchecked, Passed, Failed };
+
+    enum class JFMParameterClass { Determined, OneSidedLimit, NotDeterminable, FitUnreliable };
+
+    inline const char* JFMParameterClassName(JFMParameterClass value) noexcept {
+        switch(value) {
+        case JFMParameterClass::Determined:return "determined";
+        case JFMParameterClass::OneSidedLimit:return "one-sided limit";
+        case JFMParameterClass::NotDeterminable:return "not determinable from this curve";
+        default:return "fit unreliable";
+        }
+    }
+
+    struct JFMParameterDeterminability {
+        JFMParameterClass classification = JFMParameterClass::FitUnreliable;
+        std::optional<double> relativeCrb;
+        bool fixed = false, profiled = false, conductance = false;
+        bool lowerClosed = false, upperClosed = false;
+        std::optional<double> lower, upper; // Profile crossings in theta, or G/G2 for shunts; never a search bound.
+        double confidence = .95, deltaChiSquared = 3.841458820694124;
+        bool nuisanceBoundary = false;
+        std::optional<std::array<double,2>> profileInterval68, profileInterval95; // Nuisance-refitted LR, nominal delta=1/3.841458820694124.
+        std::string reason = "diagnostics unavailable; refit this curve";
+        std::vector<std::string> couplingPartners;
+        bool operator==(const JFMParameterDeterminability&) const = default;
+    };
+
+    struct JFMDeterminability {
+        std::unordered_map<std::string, JFMParameterDeterminability> parameters;
+        std::vector<std::string> parameterNames; // Free coordinates, in SVD order.
+        std::vector<double> singularValues, weakestDirections; // Two right singular vectors, row-major.
+        double screeningMilliseconds = 0, profileMilliseconds = 0, minimumProfileDelta = 0;
+        int profileSolves = 0;
+        int adoptedLowerMinima = 0; // fitfix8: times a lower profile minimum replaced the point fit (bounded, lm::maxLowerMinimumAdoptions).
+        std::optional<double> shuntSum, shuntSumStandardError; // G+G2, only at alpha=1 and invariant to the null space.
+    };
 
     struct JFMObjectiveSummary
     {
@@ -186,6 +224,8 @@ namespace SST::Prototypes::JFM
         int restartCount = 0;
 		std::string backend = "cpu";
 		std::vector<std::string> warnings;
+        JFMMinimumStatus minimumStatus = JFMMinimumStatus::Unchecked;
+		JFMDeterminability determinability;
 	};
 
 	struct JFMFitCurve
@@ -232,12 +272,17 @@ namespace SST::Prototypes::JFM
         double objectiveChiSquared = 0.0;
         int linearPoints = 0;
         int logPoints = 0;
+        JFMMinimumStatus minimumStatus = JFMMinimumStatus::Unchecked;
     };
 
     enum class JFMUncertaintyQuality { Ok, Boundary, Multimodal, Weak };
 
     struct JFMParameterUncertainty
     {
+        JFMMinimumStatus minimumStatus = JFMMinimumStatus::Unchecked;
+        std::optional<std::array<double, 2>> interval68, interval95; // Reported CI in the summary coordinate; quantiles below remain MC spread.
+        bool profileLikelihood = false;
+        std::string intervalUnavailableReason;
         std::size_t sampleCount = 0, finiteCount = 0;
         std::size_t lowerBoundCount = 0, upperBoundCount = 0, nonStationaryCount = 0;
         JFMUncertaintyQuality quality = JFMUncertaintyQuality::Weak;
@@ -266,6 +311,11 @@ namespace SST::Prototypes::JFM
 		std::optional<std::uint64_t> firstSampleId; // Present only in campaign chunk schema jfm.mc.3.
 		int noiseRecipeVersion = 2; // HDF5 without a version uses the historical v1 recipe.
 		std::vector<double> noiseAmplitude;
+        std::vector<int> noisePointIndices; // Full-curve points preserve the previous window's noise counters.
+        JFMMinimumStatus pointMinimumStatus = JFMMinimumStatus::Unchecked;
+        int adoptedLowerMinima = 0; // From the fit's determinability; receipts let a closure run count adoptions.
+        bool estimatorParity = false; // Older populations retain spread, never acquire a corrected-estimator interval.
+        std::vector<JFMParameterDeterminability> determinability; // Same order as parameterNames; legacy populations leave empty.
         std::string currentUnit; // Runtime metadata comes from the objective/project manifest, not numeric HDF5 datasets.
 	};
 

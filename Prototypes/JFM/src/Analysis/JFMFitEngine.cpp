@@ -3,12 +3,15 @@
 
 #include "Analysis/JFMFitEngine.hpp"
 #include "Analysis/JFMMonteCarloStatistics.hpp"
+#include "IO/JFMPythonPrefitBridge.hpp"
+#include "IO/JFMImportPaths.hpp"
 
 #include "gpu/gpu_backend.hpp"
 #include <sst/math/nelder_mead.hpp>
 #include <sst/physics/iv.hpp>
 #include "solver/objective.hpp"
 #include "solver/fit_solver.hpp"
+#include "solver/determinability.hpp"
 
 #include <algorithm>
 #include <array>
@@ -265,6 +268,20 @@ namespace SST::Prototypes::JFM
             lm::FitOutcome outcome;
             std::string backend = "cpu";
         };
+        GpuNmConfig FitConfig(const JFMFitMonteCarloSettings &settings, int maxIterations) {
+            GpuNmConfig config; config.max_iter = std::max(1, maxIterations); config.reduced_chi2_tol = -1;
+            config.recovery = settings.recoveryStrategy == "single_start" ? JfmRecovery::SingleStart : settings.recoveryStrategy == "local2_v1" ? JfmRecovery::Local2V1 : JfmRecovery::HybridV1;
+            return config;
+        }
+        void FillResult(SolverOutput &out, const GpuParamLayout &layout) {
+            double full[8]; lm::full(layout, out.outcome.result.p, full);
+            std::copy_n(full, ParameterCount, out.parameters.begin());
+            out.result.chi2_min = out.outcome.result.chi;
+            out.result.reduced_chi2_min = out.result.chi2_min / layout.dof;
+            out.result.iterations = out.outcome.result.iterations;
+            out.result.converged = out.outcome.result.status == 1 && !out.outcome.flat;
+            out.result.stop_reason = lm::stopReason(out.outcome.result.status, out.outcome.flat);
+        }
         SolverOutput Solve(const ModelSpec &model, const FitData &data, double temperature,
             ParameterArray start, const ParameterArray &fixed, const FreeMask &freeMask,
             const JFMFitMonteCarloSettings &settings, int maxIterations, uint64_t seed = 0, int sample = 0, double perturb = 0, JobContext* context = nullptr)
@@ -274,8 +291,7 @@ namespace SST::Prototypes::JFM
             layout.sigma_rel = data.objective.sigma_rel; layout.sigma_abs = data.objective.sigma_abs;
             layout.switch_k = data.objective.switch_k;
             layout.point_sigma = data.sigma.data();
-            GpuNmConfig config; config.max_iter = std::max(1, maxIterations); config.reduced_chi2_tol = -1;
-            config.recovery = settings.recoveryStrategy == "single_start" ? JfmRecovery::SingleStart : settings.recoveryStrategy == "local2_v1" ? JfmRecovery::Local2V1 : JfmRecovery::HybridV1;
+            const GpuNmConfig config = FitConfig(settings, maxIterations);
             SolverOutput out;
             if (settings.preferGpu && JFMGpuAvailable() && layout.n_free > 0) {
                 GpuMonteCarloRequest request; request.model_type = model.gpuType; request.layout = layout;
@@ -291,6 +307,7 @@ namespace SST::Prototypes::JFM
                     out.outcome.result.chi = r.objective_chi2; out.outcome.result.status = r.stop_status;
                     out.outcome.result.iterations = r.iterations; out.outcome.lm_status = r.lm_status; out.outcome.restartCount = r.restartCount;
                     out.outcome.fallback = r.lm_fallback != 0; out.outcome.flat = r.flat_directions != 0;
+                    out.outcome.minimumStatus = r.minimumStatus;
                 }
             }
             if (out.backend == "cpu") {
@@ -298,13 +315,7 @@ namespace SST::Prototypes::JFM
                 static_cast<int>(data.voltage.size()), seed, sample, perturb, settings.fitMethod == "lm",
                 context ? +[](void* p) { static_cast<JobContext*>(p)->ThrowIfCancellationRequested(); } : nullptr, context);
             }
-            double full[8]; lm::full(layout, out.outcome.result.p, full);
-            std::copy_n(full, ParameterCount, out.parameters.begin());
-            out.result.chi2_min = out.outcome.result.chi;
-            out.result.reduced_chi2_min = out.result.chi2_min / layout.dof;
-            out.result.iterations = out.outcome.result.iterations;
-            out.result.converged = out.outcome.result.status == 1 && !out.outcome.flat;
-            out.result.stop_reason = lm::stopReason(out.outcome.result.status, out.outcome.flat);
+            FillResult(out, layout);
             return out;
         }
 
@@ -351,6 +362,83 @@ namespace SST::Prototypes::JFM
             for (std::size_t i=0;i<data.current.size();++i)
                 if (out.mode == "signed_sigma" || (out.mode == "isc_shift" && data.current[i]+out.shift <= out.switchK*data.sigma[i])) ++out.linearPoints;
                 else ++out.logPoints;
+            return out;
+        }
+
+        JFMDeterminability Diagnose(const ModelSpec& model, const FitData& data, double temperature,
+            SolverOutput& solved, const FreeMask& freeMask, const JFMFitMonteCarloSettings& settings, JobContext* context) {
+            auto layout=Layout(model,temperature,solved.parameters,solved.parameters,freeMask,settings,static_cast<int>(data.voltage.size()));
+            layout.objective=data.objective.objective;layout.point_sigma=data.sigma.data();
+            double accepted[8]={};
+            for(int j=0;j<layout.n_free;++j)accepted[j]=solved.parameters[layout.free_to_total[j]];
+            const auto refitConfig=FitConfig(settings,settings.fitMaxIterations);
+            const auto numeric=lm::determinability(model.gpuType,layout,accepted,data.voltage.data(),data.current.data(),
+                static_cast<int>(data.voltage.size()),solved.result.chi2_min,solved.outcome.minimumStatus,
+                settings.fitMaxIterations,context?+[](void* p){static_cast<JobContext*>(p)->ThrowIfCancellationRequested();}:nullptr,context,
+                lm::maxLowerMinimumAdoptions,&refitConfig,settings.fitMethod=="lm");
+            // fitfix8: a profile solve found a lower minimum and the full refit from it was adopted; everything below refers to that point.
+            if(numeric.adoptedLowerMinima>0) {
+                solved.outcome=numeric.pointOutcome;
+                FillResult(solved,layout);
+                for(int j=0;j<layout.n_free;++j)accepted[j]=numeric.point[j];
+            }
+            JFMDeterminability out;
+            out.adoptedLowerMinima=numeric.adoptedLowerMinima;
+            out.screeningMilliseconds=numeric.screeningMilliseconds;out.profileMilliseconds=numeric.profileMilliseconds;
+            out.profileSolves=numeric.profileSolves;out.minimumProfileDelta=numeric.minimumProfileDelta;
+            for(auto name:model.parameters) {
+                auto& p=out.parameters[std::string(name)];p.fixed=!freeMask[IndexOf(name)];
+                if(p.fixed) {p.classification=JFMParameterClass::NotDeterminable;p.reason="fixed by settings; not a measured result";}
+            }
+            for(int j=0;j<layout.n_free;++j) {
+                const std::string name(ParameterNames[layout.free_to_total[j]]);
+                auto& p=out.parameters[name];const auto& source=numeric.parameters[j];
+                p.deltaChiSquared=lm::profileDelta99;p.confidence=lm::profileConfidence;
+                p.nuisanceBoundary=source.nuisanceBoundary;
+                if(std::isfinite(source.interval68[0]) && std::isfinite(source.interval68[1]))p.profileInterval68=source.interval68;
+                if(std::isfinite(source.interval95[0]) && std::isfinite(source.interval95[1]))p.profileInterval95=source.interval95;
+                out.parameterNames.push_back(name);out.singularValues.push_back(numeric.singularValues[j]);
+                p.classification=static_cast<JFMParameterClass>(source.classification);
+                if(std::isfinite(source.relativeCrb))p.relativeCrb=source.relativeCrb;
+                p.profiled=source.profiled;p.conductance=layout.free_to_total[j]==3 || layout.free_to_total[j]==5;
+                p.lowerClosed=source.lowerClosed;p.upperClosed=source.upperClosed;
+                if(source.lowerClosed)p.lower=source.lower;
+                if(source.upperClosed)p.upper=source.upper;
+                p.reason=!numeric.supported?(data.objective.objective!=JfmObjective::SignedSigma?"requires signed_sigma with nonzero instrument noise; refit":
+                    data.voltage.size()<=static_cast<std::size_t>(layout.n_free)?"insufficient fit-window points for Fisher screening":"nonfinite Fisher sensitivity or noise; fit unreliable") :
+                    solved.outcome.minimumStatus!=JfmMinimumStatus::Passed?"point minimum check failed or unchecked" :
+                    numeric.lowerMinimum?"profile found a lower objective; accepted minimum is unreliable" :
+                    numeric.profileFailed?"nuisance refit did not converge; profile unresolved" :
+                    !p.profiled?"Fisher relative CRB <= 0.5; local two-sided screening" :
+                    p.lowerClosed && p.upperClosed?"pilotc1-calibrated profile closed on both sides; empirical worst-group confidence; chi-square(1) nominal 99%, independent coverage pending" :
+                    p.lowerClosed || p.upperClosed?"pilotc1-calibrated profile closed on one side; other side reaches physical/search bound" :
+                    "pilotc1-calibrated profile open on both sides in the physical/search range";
+                for(int k=0;k<layout.n_free;++k)if(k!=j) {
+                    double correlation=0;bool sharedNull=false;
+                    const double a=numeric.parameters[j].relativeCrb,b=numeric.parameters[k].relativeCrb;
+                    for(int direction=0;direction<layout.n_free;++direction) {
+                        const double s=numeric.singularValues[direction],u=numeric.directions[j*8+direction],w=numeric.directions[k*8+direction];
+                        if(s<=numeric.singularValues[layout.n_free-1]*1e-14)sharedNull|=std::abs(u)>1e-8 && std::abs(w)>1e-8;
+                        else if(std::isfinite(a) && std::isfinite(b) && a>0 && b>0)correlation+=(u/s/a)*(w/s/b);
+                    }
+                    if(sharedNull || std::abs(correlation)>=.8)p.couplingPartners.emplace_back(ParameterNames[layout.free_to_total[k]]);
+                }
+            }
+            for(int direction=0;direction<std::min(2,layout.n_free);++direction)
+                for(int j=0;j<layout.n_free;++j)out.weakestDirections.push_back(numeric.directions[j*8+direction]);
+            if(numeric.supported && std::abs(solved.parameters[Alpha]-1)<1e-12 && HasParameter(model,Rsh2)) {
+                double variance=0;bool invariant=true;
+                for(int k=0;k<layout.n_free;++k) {
+                    double component=0;
+                    for(int j=0;j<layout.n_free;++j)if(layout.free_to_total[j]==Rsh || layout.free_to_total[j]==Rsh2)
+                        component-=numeric.directions[j*8+k]/accepted[j];
+                    if(numeric.singularValues[k]<=numeric.singularValues[layout.n_free-1]*1e-14)invariant&=std::abs(component)<1e-10*(1/solved.parameters[Rsh]+1/solved.parameters[Rsh2]);
+                    else variance+=std::pow(component/numeric.singularValues[k],2);
+                }
+                const double sum=1/solved.parameters[Rsh]+1/solved.parameters[Rsh2];
+                if(invariant && !numeric.lowerMinimum && !numeric.profileFailed && solved.outcome.minimumStatus==JfmMinimumStatus::Passed && std::sqrt(variance)<=.5*sum)
+                    {out.shuntSum=sum;out.shuntSumStandardError=std::sqrt(variance);}
+            }
             return out;
         }
 		double FinalMonteCarloChiSquared(
@@ -438,9 +526,11 @@ namespace SST::Prototypes::JFM
         for (double voltage : data.voltage)
             if (!std::isfinite(Evaluate(*model, voltage, *characteristic.info.temperatureK, start)))
                 return MakeError("Model domain: invalid parameters or negative junction voltage with fractional alpha.");
-		const SolverOutput solved = Solve(*model, data, *characteristic.info.temperatureK, start, tuned, MonteCarloParameters(*model, settings), settings, settings.fitMaxIterations, 0, 0, 0, context);
+		SolverOutput solved = Solve(*model, data, *characteristic.info.temperatureK, start, tuned, MonteCarloParameters(*model, settings), settings, settings.fitMaxIterations, 0, 0, 0, context);
 
         if (!std::isfinite(solved.result.chi2_min)) return MakeError("Objective or model domain is non-finite; no fit was accepted.");
+        // Diagnose may replace the point by a lower minimum found by the profile (fitfix8), so it runs before the state is filled.
+        auto determinability = Diagnose(*model, data, *characteristic.info.temperatureK, solved, MonteCarloParameters(*model, settings), settings, context);
 		JFMFitComputation output;
 		output.state.objective = ObjectiveSummary(data, characteristic);
 		output.state.modelId = std::string(model->id);
@@ -460,12 +550,20 @@ namespace SST::Prototypes::JFM
         output.state.lmStatus = solved.outcome.lm_status;
         output.state.restartCount = solved.outcome.restartCount;
         output.state.recoveryStrategy = settings.recoveryStrategy;
+        output.state.minimumStatus = static_cast<JFMMinimumStatus>(solved.outcome.minimumStatus);
         if (output.state.restartCount) output.state.warnings.push_back(solved.outcome.result.status == 1
             ? "Recovered after " + std::to_string(output.state.restartCount) + " restarts" : "Restart budget exhausted");
 		if (!solved.result.converged)
 			output.state.warnings.push_back("Fit stopped: " + solved.result.stop_reason);
 		for (std::string_view name : model->parameters)
 			output.state.parameters[std::string(name)] = JFMParameterEstimate{solved.parameters[IndexOf(name)], std::nullopt, "fit_" + solved.backend + "_" + settings.fitMethod, {}};
+		output.state.determinability=std::move(determinability);
+        if(output.state.determinability.adoptedLowerMinima>0)
+            output.state.warnings.push_back("Profile found a lower minimum than the point fit; refitted from it ("+std::to_string(output.state.determinability.adoptedLowerMinima)+"x). Parameters and chi-square are from the refit.");
+        if(output.state.determinability.minimumProfileDelta < -1e-9*std::max(1.,std::abs(output.state.chiSquared))) {
+            output.state.minimumStatus=JFMMinimumStatus::Failed;
+            output.state.warnings.push_back("Profile found a lower objective; fit unreliable. Refit before interpreting parameters.");
+        }
 		output.curve.voltage = characteristic.data->voltage;
 		output.curve.current = EvaluateCurve(*model, output.curve.voltage, *characteristic.info.temperatureK, solved.parameters);
 		return output;
@@ -491,7 +589,8 @@ namespace SST::Prototypes::JFM
 		for (std::size_t point=0;point<points;++point) {
             const auto noise=result.noiseRecipeVersion==1 ?
                 lm::legacyNormal(*result.noiseSeed+sample*0xD1B54A32D192ED03ULL,static_cast<int>(point)) :
-                lm::normal(*result.noiseSeed,static_cast<int>(result.firstSampleId.value_or(0)+sample),static_cast<int>(point));
+                lm::normal(*result.noiseSeed,static_cast<int>(result.firstSampleId.value_or(0)+sample),
+                    result.noisePointIndices.empty()?static_cast<int>(point):result.noisePointIndices.at(point));
 			curve[point]=result.idealCurrent[point]+noise*result.noiseAmplitude[point];
         }
 		return curve;
@@ -532,10 +631,17 @@ namespace SST::Prototypes::JFM
             return MakeError("Invalid FP64 chunk range; RNG v2 uses nonnegative 31-bit sample IDs.");
         JFMMonteCarloComputation output;
         output.result.firstSampleId = firstSampleId;
+        output.result.pointMinimumStatus = fit.minimumStatus;
+        output.result.adoptedLowerMinima = fit.determinability.adoptedLowerMinima;
+        for(auto name:model->parameters) {
+            const auto found=fit.determinability.parameters.find(std::string(name));
+            output.result.determinability.push_back(found==fit.determinability.parameters.end()?JFMParameterDeterminability{}:found->second);
+        }
+        output.result.estimatorParity = true;
 		output.state.modelId = fit.modelId;
 		output.state.sampleCount = settings.monteCarloSamples;
 		output.state.noisePercent = settings.monteCarloNoisePercent;
-		output.state.startPerturbationPercent = settings.monteCarloStartPerturbationPercent;
+        output.state.startPerturbationPercent = 0;
 		output.state.seed = settings.monteCarloSeed;
 		for (std::string_view name : model->parameters)
 			output.result.parameterNames.emplace_back(name);
@@ -552,7 +658,8 @@ namespace SST::Prototypes::JFM
 		const FitData source = BuildFitData(characteristic, prefit, settings);
         if (const auto error = ValidateData(source); !error.empty())
             return MakeError(error);
-        if (settings.monteCarloSamples <= 0 || !std::isfinite(settings.monteCarloNoisePercent) || settings.monteCarloNoisePercent < 0.0)
+        if (settings.monteCarloSamples <= 0 || !std::isfinite(settings.monteCarloNoisePercent) || settings.monteCarloNoisePercent < 0.0
+            || !std::isfinite(settings.sigmaAbsolute) || settings.sigmaAbsolute < 0)
             return MakeError("Invalid Monte Carlo sample count or noise percent.");
         // Full parameter samples are consumed by scatter plots and the Python API.
         // Bound them at 64 MiB; counters aggregate during fitting, with no S x N scratch.
@@ -561,8 +668,17 @@ namespace SST::Prototypes::JFM
             return MakeError("Monte Carlo parameter results exceed the 64 MiB memory budget; reduce the sample count to at most " + std::to_string(sampleLimit) + ".");
         output.state.objective = ObjectiveSummary(source, characteristic);
         output.result.currentUnit = output.state.objective.currentUnit;
-        output.result.confidenceAvailable = settings.monteCarloNoisePercent > 0.0 || source.objective.sigma_abs > 0;
-        output.result.voltage = source.voltage;
+        output.result.confidenceAvailable = settings.monteCarloNoisePercent > 0.0 || settings.sigmaAbsolute > 0;
+        output.result.voltage = characteristic.data->voltage;
+        {
+            int outside=static_cast<int>(source.voltage.size());
+            std::size_t sourcePoint=0;
+            for(double voltage:output.result.voltage) {
+                const bool inWindow=sourcePoint<source.voltage.size() && voltage==source.voltage[sourcePoint];
+                output.result.noisePointIndices.push_back(inWindow?static_cast<int>(sourcePoint++):outside++);
+            }
+            if(source.voltage.size()==output.result.voltage.size())output.result.noisePointIndices.clear();
+        }
 		output.result.idealCurrent = EvaluateCurve(*model, output.result.voltage, *characteristic.info.temperatureK, fitValues);
         for (auto name:model->parameters) {
             const auto k=IndexOf(name);
@@ -571,18 +687,30 @@ namespace SST::Prototypes::JFM
             output.result.parameterUpperBounds.push_back(bounds.maximum);
             output.result.parameterFree.push_back(freeMask[k]);
         }
-        for (double current : output.result.idealCurrent)
-            if (!std::isfinite(current) || (source.objective.objective == JfmObjective::LogLegacy && (!(current > 0.0) || current == 1.0)))
+        std::vector<std::size_t> conditionedPoints;
+        for (std::size_t point=0;point<output.result.idealCurrent.size();++point) {
+            double& current=output.result.idealCurrent[point];
+            const bool inWindow=output.result.noisePointIndices.empty() || output.result.noisePointIndices[point]<source.voltage.size();
+            if(!std::isfinite(current))current=Evaluate(*model,output.result.voltage[point],*characteristic.info.temperatureK,fitValues);
+            // shortcut: condition on unmodelled context; a reverse-bias model is needed to resample it.
+            if(!std::isfinite(current) && !inWindow && std::isfinite(Current(characteristic)[point])) {
+                current=Current(characteristic)[point];conditionedPoints.push_back(point);
+            }
+            if (!std::isfinite(current) || (inWindow && source.objective.objective == JfmObjective::LogLegacy && (!(current > 0.0) || current == 1.0)))
                 return MakeError("Model domain: non-finite or non-positive current (possibly negative junction voltage with fractional alpha). Choose a positive fit range and valid parameters.");
+        }
+        if(!conditionedPoints.empty())output.state.warnings.push_back("Model is undefined at "+std::to_string(conditionedPoints.size())+" points outside the fit window; those measurements are held fixed during full-curve MC prefit.");
         const double factor = std::clamp(settings.monteCarloNoisePercent, 0.0, 100.0) / 100.0;
 		output.result.currentSigma.resize(output.result.idealCurrent.size());
 		for (std::size_t index = 0; index < output.result.idealCurrent.size(); ++index)
-			output.result.currentSigma[index] = std::abs(output.result.idealCurrent[index] * factor) + source.objective.sigma_abs;
+            // Generation follows the instrument recipe; the observed stabilizer belongs only to estimator weights.
+			output.result.currentSigma[index] = std::abs(output.result.idealCurrent[index] * factor) + settings.sigmaAbsolute;
 
         output.result.noiseSeed=settings.monteCarloSeed;
         output.result.noiseAmplitude.resize(output.result.voltage.size());
         for (std::size_t point=0;point<output.result.voltage.size();++point)
             output.result.noiseAmplitude[point]=source.objective.objective==JfmObjective::LogLegacy ? output.result.idealCurrent[point]*factor : output.result.currentSigma[point];
+        for(auto point:conditionedPoints)output.result.noiseAmplitude[point]=0;
         const auto savedLimit=settings.savedSampleLimit>0 ? std::min(settings.monteCarloSamples,settings.savedSampleLimit) : settings.monteCarloSamples;
         constexpr std::size_t noisyBudget=16*1024*1024;
         const auto retainedCurves=settings.saveSamples ? std::min(static_cast<std::size_t>(savedLimit),noisyBudget/sizeof(double)/output.result.voltage.size()) : 0;
@@ -590,24 +718,49 @@ namespace SST::Prototypes::JFM
 
         output.result.samples.resize(settings.monteCarloSamples);
         output.result.noisyCurrent.resize(retainedCurves*output.result.voltage.size());
+        struct PreparedDraw { FitData data; ParameterArray start; };
+        const auto pythonRoot=prefit.recomputeForMonteCarlo ? ResolveJFMPythonRoot(ApplicationConfig{}) : Path{};
+        const auto prepareDraw=[&](const std::vector<double>& current) {
+            if(context)context->ThrowIfCancellationRequested();
+            JFMCharacteristicRecord synthetic;synthetic.info=characteristic.info;synthetic.info.prefit=prefit;
+            auto data=CreateRef<JFMCharacteristicData>();data->voltage=output.result.voltage;
+            if(characteristic.data->currentDensity.empty())data->current=current;else data->currentDensity=current;
+            synthetic.data=std::move(data);
+            if(prefit.recomputeForMonteCarlo) {
+                const JFMPythonPrefitBridge bridge(pythonRoot);
+                auto fresh=prefit.autoModelSelection?bridge.RunAuto(synthetic):bridge.Run(synthetic);
+                if(!fresh)throw std::runtime_error(fresh.Error().technicalDetails);
+                if(fresh->state.modelId!=fit.modelId)throw std::runtime_error("MC prefit selected a different model; this draw remains unavailable in the original parameter space.");
+                synthetic.info.prefit=std::move(fresh->state);
+            }
+            if(context)context->ThrowIfCancellationRequested();
+            PreparedDraw prepared{BuildFitData(synthetic,*synthetic.info.prefit,settings),ParametersFrom(synthetic.info.prefit->parameters)};
+            if(const auto error=ValidateData(prepared.data);!error.empty())throw std::runtime_error(error);
+            if(prepared.data.voltage.size()<model->parameters.size()+2)throw std::runtime_error("MC prefit window has too few points.");
+            return prepared;
+        };
+        FitData generation;generation.objective=source.objective;generation.sigma.resize(source.voltage.size());
+        std::vector<double> referenceCurrent(source.voltage.size());
+        for(std::size_t i=0;i<output.result.voltage.size();++i) {
+            const auto oldIndex=output.result.noisePointIndices.empty()?i:static_cast<std::size_t>(output.result.noisePointIndices[i]);
+            if(oldIndex<source.voltage.size()){referenceCurrent[oldIndex]=output.result.idealCurrent[i];generation.sigma[oldIndex]=output.result.currentSigma[i];}
+        }
         const auto runRange = [&](int begin, int end) {
-		FitData noisyData;
-		noisyData.voltage = output.result.voltage;
-		noisyData.sigma = output.result.currentSigma;
-        noisyData.objective = source.objective;
-		noisyData.current.resize(output.result.idealCurrent.size());
+        std::vector<double> noisyCurrent(output.result.idealCurrent.size());
 		for (int run = begin; run < end; ++run)
 		{
             if (context) context->ThrowIfCancellationRequested();
 			for (std::size_t point = 0; point < output.result.idealCurrent.size(); ++point)
 			{
-				const double noiseAmplitude = source.objective.objective == JfmObjective::LogLegacy ? output.result.idealCurrent[point]*factor : output.result.currentSigma[point];
-				noisyData.current[point] = output.result.idealCurrent[point] + lm::normal(settings.monteCarloSeed, static_cast<int>(firstSampleId.value_or(0)+run), static_cast<int>(point)) * noiseAmplitude;
-				if (static_cast<std::size_t>(run)<retainedCurves) output.result.noisyCurrent[static_cast<std::size_t>(run)*output.result.voltage.size()+point] = noisyData.current[point];
+                const double noiseAmplitude = output.result.noiseAmplitude[point];
+				noisyCurrent[point] = output.result.idealCurrent[point] + lm::normal(settings.monteCarloSeed, static_cast<int>(firstSampleId.value_or(0)+run), output.result.noisePointIndices.empty()?static_cast<int>(point):output.result.noisePointIndices[point]) * noiseAmplitude;
+				if (static_cast<std::size_t>(run)<retainedCurves) output.result.noisyCurrent[static_cast<std::size_t>(run)*output.result.voltage.size()+point] = noisyCurrent[point];
 			}
-			ParameterArray start = prefitValues;
-            const SolverOutput solved = Solve(*model, noisyData, *characteristic.info.temperatureK, start, fitValues, freeMask, monteCarloSolverSettings, settings.monteCarloMaxIterations, settings.monteCarloSeed, static_cast<int>(firstSampleId.value_or(0)+run), settings.monteCarloStartPerturbationPercent, context);
-			const double finalChiSquared = FinalMonteCarloChiSquared(*model, output.result.voltage, output.result.idealCurrent, *characteristic.info.temperatureK, solved.parameters, settings.monteCarloNoisePercent, noisyData);
+            try {
+            auto prepared=prepareDraw(noisyCurrent);
+            const auto& noisyData=prepared.data;
+            const SolverOutput solved = Solve(*model, noisyData, *characteristic.info.temperatureK, prepared.start, fitValues, freeMask, monteCarloSolverSettings, settings.fitMaxIterations, settings.monteCarloSeed, static_cast<int>(firstSampleId.value_or(0)+run), 0, context);
+			const double finalChiSquared = FinalMonteCarloChiSquared(*model, source.voltage, referenceCurrent, *characteristic.info.temperatureK, solved.parameters, settings.monteCarloNoisePercent, generation);
 			JFMMonteCarloSample sample;
 			for (std::string_view name : model->parameters)
 				sample.parameters.push_back(solved.parameters[IndexOf(name)]);
@@ -620,10 +773,17 @@ namespace SST::Prototypes::JFM
             sample.fitMethod = settings.fitMethod == "nm" ? "NM" : solved.outcome.fallback ? "LM→NM" : "LM";
             sample.lmStatus = solved.outcome.lm_status; sample.restartCount = solved.outcome.restartCount;
             sample.objectiveChiSquared = solved.result.chi2_min;
+            sample.minimumStatus=static_cast<JFMMinimumStatus>(solved.outcome.minimumStatus);
             const auto branches = ObjectiveSummary(noisyData, characteristic);
             sample.linearPoints = branches.linearPoints; sample.logPoints = branches.logPoints;
             sample.stopReason = !sample.accepted ? "non_finite" : solved.result.stop_reason;
             output.result.samples[run] = std::move(sample);
+            } catch(const JobCancelledException&) {throw;}
+              catch(const std::exception& error) {
+                auto& failed=output.result.samples[run];failed.parameters.assign(model->parameters.size(),std::numeric_limits<double>::quiet_NaN());
+                failed.stopReason=std::string("prefit_failed: ")+error.what();failed.minimumStatus=JFMMinimumStatus::Failed;
+                failed.chiSquared=failed.objectiveChiSquared=std::numeric_limits<double>::infinity();
+            }
 		}
         };
         const auto workStarted=std::chrono::steady_clock::now();
@@ -647,13 +807,31 @@ namespace SST::Prototypes::JFM
 			request.n_samples = settings.monteCarloSamples;
 			request.noise_pct = settings.monteCarloNoisePercent;
 			request.noise_seed = settings.monteCarloSeed;
-			request.start_perturbation_pct = settings.monteCarloStartPerturbationPercent;
+            request.start_perturbation_pct = 0;
+            request.noise_amplitude=output.result.noiseAmplitude;
+            request.noise_point_indices=output.result.noisePointIndices;
+            const auto referenceBegin=std::find(output.result.voltage.begin(),output.result.voltage.end(),source.voltage.front());
+            request.reference_first=static_cast<int>(referenceBegin-output.result.voltage.begin());request.reference_count=static_cast<int>(source.voltage.size());
+            request.prepare_sample=[&](const std::vector<double>& current) {
+                if(referenceBegin==output.result.voltage.end() || request.reference_first+source.voltage.size()>output.result.voltage.size()
+                    || !std::equal(source.voltage.begin(),source.voltage.end(),referenceBegin))throw std::runtime_error("Noncontiguous reference window requires CPU fitting.");
+                auto prepared=prepareDraw(current);
+                GpuPreparedSample sample;
+                sample.layout=Layout(*model,*characteristic.info.temperatureK,prepared.start,fitValues,freeMask,settings,static_cast<int>(prepared.data.voltage.size()));
+                sample.layout.objective=prepared.data.objective.objective;sample.layout.shift=prepared.data.objective.shift;
+                sample.layout.sigma_rel=prepared.data.objective.sigma_rel;sample.layout.sigma_abs=prepared.data.objective.sigma_abs;sample.layout.switch_k=prepared.data.objective.switch_k;
+                const auto begin=std::find(output.result.voltage.begin(),output.result.voltage.end(),prepared.data.voltage.front());
+                sample.first_point=static_cast<int>(begin-output.result.voltage.begin());sample.point_count=static_cast<int>(prepared.data.voltage.size());
+                if(begin==output.result.voltage.end() || sample.first_point+sample.point_count>output.result.voltage.size()
+                    || !std::equal(prepared.data.voltage.begin(),prepared.data.voltage.end(),begin))throw std::runtime_error("Noncontiguous MC window requires CPU fitting.");
+                return sample;
+            };
 			request.use_lm = settings.fitMethod == "lm";
             request.layout = Layout(*model, *characteristic.info.temperatureK, prefitValues, fitValues, freeMask, settings, static_cast<int>(output.result.voltage.size()));
             request.layout.objective = source.objective.objective; request.layout.shift = source.objective.shift;
             request.layout.sigma_rel = source.objective.sigma_rel; request.layout.sigma_abs = source.objective.sigma_abs;
             request.layout.switch_k = source.objective.switch_k; request.sigma = output.result.currentSigma;
-			request.nm_config.max_iter = settings.monteCarloMaxIterations;
+			request.nm_config.max_iter = settings.fitMaxIterations;
             request.nm_config.recovery = monteCarloSolverSettings.recoveryStrategy == "single_start" ? JfmRecovery::SingleStart : monteCarloSolverSettings.recoveryStrategy == "local2_v1" ? JfmRecovery::Local2V1 : JfmRecovery::HybridV1;
 			request.nm_config.reduced_chi2_tol = monteCarloSolverSettings.fitReducedChiSquaredTolerance;
             const auto plan = gpuPlanMonteCarlo(request);
@@ -661,28 +839,8 @@ namespace SST::Prototypes::JFM
             if (context) context->LogInfo(plan.message);
             bool gpuFailed = chunkSize == 0;
             if (gpuFailed) output.state.warnings.push_back(plan.message + "; CPU fallback used.");
-            const int calibrationSamples = !request.use_lm && settings.autoCalibrateGpuSimplexIterations ? std::max(0, settings.simplexCalibrationRuns) : 0;
-            const float totalWork = static_cast<float>(settings.monteCarloSamples) + static_cast<float>(calibrationSamples);
-			if (!gpuFailed && calibrationSamples > 0)
-			{
-                GpuMonteCarloRequest calibration=request;
-                int maxIterations=0; bool calibrated=true;
-                for(int offset=0;offset<calibrationSamples;offset+=calibration.n_samples) {
-                    if (context) context->ThrowIfCancellationRequested();
-                    calibration.n_samples=std::min(chunkSize,calibrationSamples-offset);
-                    calibration.sample_offset=static_cast<int>(firstSampleId.value_or(0))+offset;
-                    const auto calibrationOutput=gpuRunMonteCarlo(calibration);
-                    if (context) context->ThrowIfCancellationRequested();
-                    if(!calibrationOutput.success || calibrationOutput.results.empty()) {
-                        calibrated=false;
-                        if(!calibrationOutput.message.empty())output.state.warnings.push_back("GPU simplex calibration failed: "+calibrationOutput.message);
-                        break;
-                    }
-                    for(const auto &sample:calibrationOutput.results)maxIterations=std::max(maxIterations,sample.iterations);
-                    if (context) context->SetProgress(static_cast<float>(offset+calibration.n_samples), totalWork);
-                }
-                if(calibrated)request.nm_config.max_iter=std::max(1,maxIterations+settings.simplexCalibrationExtraIterations);
-            }
+            const int calibrationSamples=0;
+            const float totalWork=static_cast<float>(settings.monteCarloSamples);
 
             const auto writeGpu=[&](int offset,const GpuMonteCarloOutput& gpu) {
                 if (gpu.results.size()!=static_cast<std::size_t>(request.n_samples))
@@ -709,6 +867,7 @@ namespace SST::Prototypes::JFM
                     sample.fitMethod = settings.fitMethod == "nm" ? "NM" : gpuSample.lm_fallback ? "LM→NM" : "LM";
                     sample.lmStatus = gpuSample.lm_status; sample.restartCount = gpuSample.restartCount;
                     sample.objectiveChiSquared = gpuSample.objective_chi2;
+                    sample.minimumStatus=static_cast<JFMMinimumStatus>(gpuSample.minimumStatus);
                     sample.linearPoints = gpuSample.linear_points; sample.logPoints = gpuSample.log_points;
                     sample.stopReason = !sample.accepted ? "non_finite" : lm::stopReason(gpuSample.stop_status, sample.flatDirections);
                     output.result.samples[offset+local]=std::move(sample);

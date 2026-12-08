@@ -383,6 +383,10 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto result=CreateRef<JFMMonteCarloResult>(*f->store->GetMonteCarloResult(f->RefId()));
         const auto it=std::find(result->parameterNames.begin(),result->parameterNames.end(),"Rsh");IM_CHECK(it!=result->parameterNames.end());if(it==result->parameterNames.end())return;
         const auto j=std::size_t(it-result->parameterNames.begin());
+        IM_CHECK_EQ(result->determinability.size(),result->parameterNames.size());
+        result->determinability[j].classification=JFMParameterClass::Determined;
+        result->determinability[j].fixed=false;
+        result->determinability[j].reason="determined display fixture; MC population intentionally perturbed";
         result->parameterUpperBounds[j]=1e15;
         result->parameterLowerBounds[j]=1e-6;
         for(std::size_t i=0;i<result->samples.size();++i)result->samples[i].parameters[j]=100.+i;
@@ -765,7 +769,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         ctx->LogInfo("elapsed_s=%.3f frames=%d worst_yield_s=%.3f; no historical baseline",std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count(),frames,worst);
-        IM_CHECK_LT(worst,1.);IM_CHECK_GT(frames,1);const auto p=f->store->GetPrefitState(f->RefId());IM_CHECK(p && p->status=="completed");
+        // A fast prefit can complete during Click, before the first measured frame.
+        IM_CHECK_LT(worst,1.);IM_CHECK_GE(frames,1);const auto p=f->store->GetPrefitState(f->RefId());IM_CHECK(p && p->status=="completed");
     });
     add("JFM_12_DragRetainsScrollbarAndResizeCursor",[f](ImGuiTestContext* ctx) {
         f->Stage(ctx,{Path::FromResolved(HzbDirectory()/"ivd_HZB25_T181_L0.dat")});if(ctx->IsError())return;
@@ -926,6 +931,41 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(JFMParameterLabel("Rs",&info).find("input")==std::string::npos);IM_CHECK(JFMParameterLabel("Rsh",&info).find("input")==std::string::npos);
         const auto before=f->settings->GetSnapshot().fitMonteCarlo.fitMaxIterations;
         ctx->ItemInputValue(Item(ctx,"###Fit iterations"),500);ctx->Yield(3);IM_CHECK_EQ(f->settings->GetSnapshot().fitMonteCarlo.fitMaxIterations,500);IM_CHECK_NE(before,500);
+    });
+    add("FITCLASS1_ParameterClasses",[f](ImGuiTestContext* ctx) {
+        f->Select(181);
+        (void)f->store->SetAutoModelSelection(f->project,{f->id},false);
+        (void)f->store->SetPrefitModel(f->project,{f->id},"SD-RsRsh");
+        JFMPrefitState pre;pre.modelId="SD-RsRsh";pre.status="completed";pre.fitRange={0,70,.11,.8,"display fixture"};
+        IM_CHECK(f->store->ApplyPrefitResult(f->RefId(),f->store->BeginPrefit(f->RefId()),pre,{}));
+        for(bool light:{false,true})for(int kind=0;kind<4;++kind) {
+            if(light)ImGui::StyleColorsLight();else ImGui::StyleColorsDark();
+            JFMFitState fit;fit.modelId="SD-RsRsh";fit.status="completed";fit.accepted=true;
+            fit.minimumStatus=kind==3?JFMMinimumStatus::Failed:JFMMinimumStatus::Passed;fit.converged=kind!=3;
+            fit.fitRange={0,70,.11,.8,"fixture"};fit.objective.mode="signed_sigma";fit.objective.sigmaRelative=.01;
+            for(const auto& [name,value]:std::vector<std::pair<std::string,double>>{{"I0",1e-10},{"A",1.5},{"Rs",10},{"Rsh",1e15}}) {
+                fit.parameters[name]={value,{},"fit_cpu_lm",{}};
+                auto& p=fit.determinability.parameters[name];p.classification=JFMParameterClass::Determined;p.reason="Fisher local two-sided screening";
+            }
+            auto& diagnostic=fit.determinability.parameters["Rsh"];diagnostic.classification=static_cast<JFMParameterClass>(kind);
+            if(kind==0)fit.parameters["Rsh"].value=28322.67;
+            diagnostic.reason=kind==1?"linear shunt indistinguishable from zero; 95% profile upper limit in G":kind==2?"profile open on both sides":kind==3?"profile found a lower objective":"Fisher local two-sided screening";
+            diagnostic.conductance=true;diagnostic.profiled=kind!=0;diagnostic.couplingPartners={"alpha","Rsh2"};
+            if(kind==1){diagnostic.upper=1e-7;diagnostic.upperClosed=true;}
+            if(kind==3)for(auto& [name,p]:fit.determinability.parameters){p.classification=JFMParameterClass::FitUnreliable;p.reason=diagnostic.reason;}
+            IM_CHECK(f->store->ApplyFitResult(f->RefId(),f->store->BeginFit(f->RefId()),fit,{}));
+            f->Show(ctx,"Control Panel");auto* window=ImGui::FindWindowByID(ctx->GetRef().ID);IM_CHECK(window!=nullptr);if(!window)return;
+            ImGuiTable* table=nullptr;
+            for(int i=0;i<GImGui->Tables.GetMapSize();++i)if(auto* t=GImGui->Tables.TryGetMapData(i);t && t->ID==ImHashStr("##jfm_control_parameters",0,window->ID))table=t;
+            IM_CHECK(table!=nullptr);if(!table)return;IM_CHECK_EQ(table->ColumnsCount,6);
+            ImGui::SetScrollFromPosY(window,table->OuterRect.Min.y-window->Pos.y,0);ctx->Yield(6);
+            IM_CHECK_LE(GImGui->DebugDrawIdConflictsCount,1);
+            ctx->CaptureReset();ctx->CaptureArgs->InCaptureRect=window->Rect();ImGuiCaptureImageBuf captured;
+            ctx->CaptureArgs->InOutputImageBuf=&captured;const bool ok=ctx->CaptureScreenshot();ctx->CaptureArgs->InOutputImageBuf=nullptr;IM_CHECK(ok);
+            const auto directory=std::getenv("SST_GUI_TEST_OUTPUT_DIR");IM_CHECK(directory!=nullptr);if(!directory)return;
+            const auto file=std::filesystem::path(directory)/("fitclass1-class"+std::to_string(kind)+(light?"-light.png":"-dark.png"));
+            IM_CHECK(captured.SaveFile(file.string().c_str()));
+        }
     });
     add("JFM_16_MaximizeRestorePinAndLayoutFile",[f](ImGuiTestContext* ctx) {
         f->Show(ctx,"Raw Plot");auto windows=f->app.GetEditorLayer().GetWindows();

@@ -64,7 +64,7 @@ namespace SST::Prototypes::JFM
 		bool changed = false;
 		ImGui::PushID(id);
         changed |= RenderJFMFitMethod(settings, characteristic);
-		int simplexIterations = std::max(settings.fitMaxIterations, settings.monteCarloMaxIterations);
+		int simplexIterations = settings.fitMaxIterations;
 		if (sst::ui::widgets::Int("Fit iterations", &simplexIterations))
 		{
 			settings.fitMaxIterations = simplexIterations;
@@ -228,12 +228,39 @@ namespace SST::Prototypes::JFM
 		return changed;
 	}
 
+    void RenderJFMFitParameterValue(double value,const JFMParameterDeterminability* p) {
+        if(p && !p->fixed && p->classification==JFMParameterClass::Determined)ImGui::Text("%.8g",value);
+        else if(p && !p->fixed && p->classification==JFMParameterClass::OneSidedLimit) {
+            if(p->conductance && p->upper && *p->upper>0)ImGui::Text(">= %.8g",1/ *p->upper);
+            else if(p->conductance && p->lower && *p->lower>0)ImGui::Text("<= %.8g",1/ *p->lower);
+            else if(p->upper)ImGui::Text("<= %.8g",*p->upper);
+            else if(p->lower)ImGui::Text(">= %.8g",*p->lower);
+            else ImGui::TextUnformatted("--");
+        } else ImGui::TextUnformatted(p && p->fixed?"fixed (not measured)":"--");
+    }
+    void RenderJFMParameterClass(const JFMParameterDeterminability* p,const JFMFitState& fit) {
+        ImGui::TextUnformatted(JFMParameterClassName(p?p->classification:JFMParameterClass::FitUnreliable));
+        if(ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();ImGui::TextUnformatted(p?p->reason.c_str():"diagnostics unavailable; refit this curve");
+            ImGui::Text("Window %.4g..%.4g V; sigma = %.3g |I| + %.3g %s",fit.fitRange.lowerVoltage,fit.fitRange.upperVoltage,
+                fit.objective.sigmaRelative,fit.objective.sigmaAbsolute,fit.objective.currentUnit.c_str());
+            if(p) {
+                if(p->relativeCrb)ImGui::Text("Local relative CRB: %.3g",*p->relativeCrb);
+                if(p->profiled)ImGui::Text("Profile %.1f%%; delta chi2 = %.6g (reference level; independent coverage pending)",100*p->confidence,p->deltaChiSquared);
+                for(const auto& partner:p->couplingPartners)ImGui::Text("Coupled: %s",partner.c_str());
+            }
+            if(fit.determinability.shuntSum)ImGui::Text("Determined combination G+G2 = %.6g",*fit.determinability.shuntSum);
+            ImGui::EndTooltip();
+        }
+    }
+
     void RenderJFMUncertainty(const JFMMonteCarloResult& result,const JFMCharacteristicInfo* characteristic) {
         ImGui::TextUnformatted("MC spread (not calibrated CI); shunts: G >= 0");
+        ImGui::Text("Point minimum check: %s; boundary nuisance: LR intervals (nominal levels)",JFMMinimumStatusName(result.pointMinimumStatus));
         if(result.uncertainty.empty()) {ImGui::TextDisabled("Quality unavailable: legacy result without bounds");return;}
-        if(ImGui::BeginTable("##uncertainty",7,ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_RowBg|ImGuiTableFlags_ScrollX,
+        if(ImGui::BeginTable("##uncertainty",9,ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_RowBg|ImGuiTableFlags_ScrollX,
             ImVec2(0,(ImGui::GetTextLineHeightWithSpacing()+2*ImGui::GetStyle().CellPadding.y)*(result.uncertainty.size()+1)+ImGui::GetStyle().ScrollbarSize))) {
-            for(const char* label:{"Parameter / coordinate","Quality","sd / median","p2.5 / p97.5","p16 / p84","Lo / Hi / Nonstat / draws","R lower limit"})
+            for(const char* label:{"Parameter / coordinate","Quality","sd / median","p2.5 / p97.5","p16 / p84","Lo / Hi / Nonstat / draws","R lower limit","Reported 68% interval","Reported 95% interval"})
                 ImGui::TableSetupColumn(label,ImGuiTableColumnFlags_WidthFixed);
             ImGui::TableHeadersRow();
             for(std::size_t j=0;j<result.uncertainty.size();++j) {
@@ -243,13 +270,22 @@ namespace SST::Prototypes::JFM
                 ImGui::TextUnformatted(label.c_str());ImGui::TableNextColumn();
                 ImGui::TextUnformatted(JFMUncertaintyQualityName(s.quality));
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("All draws retained; finite %zu/%zu. Boundary counts use saved free bounds. Multimodal is a separated-cluster warning; weak includes nonstationarity or missing diagnostics.",s.finiteCount,s.sampleCount);
-                ImGui::TableNextColumn();ImGui::Text("%.3g / %.3g",s.standardDeviation,s.quantiles[2]);
-                ImGui::TableNextColumn();ImGui::Text("%.3g / %.3g",s.quantiles[0],s.quantiles[4]);
-                ImGui::TableNextColumn();ImGui::Text("%.3g / %.3g",s.quantiles[1],s.quantiles[3]);
+                const bool determined=j<result.determinability.size() && !result.determinability[j].fixed && result.determinability[j].classification==JFMParameterClass::Determined;
+                ImGui::TableNextColumn();if(determined)ImGui::Text("%.3g / %.3g",s.standardDeviation,s.quantiles[2]);else ImGui::TextUnformatted("--");
+                ImGui::TableNextColumn();if(determined)ImGui::Text("%.3g / %.3g",s.quantiles[0],s.quantiles[4]);else ImGui::TextUnformatted("--");
+                ImGui::TableNextColumn();if(determined)ImGui::Text("%.3g / %.3g",s.quantiles[1],s.quantiles[3]);else ImGui::TextUnformatted("--");
                 ImGui::TableNextColumn();ImGui::Text("%zu / %zu / %zu / %zu",s.lowerBoundCount,s.upperBoundCount,s.nonStationaryCount,s.sampleCount);
                 const auto unit=parameterLabel.find('[');
-                ImGui::TableNextColumn();if(s.resistanceLowerLimit)ImGui::Text(">= %.3g %s",*s.resistanceLowerLimit,unit==std::string::npos?"":parameterLabel.c_str()+unit);else ImGui::TextUnformatted("--");
+                ImGui::TableNextColumn();if(determined && s.resistanceLowerLimit)ImGui::Text(">= %.3g %s",*s.resistanceLowerLimit,unit==std::string::npos?"":parameterLabel.c_str()+unit);else ImGui::TextUnformatted("--");
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("1/G(p97.5): empirical one-sided spread limit in resistance units, not a calibrated confidence limit.");
+                for(const auto& interval:{s.interval68,s.interval95}) {
+                    ImGui::TableNextColumn();
+                    if(determined && interval) {
+                        ImGui::Text("[%.3g, %.3g] %s",(*interval)[0],(*interval)[1],s.profileLikelihood?"LR":"MC");
+                        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",s.profileLikelihood?"Nuisance-refitted likelihood ratio, nominal delta chi2 = 1 / 3.84146; boundary coverage requires calibration.":"Monte Carlo percentile; empirical spread is shown separately.");
+                    }
+                    else {ImGui::TextUnformatted("unavailable");if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",s.intervalUnavailableReason.c_str());}
+                }
             }
             ImGui::EndTable();
         }
