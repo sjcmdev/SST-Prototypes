@@ -13,6 +13,7 @@ inline YAML::Node JFMDeterminabilityNode(const JFMDeterminability& value) {
     node["weakest_directions"]=value.weakestDirections;
     node["screening_ms"]=value.screeningMilliseconds;node["profile_ms"]=value.profileMilliseconds;
     node["profile_solves"]=value.profileSolves;node["minimum_profile_delta"]=value.minimumProfileDelta;
+    node["adopted_lower_minima"]=value.adoptedLowerMinima;
     if(value.shuntSum)node["shunt_sum"]=*value.shuntSum;
     if(value.shuntSumStandardError)node["shunt_sum_standard_error"]=*value.shuntSumStandardError;
     for(const auto& [name,p]:value.parameters) {
@@ -50,6 +51,7 @@ inline JFMDeterminability ReadJFMDeterminability(const YAML::Node& node) {
     out.profileMilliseconds=optional(node["profile_ms"]).value_or(0);
     out.minimumProfileDelta=optional(node["minimum_profile_delta"]).value_or(0);
     out.profileSolves=node["profile_solves"]?node["profile_solves"].as<int>():0;
+    out.adoptedLowerMinima=node["adopted_lower_minima"]?node["adopted_lower_minima"].as<int>():0;
     out.shuntSum=optional(node["shunt_sum"]);out.shuntSumStandardError=optional(node["shunt_sum_standard_error"]);
     if(out.profileSolves<0 || out.screeningMilliseconds<0 || out.profileMilliseconds<0)throw std::runtime_error("Invalid diagnostic cost.");
     if(node["parameters"])for(const auto& item:node["parameters"]) {

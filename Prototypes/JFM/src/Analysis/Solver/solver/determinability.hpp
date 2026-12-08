@@ -21,7 +21,16 @@ struct Determinability {
     double screeningMilliseconds=0, profileMilliseconds=0, minimumProfileDelta=0;
     int profileSolves=0, inconclusiveSides=0;
     bool lowerMinimum=false, profileFailed=false, supported=false;
+    // fitfix8: the lowest constrained solution seen (free coordinates, layout order) and how many times the wrapper
+    // replaced the accepted point by a refit from it. point/pointChi/pointMinimum describe the point the result refers to.
+    double lowerPoint[8]={}, lowerChi=inf;
+    int adoptedLowerMinima=0;
+    double point[8]={}, pointChi=NAN;
+    JfmMinimumStatus pointMinimum=JfmMinimumStatus::Unchecked;
+    FitOutcome pointOutcome; // Full outcome of the last adopted refit; meaningful only if adoptedLowerMinima>0.
 };
+// fitfix8: bounded number of times a lower profile minimum may replace the point fit (then class 3 stays).
+constexpr int maxLowerMinimumAdoptions=3;
 constexpr double profileDelta95=3.841458820694124; // Nominal chi-square(1) 95%; boundary coverage remains a separate gate.
 // fitdiag4 cells4..7, pilotc1 seeds0..63: conservative null candidate, not independent certification.
 constexpr double profileDelta99=6.6348966010212145;
@@ -87,9 +96,30 @@ inline ParameterDiagnostic profileParameter(GpuModelType model, const GpuParamLa
                 if(recovery.result.chi<=result.chi+1e-9*std::max(1.,std::abs(result.chi)))result=recovery.result;
             }
             if(isfinite(result.chi)) {
-                const double delta=result.chi-reference;
-                out.minimumProfileDelta=std::min(out.minimumProfileDelta,delta);
-                out.lowerMinimum|=delta < -1e-9*std::max(1.,std::abs(reference));
+                const double tolerance=1e-9*std::max(1.,std::abs(reference));
+                double test=result.chi-reference;
+                Result lowest=result;
+                // fitfix8: the profile's G=0 end lies outside the point fit's feasible set (Rsh<=max bound), where chi is lower by ~3e-9
+                // relative for any point sitting at that bound (T_4p_huge_Rsh: 46% of replicas wrongly class 3). A lower objective only
+                // counts as a missed minimum if it survives at the feasible bound.
+                if(conductance && value<1/layout.max_bounds[j] && test<-tolerance) {
+                    constrained.fixed_values[physical]=layout.max_bounds[j];
+                    double initial[8];for(int q=0,z=0;q<n;++q)if(q!=j)initial[z++]=accepted[q];
+                    const auto bounded=fit_variant(model,constrained,initial,v,y,count,budget);
+                    ++out.profileSolves;
+                    if(isfinite(bounded.chi)) {test=bounded.chi-reference;lowest=bounded;}
+                }
+                out.minimumProfileDelta=std::min(out.minimumProfileDelta,test);
+                if(test<-tolerance) {
+                    out.lowerMinimum=true;
+                    if(lowest.chi<out.lowerChi) {
+                        out.lowerChi=lowest.chi;
+                        const double fixedValue=conductance?(value<1/layout.max_bounds[j]?layout.max_bounds[j]:1/value):value;
+                        for(int q=0,z=0;q<n;++q)
+                            out.lowerPoint[q]=q==j?std::clamp(fixedValue,layout.min_bounds[j],layout.max_bounds[j])
+                                :std::clamp(lowest.p[z++],layout.min_bounds[q],layout.max_bounds[q]);
+                    }
+                }
             }
             if(!isfinite(result.chi)) {failed=true;return inf;}
             // A non-stationary constrained solve still bounds the profile from above: below the threshold the point is inside.
@@ -135,9 +165,9 @@ inline ParameterDiagnostic profileParameter(GpuModelType model, const GpuParamLa
     return diagnostic;
 }
 
-inline Determinability determinability(GpuModelType model, const GpuParamLayout& layout,
+inline Determinability determinabilityAtPoint(GpuModelType model, const GpuParamLayout& layout,
     const double* accepted, const double* v, const double* y, int count, double reference,
-    JfmMinimumStatus minimum, int budget=2500, void (*checkpoint)(void*)=nullptr, void* context=nullptr) {
+    JfmMinimumStatus minimum, int budget, void (*checkpoint)(void*), void* context) {
     Determinability out;
     const auto now=[] {return std::chrono::steady_clock::now();};
     const auto started=now();
@@ -225,6 +255,9 @@ inline Determinability determinability(GpuModelType model, const GpuParamLayout&
             out.profileSolves+=intervalDiagnostic.profileSolves;
             out.minimumProfileDelta=std::min(out.minimumProfileDelta,intervalDiagnostic.minimumProfileDelta);
             out.lowerMinimum|=intervalDiagnostic.lowerMinimum;
+            if(intervalDiagnostic.lowerChi<out.lowerChi) {
+                out.lowerChi=intervalDiagnostic.lowerChi;std::copy_n(intervalDiagnostic.lowerPoint,8,out.lowerPoint);
+            }
             auto& endpoints=level==0?diagnostic.interval68:diagnostic.interval95;
             if(!out.lowerMinimum && !intervalDiagnostic.profileFailed && (interval.lowerClosed || interval.physicalLower) && interval.upperClosed)
                 endpoints={interval.lower,interval.upper};
@@ -235,5 +268,37 @@ inline Determinability determinability(GpuModelType model, const GpuParamLayout&
     if(out.lowerMinimum || out.profileFailed)for(int j=0;j<n;++j)out.parameters[j].classification=ParameterClass::FitUnreliable;
     out.profileMilliseconds=std::chrono::duration<double,std::milli>(now()-profileStarted).count();
     return out;
+}
+
+// fitfix8: a profile solve that finds a lower objective means the point fit stopped short of the true minimum (class 3
+// on 46% of T_4p_huge_Rsh replicas). Refit the full model from that constrained solution through the normal point-fit path
+// (with its minimum check), adopt it if lower, and redo the analysis there. Bounded by maxAdoptions; if a lower minimum is
+// still found afterwards, or the refit's minimum check fails, the fit stays unreliable. maxAdoptions=0 is the old behaviour.
+inline Determinability determinability(GpuModelType model, const GpuParamLayout& layout,
+    const double* accepted, const double* v, const double* y, int count, double reference,
+    JfmMinimumStatus minimum, int budget=2500, void (*checkpoint)(void*)=nullptr, void* context=nullptr,
+    int maxAdoptions=maxLowerMinimumAdoptions, const GpuNmConfig* refit=nullptr, bool refitLm=true) {
+    const int n=layout.n_free;
+    double point[8]={};std::copy_n(accepted,std::max(0,std::min(n,8)),point);
+    double chi=reference;JfmMinimumStatus status=minimum;
+    int adopted=0,solves=0;double screening=0,profile=0;FitOutcome outcome;
+    for(;;) {
+        auto out=determinabilityAtPoint(model,layout,point,v,y,count,chi,status,budget,checkpoint,context);
+        screening+=out.screeningMilliseconds;profile+=out.profileMilliseconds;solves+=out.profileSolves;
+        out.screeningMilliseconds=screening;out.profileMilliseconds=profile;out.profileSolves=solves;
+        out.adoptedLowerMinima=adopted;out.pointChi=chi;out.pointMinimum=status;std::copy_n(point,8,out.point);out.pointOutcome=outcome;
+        if(!out.lowerMinimum || adopted>=maxAdoptions || !(out.lowerChi<chi))return out;
+        const auto started=std::chrono::steady_clock::now();
+        auto start=layout;
+        for(int q=0;q<n;++q)start.fixed_values[layout.free_to_total[q]]=out.lowerPoint[q];
+        GpuNmConfig config;config.max_iter=budget;config.reduced_chi2_tol=-1;
+        if(refit)config=*refit;
+        const auto refitted=fitSample(model,start,config,v,y,count,0,0,0,refitLm,checkpoint,context);
+        profile+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+        if(!finiteResult(refitted.result,n) || !(refitted.result.chi<chi-1e-9*std::max(1.,std::abs(chi)))) {
+            out.profileMilliseconds=profile;return out;
+        }
+        std::copy_n(refitted.result.p,n,point);chi=refitted.result.chi;status=refitted.minimumStatus;++adopted;outcome=refitted;
+    }
 }
 }

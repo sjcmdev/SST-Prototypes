@@ -33,8 +33,8 @@ inline Input input(int index) {
     for(double y:out.current)out.sigma.push_back(std::abs(y)*l.sigma_rel+l.sigma_abs);
     return out;
 }
-inline lm::Determinability diagnose(Input& c,double reference=0,JfmMinimumStatus minimum=JfmMinimumStatus::Passed) {
+inline lm::Determinability diagnose(Input& c,double reference=0,JfmMinimumStatus minimum=JfmMinimumStatus::Passed,int adoptions=lm::maxLowerMinimumAdoptions) {
     c.layout.point_sigma=c.sigma.data();
-    return lm::determinability(c.model,c.layout,c.accepted,c.voltage.data(),c.current.data(),int(c.voltage.size()),reference,minimum);
+    return lm::determinability(c.model,c.layout,c.accepted,c.voltage.data(),c.current.data(),int(c.voltage.size()),reference,minimum,2500,nullptr,nullptr,adoptions);
 }
 }

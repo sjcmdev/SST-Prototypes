@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include <bit>
+#include <cstdint>
 #include "fixtures/Fitclass1.hpp"
 #include "fixtures/Fitfix5.hpp"
 
@@ -52,7 +54,8 @@ TEST(JFMDeterminability, FisherWeightsAndProfileThresholdHaveIndependentOracles)
     EXPECT_NEAR(wider.parameters[0].upper/g,d.parameters[0].upper/g*2,1.);
 }
 TEST(JFMDeterminability, LowerProfilePointInvalidatesFitAndUnresolvedProfileIsNotNonidentifiability) {
-    auto c=LinearShunt();const auto lower=fitclass1::diagnose(c,100);
+    // fitfix8: with adoption off (the pre-fitfix8 contract) a lower profile point still condemns the fit; adoption is tested below.
+    auto c=LinearShunt();const auto lower=fitclass1::diagnose(c,100,JfmMinimumStatus::Passed,0);
     EXPECT_TRUE(lower.lowerMinimum);EXPECT_LT(lower.minimumProfileDelta,-90);
     EXPECT_EQ(lower.parameters[0].classification,lm::ParameterClass::FitUnreliable);
     const auto unchecked=fitclass1::diagnose(c,0,JfmMinimumStatus::Unchecked);
@@ -146,4 +149,85 @@ TEST(JFMDeterminability, StationaryContinuationCannotCloseLrInAWorseBasin) {
     for(int j=0;j<f.n;++j)if(j!=1){int z=constrained.n_free++;constrained.free_to_total[z]=j;constrained.min_bounds[z]=f.lo[j];constrained.max_bounds[z]=f.hi[j];initial[z]=f.p[j];}
     const auto endpoint=lm::fit_variant(GpuModelType::SDRsRshAlphaRsh2Iph,constrained,initial,f.v.data(),f.y.data(),int(f.v.size()),2500);
     ASSERT_TRUE(lm::profileStationary(endpoint));EXPECT_NEAR(endpoint.chi-f.chi,lm::profileDelta95,.02);
+}
+
+namespace {
+// fitfix8: closure case truth_4p_huge_Rsh (I0 1e-10, A 1.5, Rs 10, Rsh 1e15 = the upper bound, T 300 K, 0.02..0.85 V, 1% + floor).
+struct HugeRsh {GpuParamLayout layout;std::vector<double> v,y,sigma;double truth[7]={1e-10,1.5,10,1e15,2,1e5,1e-5};};
+void BuildHugeRsh(HugeRsh& c,int replica,double percent=1.) {
+    auto& l=c.layout;l=GpuParamLayout{};l.n_total=7;l.n_free=4;l.T=300;l.objective=JfmObjective::SignedSigma;
+    constexpr double lower[]={1e-30,.3,0,1e-6},upper[]={1,5,1e9,1e15};
+    for(int k=0;k<7;++k)l.fixed_values[k]=c.truth[k];
+    for(int j=0;j<4;++j){l.free_to_total[j]=j;l.min_bounds[j]=lower[j];l.max_bounds[j]=upper[j];}
+    c.v.clear();c.y.clear();c.sigma.clear();
+    for(int i=0;i<84;++i)c.v.push_back(.02+.01*i);
+    std::vector<double> ideal,magnitude;
+    for(double v:c.v){ideal.push_back(lm::current(GpuModelType::SDRsRsh,v,c.truth,l.T,nullptr,true));magnitude.push_back(std::abs(ideal.back()));}
+    auto sorted=magnitude;std::nth_element(sorted.begin(),sorted.begin()+sorted.size()/2,sorted.end());
+    const double floor=1e-4*std::max(sorted[sorted.size()/2],*std::max_element(magnitude.begin(),magnitude.end())*1e-12);
+    for(std::size_t i=0;i<ideal.size();++i)
+        c.y.push_back(ideal[i]+(replica<0?0:lm::normal(1234,replica,int(i))*(magnitude[i]*percent/100+floor)));
+    for(double y:c.y)c.sigma.push_back(std::abs(y)*percent/100+floor);
+    l.dof=int(c.v.size())-4;l.point_sigma=c.sigma.data();
+}
+bool Same(double a,double b){return std::bit_cast<std::uint64_t>(a)==std::bit_cast<std::uint64_t>(b);}
+}
+
+TEST(JFMDeterminability, LowerProfileMinimumIsAdoptedByRefitInsteadOfCondemningTheFit) {
+    HugeRsh c;BuildHugeRsh(c,-1);const auto model=GpuModelType::SDRsRsh;
+    // A point fit that stopped short: nuisance fit with the shunt held at 1e6 ohm, then handed over as if it were the accepted minimum.
+    auto held=c.layout;held.n_free=3;held.fixed_values[3]=1e6;
+    const double start[8]={5e-11,1.4,13};
+    const auto worse=lm::fit_variant(model,held,start,c.v.data(),c.y.data(),int(c.v.size()),2500);
+    ASSERT_TRUE(std::isfinite(worse.chi));
+    double accepted[8]={worse.p[0],worse.p[1],worse.p[2],1e6};
+    auto layout=c.layout;for(int j=0;j<4;++j)layout.fixed_values[j]=accepted[j];
+    const auto plain=lm::determinability(model,layout,accepted,c.v.data(),c.y.data(),int(c.v.size()),worse.chi,JfmMinimumStatus::Passed,2500,nullptr,nullptr,0);
+    EXPECT_TRUE(plain.lowerMinimum);EXPECT_EQ(plain.adoptedLowerMinima,0);
+    for(int j=0;j<4;++j)EXPECT_EQ(plain.parameters[j].classification,lm::ParameterClass::FitUnreliable);
+    const auto d=lm::determinability(model,layout,accepted,c.v.data(),c.y.data(),int(c.v.size()),worse.chi,JfmMinimumStatus::Passed);
+    ASSERT_GE(d.adoptedLowerMinima,1);EXPECT_LE(d.adoptedLowerMinima,lm::maxLowerMinimumAdoptions);
+    EXPECT_FALSE(d.lowerMinimum);EXPECT_EQ(d.pointMinimum,JfmMinimumStatus::Passed);
+    EXPECT_LT(d.pointChi,worse.chi*1e-3);EXPECT_TRUE(Same(d.pointOutcome.result.chi,d.pointChi));
+    EXPECT_GT(d.point[3],1e12);
+    for(int j=0;j<4;++j)EXPECT_NE(d.parameters[j].classification,lm::ParameterClass::FitUnreliable);
+    EXPECT_EQ(d.parameters[3].classification,lm::ParameterClass::OneSidedLimit);
+    EXPECT_GT(d.profileSolves,plain.profileSolves);
+}
+
+TEST(JFMDeterminability, ShuntAtItsFeasibleBoundIsNotALowerMinimum) {
+    // fitfix8 root cause: the profile's G=0 end lies outside the point fit's Rsh<=1e15 bound and is lower by ~3e-9 relative.
+    // closure5 diag1: 46% of T_4p_huge_Rsh replicas were class 3 for that reason alone.
+    int atBound=0;
+    for(int replica=0;replica<12;++replica) {
+        SCOPED_TRACE(replica);HugeRsh c;BuildHugeRsh(c,replica);
+        auto layout=c.layout;layout.fixed_values[0]=5e-11;layout.fixed_values[1]=1.4;layout.fixed_values[2]=13;layout.fixed_values[3]=1e15;
+        GpuNmConfig config;config.max_iter=2500;config.reduced_chi2_tol=-1;
+        const auto fit=lm::fitSample(GpuModelType::SDRsRsh,layout,config,c.v.data(),c.y.data(),int(c.v.size()),0,0,0,true);
+        if(fit.minimumStatus!=JfmMinimumStatus::Passed)continue;
+        atBound+=fit.result.p[3]>=1e15*(1-1e-12);
+        auto at=layout;for(int j=0;j<4;++j)at.fixed_values[j]=fit.result.p[j];
+        const auto d=lm::determinability(GpuModelType::SDRsRsh,at,fit.result.p,c.v.data(),c.y.data(),int(c.v.size()),fit.result.chi,fit.minimumStatus);
+        EXPECT_FALSE(d.lowerMinimum);EXPECT_EQ(d.adoptedLowerMinima,0);EXPECT_GE(d.minimumProfileDelta,-1e-9*std::max(1.,fit.result.chi));
+        for(int j=0;j<4;++j)EXPECT_NE(d.parameters[j].classification,lm::ParameterClass::FitUnreliable);
+    }
+    EXPECT_GE(atBound,1);
+}
+
+TEST(JFMDeterminability, WithoutLowerMinimumTheResultIsBitIdenticalToThePlainAnalysis) {
+    for(int cell=0;cell<8;++cell) {
+        SCOPED_TRACE(cell);auto c=fitclass1::input(cell);
+        const auto plain=fitclass1::diagnose(c,0,JfmMinimumStatus::Passed,0);
+        const auto adopting=fitclass1::diagnose(c);
+        ASSERT_FALSE(plain.lowerMinimum);EXPECT_EQ(adopting.adoptedLowerMinima,0);
+        EXPECT_EQ(adopting.profileSolves,plain.profileSolves);EXPECT_TRUE(Same(adopting.minimumProfileDelta,plain.minimumProfileDelta));
+        EXPECT_TRUE(Same(adopting.pointChi,0));
+        for(int j=0;j<c.layout.n_free;++j) {
+            const auto &a=adopting.parameters[j],&b=plain.parameters[j];
+            EXPECT_EQ(a.classification,b.classification);EXPECT_TRUE(Same(a.relativeCrb,b.relativeCrb));
+            EXPECT_TRUE(Same(a.lower,b.lower));EXPECT_TRUE(Same(a.upper,b.upper));
+            for(int k=0;k<2;++k){EXPECT_TRUE(Same(a.interval68[k],b.interval68[k]));EXPECT_TRUE(Same(a.interval95[k],b.interval95[k]));}
+            EXPECT_EQ(a.nuisanceBoundary,b.nuisanceBoundary);EXPECT_EQ(a.physicalLower,b.physicalLower);
+        }
+    }
 }

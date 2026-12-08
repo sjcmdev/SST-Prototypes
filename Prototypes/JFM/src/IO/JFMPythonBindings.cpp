@@ -864,7 +864,7 @@ NB_MODULE(sst_jfm, module)
         .def_ro("parameters",&JFMDeterminability::parameters).def_ro("parameter_names",&JFMDeterminability::parameterNames)
         .def_ro("singular_values",&JFMDeterminability::singularValues).def_ro("weakest_directions",&JFMDeterminability::weakestDirections)
         .def_ro("screening_ms",&JFMDeterminability::screeningMilliseconds).def_ro("profile_ms",&JFMDeterminability::profileMilliseconds)
-        .def_ro("profile_solves",&JFMDeterminability::profileSolves).def_ro("minimum_profile_delta",&JFMDeterminability::minimumProfileDelta)
+        .def_ro("profile_solves",&JFMDeterminability::profileSolves).def_ro("minimum_profile_delta",&JFMDeterminability::minimumProfileDelta).def_ro("adopted_lower_minima",&JFMDeterminability::adoptedLowerMinima)
         .def_ro("shunt_sum",&JFMDeterminability::shuntSum).def_ro("shunt_sum_standard_error",&JFMDeterminability::shuntSumStandardError);
     nb::class_<JFMParameterUncertainty>(module,"ParameterUncertainty")
         .def_ro("quality",&JFMParameterUncertainty::quality).def_ro("draws",&JFMParameterUncertainty::sampleCount)
@@ -911,6 +911,7 @@ NB_MODULE(sst_jfm, module)
         })
         .def_ro("parameter_names",&JFMMonteCarloResult::parameterNames).def_ro("uncertainty",&JFMMonteCarloResult::uncertainty)
         .def_ro("determinability",&JFMMonteCarloResult::determinability)
+        .def_ro("adopted_lower_minima",&JFMMonteCarloResult::adoptedLowerMinima)
         .def_ro("current_unit",&JFMMonteCarloResult::currentUnit)
         .def_prop_ro("parameter_fields",[](const JFMMonteCarloResult& r){
             if(r.currentUnit.empty())return r.parameterNames;

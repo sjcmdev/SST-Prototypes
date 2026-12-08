@@ -51,6 +51,7 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
         if(!result.determinability.empty())attributes["schema"]="jfm.mc.6";
         attributes["point_minimum_status"]=std::to_string(static_cast<int>(result.pointMinimumStatus));
         attributes["estimator_parity"]=result.estimatorParity?"1":"0";
+        attributes["adopted_lower_minima"]=std::to_string(result.adoptedLowerMinima);
         for (std::size_t i=0; i<parameters; ++i) attributes["parameter_"+std::to_string(i)] = result.parameterNames[i];
         std::vector<double> values;
         std::vector<std::int64_t> ids, diagnostics, restarts, minima, counters;
@@ -152,6 +153,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
             result.pointMinimumStatus=static_cast<JFMMinimumStatus>(status);
         }
         result.estimatorParity=a.contains("estimator_parity") && a.at("estimator_parity")=="1";
+        if(a.contains("adopted_lower_minima"))result.adoptedLowerMinima=std::max(0,std::stoi(a.at("adopted_lower_minima")));
         result.freeParameterCount=std::stoi(a.at("free_parameter_count"));
         if (result.freeParameterCount<0 || result.freeParameterCount>parameters) throw std::runtime_error("Invalid MC free parameter count.");
         result.confidenceAvailable=a.at("confidence_available")=="1";

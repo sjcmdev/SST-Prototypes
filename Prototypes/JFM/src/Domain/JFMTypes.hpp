@@ -188,6 +188,7 @@ namespace SST::Prototypes::JFM
         std::vector<double> singularValues, weakestDirections; // Two right singular vectors, row-major.
         double screeningMilliseconds = 0, profileMilliseconds = 0, minimumProfileDelta = 0;
         int profileSolves = 0;
+        int adoptedLowerMinima = 0; // fitfix8: times a lower profile minimum replaced the point fit (bounded, lm::maxLowerMinimumAdoptions).
         std::optional<double> shuntSum, shuntSumStandardError; // G+G2, only at alpha=1 and invariant to the null space.
     };
 
@@ -311,6 +312,7 @@ namespace SST::Prototypes::JFM
 		std::vector<double> noiseAmplitude;
         std::vector<int> noisePointIndices; // Full-curve points preserve the previous window's noise counters.
         JFMMinimumStatus pointMinimumStatus = JFMMinimumStatus::Unchecked;
+        int adoptedLowerMinima = 0; // From the fit's determinability; receipts let a closure run count adoptions.
         bool estimatorParity = false; // Older populations retain spread, never acquire a corrected-estimator interval.
         std::vector<JFMParameterDeterminability> determinability; // Same order as parameterNames; legacy populations leave empty.
         std::string currentUnit; // Runtime metadata comes from the objective/project manifest, not numeric HDF5 datasets.

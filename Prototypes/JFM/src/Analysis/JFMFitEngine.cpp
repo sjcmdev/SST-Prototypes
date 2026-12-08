@@ -268,6 +268,20 @@ namespace SST::Prototypes::JFM
             lm::FitOutcome outcome;
             std::string backend = "cpu";
         };
+        GpuNmConfig FitConfig(const JFMFitMonteCarloSettings &settings, int maxIterations) {
+            GpuNmConfig config; config.max_iter = std::max(1, maxIterations); config.reduced_chi2_tol = -1;
+            config.recovery = settings.recoveryStrategy == "single_start" ? JfmRecovery::SingleStart : settings.recoveryStrategy == "local2_v1" ? JfmRecovery::Local2V1 : JfmRecovery::HybridV1;
+            return config;
+        }
+        void FillResult(SolverOutput &out, const GpuParamLayout &layout) {
+            double full[8]; lm::full(layout, out.outcome.result.p, full);
+            std::copy_n(full, ParameterCount, out.parameters.begin());
+            out.result.chi2_min = out.outcome.result.chi;
+            out.result.reduced_chi2_min = out.result.chi2_min / layout.dof;
+            out.result.iterations = out.outcome.result.iterations;
+            out.result.converged = out.outcome.result.status == 1 && !out.outcome.flat;
+            out.result.stop_reason = lm::stopReason(out.outcome.result.status, out.outcome.flat);
+        }
         SolverOutput Solve(const ModelSpec &model, const FitData &data, double temperature,
             ParameterArray start, const ParameterArray &fixed, const FreeMask &freeMask,
             const JFMFitMonteCarloSettings &settings, int maxIterations, uint64_t seed = 0, int sample = 0, double perturb = 0, JobContext* context = nullptr)
@@ -277,8 +291,7 @@ namespace SST::Prototypes::JFM
             layout.sigma_rel = data.objective.sigma_rel; layout.sigma_abs = data.objective.sigma_abs;
             layout.switch_k = data.objective.switch_k;
             layout.point_sigma = data.sigma.data();
-            GpuNmConfig config; config.max_iter = std::max(1, maxIterations); config.reduced_chi2_tol = -1;
-            config.recovery = settings.recoveryStrategy == "single_start" ? JfmRecovery::SingleStart : settings.recoveryStrategy == "local2_v1" ? JfmRecovery::Local2V1 : JfmRecovery::HybridV1;
+            const GpuNmConfig config = FitConfig(settings, maxIterations);
             SolverOutput out;
             if (settings.preferGpu && JFMGpuAvailable() && layout.n_free > 0) {
                 GpuMonteCarloRequest request; request.model_type = model.gpuType; request.layout = layout;
@@ -302,13 +315,7 @@ namespace SST::Prototypes::JFM
                 static_cast<int>(data.voltage.size()), seed, sample, perturb, settings.fitMethod == "lm",
                 context ? +[](void* p) { static_cast<JobContext*>(p)->ThrowIfCancellationRequested(); } : nullptr, context);
             }
-            double full[8]; lm::full(layout, out.outcome.result.p, full);
-            std::copy_n(full, ParameterCount, out.parameters.begin());
-            out.result.chi2_min = out.outcome.result.chi;
-            out.result.reduced_chi2_min = out.result.chi2_min / layout.dof;
-            out.result.iterations = out.outcome.result.iterations;
-            out.result.converged = out.outcome.result.status == 1 && !out.outcome.flat;
-            out.result.stop_reason = lm::stopReason(out.outcome.result.status, out.outcome.flat);
+            FillResult(out, layout);
             return out;
         }
 
@@ -359,15 +366,24 @@ namespace SST::Prototypes::JFM
         }
 
         JFMDeterminability Diagnose(const ModelSpec& model, const FitData& data, double temperature,
-            const SolverOutput& solved, const FreeMask& freeMask, const JFMFitMonteCarloSettings& settings, JobContext* context) {
+            SolverOutput& solved, const FreeMask& freeMask, const JFMFitMonteCarloSettings& settings, JobContext* context) {
             auto layout=Layout(model,temperature,solved.parameters,solved.parameters,freeMask,settings,static_cast<int>(data.voltage.size()));
             layout.objective=data.objective.objective;layout.point_sigma=data.sigma.data();
             double accepted[8]={};
             for(int j=0;j<layout.n_free;++j)accepted[j]=solved.parameters[layout.free_to_total[j]];
+            const auto refitConfig=FitConfig(settings,settings.fitMaxIterations);
             const auto numeric=lm::determinability(model.gpuType,layout,accepted,data.voltage.data(),data.current.data(),
                 static_cast<int>(data.voltage.size()),solved.result.chi2_min,solved.outcome.minimumStatus,
-                settings.fitMaxIterations,context?+[](void* p){static_cast<JobContext*>(p)->ThrowIfCancellationRequested();}:nullptr,context);
+                settings.fitMaxIterations,context?+[](void* p){static_cast<JobContext*>(p)->ThrowIfCancellationRequested();}:nullptr,context,
+                lm::maxLowerMinimumAdoptions,&refitConfig,settings.fitMethod=="lm");
+            // fitfix8: a profile solve found a lower minimum and the full refit from it was adopted; everything below refers to that point.
+            if(numeric.adoptedLowerMinima>0) {
+                solved.outcome=numeric.pointOutcome;
+                FillResult(solved,layout);
+                for(int j=0;j<layout.n_free;++j)accepted[j]=numeric.point[j];
+            }
             JFMDeterminability out;
+            out.adoptedLowerMinima=numeric.adoptedLowerMinima;
             out.screeningMilliseconds=numeric.screeningMilliseconds;out.profileMilliseconds=numeric.profileMilliseconds;
             out.profileSolves=numeric.profileSolves;out.minimumProfileDelta=numeric.minimumProfileDelta;
             for(auto name:model.parameters) {
@@ -510,9 +526,11 @@ namespace SST::Prototypes::JFM
         for (double voltage : data.voltage)
             if (!std::isfinite(Evaluate(*model, voltage, *characteristic.info.temperatureK, start)))
                 return MakeError("Model domain: invalid parameters or negative junction voltage with fractional alpha.");
-		const SolverOutput solved = Solve(*model, data, *characteristic.info.temperatureK, start, tuned, MonteCarloParameters(*model, settings), settings, settings.fitMaxIterations, 0, 0, 0, context);
+		SolverOutput solved = Solve(*model, data, *characteristic.info.temperatureK, start, tuned, MonteCarloParameters(*model, settings), settings, settings.fitMaxIterations, 0, 0, 0, context);
 
         if (!std::isfinite(solved.result.chi2_min)) return MakeError("Objective or model domain is non-finite; no fit was accepted.");
+        // Diagnose may replace the point by a lower minimum found by the profile (fitfix8), so it runs before the state is filled.
+        auto determinability = Diagnose(*model, data, *characteristic.info.temperatureK, solved, MonteCarloParameters(*model, settings), settings, context);
 		JFMFitComputation output;
 		output.state.objective = ObjectiveSummary(data, characteristic);
 		output.state.modelId = std::string(model->id);
@@ -539,7 +557,9 @@ namespace SST::Prototypes::JFM
 			output.state.warnings.push_back("Fit stopped: " + solved.result.stop_reason);
 		for (std::string_view name : model->parameters)
 			output.state.parameters[std::string(name)] = JFMParameterEstimate{solved.parameters[IndexOf(name)], std::nullopt, "fit_" + solved.backend + "_" + settings.fitMethod, {}};
-		output.state.determinability=Diagnose(*model,data,*characteristic.info.temperatureK,solved,MonteCarloParameters(*model,settings),settings,context);
+		output.state.determinability=std::move(determinability);
+        if(output.state.determinability.adoptedLowerMinima>0)
+            output.state.warnings.push_back("Profile found a lower minimum than the point fit; refitted from it ("+std::to_string(output.state.determinability.adoptedLowerMinima)+"x). Parameters and chi-square are from the refit.");
         if(output.state.determinability.minimumProfileDelta < -1e-9*std::max(1.,std::abs(output.state.chiSquared))) {
             output.state.minimumStatus=JFMMinimumStatus::Failed;
             output.state.warnings.push_back("Profile found a lower objective; fit unreliable. Refit before interpreting parameters.");
@@ -612,6 +632,7 @@ namespace SST::Prototypes::JFM
         JFMMonteCarloComputation output;
         output.result.firstSampleId = firstSampleId;
         output.result.pointMinimumStatus = fit.minimumStatus;
+        output.result.adoptedLowerMinima = fit.determinability.adoptedLowerMinima;
         for(auto name:model->parameters) {
             const auto found=fit.determinability.parameters.find(std::string(name));
             output.result.determinability.push_back(found==fit.determinability.parameters.end()?JFMParameterDeterminability{}:found->second);
