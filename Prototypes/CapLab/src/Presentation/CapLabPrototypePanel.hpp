@@ -5,7 +5,30 @@
 #include "Presentation/Panels/EditorWindow.hpp"
 #include "CapLabCommands.hpp"
 #include "Presentation/CapLabSchematicEditor.hpp"
+#include "Domain/ISKramersKronig.hpp"
+#include "Domain/ISDrt.hpp"
+#include "Domain/ISSpectrum.hpp"
 namespace SST::Prototypes::CapLab {
+// IS automation (isauto2): Lin-KK validity, DRT and start values for the selected IS measurement.
+struct ISAutoState {
+    pl::Id measurement=0;
+    std::uint64_t project=0,revision=0;
+    ISSpectrum full,range;
+    std::string error,key;
+    float lgLow=0,lgHigh=0;
+    bool inductance=true,capacitance=false;
+    float muThreshold=.85f,bandPercent=1.f;
+    LinKKResult kk;
+    sst::ui::plot::PlotViewState kkView;
+    int fitMethod=0,multistart=4;   // IS fit: 0 Nelder-Mead, 1 Levenberg-Marquardt with DRT starts
+    bool useKkSigma=false;
+    int drtData=0,drtOrder=0;
+    bool drtAuto=true;
+    float drtLogLambda=-5.f;
+    std::string drtKey;
+    DrtResult drt;
+    sst::ui::plot::PlotViewState drtView;
+};
 class CapLabPrototypePanel final : public EditorWindow {
 public:
     enum class View { Project, Plot, CV, AS, Walter, IS, Import };
@@ -23,6 +46,8 @@ public:
     }
 #ifdef SST_GUI_TESTS
     CapLabWorkflow* WorkflowForTesting() const { return state; }
+    void SelectISForTesting(pl::Id circuit, pl::Id measurement) { selectedCircuit=circuit; circuitMeasurement=measurement; circuitRecalc=circuitAutoReady=false; circuitEditor.reset(); isHeaderOpenForTesting=true; }
+    ISAutoState& ISAutoForTesting() { return isAuto; }
 #endif
     bool IsDirty() const override { return view == View::Project && state->IsDirty(); }
     void RenderContent() override;
@@ -44,6 +69,10 @@ private:
     };
     BatchUI batchUI[2];
     void RenderCV(const AnalysisMeasurementData& measurement);
+    // IS automation (isauto2): Lin-KK validity, DRT and start values for the selected IS measurement.
+    ISAutoState isAuto;
+    bool isHeaderOpenForTesting=false;   // set by the GUI-test hook only
+    void RenderISAuto(const AnalysisMeasurementData& measurement);
     AnalysisSettings cvUI;
     std::uint64_t cvUIProject=0;
     int cvBranch=-1;

@@ -4,6 +4,9 @@
 #include <sst/physics/impedance.hpp>
 #include <complex>
 #include <sst/math/nelder_mead.hpp>
+#include "Domain/ISLevenbergMarquardt.hpp"
+#include "Domain/ISStarts.hpp"
+#include "Domain/ISSpectrum.hpp"
 
 namespace SST::Prototypes::CapLab {
 void EditCircuit(Project &p, const CircuitEdit &edit) {
@@ -271,6 +274,10 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const CircuitRe
     const double floor=settings.Z_floor_Ohm;
     const int limit=(settings.contains("max_iterations")?settings.max_iterations:500);
     const double tolerance=(settings.contains("score_tolerance")?settings.score_tolerance:1e-12);
+    const std::string method=settings.contains("fit_method") ? settings.fit_method : "nelder_mead";
+    const int multistart=settings.contains("multistart") ? settings.multistart : 0;
+    const bool sigmaAbsolute=settings.contains("sigma_absolute") && settings.sigma_absolute;
+    if ((method!="nelder_mead" && method!="lm") || multistart<0 || multistart>8) throw std::runtime_error("Invalid fit_method or multistart");
     if (!std::isfinite(floor) || floor<=0 || limit<1 || limit>10000 || !std::isfinite(tolerance) || tolerance<0)
         throw std::runtime_error("Invalid floor, iteration limit or score tolerance");
     const double lower=(settings.contains("frequency_min_Hz")?settings.frequency_min_Hz:0.), upper=(settings.contains("frequency_max_Hz")?settings.frequency_max_Hz:std::numeric_limits<double>::max());
@@ -400,7 +407,93 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const CircuitRe
         }
         return sum;
     };
-    int invalid=0;
+    int invalid=0, iterationsDone=0;
+    std::string stop="max_iterations", optimizerName="SST-Math SANelderMead", lmNote;
+    CircuitRecord fitted=circuit;
+    bool lmUsed=false;
+    auto fromPhysical=[&](const std::vector<double> &p) {
+        auto c=circuit;
+        for (std::size_t i=0;i<p.size();++i) if (parameters[i].free) {
+            CircuitParameter(c.schematic.elements[elements[i]],fields[i])=std::clamp(p[i],specs[i].min,specs[i].max);
+            c.schematic.elements[elements[i]].include(fields[i]);c.schematic.elements[elements[i]].integerFields.erase(fields[i]);
+        }
+        return c;
+    };
+    if (method=="lm") {
+        // Coordinates: ln(p) for positive parameters (R, C, L, Q span decades), p/scale otherwise; bounds map to the same coordinates.
+        std::vector<std::size_t> freeSpecs;
+        for (std::size_t i=0;i<specs.size();++i) if (parameters[i].free) freeSpecs.push_back(i);
+        const auto nFree=freeSpecs.size();
+        std::vector<char> logCoordinate(nFree);
+        std::vector<double> lowerU(nFree), upperU(nFree), linearScale(nFree,1.);
+        for (std::size_t j=0;j<nFree;++j) {
+            const auto &sp=specs[freeSpecs[j]];
+            logCoordinate[j]=sp.start>0 && sp.max>0;
+            if (logCoordinate[j]) {lowerU[j]=std::log(sp.min>0 ? sp.min : sp.max*1e-12); upperU[j]=std::log(sp.max);}
+            else {linearScale[j]=std::max({std::abs(sp.min),std::abs(sp.max),1e-300}); lowerU[j]=sp.min/linearScale[j]; upperU[j]=sp.max/linearScale[j];}
+        }
+        auto physical=[&](std::span<const double> u) {
+            std::vector<double> p(specs.size());
+            for (std::size_t i=0;i<specs.size();++i) p[i]=specs[i].start;
+            for (std::size_t j=0;j<nFree;++j) {
+                const auto i=freeSpecs[j];
+                p[i]=std::clamp(logCoordinate[j] ? std::exp(u[j]) : u[j]*linearScale[j],specs[i].min,specs[i].max);
+            }
+            return p;
+        };
+        auto toU=[&](const std::vector<double> &p) {
+            std::vector<double> u(nFree);
+            for (std::size_t j=0;j<nFree;++j) {
+                const auto i=freeSpecs[j];
+                const double v=std::clamp(p[i],specs[i].min,specs[i].max);
+                u[j]=std::clamp(logCoordinate[j] ? std::log(std::max(v,1e-300)) : v/linearScale[j],lowerU[j],upperU[j]);
+            }
+            return u;
+        };
+        LmResidual residual=[&](std::span<const double> u,std::span<double> r) {
+            context.ThrowIfCancellationRequested();
+            try {
+                const auto p=physical(u);
+                for (const auto i : freeSpecs) prepared.set(slots[i],p[i]);
+                const double s=evaluate();
+                if (!evaluationValid || !std::isfinite(s)) {++invalid; return false;}
+            } catch (const JobCancelledException &) {throw;}
+            catch (const std::exception &) {++invalid; return false;}
+            const auto residuals=prepared.residuals();
+            for (std::size_t k=0;k<weights.size();++k) {r[2*k]=residuals[k].real()/weights[k]; r[2*k+1]=residuals[k].imag()/weights[k];}
+            return true;
+        };
+        // Starts: the user's values, then up to multistart-1 assignments of the DRT peaks (computed on the fitted range).
+        std::vector<std::vector<double>> starts(1,std::vector<double>(specs.size()));
+        for (std::size_t i=0;i<specs.size();++i) starts[0][i]=specs[i].start;
+        if (multistart>1) {
+            try {
+                const auto spectrum=ISSpectrumFromMeasurement(m);
+                const auto drt=ComputeDrt(spectrum.frequency_Hz,spectrum.z);
+                for (auto &s : DerivedStarts(document,specs,drt,static_cast<std::size_t>(multistart-1))) starts.push_back(std::move(s));
+            } catch (const std::exception &) {}   // no DRT starts: the user's start still runs
+        }
+        context.SetStage("Fitting IS draft (Levenberg-Marquardt)");
+        LmOptions lmOptions; lmOptions.maxIterations=std::min(limit,200); lmOptions.targetCost=tolerance;
+        LmResult bestLm; int bestIndex=-1, totalIterations=0;
+        for (std::size_t s=0;s<starts.size();++s) {
+            const auto u0=toU(starts[s]);
+            auto run=LevenbergMarquardt(residual,2*weights.size(),u0,lowerU,upperU,lmOptions);
+            totalIterations+=run.iterations;
+            context.SetProgress(float(s+1)/float(starts.size()),1);
+            if (!run.failed && std::isfinite(run.cost) && (bestIndex<0 || run.cost<bestLm.cost)) {bestLm=std::move(run); bestIndex=static_cast<int>(s);}
+        }
+        if (bestIndex>=0 && bestLm.cost<=initialScore) {
+            lmUsed=true;
+            fitted=fromPhysical(physical(bestLm.x));
+            stop=bestLm.converged ? "score_tolerance" : "max_iterations";   // converged = cost tolerance, step tolerance or a minimum
+            iterationsDone=totalIterations;
+            optimizerName="Levenberg-Marquardt (central-difference Jacobian), "+std::to_string(starts.size())+" start(s), best="+
+                (bestIndex==0 ? std::string("user start") : "DRT start "+std::to_string(bestIndex));
+        } else lmNote=bestIndex<0 ? "no valid start" : "no improvement over the start";
+    }
+    if (!lmUsed) {
+        if (method=="lm") optimizerName="SST-Math SANelderMead (fallback: LM "+lmNote+")";
     sst::math::SANelderMead optimizer(parameters,[&](const auto &values) {
         context.ThrowIfCancellationRequested();
         try {
@@ -414,14 +507,16 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const CircuitRe
     });
     context.SetStage("Fitting IS draft");
     optimizer.initSimplex();
-    std::string stop="max_iterations";
+    stop="max_iterations";
     for (int i=0;i<limit;++i) {
         context.ThrowIfCancellationRequested();
         if (optimizer.bestChiSquared()<=tolerance) {stop="score_tolerance"; break;}
         optimizer.step(); context.SetProgress(float(i+1)/limit,1);
     }
     if (optimizer.bestChiSquared()<=tolerance) stop="score_tolerance";
-    auto fitted=candidate(optimizer.bestFullParams());
+    fitted=candidate(optimizer.bestFullParams());
+    iterationsDone=optimizer.iteration();
+    }
     for (std::size_t i=0;i<specs.size();++i)
         prepared.set(slots[i],CircuitParameter(fitted.schematic.elements.at(elements[i]),fields[i]));
     if (!prepared.evaluate(evaluation,true)) throw std::runtime_error("No valid fitted simulation");
@@ -429,11 +524,11 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const CircuitRe
     auto &out=result.record;
     if (out.status!="valid" || !std::isfinite(score(out))) throw std::runtime_error("No valid fitted simulation");
     result.inputs={measurement}; result.circuitData.initial=std::make_shared<const CircuitRecord>(circuit);
-    out.model="CircuitCore-AC-fit"; out.optimizer="SST-Math SANelderMead";
+    out.model="CircuitCore-AC-fit"; out.optimizer=optimizerName;
     out.weighting=selectedSigma.empty() ? "modulus_floor" : "sigma_Ohm";
     out.Z_floor_Ohm=floor; out.scale_Ohm=std::make_shared<const std::vector<double>>(weights);
     out.score=score(out); out.initial_score=initialScore; out.score_kind="weighted_complex_residual_sum";
-    out.stop_status=stop; out.iterations=optimizer.iteration(); out.invalid_evaluations=invalid;
+    out.stop_status=stop; out.iterations=iterationsDone; out.invalid_evaluations=invalid;
     out.covariance.reset();
     out.covariance_status="insufficient_degrees_of_freedom";
     std::vector<std::size_t> free;
@@ -498,7 +593,7 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const CircuitRe
         out.covariance_status=valid ? "estimated_from_jacobian" : "rank_deficient_or_invalid_jacobian";
         if (valid) {
             std::vector<AnalysisNumbers> covariance;
-            const double variance=score(out)/(rows-n);
+            const double variance=(sigmaAbsolute && !selectedSigma.empty()) ? 1. : score(out)/(rows-n);
             for (std::size_t j=0;j<n;++j) {
                 std::vector<double> row;
                 for (std::size_t k=0;k<n;++k) row.push_back(matrix[j][n+k]*variance*scales[free[j]]*scales[free[k]]);

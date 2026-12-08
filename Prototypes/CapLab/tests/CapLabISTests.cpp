@@ -495,3 +495,80 @@ TEST(CapLabISPrepared, EveryFitEvaluationMatchesLegacyScoreBits) {
     }
 }
 }
+
+#include <chrono>
+namespace SST::Prototypes::CapLab {
+namespace {
+struct Timed { Json result; double ms; };
+Timed TimedFit(const Json &measurement, const Json &circuit, Json settings, const char *method, int multistart = 0) {
+    JobContext context({}, {}, {}, {}, [] {return false;});
+    settings["fit_method"]=method; if (multistart) settings["multistart"]=multistart;
+    const auto t0=std::chrono::steady_clock::now();
+    auto result=FitIS(measurement,circuit,settings,context);
+    return {std::move(result),std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count()};
+}
+}
+TEST(CapLabISFit, LevenbergMarquardtRecoversRandlesFasterAndAtLeastAsWellAsNelderMead) {
+    for (const bool noisy : {false,true}) {
+        const auto m=RandlesMeasurement(noisy), c=RandlesStart();
+        auto settings=FitSettings(); settings["max_iterations"]=500;
+        const auto nm=TimedFit(m,c,settings,"nelder_mead"), lm=TimedFit(m,c,settings,"lm");
+        EXPECT_NE(lm.result.at("optimizer").get<std::string>().find("Levenberg"),std::string::npos) << lm.result.at("optimizer");
+        EXPECT_NE(nm.result.at("optimizer").get<std::string>().find("Nelder"),std::string::npos);
+        double maximum=0;
+        for (const auto &e : lm.result.at("circuit").at("schematic").at("elements")) {
+            const double expected=e.at("name")=="R0" ? 20. : e.at("name")=="R1" ? 500. : 20e-6;
+            maximum=std::max(maximum,std::abs(e.at("value").get<double>()/expected-1));
+        }
+        std::cout << "LM vs NM Randles " << (noisy ? "noisy" : "noiseless") << ": LM score=" << lm.result.at("score") << " iterations=" << lm.result.at("iterations")
+                  << " ms=" << lm.ms << " max_rel_error=" << maximum << " | NM score=" << nm.result.at("score") << " iterations=" << nm.result.at("iterations") << " ms=" << nm.ms << '\n';
+        EXPECT_LT(maximum,noisy ? .02 : 1e-4);
+        EXPECT_LE(lm.result.at("score").get<double>(),nm.result.at("score").get<double>()*(1+1e-9)+1e-18);
+        EXPECT_EQ(lm.result.at("covariance_status"),"estimated_from_jacobian");
+        EXPECT_TRUE(lm.result.at("circuit").at("schematic").at("elements").is_array());
+    }
+}
+TEST(CapLabISFit, MultistartFromDrtRecoversFromFarStartsAndStatisticalChiSquaredIsOne) {
+    // Two RC arcs, start values off by decades: a single local search from the user's start may fail, the DRT starts must not.
+    const auto m=RandlesMeasurement(true);
+    auto c=RandlesStart();
+    for (auto &e : c["schematic"]["elements"]) e["value"]=e["name"]=="R0" ? 300. : e["name"]=="R1" ? 20. : 1e-3;
+    Json parameters=Json::array();
+    for (const auto &e : c.at("schematic").at("elements")) {
+        const bool cap=e.at("kind")==1;
+        parameters.push_back({{"element",e.at("name")},{"field","value"},{"unit",cap ? "F" : "ohm"},{"free",true},{"min",cap ? 1e-8 : .5},{"max",cap ? 1. : 5000.}});
+    }
+    Json settings{{"Z_floor_Ohm",1.},{"parameters",parameters},{"max_iterations",500}};
+    const auto single=TimedFit(m,c,settings,"lm",1), multi=TimedFit(m,c,settings,"lm",4);
+    std::cout << "LM far start: 1 start score=" << single.result.at("score") << " ms=" << single.ms << " | 4 starts (DRT) score=" << multi.result.at("score") << " ms=" << multi.ms
+              << " optimizer=" << multi.result.at("optimizer") << '\n';
+    EXPECT_LE(multi.result.at("score").get<double>(),single.result.at("score").get<double>()*(1+1e-9));
+    for (const auto &e : multi.result.at("circuit").at("schematic").at("elements")) {
+        const double expected=e.at("name")=="R0" ? 20. : e.at("name")=="R1" ? 500. : 20e-6;
+        EXPECT_NEAR(e.at("value").get<double>()/expected,1.,.03) << e.at("name");
+    }
+    // Statistical chi-squared: sigma = relative noise * |Z| (the generator uses 0.5 % per part), absolute covariance.
+    auto stat=settings; std::vector<double> sigma;
+    for (std::size_t i=0;i<m["columns"][0].size();++i) sigma.push_back(.005*std::hypot(m["columns"][1][i].get<double>(),m["columns"][2][i].get<double>()));
+    stat["sigma_Ohm"]=sigma; stat["sigma_absolute"]=true;
+    const auto fit=TimedFit(m,c,stat,"lm",4);
+    const double reduced=fit.result.at("score").get<double>()/(2*sigma.size()-3);
+    std::cout << "LM statistical chi2=" << fit.result.at("score") << " reduced=" << reduced << '\n';
+    EXPECT_GT(reduced,.6); EXPECT_LT(reduced,1.6);
+    EXPECT_EQ(fit.result.at("weighting"),"sigma_Ohm");
+}
+TEST(CapLabISFit, LevenbergMarquardtOnLargestFixtureAndUnknownMethodIsRefused) {
+    std::ifstream stream(std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/prepared-is-fit.json");
+    ASSERT_TRUE(stream);
+    Json fixture; stream >> fixture;
+    auto settings=fixture.at("settings"); settings["max_iterations"]=500;
+    const auto nm=TimedFit(fixture.at("measurement"),fixture.at("circuit"),settings,"nelder_mead"), lm=TimedFit(fixture.at("measurement"),fixture.at("circuit"),settings,"lm",4);
+    std::cout << "LM vs NM largest fixture (211 points): NM score=" << nm.result.at("score") << " iterations=" << nm.result.at("iterations") << " ms=" << nm.ms
+              << " | LM score=" << lm.result.at("score") << " iterations=" << lm.result.at("iterations") << " ms=" << lm.ms << " optimizer=" << lm.result.at("optimizer") << '\n';
+    EXPECT_LE(lm.result.at("score").get<double>(),nm.result.at("score").get<double>()*(1+1e-6));
+    // An unknown method is refused.
+    JobContext context({}, {}, {}, {}, [] {return false;});
+    auto bad=settings; bad["fit_method"]="newton";
+    EXPECT_THROW(FitIS(fixture.at("measurement"),fixture.at("circuit"),bad,context),std::exception);
+}
+}

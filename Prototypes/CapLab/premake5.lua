@@ -190,6 +190,7 @@ project "CapLabTests"
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabBranchPanel.cpp",
 
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabISPanel.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabISAutoPanel.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/IO/LabCvDat.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/IO/PrototypeWorkflow.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp"
@@ -216,7 +217,13 @@ for _, target in ipairs(_OPTIONS["gui-tests"] and {"CapLab", "CapLabTests", "Cap
     files { circuitRoot .. "/src/**.cpp",
         circuitUiRoot .. "/CircuitDocument.cpp",
         circuitUiRoot .. "/AnalysisRunner.cpp",
-        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabIS.cpp" }
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabIS.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISLinearAlgebra.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISSpectrum.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISKramersKronig.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISDrt.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISLevenbergMarquardt.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISStarts.cpp" }
 end
 project "CapLabTests"
     includedirs { _SST_ROOT .. "/Vendor/ImGui", _SST_ROOT .. "/Vendor/implot" }
