@@ -2862,16 +2862,17 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);Choose(ctx,"###Language","Python");
             FormulaText(ctx,source);ctx->Yield(3);ctx->ItemClick("OK");ctx->SetRef("");ctx->Yield(3);
         };
-        const auto waitClean=[&](pl::Id column) {
-            for(int frame=0;frame<900 && !(p.recomputeInfo(column).state==pl::RecomputeState::Clean && !p.recomputeInfo(column).stale && !numbers(column).empty() && numbers(column).front()==numbers(column).front());++frame)ctx->Yield();
+        // The commit may land a few frames after OK: wait until the column holds new values, not only until it reports Clean.
+        const auto waitClean=[&](pl::Id column,const std::vector<double>& before) {
+            for(int frame=0;frame<900 && !(p.recomputeInfo(column).state==pl::RecomputeState::Clean && !p.recomputeInfo(column).stale && !numbers(column).empty() && numbers(column).front()==numbers(column).front() && numbers(column)!=before);++frame)ctx->Yield();
         };
-        setFormula(f->columns[0],"np.arange(4)*0.01");waitClean(f->columns[0]);
+        {const auto before=numbers(f->columns[0]);setFormula(f->columns[0],"np.arange(4)*0.01");waitClean(f->columns[0],before);}
         IM_CHECK_LT(std::abs(numbers(f->columns[0])[3]-0.03),1e-12);
-        setFormula(f->columns[1],"np.sin(X)");waitClean(f->columns[1]);
+        {const auto before=numbers(f->columns[1]);setFormula(f->columns[1],"np.sin(X)");waitClean(f->columns[1],before);}
         IM_CHECK_LT(std::abs(numbers(f->columns[1])[3]-std::sin(0.03)),1e-12);
         doc.WorksheetCommand(pl::WorksheetInsert{f->sheet,1,false,f->columns[1]});ctx->Yield(3);
         const auto third=p.children(f->sheet).back();IM_CHECK(third!=f->columns[1]);
-        setFormula(third,"np.cos(X)");waitClean(third);
+        {const auto before=numbers(third);setFormula(third,"np.cos(X)");waitClean(third,before);}
         const auto& info=p.recomputeInfo(third);
         IM_CHECK_EQ(numbers(third).size(),4u);IM_CHECK_LT(std::abs(numbers(third)[3]-std::cos(0.03)),1e-12);
         IM_CHECK(info.state==pl::RecomputeState::Clean);IM_CHECK(!info.stale);
