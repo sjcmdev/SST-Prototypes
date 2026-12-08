@@ -38,7 +38,7 @@ namespace SST::Prototypes::JFM {
         std::string recoveryStrategy = "single_start";
         std::string objectiveMode = "auto";
         double objectiveSwitchK = 3.0;
-        double sigmaAbsolute = 0.0; // Instrument floor; zero generates relative noise, with an observed 1e-4 median floor for estimator weights only.
+        double sigmaAbsolute = 0.0; // Instrument floor; zero generates relative noise, with an observed 1e-4 median floor for estimator weights only when the fitted current changes sign (else relative weights).
 		int fitMaxIterations = 2500;
 		double fitReducedChiSquaredTolerance = 1.0;
 		int monteCarloSamples = 512;

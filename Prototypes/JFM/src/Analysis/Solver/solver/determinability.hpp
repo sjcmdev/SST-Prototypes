@@ -19,7 +19,7 @@ struct Determinability {
     std::array<ParameterDiagnostic,8> parameters;
     double fisher[64]={}, singularValues[8]={}, directions[64]={};
     double screeningMilliseconds=0, profileMilliseconds=0, minimumProfileDelta=0;
-    int profileSolves=0, inconclusiveSides=0;
+    int profileSolves=0, inconclusiveSides=0, boundBasinSolves=0; // boundBasinSolves: fitfix9 subset of profileSolves
     bool lowerMinimum=false, profileFailed=false, supported=false;
     // fitfix8: the lowest constrained solution seen (free coordinates, layout order) and how many times the wrapper
     // replaced the accepted point by a refit from it. point/pointChi/pointMinimum describe the point the result refers to.
@@ -88,6 +88,19 @@ inline ParameterDiagnostic profileParameter(GpuModelType model, const GpuParamLa
                 auto retry=fit_variant(model,constrained,initial,v,y,count,budget);
                 ++out.profileSolves;
                 if(retry.chi<result.chi || (profileStationary(retry) && retry.chi<=result.chi+1e-9*std::max(1.,std::abs(result.chi))))result=retry;
+            }
+            // fitfix9: a profile is a min over nuisances; a continuation can miss the basin where a shunt conductance nuisance
+            // sits at its lower bound (Rsh at max) (cell 98: equal chi2, G1 at bound vs interior). Also solve from that start, keep it only
+            // if clearly lower. One extra solve per interior conductance nuisance (none when the accepted fit is already at the bound).
+            // Only for putative crossings (chi above the threshold): below it the point is inside either way.
+            if(result.chi-reference>=threshold)for(int q=0;q<n;++q) {
+                const int tq=layout.free_to_total[q];
+                if(q==j || (tq!=3 && tq!=5) || accepted[q]>=layout.max_bounds[q]*(1-1e-6))continue;
+                double initial[8];for(int r=0,z=0;r<n;++r)if(r!=j)initial[z++]=accepted[r];
+                initial[q<j?q:q-1]=layout.max_bounds[q]; // native Rsh at its upper bound = G at its lower bound
+                const auto atBound=fit_variant(model,constrained,initial,v,y,count,budget);
+                ++out.profileSolves;++out.boundBasinSolves;
+                if(profileStationary(atBound) && atBound.chi<result.chi-1e-9*std::max(1.,std::abs(result.chi)))result=atBound;
             }
             if(!profileStationary(result)) {
                 GpuNmConfig config;config.max_iter=budget;config.check_minimum=false;
@@ -252,7 +265,7 @@ inline Determinability determinabilityAtPoint(GpuModelType model, const GpuParam
             Determinability intervalDiagnostic;
             auto interval=profileParameter(model,layout,accepted,v,y,count,reference,j,diagnostic.relativeCrb,
                 absoluteInformation[j],level==0?1.:profileDelta95,budget,intervalDiagnostic,checkpoint,context);
-            out.profileSolves+=intervalDiagnostic.profileSolves;
+            out.profileSolves+=intervalDiagnostic.profileSolves;out.boundBasinSolves+=intervalDiagnostic.boundBasinSolves;
             out.minimumProfileDelta=std::min(out.minimumProfileDelta,intervalDiagnostic.minimumProfileDelta);
             out.lowerMinimum|=intervalDiagnostic.lowerMinimum;
             if(intervalDiagnostic.lowerChi<out.lowerChi) {
@@ -281,11 +294,11 @@ inline Determinability determinability(GpuModelType model, const GpuParamLayout&
     const int n=layout.n_free;
     double point[8]={};std::copy_n(accepted,std::max(0,std::min(n,8)),point);
     double chi=reference;JfmMinimumStatus status=minimum;
-    int adopted=0,solves=0;double screening=0,profile=0;FitOutcome outcome;
+    int adopted=0,solves=0,boundSolves=0;double screening=0,profile=0;FitOutcome outcome;
     for(;;) {
         auto out=determinabilityAtPoint(model,layout,point,v,y,count,chi,status,budget,checkpoint,context);
-        screening+=out.screeningMilliseconds;profile+=out.profileMilliseconds;solves+=out.profileSolves;
-        out.screeningMilliseconds=screening;out.profileMilliseconds=profile;out.profileSolves=solves;
+        screening+=out.screeningMilliseconds;profile+=out.profileMilliseconds;solves+=out.profileSolves;boundSolves+=out.boundBasinSolves;
+        out.screeningMilliseconds=screening;out.profileMilliseconds=profile;out.profileSolves=solves;out.boundBasinSolves=boundSolves;
         out.adoptedLowerMinima=adopted;out.pointChi=chi;out.pointMinimum=status;std::copy_n(point,8,out.point);out.pointOutcome=outcome;
         if(!out.lowerMinimum || adopted>=maxAdoptions || !(out.lowerChi<chi))return out;
         const auto started=std::chrono::steady_clock::now();

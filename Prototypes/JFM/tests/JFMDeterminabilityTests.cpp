@@ -3,6 +3,7 @@
 #include <cstdint>
 #include "fixtures/Fitclass1.hpp"
 #include "fixtures/Fitfix5.hpp"
+#include "fixtures/Fitfix9.hpp"
 
 namespace {
 fitclass1::Input LinearShunt() {
@@ -228,6 +229,43 @@ TEST(JFMDeterminability, WithoutLowerMinimumTheResultIsBitIdenticalToThePlainAna
             EXPECT_TRUE(Same(a.lower,b.lower));EXPECT_TRUE(Same(a.upper,b.upper));
             for(int k=0;k<2;++k){EXPECT_TRUE(Same(a.interval68[k],b.interval68[k]));EXPECT_TRUE(Same(a.interval95[k],b.interval95[k]));}
             EXPECT_EQ(a.nuisanceBoundary,b.nuisanceBoundary);EXPECT_EQ(a.physicalLower,b.physicalLower);
+        }
+    }
+}
+
+namespace {
+// fitfix9: harness replica (HZB 6p, shunts G1,G2) as a determinability input; bounds as in the pilot cases.
+fitclass1::Input Fitfix9Input(const double* v,const double* y,const double* s,const double* p,int n,int count,double T) {
+    fitclass1::Input out;auto& l=out.layout;out.model=GpuModelType::SDRsRshAlphaRsh2;
+    l.n_total=7;l.n_free=n;l.T=T;l.dof=count-n;l.objective=JfmObjective::SignedSigma;
+    constexpr double lower[]={1e-30,.3,0,1e-6,.1,1e-6,0},upper[]={1.,5.,1e9,1e15,10.,1e15,1e6};
+    for(int k=0;k<7;++k) {l.fixed_values[k]=k<n?p[k]:0;if(k<n) {l.free_to_total[k]=k;l.min_bounds[k]=lower[k];l.max_bounds[k]=upper[k];out.accepted[k]=p[k];}}
+    out.voltage.assign(v,v+count);out.current.assign(y,y+count);out.sigma.assign(s,s+count);
+    return out;
+}
+}
+TEST(JFMDeterminability, ShuntAtBoundBasinIsSeenByTheRsh2Profile) {
+    // fitfix9: cell 98 style replica with the interior-G1 basin; Rsh2 (G2 index 5) 95% set used to stay local (upper 7.64e-5 < truth 1.2254e-4).
+    using namespace fitfix9;
+    auto c=Fitfix9Input(basin_v,basin_y,basin_s,basin_p,basin_n,basin_count,basin_T);
+    ASSERT_LT(c.accepted[3],1e14);ASSERT_GT(c.accepted[3],1.);
+    const auto d=fitclass1::diagnose(c,basin_chi);
+    ASSERT_FALSE(d.lowerMinimum);ASSERT_FALSE(d.profileFailed);
+    EXPECT_GT(d.boundBasinSolves,0);EXPECT_LE(d.boundBasinSolves,d.profileSolves);
+    const auto& iv=d.parameters[5].interval95;
+    ASSERT_TRUE(std::isfinite(iv[1]));
+    EXPECT_GE(iv[1],basinTruthG2*.99);   // reaches the bound-basin value (fitfix8: 7.64e-5)
+    EXPECT_GT(iv[1],basin_interval[5*4+3]*1.5);
+}
+TEST(JFMDeterminability, WithoutAShuntBasinTheFitfix8ResultIsBitIdentical) {
+    using namespace fitfix9;
+    auto c=Fitfix9Input(control_v,control_y,control_s,control_p,control_n,control_count,control_T);
+    const auto d=fitclass1::diagnose(c,control_chi);
+    for(int j=0;j<control_n;++j) {
+        EXPECT_EQ(int(d.parameters[j].classification),control_classes[j]-'0');
+        for(int k=0;k<4;++k) {
+            const double got=k<2?d.parameters[j].interval68[k]:d.parameters[j].interval95[k-2],want=control_interval[j*4+k];
+            EXPECT_TRUE((std::isnan(got) && std::isnan(want)) || Same(got,want)) << j << ' ' << k;
         }
     }
 }

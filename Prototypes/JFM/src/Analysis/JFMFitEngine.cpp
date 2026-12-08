@@ -178,8 +178,16 @@ namespace SST::Prototypes::JFM
                 const double maximum = *std::max_element(magnitudes.begin(),magnitudes.end());
                 auto middle = magnitudes.begin()+magnitudes.size()/2;
                 std::nth_element(magnitudes.begin(),middle,magnitudes.end());
-                const double scale = std::max(*middle,maximum*1e-12);
-                policy.sigma_abs = settings.sigmaAbsolute > 0 ? settings.sigmaAbsolute : scale*1e-4;
+                // fitfix9: the median stabilizer is only needed where the current crosses zero (light curve near Voc); elsewhere pure
+                // relative weights, kept finite by the 1e-12*max|y| guard. A user-set floor always wins.
+                bool positive=false,negative=false;
+                for (std::size_t i=0;i<count;++i) {
+                    const double v=characteristic.data->voltage[i];
+                    if (std::isfinite(v) && v>=lower-1e-12 && v<=upper+1e-12) {positive|=sourceCurrent[i]>0;negative|=sourceCurrent[i]<0;}
+                }
+                const double guard = maximum*1e-12;
+                const double scale = std::max(*middle,guard);
+                policy.sigma_abs = settings.sigmaAbsolute > 0 ? settings.sigmaAbsolute : positive&&negative ? scale*1e-4 : guard;
                 if (policy.objective == JfmObjective::IscShift)
                     policy.shift = lm::iscShift(characteristic.data->voltage.data(), sourceCurrent.data(), static_cast<int>(count));
             }
