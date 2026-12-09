@@ -8,11 +8,18 @@
 #include "Domain/ISKramersKronig.hpp"
 #include "Domain/ISDrt.hpp"
 #include "Domain/ISSpectrum.hpp"
+#include "Domain/ISShortlist.hpp"
+#include <optional>
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <memory>
 namespace SST::Prototypes::CapLab {
 // IS automation (isauto2): Lin-KK validity, DRT and start values for the selected IS measurement.
 struct ISAutoState {
     pl::Id measurement=0;
     std::uint64_t project=0,revision=0;
+    AnalysisMeasurementData data;   // the selected sweep WITH its columns (the IS panel passes metadata only)
     ISSpectrum full,range;
     std::string error,key;
     float lgLow=0,lgHigh=0;
@@ -28,6 +35,19 @@ struct ISAutoState {
     std::string drtKey;
     DrtResult drt;
     sst::ui::plot::PlotViewState drtView;
+    // Circuit shortlist (isshort1). ponytail: kept in panel state like Lin-KK/DRT, not saved in the project yet.
+    int shortlistArcs=2,shortlistInductor=0;   // inductor: 0 automatic, 1 never, 2 always
+    std::vector<ISShortlistEntry> shortlist;
+    std::string shortlistKey,shortlistError;
+    double shortlistMs=0;
+    std::optional<CircuitEdit> pendingCircuit;   // "Use" creates the circuit at the start of the next frame (no live iterators)
+    std::future<std::vector<ISShortlistEntry>> shortlistTask;   // background fit; the UI never waits on it
+    std::shared_ptr<std::atomic_bool> shortlistCancel;
+    std::chrono::steady_clock::time_point shortlistStart;
+    ISAutoState()=default;
+    ISAutoState(const ISAutoState&)=delete;
+    ISAutoState& operator=(const ISAutoState&)=delete;
+    ~ISAutoState() { if (shortlistCancel) *shortlistCancel=true; }   // the future then joins quickly (cancellation per residual)
 };
 class CapLabPrototypePanel final : public EditorWindow {
 public:
@@ -73,6 +93,7 @@ private:
     ISAutoState isAuto;
     bool isHeaderOpenForTesting=false;   // set by the GUI-test hook only
     void RenderISAuto(const AnalysisMeasurementData& measurement);
+    void RenderISShortlist(const AnalysisMeasurementData& measurement);
     AnalysisSettings cvUI;
     std::uint64_t cvUIProject=0;
     int cvBranch=-1;

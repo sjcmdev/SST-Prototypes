@@ -15,6 +15,7 @@ struct LinKKOptions {
     bool fitInductance = true;
     bool fitCapacitance = false;
     double passBand = 0.01;      // provisional: |Z|-relative residual RMS <= 1 % passes
+    double systematicFloorMax = 1e-3; // provisional: correlated residuals count above min(passBand/10, this); a looser band never hides drift
     double systematicLag1 = 0.4; // provisional: lag-1 autocorrelation of the residuals above this = systematic (drift), fail
 };
 enum class LinKKStatus { Ok, TooFewPoints, InvalidInput, SolveFailed };

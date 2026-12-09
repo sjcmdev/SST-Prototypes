@@ -223,6 +223,8 @@ for _, target in ipairs(_OPTIONS["gui-tests"] and {"CapLab", "CapLabTests", "Cap
         _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISKramersKronig.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISDrt.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISLevenbergMarquardt.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISIdentifiability.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISShortlist.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISStarts.cpp" }
 end
 project "CapLabTests"

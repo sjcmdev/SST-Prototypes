@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "Domain/CapLabIS.hpp"
+#include "Domain/ISShortlist.hpp"
 #include "IO/AnalysisResultJson.hpp"
 #include "Domain/CapLabAnalysis.hpp"
 #include "CapLabCommands.hpp"
@@ -527,6 +528,85 @@ TEST(CapLabISFit, LevenbergMarquardtRecoversRandlesFasterAndAtLeastAsWellAsNelde
         EXPECT_EQ(lm.result.at("covariance_status"),"estimated_from_jacobian");
         EXPECT_TRUE(lm.result.at("circuit").at("schematic").at("elements").is_array());
     }
+}
+TEST(CapLabISFit, SeriesResistorsAreReportedNotIdentifiableAndKkStyleSigmaIsEstimatedNoise) {
+    // R0 and R2 in series act only through R0 + R2: the fit must say so instead of returning two arbitrary values.
+    const auto m=RandlesMeasurement();
+    auto c=Circuit("R0-p(R1,C1)-R2");
+    for (auto &e : c["schematic"]["elements"]) e["value"]=e["name"]=="R1" ? 300. : e["name"]=="C1" ? 35e-6 : 10.;
+    Json parameters=Json::array();
+    for (const auto &e : c.at("schematic").at("elements")) {
+        const bool cap=e.at("kind")==1;
+        parameters.push_back({{"element",e.at("name")},{"field","value"},{"unit",cap ? "F" : "ohm"},{"free",true},{"min",cap ? 1e-6 : 1.},{"max",cap ? 1e-3 : 2000.}});
+    }
+    Json settings{{"Z_floor_Ohm",1.},{"parameters",parameters},{"max_iterations",300}};
+    const auto r=TimedFit(m,c,settings,"lm").result;
+    bool flagged=false;
+    for (const auto &d : r.at("diagnostics")) if (d.at("code")=="is_parameters_not_identifiable") {
+        const auto message=d.at("message").get<std::string>();
+        flagged=message.find("R0")!=std::string::npos && message.find("R2")!=std::string::npos;
+    }
+    EXPECT_TRUE(flagged) << r.at("diagnostics").dump();
+    EXPECT_NE(r.at("covariance_status"),"estimated_from_jacobian");
+    EXPECT_NE(r.at("stop_status"),"damping_exhausted");
+    // sigma_Ohm without sigma_absolute (the panel's Lin-KK path since isshort1) is labelled estimated noise.
+    auto relative=FitSettings(); relative["sigma_Ohm"]=std::vector<double>(m["columns"][0].size(),2.);
+    const auto e=TimedFit(m,RandlesStart(),relative,"lm").result;
+    EXPECT_NE(e.at("covariance_scaling").get<std::string>().find("estimated noise"),std::string::npos);
+    relative["sigma_absolute"]=true;
+    const auto k=TimedFit(m,RandlesStart(),relative,"lm").result;
+    EXPECT_NE(k.at("covariance_scaling").get<std::string>().find("known noise"),std::string::npos);
+}
+TEST(ISShortlist, LibraryHasNoPermutationDuplicatesAndAiccUsesOneErrorModel) {
+    const auto lib=ISShortlistTopologies(3,false);
+    ASSERT_EQ(lib.size(),9u);   // 1 arc: 2, 2 arcs: 3, 3 arcs: 4 (number of CPE arcs 0..arcs)
+    EXPECT_EQ(lib.front(),"R0-p(R1,C1)"); EXPECT_EQ(lib[1],"R0-p(R1,CPE1)");
+    EXPECT_EQ(ISShortlistTopologies(1,true).front(),"L0-R0-p(R1,C1)");
+    // Estimated scale counts as a parameter: m ln(RSS/m) + 2k' + 2k'(k'+1)/(m-k'-1), k' = p + 1.
+    const double m=40, k=4;
+    EXPECT_NEAR(ISAicc(2.,40,3,false),m*std::log(2./m)+2*k+2*k*(k+1)/(m-k-1),1e-12);
+    EXPECT_NEAR(ISAicc(50.,40,3,true),50.+6+2*3*4/(40-3-1.),1e-12);
+    EXPECT_TRUE(std::isinf(ISAicc(1.,6,5,false)));   // too few residuals
+    std::vector<ISShortlistEntry> e(4);
+    e[0].topology="big"; e[0].eligible=true; e[0].score=1.0; e[0].residuals=40; e[0].freeParameters=6;
+    e[1].topology="small"; e[1].eligible=true; e[1].score=1.02; e[1].residuals=40; e[1].freeParameters=3;
+    e[2].topology="degenerate"; e[2].eligible=false; e[2].score=.5; e[2].residuals=40; e[2].freeParameters=9;
+    e[3].topology="same"; e[3].eligible=true; e[3].score=1.03; e[3].residuals=40; e[3].freeParameters=3;
+    RankISShortlist(e,false);
+    EXPECT_EQ(e[0].topology,"small"); EXPECT_EQ(e[1].topology,"same"); EXPECT_EQ(e.back().topology,"degenerate");
+    EXPECT_TRUE(e[0].tie); EXPECT_TRUE(e[1].tie); EXPECT_EQ(e.back().weight,0.);
+    double sum=0; for (const auto &x : e) sum+=x.weight;
+    EXPECT_NEAR(sum,1.,1e-12);
+}
+TEST(ISShortlist, OneArcSpectrumRanksTheSimpleCircuitAtTheTopAndFlagsOverfits) {
+    JobContext context({}, {}, {}, {}, [] {return false;});
+    ISShortlistOptions o; o.maxArcs=2; o.inductor=0;
+    const auto t0=std::chrono::steady_clock::now();
+    const auto entries=RunISShortlist(MeasurementFromJson(RandlesMeasurement(true)),o,context);
+    const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+    ASSERT_EQ(entries.size(),5u);
+    for (const auto &x : entries) {
+        std::cout << "shortlist " << x.topology << " k=" << x.freeParameters << " score=" << x.score << " dAICc=" << x.deltaAicc << " w=" << x.weight
+                  << " stop=" << x.stop << " ms=" << x.ms << (x.eligible ? "" : " NOT RANKED") << (x.tie ? " tie" : "") << x.error;
+        for (const auto &f : x.flags) std::cout << " " << f;
+        std::cout << '\n';
+    }
+    std::cout << "shortlist ms=" << ms << '\n';
+    EXPECT_TRUE(entries.front().eligible);
+    EXPECT_LE(entries.front().freeParameters,4u) << entries.front().topology;
+    const auto rc=std::find_if(entries.begin(),entries.end(),[](const auto &x) {return x.topology=="R0-p(R1,C1)";});
+    ASSERT_NE(rc,entries.end());
+    EXPECT_TRUE(rc->eligible); EXPECT_LT(rc->deltaAicc,2.);
+    EXPECT_FALSE(rc->fitted.schematic.elements.empty());
+    for (const auto &x : entries) if (x.topology=="R0-p(R1,C1)-p(R2,C2)") EXPECT_TRUE(!x.eligible || x.deltaAicc>0) << "two arcs ranked above one";
+    // Parallel workers must give exactly the serial result (independent fits, fixed order).
+    o.parallel=false;
+    const auto serial=RunISShortlist(MeasurementFromJson(RandlesMeasurement(true)),o,context);
+    ASSERT_EQ(serial.size(),entries.size());
+    for (std::size_t i=0;i<serial.size();++i) {EXPECT_EQ(serial[i].topology,entries[i].topology); EXPECT_EQ(serial[i].score,entries[i].score); EXPECT_EQ(serial[i].eligible,entries[i].eligible);}
+    // Cancellation stops the run with JobCancelledException, never a partial ranking.
+    JobContext cancelled({}, {}, {}, {}, [] {return true;});
+    EXPECT_THROW(RunISShortlist(MeasurementFromJson(RandlesMeasurement(true)),o,cancelled),std::exception);
 }
 TEST(CapLabISFit, MultistartFromDrtRecoversFromFarStartsAndStatisticalChiSquaredIsOne) {
     // Two RC arcs, start values off by decades: a single local search from the user's start may fail, the DRT starts must not.

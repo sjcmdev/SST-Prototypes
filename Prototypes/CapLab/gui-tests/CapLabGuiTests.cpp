@@ -221,6 +221,10 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         isPanel->SelectISForTesting(doc.project.circuits.front().id,sweepId);
         ctx->Yield(6);auto* window=ImGui::FindWindowByName(isPanel->ImGuiName().c_str());IM_CHECK_RETV(window!=nullptr,nullptr);
         ctx->WindowFocus(window->ID);ctx->SetRef(window->ID);/* the section label contains "/", so a path cannot address it: SelectISForTesting opens it */ctx->Yield(4);
+        // The injected project is normalised on the first frames (selection follows the workspace); re-assert the test selection
+        // until the IS automation has read the sweep, instead of a fixed frame count.
+        const auto circuitId=doc.project.circuits.front().id;
+        Wait(ctx,[&]{ auto& ui=isPanel->ISAutoForTesting(); if(ui.full.frequency_Hz.empty() && ui.error.empty()) isPanel->SelectISForTesting(circuitId,sweepId); return !ui.full.frequency_Hz.empty() || !ui.error.empty(); });
         return isPanel;
     };
     add("CAP-IS1_LinKKValidityAdjustableLive",[state,setupIS](ImGuiTestContext* ctx){
@@ -229,19 +233,19 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto& ui=isPanel->ISAutoForTesting();
         ctx->Yield(4);ctx->LogInfo("IS auto: error='%s' full=%d range=%d kk=%d msg=%s",ui.error.c_str(),(int)ui.full.frequency_Hz.size(),(int)ui.range.size(),(int)ui.kk.status,ui.kk.verdict.c_str());
         IM_CHECK(ui.kk.status==LinKKStatus::Ok);IM_CHECK(ui.kk.pass);IM_CHECK_EQ(ui.range.size(),60u);
-        ctx->ItemInputValue("**/##Lin-KK low frequency [log10 Hz]",1.f);ctx->Yield(3);   // live: the range follows the slider
+        ctx->ItemInputValue("**/###Lin-KK low frequency [log10 Hz]",1.f);ctx->Yield(3);   // live: the range follows the slider
         IM_CHECK_LT(ui.range.size(),60u);IM_CHECK(ui.kk.status==LinKKStatus::Ok);IM_CHECK(ui.kk.pass);
         Capture(ctx,"CAP-IS1-valid-range-narrowed");
-        ctx->ItemInputValue("**/##Pass band, residual RMS [%]",.1f);ctx->Yield(3);IM_CHECK(!ui.kk.pass);   // adjustable band: 0.2 % noise exceeds 0.1 %
-        ctx->ItemInputValue("**/##Pass band, residual RMS [%]",1.f);ctx->Yield(3);IM_CHECK(ui.kk.pass);
-        ctx->ItemInputValue("**/##Lin-KK low frequency [log10 Hz]",-1.f);ctx->Yield(3);IM_CHECK_EQ(ui.range.size(),60u);
+        ctx->ItemInputValue("**/###Pass band, residual RMS [%]",.1f);ctx->Yield(3);IM_CHECK(!ui.kk.pass);   // adjustable band: 0.2 % noise exceeds 0.1 %
+        ctx->ItemInputValue("**/###Pass band, residual RMS [%]",1.f);ctx->Yield(3);IM_CHECK(ui.kk.pass);
+        ctx->ItemInputValue("**/###Lin-KK low frequency [log10 Hz]",-1.f);ctx->Yield(3);IM_CHECK_EQ(ui.range.size(),60u);
         const auto revision=state->Document().revision;
         ISFixture::Truth truth2;   // the same cell measured while R1 drifted by 30 %: not Kramers-Kronig consistent
         auto again=setupIS(ctx,ISFixture::Measurement(truth2,.002,11,.3));if(!again)return;
         IM_CHECK(state->Document().revision!=revision);
         IM_CHECK(ui.kk.status==LinKKStatus::Ok);IM_CHECK(!ui.kk.pass);
         IM_CHECK(ui.kk.systematic);   // smooth residuals, not noise: a loose band does not rescue it
-        ctx->ItemInputValue("**/##Pass band, residual RMS [%]",25.f);ctx->Yield(3);IM_CHECK(!ui.kk.pass);ctx->ItemInputValue("**/##Pass band, residual RMS [%]",1.f);ctx->Yield(3);
+        ctx->ItemInputValue("**/###Pass band, residual RMS [%]",25.f);ctx->Yield(3);IM_CHECK(!ui.kk.pass);ctx->ItemInputValue("**/###Pass band, residual RMS [%]",1.f);ctx->Yield(3);
         Capture(ctx,"CAP-IS1-drifted-fail");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
     add("CAP-IS2_DrtPeaksAndRegularisationSlider",[state,setupIS](ImGuiTestContext* ctx){
@@ -253,7 +257,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         Capture(ctx,"CAP-IS2-drt-auto-lambda");
         const double autoLambda=ui.drt.lambda;ui.drtAuto=false;ui.drtLogLambda=-5.f;ctx->Yield(3);   // slider takes over from GCV
         IM_CHECK(!ui.drt.lambdaAuto);
-        ctx->ItemInputValue("**/##Regularisation log10(lambda)",-1.f);ctx->Yield(3);
+        ctx->ItemInputValue("**/###Regularisation log10(lambda)",-1.f);ctx->Yield(3);
         IM_CHECK(!ui.drt.lambdaAuto);IM_CHECK_LT(std::abs(ui.drt.lambda/.1-1),1e-6);IM_CHECK(ui.drt.lambda>autoLambda);   // live: more smoothing
         Capture(ctx,"CAP-IS2-drt-manual-lambda");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });

@@ -429,7 +429,7 @@ namespace SST::Prototypes::CapLab
                 if(a.model=="CircuitCore-AC-fit") {
                     require(a,{"score","initial_score","Z_floor_Ohm","weighting","stop_status","covariance","parameters","scale_Ohm","iterations","invalid_evaluations"});
                     if(!std::isfinite(a.score) || a.score<0 || !std::isfinite(a.initial_score) || a.initial_score<0 || !std::isfinite(a.Z_floor_Ohm) || a.Z_floor_Ohm<=0)throw std::runtime_error("Invalid IS fit score/floor");
-                    if((a.weighting!="modulus_floor" && a.weighting!="sigma_Ohm") || (a.stop_status!="score_tolerance" && a.stop_status!="max_iterations") || a.parameters.empty() || AnalysisValues(a.scale_Ohm).size()!=n || a.iterations<0 || a.invalid_evaluations<0)throw std::runtime_error("Invalid IS fit metadata");
+                    if((a.weighting!="modulus_floor" && a.weighting!="sigma_Ohm") || !std::set<std::string>{"score_tolerance","max_iterations","cost_tolerance","step_tolerance","stationary","damping_exhausted"}.contains(a.stop_status) || a.parameters.empty() || AnalysisValues(a.scale_Ohm).size()!=n || a.iterations<0 || a.invalid_evaluations<0)throw std::runtime_error("Invalid IS fit metadata");
                     for(double v:AnalysisValues(a.scale_Ohm))if(!std::isfinite(v) || v<=0)throw std::runtime_error("Invalid IS weighting scale");
                     (void)CircuitDocument(snapshot->second.initial->schematic);
                     if(snapshot->second.initial->id!=snapshot->second.circuit->id)throw std::runtime_error("Mismatched IS fit circuit");

@@ -29,6 +29,12 @@ void CapLabPrototypePanel::RenderIS() {
         CommandContext context; context.Set("circuit_edit",std::move(value));
         (void)commands->Execute(CommandID{"caplab.circuit"},std::move(context));
     };
+    if (isAuto.pendingCircuit) {   // circuit chosen in the shortlist last frame
+        const auto old=p.circuits.size();
+        auto request=std::move(*isAuto.pendingCircuit); isAuto.pendingCircuit.reset();
+        try { edit(std::move(request)); } catch (const std::exception &e) { isAuto.shortlistError=e.what(); }
+        if (p.circuits.size()>old) { selectedCircuit=p.circuits.back().id; SelectObject("circuit",selectedCircuit); circuitRecalc=true; circuitAutoReady=false; circuitEditor.reset(); }
+    }
     try {
         ImGui::SeparatorText("Create circuit");
         sst::ui::widgets::Text("Circuit name", name, sizeof(name));
@@ -178,9 +184,9 @@ void CapLabPrototypePanel::RenderIS() {
                 ImGui::EndDisabled();
                 const bool kkUsable=isAuto.kk.status==LinKKStatus::Ok && isAuto.full.z.size()==isAuto.full.frequency_Hz.size() && !isAuto.full.z.empty();
                 ImGui::BeginDisabled(!kkUsable);
-                sst::ui::widgets::Checkbox("Weights from the Lin-KK noise estimate (statistical chi-squared)", &useKkSigma);
+                sst::ui::widgets::Checkbox("Weights from the Lin-KK noise estimate", &useKkSigma);
                 ImGui::EndDisabled();
-                if (useKkSigma && kkUsable) ImGui::Text("sigma = %.3g %% of |Z| (Lin-KK), score = chi-squared, covariance from J^T W J", 100*isAuto.kk.sigmaRelative);
+                if (useKkSigma && kkUsable) ImGui::Text("sigma = %.3g %% of |Z| (Lin-KK estimate): relative weights, covariance scaled by the residual variance", 100*isAuto.kk.sigmaRelative);
                 else ImGui::TextUnformatted("Weight = 1/max(|Z|, floor)^2; score is not statistical chi-squared.");
                 ImGui::BeginDisabled(state->activeJob!=0);
                 if (ImGui::Button("Fit IS draft")) {
@@ -189,7 +195,7 @@ void CapLabPrototypePanel::RenderIS() {
                     settings["frequency_min_Hz"]=fmin; settings["frequency_max_Hz"]=fmax;
                     lastFitRows=0; for (double f : isAuto.full.frequency_Hz) if (f>=fmin && f<=fmax) ++lastFitRows;
                     settings["fit_method"]=fitMethod==1 ? "lm" : "nelder_mead"; settings["multistart"]=fitMethod==1 ? multistart : 0;
-                    if (useKkSigma && kkUsable) { settings["sigma_Ohm"]=isAuto.kk.SigmaOhm(isAuto.full.z); settings["sigma_absolute"]=true; }
+                    if (useKkSigma && kkUsable) { settings["sigma_Ohm"]=isAuto.kk.SigmaOhm(isAuto.full.z); settings["sigma_absolute"]=false; }   // KK residual level is an estimate, not known noise (isshort1)
                     state->analysisOptions=std::move(settings); (void)commands->Execute(CommandID{"caplab.analyze"});
                 }
                 ImGui::EndDisabled();

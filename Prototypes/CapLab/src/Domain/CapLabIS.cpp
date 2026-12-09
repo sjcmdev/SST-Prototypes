@@ -5,6 +5,7 @@
 #include <complex>
 #include <sst/math/nelder_mead.hpp>
 #include "Domain/ISLevenbergMarquardt.hpp"
+#include "Domain/ISIdentifiability.hpp"
 #include "Domain/ISStarts.hpp"
 #include "Domain/ISSpectrum.hpp"
 
@@ -409,6 +410,7 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const CircuitRe
     };
     int invalid=0, iterationsDone=0;
     std::string stop="max_iterations", optimizerName="SST-Math SANelderMead", lmNote;
+    std::vector<std::string> lmAmbiguity;
     CircuitRecord fitted=circuit;
     bool lmUsed=false;
     auto fromPhysical=[&](const std::vector<double> &p) {
@@ -476,18 +478,34 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const CircuitRe
         context.SetStage("Fitting IS draft (Levenberg-Marquardt)");
         LmOptions lmOptions; lmOptions.maxIterations=std::min(limit,200); lmOptions.targetCost=tolerance;
         LmResult bestLm; int bestIndex=-1, totalIterations=0;
+        std::vector<LmResult> runs;
         for (std::size_t s=0;s<starts.size();++s) {
             const auto u0=toU(starts[s]);
             auto run=LevenbergMarquardt(residual,2*weights.size(),u0,lowerU,upperU,lmOptions);
             totalIterations+=run.iterations;
             context.SetProgress(float(s+1)/float(starts.size()),1);
-            if (!run.failed && std::isfinite(run.cost) && (bestIndex<0 || run.cost<bestLm.cost)) {bestLm=std::move(run); bestIndex=static_cast<int>(s);}
+            if (!run.failed && std::isfinite(run.cost) && (bestIndex<0 || run.cost<bestLm.cost)) {bestLm=run; bestIndex=static_cast<int>(s);}
+            runs.push_back(std::move(run));
         }
         if (bestIndex>=0 && bestLm.cost<=initialScore) {
             lmUsed=true;
             fitted=fromPhysical(physical(bestLm.x));
-            stop=bestLm.converged ? "score_tolerance" : "max_iterations";   // converged = cost tolerance, step tolerance or a minimum
+            stop=LmStopName(bestLm.stop);
             iterationsDone=totalIterations;
+            // Equally good fits from different starts with different parameters: the minimum is not unique.
+            // ponytail: 0.1 % score and 5 % (0.05 in ln p) thresholds are provisional, owner to confirm.
+            for (std::size_t s=0;s<runs.size();++s) {
+                const auto &run=runs[s];
+                if (static_cast<int>(s)==bestIndex || !run.converged || !(run.cost<=bestLm.cost*1.001+1e-300)) continue;
+                for (std::size_t j=0;j<nFree;++j) {
+                    const double d=std::abs(run.x[j]-bestLm.x[j])*(logCoordinate[j] ? 1. : 1./std::max(std::abs(bestLm.x[j]),1e-300));
+                    if (d>.05) {
+                        lmAmbiguity.push_back(specs[freeSpecs[j]].element+"."+fields[freeSpecs[j]]+": start "+std::to_string(s)+" reaches the same score with a value "+
+                            std::to_string(physical(run.x)[freeSpecs[j]])+" vs "+std::to_string(physical(bestLm.x)[freeSpecs[j]]));
+                        break;
+                    }
+                }
+            }
             optimizerName="Levenberg-Marquardt (central-difference Jacobian), "+std::to_string(starts.size())+" start(s), best="+
                 (bestIndex==0 ? std::string("user start") : "DRT start "+std::to_string(bestIndex));
         } else lmNote=bestIndex<0 ? "no valid start" : "no improvement over the start";
@@ -567,6 +585,17 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const CircuitRe
                 jacobian[j][2*k+part]=((part ? r.imag() : r.real())-(part ? l.imag() : l.real()))*scales[i]/((b-a)*weights[k]);
             }
         }
+        if (valid) {
+            // Structural identifiability (column-normalised SVD): which parameter combinations the data cannot separate.
+            DenseMatrix jm(rows,n);
+            for (std::size_t j=0;j<n;++j) for (std::size_t row=0;row<rows;++row) jm(row,j)=jacobian[j][row];
+            for (const auto &g : AnalyzeIdentifiability(jm).groups) {
+                std::string group;
+                for (const auto c : g.columns) group+=(group.empty() ? "" : ", ")+specs[free[c]].element+"."+fields[free[c]];
+                out.diagnostics.emplace_back(MakeAnalysisDiagnostic("is_parameters_not_identifiable",
+                    "The spectrum cannot separate "+group+" (singular value ratio "+std::to_string(g.singularRatio)+"); fix one of them or use a simpler circuit","warning"));
+            }
+        }
         std::vector<std::vector<double>> matrix(n,std::vector<double>(2*n));
         double largest=0;
         for (std::size_t j=0;valid && j<n;++j) {
@@ -600,11 +629,46 @@ AnalysisResult FitIS(const AnalysisMeasurementData &measurement, const CircuitRe
                 specs[free[j]].sigma=std::sqrt(std::max(0.,row.at(j)));
                 covariance.push_back(std::make_shared<const std::vector<double>>(std::move(row)));
             }
+            // Practical determinability against the stated noise: relative 1-sigma above 100 % and near-collinear pairs.
+            // ponytail: 1.0 and 0.995 are provisional thresholds, owner to confirm.
+            for (std::size_t j=0;j<n;++j) {
+                const auto &cj=*covariance[j];
+                const auto &sj=specs[free[j]];
+                if (sj.fitted!=0 && sj.sigma && *sj.sigma>std::abs(sj.fitted))
+                    out.diagnostics.emplace_back(MakeAnalysisDiagnostic("is_parameter_not_determined",
+                        sj.element+"."+fields[free[j]]+": 1-sigma "+std::to_string(*sj.sigma)+" exceeds the value "+std::to_string(sj.fitted),"warning"));
+                for (std::size_t k=j+1;k<n;++k) {
+                    const double denominator=std::sqrt(cj[j]*(*covariance[k])[k]);
+                    if (denominator>0 && std::abs(cj[k]/denominator)>.995)
+                        out.diagnostics.emplace_back(MakeAnalysisDiagnostic("is_parameters_strongly_correlated",
+                            sj.element+"."+fields[free[j]]+" and "+specs[free[k]].element+"."+fields[free[k]]+": correlation "+std::to_string(cj[k]/denominator),"warning"));
+                }
+            }
             out.covariance=std::move(covariance);
         }
     }
+    // Noise provenance: only user-stated absolute sigma is treated as known noise; KK or relative sigma is an estimate.
+    if (selectedSigma.empty()) {
+        out.covariance_scaling="modulus weighting: score is not chi^2; covariance scaled by the residual variance";
+        out.uncertainty_scope="1 standard error assuming noise proportional to |Z| at the fitted residual level";
+    } else if (sigmaAbsolute) {
+        out.covariance_scaling="known noise: sigma_Ohm is the stated 1-sigma per point; covariance not rescaled";
+        out.uncertainty_scope="1 standard error from the stated noise; model error not included";
+    } else {
+        out.covariance_scaling="estimated noise: sigma_Ohm used as relative weights (e.g. Lin-KK residual level); covariance scaled by the residual variance";
+        out.uncertainty_scope="1 standard error with the noise scale estimated from the fit residuals";
+    }
+    for (std::size_t i=0;i<specs.size();++i) if (parameters[i].free && fields[i]=="secondary" && document.elements[elements[i]].kind==ccui::Kind::CPE) {
+        const double nExp=specs[i].fitted;
+        if (nExp>.98) out.diagnostics.emplace_back(MakeAnalysisDiagnostic("is_cpe_near_capacitor",specs[i].element+": n = "+std::to_string(nExp)+"; compare a refit with an ideal capacitor","warning"));
+        if (nExp<.05) out.diagnostics.emplace_back(MakeAnalysisDiagnostic("is_cpe_near_resistor",specs[i].element+": n = "+std::to_string(nExp)+"; the element acts as a resistor","warning"));
+    }
+    if (stop=="damping_exhausted" || stop=="max_iterations")
+        out.diagnostics.emplace_back(MakeAnalysisDiagnostic("is_fit_not_converged","Optimizer stopped without convergence ("+stop+"); the parameters are not at a verified minimum","warning"));
+    for (const auto &note : lmAmbiguity)
+        out.diagnostics.emplace_back(MakeAnalysisDiagnostic("is_multistart_disagreement","Minimum not unique: "+note,"warning"));
     out.parameters=std::move(specs);
-    for(const char* key:{"model","optimizer","weighting","Z_floor_Ohm","scale_Ohm","score","initial_score","score_kind","stop_status","iterations","invalid_evaluations","covariance","covariance_status","covariance_parameters","parameters"})out.include(key);
+    for(const char* key:{"model","optimizer","weighting","Z_floor_Ohm","scale_Ohm","score","initial_score","score_kind","stop_status","iterations","invalid_evaluations","covariance","covariance_status","covariance_parameters","covariance_scaling","uncertainty_scope","diagnostics","parameters"})out.include(key);
     context.ThrowIfCancellationRequested(); return result;
 }
 }

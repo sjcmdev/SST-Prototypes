@@ -3,6 +3,8 @@
 #include "Domain/CapLabAnalysis.hpp"
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <algorithm>
+#include <chrono>
+#include <future>
 #include <cmath>
 
 namespace SST::Prototypes::CapLab {
@@ -45,9 +47,10 @@ void CapLabPrototypePanel::RenderISAuto(const AnalysisMeasurementData &m) {
     const auto revision = state->Document().revision;
     if (ui.measurement != circuitMeasurement || ui.project != project || ui.revision != revision) {
         ui.measurement = circuitMeasurement; ui.project = project; ui.revision = revision;
-        ui.error.clear(); ui.full = {}; ui.key.clear();
+        ui.error.clear(); ui.full = {}; ui.key.clear(); ui.data = {};
         try {
-            ui.full = ISSpectrumFromMeasurement(m);
+            ui.data = AnalysisMeasurement(state->Document().project, m.metadata.id);   // m has no columns (metadata-only lookup)
+            ui.full = ISSpectrumFromMeasurement(ui.data);
             const auto [lo, hi] = std::minmax_element(ui.full.frequency_Hz.begin(), ui.full.frequency_Hz.end());
             ui.lgLow = static_cast<float>(std::log10(*lo)); ui.lgHigh = static_cast<float>(std::log10(*hi));
         } catch (const std::exception &e) { ui.error = e.what(); }
@@ -122,5 +125,80 @@ void CapLabPrototypePanel::RenderISAuto(const AnalysisMeasurementData &m) {
     ImGui::PushID("DRT plot");
     DrawAutoPlot("##DRT", "tau [s]", "gamma [\u03a9]", true, false, gamma, {}, ui.drtView, 220.f);
     ImGui::PopID();
+    RenderISShortlist(ui.data);
+}
+
+void CapLabPrototypePanel::RenderISShortlist(const AnalysisMeasurementData &m) {
+    auto &ui = isAuto;
+    ImGui::Spacing(); ImGui::SeparatorText("Circuit shortlist (Lin-KK frequency range)");
+    sst::ui::widgets::SliderInt("Maximum number of arcs", &ui.shortlistArcs, 1, 3);
+    sst::ui::widgets::Combo("Series inductor L", &ui.shortlistInductor, "Automatic (inductive high-frequency tail)\0Never\0Always\0");
+    const bool kkSigma = ui.useKkSigma && ui.kk.status == LinKKStatus::Ok && ui.kk.pass && !ui.full.z.empty();
+    const std::string key = ui.drtKey + "|" + std::to_string(ui.shortlistArcs) + std::to_string(ui.shortlistInductor) + std::to_string(kkSigma);
+    const bool running = ui.shortlistTask.valid();
+    if (running && ui.shortlistTask.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        try { ui.shortlist = ui.shortlistTask.get(); } catch (const std::exception &e) { ui.shortlist.clear(); ui.shortlistError = e.what(); }
+        ui.shortlistMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ui.shortlistStart).count();
+    }
+    if (key != ui.shortlistKey) {   // inputs changed: results no longer describe them
+        if (ui.shortlistTask.valid() && ui.shortlistCancel) *ui.shortlistCancel = true;
+        if (!ui.shortlist.empty() || !ui.shortlistError.empty()) { ui.shortlist.clear(); ui.shortlistError.clear(); }
+    }
+    if (ui.shortlistTask.valid()) {
+        ImGui::Text("Fitting candidate circuits in the background... %.1f s", std::chrono::duration<double>(std::chrono::steady_clock::now() - ui.shortlistStart).count());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Cancel") && ui.shortlistCancel) *ui.shortlistCancel = true;
+    } else if (ImGui::Button("Fit circuit shortlist")) {
+        ui.shortlistKey = key; ui.shortlistError.clear(); ui.shortlist.clear();
+        ISShortlistOptions o;
+        o.maxArcs = ui.shortlistArcs; o.inductor = ui.shortlistInductor == 0 ? -1 : ui.shortlistInductor == 1 ? 0 : 1;
+        o.frequencyMin_Hz = std::pow(10., ui.lgLow) * (1 - 1e-6); o.frequencyMax_Hz = std::pow(10., ui.lgHigh) * (1 + 1e-6);
+        if (kkSigma) o.sigma_Ohm = ui.kk.SigmaOhm(ui.full.z);   // estimated noise, never "known"
+        ui.shortlistCancel = std::make_shared<std::atomic_bool>(false);
+        ui.shortlistStart = std::chrono::steady_clock::now();
+        // Background worker (candidates in parallel inside); the measurement is copied, the panel keeps drawing.
+        ui.shortlistTask = std::async(std::launch::async, [measurement = m, o, cancel = ui.shortlistCancel] {
+            JobContext context({}, {}, {}, {}, [cancel] { return cancel->load(); });
+            return RunISShortlist(measurement, o, context);
+        });
+    }
+    ImGui::TextWrapped(kkSigma ? "Ranking: AICc with the Lin-KK noise level as relative weights, noise scale estimated (counted as a parameter)."
+                               : "Ranking: AICc with |Z| weighting, noise scale estimated (counted as a parameter). Enable Lin-KK weights below for KK-based weights.");
+    ImGui::TextWrapped("Only converged, identifiable fits with a unique minimum are ranked. Delta AICc < 2 = tie: the data do not prefer one circuit. A good fit is not proof of a mechanism.");
+    if (!ui.shortlistError.empty()) { ImGui::TextWrapped("Shortlist failed: %s", ui.shortlistError.c_str()); return; }
+    if (ui.shortlist.empty()) return;
+    ImGui::Text("%zu candidates in %.0f ms", ui.shortlist.size(), ui.shortlistMs);
+    if (ImGui::BeginTable("##ISShortlist", 8, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+        for (const char *h : {"#", "Circuit", "k", "Score", "dAICc", "Weight", "Status", ""}) ImGui::TableSetupColumn(h);
+        ImGui::TableHeadersRow();
+        int rank = 0;
+        for (std::size_t i = 0; i < ui.shortlist.size(); ++i) {
+            const auto &e = ui.shortlist[i];
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn(); if (e.eligible) ImGui::Text("%d", ++rank); else ImGui::TextUnformatted("-");
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(e.topology.c_str());
+            ImGui::TableNextColumn(); ImGui::Text("%zu", e.freeParameters);
+            ImGui::TableNextColumn(); if (e.error.empty()) ImGui::Text("%.4g", e.score); else ImGui::TextUnformatted("-");
+            ImGui::TableNextColumn(); if (e.eligible) ImGui::Text("%.2f%s", e.deltaAicc, e.tie ? " (tie)" : ""); else ImGui::TextUnformatted("-");
+            ImGui::TableNextColumn(); if (e.eligible) ImGui::Text("%.2f", e.weight); else ImGui::TextUnformatted("-");
+            ImGui::TableNextColumn();
+            std::string status = !e.error.empty() ? "error: " + e.error : e.eligible ? e.stop : "not ranked (" + e.stop + ")";
+            ImGui::TextUnformatted(status.c_str());
+            if (!e.flags.empty() && ImGui::IsItemHovered()) {
+                std::string tip; for (const auto &f : e.flags) tip += f + "\n";
+                ImGui::SetTooltip("%s", tip.c_str());
+            }
+            ImGui::TableNextColumn();
+            ImGui::BeginDisabled(e.fitted.schematic.elements.empty() || state->activeJob != 0);
+            if (ImGui::SmallButton("Use")) {
+                CircuitEdit request; request.name = "Shortlist " + e.topology; request.schematic = e.fitted.schematic; request.sample_id = m.metadata.sample_id;
+                ui.pendingCircuit = std::move(request);
+            }
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
 }
 }

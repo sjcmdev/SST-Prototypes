@@ -4,6 +4,7 @@
 #include "Domain/ISLevenbergMarquardt.hpp"
 #include "Domain/ISStarts.hpp"
 #include "Domain/ISLinearAlgebra.hpp"
+#include "Domain/ISIdentifiability.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -100,6 +101,9 @@ TEST(ISLinKK, DriftedSpectrumFails) {
     EXPECT_FALSE(r.pass);
     EXPECT_TRUE(r.systematic);
     EXPECT_GT(r.autocorrelation, .4);
+    LinKKOptions loose; loose.passBand = .25;   // a loose band must not hide drift
+    const auto l = LinKK(drift.f, drift.z, loose);
+    EXPECT_TRUE(l.systematic); EXPECT_FALSE(l.pass);
     // A step artefact: |Z| jumps by 5 % in the middle of the sweep.
     const auto step = Make(n, .002, 6, [](double f, std::size_t i) { return Randles(f) * (i > 30 ? 1.05 : 1.); });
     const auto s = LinKK(step.f, step.z);
@@ -245,6 +249,45 @@ TEST(ISLevenbergMarquardt, RecoversExponentialAndRespectsBoundsAndInvalidStart) 
     EXPECT_TRUE(LevenbergMarquardt(picky, t.size(), farStart, lo, hi).failed);
     r = LevenbergMarquardt(picky, t.size(), start, lo, hi);
     EXPECT_FALSE(r.failed); EXPECT_NEAR(r.x[0], 3, 1e-5);
+    EXPECT_EQ(LevenbergMarquardt(picky, t.size(), farStart, lo, hi).stop, LmStop::InvalidStart);
+}
+TEST(ISLevenbergMarquardt, DampingExhaustionIsNotConvergenceButAStationaryPointIs) {
+    // r(x) = 1 + x + 1000|x| from x = 0: the central-difference gradient is 1 (points downhill to x < 0), yet every
+    // trial step raises the cost because of the kink. Before 12-09 this was reported as converged.
+    LmResidual kink = [](std::span<const double> p, std::span<double> r) { r[0] = 1 + p[0] + 1000 * std::abs(p[0]); return true; };
+    const std::vector<double> zero{0}, lo{-10}, hi{10};
+    auto r = LevenbergMarquardt(kink, 1, zero, lo, hi);
+    EXPECT_EQ(r.stop, LmStop::DampingExhausted); EXPECT_FALSE(r.converged); EXPECT_GT(r.projectedGradient, .5);
+    EXPECT_STREQ(LmStopName(r.stop), "damping_exhausted");
+    // r = (x - 1)^2 + 1 from its minimum x = 1: cost 1 > 0 but the gradient vanishes, a genuine stationary point.
+    LmResidual bowl = [](std::span<const double> p, std::span<double> r) { r[0] = (p[0] - 1) * (p[0] - 1) + 1; return true; };
+    const std::vector<double> one{1};
+    r = LevenbergMarquardt(bowl, 1, one, lo, hi);
+    EXPECT_EQ(r.stop, LmStop::Stationary); EXPECT_TRUE(r.converged); EXPECT_NEAR(r.x[0], 1, 1e-12);
+    // Reaching the target cost is reported as score_tolerance (the name the IS record already used).
+    LmResidual line = [](std::span<const double> p, std::span<double> r) { r[0] = p[0] - 2; r[1] = 2 * (p[0] - 2); return true; };
+    r = LevenbergMarquardt(line, 2, zero, lo, hi);
+    EXPECT_TRUE(r.converged); EXPECT_NEAR(r.x[0], 2, 1e-8);
+}
+TEST(ISIdentifiability, DuplicateAndDeadColumnsFormGroupsIndependentColumnsDoNot) {
+    // Columns: c0, c1 = -3 c0 (same direction, other scale), c2 independent, c3 = 0 (parameter without effect).
+    DenseMatrix j(6, 4);
+    for (std::size_t i = 0; i < 6; ++i) { j(i, 0) = std::sin(1. + i); j(i, 1) = -3 * j(i, 0); j(i, 2) = std::cos(.3 * i * i); j(i, 3) = 0; }
+    const auto r = AnalyzeIdentifiability(j);
+    ASSERT_TRUE(r.ok); EXPECT_EQ(r.rank, 2u); ASSERT_EQ(r.groups.size(), 2u);
+    bool pair = false, dead = false;
+    for (const auto &g : r.groups) {
+        if (g.columns == std::vector<std::size_t>{0, 1}) pair = true;
+        if (g.columns == std::vector<std::size_t>{3}) dead = true;
+    }
+    EXPECT_TRUE(pair); EXPECT_TRUE(dead);
+    // Nearly collinear but resolvable (1e-3 apart): rank kept, no group; the small ratio is still reported.
+    DenseMatrix k(6, 2);
+    for (std::size_t i = 0; i < 6; ++i) { k(i, 0) = std::sin(1. + i); k(i, 1) = k(i, 0) + 1e-3 * std::cos(2. * i); }
+    const auto s = AnalyzeIdentifiability(k);
+    EXPECT_EQ(s.rank, 2u); EXPECT_TRUE(s.groups.empty()); EXPECT_LT(s.singularRatios.back(), 1e-2);
+    DenseMatrix bad(2, 1); bad(0, 0) = std::nan("");
+    EXPECT_FALSE(AnalyzeIdentifiability(bad).ok);
 }
 TEST(ISStarts, RcPairsAreFoundByNodesAndDrtPeaksBecomeStartsInTwoPairings) {
     const auto d = ccui::importString("R0-p(R1,C1)-p(R2,C2)");

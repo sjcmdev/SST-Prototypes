@@ -121,7 +121,7 @@ LinKKResult LinKK(std::span<const double> f, std::span<const std::complex<double
         ac += den > 0 ? num / den : 0.;
     }
     out.autocorrelation = ac / 2;
-    out.systematic = out.rmsResidual > o.passBand / 10 && out.autocorrelation > o.systematicLag1;
+    out.systematic = out.rmsResidual > std::min(o.passBand / 10, o.systematicFloorMax) && out.autocorrelation > o.systematicLag1;   // a looser pass band must not hide drift
     out.pass = out.rmsResidual <= o.passBand && !out.systematic;
     out.status = LinKKStatus::Ok;
     out.verdict = out.pass ? "Kramers-Kronig consistent" : out.systematic ? "Not Kramers-Kronig consistent: systematic residuals (drift, nonlinearity or instability)" : "Residuals above the pass band (noise or inconsistency)";

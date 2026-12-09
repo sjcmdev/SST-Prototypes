@@ -5,24 +5,42 @@
 #include <limits>
 
 namespace SST::Prototypes::CapLab {
+const char *LmStopName(LmStop stop) {
+    switch (stop) {
+    case LmStop::TargetCost: return "score_tolerance";
+    case LmStop::CostTolerance: return "cost_tolerance";
+    case LmStop::StepTolerance: return "step_tolerance";
+    case LmStop::Stationary: return "stationary";
+    case LmStop::DampingExhausted: return "damping_exhausted";
+    case LmStop::MaxIterations: return "max_iterations";
+    case LmStop::InvalidStart: return "invalid_start";
+    }
+    return "max_iterations";
+}
 LmResult LevenbergMarquardt(const LmResidual &f, std::size_t m, std::span<const double> start,
     std::span<const double> lower, std::span<const double> upper, const LmOptions &o) {
     LmResult out;
     const std::size_t n = start.size();
     out.x.assign(start.begin(), start.end());
     out.cost = std::numeric_limits<double>::infinity();
-    if (!f || !m || !n || lower.size() != n || upper.size() != n) { out.failed = true; return out; }
+    auto invalidStart = [&] { out.failed = true; out.stop = LmStop::InvalidStart; return out; };
+    if (!f || !m || !n || lower.size() != n || upper.size() != n) return invalidStart();
     for (std::size_t j = 0; j < n; ++j) out.x[j] = std::clamp(out.x[j], lower[j], upper[j]);
     std::vector<double> r(m), rp(m), rm(m), rn(m);
     auto cost = [](const std::vector<double> &v) { double s = 0; for (double e : v) s += e * e; return s; };
     ++out.evaluations;
-    if (!f(out.x, r)) { out.failed = true; return out; }
+    if (!f(out.x, r)) return invalidStart();
     out.cost = cost(r);
-    if (!std::isfinite(out.cost)) { out.failed = true; return out; }
+    if (!std::isfinite(out.cost)) return invalidStart();
     double lambda = 1e-3;
     DenseMatrix jac(m, n);
+    auto finish = [&](LmStop stop) {
+        out.stop = stop;
+        out.converged = stop == LmStop::TargetCost || stop == LmStop::CostTolerance || stop == LmStop::StepTolerance || stop == LmStop::Stationary;
+    };
+    finish(LmStop::MaxIterations);
     for (int it = 0; it < o.maxIterations; ++it) {
-        if (out.cost <= o.targetCost) { out.converged = true; break; }
+        if (out.cost <= o.targetCost) { finish(LmStop::TargetCost); break; }
         // Central-difference Jacobian; one-sided at a bound, zero column when the step is invalid.
         for (std::size_t j = 0; j < n; ++j) {
             const double h = 1e-6 * std::max(1., std::abs(out.x[j]));
@@ -46,7 +64,10 @@ LmResult LevenbergMarquardt(const LmResidual &f, std::size_t m, std::span<const 
             const bool atLow = out.x[a] <= lower[a] && g[a] > 0, atHigh = out.x[a] >= upper[a] && g[a] < 0;
             if (!atLow && !atHigh && jtj(a, a) > 0) free.push_back(a);
         }
-        if (free.empty()) { out.converged = true; break; }
+        // Scale-free stationarity: cosine between r and each free Jacobian column (independent of units and weights).
+        out.projectedGradient = 0;
+        for (const auto a : free) out.projectedGradient = std::max(out.projectedGradient, std::abs(g[a]) / std::sqrt(jtj(a, a) * out.cost));
+        if (free.empty() || out.projectedGradient <= o.gradientTolerance) { finish(LmStop::Stationary); break; }
         bool accepted = false;
         double biggest = 0, newCost = out.cost;
         for (int attempt = 0; attempt < 14 && !accepted; ++attempt) {
@@ -75,13 +96,15 @@ LmResult LevenbergMarquardt(const LmResidual &f, std::size_t m, std::span<const 
             if (!accepted) lambda *= 4;
         }
         ++out.iterations;
-        if (!accepted) { out.converged = true; break; }   // no downhill step at any damping: at a (local) minimum
+        // No downhill step at any damping although the gradient is not small: not a minimum (kink, invalid region,
+        // or Jacobian noise). Reported as such, never as convergence.
+        if (!accepted) { finish(LmStop::DampingExhausted); break; }
         const double decrease = out.cost - newCost;
         out.cost = newCost;
         lambda = std::max(lambda / 3, 1e-12);
-        if (out.cost <= o.targetCost || decrease <= o.costTolerance * out.cost || biggest <= o.stepTolerance) {
-            out.converged = true; break;
-        }
+        if (out.cost <= o.targetCost) { finish(LmStop::TargetCost); break; }
+        if (decrease <= o.costTolerance * out.cost) { finish(LmStop::CostTolerance); break; }
+        if (biggest <= o.stepTolerance) { finish(LmStop::StepTolerance); break; }
     }
     return out;
 }
