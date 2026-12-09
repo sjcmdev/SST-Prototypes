@@ -68,3 +68,20 @@ TEST(JFMLightSeries, HysteresisPairsConsecutiveOppositeSweeps)
     rev.info.sweep.direction = "increasing";
     EXPECT_TRUE(PairJFMHysteresis({fwd, rev}).empty());
 }
+
+TEST(JFMLightSeries, MixedSweepDirectionsGiveNoFit)
+{
+    // resultsui1 12-09: forward and reverse sweeps of the same intensities must not share one n/alpha fit.
+    std::vector<JFMCharacteristicRecord> records;
+    CharacteristicId id = 1;
+    for (double x : {0.1, 0.3, 1.0}) { records.push_back(Curve(id++, x, 1, 1.5, 300)); records.push_back(Curve(id++, x, 1, 1.8, 300, true)); }
+    const auto mixed = AnalyzeJFMLightSeries(records, "suns");
+    EXPECT_TRUE(mixed.mixedDirections);
+    EXPECT_EQ(mixed.points.size(), 6u);
+    EXPECT_FALSE(mixed.vocLnX || mixed.lnIscLnX || mixed.ideality);
+    std::erase_if(records, [](const auto &r) { return r.info.sweep.direction != "increasing"; });
+    const auto forward = AnalyzeJFMLightSeries(records, "suns");
+    EXPECT_FALSE(forward.mixedDirections);
+    ASSERT_TRUE(forward.ideality);
+    EXPECT_NEAR(*forward.ideality, 1.5, 2e-3);
+}

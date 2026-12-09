@@ -112,7 +112,43 @@ namespace SST::Prototypes::JFM
 		}
 		ImGui::SameLine(); ImGui::TextDisabled("(metadata key with a number in at least 3 light curves; unit free)");
 		if (!m_SeriesVariable.empty()) {
-			const auto series = AnalyzeJFMLightSeries(records, m_SeriesVariable);
+			// Scope = one JFM series and one sweep direction (resultsui1, 12-09): the whole project would fit n and alpha
+			// across different devices and across forward/reverse sweeps.
+			const auto inSeries = [&](const JFMSeries &s, const JFMCharacteristicRecord &r) {
+				return std::find(s.characteristicIds.begin(), s.characteristicIds.end(), r.info.id) != s.characteristicIds.end() && JFMNumericMetadata(r.info, m_SeriesVariable);
+			};
+			std::vector<const JFMSeries *> scopes;
+			for (const auto &s : project.series)
+				if (std::any_of(records.begin(), records.end(), [&](const auto &r) { return inSeries(s, r); })) scopes.push_back(&s);
+			std::vector<JFMCharacteristicRecord> scoped;
+			if (scopes.empty()) ImGui::TextDisabled("Light series: no JFM series holds curves with a numeric %s", m_SeriesVariable.c_str());
+			else {
+				auto scope = std::find_if(scopes.begin(), scopes.end(), [&](const auto *s) { return s->id == m_LightSeriesId; });
+				if (scope == scopes.end()) { scope = scopes.begin(); m_LightSeriesId = (*scope)->id; }
+				ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Series"); ImGui::SameLine();
+				ImGui::SetNextItemWidth(220);
+				if (ImGui::BeginCombo("##light_series_scope", (*scope)->name.c_str())) {
+					for (const auto *s : scopes) if (ImGui::Selectable((s->name + "##" + s->id).c_str(), s == *scope)) m_LightSeriesId = s->id;
+					ImGui::EndCombo();
+				}
+				std::vector<std::string> directions;
+				for (const auto &r : records)
+					if (inSeries(**scope, r)) {
+						scoped.push_back(r);
+						if (std::find(directions.begin(), directions.end(), r.info.sweep.direction) == directions.end()) directions.push_back(r.info.sweep.direction);
+					}
+				if (std::find(directions.begin(), directions.end(), m_LightDirection) == directions.end()) m_LightDirection = directions.front();
+				if (directions.size() > 1) {
+					ImGui::SameLine(); ImGui::TextUnformatted("Sweep"); ImGui::SameLine();
+					ImGui::SetNextItemWidth(140);
+					if (ImGui::BeginCombo("##light_series_sweep", m_LightDirection.c_str())) {
+						for (const auto &d : directions) if (ImGui::Selectable(d.c_str(), d == m_LightDirection)) m_LightDirection = d;
+						ImGui::EndCombo();
+					}
+				}
+				std::erase_if(scoped, [&](const auto &r) { return r.info.sweep.direction != m_LightDirection; });
+			}
+			const auto series = AnalyzeJFMLightSeries(scoped, m_SeriesVariable);
 			if (const auto &fit = series.vocLnX) {
 				ImGui::Text("Voc vs ln X: slope %.5g \u00b1 %.2g V, R\u00b2 %.6f, %d curves", fit->slope, fit->slopeStd, fit->rSquared, fit->count);
 				if (series.ideality) ImGui::Text("Ideality n = %.4g \u00b1 %.2g at T = %.2f K", *series.ideality, *series.idealityStd, *series.temperatureK);

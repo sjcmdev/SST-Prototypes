@@ -32,6 +32,7 @@ namespace SST::Prototypes::JFM
         std::optional<JFMSeriesLineFit> lnIscLnX;      // ln|Isc| vs ln X (slope = alpha)
         std::optional<double> temperatureK;            // common T when all points agree within 1 K
         std::optional<double> ideality, idealityStd;   // only with a common temperature
+        bool mixedDirections = false;                  // forward and reverse sweeps given together: no fits
     };
     struct JFMHysteresisPair
     {
@@ -88,6 +89,9 @@ namespace SST::Prototypes::JFM
             if (metrics) out.points.push_back({record.info.id, record.info.name, record.info.sweep.direction, *x, record.info.temperatureK, *metrics});
         }
         std::stable_sort(out.points.begin(), out.points.end(), [](const auto &a, const auto &b) { return a.x < b.x; });
+        // One sweep direction per series: hysteresis shifts Voc, so a mixed set gives a meaningless n and alpha.
+        out.mixedDirections = std::any_of(out.points.begin(), out.points.end(), [&](const auto &p) { return p.direction != out.points.front().direction; });
+        if (out.mixedDirections) return out;
         std::vector<double> lnX, voc, lnIsc;
         for (const auto &p : out.points) { lnX.push_back(std::log(p.x)); voc.push_back(p.metrics.vocV); lnIsc.push_back(std::log(std::abs(p.metrics.iscA))); }
         out.vocLnX = FitJFMSeriesLine(lnX, voc);
