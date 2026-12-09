@@ -394,6 +394,9 @@ struct AnalysisSettings : RecordFields {
     int degree{};
     int max_iterations{};
     bool fit{};
+    std::string fit_method{};   // IS fit: "nelder_mead" (default) or "lm"
+    int multistart{};           // IS fit, lm: number of starts incl. the user's (DRT-derived starts), 0/1 = user start only
+    bool sigma_absolute{};      // IS fit: sigma_Ohm is a statistical sigma, covariance is not rescaled by the residual
     std::optional<AnalysisSmoothing> smoothing{};
     AnalysisMaterial project_material{};
     AnalysisFrequencySweep frequency_sweep{};
@@ -405,7 +408,7 @@ struct AnalysisSettings : RecordFields {
     std::vector<AnalysisRecord> source_analyses{};
     std::shared_ptr<const AnalysisRecord> dlcp_fit{};
     HistoricalRecord historical{};
-#define CAPLAB_ANALYSISSETTINGS_FIELDS(F) F(cv_range) F(peak_detection) F(gaussian_fit) F(type) F(material) F(reference_band) F(xd_source) F(xd_policy) F(xd_description) F(model) F(parameter_source) F(emission_source) F(gamma_source) F(measurement_id) F(sample_id) F(circuit_id) F(defect_id) F(xd_measurement_id) F(cv_fit_id) F(arrhenius_fit_id) F(dlcp_fit_id) F(input_revision) F(measurement_ids) F(excluded_row_ids) F(range_V) F(range_amplitude_V) F(temperature_range_K) F(frequency_range_Hz) F(energy_range_eV) F(integration_range_eV) F(frequency_Hz) F(sigma_Ohm) F(models) F(as_bias_V) F(xd_manual_m) F(V_b_V) F(E_F_eV) F(B_s_1) F(zeta_s_1_K_2) F(temperature_K) F(bias_V) F(gamma_cm_2_s_K_2) F(Z_floor_Ohm) F(score_tolerance) F(frequency_min_Hz) F(frequency_max_Hz) F(degree) F(max_iterations) F(fit) F(smoothing) F(project_material) F(frequency_sweep) F(constants) F(parameters) F(defect) F(measurements) F(point_inputs) F(source_analyses) F(dlcp_fit) F(historical)
+#define CAPLAB_ANALYSISSETTINGS_FIELDS(F) F(cv_range) F(peak_detection) F(gaussian_fit) F(type) F(material) F(reference_band) F(xd_source) F(xd_policy) F(xd_description) F(model) F(parameter_source) F(emission_source) F(gamma_source) F(measurement_id) F(sample_id) F(circuit_id) F(defect_id) F(xd_measurement_id) F(cv_fit_id) F(arrhenius_fit_id) F(dlcp_fit_id) F(input_revision) F(measurement_ids) F(excluded_row_ids) F(range_V) F(range_amplitude_V) F(temperature_range_K) F(frequency_range_Hz) F(energy_range_eV) F(integration_range_eV) F(frequency_Hz) F(sigma_Ohm) F(models) F(as_bias_V) F(xd_manual_m) F(V_b_V) F(E_F_eV) F(B_s_1) F(zeta_s_1_K_2) F(temperature_K) F(bias_V) F(gamma_cm_2_s_K_2) F(Z_floor_Ohm) F(score_tolerance) F(frequency_min_Hz) F(frequency_max_Hz) F(degree) F(max_iterations) F(fit) F(fit_method) F(multistart) F(sigma_absolute) F(smoothing) F(project_material) F(frequency_sweep) F(constants) F(parameters) F(defect) F(measurements) F(point_inputs) F(source_analyses) F(dlcp_fit) F(historical)
     CAPLAB_RECORD_FIELDS(CAPLAB_ANALYSISSETTINGS_FIELDS)
     bool operator==(const AnalysisSettings& other) const {
         if(!RecordFields::operator==(other))return false;

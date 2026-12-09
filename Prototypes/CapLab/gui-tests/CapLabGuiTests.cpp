@@ -7,6 +7,7 @@
 #include "IO/ImportScript.hpp"
 #include "../tests/CVFixture.hpp"
 #include "../tests/ASFixture.hpp"
+#include "../tests/ISFixture.hpp"
 #include "Domain/CapLabAnalysis.hpp"
 #include "Domain/CapLabWalterLink.hpp"
 #include "Core/ScientificRuntime/Python/PythonGilScope.hpp"
@@ -206,6 +207,76 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         Capture(ctx,"CAP-R9-walter-auto-section");
         ctx->ItemClick("**/Run Walter Auto");ctx->Yield(3);   // no V_b / zeta chosen: the refusal is shown, nothing is guessed
         Capture(ctx,"CAP-R9-walter-auto-refused");IM_CHECK(state->Document().project.analyses.empty());IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    auto findIS=[&app]{Ref<CapLabPrototypePanel> found;for(auto& entry:app.GetEditorLayer().PanelsForTesting())if(auto p=std::dynamic_pointer_cast<CapLabPrototypePanel>(entry.panel);p && p->GetTitle()=="IS / circuits")found=p;return found;};
+    // Shows the IS panel on a synthetic spectrum with the "R0-p(R1,C1)" circuit selected and the automation section reachable.
+    auto setupIS=[state,panel,findIS](ImGuiTestContext* ctx,const AnalysisMeasurementData& m,const ISFixture::Truth* start=nullptr)->Ref<CapLabPrototypePanel>{
+        auto isPanel=findIS();IM_CHECK_RETV(isPanel!=nullptr,nullptr);
+        auto& doc=state->Document();doc.project=ISFixture::ProjectWithIS(m,"R0-p(R1,C1)",start);doc.selectedSample=doc.project.samples.front().id;
+        const auto sweepId=!doc.project.sweeps.empty() ? doc.project.sweeps.front().id : doc.project.measurements.empty() ? Id{0} : doc.project.measurements.front().id;
+        IM_CHECK_RETV(sweepId!=0 && !doc.project.circuits.empty(),nullptr);
+        doc.selectedMeasurement=sweepId;state->Changed();
+        auto layout=panel->GetState();layout.visible=false;panel->ApplyState(layout);
+        layout=isPanel->GetState();layout.visible=true;layout.dockId=0;layout.x=12;layout.y=32;layout.width=1160;layout.height=700;isPanel->ApplyState(layout);
+        isPanel->SelectISForTesting(doc.project.circuits.front().id,sweepId);
+        ctx->Yield(6);auto* window=ImGui::FindWindowByName(isPanel->ImGuiName().c_str());IM_CHECK_RETV(window!=nullptr,nullptr);
+        ctx->WindowFocus(window->ID);ctx->SetRef(window->ID);/* the section label contains "/", so a path cannot address it: SelectISForTesting opens it */ctx->Yield(4);
+        // The injected project is normalised on the first frames (selection follows the workspace); re-assert the test selection
+        // until the IS automation has read the sweep, instead of a fixed frame count.
+        const auto circuitId=doc.project.circuits.front().id;
+        Wait(ctx,[&]{ auto& ui=isPanel->ISAutoForTesting(); if(ui.full.frequency_Hz.empty() && ui.error.empty()) isPanel->SelectISForTesting(circuitId,sweepId); return !ui.full.frequency_Hz.empty() || !ui.error.empty(); });
+        return isPanel;
+    };
+    add("CAP-IS1_LinKKValidityAdjustableLive",[state,setupIS](ImGuiTestContext* ctx){
+        ISFixture::Truth truth;
+        auto isPanel=setupIS(ctx,ISFixture::Measurement(truth,.002,11));if(!isPanel)return;
+        auto& ui=isPanel->ISAutoForTesting();
+        ctx->Yield(4);ctx->LogInfo("IS auto: error='%s' full=%d range=%d kk=%d msg=%s",ui.error.c_str(),(int)ui.full.frequency_Hz.size(),(int)ui.range.size(),(int)ui.kk.status,ui.kk.verdict.c_str());
+        IM_CHECK(ui.kk.status==LinKKStatus::Ok);IM_CHECK(ui.kk.pass);IM_CHECK_EQ(ui.range.size(),60u);
+        ctx->ItemInputValue("**/###Lin-KK low frequency [log10 Hz]",1.f);ctx->Yield(3);   // live: the range follows the slider
+        IM_CHECK_LT(ui.range.size(),60u);IM_CHECK(ui.kk.status==LinKKStatus::Ok);IM_CHECK(ui.kk.pass);
+        Capture(ctx,"CAP-IS1-valid-range-narrowed");
+        ctx->ItemInputValue("**/###Pass band, residual RMS [%]",.1f);ctx->Yield(3);IM_CHECK(!ui.kk.pass);   // adjustable band: 0.2 % noise exceeds 0.1 %
+        ctx->ItemInputValue("**/###Pass band, residual RMS [%]",1.f);ctx->Yield(3);IM_CHECK(ui.kk.pass);
+        ctx->ItemInputValue("**/###Lin-KK low frequency [log10 Hz]",-1.f);ctx->Yield(3);IM_CHECK_EQ(ui.range.size(),60u);
+        const auto revision=state->Document().revision;
+        ISFixture::Truth truth2;   // the same cell measured while R1 drifted by 30 %: not Kramers-Kronig consistent
+        auto again=setupIS(ctx,ISFixture::Measurement(truth2,.002,11,.3));if(!again)return;
+        IM_CHECK(state->Document().revision!=revision);
+        IM_CHECK(ui.kk.status==LinKKStatus::Ok);IM_CHECK(!ui.kk.pass);
+        IM_CHECK(ui.kk.systematic);   // smooth residuals, not noise: a loose band does not rescue it
+        ctx->ItemInputValue("**/###Pass band, residual RMS [%]",25.f);ctx->Yield(3);IM_CHECK(!ui.kk.pass);ctx->ItemInputValue("**/###Pass band, residual RMS [%]",1.f);ctx->Yield(3);
+        Capture(ctx,"CAP-IS1-drifted-fail");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("CAP-IS2_DrtPeaksAndRegularisationSlider",[state,setupIS](ImGuiTestContext* ctx){
+        ISFixture::Truth truth; truth.R2=1500; truth.C2=.5e-3;   // time constants 10 ms and 0.75 s
+        auto isPanel=setupIS(ctx,ISFixture::Measurement(truth,.002,12));if(!isPanel)return;
+        auto& ui=isPanel->ISAutoForTesting();ctx->Yield(4);
+        IM_CHECK(ui.drt.status==DrtStatus::Ok);IM_CHECK(ui.drt.lambdaAuto);IM_CHECK_EQ(ui.drt.peaks.size(),2u);   // the peak count is the number of time constants
+        IM_CHECK_LT(std::abs(ui.drt.peaks[0].tau_s/.01-1),.2);IM_CHECK_LT(std::abs(ui.drt.peaks[1].tau_s/.75-1),.2);
+        Capture(ctx,"CAP-IS2-drt-auto-lambda");
+        const double autoLambda=ui.drt.lambda;ui.drtAuto=false;ui.drtLogLambda=-5.f;ctx->Yield(3);   // slider takes over from GCV
+        IM_CHECK(!ui.drt.lambdaAuto);
+        ctx->ItemInputValue("**/###Regularisation log10(lambda)",-1.f);ctx->Yield(3);
+        IM_CHECK(!ui.drt.lambdaAuto);IM_CHECK_LT(std::abs(ui.drt.lambda/.1-1),1e-6);IM_CHECK(ui.drt.lambda>autoLambda);   // live: more smoothing
+        Capture(ctx,"CAP-IS2-drt-manual-lambda");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("CAP-IS3_StatisticalLevenbergMarquardtFit",[state,setupIS](ImGuiTestContext* ctx){
+        ISFixture::Truth truth;const ISFixture::Truth start{35,300,8e-6};
+        const auto m=ISFixture::Measurement(truth,.005,13);
+        auto isPanel=setupIS(ctx,m,&start);if(!isPanel)return;
+        auto& ui=isPanel->ISAutoForTesting();ctx->Yield(4);
+        IM_CHECK(ui.kk.status==LinKKStatus::Ok);
+        ui.fitMethod=1;ui.multistart=4;ui.useKkSigma=true;ctx->Yield(2);   // Levenberg-Marquardt, DRT starts, sigma from Lin-KK
+        ctx->ItemClick("**/Fit IS draft");
+        for(int i=0;i<600 && !(state->analysisDraft && !state->analysisDraft->analyses.empty() && state->analysisDraft->analyses.back().contains("score"));++i)ctx->Yield(2);
+        IM_CHECK(state->analysisDraft && !state->analysisDraft->analyses.empty());if(!(state->analysisDraft && !state->analysisDraft->analyses.empty()))return;
+        const auto& a=state->analysisDraft->analyses.back();
+        IM_CHECK(a.optimizer.find("Levenberg")!=std::string::npos);IM_CHECK_EQ(a.weighting,std::string("sigma_Ohm"));
+        IM_CHECK(a.covariance_status==std::string("estimated_from_jacobian"));
+        for(const auto& v:a.parameters){const double expected=v.element=="R0"?truth.Rs:v.element=="R1"?truth.R1:truth.C1;IM_CHECK_LT(std::abs(v.fitted/expected-1),.05);}
+        const double dof=2.*60-3;IM_CHECK_GT(a.score/dof,.4);IM_CHECK_LT(a.score/dof,2.5);   // statistical chi-squared per degree of freedom near one
+        ctx->Yield(3);Capture(ctx,"CAP-IS3-lm-statistical-fit");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
     add("IMP-CVDAT_LabProgramFile",[state](ImGuiTestContext* ctx){
         state->Start(Operation::New);
