@@ -126,7 +126,7 @@ struct Api {
     DRIVER(cuInit) DRIVER(cuDeviceGet) DRIVER(cuDeviceGetAttribute) DRIVER(cuDeviceGetUuid)
     DRIVER(cuDevicePrimaryCtxRetain) DRIVER(cuDevicePrimaryCtxRelease) DRIVER(cuCtxPushCurrent) DRIVER(cuCtxPopCurrent)
     DRIVER(cuModuleLoadDataEx) DRIVER(cuModuleUnload) DRIVER(cuModuleGetFunction) DRIVER(cuFuncGetAttribute)
-    DRIVER(cuMemAlloc) DRIVER(cuMemFree) DRIVER(cuMemcpyHtoD) DRIVER(cuMemcpyDtoH)
+    DRIVER(cuMemAlloc) DRIVER(cuMemFree) DRIVER(cuMemcpyHtoDAsync) DRIVER(cuMemcpyDtoH)
     DRIVER(cuStreamCreate) DRIVER(cuStreamDestroy) DRIVER(cuStreamSynchronize) DRIVER(cuLaunchKernel) DRIVER(cuGetErrorString)
 #undef DRIVER
 #define NVRTC(name) decltype(&name) name=nullptr;
@@ -149,7 +149,7 @@ struct Api {
         DRIVER(cuInit) DRIVER(cuDeviceGet) DRIVER(cuDeviceGetAttribute) DRIVER(cuDeviceGetUuid)
         DRIVER(cuDevicePrimaryCtxRetain) DRIVER(cuDevicePrimaryCtxRelease) DRIVER(cuCtxPushCurrent) DRIVER(cuCtxPopCurrent)
         DRIVER(cuModuleLoadDataEx) DRIVER(cuModuleUnload) DRIVER(cuModuleGetFunction) DRIVER(cuFuncGetAttribute)
-        DRIVER(cuMemAlloc) DRIVER(cuMemFree) DRIVER(cuMemcpyHtoD) DRIVER(cuMemcpyDtoH)
+        DRIVER(cuMemAlloc) DRIVER(cuMemFree) DRIVER(cuMemcpyHtoDAsync) DRIVER(cuMemcpyDtoH)
         DRIVER(cuStreamCreate) DRIVER(cuStreamDestroy) DRIVER(cuStreamSynchronize) DRIVER(cuLaunchKernel) DRIVER(cuGetErrorString)
 #undef DRIVER
 #undef SST_GPU_STRING
@@ -172,7 +172,9 @@ struct Buffer {
     CUdeviceptr ptr=0;size_t bytes;
     explicit Buffer(size_t size):bytes(size){if(size)checked(api().cuMemAlloc(&ptr,size));}
     ~Buffer(){if(ptr)api().cuMemFree(ptr);}
-    void upload(const void* data){if(bytes)checked(api().cuMemcpyHtoD(ptr,data,bytes));}
+    // Copy on the launch stream: a legacy-stream cuMemcpyHtoD from pageable memory may still be in DMA
+    // when a non-blocking stream starts the kernel (flaky Domain from unread inputs, 12-09).
+    void upload(const void* data,CUstream stream){if(bytes)checked(api().cuMemcpyHtoDAsync(ptr,data,bytes,stream));}
     void download(void* data){if(bytes)checked(api().cuMemcpyDtoH(data,ptr,bytes));}
 };
 struct Stream {
@@ -243,7 +245,7 @@ EvalStatus EvaluateJFMRuntimeGpu(const JFMRuntimeGpu& kernel,const CompiledModel
     if(kernel.semantic!=JFMModelSemanticHash(model))return {ErrorCode::InvalidModel};
     Current current(kernel.context);Stream stream;
     Buffer x(input.values.size_bytes()),p(params.size_bytes()),v(values.size_bytes()),j(jacobian.size_bytes()),s(input.points*sizeof(RuntimeStatus));
-    x.upload(input.values.data());p.upload(params.data());int n=int(input.points);
+    x.upload(input.values.data(),stream.stream);p.upload(params.data(),stream.stream);int n=int(input.points);
     void* args[]={&x.ptr,&p.ptr,&n,&v.ptr,&j.ptr,&s.ptr};stream.launch(kernel.evaluate,n,args);v.download(values.data());j.download(jacobian.data());
     std::vector<RuntimeStatus> status(input.points);s.download(status.data());
     for(size_t i=0;i<status.size();++i)if(status[i].code!=ErrorCode::Ok)return {status[i].code,model.instructions()[status[i].node].authors.front(),i};return {};
@@ -256,7 +258,7 @@ JFMRuntimeGpuBatch FitJFMRuntimeGpu(const JFMRuntimeGpu& kernel,const JFMRuntime
     const int chunk=std::clamp(request.samples,1,8192);
     Buffer x(data.inputs.size()*sizeof(double)),p(request.starts.size()*sizeof(double)),y(n*sizeof(double)),s(data.sigma.size()*sizeof(double)),ideal(request.samples?n*sizeof(double):0),result(chunk*sizeof(lm::Result)),states(request.samples?n*sizeof(RuntimeStatus):0);
     Buffer noisy(request.samples?size_t(chunk)*n*sizeof(double):0);
-    x.upload(data.inputs.data());p.upload(request.starts.data());y.upload(data.measured.data());s.upload(data.sigma.data());
+    x.upload(data.inputs.data(),stream.stream);p.upload(request.starts.data(),stream.stream);y.upload(data.measured.data(),stream.stream);s.upload(data.sigma.data(),stream.stream);
     RuntimeObjective objective{x.ptr,p.ptr,y.ptr,s.ptr,ideal.ptr,n,-1,int(layout.objective),request.seed,layout.shift,request.noise==NoiseAssumption::Deterministic};
     JFMRuntimeGpuBatch out;out.draws.resize(request.samples);
     auto run=[&](int offset,int size,lm::Result* destination){
@@ -273,7 +275,7 @@ JFMRuntimeGpuBatch FitJFMRuntimeGpu(const JFMRuntimeGpu& kernel,const JFMRuntime
         std::vector<double> fitted=request.starts;unsigned c=0;
         const auto parameters=request.revision->compiled->parameters();for(unsigned i=0;i<parameters.size();++i)if(parameters[i].free)fitted[i]=out.baseline.p[c++];
         // Baseline buffer is immutable for every draw; starts retain the request values.
-        Buffer baseline(fitted.size()*sizeof(double));baseline.upload(fitted.data());CUdeviceptr noJacobian=0;
+        Buffer baseline(fitted.size()*sizeof(double));baseline.upload(fitted.data(),stream.stream);CUdeviceptr noJacobian=0;
         void* args[]={&x.ptr,&baseline.ptr,&n,&ideal.ptr,&noJacobian,&states.ptr};stream.launch(kernel.evaluate,n,args);
         std::vector<RuntimeStatus> status(n);states.download(status.data());
         for(const auto& point:status)if(point.code!=ErrorCode::Ok)
