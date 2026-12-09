@@ -14,7 +14,15 @@ namespace SST::Prototypes::JFM
 		[[nodiscard]] WindowDuplicate Duplicate() const override;
 		void RenderContent() override;
 
+	protected:
+		std::any CaptureViewState() const override { return m_SeriesVariable; }
+		bool RestoreViewState(const std::any &state) override;
+		std::string EncodeViewState(const std::any &state) const override;
+		std::any DecodeViewState(const std::string &state) const override { return state; }
+
 	private:
+		void RenderLightSeries(const JFMProject &project);
 		Ref<JFMWorkspaceStore> m_Store;
+		std::string m_SeriesVariable;   // metadata key of the light intensity (persisted with the layout)
 	};
 } // namespace SST::Prototypes::JFM
