@@ -111,6 +111,7 @@ nb::dict ImportRecipeDict(const pl::ImportRecipe& r) {
     nb::dict hooks;for(std::size_t i=0;i<r.hooks.size();++i){const auto& h=r.hooks[i];nb::dict v;v["source"]=h.source;v["reference"]=h.reference;v["version"]=h.version;v["numbers"]=h.numbers;v["strings"]=h.strings;hooks[pl::importStageNames[i]]=v;}d["hooks"]=hooks;
     return d;
 }
+} // namespace: the import recipe parser is shared with the batch binding (WorksheetPython.hpp).
 pl::ImportRecipe ImportRecipeFrom(const nb::dict& d) {
     ImportKeys(d,{"name","version","reference","preamble_lines","timeout_s","delimiter","decimal","header","units_row","extra","mapping","hooks","schema_version","index_base","encoding","variables","resolutions"});
     pl::ImportRecipe r;ReadImportMetadataRecipe(d,r);r.name=ImportField<std::string>(d,"name","Import");r.version=ImportField<std::string>(d,"version","1");r.reference=ImportField<std::string>(d,"reference","");
@@ -139,6 +140,7 @@ pl::ImportRecipe ImportRecipeFrom(const nb::dict& d) {
     }
     return r;
 }
+namespace {
 nb::object RunImportHook(const pl::ImportRecipe& recipe,pl::ImportStage stage,nb::tuple args,const pl::ImportHookContext& context) {
     const auto& hook=recipe.hooks[static_cast<unsigned>(stage)];nb::dict c;
     c["path"]=context.path;c["fingerprint"]=context.fingerprint;c["recipe"]=context.recipeName;c["recipe_version"]=context.recipeVersion;c["preview"]=context.preview;
