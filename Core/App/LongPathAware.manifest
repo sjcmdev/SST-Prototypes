@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Merged into every SST executable (premake5.lua). Lets the process use paths longer than MAX_PATH (260) when
+     Windows long paths are enabled (LongPathsEnabled=1). Without it, deep project/recovery paths fail in
+     std::filesystem (JFM recovery checkpoint, gate plmrg1m9/m10 WIN-02, 2026-12-09). -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings xmlns:ws2="http://schemas.microsoft.com/SMI/2016/WindowsSettings">
+      <ws2:longPathAware>true</ws2:longPathAware>
+    </windowsSettings>
+  </application>
+</assembly>

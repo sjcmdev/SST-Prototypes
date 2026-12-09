@@ -48,6 +48,9 @@ workspace "SSTPrototypes"
         symbols "On"
     filter { "system:windows", "kind:WindowedApp or ConsoleApp", "configurations:Release or Dist" }
         linkoptions { "/DEBUG:FULL" }
+    -- Long paths (> 260 chars) for every executable; MSVC merges this with the linker's manifest.
+    filter { "system:windows", "kind:WindowedApp or ConsoleApp" }
+        files { _SST_ROOT .. "/Core/App/LongPathAware.manifest" }
     filter {}
 
 local function trim(value)
