@@ -39,8 +39,8 @@ TEST(PlotPythonParity, EveryDocumentPlotEditReplaysItsStateAndUndo) {
         edit.style=doc.project->series(first).style;
         switch(edit.kind) {
         case K::Axis: {auto a=std::get<pl::Layer>(doc.project->object(layer).data).spec.y;a.label="Current";a.title.text="Current";edit.side=plot::AxisSide::Left;edit.axis=a;break;}
-        case K::Legend:edit.legend=std::get<pl::Layer>(doc.project->object(layer).data).spec.legend;edit.legend.visible=false;edit.legend.text="Measured";break;
-        case K::Style:edit.style.color={1,0,0,1};break;
+        case K::Legend:edit.legend=std::get<pl::Layer>(doc.project->object(layer).data).spec.legend;edit.legend.visible=false;edit.legend.text="Measured";edit.legend.reverse=true;edit.legend.horizontal=true;break;
+        case K::Style:edit.style.color={1,0,0,1};edit.style.connect=plot::ConnectMode::StepHorizontalCenter;edit.style.dropLines.vertical.enabled=true;edit.style.dropLines.vertical.target=plot::DropTarget::Value;edit.style.dropLines.vertical.value=2;break;
         case K::GroupStyle:edit.style.lineWidthPt=3;break;
         case K::Visibility:edit.visible=false;break;
         case K::Rename:edit.text="300 K";break;
@@ -62,6 +62,7 @@ TEST(PlotPythonParity, EveryDocumentPlotEditReplaysItsStateAndUndo) {
         case K::AddColumns:edit.worksheet=sheet;edit.columns={columns[1]};break;
         case K::Annotation:edit.offset=0;edit.annotation={2,3,"After"};break;
         case K::Place:edit.series={std::to_string(second)};edit.beforeSeries=first;break;
+        case K::GroupRules: {pl::GroupRules rules;rules.increment=pl::GroupIncrement::Nested;rules.symbols={plot::Marker::Square,plot::Marker::Up};edit.text="Group";edit.groupRules=rules;break;}
         default:FAIL()<<"New operation needs a runnable Python counterpart: "<<entry.operation;
         }
         const auto before=Content(*doc.project);

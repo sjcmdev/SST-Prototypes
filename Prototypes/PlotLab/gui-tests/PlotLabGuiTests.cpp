@@ -1892,6 +1892,21 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->SetRef(GImGui->OpenPopupStack.back().Window);const auto before=Effects(*f);
         GuiTests::ClickAndCheck(ctx,R"(Legend properties)",[&]{return Effects(*f)!=before;},false);
     });
+    // plotdet1 item 2: click the legend -> mini toolbar; Reverse is one Legend edit with Undo; Esc deselects.
+    add("PL_29_LegendMiniToolbarReverseUndo",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);ctx->Yield(3);
+        auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph);
+        auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.legendRect.has_value());
+        const auto r=*editor.legendRect;ctx->MouseMoveToPos({r[0]+2,r[1]+2});ctx->MouseClick();ctx->Yield(3);
+        IM_CHECK(editor.legendSelected);
+        auto* toolbar=UiWindow("Legend toolbar###");IM_CHECK(toolbar!=nullptr);ctx->SetRef(toolbar);
+        const auto legend=[&]{return std::get<pl::Layer>(doc.project->object(layer).data).spec.legend;};
+        const auto before=legend();
+        ctx->ItemClick("Reverse");ctx->Yield(3);
+        IM_CHECK(legend().reverse!=before.reverse);IM_CHECK(legend().columns==before.columns);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(2);IM_CHECK(legend()==before);
+        FocusGraph(ctx,*f);ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(2);IM_CHECK(!editor.legendSelected);
+    });
     add("PL_28_LegendContext_Axes_Bottom",true,[f](ImGuiTestContext* ctx) {
         FocusGraph(ctx,*f);ctx->Yield(3);
         const auto layer=pl::activeLayer(*f->session->document->project,f->graph);

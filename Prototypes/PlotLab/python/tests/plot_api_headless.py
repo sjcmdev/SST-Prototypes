@@ -83,12 +83,15 @@ for source in (
     "graphs[0].layers[0].curves[0].color = '#d62728'",
     "graphs[0].layers[0].curves[0].line = 'dashed'",
     "graphs[0].layers[0].curves[0].symbol = 'square'",
+    "graphs[0].layers[0].curves[0].connect = 'step_horizontal_center'",
     "graphs[0].layers[0].curves[0].visible = False",
     "graphs[0].layers[0].curves[0].name = 'Measured'",
     "graphs[0].layers[0].curves[0].kind = 'scatter'",
     "graphs[0].layers[0].legend.visible = False",
     "graphs[0].layers[0].legend.position = 'bottom_left'",
     "graphs[0].layers[0].legend.text = 'Data'",
+    "graphs[0].layers[0].legend.reverse = True",
+    "graphs[0].layers[0].legend.horizontal = True",
     "graphs[0].width_mm = 120; graphs[0].height_mm = 90",
     "graphs[0].layers.new('Overlay')",
 ):
@@ -99,7 +102,8 @@ curve = layer.curves[0]
 assert layer.x.title == "Voltage" and layer.x.unit == "mV"
 assert layer.x.scale == "log10" and layer.x.range == (1., 10.)
 assert layer.x.ticks == (1., 2., 5., 10.)
-assert curve.line == "dashed" and curve.kind == "scatter"
+assert curve.line == "dashed" and curve.kind == "scatter" and curve.connect == "step_horizontal_center"
+assert layer.legend.reverse and layer.legend.horizontal
 assert not curve.visible and curve.name == "Measured"
 assert not layer.legend.visible and layer.legend.position == "bottom_left" and layer.legend.text == "Data"
 curve.color = "red"

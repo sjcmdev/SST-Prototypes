@@ -4,6 +4,7 @@
 #include <sst/plotlab/PlotEditing.hpp>
 #include <sst/ui/Plot/AxisJson.hpp>
 #include <sst/plotlab/edges/PlotDefaultsJson.hpp>
+#include <sst/plotlab/edges/GroupRulesJson.hpp>
 #include <nlohmann/json.hpp>
 
 namespace SST::Prototypes::PlotLab {
@@ -23,6 +24,7 @@ std::string PlotHistory(const pl::Project& project,pl::Id layer,const plot::Plot
     const char* scales[]={"linear","log10","ln","log2","reciprocal","offset_reciprocal","probability","logit","formula"};
     const char* lines[]={"solid","dashed","dotted","dash_dot"};
     const char* markers[]={"none","circle","square","diamond","cross","plus","asterisk","up","down","left","right"};
+    const char* connects[]={"straight","step_horizontal","step_vertical","step_horizontal_center","step_vertical_center"};
     Json request={{"action",PlotPythonOperations[index].operation}};
     if(!edit.series.empty())request["series_ids"]=edit.series;
     const auto curve=[&](const std::string& id){return Object(std::stoull(plot::SeriesKey(id)));};
@@ -48,13 +50,14 @@ std::string PlotHistory(const pl::Project& project,pl::Id layer,const plot::Plot
     } else if(edit.kind==K::Style || edit.kind==K::GroupStyle) {
         if(edit.kind==K::Style && edit.series.size()==1) {
             const auto old=project.series(std::stoull(plot::SeriesKey(edit.series.front()))).style;auto basic=old;
-            basic.color=edit.style.color;basic.lineStyle=edit.style.lineStyle;basic.marker=edit.style.marker;
+            basic.color=edit.style.color;basic.lineStyle=edit.style.lineStyle;basic.marker=edit.style.marker;basic.connect=edit.style.connect;
             if(old.marker!=basic.marker)basic.markerAuto=false;
             if(basic==edit.style) {
                 const auto c=curve(edit.series.front());std::string code;
                 if(old.color!=basic.color)code+=c+".color = "+Literal(basic.color)+"\n";
                 if(old.lineStyle!=basic.lineStyle)code+=c+".line = "+PythonString(lines[static_cast<unsigned>(basic.lineStyle)])+"\n";
                 if(old.marker!=basic.marker)code+=c+".symbol = "+PythonString(markers[static_cast<unsigned>(basic.marker)])+"\n";
+                if(old.connect!=basic.connect)code+=c+".connect = "+PythonString(connects[static_cast<unsigned>(basic.connect)])+"\n";
                 if(!code.empty())return code;
             }
         }
@@ -63,7 +66,7 @@ std::string PlotHistory(const pl::Project& project,pl::Id layer,const plot::Plot
         const auto& a=edit.legend;auto& legend=request["legend"];
         legend={{"visible",a.visible},{"position",a.position},{"text",a.text},{"outside",a.outside},{"include_units",a.includeUnits},
             {"interactive",a.interactive},{"frame",a.frame},{"padding_pt",a.paddingPt},{"fill",a.fill},{"font_family",a.fontFamily},
-            {"text_color",a.textColor},{"rotation_deg",a.rotationDeg},{"bold",a.bold},{"italic",a.italic},
+            {"text_color",a.textColor},{"rotation_deg",a.rotationDeg},{"bold",a.bold},{"italic",a.italic},{"reverse",a.reverse},{"horizontal",a.horizontal},
             {"columns",a.columns},{"font_pt",a.fontSizePt},{"relative_position",a.relativePosition?Json(*a.relativePosition):Json(nullptr)},
             {"apply_to",edit.legendAllLayers?"page":"layer"},{"entries",Json::array()}};
         for(const auto& e:a.entries) {
@@ -112,6 +115,10 @@ std::string PlotHistory(const pl::Project& project,pl::Id layer,const plot::Plot
     else if(edit.kind==K::Errors)request.update({{"x_error_column_id",edit.xError},{"y_error_column_id",edit.yError},{"x_error_plus_column_id",edit.xErrorPlus},{"y_error_plus_column_id",edit.yErrorPlus}});
     else if(edit.kind==K::Kind)request["kind"]=edit.seriesKind;
     else if(edit.kind==K::Group)request["text"]=edit.text;
+    else if(edit.kind==K::GroupRules) {
+        request.erase("series_ids");request["group"]=edit.text;request["rules"]=edit.groupRules?pl::edges::groupRules(*edit.groupRules):Json(nullptr);
+        if(edit.targetLayer)request["layer_id"]=edit.targetLayer;
+    }
     else if(edit.kind==K::IndependentStyle)request["visible"]=edit.visible;
     else if(edit.kind==K::Move)request["offset"]=edit.offset;
     else if(edit.kind==K::ReorderLayer)request["target_layer_id"]=edit.targetLayer;

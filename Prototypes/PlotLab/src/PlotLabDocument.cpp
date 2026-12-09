@@ -1107,10 +1107,10 @@ NB_MODULE(_sst_plotlab, module)
                 result["axes"]={{"bottom",plot::EncodeAxis(s.x)},{"left",plot::EncodeAxis(s.y)},
                     {"top",plot::EncodeAxis(s.top.value_or(s.x))},{"right",plot::EncodeAxis(s.right.value_or(s.y))}};
                 const auto& legend=s.legend;
-                result["legend"]={{"visible",legend.visible},{"position",legend.position},{"text",legend.text}};
+                result["legend"]={{"visible",legend.visible},{"position",legend.position},{"text",legend.text},{"reverse",legend.reverse},{"horizontal",legend.horizontal}};
             } else if(const auto* curve=std::get_if<pl::Plot>(&object.data)) {
                 const auto style=pl::resolveGroupStyle(*doc.project,id);
-                result={{"color",style.color},{"line_style",style.lineStyle},{"marker",style.marker},
+                result={{"color",style.color},{"line_style",style.lineStyle},{"marker",style.marker},{"connect",style.connect},
                     {"kind",curve->kind},{"visible",curve->visible}};
             } else throw std::invalid_argument("plot.target: expected a graph, layer or curve");
             return SST::PlotEditingPython::Response(result);
