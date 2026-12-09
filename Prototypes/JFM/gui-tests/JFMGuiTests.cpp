@@ -671,6 +671,22 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             }
         IM_CHECK(prefit);
     });
+    add("JFM_03_ModelCurveFollowsItsMeasurement",[f](ImGuiTestContext* ctx) {
+        // Results first step (owner 12-09): the prefit wears its measurement's colour, a dotted line and "<measurement> · prefit".
+        f->Select(181);f->Prefit(ctx);if(ctx->IsError())return;
+        f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");ctx->Yield(3);
+        constexpr std::string_view role=" · prefit";bool linked=false;
+        for(const auto& doc:JFMPlotSessionTestAccess::Documents(*f->raw)) {
+            const auto snapshot=doc->Snapshot();
+            for(const auto& model:snapshot->legendEntries)if(model.label.ends_with(role))
+                for(const auto& measured:snapshot->legendEntries)if(measured.label==model.label.substr(0,model.label.size()-role.size())) {
+                    IM_CHECK(measured.style.color==model.style.color);
+                    IM_CHECK(model.style.lineStyle==sst::ui::plot::LineStyle::Dotted);
+                    linked=true;
+                }
+        }
+        IM_CHECK(linked);
+    });
     add("JFM_03_ExtendedLMAndNMOnT181",[f](ImGuiTestContext* ctx) {
         f->Select(181);f->Show(ctx,"Control Panel");Choose(ctx,"###Model","SD-RsRsh-alpha-Rsh2");
         ctx->ItemInputValue(Item(ctx,"###Lower index"),9);ctx->ItemInputValue(Item(ctx,"###Upper index"),92);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;

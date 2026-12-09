@@ -3,6 +3,7 @@
 #include "Presentation/Panels/RawPlotPanel.hpp"
 #include "App/JFMModelDocument.hpp"
 #include <chrono>
+#include "Presentation/JFMCurveLabels.hpp"
 #include "Presentation/JFMPlotWidgets.hpp"
 #include <sst/plotlab/PlotEditing.hpp>
 #include <sst/ui/Widgets/LabelledControls.hpp>
@@ -118,13 +119,6 @@ namespace SST::Prototypes::JFM
 			ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end());
 			if (hidden)
 				ids.emplace_back(id);
-		}
-
-		std::string shortName(const JFMCharacteristicInfo &info)
-		{
-			if (const auto it = info.metadata.find("short_name"); it != info.metadata.end() && !it->second.empty())
-				return it->second;
-			return info.name.empty() ? std::to_string(info.id) : info.name;
 		}
 
 		std::string displayName(const std::string &name, const std::unordered_map<std::string, std::string> &metadata)
@@ -720,6 +714,24 @@ namespace SST::Prototypes::JFM
 			area.hoveredCharacteristicId = InvalidCharacteristicId;
 			const auto areaSelection = m_Store->CaptureProjectState(area.project);
 			const CharacteristicId areaActiveId = areaSelection ? areaSelection->selectedCharacteristicId : InvalidCharacteristicId;
+			// Legend labels come from the plotted curves' conditions; what they all share goes to the plot header.
+			// ponytail: rebuilt every frame (a few short strings per curve); cache by project revision past ~1000 curves.
+			std::vector<JFMCurveConditions> conditions;
+			std::vector<std::pair<const PlotCurveGroup *, CharacteristicId>> plotted;
+			for (const PlotCurveGroup &group : area.groups)
+				for (CharacteristicId id : group.characteristicIds)
+				{
+					const auto record = records.find(id);
+					if (!group.visible || (area.showOnlyActive && id != areaActiveId) || containsId(group.hiddenCharacteristicIds, id) ||
+						record == records.end() || !record->second.data || std::min(record->second.data->voltage.size(), selectYValues(*record->second.data).size()) == 0)
+						continue;
+					conditions.push_back(JFMConditionsOf(record->second.info, group.title));
+					plotted.emplace_back(&group, id);
+				}
+			auto labelled = LabelJFMCurves(conditions);
+			std::map<std::pair<const PlotCurveGroup *, CharacteristicId>, std::string> curveLabels;   // plotted curves only
+			for (std::size_t n = 0; n < plotted.size(); ++n)
+				curveLabels[plotted[n]] = std::move(labelled.labels[n]);
 			bool plotVisible = true;
 			const auto *viewport = ImGui::GetMainViewport();
 			const float top = viewport->WorkPos.y + ImGui::GetFrameHeightWithSpacing();
@@ -780,6 +792,11 @@ namespace SST::Prototypes::JFM
 			ImGui::TextUnformatted("Semi-log");ImGui::SameLine();
 			ImGui::RadioButton("##semi-log", &scale, static_cast<int>(PlotScale::SemiLog));
 			area.scale = static_cast<PlotScale>(scale);
+			if (!labelled.header.empty())
+			{
+				ImGui::SameLine();
+				ImGui::TextDisabled("%s", labelled.header.c_str());
+			}
             if(ImGui::BeginTable("##plot-options",5,ImGuiTableFlags_SizingStretchSame)) {
                 const float labelWidth=sst::ui::widgets::LabelColumnWidth();sst::ui::widgets::LabelColumnWidth()=125;
                 ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Auto fit", &area.autoFit);
@@ -840,24 +857,20 @@ namespace SST::Prototypes::JFM
 						continue;
 					for (CharacteristicId id : group.characteristicIds)
 					{
-						if (area.showOnlyActive && id != areaActiveId)
-							continue;
-						if (containsId(group.hiddenCharacteristicIds, id))
+						const auto measurementLabel = curveLabels.find({&group, id});
+						if (measurementLabel == curveLabels.end())
 							continue;
 						const auto characteristic = records.find(id);
-						if (characteristic == records.end() || !characteristic->second.data)
-							continue;
 						const JFMCharacteristicData &data = *characteristic->second.data;
                         const auto add=[&](const sst::ui::plot::SeriesEntryView& source,
                             const std::optional<std::map<std::string,sst::plotlab::SeriesMetadata>>& metadata=std::nullopt) {
                             const auto plot=AddPlotDocumentSeries(*area.document,source,area.scale==PlotScale::SemiLog,metadata);
                             if(plot)area.sourceCharacteristics[plot]=id;
+                            return plot;
                         };
 						const std::vector<double> &x = data.voltage;
 						const std::vector<double> &rawY = selectYValues(data);
 						const std::size_t count = std::min(x.size(), rawY.size());
-						if (count == 0)
-							continue;
 						const auto color = group.colors.find(id);
 						const std::array<float, 4> fallbackColor = toArray(colorFor(characteristic->second.info));
 						const bool hasMetadataColor = characteristic->second.info.plotColor.has_value();
@@ -865,13 +878,26 @@ namespace SST::Prototypes::JFM
 						ImPlotSpec rawSpec = spec;
 						if (area.hoveredCharacteristicId == id)
 							rawSpec.LineWeight = plotSettings.hoveredCurveLineWeight;
-						const std::string curveLabel = group.title + " / " + shortName(characteristic->second.info)
-							+ "###curve_" + group.key + "_" + std::to_string(id);
+						const std::string curveLabel = JFMCurveSeriesId(JFMCurveRole::Raw, measurementLabel->second, group.key, id);
                         area.document->currentGroup=group.key;
                         std::map<std::string,sst::plotlab::SeriesMetadata> metadata;
                         if(characteristic->second.info.temperatureK)metadata["T_K"]={*characteristic->second.info.temperatureK,"K"};
-                        add({curveLabel.c_str(), {x.data(), rawY.data(), static_cast<std::size_t>(count)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(rawSpec)},metadata);
+                        const auto rawStyle=sst::ui::plot::FromImPlotStyle(rawSpec);
+                        const auto rawPlot=add({curveLabel.c_str(), {x.data(), rawY.data(), static_cast<std::size_t>(count)}, sst::ui::plot::SeriesKind::Line, rawStyle},metadata);
                         area.document->currentGroup=group.key+":model";
+                        // Model curves wear the colour the measurement is drawn in (T map, group palette or user override),
+                        // differ by line style, and thicken while their measurement is selected.
+                        auto measuredColor=rawPlot?sst::plotlab::resolveGroupStyle(area.document->project,rawPlot).color:rawStyle.color;
+                        if(measuredColor[3]<0)measuredColor=rawStyle.color;
+                        const bool highlighted=area.hoveredCharacteristicId==id || (areaSelection && containsId(areaSelection->selectedCharacteristicIds,id));
+                        const auto addModel=[&](JFMCurveRole role,const std::vector<double>& modelX,const std::vector<double>& modelY,float weight,const std::array<float,4>& legacyColor) {
+                            const std::size_t points=std::min(modelX.size(),modelY.size());
+                            if(points==0)return;
+                            ImPlotSpec lineSpec;lineSpec.LineWeight=highlighted?plotSettings.hoveredCurveLineWeight:weight;
+                            auto style=sst::ui::plot::FromImPlotStyle(lineSpec);style.color=measuredColor;style.lineStyle=JFMCurveLineStyle(role);
+                            if(const auto plot=add({JFMCurveSeriesId(role,measurementLabel->second,group.key,id),{modelX.data(),modelY.data(),points},sst::ui::plot::SeriesKind::Line,style}))
+                                LinkJFMModelStyle(area.document->project,plot,style,legacyColor);
+                        };
                         const auto [runtime,reference]=m_Store->GetRuntimePreview(area.project);
                         const auto runtimeStart=std::chrono::steady_clock::now();
                         const auto overlay=[&](const Ref<const JFMModelPreview>& curve,bool live) {
@@ -897,16 +923,7 @@ namespace SST::Prototypes::JFM
 								fitX = &fitRangeX;
 								fitY = &fitRangeY;
 							}
-							const std::size_t fitCount = std::min(fitX->size(), fitY->size());
-							if (fitCount > 0)
-							{
-								ImPlotSpec fitSpec;
-								fitSpec.LineColor = toVec4(plotSettings.fitCurveColor);
-								fitSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.fitCurveLineWeight;
-								fitSpec.Flags = ImPlotItemFlags_NoLegend;
-								const std::string fitLabel = "##jfm_raw_fit_" + group.key + "_" + std::to_string(id);
-								add({fitLabel.c_str(), {fitX->data(), fitY->data(), static_cast<std::size_t>(fitCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(fitSpec)});
-							}
+							addModel(JFMCurveRole::Fit, *fitX, *fitY, plotSettings.fitCurveLineWeight, plotSettings.fitCurveColor);
 						}
 						if (plotSettings.showTunedCurves && characteristic->second.info.temperatureK && (characteristic->second.info.fit || characteristic->second.info.prefit))
 						{
@@ -930,16 +947,7 @@ namespace SST::Prototypes::JFM
 									tunedY = std::move(rangeY);
 								}
 							}
-							const std::size_t tunedCount = std::min(tunedX.size(), tunedY.size());
-							if (tunedCount > 0)
-							{
-								ImPlotSpec tunedSpec;
-								tunedSpec.LineColor = toVec4(plotSettings.tunedCurveColor);
-								tunedSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.tunedCurveLineWeight;
-								tunedSpec.Flags = ImPlotItemFlags_NoLegend;
-								const std::string tunedLabel = "##jfm_raw_tuned_" + group.key + "_" + std::to_string(id);
-								add({tunedLabel.c_str(), {tunedX.data(), tunedY.data(), static_cast<std::size_t>(tunedCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(tunedSpec)});
-							}
+							addModel(JFMCurveRole::Tuned, tunedX, tunedY, plotSettings.tunedCurveLineWeight, plotSettings.tunedCurveColor);
 						}
                         // Keep the thinner prefit visible when fit and prefit coincide.
 						const auto curve = m_Store->GetPrefitCurve({area.project, id});
@@ -958,16 +966,7 @@ namespace SST::Prototypes::JFM
 								prefitX = &fitRangeX;
 								prefitY = &fitRangeY;
 							}
-							const std::size_t curveCount = std::min(prefitX->size(), prefitY->size());
-							if (curveCount > 0)
-							{
-								ImPlotSpec prefitSpec;
-								prefitSpec.LineColor = toVec4(plotSettings.prefitCurveColor);
-								prefitSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.prefitCurveLineWeight;
-								prefitSpec.Flags = ImPlotItemFlags_NoLegend;
-								const std::string prefitLabel = "##jfm_raw_prefit_" + group.key + "_" + std::to_string(id);
-								add({prefitLabel.c_str(), {prefitX->data(), prefitY->data(), static_cast<std::size_t>(curveCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(prefitSpec)});
-							}
+							addModel(JFMCurveRole::Prefit, *prefitX, *prefitY, plotSettings.prefitCurveLineWeight, plotSettings.prefitCurveColor);
 						}
 					}
 				}
