@@ -1,5 +1,6 @@
 #pragma once
 #include "AnalysisPanel.hpp"
+#include "BatchAnalysisJobs.hpp"
 #include <sst/plotlab/GraphTemplates.hpp>
 #include <sst/plotlab/PlotEditing.hpp>
 #include <set>
@@ -42,6 +43,7 @@ public:
     AnalysisController analysis;
     AnalysisPanel panel;
     AnalysisController rangeAnalysis;
+    BatchAnalysisController batchAnalysis;
     pl::Id rangeLayer=0,rangeId=0;
     bool rangeSaving=false;
     std::shared_ptr<const AnalysisJobResult> rangePreview;

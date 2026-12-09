@@ -30,9 +30,30 @@ def __getattr__(name):
 from .graphs import Graph, Layer, Curve, Axis, Legend, GraphRange
 from .worksheet import PlotLabError
 
-__all__ = ["IntegralBaseline", "AnalysisRecipe", "AnalysisSettings", "AnalysisMethod", "ScientificOperation", "RecomputeState", "RecomputeInfo", "export_graph", "project", "books", "sheets", "sheet", "graphs", "plot",
+__all__ = ["batch", "IntegralBaseline", "AnalysisRecipe", "AnalysisSettings", "AnalysisMethod", "ScientificOperation", "RecomputeState", "RecomputeInfo", "export_graph", "project", "books", "sheets", "sheet", "graphs", "plot",
            "Graph", "Layer", "Curve", "Axis", "Legend", "GraphRange", "PlotLabError",
            "ReaderStatus", "ReaderPoint", "ReaderReadout", "ColumnRole", "ColumnClipboard", "ColumnPasteFields", "ColumnDrop", "ColumnDropTarget"]
+
+
+def batch(files, x, y, *, name="Batch", import_recipe=None, sigma="", metadata=(), analysis=None):
+    """Batch Processing: one template (import + X/Y(/sigma) + analysis settings + metadata) over many files.
+
+    Publishes one summary workbook as one undo step; a rerun with the same name reuses unchanged files.
+    Returns {stage, message, workbook_id, analysed, reused, failed, rows: [{path, status, parameters, ...}]}.
+    """
+    import _sst_plotlab
+    from .worksheet import current_project
+    current = current_project.get()
+    native = current._native if current is not None else _sst_plotlab.active_document
+    request = dict(name=name, x=x, y=y, sigma=sigma, metadata=list(metadata), files=[str(f) for f in files])
+    if import_recipe is not None:
+        request["import"] = import_recipe
+    if analysis is not None:
+        request["analysis"] = analysis
+    response = native.batch_run(request)
+    if not response.get("ok", False):
+        raise PlotLabError(response["error"]["message"], "plot.batch.failed")
+    return response["result"]
 
 
 class WorksheetSession:
@@ -72,6 +93,10 @@ class WorksheetSession:
 
     def recompute_info(self, output_id):
         return self._session.recompute_info(output_id)
+
+    def batch(self, request):
+        """Native batch_run: request = {files, x, y, name?, sigma?, metadata?, import?, analysis?}."""
+        return self._session.batch_run(request)
 
     @property
     def analysis(self):

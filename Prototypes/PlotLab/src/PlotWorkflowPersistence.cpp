@@ -2,6 +2,7 @@
 #include "Core/IO/TextFileIO.hpp"
 #include <sst/plotlab/edges/ViewJson.hpp>
 #include <sst/plotlab/edges/AnalysisJson.hpp>
+#include <sst/plotlab/edges/BatchJson.hpp>
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <cmath>
@@ -20,12 +21,19 @@ WorkflowState LoadWorkflowState(const std::filesystem::path& project) {
     std::ifstream in(file);Json j;in>>j;
     if(j.at("format")!="sst.plotlab.analysis-editor" || (j.at("version")!=1 && j.at("version")!=2))throw std::invalid_argument("Unsupported PlotLab analysis editor file");
     state.recipe=DecodeRecipe(j.at("recipe"));state.analysisOpen=j.at("open");state.previewView=pl::decodeView(j.at("preview_view"));state.residualView=pl::decodeView(j.at("residual_view"));
-    if(j.contains("accepted_recipes"))for(const auto& item:j.at("accepted_recipes")) {const auto id=item.at(item.contains("output_id")?"output_id":"workbook_id").get<pl::Id>();if(!id || !state.acceptedRecipes.emplace(id,std::make_shared<const pl::AnalysisRecipe>(DecodeRecipe(item.at("recipe")))).second)throw std::invalid_argument("Duplicate/invalid accepted analysis workbook ID");}return state;
+    if(j.contains("accepted_recipes"))for(const auto& item:j.at("accepted_recipes")) {const auto id=item.at(item.contains("output_id")?"output_id":"workbook_id").get<pl::Id>();if(!id || !state.acceptedRecipes.emplace(id,std::make_shared<const pl::AnalysisRecipe>(DecodeRecipe(item.at("recipe")))).second)throw std::invalid_argument("Duplicate/invalid accepted analysis workbook ID");}
+    if(j.contains("batch_template"))state.batchTemplate=pl::edges::batchTemplateFromJson(j.at("batch_template"));
+    if(j.contains("batch_files"))state.batchFiles=j.at("batch_files").get<std::vector<std::string>>();
+    if(j.contains("batch_open"))state.batchOpen=j.at("batch_open").get<bool>();
+    if(j.contains("batches"))for(const auto& item:j.at("batches")) {const pl::Id id=item.at("workbook_id");if(!id || !state.batches.emplace(id,std::make_shared<const pl::BatchSummary>(pl::edges::batchSummaryFromJson(item.at("summary")))).second)throw std::invalid_argument("Duplicate/invalid batch summary workbook ID");}
+    return state;
 }
 void SaveWorkflowState(const std::filesystem::path& project,const WorkflowState& state) {
     auto file=project;file+=".analysis.json";
     Json j={{"format","sst.plotlab.analysis-editor"},{"version",2},{"recipe",EncodeRecipe(state.recipe)},{"open",state.analysisOpen},{"preview_view",pl::encodeView(state.previewView)},{"residual_view",pl::encodeView(state.residualView)}};
     j["accepted_recipes"]=Json::array();for(const auto& [id,r]:state.acceptedRecipes)j["accepted_recipes"].push_back({{"output_id",id},{"recipe",EncodeRecipe(*r)}});
+    j["batch_template"]=pl::edges::batchTemplateJson(state.batchTemplate);j["batch_files"]=state.batchFiles;j["batch_open"]=state.batchOpen;
+    j["batches"]=Json::array();for(const auto& [id,s]:state.batches)j["batches"].push_back({{"workbook_id",id},{"summary",pl::edges::batchSummaryJson(*s)}});
     std::string error;if(!TextFileIO::Save(Path(file),j.dump(2),error))throw std::runtime_error(error);
 }
 }

@@ -196,6 +196,26 @@ pl::UserAnalysisModel LoadUserAnalysisModel(Document& doc,const std::filesystem:
         recipe.settings.operation=pl::ScientificOperation::UserFit;recipe.settings.userModelId=model.id;recipe.settings.modelVersion=model.version;recipe.settings.parameters=std::move(parameters);return model;
     }catch(const nb::python_error& e){throw std::runtime_error(e.what());}
 }
+// Batch Processing edge: typed BatchTemplate in, summary rows out; same command/job/publication as the dialog.
+pl::BatchTemplate BatchTemplateFrom(const nb::dict& d) {
+    Keys(d,{"name","import","x","y","sigma","metadata","analysis","files"});
+    pl::BatchTemplate t;t.name=Field<std::string>(d,"name","Batch");t.x=nb::cast<std::string>(d["x"]);t.y=nb::cast<std::string>(d["y"]);t.sigma=Field<std::string>(d,"sigma","");
+    if(d.contains("import"))t.import=ImportRecipeFrom(nb::cast<nb::dict>(d["import"]));
+    if(d.contains("metadata"))t.metadata=nb::cast<std::vector<std::string>>(d["metadata"]);
+    if(d.contains("analysis")){nb::dict recipe;recipe["worksheet_id"]=0;recipe["x_column_id"]=0;recipe["y_column_id"]=0;recipe["settings"]=d["analysis"];t.analysis=Recipe(recipe).settings;}
+    return t;
+}
+nb::object BatchStatusObject(const BatchAnalysisStatus& s) {
+    nb::dict out;out["stage"]=batchStageNames[static_cast<unsigned>(s.stage)];out["message"]=s.message;out["workbook_id"]=s.workbook;
+    out["analysed"]=s.analysed;out["reused"]=s.reused;out["failed"]=s.failed;nb::list rows;
+    if(s.summary)for(const auto& r:s.summary->rows) {
+        nb::dict row,parameters,errors,metadata;row["path"]=r.path;row["status"]=pl::batchStatusNames[static_cast<unsigned>(r.status)];row["message"]=r.message;
+        for(std::size_t j=0;j<r.parameterDefinitions.size() && j<r.parameters.size();++j){parameters[r.parameterDefinitions[j].name.c_str()]=Number(r.parameters[j]);errors[r.parameterDefinitions[j].name.c_str()]=j<r.standardErrors.size()?Number(r.standardErrors[j]):nb::none();}
+        for(const auto& m:r.metadata)metadata[m.name.c_str()]=m.value?std::visit([](const auto& v){return nb::cast(v);},*m.value):nb::none();
+        row["parameters"]=parameters;row["standard_errors"]=errors;row["metadata"]=metadata;row["r_squared"]=Number(r.rSquared);row["points"]=r.points;rows.append(row);
+    }
+    out["rows"]=rows;return out;
+}
 void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
     nb::class_<pl::SnapshotSeries>(module,"BatchPreviewSeries")
         .def_ro("plot_id",&pl::SnapshotSeries::plot).def_ro("label",&pl::SnapshotSeries::label)
@@ -285,6 +305,12 @@ void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
     .def("analysis_wait",[](Document& d,JobId id,bool arrays){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);{nb::gil_scoped_release release;w.analysis.Wait();}const auto& s=w.analysis.Status();return AnalysisStatusObject(s,arrays && (s.stage==AnalysisStage::PreviewReady || s.stage==AnalysisStage::Accepted));});},nb::arg("job_id"),nb::arg("include_arrays")=true)
     .def("analysis_cancel",[](Document& d,JobId id){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);w.analysis.Cancel();return AnalysisStatusObject(w.analysis.Status(),false);});})
     .def("analysis_accept",[](Document& d,JobId id,pl::Id folder){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);w.analysis.Accept(folder);return AnalysisStatusObject(w.analysis.Status(),false);});},nb::arg("job_id"),nb::arg("folder_id")=0)
+    .def("batch_run",[](Document& d,nb::dict request){return Respond([&]()->nb::object {
+        auto t=BatchTemplateFrom(request);std::vector<std::filesystem::path> files;for(const auto& f:nb::cast<std::vector<std::string>>(request["files"]))files.push_back(std::filesystem::u8path(f));
+        auto& w=d.Workflow();w.batchAnalysis.Submit(std::move(t),std::move(files));{nb::gil_scoped_release release;w.batchAnalysis.Wait();}
+        const auto& s=w.batchAnalysis.Status();if(s.stage!=BatchStage::Published)throw std::runtime_error(s.message);return BatchStatusObject(s);
+    });},nb::arg("request"))
+    .def("batch_cancel",[](Document& d){return Respond([&]()->nb::object {d.Workflow().batchAnalysis.Cancel();return BatchStatusObject(d.Workflow().batchAnalysis.Status());});})
     .def("create_map",[](Document& d,nb::dict request){return Respond([&]()->nb::object {nb::dict r;r["graph_id"]=d.Workflow().CreateMap(MapRequest(request));return r;});})
     .def("create_layer",[](Document& d,pl::Id graph,nb::dict request){return Respond([&]()->nb::object {
         Keys(request,{"name","frame_page_fraction","copy_layer_id"});auto& p=*d.project;const auto before=p.children(graph);
