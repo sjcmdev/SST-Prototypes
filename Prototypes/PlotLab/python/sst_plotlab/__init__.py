@@ -38,7 +38,7 @@ __all__ = ["batch", "IntegralBaseline", "AnalysisRecipe", "AnalysisSettings", "A
 def batch(files, x, y, *, name="Batch", import_recipe=None, sigma="", metadata=(), analysis=None):
     """Batch Processing: one template (import + X/Y(/sigma) + analysis settings + metadata) over many files.
 
-    Publishes one summary workbook as one undo step; a rerun with the same name reuses unchanged files.
+    Publishes one summary workbook as one undo step; a rerun with the same name refreshes that workbook in place and reuses unchanged files.
     Returns {stage, message, workbook_id, analysed, reused, failed, rows: [{path, status, parameters, ...}]}.
     """
     import _sst_plotlab

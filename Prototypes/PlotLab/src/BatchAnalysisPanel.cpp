@@ -39,7 +39,7 @@ void BatchAnalysisPanel::Draw(PlotWorkflow& workflow) {
     if(!open)Changed();
     if(!shown){ImGui::End();return;}
     const auto& status=workflow.batchAnalysis.Poll();
-    if(widgets::Text("Name",&t.name,0,"Summary workbook name; a rerun with the same name replaces it and reuses unchanged files"))Changed();
+    if(widgets::Text("Name",&t.name,0,"Summary workbook name; a rerun with the same name refreshes it in place (graphs keep working) and reuses unchanged files"))Changed();
     // Import: the same typed recipe as the Import dialog or a saved import profile.
     if(widgets::BeginCombo("Import",t.import.name.c_str(),0,"Import settings applied to every file")) {
         if(ImGui::Selectable("Current Import dialog settings")){t.import=document.importUi.recipe;Changed();}

@@ -356,7 +356,7 @@ namespace SST::Prototypes::PlotLab
             sidecars.workflow.residualView=CapturePublicationView(workflow->panel.residualView);
         }
         std::erase_if(sidecars.workflow.acceptedRecipes,[&](const auto& item){return !snapshot->objects().contains(item.first);});
-        std::erase_if(sidecars.workflow.batches,[&](const auto& item){return !snapshot->objects().contains(item.first);});
+        std::erase_if(sidecars.workflow.batches,[&](const auto& item){return !BatchStateCurrent(*snapshot,item.first);});
         return [snapshot=std::move(snapshot),sidecars=std::move(sidecars),automatic=project->autoRecompute()](const Path& target) {
             SaveProjectFiles(target.Native(),[&](const auto& staged) {
                 snapshot->stageSave(target.Native(),staged,automatic);
@@ -370,7 +370,7 @@ namespace SST::Prototypes::PlotLab
     {
         if(workflow)workflow->StoreState();
         std::erase_if(workflowState.acceptedRecipes,[&](const auto& item){return !project->objects().contains(item.first);});
-        std::erase_if(workflowState.batches,[&](const auto& item){return !project->objects().contains(item.first);});
+        std::erase_if(workflowState.batches,[&](const auto& item){return !BatchStateCurrent(*project,item.first);});
         for(const auto& [id,source]:scriptDrafts)if(project->objects().contains(id) && std::get<pl::Script>(project->object(id).data).source!=source)SaveScript(project->object(id).name,source,id);
         scriptDrafts.clear();
         std::vector<pl::Object> updates;

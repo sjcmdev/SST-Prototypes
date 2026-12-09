@@ -49,16 +49,17 @@ TEST_F(BatchAnalysisJobs, OneUndoablePublicationReusesUnchangedFilesAcrossUndoAn
     const auto book1=first.workbook;EXPECT_EQ(doc.project->object(book1).name,"IV slopes");EXPECT_EQ(SummaryRows(book1),3u);
     EXPECT_EQ(undo->GetUndoDepth(),1);EXPECT_NEAR(first.summary->rows[2].parameters[1],3,1e-12);
 
-    // Rerun: every row reused, the old summary workbook is replaced in the same single edit.
+    const auto summary1=first.summary;
+
+    // Rerun: every row reused, the same workbook refreshed in place in one edit.
     const auto& second=Run();
     ASSERT_EQ(second.stage,BatchStage::Published)<<second.message;
     EXPECT_EQ(second.analysed,0u);EXPECT_EQ(second.reused,3u);EXPECT_EQ(undo->GetUndoDepth(),2);
-    const auto book2=second.workbook;EXPECT_NE(book2,book1);EXPECT_FALSE(doc.project->objects().contains(book1));
+    EXPECT_EQ(second.workbook,book1);const auto summary2=second.summary;
 
     // Undo/redo restores the table and selects the matching incremental state.
-    ASSERT_TRUE(undo->Undo());EXPECT_TRUE(doc.project->objects().contains(book1));EXPECT_FALSE(doc.project->objects().contains(book2));
-    EXPECT_EQ(BatchSummaryWorkbook(doc,t.name),book1);
-    ASSERT_TRUE(undo->Redo());EXPECT_EQ(BatchSummaryWorkbook(doc,t.name),book2);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(BatchSummaryState(doc,book1),summary1);
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(BatchSummaryState(doc,book1),summary2);
 
     // New content in one file: only that file is analysed again.
     files[1]=Write(1,7);
@@ -76,6 +77,22 @@ TEST_F(BatchAnalysisJobs, OneUndoablePublicationReusesUnchangedFilesAcrossUndoAn
     ASSERT_EQ(reopened.stage,BatchStage::Published)<<reopened.message;
     EXPECT_EQ(reopened.analysed,0u);EXPECT_EQ(reopened.reused,3u);
     commands->RemoveObserver(observer);
+}
+TEST_F(BatchAnalysisJobs, RerunRefreshesInPlaceSoCurvesKeepWorkingWithNewValues) {
+    const auto& first=Run();ASSERT_EQ(first.stage,BatchStage::Published)<<first.message;
+    const auto book=first.workbook,sheet=BatchSummarySheet(*doc.project,book);
+    auto column=[&](const std::string& name){for(auto id:doc.project->children(sheet))if(doc.project->object(id).name==name)return id;return pl::Id{};};
+    const auto x=column("intercept"),y=column("slope");ASSERT_TRUE(x && y);
+    const auto graph=doc.AddGraph(doc.project->root(),sheet,x,y);const auto curve=doc.project->children(pl::activeLayer(*doc.project,graph)).front();
+    ASSERT_EQ(doc.project->series(curve).data.count,3u);
+    files[2]=Write(2,9);files.push_back(Write(3,4));   // one changed file + one new file
+    const auto& second=Run();ASSERT_EQ(second.stage,BatchStage::Published)<<second.message;
+    EXPECT_EQ(second.analysed,2u);EXPECT_EQ(second.reused,2u);
+    EXPECT_EQ(second.workbook,book);EXPECT_EQ(BatchSummarySheet(*doc.project,book),sheet);EXPECT_EQ(column("intercept"),x);EXPECT_EQ(column("slope"),y);
+    ASSERT_TRUE(doc.project->objects().contains(curve));
+    const auto view=doc.project->series(curve).data;ASSERT_EQ(view.count,4u);EXPECT_NEAR(view.y[2],9,1e-12);EXPECT_NEAR(view.y[3],4,1e-12);
+    ASSERT_TRUE(undo->Undo());   // one step: 3 rows and the old slope again, curve intact
+    const auto old=doc.project->series(curve).data;ASSERT_EQ(old.count,3u);EXPECT_NEAR(old.y[2],3,1e-12);
 }
 TEST_F(BatchAnalysisJobs, CancelPublishesNothingAndKeepsPreviousSummary) {
     ASSERT_EQ(Run().stage,BatchStage::Published);

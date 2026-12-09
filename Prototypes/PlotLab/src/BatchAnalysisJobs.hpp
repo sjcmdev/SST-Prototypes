@@ -29,8 +29,15 @@ struct BatchAnalysisStatus {
 };
 // Latest published summary workbook for this template name that still exists in the project (0: none).
 pl::Id BatchSummaryWorkbook(const Document&,const std::string& name);
-// One undoable edit: new summary workbook (+ erase `replace` and its contents) and its incremental state.
-pl::Id PublishBatchSummary(Document&,std::shared_ptr<const pl::BatchSummary>,pl::Id replace);
+// Summary sheet of a batch workbook (its first worksheet; 0: none).
+pl::Id BatchSummarySheet(const pl::Project&,pl::Id workbook);
+// The incremental state is keyed by (workbook, summary sheet revision): undo/redo restores the sheet object with its
+// revision, so the state of the version on screen is selected. Null when the sheet was edited since publication.
+std::shared_ptr<const pl::BatchSummary> BatchSummaryState(const Document&,pl::Id workbook);
+bool BatchStateCurrent(const pl::Project&,const BatchStateKey&);
+// One undoable edit. `replace`: refresh that workbook in place (same workbook, sheet, row and column IDs; columns matched
+// by name, new ones appended, columns of `previous` that vanished removed with dependents), else a new workbook.
+pl::Id PublishBatchSummary(Document&,std::shared_ptr<const pl::BatchSummary>,pl::Id replace,const pl::BatchSummary* previous);
 // Owner-thread controller. GUI and Python call Submit -> Core command -> Core job -> Poll publishes.
 class BatchAnalysisController {
 public:

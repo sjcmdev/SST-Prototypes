@@ -19,7 +19,7 @@ for row, slope in zip(first['rows'], (1.5, 2.5, 3.5)):
     assert abs(row['parameters']['slope'] - slope) < 1e-12, row
 second = sst_plotlab.batch(files, 'V', 'I', name='Slopes', import_recipe=recipe, analysis=dict(operation='linear'))
 assert (second['analysed'], second['reused']) == (0, 3), second
-assert second['workbook_id'] != first['workbook_id']
+assert second['workbook_id'] == first['workbook_id']  # refreshed in place
 try:
     sst_plotlab.batch([], 'V', 'I', name='Slopes', import_recipe=recipe)
     raise AssertionError('empty file list must be rejected')
