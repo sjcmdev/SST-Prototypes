@@ -40,7 +40,8 @@ TEST(PlotPythonParity, EveryDocumentPlotEditReplaysItsStateAndUndo) {
         switch(edit.kind) {
         case K::Axis: {auto a=std::get<pl::Layer>(doc.project->object(layer).data).spec.y;a.label="Current";a.title.text="Current";edit.side=plot::AxisSide::Left;edit.axis=a;break;}
         case K::Legend:edit.legend=std::get<pl::Layer>(doc.project->object(layer).data).spec.legend;edit.legend.visible=false;edit.legend.text="Measured";edit.legend.reverse=true;edit.legend.horizontal=true;break;
-        case K::Style:edit.style.color={1,0,0,1};edit.style.connect=plot::ConnectMode::StepHorizontalCenter;edit.style.dropLines.vertical.enabled=true;edit.style.dropLines.vertical.target=plot::DropTarget::Value;edit.style.dropLines.vertical.value=2;break;
+        case K::Style:edit.style.color={1,0,0,1};edit.style.connect=plot::ConnectMode::StepHorizontalCenter;edit.style.dropLines.vertical.enabled=true;edit.style.dropLines.vertical.target=plot::DropTarget::Value;edit.style.dropLines.vertical.value=2;
+            edit.style.labels.enabled=true;edit.style.labels.source=plot::DataLabelSource::X;edit.style.labels.text.suffix=" V";edit.style.labels.offsetPt={1,2};break;
         case K::GroupStyle:edit.style.lineWidthPt=3;break;
         case K::Visibility:edit.visible=false;break;
         case K::Rename:edit.text="300 K";break;
