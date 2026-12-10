@@ -13,7 +13,7 @@ PlotTypesPanelResult DrawPlotTypesPanel(const sst::plotlab::Project& project,sst
         ImGui::TextDisabled("Select a worksheet to create a map.");result.cancel=ImGui::Button("Cancel##PlotTypesNoSheet");return result;
     }
     std::string zUnit;
-    if(auto it=project.objects().find(draft.z);it!=project.objects().end()) if(const auto* c=std::get_if<pl::Column>(&it->second->data)) zUnit=" ["+c->units+"]";
+    if(auto it=project.objects().find(draft.z);it!=project.objects().end()) if(const auto* c=std::get_if<pl::Column>(&it->second->data)) zUnit=plot::UnitSuffix(c->units);
     ImGui::PushID("PlotTypesPanel");
     const auto row=[](const char* label){ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::AlignTextToFramePadding();ImGui::TextUnformatted(label);ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);};
     const auto tip=[](const char* text){if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s",text);};
@@ -25,7 +25,7 @@ PlotTypesPanelResult DrawPlotTypesPanel(const sst::plotlab::Project& project,sst
             if(ImGui::BeginCombo("##column",name)) {
                 for(auto key:project.children(draft.worksheet)) {
                     const auto& object=project.object(key);const auto* c=std::get_if<pl::Column>(&object.data);if(!c || c->values().index()!=0) continue;
-                    ImGui::PushID(static_cast<int>(key));const auto caption=object.name+" ["+c->units+"]";
+                    ImGui::PushID(static_cast<int>(key));const auto caption=object.name+plot::UnitSuffix(c->units);
                     if(ImGui::Selectable(caption.c_str(),key==id)) {id=key;result.changed=true;}
                     ImGui::PopID();
                 }

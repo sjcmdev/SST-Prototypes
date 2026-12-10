@@ -2469,7 +2469,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         FocusGraph(ctx,*f);auto& doc=*f->session->document;auto& w=doc.Workflow();const auto layer=pl::activeLayer(*doc.project,f->graph);
         WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(6);const auto id=w.rangeId;
         IM_CHECK_EQ(std::get<pl::Layer>(doc.project->object(layer).data).ranges.size(),1u);
-        IM_CHECK_NE(Item(ctx,"###From X []"),0u);IM_CHECK_NE(Item(ctx,"Save result"),0u);
+        IM_CHECK_NE(Item(ctx,"###From X"),0u);IM_CHECK_NE(Item(ctx,"Save result"),0u);
         auto range=pl::graphRange(*doc.project,layer,id);const auto lower=range.lower;const auto depth=doc.undo->GetUndoDepth();
         range.lower+=.05;w.SetRange(layer,range,2020,false);range.lower+=.05;w.SetRange(layer,range,2020,true);
         w.RunRange(layer,id);for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
@@ -2624,8 +2624,30 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto text=UiText(ctx);
         IM_CHECK(text.find("Intersections: 1")!=std::string::npos);
         IM_CHECK(text.find("x = 1.5, y = 2.5")!=std::string::npos);
-        IM_CHECK(text.find("Area A-B: signed 14, absolute 14.75")!=std::string::npos);
+        IM_CHECK(text.find(": signed 14, absolute 14.75")!=std::string::npos);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-35-curve-tools.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    // Owner 12-10 #17/#21: curve tools name the curves and let the owner choose A, B and the tangent curve; numbers unchanged.
+    add("OWN1210_17_CurveToolsNamedCurvesAndPicker",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& w=doc.Workflow();
+        doc.SetValues(f->columns[0],std::vector<double>{1,2,3,4});doc.SetValues(f->columns[1],std::vector<double>{1,4,9,16});
+        const auto flat=doc.AddColumn(f->sheet);doc.SetValues(flat,std::vector<double>{2.5,2.5,2.5,2.5});doc.AddSeries(f->graph,f->sheet,f->columns[0],flat);
+        FocusGraph(ctx,*f);const auto layer=pl::activeLayer(*doc.project,f->graph);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);
+        ctx->ItemClick(Item(ctx,"All curves"));ctx->Yield(3);auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;w.SetRange(layer,range);ctx->Yield(3);
+        ctx->ItemOpen(Item(ctx,"Curve tools"));ctx->Yield(3);
+        const auto curves=pl::graphRange(*doc.project,layer,range.id).curves;IM_CHECK_EQ(curves.size(),2u);
+        const auto quoted=[&](pl::Id id){return "\""+pl::legendLabel(*doc.project,id)+"\"";};
+        auto text=UiText(ctx);
+        IM_CHECK(text.find("Area "+quoted(curves[0])+" - "+quoted(curves[1])+": signed 14, absolute 14.75")!=std::string::npos);
+        IM_CHECK(text.find("Tangent to "+quoted(curves[0]))!=std::string::npos);
+        IM_CHECK_NE(Item(ctx,"###Curve A"),0u);IM_CHECK_NE(Item(ctx,"###Curve B"),0u);IM_CHECK_NE(Item(ctx,"###Tangent curve"),0u);
+        Choose(ctx,Item(ctx,"###Curve A"),quoted(curves[1]).c_str());ctx->Yield(3);
+        text=UiText(ctx);
+        IM_CHECK(text.find("Area "+quoted(curves[1])+" - "+quoted(curves[0])+": signed -14, absolute 14.75")!=std::string::npos);
+        Choose(ctx,Item(ctx,"###Tangent curve"),quoted(curves[1]).c_str());ctx->Yield(3);
+        IM_CHECK(UiText(ctx).find("Tangent to "+quoted(curves[1]))!=std::string::npos);
+        IM_CHECK(UiText(ctx).find("[]")==std::string::npos);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"OWN1210-17-curve-tools.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
     add("GAD-34_NoFitYetAndFailedCaption",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& w=doc.Workflow();
