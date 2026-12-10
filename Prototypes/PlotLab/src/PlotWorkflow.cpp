@@ -28,7 +28,8 @@ JobId PlotWorkflow::RunRange(pl::Id layer,pl::Id id,bool save) {
     std::vector<std::pair<std::string,pl::AnalysisRecipe>> recipes;
     const auto prefix=save?"quick-save-"+std::to_string(doc.project->reserveId()):"range-live-"+std::to_string(id);
     for(auto curve:range.curves){auto key=prefix+"-"+std::to_string(curve);recipes.emplace_back(key,pl::graphRangeRecipe(*doc.project,layer,id,curve,key));}
-    auto job=rangeAnalysis.SubmitBatch(std::move(recipes),panel.userModel,!save);
+    // OWN1210-38: the live range fit is exact (default tolerance) so it updates while dragging; only a save rewrites Fit report sheets.
+    rangeAnalysis.updateReports=save;auto job=rangeAnalysis.SubmitBatch(std::move(recipes),panel.userModel,false);
     if(rangeLayer!=layer || rangeId!=id)rangePreview.reset();
     if(save)doc.RecordPython("next(r for r in project.by_id("+std::to_string(layer)+").ranges if r.id == "+std::to_string(id)+").fit(save=True)");
     rangeLayer=layer;rangeId=id;rangeSaving=save;return job;

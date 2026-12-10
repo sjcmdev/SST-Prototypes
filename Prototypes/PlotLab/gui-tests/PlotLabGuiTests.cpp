@@ -2491,6 +2491,62 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK_EQ(doc.ReaderReadout(layer).second.row,rows[2]);
         ObjectCapture(ctx,"OWN1210-14-reader-nearest.png");
     });
+    add("OWN1210_30_ReaderOriginKeys",true,[f](ImGuiTestContext* ctx) {
+        // Owner 12-10 #30 (survey: like Origin): hover snaps without pinning, click pins, Left/Right walk the points, Up/Down change curve.
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        const auto second=doc.AddSeries(f->graph,f->sheet,f->columns[0],f->columns[0]);ctx->Yield(3);
+        const auto rows=std::get<pl::Worksheet>(p.object(f->sheet).data).rows;const auto first=p.children(layer).front();
+        FocusGraph(ctx,*f);ctx->ItemClick(Item(ctx,"Reader"));ctx->Yield(4);IM_CHECK(doc.graphViews.at(layer).reader.enabled);
+        auto pixel=ReaderPixel(*f,layer,2,4);pixel.y-=25;
+        ctx->MouseMoveToPos(pixel);ctx->Yield(4);ObjectCapture(ctx,"OWN1210-30-reader-hover.png");
+        const auto hoverOnly=doc.ReaderReadout(layer).first.row;             // hovering shows the crosshair, it does not pin
+        ctx->MouseClick();ctx->Yield(4);const auto clicked=doc.ReaderReadout(layer).first;
+        ctx->KeyPress(ImGuiKey_RightArrow);ctx->Yield(4);const auto right=doc.ReaderReadout(layer).first;
+        ctx->KeyPress(ImGuiKey_LeftArrow);ctx->Yield(2);ctx->KeyPress(ImGuiKey_LeftArrow);ctx->Yield(4);const auto left=doc.ReaderReadout(layer).first;
+        ctx->KeyPress(ImGuiKey_RightArrow);ctx->Yield(2);ctx->KeyPress(ImGuiKey_RightArrow);ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_DownArrow);ctx->Yield(4);const auto down=doc.ReaderReadout(layer).first;
+        ObjectCapture(ctx,"OWN1210-30-reader-keys.png");
+        IM_CHECK_EQ(hoverOnly,0u);
+        IM_CHECK_EQ(clicked.row,rows[1]);IM_CHECK_EQ(clicked.curve,first);
+        IM_CHECK_EQ(right.row,rows[2]);IM_CHECK_EQ(left.row,rows[0]);
+        IM_CHECK_EQ(down.curve,second);IM_CHECK_EQ(down.row,rows[2]);                     // same X on the next curve
+    });
+    add("OWN1210_31_RangeGrabUnderOverlayLayer",true,[f](ImGuiTestContext* ctx) {
+        // Owner 12-10 #31/#37: a range on a layer covered by another layer (Add Layer) was drawn but not grabbable; X range panel closed.
+        auto& doc=*f->session->document;auto& w=doc.Workflow();auto& p=*doc.project;const auto base=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);WorkspaceTestAccess::AddRange(*f->panel,base,false);ctx->Yield(6);
+        auto range=pl::graphRange(p,base,w.rangeId);range.lower=1.5;range.upper=3.5;w.SetRange(base,range);
+        const auto overlay=doc.AddLayer(f->graph,"Overlay");w.rangeLayer=0;w.rangeId=0;ctx->Yield(6);   // panel closed, overlay layer on top
+        IM_CHECK(UiWindow("X range")==nullptr || !UiWindow("X range")->Active);
+        auto edge=ReaderPixel(*f,base,3.5,5);edge.x+=6;
+        ctx->MouseMoveToPos(edge);ctx->Yield(2);ObjectCapture(ctx,"OWN1210-31-range-hover.png");
+        ctx->MouseDown();ctx->MouseMoveToPos({edge.x+12,edge.y});ctx->Yield(2);ctx->MouseMoveToPos({edge.x+60,edge.y});ctx->Yield(2);ctx->MouseUp();ctx->Yield(4);
+        const auto moved=pl::graphRange(p,base,range.id);
+        w.rangeLayer=0;w.rangeId=0;ctx->Yield(4);                                                         // dragging reopens the X range panel; keep it off the grip
+        auto grip=ReaderPixel(*f,base,(moved.lower+moved.upper)*.5,5);                                   // band grip: the orange dot at the top
+        const auto* chart=GImPlot->Plots.GetByKey(f->session->plotEditors.at(base).surface->inputId);grip.y=chart->PlotRect.Min.y+14;
+        ctx->MouseMoveToPos(grip);ctx->Yield(2);ctx->MouseDown();ctx->MouseMoveToPos({grip.x-12,grip.y});ctx->Yield(2);ctx->MouseMoveToPos({grip.x-40,grip.y});ctx->Yield(2);ctx->MouseUp();ctx->Yield(4);
+        const auto band=pl::graphRange(p,base,range.id);
+        IM_CHECK_GT(moved.upper,3.6);IM_CHECK_EQ(moved.lower,1.5);
+        IM_CHECK_LT(band.lower,moved.lower-.05);IM_CHECK_LT(std::abs((band.upper-band.lower)-(moved.upper-moved.lower)),1e-6);
+        IM_CHECK(std::get<pl::Layer>(p.object(overlay).data).active);                                     // grabbing the lower layer's range keeps the active layer
+    });
+    add("OWN1210_38_QuickFitExactWhileDragging",true,[f](ImGuiTestContext* ctx) {
+        // Owner 12-10 #38: the Quick Fit result is exact and updates while the range edge is still held.
+        FocusGraph(ctx,*f);auto& doc=*f->session->document;auto& w=doc.Workflow();const auto layer=pl::activeLayer(*doc.project,f->graph);
+        WorkspaceTestAccess::AddRange(*f->panel,layer,true);ctx->Yield(6);
+        auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1.5;range.upper=3.5;w.SetRange(layer,range);ctx->Yield(4);
+        for(const char* title:{"X range","Quick Fit"})if(auto* panel=UiWindow(title))ctx->WindowCollapse(panel->ID,true);ctx->Yield(3); // the panel floats over the graph on a 1366x768 test screen
+        auto edge=ReaderPixel(*f,layer,3.5,5);edge.x+=3;const auto target=ReaderPixel(*f,layer,4.2,5);
+        ctx->MouseMoveToPos(edge);ctx->Yield(2);ctx->MouseDown();ctx->MouseMoveToPos({edge.x+12,edge.y});ctx->Yield(2);ctx->MouseMoveToPos({target.x,edge.y});
+        const auto usedPoints=[&]{return w.rangePreview && !w.rangePreview->items.empty()?w.rangePreview->items[0].result->usedPoints:std::size_t{0};};
+        for(int frame=0;frame<600 && (frame<6 || w.rangeAnalysis.Status().stage==AnalysisStage::Running || usedPoints()!=3);++frame)ctx->Yield(); // mouse still held
+        const auto status=w.rangeAnalysis.Status();const auto used=usedPoints();
+        ObjectCapture(ctx,"OWN1210-38-live-fit.png");
+        ctx->MouseUp();ctx->Yield(4);for(const char* title:{"X range","Quick Fit"})if(auto* panel=UiWindow(title))ctx->WindowCollapse(panel->ID,false);
+        IM_CHECK(status.exact);IM_CHECK(status.stage==AnalysisStage::PreviewReady);IM_CHECK_EQ(used,3u);          // x = 2, 3, 4 inside [1.5, 4.2]
+        IM_CHECK(status.message.find("release")==std::string::npos);
+    });
     add("OWN1210_10_RemoveLayer",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;const auto base=pl::activeLayer(p,f->graph);
         bool kept=false;try{doc.RemoveLayer(base);}catch(const std::invalid_argument&){kept=true;}IM_CHECK(kept); // the last layer stays
