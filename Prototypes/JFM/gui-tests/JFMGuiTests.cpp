@@ -689,10 +689,10 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         for(const auto& doc:JFMPlotSessionTestAccess::Documents(*f->raw))
             for(const auto& series:doc->Snapshot()->series) {
                 const auto curve=f->store->GetPrefitCurve(f->RefId());
-                std::vector<double> x,y;
-                if(curve)for(std::size_t n=0;n<curve->voltage.size();++n)
-                    if(std::isfinite(curve->voltage[n]) && std::isfinite(curve->current[n]) && curve->current[n]>0) {x.push_back(curve->voltage[n]);y.push_back(curve->current[n]);}
-                prefit|=curve && ((series.x==curve->voltage && series.y==curve->current) || (!x.empty() && series.x==x && series.y==y));
+                // jfmfam1: semi-log plots |I| as an explicit transform, so the series holds the magnitude of every point.
+                std::vector<double> magnitude;
+                if(curve)for(const double value:curve->current)magnitude.push_back(std::abs(value));
+                prefit|=curve && series.x==curve->voltage && (series.y==curve->current || series.y==magnitude);
             }
         IM_CHECK(prefit);
     });
