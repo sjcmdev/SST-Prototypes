@@ -132,6 +132,7 @@ namespace SST::Prototypes::JFM
 		std::vector<CharacteristicId> ShownOrdered(const PlotArea &area) const;
 		std::map<std::uint64_t, double> FamilyParameter(const PlotArea &area, const PlotCurveGroup &group) const;
 		void RenderCurvesWindow(PlotArea &area, const std::unordered_map<CharacteristicId, JFMCharacteristicRecord> &records, CharacteristicId active);
+		void RenderCurvesFamily(PlotArea &area, const std::unordered_map<CharacteristicId, JFMCharacteristicRecord> &records, CharacteristicId active);
 		bool RenderRangeDragLines(PlotArea &area, const std::unordered_map<CharacteristicId, JFMCharacteristicRecord> &records);
 
 		Ref<JFMWorkspaceStore> m_Store;

@@ -727,19 +727,17 @@ TEST_F(WorksheetUi, PhysicalPageAndFontsCalibrateTheInteractiveGraph) {
         ImGui::GetStyle().FontScaleMain=scale; GraphFrame(graph); GraphFrame(graph);
         auto* owner=ImGui::FindWindowByName("Graph test");
         const auto* plot=Chart(graph); ASSERT_NE(plot,nullptr);
-        const ImGuiWindow* column=nullptr;
+        const ImGuiWindow* sidebar=nullptr;
         for(const auto* child:owner->DC.ChildWindows)
-            if(child->Active && std::string_view(child->Name).find("##plot-curves-column")!=std::string_view::npos)column=child;
-        ASSERT_NE(column,nullptr);
-        if(expanded)EXPECT_FLOAT_EQ(column->Size.x,width);
-        else EXPECT_LT(column->Size.x,280.f);
-        // The embedded column is editor chrome, outside the physical publication page.
-        const float plotAreaWidth=owner->WorkRect.GetWidth()-column->Size.x-6;
-        EXPECT_GE(plot->FrameRect.GetWidth(),plotAreaWidth*.9f);
-        EXPECT_NEAR(plot->FrameRect.GetWidth(),plotAreaWidth,1.f);
+            if(child->Active && std::string_view(child->Name).find("##plot-sidebar")!=std::string_view::npos)sidebar=child;
+        // OWN1210-46: the N sidebar is an overlay drawn over the page; the page never reflows when it opens, closes or resizes.
+        if(expanded) {
+            ASSERT_NE(sidebar,nullptr);
+            EXPECT_GT(sidebar->Size.x,width);EXPECT_LT(sidebar->Size.x,width+ImGui::GetFontSize()*4); // the column width plus the vertical tab strip
+            EXPECT_NEAR(sidebar->Pos.x+sidebar->Size.x,owner->WorkRect.Max.x,1.f);
+        } else EXPECT_EQ(sidebar,nullptr);
+        EXPECT_NEAR(plot->FrameRect.GetWidth(),owner->WorkRect.GetWidth(),1.f);
         EXPECT_NEAR(plot->FrameRect.Min.x,owner->WorkRect.Min.x,1.f);
-        EXPECT_NEAR(plot->FrameRect.Max.x+6,column->Pos.x,1.f);
-        EXPECT_NEAR(column->Pos.x+column->Size.x,owner->WorkRect.Max.x,1.f);
         ASSERT_TRUE(session->views[Layer(graph)].legendLayout);
         EXPECT_FLOAT_EQ(view.legendLayout->fontSizePt,72);
         EXPECT_NEAR(view.renderedDpi,96.f*ImGui::GetWindowDpiScale()*ImGui::GetStyle().FontScaleMain,.01); // OWN-30: fixed pixels-per-point (page follows the window), no longer tied to the page width.

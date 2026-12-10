@@ -112,7 +112,7 @@ TEST(CapLabISDisplay, SharedInteractiveEditorKeepsNyquistScaleAndFillsContentAtU
     const double x[]={0,100,200},y[]={0,80,0};
     sst::ui::plot::SeriesEntryView series{"R-C",{x,y,3}};
     sst::ui::plot::PlotSpec spec; spec.equalAspect=true; spec.autoFit=sst::ui::plot::AutoFit::Once;
-    sst::ui::plot::PlotViewState state; sst::ui::plot::PlotEditorState editor;
+    sst::ui::plot::PlotViewState state; state.curvesColumn=true; sst::ui::plot::PlotEditorState editor;
     for(float scale : {1.f,1.5f}) {
         ImGui::GetStyle().FontScaleMain=scale;
         for(int frame=0;frame<2;++frame) {
@@ -121,11 +121,12 @@ TEST(CapLabISDisplay, SharedInteractiveEditorKeepsNyquistScaleAndFillsContentAtU
             const auto actual=SST::Prototypes::CapLab::RenderISPlot("Nyquist shared",spec,&series,1,state,preview.size,&editor,preview.metrics);
             EXPECT_NEAR(actual.xPixelsPerOhm,actual.yPixelsPerOhm,actual.xPixelsPerOhm*.01) << "scale " << scale << " frame " << frame;
             const auto* plot=ImPlot::GetPlot("Nyquist shared"); ASSERT_NE(plot,nullptr);
-            float curvesWidth=0;
+            float sidebarWidth=0;
             for(const auto* window:GImGui->Windows)
-                if(window->Active && window->ParentWindow==ImGui::GetCurrentWindow() && std::string_view(window->Name).find("##plot-curves-column")!=std::string_view::npos)curvesWidth=window->Size.x;
-            EXPECT_GT(curvesWidth,0);
-            EXPECT_GE(plot->FrameRect.GetWidth()+curvesWidth,available.x*.9f); EXPECT_GE(plot->FrameRect.GetHeight(),available.y*.9f);
+                if(window->Active && window->ParentWindow==ImGui::GetCurrentWindow() && std::string_view(window->Name).find("##plot-sidebar")!=std::string_view::npos)sidebarWidth=window->Size.x;
+            EXPECT_GT(sidebarWidth,0);
+            // OWN1210-46: the N sidebar overlays the plot; the plot keeps the whole content area.
+            EXPECT_GE(plot->FrameRect.GetWidth(),available.x*.9f); EXPECT_GE(plot->FrameRect.GetHeight(),available.y*.9f);
             ImGui::End(); ImGui::Render();
         }
     }
