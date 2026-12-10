@@ -2500,6 +2500,19 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(text.find("Accept destination: new column beside the source")!=std::string::npos);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-33-smoothing-labels.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
+    add("GAD-35_CurveToolsCrossingsAreaTangent",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& w=doc.Workflow();
+        doc.SetValues(f->columns[0],std::vector<double>{1,2,3,4});doc.SetValues(f->columns[1],std::vector<double>{1,4,9,16});
+        const auto flat=doc.AddColumn(f->sheet);doc.SetValues(flat,std::vector<double>{2.5,2.5,2.5,2.5});doc.AddSeries(f->graph,f->sheet,f->columns[0],flat);
+        FocusGraph(ctx,*f);const auto layer=pl::activeLayer(*doc.project,f->graph);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);
+        ctx->ItemClick(Item(ctx,"All curves"));ctx->Yield(3);auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;w.SetRange(layer,range);ctx->Yield(3);
+        ctx->ItemOpen(Item(ctx,"Curve tools"));ctx->Yield(3);
+        const auto text=UiText(ctx);
+        IM_CHECK(text.find("Intersections: 1")!=std::string::npos);
+        IM_CHECK(text.find("x = 1.5, y = 2.5")!=std::string::npos);
+        IM_CHECK(text.find("Area A-B: signed 14, absolute 14.75")!=std::string::npos);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-35-curve-tools.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
     add("GAD-34_NoFitYetAndFailedCaption",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& w=doc.Workflow();
         pl::AnalysisRecipe recipe;recipe.id="GAD-34";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.autoPreview=false;
@@ -2900,6 +2913,23 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         Choose(ctx,Item(ctx,"###Method"),"PCHIP");ctx->Yield(3);
         IM_CHECK_EQ(workflow.panel.Recipe().settings.method,pl::AnalysisMethod::Pchip);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-04-interpolation.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("BATCH-01_DialogRunPublishesSummaryWorkbook",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& workflow=doc.Workflow();
+        const auto folder=std::filesystem::temp_directory_path()/"plbatch1-gui";std::filesystem::remove_all(folder);std::filesystem::create_directories(folder);
+        auto& t=doc.workflowState.batchTemplate;t.name="GUI batch";t.import.mapping={{"V","V","V",pl::Role::X},{"I","I","A",pl::Role::Y}};t.x="V";t.y="I";
+        t.analysis.operation=pl::ScientificOperation::LinearFit;doc.workflowState.batchFiles.clear();
+        for(int i=0;i<4;++i){const auto path=folder/("iv_"+std::to_string(i)+".csv");std::ofstream out(path);out<<"V,I\n[V],[A]\n";for(int k=0;k<=5;++k)out<<k<<","<<(i+1)*k<<"\n";doc.workflowState.batchFiles.push_back(path.string());}
+        ctx->MenuClick(R"(//##MainMenuBar/Analysis/Batch Processing...)");ctx->Yield(3);ctx->SetRef(UiWindow("Batch Processing"));
+        const auto before=doc.undo->GetUndoDepth();
+        ctx->ItemClick(Item(ctx,"Run"));
+        for(int frame=0;frame<1200 && workflow.batchAnalysis.Status().stage==BatchStage::Running;++frame)ctx->Yield();
+        IM_CHECK_EQ(workflow.batchAnalysis.Status().stage,BatchStage::Published);
+        IM_CHECK_EQ(workflow.batchAnalysis.Status().analysed,4u);IM_CHECK_EQ(doc.undo->GetUndoDepth(),before+1);
+        const auto book=workflow.batchAnalysis.Status().workbook;IM_CHECK(doc.project->objects().contains(book));IM_CHECK_EQ(doc.project->object(book).name,std::string("GUI batch"));
+        const auto sheet=doc.project->children(book).front();IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(sheet).data).rows.size(),4u);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"BATCH-01-dialog.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);std::filesystem::remove_all(folder);
     });
 
 }

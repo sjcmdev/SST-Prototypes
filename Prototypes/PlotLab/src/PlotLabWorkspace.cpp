@@ -78,6 +78,7 @@ namespace SST::Prototypes::PlotLab
             {"global_fit", "Global fit (shared / local)...", "Analysis"},
             {"extrapolate", "Extrapolate (explicit range)...", "Analysis"},
             {"multi_peak", "Multi-peak fit...", "Analysis"},
+            {"batch_processing", "Batch Processing...", "Analysis"},
             {"set_none", "None", "Column/Set As..."}, {"set_x", "X", "Column/Set As..."}, {"set_y", "Y", "Column/Set As..."}, {"set_z", "Z", "Column/Set As..."},
             {"set_yerr", "yErr", "Column/Set As..."}, {"set_xerr", "xErr", "Column/Set As..."}, {"set_label", "Label", "Column/Set As..."}, {"set_disregard", "Disregard", "Column/Set As..."},
             {"values", "Set Column Values...", "Column", "Ctrl+Q"}, {"properties", "Properties...", "Column", "F4"},
@@ -928,7 +929,7 @@ namespace SST::Prototypes::PlotLab
         else if(action=="reimport"){if(!state->importPanel)state->importPanel=CreateRef<ImportPanel>(*state);state->importProject=doc.project;state->importPanel->OpenLinked(sheet);}
         else if(action=="layers")layerPopupGraph=graph;
         else if(action=="uncertainty")errorPopupGraph=graph;
-        else if (action == "map" || action == "map_settings" || action == "analysis" || action == "global_fit" || action == "extrapolate" || action == "multi_peak" || action == "templates" || action == "export_data" || action == "image_map") {
+        else if (action == "map" || action == "map_settings" || action == "analysis" || action == "global_fit" || action == "extrapolate" || action == "multi_peak" || action == "templates" || action == "export_data" || action == "image_map" || action == "batch_processing") {
             if(!state->workflowPanel)state->workflowPanel=CreateRef<PlotWorkflowPanel>(*state);
             if(action=="map")state->workflowPanel->OpenMap(sheet);
             else if(action=="map_settings")state->workflowPanel->EditMap(graph);
@@ -940,6 +941,7 @@ namespace SST::Prototypes::PlotLab
                 panel.SetRecipe(std::move(recipe));if(action=="global_fit")panel.OpenGlobal();
             }
             else if(action=="templates")state->workflowPanel->OpenTemplates();
+            else if(action=="batch_processing")state->workflowPanel->OpenBatchAnalysis();
             else if(action=="export_data")state->workflowPanel->OpenData(sheet);
             else state->workflowPanel->OpenImage();
         }

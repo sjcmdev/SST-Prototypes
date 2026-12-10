@@ -12,6 +12,10 @@ void BindPlotWorkflow(nanobind::module_&, nanobind::class_<Document>&);
 bool TrustedFile(const std::filesystem::path&);
 void RememberTrustedFile(const std::filesystem::path&);
 }
+namespace SST::Prototypes::PlotLab {
+// Python import-recipe dict -> typed recipe (WorksheetRuntime.cpp); also used by the batch binding.
+sst::plotlab::ImportRecipe ImportRecipeFrom(const nanobind::dict&);
+}
 #endif
 namespace SST::Prototypes::PlotLab {
 std::string PythonString(std::string_view);

@@ -14,6 +14,8 @@ struct ImGuiPayload;
 #include <imgui.h>
 #include <sst/plotlab/host/PlotFont.hpp>
 #include <sst/plotlab/PlotEditing.hpp>
+#include <sst/plotlab/CurveTools.hpp>
+#include <optional>
 
 namespace SST::Prototypes::PlotLab
 {
@@ -78,6 +80,14 @@ namespace SST::Prototypes::PlotLab
         int frames = 0;
     };
     const char* FolderItemIcon(pl::FolderItemKind); // Icon-font glyph for tree and Folder Contents rows (OWN-04).
+    struct CurveToolResults {std::vector<pl::CurveCrossing> crossings;pl::CurveAreaResult area;pl::CurveTangent tangent;};
+        // View-only inputs of the range's Curve tools, plus the last result and the key it was computed for.
+        struct CurveToolView {
+            double tangentAt=0,halfWidth=1;bool tangentDefaulted=false;
+            struct Key {std::vector<pl::Id> curves;std::size_t rowFrom=0,rowTo=0;double lower=0,upper=0,tangentAt=0,halfWidth=0;std::uint64_t revision=0;bool operator==(const Key&) const=default;};
+            std::optional<Key> key;
+            CurveToolResults results;
+        };
     class WorkspacePanel final : public IPanel
     {
       public:
@@ -143,6 +153,7 @@ namespace SST::Prototypes::PlotLab
         struct RangeGesture {plot::RangeSelectorState selector;std::uint64_t token=0,controlToken=0;double submitted=0;bool pending=false,restored=false;std::map<pl::Id,RangeCurvePreview> curves;};
         std::map<pl::Id,RangeGesture> rangeGestures;
         std::uint64_t rangeGestureToken=1;
+        std::map<pl::Id,CurveToolView> curveTools;
         void PlotTypeStrip(pl::Id owner,ImVec2 origin,ImVec2 size); // OWN-28 overlay strips (children of the graph / worksheet window).
         void ToolsStrip(pl::Id graph,ImVec2 origin);
         struct StripRect {ImVec2 min{},max{};bool Contains(ImVec2 p) const {return p.x>=min.x && p.y>=min.y && p.x<=max.x && p.y<=max.y;}};

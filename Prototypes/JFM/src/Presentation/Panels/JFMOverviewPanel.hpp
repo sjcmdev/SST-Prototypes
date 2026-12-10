@@ -24,5 +24,7 @@ namespace SST::Prototypes::JFM
 		void RenderLightSeries(const JFMProject &project);
 		Ref<JFMWorkspaceStore> m_Store;
 		std::string m_SeriesVariable;   // metadata key of the light intensity (persisted with the layout)
+		// ponytail: scope not persisted; the first eligible series and direction are chosen again after reopen.
+		std::string m_LightSeriesId, m_LightDirection;   // light series scope: one JFM series, one sweep direction
 	};
 } // namespace SST::Prototypes::JFM
