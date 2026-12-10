@@ -2833,6 +2833,23 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->Sleep(.6f);ctx->MouseMoveToPos(*again);ctx->Yield(2);ctx->MouseDoubleClick(0);ctx->Yield(4);
         IM_CHECK(editor.inlineEdit.has_value());ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);
     });
+    // Owner 12-10 #42 (LaTeX): `$...$` in graph text is typeset; the hit box follows the formula, not the source string.
+    add("OWN1210_42L_MathTextInGraph",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
+        const auto notes=[&]()->const std::vector<plot::Annotation>&{return std::get<pl::Layer>(p.object(layer).data).spec.annotations;};
+        const auto first=notes().size();const std::string source="$\\frac{dJ}{dV}$ at $\\int_a^b$";
+        doc.SetTool(layer,plot::PlotTool::Text);ctx->Yield(3);
+        ctx->MouseMoveToPos(ReaderPixel(*f,layer,1.4,7.0));ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(3);
+        IM_CHECK(editor.inlineEdit.has_value());ctx->KeyCharsReplace(source.c_str());ctx->KeyPress(ImGuiKey_Enter);ctx->Yield(5);
+        IM_CHECK_EQ(notes().size(),first+1);IM_CHECK_EQ(notes()[first].text,source);
+        doc.EndReader();ctx->Yield(4);
+        const plot::InlineTextTarget* target=nullptr;for(const auto& candidate:editor.inlineTargets)if(candidate.annotation && candidate.index==first)target=&candidate;
+        IM_CHECK(target!=nullptr);if(!target)return;
+        const float shown=target->rect[2]-target->rect[0],raw=ImGui::GetFont()->CalcTextSizeA(target->fontPx,FLT_MAX,0,source.c_str()).x;
+        IM_CHECK_LT(shown,raw*.8f); // typeset formula, much narrower than the LaTeX source
+        ObjectCapture(ctx,"OWN1210-42L-math-text.png");
+    });
     // Owner 12-10 #33 (survey: all four Origin selection behaviours).
     add("OWN1210_33a_CurveClickSelectsPointAndDetails",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
