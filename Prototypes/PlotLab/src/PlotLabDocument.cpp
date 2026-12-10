@@ -485,9 +485,27 @@ namespace SST::Prototypes::PlotLab
     }
     void Document::Delete(pl::Id id)
     {
+        if(std::holds_alternative<pl::Layer>(project->object(id).data)){RemoveLayer(id);return;}
         const auto& object=project->object(id);const auto line=std::holds_alternative<pl::Column>(object.data)?"del project.by_id("+std::to_string(object.parent)+")["+PythonString(object.name)+"]":object.data.index()>=4 && object.data.index()<=6?"project.by_id("+std::to_string(id)+").remove()":"";
         DeleteObjects({id});
         if(!line.empty())RecordPython(line);
+    }
+    // OWN1210-10: removing a layer keeps the graph consistent: the last layer stays, links to the removed layer are cut,
+    // and another layer becomes active; one undo step, same path for GUI and Python (Layer.remove).
+    void Document::RemoveLayer(pl::Id layer) {
+        const auto graph=project->object(layer).parent;const auto siblings=project->children(graph);
+        if(siblings.size()<2)throw std::invalid_argument("A graph keeps at least one layer; delete the graph instead.");
+        if(std::get<pl::Graph>(project->object(graph).data).layoutLocked)throw std::invalid_argument("plot.layout.locked: unlock the layout to remove a layer.");
+        bool activate=std::get<pl::Layer>(project->object(layer).data).active;
+        std::vector<pl::Object> updates;
+        for(auto id:siblings)if(id!=layer) {
+            auto object=project->object(id);auto& l=std::get<pl::Layer>(object.data);bool changed=false;
+            for(auto* link:{&l.sharedX,&l.sharedY,&l.insetOf})if(*link==layer){*link=0;changed=true;}
+            if(activate){l.active=true;activate=false;changed=true;}
+            if(changed)updates.push_back(std::move(object));
+        }
+        Execute(project->change("Remove layer",std::move(updates),RemovalIds(layer)));
+        RecordPython("project.by_id("+std::to_string(layer)+").remove()");
     }
     void Document::DeleteObjects(const std::vector<pl::Id>& objects) {
         if(objects.empty())return;

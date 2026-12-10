@@ -737,13 +737,14 @@ namespace SST::Prototypes::PlotLab
             for(const auto& tool:tools) {
                 ImGui::PushID(tool.action);const bool enabled=Exists(p,graph,4) || std::string_view(tool.action)=="reader_end";
                 ImGui::BeginDisabled(!enabled);
-                if(tool.active)ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+                // OWN1210-14: the active tool (Data Reader included) gets an accent frame, not only a slightly darker fill.
+                if(tool.active){ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));ImGui::PushStyleColor(ImGuiCol_Border,ImGui::GetStyleColorVec4(ImGuiCol_CheckMark));ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,2);}
                 if(ImGui::Button(tool.icon,size))Attempt([&]{
                     state->selected=graph;
                     const auto result=state->document->commands->Execute(CommandID{"plotlab.ui."+std::string(tool.action)});
                     if(!result)throw std::runtime_error(result.Error().technicalDetails);
                 });
-                if(tool.active)ImGui::PopStyleColor();
+                if(tool.active){ImGui::PopStyleVar();ImGui::PopStyleColor(2);}
                 ImGui::EndDisabled();
                 if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                     const char* shortcut="";for(const auto& item:menuCommands)if(std::string_view(item.action)==tool.action)shortcut=item.shortcut;
@@ -757,6 +758,7 @@ namespace SST::Prototypes::PlotLab
     }
     void WorkspacePanel::ObjectManager() {
         auto& doc=*state->document;auto& p=*doc.project;
+        if(removeLayer){if(Exists(p,removeLayer,5))Attempt([&]{doc.RemoveLayer(removeLayer);});removeLayer=0;} // OWN1210-10: pending Remove Layer, before anything reads the layer
         if(Exists(p,state->selected,4))objectGraph=state->selected;
         if(!Exists(p,objectGraph,4) || !pl::windowInSubproject(p,objectGraph))objectGraph=0;
         ImGui::SetNextWindowPos({ImGui::GetMainViewport()->WorkPos.x+ImGui::GetMainViewport()->WorkSize.x-290,ImGui::GetMainViewport()->WorkPos.y},ImGuiCond_FirstUseEver);
@@ -766,7 +768,8 @@ namespace SST::Prototypes::PlotLab
             const auto layer=pl::activeLayer(p,objectGraph);auto& editor=state->plotEditors[layer];
             editor.layer=layer;editor.layerId=layer;editor.context=pl::describePlotDetails(p,layer);
             if(!editor.details && !editor.selected.empty() && editor.objectGroup.empty()) {editor.detailsLevel=2;editor.detailsNode=std::stoull(editor.selected.front());}
-            plot::RenderPlotObjectTree(editor);
+            editor.removeLayer=[this](std::uint64_t id){removeLayer=id;}; // applied by the graph window next frame
+            plot::RenderPlotObjectTree(editor);editor.removeLayer={};
             for(const auto& range:std::get<pl::Layer>(p.object(layer).data).ranges){ImGui::PushID(static_cast<int>(range.id));
                 if(ImGui::Selectable(range.name.c_str(),doc.Workflow().rangeLayer==layer && doc.Workflow().rangeId==range.id)){doc.Workflow().rangeLayer=layer;doc.Workflow().rangeId=range.id;if(range.linearFit && !range.curves.empty())Attempt([&]{doc.Workflow().RunRange(layer,range.id);});}
                 ImGui::PopID();}
@@ -1973,6 +1976,8 @@ namespace SST::Prototypes::PlotLab
         ImGui::PushID(static_cast<int>(id));
         ColumnDropButton("Drop: New layer",pl::ColumnDropTarget::NewLayer,id);ImGui::SameLine();
         ColumnDropButton("Drop: New graph",pl::ColumnDropTarget::NewGraph);ImGui::PopID();
+        if(removeLayer && !Exists(p,removeLayer,5))removeLayer=0;
+        if(removeLayer && p.object(removeLayer).parent==id){Attempt([&]{doc.RemoveLayer(removeLayer);});removeLayer=0;} // before this frame reads the active layer
         const auto active=pl::activeLayer(p,id);const auto activeKey=active;auto& editor = state->plotEditors[activeKey];
         editor.sampleColor=state->sampleColor;
         if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !state->activate) state->selected = id;
@@ -2009,8 +2014,11 @@ namespace SST::Prototypes::PlotLab
         if (toolbarAction=="legend") editor.legendDialog = true;
         if (toolbarAction=="templates") RunAction("templates");
         ImGui::SameLine();
+        const auto readerOwner=doc.ReaderLayer(id);const bool readerOn=readerOwner && state->views.contains(readerOwner) && state->views.at(readerOwner).reader.enabled;
+        if(readerOn){ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));ImGui::PushStyleColor(ImGuiCol_Border,ImGui::GetStyleColorVec4(ImGuiCol_CheckMark));ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,2);}
         if(ImGui::Button("Reader"))Attempt([&]{RunAction("reader");});
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("Read source points and physical differences. Click or drag near a point; Esc ends the tool.");
+        if(readerOn){ImGui::PopStyleVar();ImGui::PopStyleColor(2);}
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",readerOn?"Data Reader is ON: click or drag anywhere in the plot to read the nearest point. Click again or press Esc to end it.":"Data Reader is off. Click to read source points and physical differences.");
         if(toolbarAction=="layers"){state->status="Choose the active layer, inset frame and shared ranges.";ImGui::OpenPopup("Layers / inset");}
         // Labelled controls use stretch tables, which need a finite width inside auto-sized popups.
         ImGui::SetNextWindowSizeConstraints({540,0},{FLT_MAX,FLT_MAX});
@@ -2028,6 +2036,10 @@ namespace SST::Prototypes::PlotLab
                 doc.Execute(pl::duplicateLayer(p,active,doc.NextName(5,"Inset",id),frame,&state->views));
             });
             if(ImGui::IsItemHovered())ImGui::SetTooltip("Duplicates curve references and the current view; zoom inside the inset independently.");
+            ImGui::SameLine();ImGui::BeginDisabled(p.children(id).size()<2);
+            if(ImGui::Button("Remove layer"))removeLayer=active; // OWN1210-10: applied next frame, before the graph reads its active layer.
+            ImGui::EndDisabled();
+            if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s",p.children(id).size()<2?"A graph keeps at least one layer.":"Remove the active layer and its curves (Undo restores them).");
             auto l=std::get<pl::Layer>(p.object(active).data);bool changed=false;const char* labels[]={"Left (page fraction)","Bottom (page fraction)","Width (page fraction)","Height (page fraction)"};
             for(int k=0;k<4;++k)changed|=sst::ui::widgets::Double(labels[k],&l.frame[k],.01f);
             const auto link=[&](const char* label,pl::Id& source){if(sst::ui::widgets::BeginCombo(label,source?p.object(source).name.c_str():"Independent")){if(ImGui::Selectable("Independent",!source)){source=0;changed=true;}for(auto key:p.children(id))if(key!=active && ImGui::Selectable((p.object(key).name+"###layer"+std::to_string(key)).c_str(),key==source)){source=key;changed=true;}sst::ui::widgets::EndCombo();}};
@@ -2126,10 +2138,14 @@ namespace SST::Prototypes::PlotLab
             ImGui::PushID(static_cast<int>(id));
             const auto available=plot::RenderCurvesColumn(curves.data(),curves.size(),view,indicator,ImGui::GetContentRegionAvail());
             ImGui::PopID();ApplyPlotEdits(id,active);
-            const auto origin=ImGui::GetCursorScreenPos();
+            // OWN1210-4: open strips reserve their band left / below the interactive page, so axis and tick labels never sit under them.
+            // Interactive page only: export and publication output keep their own page size.
+            const auto stripOrigin=ImGui::GetCursorScreenPos();const ImVec2 stripArea=available;
+            const float stripLeft=toolsToolbarOpen?ImGui::GetFrameHeight()*1.3f+16:0,stripBottom=plotToolbarOpen?plotStripHeight+8:0;
+            const ImVec2 origin{stripOrigin.x+stripLeft,stripOrigin.y};
             // OWN-30: the interactive page IS the window area (no aspect-locked letterbox) at a fixed pixels-per-point, so resizing the Curves / Legend column
             // moves exactly that many pixels between column and plot while fonts and margins stay constant. Export keeps the page size in mm.
-            auto paper=plot::InteractivePreview(available);paper.size={std::floor(paper.size.x),std::floor(paper.size.y)}; // whole pixels, like the export page
+            auto paper=plot::InteractivePreview({std::max(1.f,available.x-stripLeft),std::max(1.f,available.y-stripBottom)});paper.size={std::floor(paper.size.x),std::floor(paper.size.y)}; // whole pixels, like the export page
             const auto size=paper.size;
             const std::array<float,2> pagePt{size.x/paper.metrics.pixelsPerPoint,size.y/paper.metrics.pixelsPerPoint};paper.metrics.physicalSizePt=pagePt;
             pl::Id legendTarget=0;bool captureInput=false;
@@ -2213,8 +2229,8 @@ namespace SST::Prototypes::PlotLab
                 }
                 ImGui::PopID();
             }
-            ToolsStrip(id,origin);PlotTypeStrip(id,origin,size);
-            ImGui::SetCursorScreenPos(origin);ImGui::Dummy(size);
+            ToolsStrip(id,stripOrigin);PlotTypeStrip(id,stripOrigin,stripArea);
+            ImGui::SetCursorScreenPos(stripOrigin);ImGui::Dummy(stripArea);
     }
     void WorkspacePanel::ApplyPlotEdits(pl::Id id,pl::Id layer) {
         auto& doc=*state->document;auto& p=*doc.project;const auto viewId=layer;

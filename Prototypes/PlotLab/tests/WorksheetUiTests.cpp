@@ -715,6 +715,7 @@ TEST_F(WorksheetUi, SaveAndReopenRestoreTheTypedGraphViewport) {
 }
 
 TEST_F(WorksheetUi, PhysicalPageAndFontsCalibrateTheInteractiveGraph) {
+    WorkspaceTestAccess::HideOverlayStrips(panel); // OWN1210-4: open strips reserve a band beside the page; these checks calibrate the page itself.
     const auto graph = doc->PlotColumns(sheet,{columns[1]},plot::SeriesKind::LineScatter);
     auto object=doc->project->object(graph); auto& settings=std::get<pl::Graph>(object.data);
     settings.widthMm=300; settings.heightMm=20; settings.fontSizePt=72;
@@ -826,6 +827,7 @@ TEST_F(WorksheetUi, DefaultInsetStaysInsideParentDataFrame) {
 }
 
 TEST_F(WorksheetUi, PublicationLegendReservesTheSamePhysicalPageSpaceInPreviewAndExport) {
+    WorkspaceTestAccess::HideOverlayStrips(panel); // OWN1210-4: open strips reserve a band beside the page; these checks calibrate the page itself.
     const auto graph=doc->PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line);
     auto& p=*doc->project;const auto layer=p.children(graph).front();
     auto object=p.object(layer);std::get<pl::Layer>(object.data).spec.legend.outside=true;p.change("Outside legend",{object}).apply(p);

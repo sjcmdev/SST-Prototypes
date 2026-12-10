@@ -105,7 +105,7 @@ namespace SST::Prototypes::PlotLab
         void GraphContents(pl::Id);
         void GraphLayer(pl::Id,pl::Id,const sst::ui::plot::PreviewMetrics&);
         void ApplyPlotEdits(pl::Id,pl::Id);
-        pl::Id layerPopupGraph=0,errorPopupGraph=0;
+        pl::Id layerPopupGraph=0,errorPopupGraph=0,removeLayer=0;
         void Dialogs();
         void ResetLayout() { SetVisible(true); layoutReady = false; resetLayoutRequested = true; }
         void RegisterCommands(Ref<KeymapResolver> keymap = {});

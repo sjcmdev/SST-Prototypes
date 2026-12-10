@@ -2421,6 +2421,64 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(doc.undo->Undo());IM_CHECK_EQ(pl::graphRange(*doc.project,layer,id).lower,lower);IM_CHECK(doc.undo->Redo());ctx->Yield(4);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-20-range.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
+    // Owner test 2026-12-10 (runs/owntest1210/remarks.md): remark number = test name.
+    add("OWN1210_14_ReaderSnapsToNearestPoint",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        const auto rows=std::get<pl::Worksheet>(p.object(f->sheet).data).rows;
+        FocusGraph(ctx,*f);ctx->ItemClick(Item(ctx,"Reader"));ctx->Yield(4);IM_CHECK(doc.graphViews.at(layer).reader.enabled);
+        const auto depth=doc.undo->GetUndoDepth();
+        auto pixel=ReaderPixel(*f,layer,2,4);pixel.y+=25; // 25 px from the point: the old 10 px pick missed silently.
+        ctx->MouseMoveToPos(pixel);ctx->Yield(2);ctx->MouseClick();ctx->Yield(4);
+        IM_CHECK_EQ(doc.ReaderReadout(layer).first.row,rows[1]);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
+        ctx->ItemClick(Item(ctx,"B##cursor"));ctx->Yield(3);pixel=ReaderPixel(*f,layer,3,6);pixel.x-=30;
+        ctx->MouseMoveToPos(pixel);ctx->Yield(2);ctx->MouseClick();ctx->Yield(4);
+        IM_CHECK_EQ(doc.ReaderReadout(layer).second.row,rows[2]);
+        ObjectCapture(ctx,"OWN1210-14-reader-nearest.png");
+    });
+    add("OWN1210_10_RemoveLayer",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto base=pl::activeLayer(p,f->graph);
+        bool kept=false;try{doc.RemoveLayer(base);}catch(const std::invalid_argument&){kept=true;}IM_CHECK(kept); // the last layer stays
+        const auto overlay=doc.AddLayer(f->graph,"Overlay");ctx->Yield(3);IM_CHECK_EQ(pl::activeLayer(p,f->graph),overlay);
+        IM_CHECK_EQ(std::get<pl::Layer>(p.object(overlay).data).sharedX,base);
+        FocusGraph(ctx,*f);IM_CHECK(doc.commands->Execute(CommandID{"plotlab.ui.layers"}));ctx->Yield(3);
+        const auto button=Item(ctx,"Remove layer");IM_CHECK_NE(button,0u);ctx->ItemClick(button);ctx->Yield(3);
+        IM_CHECK_EQ(p.children(f->graph).size(),1u);IM_CHECK(!p.objects().contains(overlay));IM_CHECK_EQ(pl::activeLayer(p,f->graph),base);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(2);IM_CHECK_EQ(p.children(f->graph).size(),2u);
+        ctx->PopupCloseAll();doc.RemoveLayer(base);ctx->Yield(3);      // links to the removed layer are cut, the survivor is active
+        IM_CHECK_EQ(p.children(f->graph).size(),1u);IM_CHECK_EQ(std::get<pl::Layer>(p.object(overlay).data).sharedX,0u);
+        IM_CHECK(std::get<pl::Layer>(p.object(overlay).data).active);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("OWN1210_12_RangeEdgeWideGrab",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);auto& doc=*f->session->document;auto& w=doc.Workflow();const auto layer=pl::activeLayer(*doc.project,f->graph);
+        WorkspaceTestAccess::AddRange(*f->panel,layer,false);ctx->Yield(6);
+        auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1.5;range.upper=3.5;w.SetRange(layer,range);ctx->Yield(4);
+        if(auto* panel=UiWindow("X range"))ctx->WindowCollapse(panel->ID,true);ctx->Yield(3); // the floating X range panel covers the graph on a 1366x768 test screen
+        auto edge=ReaderPixel(*f,layer,3.5,5);edge.x+=9;              // 9 px off the edge: stock DragLineX grabbed only 4 px (upper edge: the X range panel may float over the left part)
+        ctx->MouseMoveToPos(edge);ctx->Yield(2);ObjectCapture(ctx,"OWN1210-12-range-hover.png");
+        ctx->MouseDown();ctx->MouseMoveToPos({edge.x+12,edge.y});ctx->Yield(2);ctx->MouseMoveToPos({edge.x+60,edge.y});ctx->Yield(2);ctx->MouseUp();ctx->Yield(4);
+        if(auto* panel=UiWindow("X range"))ctx->WindowCollapse(panel->ID,false); // collapse state outlives the test: restore before any check
+        IM_CHECK_GT(pl::graphRange(*doc.project,layer,w.rangeId).upper,3.6);IM_CHECK_EQ(pl::graphRange(*doc.project,layer,w.rangeId).lower,1.5);
+        ObjectCapture(ctx,"OWN1210-12-range-grab.png");
+    });
+    add("OWN1210_11_SymbolsAboveLineInCurveMenu",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph),curve=p.children(layer).front();
+        FocusGraph(ctx,*f);ctx->Yield(4);const auto& editor=f->session->plotEditors.at(layer);IM_CHECK(editor.legendRect.has_value());const auto r=*editor.legendRect;
+        ctx->MouseMoveToPos({(r[0]+r[2])*.5f,(r[1]+r[3])*.5f});ctx->MouseClick(ImGuiMouseButton_Right);ctx->Yield(4);
+        IM_CHECK(!p.series(curve).style.symbolsAboveLine);
+        const auto box=Item(ctx,"###Symbols above line");IM_CHECK_NE(box,0u);ctx->ItemClick(box);ctx->Yield(4);
+        IM_CHECK(p.series(curve).style.symbolsAboveLine);
+        ObjectCapture(ctx,"OWN1210-11-symbols-above-line.png");
+    });
+    add("OWN1210_04_StripsDoNotCoverAxes",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);ctx->Yield(6);
+        const auto* tools=OverlayWindow("##tools-overlay");const auto* types=OverlayWindow("##plot-types-overlay");
+        IM_CHECK(tools!=nullptr);IM_CHECK(types!=nullptr);
+        const ImGuiWindow* page=nullptr;for(auto* window:GImGui->Windows)if(window->Active && (window->Flags&ImGuiWindowFlags_ChildWindow) && std::string_view(window->Name).find("##layer")!=std::string_view::npos && window->RootWindow==tools->RootWindow)page=window;
+        IM_CHECK(page!=nullptr);
+        IM_CHECK_LE(tools->Pos.x+tools->Size.x,page->Pos.x+1);         // the tool strip sits left of the page (tick labels inside the page)
+        IM_CHECK_LE(page->Pos.y+page->Size.y,types->Pos.y+1);          // the plot-type strip sits below the page
+        ObjectCapture(ctx,"OWN1210-04-strip-padding.png");
+    });
     add("GAD-21_AxisFitCapturesSpace",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& w=doc.Workflow();doc.SetValues(f->columns[1],std::vector<double>{100,1000,10000,100000});
         const auto layer=pl::activeLayer(*doc.project,f->graph);auto object=doc.project->object(layer);std::get<pl::Layer>(object.data).spec.y.scale=plot::AxisScale::Log10;doc.Execute(doc.project->change("Log fixture",{object}));
@@ -2762,13 +2820,13 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             IM_CHECK(!name.starts_with("Tools") && name.find("Graphs Toolbar")==std::string_view::npos);
         }
         IM_CHECK_EQ(tools->DockId,0u);IM_CHECK_EQ(types->DockId,0u);IM_CHECK(tools->ParentWindow!=nullptr);
-        // Both strips sit on the page rectangle of the graph, slim: the tools strip is a narrow column, the plot-type strip a bottom row.
-        IM_CHECK_GE(tools->Pos.x,page[0]);IM_CHECK_GE(tools->Pos.y,page[1]);
-        IM_CHECK_LE(tools->Pos.x+tools->Size.x,page[2]);IM_CHECK_LE(tools->Pos.y+tools->Size.y,page[3]);
+        // Both strips are slim: the tools strip a narrow column, the plot-type strip a bottom row.
+        // OWN1210-4 (owner 12-10): they sit in a reserved band left of / below the page, so they never cover axis or tick labels.
+        IM_CHECK_LE(tools->Pos.x+tools->Size.x,page[0]+1.f);IM_CHECK_GE(tools->Pos.y,page[1]);IM_CHECK_LE(tools->Pos.y+tools->Size.y,page[3]);
         IM_CHECK_LT(tools->Size.x,(page[2]-page[0])*.12f);
-        IM_CHECK_GE(types->Pos.y,page[1]);IM_CHECK_LE(types->Pos.y+types->Size.y,page[3]+1.f);IM_CHECK_GT(types->Pos.y,(page[1]+page[3])*.5f);
-        // The page keeps the whole graph area (no column was carved out for the palettes).
-        IM_CHECK_LT(std::abs(page[0]-tools->ParentWindow->InnerRect.Min.x),16.f);
+        IM_CHECK_GE(types->Pos.y,page[3]-1.f);IM_CHECK_LE(types->Pos.x+types->Size.x,page[2]+1.f);
+        // Only the strip band is carved out of the graph area.
+        IM_CHECK_LT(std::abs(page[0]-(tools->Pos.x+tools->Size.x)),20.f);
         // Buttons still run the shared commands; the View menu entry (keyboard reachable) hides and restores the strip.
         ctx->SetRef(tools);ctx->ItemClick(ImHashStr(ICON_FA_LOCATION_CROSSHAIRS,0,ImHashStr("tool_screen",0,tools->ID)));ctx->Yield(3);
         IM_CHECK(doc.graphViews.at(layer).reader.tool==plot::PlotTool::ScreenReader);

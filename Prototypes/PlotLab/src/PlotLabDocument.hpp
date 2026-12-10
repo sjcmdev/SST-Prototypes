@@ -185,6 +185,7 @@ namespace SST::Prototypes::PlotLab
         void Rename(pl::Id, std::string);
         std::vector<pl::Id> RemovalIds(pl::Id) const;
         void Delete(pl::Id);
+        void RemoveLayer(pl::Id layer);
         void DeleteObjects(const std::vector<pl::Id>&);
         void MoveObjects(const std::vector<pl::Id>&, pl::Id folder);
         pl::Id SaveTagView(pl::SavedTagView);
