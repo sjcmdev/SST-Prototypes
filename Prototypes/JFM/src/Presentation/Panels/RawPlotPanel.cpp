@@ -578,6 +578,22 @@ namespace SST::Prototypes::JFM
 		// The old JFM "Raw Plot N Curves" window, now the shared PlotLab curve-family panel.
 		if (!area.curvesWindowVisible)
 			return;
+		const auto *viewport = ImGui::GetMainViewport();
+		ImGui::SetNextWindowPos({viewport->WorkPos.x + viewport->WorkSize.x * .62f, viewport->WorkPos.y + 4 * ImGui::GetFrameHeight()}, ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize({ImGui::GetFontSize() * 30, ImGui::GetFontSize() * 26}, ImGuiCond_FirstUseEver);
+		const std::string title = area.title + " Curves###jfm_raw_plot_curves_" + std::to_string(area.id);
+		if (ImGui::Begin(title.c_str(), &area.curvesWindowVisible))
+		{
+			if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
+				(void)HandleUndoShortcuts();
+			RenderCurvesFamily(area, records, active);
+		}
+		ImGui::End();
+	}
+
+	// The curve-family panel body: the Curves window above and the N sidebar Curves tab (OWN1210-46) show the same panel.
+	void RawPlotPanel::RenderCurvesFamily(PlotArea &area, const std::unordered_map<CharacteristicId, JFMCharacteristicRecord> &records, CharacteristicId active)
+	{
 		const auto selection = m_Store->CaptureProjectState(area.project);
 		std::vector<CurveFamilyView> views;
 		std::vector<std::vector<CharacteristicId>> orders;
@@ -603,14 +619,7 @@ namespace SST::Prototypes::JFM
 		if (m_Settings != nullptr)
 			for (const JFMColorPreset &preset : m_Settings->GetSnapshot().colorPresets)
 				presets.push_back({preset.name, preset.start, preset.end});
-		const auto *viewport = ImGui::GetMainViewport();
-		ImGui::SetNextWindowPos({viewport->WorkPos.x + viewport->WorkSize.x * .62f, viewport->WorkPos.y + 4 * ImGui::GetFrameHeight()}, ImGuiCond_FirstUseEver);
-		ImGui::SetNextWindowSize({ImGui::GetFontSize() * 30, ImGui::GetFontSize() * 26}, ImGuiCond_FirstUseEver);
-		const std::string title = area.title + " Curves###jfm_raw_plot_curves_" + std::to_string(area.id);
-		if (ImGui::Begin(title.c_str(), &area.curvesWindowVisible))
 		{
-			if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
-				(void)HandleUndoShortcuts();
 			const auto result = RenderCurveFamilyPanel(views, area.curvesPanel, presets, &area.showOnlyActive);
 			if (result.hovered)
 				area.hoveredCharacteristicId = *result.hovered;
@@ -634,7 +643,6 @@ namespace SST::Prototypes::JFM
 				PushPlotUndo(std::move(before), result.description);
 			}
 		}
-		ImGui::End();
 	}
 
 	bool RawPlotPanel::RenderRangeDragLines(PlotArea &area, const std::unordered_map<CharacteristicId, JFMCharacteristicRecord> &records)
@@ -921,7 +929,9 @@ namespace SST::Prototypes::JFM
             figureSpec.autoFit = area.autoFit ? sst::ui::plot::AutoFit::Always : sst::ui::plot::AutoFit::Manual;
             area.document->SetSpec(figureSpec);
 			const auto selectionBefore=area.document->editor.selected;
+            area.document->editor.sidebarCurves = [&] { RenderCurvesFamily(area, records, areaActiveId); }; // OWN1210-46 N sidebar Curves tab
             const bool plotFont = BeginPlotDocumentFrame(*area.document);
+            area.document->editor.sidebarCurves = nullptr;
 			if (plotFont && ImPlot::BeginPlot(plotId.c_str(), area.document->preview.size, plotFlags))
 			{
 				ImPlot::SetupAxes("Voltage (V)", "Current (A)");

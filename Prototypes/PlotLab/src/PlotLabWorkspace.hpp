@@ -150,6 +150,7 @@ namespace SST::Prototypes::PlotLab
         void RangeTools(pl::Id layer);
         void AddGadget(pl::Id layer);                          // Gadgets > Fit: a new Fit gadget (ROI + fit) on the layer
         void GadgetsWindow(pl::Id layer);
+        void SidebarGadgets(pl::Id layer);                    // OWN1210-46: N sidebar Gadgets tab (settings; results stay in the Gadgets window)
         void RangeInspector(pl::Id layer,pl::GraphRange range); // settings + result of one range / gadget instance
         pl::Id gadgetShown=0;   // instance the Gadgets window showed last frame
         int gadgetLayout=-1;    // -1 not loaded yet, 0 tab per gadget, 1 tab per type (app preference file)

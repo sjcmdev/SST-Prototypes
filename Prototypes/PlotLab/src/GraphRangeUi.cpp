@@ -242,6 +242,23 @@ void WorkspacePanel::GadgetsWindow(pl::Id layer) {
     ImGui::End();
     if(!open){workflow.rangeLayer=0;workflow.rangeId=0;gadgetShown=0;}
 }
+// OWN1210-46: N sidebar Gadgets tab: the layer's gadgets and the chosen one's settings; results stay in the Gadgets window.
+void WorkspacePanel::SidebarGadgets(pl::Id layer) {
+    auto& doc=*state->document;auto& p=*doc.project;auto& workflow=doc.Workflow();
+    std::vector<pl::GraphRange> fits;for(const auto& r:std::get<pl::Layer>(p.object(layer).data).ranges)if(r.linearFit)fits.push_back(r);
+    if(ImGui::Button("+ Fit"))Attempt([&]{AddGadget(layer);});
+    if(ImGui::IsItemHovered())ImGui::SetTooltip("Add a Fit gadget (its own ROI and fit) on this layer.");
+    if(fits.empty()){ImGui::TextDisabled("No gadgets on this layer yet.");return;}
+    const auto current=std::find_if(fits.begin(),fits.end(),[&](const auto& r){return workflow.rangeLayer==layer && r.id==workflow.rangeId;});
+    if(w::BeginCombo("Gadget",current!=fits.end()?current->name.c_str():"(choose)")) {
+        for(const auto& r:fits){ImGui::PushID(static_cast<int>(r.id));if(ImGui::Selectable(r.name.c_str(),current!=fits.end() && r.id==current->id)){workflow.rangeLayer=layer;workflow.rangeId=r.id;}ImGui::PopID();}
+        w::EndCombo();
+    }
+    if(current==fits.end())return;
+    ImGui::SameLine();if(ImGui::SmallButton("Run"))Attempt([&]{workflow.RunRange(layer,current->id);});
+    plot::CompactStyle compact("Initial guess from range");
+    ImGui::PushID(static_cast<int>(current->id));RangeInspector(layer,*current);ImGui::PopID();
+}
 // The settings and result of one range / gadget instance; shared by the X range window and the Gadgets window.
 void WorkspacePanel::RangeInspector(pl::Id layer,pl::GraphRange range) {
     auto& doc=*state->document;auto& p=*doc.project;auto& workflow=doc.Workflow();

@@ -2702,6 +2702,23 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK_LE(page->Pos.y+page->Size.y,types->Pos.y+1);          // the plot-type strip sits below the page
         ObjectCapture(ctx,"OWN1210-04-strip-padding.png");
     });
+    // Owner 12-10 #46: Blender-like N sidebar: N over the graph toggles it, it overlays the page (no reflow), four category tabs.
+    add("OWN1210_46_NSidebarOverlayTabsAndKey",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(5);
+        auto& view=f->session->views[layer];auto& editor=f->session->plotEditors[layer];
+        view.curvesColumn=false;ctx->Yield(3);
+        IM_CHECK(editor.dataRect.has_value() && editor.legendCanvas.has_value());
+        const auto r=*editor.dataRect;const auto page=*editor.legendCanvas;
+        ctx->MouseMoveToPos({r[0]+(r[2]-r[0])*.25f,(r[1]+r[3])*.5f});ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_N);ctx->Yield(4);IM_CHECK(view.curvesColumn);
+        IM_CHECK(editor.sidebarRect.has_value());
+        IM_CHECK_LT(std::abs((*editor.legendCanvas)[2]-page[2]),1.f);                  // the page keeps its width under the overlay
+        IM_CHECK_LT(std::abs((*editor.sidebarRect)[2]-page[2]),2.f);                   // the sidebar hugs the right edge of the graph area
+        for(std::uint8_t tab=0;tab<4;++tab){view.sidebarTab=tab;ctx->Yield(3);IM_CHECK_EQ(view.sidebarTab,tab);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);}
+        view.sidebarTab=0;ctx->Yield(3);ObjectCapture(ctx,"OWN1210-46-sidebar.png");
+        ctx->KeyPress(ImGuiKey_N);ctx->Yield(4);IM_CHECK(!view.curvesColumn);
+    });
     // Owner 12-10 #29 / #6: drawn objects and texts can be selected, moved, resized and edited with the Pointer.
     add("OWN1210_29_ShapesAndTextEditable",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
@@ -3225,10 +3242,10 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto wide=measure(300),narrow=measure(200),widest=measure(400);
         ObjectCapture(ctx,"OWN-30-margins-after.png");
         const auto width=[](const std::array<float,4>& r){return r[2]-r[0];};
-        // Shrinking the column by 100 px grows the page and the plot by exactly 100 px; growing it by 100 px takes exactly 100 px back.
-        IM_CHECK_LT(std::abs((width(narrow.plot)-width(wide.plot))-100.f),1.5f);
-        IM_CHECK_LT(std::abs((width(widest.plot)-width(wide.plot))+100.f),1.5f);
-        IM_CHECK_LT(std::abs((width(narrow.page)-width(wide.page))-100.f),1.5f);
+        // OWN1210-46: the N sidebar overlays the page, so resizing it moves neither the page nor the plot.
+        IM_CHECK_LT(std::abs(width(narrow.plot)-width(wide.plot)),1.f);
+        IM_CHECK_LT(std::abs(width(widest.plot)-width(wide.plot)),1.f);
+        IM_CHECK_LT(std::abs(width(narrow.page)-width(wide.page)),1.f);
         // Margins stay constant in pixels on all four sides...
         for(const auto& other:{narrow,widest}) {
             IM_CHECK_LT(std::abs((other.plot[0]-other.page[0])-(wide.plot[0]-wide.page[0])),1.f);
