@@ -127,6 +127,23 @@ TEST(ScapsLab,ProjectTitleAndTabHaveNoConflictingIds) {
     workspace->RemoveSettingsHandler();ImPlot::DestroyContext();ImGui::DestroyContext();
 }
 
+TEST(ScapsLab,OWN1210_50SavedProjectBindsLiveWindowSessionAndConvertedSourceUnbinds) {
+    Workflow w(CreateRef<JobSystem>(nullptr,1));w.Current().document=ReadProject(SCAPSLAB_PROJECT);
+    PanelRegistry panels;auto windows=CreateRef<WindowWorkspace>(panels);w.windows=windows;
+    const auto run=[&](const Json& request) {
+        const auto started=w.Dispatch(request);if(!started.at("ok").get<bool>()) return started;
+        while(w.Busy()) {w.OnUpdate(0);std::this_thread::sleep_for(std::chrono::milliseconds(1));} return w.response;
+    };
+    const auto path=std::filesystem::temp_directory_path()/"own1210-50-scapslab.scapslab";
+    ASSERT_TRUE(run({{"operation","project_save"},{"path",path.string()}}).at("ok").get<bool>());
+    EXPECT_EQ(windows->BoundProjectSession(),path);
+    ASSERT_TRUE(run({{"operation","project_load"},{"path",path.string()}}).at("ok").get<bool>());
+    EXPECT_EQ(windows->BoundProjectSession(),path);
+    ASSERT_TRUE(run({{"operation","project_load"},{"path",SCAPSLAB_PROJECT}}).at("ok").get<bool>());
+    if(std::filesystem::path(SCAPSLAB_PROJECT).extension()!=".scapslab")
+        EXPECT_TRUE(windows->BoundProjectSession().empty())<<"A converted source has no project file of its own";
+    auto sidecar=path;sidecar+=L".windows.json";std::filesystem::remove(sidecar);std::filesystem::remove(path);
+}
 TEST(ScapsLab,UiAddsDefectAndMatchesYamlBitwise) {
     ImGui::CreateContext();ImPlot::CreateContext();
     auto &io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize=ImVec2(1200,1000);io.ConfigDebugHighlightIdConflicts=true;

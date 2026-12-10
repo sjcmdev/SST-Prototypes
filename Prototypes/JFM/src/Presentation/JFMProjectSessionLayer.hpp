@@ -7,6 +7,7 @@
 #include "Presentation/Panels/WindowWorkspace.hpp"
 #include <map>
 #include <optional>
+#include <set>
 
 namespace SST::Prototypes::JFM {
     class JFMProjectSessionLayer final : public Layer, public EventReceiver {
@@ -17,11 +18,13 @@ namespace SST::Prototypes::JFM {
         ProjectHandle openingProject = InvalidProjectHandle;
         bool waitingForData = false;
         bool waitingForPlot = false;
+        std::set<ProjectHandle> sessionProjects; // projects whose .windows.json this layer loaded or wrote
         void Saved(const Path& path, ProjectHandle project) {
             const auto item = saving.find(path.Utf8());
             if (item == saving.end()) return;
             const auto result = windows->SaveProjectSession(path.Native(), item->second);
             saving.erase(item);
+            if (result) sessionProjects.insert(project == InvalidProjectHandle ? store->GetActiveProjectHandle() : project);
             if (!result) {
                 if (project == InvalidProjectHandle) project = store->GetActiveProjectHandle();
                 store->MarkProjectUnsaved(project);
@@ -46,9 +49,20 @@ namespace SST::Prototypes::JFM {
             AddSubscription(bus->Subscribe<PlotRequested>([this](const auto& e) { if (e.project == openingProject) waitingForPlot = false; }));
         }
         void OnImGuiRender() override {
+            BindActiveSession();
             if (!opening || waitingForData || waitingForPlot || store->GetActiveProjectHandle() != openingProject) return;
             const auto result = windows->LoadProjectSession(opening->Native()); opening.reset();
             if (!result) store->SetStatusMessage(result.Error().userMessage + ": " + result.Error().technicalDetails);
+            else sessionProjects.insert(openingProject);
+        }
+        // OWN1210_50: window moves reach the active project's .windows.json live; a new, transient or other project
+        // unbinds it, so no layout is ever written into a project that is not on screen.
+        void BindActiveSession() {
+            std::filesystem::path bound;
+            const auto active = store->GetActiveProjectHandle();
+            if (!opening && sessionProjects.contains(active))
+                if (const auto path = store->GetProjectPath(active)) bound = path->Native();
+            if (windows->BoundProjectSession() != bound) windows->BindProjectSession(bound);
         }
     };
 }

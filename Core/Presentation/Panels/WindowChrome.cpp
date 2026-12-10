@@ -778,9 +778,16 @@ namespace SST
         m_LayoutHook=ImGui::AddContextHook(GImGui,&hook);
         // Core Input owns window switching; avoid a second ImGui Ctrl+Tab handler.
         GImGui->ConfigNavWindowingKeyNext = GImGui->ConfigNavWindowingKeyPrev = 0;
-        // A startup layout may have arrived before app windows were registered.
+        // A startup layout may have arrived before this handler existed: apply only its [SSTWindows] entry. Reloading the whole ini
+        // here (first EditorLayer frame) ran Docking's ReadInit, which clears every dock node after DockSpaceOverViewport had
+        // already bound the dockspace this frame: every app restarted with a collapsed dock tree (OWN1210_50).
         const std::string ini = GImGui->SettingsIniData.c_str();
-        if (!ini.empty()) ImGui::LoadIniSettingsFromMemory(ini.c_str());
+        if (const auto section = ini.find("[SSTWindows][Workspace]"); section != std::string::npos)
+            if (const auto data = ini.find("Data=", section); data != std::string::npos) {
+                const auto end = ini.find_first_of("\r\n", data);
+                m_PendingSettings = ini.substr(data + 5, end == std::string::npos ? std::string::npos : end - data - 5);
+                if (auto *installed = ImGui::FindSettingsHandler("SSTWindows")) installed->ApplyAllFn(GImGui, installed);
+            }
     }
     void WindowWorkspace::RestoreDefaultLayoutIfNeeded(std::string_view typePrefix)
     {
