@@ -2485,6 +2485,19 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(text.find("Accept destination: new column beside the source")!=std::string::npos);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-33-smoothing-labels.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
+    add("GAD-35_CurveToolsCrossingsAreaTangent",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& w=doc.Workflow();
+        doc.SetValues(f->columns[0],std::vector<double>{1,2,3,4});doc.SetValues(f->columns[1],std::vector<double>{1,4,9,16});
+        const auto flat=doc.AddColumn(f->sheet);doc.SetValues(flat,std::vector<double>{2.5,2.5,2.5,2.5});doc.AddSeries(f->graph,f->sheet,f->columns[0],flat);
+        FocusGraph(ctx,*f);const auto layer=pl::activeLayer(*doc.project,f->graph);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);
+        ctx->ItemClick(Item(ctx,"All curves"));ctx->Yield(3);auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;w.SetRange(layer,range);ctx->Yield(3);
+        ctx->ItemOpen(Item(ctx,"Curve tools"));ctx->Yield(3);
+        const auto text=UiText(ctx);
+        IM_CHECK(text.find("Intersections: 1")!=std::string::npos);
+        IM_CHECK(text.find("x = 1.5, y = 2.5")!=std::string::npos);
+        IM_CHECK(text.find("Area A-B: signed 14, absolute 14.75")!=std::string::npos);
+        ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-35-curve-tools.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
     add("GAD-34_NoFitYetAndFailedCaption",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& w=doc.Workflow();
         pl::AnalysisRecipe recipe;recipe.id="GAD-34";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.autoPreview=false;

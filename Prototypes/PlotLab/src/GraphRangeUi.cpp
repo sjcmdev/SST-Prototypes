@@ -4,11 +4,61 @@
 #include <sst/ui/Plot/ImPlotRenderer.hpp>
 #include <sst/ui/Plot/UiStyle.hpp>
 #include <sst/ui/Widgets/LabelledControls.hpp>
+#include <sst/plotlab/CurveTools.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <limits>
+#include <span>
+#include <string>
+#include <vector>
 
 namespace SST::Prototypes::PlotLab {
 namespace w=sst::ui::widgets;
+namespace {
+// Rows of the range's branch (zero-based inclusive, zero end = all); both curves share the same row window.
+std::span<const double> RangeRows(const double* data,std::size_t count,const pl::GraphRange& range) {
+    if(!data || !count)return {};
+    const auto first=std::min(range.rowFrom,count);
+    const auto last=range.rowTo?std::min(range.rowTo+1,count):count;
+    return last>first?std::span<const double>(data+first,last-first):std::span<const double>{};
+}
+// Pure engine calls on the raw source samples (plot offsets ignored, like the range fit).
+CurveToolResults ComputeCurveTools(pl::Project& p,const pl::GraphRange& range,double tangentAt,double halfWidth) {
+    CurveToolResults out;
+    if(range.curves.size()>=2) {
+        const auto a=p.series(range.curves[0]),b=p.series(range.curves[1]);
+        const auto ax=RangeRows(a.data.x,a.data.count,range),ay=RangeRows(a.data.y,a.data.count,range);
+        const auto bx=RangeRows(b.data.x,b.data.count,range),by=RangeRows(b.data.y,b.data.count,range);
+        out.crossings=pl::curveIntersections(ax,ay,bx,by,range.lower,range.upper);
+        out.area=pl::curveAreaBetween(ax,ay,bx,by,range.lower,range.upper);
+    }
+    if(!range.curves.empty()) {
+        const auto a=p.series(range.curves.front());
+        out.tangent=pl::curveTangentAt(RangeRows(a.data.x,a.data.count,range),RangeRows(a.data.y,a.data.count,range),tangentAt,halfWidth);
+    }
+    return out;
+}
+// Result cache per range: recomputed only when curves, branch rows, ROI, tangent inputs or the project revision change.
+// ponytail: the project revision bumps on any edit, so one edit recomputes once; per-series revisions would avoid that.
+const CurveToolResults& CachedCurveTools(pl::Project& p,const pl::GraphRange& range,CurveToolView& view) {
+    CurveToolView::Key key{range.curves,range.rowFrom,range.rowTo,range.lower,range.upper,view.tangentAt,view.halfWidth,p.revision()};
+    if(!view.key || !(*view.key==key)) {
+        view.results=ComputeCurveTools(p,range,view.tangentAt,view.halfWidth);
+        view.key=std::move(key);
+    }
+    return view.results;
+}
+// Finite X span of the first curve's branch; nullopt when it has no finite samples.
+std::optional<std::pair<double,double>> CurveXSpan(pl::Project& p,const pl::GraphRange& range) {
+    if(range.curves.empty())return std::nullopt;
+    const auto a=p.series(range.curves.front());
+    double lo=std::numeric_limits<double>::infinity(),hi=-lo;
+    for(double x:RangeRows(a.data.x,a.data.count,range))if(std::isfinite(x)){lo=std::min(lo,x);hi=std::max(hi,x);}
+    if(!(lo<=hi))return std::nullopt;
+    return std::pair{lo,hi};
+}
+}
 void WorkspacePanel::AddRange(pl::Id layer,bool quickFit) {
     auto& doc=*state->document;auto& p=*doc.project;pl::GraphRange r;r.id=p.reserveId();
     const auto& existing=std::get<pl::Layer>(p.object(layer).data).ranges;
@@ -100,6 +150,37 @@ void WorkspacePanel::RangeTools(pl::Id layer) {
             }
             ImGui::TextWrapped(settings.combinedReport?"Save result: one worksheet, one row per chosen curve, parameters +/- errors with units.":"Legacy output: separate result workbooks per curve.");
         }
+        if(ImGui::CollapsingHeader("Curve tools")) {
+            auto& tools=curveTools[range.id];
+            if(!tools.tangentDefaulted) {
+                // First use: X = 0 outside the data would give an undefined tangent, so start at the data middle.
+                tools.tangentDefaulted=true;
+                if(const auto span=CurveXSpan(p,range); span && !(span->first<=0 && 0<=span->second))tools.tangentAt=(span->first+span->second)*.5;
+            }
+            const auto& tangentUnit=std::get<pl::Layer>(p.object(layer).data).spec.x.unit;
+            if(range.curves.empty())ImGui::TextWrapped("Choose curves: the first two give intersections and area, the first gives the tangent.");
+            w::Double(("At X ["+tangentUnit+"]").c_str(),&tools.tangentAt,.01f,"%.6g","Tangent point in source X units (view only, does not change the fit).");
+            w::Double(("Window half-width ["+tangentUnit+"]").c_str(),&tools.halfWidth,.01f,"%.6g","Samples within this distance of the tangent point form the local least-squares line.");
+            tools.halfWidth=std::max(0.,tools.halfWidth);
+            const auto& results=CachedCurveTools(p,range,tools);
+            std::string copy;char buffer[160];
+            if(range.curves.size()>=2) {
+                std::snprintf(buffer,sizeof buffer,"Intersections: %zu",results.crossings.size());ImGui::TextUnformatted(buffer);copy+=buffer;copy+='\n';
+                for(std::size_t i=0;i<results.crossings.size();++i) {
+                    std::snprintf(buffer,sizeof buffer,"x = %.6g, y = %.6g",results.crossings[i].x,results.crossings[i].y);
+                    copy+=buffer;copy+='\n';if(i<20){ImGui::Text("  %s",buffer);}else if(i==20)ImGui::TextUnformatted("  ...");
+                }
+                if(results.area.defined)std::snprintf(buffer,sizeof buffer,"Area A-B: signed %.6g, absolute %.6g",results.area.signedArea,results.area.absoluteArea);
+                else std::snprintf(buffer,sizeof buffer,"Area: undefined, no common samples in the range");
+                ImGui::TextUnformatted(buffer);copy+=buffer;copy+='\n';
+            }
+            if(!range.curves.empty()) {
+                if(results.tangent.defined)std::snprintf(buffer,sizeof buffer,"Tangent slope %.6g at x = %.6g (y = %.6g, %zu points)",results.tangent.slope,results.tangent.x0,results.tangent.y0,results.tangent.points);
+                else std::snprintf(buffer,sizeof buffer,"Tangent: undefined, needs two distinct X samples in the window");
+                ImGui::TextWrapped("%s",buffer);copy+=buffer;copy+='\n';
+            }
+            if(ImGui::SmallButton("Copy results"))ImGui::SetClipboardText(copy.c_str());
+        }
         if(changed || controlEnded)Attempt([&]{workflow.SetRange(layer,range,editing || controlEnded?gesture.controlToken:0,!editing);gesture.pending=true;});
         if(!workflow.rangeSaving && range.linearFit && !range.curves.empty() && (workflow.rangeAnalysis.Status().stage==AnalysisStage::Stale || gesture.pending && (!editing || ImGui::GetTime()-gesture.submitted>.06))) {
             gesture.pending=false;gesture.submitted=ImGui::GetTime();Attempt([&]{workflow.RunRange(layer,range.id);});
@@ -134,6 +215,21 @@ void WorkspacePanel::RangeOverlay(pl::Id layer,const plot::PreviewMetrics& metri
             if(gesture.pending && (moved.ended || ImGui::GetTime()-gesture.submitted>.06) && range.linearFit && !range.curves.empty()) {
                 gesture.pending=false;gesture.submitted=ImGui::GetTime();Attempt([&]{workflow.RunRange(layer,range.id);});
             }
+        }
+        if(!range.curves.empty()) {
+            auto& tools=curveTools[range.id];
+            const auto& results=CachedCurveTools(p,range,tools);
+            ImPlot::PushPlotClipRect();auto* draw=ImPlot::GetPlotDrawList();
+            if(results.tangent.defined) {
+                const auto& t=results.tangent;
+                draw->AddLine(ImPlot::PlotToPixels(t.xFrom,t.intercept+t.slope*t.xFrom),ImPlot::PlotToPixels(t.xTo,t.intercept+t.slope*t.xTo),IM_COL32(40,160,60,255),2);
+                draw->AddCircleFilled(ImPlot::PlotToPixels(t.x0,t.y0),4,IM_COL32(40,160,60,255));
+            }
+            for(const auto& c:results.crossings) {
+                const auto px=ImPlot::PlotToPixels(c.x,c.y);
+                draw->AddCircleFilled(px,5,IM_COL32(230,40,40,255));draw->AddCircle(px,7,IM_COL32(255,255,255,255),0,1.5f);
+            }
+            ImPlot::PopPlotClipRect();
         }
         if(workflow.rangeLayer!=layer || workflow.rangeId!=range.id || !range.linearFit || !workflow.rangePreview)continue;
         const auto stage=workflow.rangeAnalysis.Status().stage;
