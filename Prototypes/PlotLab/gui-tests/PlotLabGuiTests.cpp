@@ -1907,6 +1907,62 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(doc.undo->Undo());ctx->Yield(2);IM_CHECK(legend()==before);
         FocusGraph(ctx,*f);ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(2);IM_CHECK(!editor.legendSelected);
     });
+    // Owner 12-10 remark 23: the legend mini toolbar has its own close button.
+    add("OWN1210_23_LegendToolbarClose",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);ctx->Yield(3);
+        auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph);
+        auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.legendRect.has_value());
+        const auto r=*editor.legendRect;ctx->MouseMoveToPos({r[0]+2,r[1]+2});ctx->MouseClick();ctx->Yield(3);IM_CHECK(editor.legendSelected);
+        auto* toolbar=UiWindow("Legend toolbar###");IM_CHECK(toolbar!=nullptr);ctx->SetRef(toolbar);
+        const auto depth=doc.undo->GetUndoDepth();
+        ctx->ItemClick("X##close-legend-toolbar");ctx->Yield(3);
+        IM_CHECK(!editor.legendSelected);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
+        IM_CHECK(UiWindow("Legend toolbar###")==nullptr || !UiWindow("Legend toolbar###")->Active);
+    });
+    // Owner 12-10 remark 13: the Plot Details preview is the graph window's own picture scaled down (same metrics and aspect), not the export page.
+    add("OWN1210_13_DetailsPreviewLikeGraph",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);ctx->Yield(3);ctx->MenuClick("//##MainMenuBar/Graph/Plot Details...");ctx->Yield(4);
+        const auto layer=pl::activeLayer(*f->session->document->project,f->graph);auto& editor=f->session->plotEditors[layer];
+        IM_CHECK(editor.details);IM_CHECK_GT(editor.graphSize.x,100.f);IM_CHECK_GT(editor.graphSize.y,100.f);
+        const ImPlotPlot* preview=nullptr;
+        for(const auto* window:GImGui->Windows)if(window->Active && std::string_view(window->Name).find("##details-properties")!=std::string_view::npos)
+            preview=ImPlot::GetCurrentContext()->Plots.GetByKey(ImHashStr("##details-preview",0,window->ID));
+        IM_CHECK(preview!=nullptr);IM_CHECK_GT(preview->Items.GetItemCount(),0);
+        const float graphAspect=editor.graphSize.x/editor.graphSize.y,previewAspect=preview->FrameRect.GetWidth()/preview->FrameRect.GetHeight();
+        IM_CHECK_LT(std::abs(previewAspect/graphAspect-1.f),.03f);
+        const float s=preview->FrameRect.GetWidth()/editor.graphSize.x;IM_CHECK_GT(s,0.f);IM_CHECK_LE(s,1.01f); // same picture, scaled down
+        ImGuiCaptureImageBuf captured;ctx->CaptureReset();ctx->CaptureArgs->InOutputImageBuf=&captured;
+        IM_CHECK(ctx->CaptureScreenshot());ctx->CaptureArgs->InOutputImageBuf=nullptr;IM_CHECK(captured.SaveFile("OWN1210_13-details-preview.png"));
+        ctx->SetRef(UiWindow("Plot Details"));ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);
+    });
+    // Owner 12-10 remark 22: Origin-like Group tab (Edit mode + Increment table), lists never start black, preview shows the grouped result.
+    add("OWN1210_22_GroupTabOriginTable",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph),a=doc.project->children(layer).front();
+        const auto b=doc.AddSeries(f->graph,f->sheet,f->columns[0],f->columns[1]);
+        plot::PlotEdit group;group.kind=plot::PlotEditKind::Group;group.text="G";group.series={std::to_string(a),std::to_string(b)};
+        IM_CHECK(ExecutePlotEdit(*doc.commands,doc.project,layer,group));
+        FocusGraph(ctx,*f);ctx->Yield(4);
+        ctx->ItemDoubleClick(ObjectItem(layer,0,"##group","G"));ctx->Yield(5);
+        auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.details);IM_CHECK_EQ(editor.objectGroup,std::string("G"));
+        ctx->SetRef(UiWindow("Plot Details"));ctx->ItemClick(Item(ctx,"Group"));ctx->Yield(3);
+        IM_CHECK_NE(Item(ctx,"##increment-color"),0u);IM_CHECK_NE(Item(ctx,"##increment-symbol"),0u);IM_CHECK_NE(Item(ctx,"##increment-line"),0u);
+        const auto rules=[&]{const auto& l=std::get<pl::Layer>(doc.project->object(layer).data);const auto r=l.groupRules.find("G");return r==l.groupRules.end()?pl::GroupRules{}:r->second;};
+        Choose(ctx,Item(ctx,"##increment-symbol"),"By One");ctx->Yield(4);
+        IM_CHECK(!rules().symbols.empty());IM_CHECK(doc.project->series(a).style.marker!=doc.project->series(b).style.marker);
+        Choose(ctx,Item(ctx,"##increment-color"),"None");ctx->Yield(4);
+        IM_CHECK_EQ(rules().colors.size(),1u);const auto c=rules().colors.front();IM_CHECK_GT(c[0]+c[1]+c[2],.05f);
+        IM_CHECK(doc.project->series(a).style.color==doc.project->series(b).style.color);
+        Choose(ctx,Item(ctx,"##increment-color"),"By One");ctx->Yield(4);
+        IM_CHECK(rules().colors.empty());IM_CHECK(doc.project->series(a).style.color!=doc.project->series(b).style.color);
+        const auto entries=editor.previewSeries();IM_CHECK_EQ(entries.size(),2u);IM_CHECK(entries[0].style.marker!=entries[1].style.marker);
+        const ImPlotPlot* preview=nullptr;
+        for(const auto* window:GImGui->Windows)if(window->Active && std::string_view(window->Name).find("##details-properties")!=std::string_view::npos)
+            preview=ImPlot::GetCurrentContext()->Plots.GetByKey(ImHashStr("##details-preview",0,window->ID));
+        IM_CHECK(preview!=nullptr);IM_CHECK_GE(preview->Items.GetItemCount(),2);
+        ImGuiCaptureImageBuf captured;ctx->CaptureReset();ctx->CaptureArgs->InOutputImageBuf=&captured;
+        IM_CHECK(ctx->CaptureScreenshot());ctx->CaptureArgs->InOutputImageBuf=nullptr;IM_CHECK(captured.SaveFile("OWN1210_22-group-tab.png"));
+        ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);
+    });
     add("PL_28_LegendContext_Axes_Bottom",true,[f](ImGuiTestContext* ctx) {
         FocusGraph(ctx,*f);ctx->Yield(3);
         const auto layer=pl::activeLayer(*f->session->document->project,f->graph);
