@@ -107,7 +107,10 @@ namespace SST::Prototypes::PlotLab
         void GraphContents(pl::Id);
         void GraphLayer(pl::Id,pl::Id,const sst::ui::plot::PreviewMetrics&);
         void ApplyPlotEdits(pl::Id,pl::Id);
-        pl::Id layerPopupGraph=0,errorPopupGraph=0,removeLayer=0;
+        pl::Id layerPopupGraph=0,errorPopupGraph=0,mergePopupGraph=0,removeLayer=0;
+        // OWN1210-47: one ImPlot view gesture (wheel zoom, drag pan, box zoom, double-click fit) = one undoable Rescale step. View state only.
+        struct ViewGesture { std::optional<sst::ui::plot::Bounds> stable, before; double last = 0; bool active = false; };
+        std::map<pl::Id,ViewGesture> viewGestures;
         std::optional<plot::Annotation> shapeClipboard; // OWN1210-44: Ctrl+C of a graph object (text, line, arrow, box); Ctrl+V pastes into any graph.
         void Dialogs();
         void ResetLayout() { SetVisible(true); layoutReady = false; resetLayoutRequested = true; }

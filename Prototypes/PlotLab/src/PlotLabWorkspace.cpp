@@ -85,7 +85,7 @@ namespace SST::Prototypes::PlotLab
             {"python_console", "Python Console", "View"}, {"python_script", "Python Script", "View"}, {"python_history", "History as Python", "View"},
             {"add_layer", "Add Layer", "Graph"}, {"map", "Heatmap / 3D gallery...", "Plot"}, {"templates", "Graph templates / batch...", "Graph"},
             {"map_settings", "Map / contour settings...", "Graph"}, {"delete_graph", "Delete Graph...", "Graph"},
-            {"layers", "Layers / inset...", "Graph"}, {"uncertainty", "Series / errors...", "Graph"},
+            {"layers", "Layers / inset...", "Graph"}, {"add_inset", "Add Inset Graph", "Graph"}, {"merge_graph", "Merge Graph...", "Graph"}, {"uncertainty", "Series / errors...", "Graph"},
             {"reader", "Data Reader", "Graph", "Ctrl+Shift+D"}, {"reader_end", "Pointer / End Data Reader", "Graph", "Esc"}, {"add_range", "Region selector (X range)", "Graph"}, {"gadget_fit", "Fit", "Analysis/Gadgets"},
             {"analysis", "Fit model / scientific analysis...", "Analysis"},
             {"global_fit", "Global fit (shared / local)...", "Analysis"},
@@ -161,6 +161,15 @@ namespace SST::Prototypes::PlotLab
                 sst::ui::widgets::EndCombo();
             }
             return changed;
+        }
+        // Origin inset position: top-right corner inside the active layer's data frame, at most 40 % of it.
+        std::array<double,4> InsetFrame(const pl::Project& p,pl::Id graph) {
+            const auto active=pl::activeLayer(p,graph);const auto& parent=std::get<pl::Layer>(p.object(active).data);
+            auto data=plot::PlotFrame(parent.spec.legend);const auto plots=p.children(active);
+            if(parent.spec.colorScale && std::any_of(plots.begin(),plots.end(),[&](auto key){const auto kind=p.series(key).kind;return plot::IsGrid(kind) || plot::Is3D(kind);}))data[2]=std::min(data[2],.66f);
+            const double width=std::min(.4,double(data[2])*.9),height=std::min(.4,double(data[3])*.9);
+            const auto& f=parent.frame;
+            return {f[0]+f[2]*(data[0]+data[2]-width-.02),f[1]+f[3]*(data[1]+data[3]-height-.02),f[2]*width,f[3]*height};
         }
     } // namespace
     bool Session::Save(bool saveAs)
@@ -630,7 +639,7 @@ namespace SST::Prototypes::PlotLab
         if(action=="enter_subproject")return Exists(p,state->selected,0);
         if(action=="leave_subproject")return pl::enteredFolder(p)!=p.root();
         for(const auto& type:plot::PlotTypeCommands)if(action==type.action)return PlotTypeDisabledReason(type.kind)==nullptr;
-        if(action=="add_layer")return Exists(p,state->selected,4) && !std::get<pl::Graph>(p.object(state->selected).data).layoutLocked;
+        if(action=="add_layer" || action=="add_inset" || action=="merge_graph")return Exists(p,state->selected,4) && !std::get<pl::Graph>(p.object(state->selected).data).layoutLocked;
         if (action == "undo") return state->document->undo->GetUndoDepth() > 0;
         if (action == "redo") return state->document->undo->GetRedoDepth() > 0;
         if (action == "analysis" || action == "global_fit" || action == "extrapolate" || action == "multi_peak") return CurrentSheet()!=0 || (Exists(p,state->selected,4) && !p.children(pl::activeLayer(p,state->selected)).empty());
@@ -712,6 +721,15 @@ namespace SST::Prototypes::PlotLab
             if(ImGui::Button(ICON_FA_LAYER_GROUP "##add-layer"))Attempt([&]{RunAction("add_layer");});
             ImGui::EndDisabled();
             if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s",enabled?"Add Layer (Right Y, linked X)":"Add Layer - activate an unlocked graph first.");
+            // OWN1210-49: insert a graph into a graph (Origin Add Inset Graph / Merge Graph).
+            ImGui::SameLine();ImGui::BeginDisabled(!enabled);
+            if(ImGui::Button(ICON_FA_WINDOW_RESTORE "##add-inset"))Attempt([&]{RunAction("add_inset");});
+            ImGui::EndDisabled();
+            if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s",enabled?"Add Inset Graph (empty layer, top right; drop columns into it)":"Add Inset Graph - activate an unlocked graph first.");
+            ImGui::SameLine();ImGui::BeginDisabled(!enabled);
+            if(ImGui::Button(ICON_FA_FILE_IMPORT "##merge-graph"))Attempt([&]{RunAction("merge_graph");});
+            ImGui::EndDisabled();
+            if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s",enabled?"Merge Graph: insert another graph of the project into this one as an inset":"Merge Graph - activate an unlocked graph first.");
             ImGui::SameLine();const bool maps=ActionEnabled("map");ImGui::BeginDisabled(!maps);
             if(ImGui::Button(ICON_FA_CUBE "##gallery"))Attempt([&]{RunAction("map");});ImGui::EndDisabled();
             if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s",maps?"Heatmap / 3D gallery":"Heatmap / 3D gallery - activate a worksheet to select measured X, Y and Z columns.");
@@ -971,6 +989,8 @@ namespace SST::Prototypes::PlotLab
         else if(action=="add_range") {const auto layer=pl::activeLayer(p,graph);AddRange(layer,false);}
         else if(action=="gadget_fit") {const auto layer=pl::activeLayer(p,graph);AddGadget(layer);}
         else if(action=="add_layer")doc.AddLayer(graph,doc.NextName(5,"Layer",graph),&state->views);
+        else if(action=="add_inset") {pl::Layer inset;inset.active=true;inset.frame=InsetFrame(p,graph);inset.spec.autoFit=plot::AutoFit::Once;doc.Execute(pl::createLayer(p,graph,doc.NextName(5,"Inset",graph),std::move(inset)));}
+        else if(action=="merge_graph")mergePopupGraph=graph;
         else if(action=="copy_page") { OpenGraphExport(WorkspaceExportSource(state,graph),true); }
         else if (action == "new") state->File(FileAction::New);
         else if (action == "open") state->File(FileAction::Open, path);
@@ -2034,6 +2054,17 @@ namespace SST::Prototypes::PlotLab
         const auto plotsInLayer = p.children(active);
         if(layerPopupGraph==id){ImGui::OpenPopup("Layers / inset");layerPopupGraph=0;}
         if(errorPopupGraph==id){ImGui::OpenPopup("Series / errors");errorPopupGraph=0;}
+        if(mergePopupGraph==id){ImGui::OpenPopup("Merge Graph");mergePopupGraph=0;}
+        if(ImGui::BeginPopup("Merge Graph")) {
+            ImGui::TextUnformatted("Insert a copy of another graph into this one (inset, top right).");
+            bool any=false;pl::Id chosen=0;
+            for(const auto& [key,object]:p.objects())if(object->data.index()==4 && key!=id) {
+                any=true;if(ImGui::Selectable((object->name+"###merge"+std::to_string(key)).c_str()))chosen=key;
+            }
+            if(!any)ImGui::TextDisabled("The project has no other graph.");
+            if(chosen)Attempt([&]{doc.Execute(pl::insertGraph(p,id,chosen,InsetFrame(p,id)));ImGui::CloseCurrentPopup();});
+            ImGui::EndPopup();
+        }
         editor.axisLayers.clear();
         for (auto layer : p.children(id)) editor.axisLayers.emplace_back(layer, p.object(layer).name);
         if(!editor.layer)editor.layer = active;
@@ -2077,15 +2108,12 @@ namespace SST::Prototypes::PlotLab
             for(auto key:p.children(active)){ImGui::PushID(static_cast<int>(key));auto e=p.series(key);const auto c=e.style.color[3]<0?plot::ScientificColor(static_cast<std::size_t>(key)):e.style.color;ImGui::ColorButton("##style",{c[0],c[1],c[2],c[3]},ImGuiColorEditFlags_NoTooltip,{18,18});if(ImGui::IsItemHovered())ImGui::SetTooltip("Group: %s; %s; %s",e.group.c_str(),plot::SeriesNames[static_cast<int>(e.kind)],e.independentStyle?"own style":"group style");ImGui::SameLine();if(ImGui::Selectable(p.object(key).name.c_str(),std::find(editor.selected.begin(),editor.selected.end(),std::to_string(key))!=editor.selected.end()))editor.Select(std::to_string(key),ImGui::GetIO().KeyCtrl);ImGui::PopID();}
             if(ImGui::Button("Add layer"))Attempt([&]{doc.AddLayer(id,doc.NextName(5,"Layer",id),&state->views);});
             ImGui::SameLine();if(ImGui::Button("Create inset"))Attempt([&]{
-                const auto& parent=std::get<pl::Layer>(p.object(active).data);
-                auto data=plot::PlotFrame(parent.spec.legend);
-                if(parent.spec.colorScale && std::any_of(plotsInLayer.begin(),plotsInLayer.end(),[&](auto key){const auto kind=p.series(key).kind;return plot::IsGrid(kind) || plot::Is3D(kind);}))data[2]=std::min(data[2],.66f);
-                const double width=std::min(.4,double(data[2])*.9),height=std::min(.4,double(data[3])*.9);
-                const auto& f=parent.frame;
-                const std::array<double,4> frame={f[0]+f[2]*(data[0]+data[2]-width-.02),f[1]+f[3]*(data[1]+data[3]-height-.02),f[2]*width,f[3]*height};
-                doc.Execute(pl::duplicateLayer(p,active,doc.NextName(5,"Inset",id),frame,&state->views));
+                doc.Execute(pl::duplicateLayer(p,active,doc.NextName(5,"Inset",id),InsetFrame(p,id),&state->views));
             });
-            if(ImGui::IsItemHovered())ImGui::SetTooltip("Duplicates curve references and the current view; zoom inside the inset independently.");
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("Inset with data: duplicates curve references and the current view; zoom inside the inset independently.");
+            ImGui::SameLine();if(ImGui::Button("Empty inset"))Attempt([&]{RunAction("add_inset");});
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("Add Inset Graph: an empty layer in the top-right corner; drop columns or Merge Graph into it.");
+            ImGui::SameLine();if(ImGui::Button("Merge graph..."))mergePopupGraph=id;
             ImGui::SameLine();ImGui::BeginDisabled(p.children(id).size()<2);
             if(ImGui::Button("Remove layer"))removeLayer=active; // OWN1210-10: applied next frame, before the graph reads its active layer.
             ImGui::EndDisabled();
@@ -2292,6 +2320,8 @@ namespace SST::Prototypes::PlotLab
             auto pending = std::move(editor.pending); editor.pending.clear();
             for (const auto& edit : pending) Attempt([&] {
                 auto saved = p.object(layer); std::get<pl::Layer>(saved.data).view = view;
+                // OWN1210-47: without the axis snapshot, Undo of a zoom re-applies the stored viewport instead of keeping ImPlot's limits.
+                if(edit.kind==plot::PlotEditKind::Rescale)std::get<pl::Layer>(saved.data).view.axisState.reset();
                 p.change("Graph viewport", {std::move(saved)}).apply(p);
                 doc.EditPlot(edit.sourceLayer?edit.sourceLayer:layer,edit,[owner=WeakRef<Session>(state),project=WeakRef<pl::Project>(doc.project),layer,target=edit.targetLayer,series=edit.series,moving=edit.kind==plot::PlotEditKind::Place || edit.kind==plot::PlotEditKind::Transfer] {
                     if(auto session=owner.lock();session && session->document->project==project.lock()) {
@@ -2528,6 +2558,21 @@ namespace SST::Prototypes::PlotLab
                 ImGui::EndPopup();
             }
             editor.pointPickFilter={};
+            if(auto* rendered=ImPlot::GetPlot("##graph")) {
+                auto& gesture=viewGestures[layer];const auto& io=ImGui::GetIO();
+                const bool input=rendered->FrameRect.Contains(io.MousePos) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
+                    && (io.MouseWheel!=0 || io.MouseWheelH!=0 || ImGui::IsAnyMouseDown());
+                if(input){if(!gesture.active)gesture.before=gesture.stable;gesture.active=true;gesture.last=ImGui::GetTime();}
+                else if(gesture.active && !ImGui::IsAnyMouseDown() && ImGui::GetTime()-gesture.last>.4) {
+                    gesture.active=false; // ponytail: 0.4 s idle closes a wheel burst; slower scrolling makes several undo steps.
+                    if(editor.tool==plot::PlotTool::Pointer && editor.pending.empty() && gesture.before && view.viewport && !(*gesture.before==*view.viewport)) {
+                        plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Rescale;edit.bounds=*view.viewport;
+                        view.viewport=gesture.before; // the undo snapshot keeps the view before the gesture
+                        editor.pending.push_back(std::move(edit));
+                    }
+                }
+                if(!gesture.active)gesture.stable=view.viewport;
+            }
             ApplyPlotEdits(id,layer);
             for (std::size_t i = 0; i < entryPlots.size(); ++i)
                 if (entries[i+fillEntryCount].kind != plot::SeriesKind::ErrorBars || entries[i+fillEntryCount].style.legend)
