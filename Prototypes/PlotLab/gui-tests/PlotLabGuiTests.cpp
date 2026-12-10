@@ -1956,10 +1956,20 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto& doc=*f->session->document;auto& p=*doc.project;
         DockDocuments(ctx,*f);ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(5);FocusSheet(ctx,*f);
         WorkspaceTestAccess::Columns(*f->panel,f->sheet,{f->columns[1]});ctx->Yield(4);
-        const auto edge=Item(ctx,"##plot-selection");IM_CHECK_NE(edge,0u);const auto info=ctx->ItemInfo(edge);
+        ImGuiID edge=0;float lowest=-FLT_MAX;  // the data-cell strip: header label rows carry the same strip higher up
+        for(auto* window:GImGui->Windows)if(window->Active){ImGuiTestItemList items;ctx->GatherItems(&items,window->ID);for(const auto& item:items)if(std::string_view(item.DebugLabel)=="##plot-selection" && item.RectFull.Min.y>lowest){lowest=item.RectFull.Min.y;edge=item.ID;}}
+        if(!edge)edge=Item(ctx,"##plot-selection");
+        IM_CHECK_NE(edge,0u);const auto info=ctx->ItemInfo(edge);
         IM_CHECK_LT(info.RectFull.GetWidth(),12.f);                                    // a thin strip, not an icon in the cell
         ctx->MouseMoveToPos(info.RectFull.GetCenter());ctx->Yield(2);IM_CHECK_EQ(ImGui::GetMouseCursor(),ImGuiMouseCursor_ResizeAll);
         ctx->MouseMoveToPos({info.RectFull.Min.x-40,info.RectFull.GetCenter().y});ctx->Yield(2);IM_CHECK_NE(ImGui::GetMouseCursor(),ImGuiMouseCursor_ResizeAll);
+        // Origin's mark sits on the label rows (Long Name..Sparklines) at the same edge; the column-name row stays the resize row.
+        auto& sheetObject=std::get<pl::Worksheet>(p.object(f->sheet).data);
+        if(std::find(sheetObject.hiddenHeaders.begin(),sheetObject.hiddenHeaders.end(),std::string("Long Name"))==sheetObject.hiddenHeaders.end()) {
+            const auto header=ctx->ItemInfo(("**/Long Name/0/"+std::to_string(f->columns[1])+"/##plot-selection").c_str(),ImGuiTestOpFlags_NoError);
+            IM_CHECK(header.ID!=0);IM_CHECK_LT(header.RectFull.Max.y,info.RectFull.Min.y);IM_CHECK_LT(std::abs(header.RectFull.Max.x-info.RectFull.Max.x),1.f);
+            ctx->MouseMoveToPos(header.RectFull.GetCenter());ctx->Yield(2);IM_CHECK_EQ(ImGui::GetMouseCursor(),ImGuiMouseCursor_ResizeAll);
+        }
         const auto layer=pl::activeLayer(p,f->graph);const auto before=p.children(layer).size();const auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.surface.has_value());
         const auto target=ImVec2((editor.surface->dataMin.x+editor.surface->dataMax.x)*.5f,(editor.surface->dataMin.y+editor.surface->dataMax.y)*.5f);
         ctx->MouseMove(edge);ctx->MouseDown();ctx->MouseMoveToPos(target);ctx->Yield(3);IM_CHECK(ImGui::GetDragDropPayload()!=nullptr);ctx->MouseUp();ctx->Yield(5);

@@ -1781,6 +1781,18 @@ namespace SST::Prototypes::PlotLab
                 ImGui::PopID();
                 if (context) columnMenuRequested = true;
             }
+            // OWN1210_53: drag-to-graph strip at the selected column's right edge, inside the border (the resize divider stays free).
+            // Origin shows it on the label rows (Long Name..Sparklines) and the selection; the column-name row only resizes.
+            const auto plotEdgeItem=[&](const ImRect& edge) {
+                auto& g=*GImGui;const auto saved=g.LastItemData;
+                const auto key=ImGui::GetID("##plot-selection");bool hovered=false,held=false;
+                if(ImGui::ItemAdd(edge,key))ImGui::ButtonBehavior(edge,key,&hovered,&held);
+                IMGUI_TEST_ENGINE_ITEM_INFO(key,"##plot-selection",GImGui->LastItemData.StatusFlags);
+                if(ImGui::IsItemHovered() || held) {ImGui::SetTooltip("Drag the selected columns onto a layer, New layer or New graph");ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);}
+                ColumnDragSource();
+                g.LastItemData=saved;
+            };
+            const pl::Id edgeColumn=v.row?0:[&]{pl::Id last=0;for(auto key:columns)if(v.columns.contains(key))last=key;return last;}();
             const auto headerRow = [&](const std::string& label, pl::Id parameter) {
                 ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(label == "F(x)" ? "F(x)=" : label.c_str());
                 if (ImGui::BeginPopupContextItem((label + " rows").c_str())) { HeaderMenu(id); ImGui::EndPopup(); }
@@ -1789,6 +1801,8 @@ namespace SST::Prototypes::PlotLab
                     if (!ImGui::TableSetColumnIndex(static_cast<int>(c + 1))) continue;
                     const auto column = columns[c]; const auto columnSnapshot = p.objects().at(column); const auto& col = std::get<pl::Column>(columnSnapshot->data);
                     ImGui::PushID(std::to_string(column).c_str());
+                    const bool headerEdge=column==edgeColumn && !fillDragging;const float cellTop=ImGui::GetCursorScreenPos().y;
+                    if(headerEdge)ImGui::SetNextItemAllowOverlap();
                     if (label == "Sparklines" && !parameter) {
                         if (const auto* values = std::get_if<std::vector<double>>(&col.values()); values && !values->empty()) {
                             float sample[64]; const auto n = static_cast<int>(std::min<std::size_t>(64, values->size()));
@@ -1826,6 +1840,10 @@ namespace SST::Prototypes::PlotLab
                             doc.Execute(p.change("Column header", {std::move(o)}));
                         });
                         if (formulaHeader && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {if(col.producer)doc.Workflow().panel.OpenLinked(column);else {EditColumn(column);valuesDialog = true;}}
+                    }
+                    if(headerEdge) {
+                        const float right=GImGui->CurrentTable->Columns[static_cast<int>(c+1)].MaxX;
+                        plotEdgeItem(ImRect({right-12,cellTop},{right-4,std::max(cellTop+ImGui::GetTextLineHeight(),ImGui::GetItemRectMax().y)}));
                     }
                     ImGui::PopID();
                 }
@@ -1960,15 +1978,7 @@ namespace SST::Prototypes::PlotLab
                         if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape,ImGuiInputFlags_None,ImGuiKeyOwner_Any)) ImGui::CloseCurrentPopup();
                         ImGui::EndPopup();
                     }
-                    if(plotHandle) {
-                        auto& g=*GImGui;const auto saved=g.LastItemData;
-                        const auto key=ImGui::GetID("##plot-selection");bool hovered=false,held=false;
-                        if(ImGui::ItemAdd(plotEdge,key))ImGui::ButtonBehavior(plotEdge,key,&hovered,&held);
-                        IMGUI_TEST_ENGINE_ITEM_INFO(key,"##plot-selection",GImGui->LastItemData.StatusFlags);
-                        if(ImGui::IsItemHovered() || held) {ImGui::SetTooltip("Drag the selected columns onto a layer, New layer or New graph");ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);}
-                        ColumnDragSource();
-                        g.LastItemData=saved;
-                    }
+                    if(plotHandle)plotEdgeItem(plotEdge);
                     ImGui::PopID();
                 }
                 ImGui::PopID();
