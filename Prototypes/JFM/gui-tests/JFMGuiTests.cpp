@@ -57,7 +57,7 @@ struct JFMPlotSessionTestAccess {
     static auto Settings(RawPlotPanel& p) { return p.m_Settings; }
     static auto LegacyPlot(RawPlotPanel& panel,ProjectHandle project,CharacteristicId id) {
         panel.PlotRequest(PlotRequested{project,{},{{"legacy","Saved colours",{id},{},{}}}});
-        auto& area=panel.m_PlotAreas.back();area.groups.front().colors[id]={.8f,.2f,.4f,1};return area.document;
+        auto& area=panel.m_PlotAreas.back();area.groups.front().colours[id]={.8f,.2f,.4f,1};return area.document;
     }
     static void Clear(RawPlotPanel& p) { p.m_PlotAreas.clear(); }
     static auto Documents(RawPlotPanel& p) {
@@ -109,8 +109,11 @@ std::vector<JFMCharacteristic> ImportFixtureCurves(const std::filesystem::path& 
 }
 std::vector<JFMCharacteristic> Hzb() {return ImportFixtureCurves(HzbDirectory());}
 ImGuiWindow* Window(const char* prefix) {
+    // "Raw Plot N Curves###jfm_raw_plot_curves_N" also contains "Raw Plot "; it matches only when asked for by its id.
+    const bool curves=std::string_view(prefix).find("jfm_raw_plot_curves_")!=std::string_view::npos;
     for(auto* w:GImGui->Windows)
-        if(w->Active && !(w->Flags&ImGuiWindowFlags_ChildWindow) && std::string_view(w->Name).find(prefix)!=std::string_view::npos)return w;
+        if(w->Active && !(w->Flags&ImGuiWindowFlags_ChildWindow) && std::string_view(w->Name).find(prefix)!=std::string_view::npos
+           && (curves || std::string_view(w->Name).find("jfm_raw_plot_curves_")==std::string_view::npos))return w;
     return nullptr;
 }
 ImGuiID Item(ImGuiTestContext* ctx,const char* label) {
@@ -457,16 +460,13 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK_EQ(resumed->durable,28);IM_CHECK_EQ(resumed->attemptId,stopped->attemptId);IM_CHECK_EQ(resumed->chunks.front().contentHash,stopped->chunks.front().contentHash);
         IM_CHECK_EQ(int(f->store->FindAnalysisRun(f->project,other)->status),int(JFMRunStatus::Completed));
     });
-    add("JFMX-LEG1_EmbeddedColumn",[f](ImGuiTestContext* ctx) {
+    add("JFMX-LEG1_CurvesWindowNotColumn",[f](ImGuiTestContext* ctx) {
+        // jfmfam1 (owner 12-10): the separate Curves window of 11-18 lists the curves; the embedded column starts hidden.
         f->store->SetSelectedCharacteristics(f->project,f->ids,f->ids.front());
         f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");ctx->Yield(5);
-        bool column=false;
-        for(auto* window:GImGui->Windows) {
-            if(window->Active && std::string_view(window->Name).find("##plot-curves-column")!=std::string_view::npos)column=true;
-            IM_CHECK(!(window->Active && std::string_view(window->Name).find("jfm_raw_plot_curves_")!=std::string_view::npos));
-        }
-        IM_CHECK(column);
+        IM_CHECK(Window("jfm_raw_plot_curves_")!=nullptr);
         for(const auto& doc:JFMPlotSessionTestAccess::Documents(*f->raw))if(!doc->Snapshot()->series.empty()) {
+            IM_CHECK(!doc->view.curvesColumn); // the Host keeps only its collapsed strip
             doc->view.curvesWidth=345;doc->view.curvesFilter="300";const auto copy=doc->Clone();
             IM_CHECK_EQ(copy->view.curvesWidth,345.f);IM_CHECK_EQ(copy->view.curvesFilter,"300");
         }
@@ -475,8 +475,33 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto doc=JFMPlotSessionTestAccess::LegacyPlot(*f->raw,f->project,f->id);ctx->Yield(6);
         const auto ids=doc->project.children(doc->layer);IM_CHECK_EQ(ids.size(),1u);if(ids.empty())return;
         const auto& source=std::get<sst::plotlab::Plot>(doc->project.object(ids.front()).data);
-        IM_CHECK(source.groupOverrides.color.has_value());
+        // Saved per-curve colours are curve-family overrides now; no layer group rule recolours them.
+        IM_CHECK(!std::get<sst::plotlab::Layer>(doc->project.object(doc->layer).data).groupRules.contains(source.group));
         IM_CHECK(doc->project.series(ids.front()).style.color==(sst::ui::plot::Color{.8f,.2f,.4f,1}));
+    });
+    add("JFMFAM1_CurvesWindowArrowsHoverGradient",[f](ImGuiTestContext* ctx) {
+        // Owner 12-10: the 11-18 Curves window as the shared PlotLab curve-family panel: Up/Down step the active curve,
+        // hovering a row bolds that curve without changing the figure, rank gradient colours, Show only active.
+        f->store->SetSelectedCharacteristics(f->project,f->ids,f->ids.front());
+        f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");ctx->Yield(6);
+        auto* curves=Window("jfm_raw_plot_curves_");IM_CHECK(curves!=nullptr);if(!curves)return;
+        Ref<JFMPlotDocument> doc;for(const auto& candidate:JFMPlotSessionTestAccess::Documents(*f->raw))if(!candidate->Snapshot()->series.empty())doc=candidate;
+        IM_CHECK(doc!=nullptr);if(!doc)return;
+        const auto active=[&]{return f->store->CaptureProjectState(f->project)->selectedCharacteristicId;};
+        ctx->WindowFocus(curves->ID);ctx->SetRef(curves->ID);ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_DownArrow);ctx->Yield(3);IM_CHECK_EQ(active(),f->ids[1]);
+        ctx->KeyPress(ImGuiKey_DownArrow);ctx->Yield(3);IM_CHECK_EQ(active(),f->ids[2]);
+        ctx->KeyPress(ImGuiKey_UpArrow);ctx->Yield(3);IM_CHECK_EQ(active(),f->ids[1]);
+        const auto plots=doc->project.children(doc->layer);IM_CHECK_GE(plots.size(),16u);if(plots.size()<16)return;
+        IM_CHECK(doc->project.series(plots.front()).style.color!=doc->project.series(plots[15]).style.color);
+        const auto record=f->store->FindCharacteristicRecord({f->project,f->ids[3]});IM_CHECK(record.has_value());if(!record)return;
+        const auto shortName=record->info.metadata.find("short_name");
+        const auto label=shortName!=record->info.metadata.end() && !shortName->second.empty()?shortName->second:record->info.name;
+        const auto row=Item(ctx,label.c_str());IM_CHECK_NE(row,0u);if(!row)return;
+        ctx->MouseMove(row);ctx->Yield(3);const auto revision=doc->project.revision();
+        IM_CHECK(!doc->editor.emphasized.empty());ctx->Yield(5);IM_CHECK_EQ(doc->project.revision(),revision);
+        Click(ctx,"Show only active");ctx->Yield(4);IM_CHECK_EQ(doc->Snapshot()->series.size(),1u);
+        Click(ctx,"Show only active");ctx->Yield(4);IM_CHECK_EQ(doc->Snapshot()->series.size(),16u);
     });
     add("JFMX-OVL1_HzbOneLayer",[f](ImGuiTestContext* ctx) {
         std::vector<CharacteristicId> first(f->ids.begin(),f->ids.begin()+8),second(f->ids.begin()+8,f->ids.end());
