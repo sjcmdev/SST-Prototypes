@@ -266,6 +266,7 @@ namespace SST::Prototypes::PlotLab
     void Document::New()
     {
         projectSessionRestored = false;
+        if (auto owner = windows.lock()) owner->BindProjectSession({});
         Replace(CreateRef<pl::Project>("Untitled"));
         path.clear();
     }
@@ -275,6 +276,7 @@ namespace SST::Prototypes::PlotLab
     }
     void Document::Open(Ref<pl::Project> next, const std::filesystem::path &source, std::optional<ProjectSidecars> sidecars)
     {
+        if (auto owner = windows.lock()) owner->BindProjectSession({}); // Never write the old project's sidecar during the swap.
         std::unique_ptr<ProjectFilesLock> lock;
         if(!sidecars) {
             lock=std::make_unique<ProjectFilesLock>(source);
@@ -322,6 +324,7 @@ namespace SST::Prototypes::PlotLab
             if (!result) throw std::runtime_error(result.Error().userMessage + ": " + result.Error().technicalDetails);
             auto session = source; session += L".windows.json";
             projectSessionRestored = std::filesystem::exists(session);
+            owner->BindProjectSession(source);
         }
     }
     namespace {
@@ -394,6 +397,7 @@ namespace SST::Prototypes::PlotLab
         if (auto owner = windows.lock()) {
             const auto result = owner->SaveProjectSession(destination, owner->CaptureProjectSession());
             if (!result) throw std::runtime_error(result.Error().userMessage + ": " + result.Error().technicalDetails);
+            owner->BindProjectSession(destination);
         }
         importPresetsDirty=false;
         path = destination;

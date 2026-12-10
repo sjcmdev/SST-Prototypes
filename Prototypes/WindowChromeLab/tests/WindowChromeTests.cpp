@@ -6,6 +6,8 @@
 #include "Vendor/ImGui/imgui_internal.h"
 #include <nlohmann/json.hpp>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include "Vendor/ImGuiNotify/win32Example/fonts/IconsFontAwesome6.h"
 #include "App/Window.hpp"
 #include "App/Managers/ConfigManager.hpp"
@@ -114,6 +116,27 @@ namespace SST
             frame(); frame();
         }
     };
+    TEST_F(WindowChromeTest, OWN1210_50BoundProjectSessionFollowsEveryLayoutSave)
+    {
+        const auto project = std::filesystem::temp_directory_path() / "own1210-50-live-session.project";
+        auto sidecar = project; sidecar += L".windows.json";
+        std::filesystem::remove(sidecar); { std::ofstream out(project); out << "project"; }
+        frame();
+        (void)ImGui::SaveIniSettingsToMemory();
+        EXPECT_FALSE(std::filesystem::exists(sidecar)) << "unbound workspaces never write project files";
+        workspace->BindProjectSession(project);
+        auto state = workspace->Find(a)->GetState(); state.x = 333; workspace->Find(a)->ApplyState(state); frame();
+        (void)ImGui::SaveIniSettingsToMemory();
+        ASSERT_TRUE(std::filesystem::exists(sidecar));
+        PanelRegistry reopened; auto target = CreateRef<WindowWorkspace>(reopened);
+        const auto restored = reopened.Add<ChromeWindow>(); (void)reopened.Add<ChromeWindow>();
+        ASSERT_TRUE(target->LoadProjectSession(project));
+        EXPECT_FLOAT_EQ(target->Find(restored)->GetState().x, workspace->Find(a)->GetState().x);
+        workspace->BindProjectSession({}); std::filesystem::remove(sidecar);
+        (void)ImGui::SaveIniSettingsToMemory();
+        EXPECT_FALSE(std::filesystem::exists(sidecar));
+        std::filesystem::remove(project);
+    }
     TEST_F(WindowChromeTest, ClickingEveryDockTabSelectsAndRetainsItsContent)
     {
         const auto c = panels.Add<ChromeWindow>(), d = panels.Add<ChromeWindow>();

@@ -756,7 +756,13 @@ namespace SST
         };
         handler.WriteAllFn = [](ImGuiContext *, ImGuiSettingsHandler *h, ImGuiTextBuffer *out) {
             auto &workspace = *static_cast<WindowWorkspace *>(h->UserData);
-            if (!workspace.m_CapturingIni) out->appendf("[SSTWindows][Workspace]\nData=%s\n\n", workspace.SettingsPayload().c_str());
+            if (workspace.m_CapturingIni) return;
+            out->appendf("[SSTWindows][Workspace]\nData=%s\n\n", workspace.SettingsPayload().c_str());
+            // OWN1210_50: the project arrangement used to be written only by File > Save, so reopening a project brought back
+            // the layout of its last save. The capture uses a temporary context, so it cannot re-enter this handler.
+            if (!workspace.m_SessionProject.empty() && std::filesystem::exists(workspace.m_SessionProject))
+                if (const auto saved = workspace.SaveProjectSession(workspace.m_SessionProject, workspace.CaptureProjectSession()); !saved)
+                    workspace.m_Error = saved.Error().userMessage;
         };
         ImGui::AddSettingsHandler(&handler);
         ImGuiContextHook hook{};
