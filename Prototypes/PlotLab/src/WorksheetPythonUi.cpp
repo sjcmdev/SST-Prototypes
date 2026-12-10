@@ -6,7 +6,6 @@
 #include <misc/cpp/imgui_stdlib.h>
 #include <algorithm>
 #include <cctype>
-#include <set>
 
 namespace SST::Prototypes::PlotLab {
 void WorkspacePanel::PythonTrustBanner() {
@@ -19,93 +18,57 @@ void WorkspacePanel::PythonTrustBanner() {
 namespace {
 bool Word(char c) {return std::isalnum(static_cast<unsigned char>(c)) || c=='_' || static_cast<unsigned char>(c)>=128;}
 }
-bool WorkspacePanel::CodeEditor(const char* label,std::string& text,CodeState& editor,pl::Id sheet,float editorHeight) {
+bool WorkspacePanel::CodeEditor(const char* label,std::string& text,CodeState& code,pl::Id sheet,float editorHeight) {
     ImGui::PushID(label);
     ImGui::TextUnformatted(label);
     ImGui::SameLine(120);
-    const auto gutter=ImGui::GetCursorScreenPos();
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX()+38);
-    if(editor.refocus || editor.jumpLine) {ImGui::SetKeyboardFocusHere();editor.refocus=false;}
-    const auto callback=[](ImGuiInputTextCallbackData* data) {
-        auto& e=*static_cast<CodeState*>(data->UserData);
-        if(e.moveCursor>=0){data->CursorPos=data->SelectionStart=data->SelectionEnd=std::min(e.moveCursor,data->BufTextLen);e.moveCursor=-1;}
-        if(e.jumpLine) {
-            int line=1,pos=0;while(pos<data->BufTextLen && line<e.jumpLine)if(data->Buf[pos++]=='\n')++line;
-            data->CursorPos=data->SelectionStart=data->SelectionEnd=pos;e.jumpLine=0;
-        }
-        e.cursor=data->CursorPos;e.first=data->SelectionStart;e.last=data->SelectionEnd;return 0;
-    };
-    const auto inputId=ImGui::GetID("##code");
-    const bool changed=ImGui::InputTextMultiline("##code",&text,{-1,editorHeight},ImGuiInputTextFlags_AllowTabInput|ImGuiInputTextFlags_CallbackAlways,callback,&editor);
-    const bool active=ImGui::IsItemActive();const auto rect=GImGui->LastItemData.Rect;
-    ImVec2 scroll{};if(auto* input=ImGui::GetInputTextState(inputId))scroll=input->Scroll;
-    auto* draw=ImGui::GetWindowDrawList();const float lineHeight=ImGui::GetTextLineHeight();
-    ImGuiWindow* inputWindow=nullptr;
-    for(auto* child:ImGui::GetCurrentWindow()->DC.ChildWindows)if(child->ChildId==inputId)inputWindow=child;
-    // Multiline inputs paint in a child window, above the parent's draw list.
-    auto* tokens=inputWindow?inputWindow->DrawList:draw;
-    const auto tokenClip=inputWindow?inputWindow->InnerClipRect:rect;
-    tokens->PushClipRect(tokenClip.Min,tokenClip.Max,true);
-    draw->PushClipRect({gutter.x,rect.Min.y},{rect.Max.x-16,rect.Max.y},true);
-    std::size_t first=0;int line=1;
-    const std::set<std::string_view> keywords={"import","from","as","def","return","for","in","if","else","elif","while","try","except","with","True","False","None","and","or","not","result","params"};
-    while(first<=text.size()) {
-        auto end=text.find('\n',first);if(end==std::string::npos)end=text.size();
-        const float y=rect.Min.y+ImGui::GetStyle().FramePadding.y+(line-1)*lineHeight-scroll.y;
-        if(y+lineHeight>=rect.Min.y && y<rect.Max.y) {
-            const auto number=std::to_string(line);draw->AddText({gutter.x,y},ImGui::GetColorU32(ImGuiCol_TextDisabled),number.c_str());
-            for(auto pos=first;pos<end;) {
-                auto tokenEnd=pos+1;ImU32 color=0;
-                if(text[pos]=='#'){tokenEnd=end;color=IM_COL32(106,160,110,255);}
-                else if(text[pos]=='\'' || text[pos]=='"') {const char quote=text[pos];while(tokenEnd<end){if(text[tokenEnd++] == quote && text[tokenEnd-2]!='\\')break;}color=IM_COL32(210,165,110,255);}
-                else if(std::isdigit(static_cast<unsigned char>(text[pos])) || (text[pos]=='.' && tokenEnd<end && std::isdigit(static_cast<unsigned char>(text[tokenEnd])))) {
-                    while(tokenEnd<end && (std::isalnum(static_cast<unsigned char>(text[tokenEnd])) || text[tokenEnd]=='.' || text[tokenEnd]=='_' || ((text[tokenEnd]=='+' || text[tokenEnd]=='-') && (text[tokenEnd-1]=='e' || text[tokenEnd-1]=='E'))))++tokenEnd;
-                    color=IM_COL32(180,205,150,255);
-                }
-                else if(Word(text[pos])) {while(tokenEnd<end && Word(text[tokenEnd]))++tokenEnd;if(keywords.contains(std::string_view(text).substr(pos,tokenEnd-pos)))color=IM_COL32(125,170,235,255);else {auto next=tokenEnd;while(next<end && text[next]==' ')++next;if(next<end && text[next]=='(')color=IM_COL32(220,205,125,255);}}
-                if(color) {const float x=rect.Min.x+ImGui::GetStyle().FramePadding.x+ImGui::CalcTextSize(text.data()+first,text.data()+pos).x-scroll.x;tokens->AddText({x,y},color,text.data()+pos,text.data()+tokenEnd);}
-                pos=tokenEnd;
-            }
-        }
-        if(end==text.size())break;first=end+1;++line;
+    if(!code.editor)code.editor=std::make_unique<sst::ui::CodeEditor>(sst::ui::HistoryMode::Local,sst::ui::CodeLanguage::Python);
+    auto& editor=*code.editor;
+    // External changes (open file, new script, history) replace the editor text; the editor stores LF line ends.
+    if(editor.Text()!=text){editor.LoadText(text);text=editor.Text();}
+    if(code.jumpLine){editor.GoToLine(static_cast<std::size_t>(code.jumpLine-1));code.jumpLine=0;code.refocus=true;}
+    if(code.refocus){editor.Focus();code.refocus=false;}
+    const auto frame=editor.Render("##code",{-1,editorHeight});
+    if(frame.changed)text=editor.Text();
+    if(frame.focused) {
+        code.cursor=static_cast<int>(editor.CursorByte());
+        const auto [first,last]=editor.SelectionBytes();code.first=static_cast<int>(first);code.last=static_cast<int>(last);
     }
-    draw->PopClipRect();
-    tokens->PopClipRect();
     auto& doc=*state->document;
-    if(active && (&editor!=&formulaCode || formulaMode)) {
-        const auto cursor=std::min(text.size(),static_cast<std::size_t>(std::max(editor.cursor,0)));
+    if(frame.focused && (&code!=&formulaCode || formulaMode)) {
+        const auto cursor=std::min(text.size(),static_cast<std::size_t>(std::max(code.cursor,0)));
         const auto prefix=text.substr(0,cursor);
-        if(prefix!=editor.completionSource || (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space))) {
-            if(editor.completionJob)doc.CancelPython(editor.completionJob);
-            editor.completionJob=0;editor.completionSource=prefix;
-            editor.completionDue=ImGui::GetTime()+(ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space)?0:.25);
+        if(prefix!=code.completionSource || (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space))) {
+            if(code.completionJob)doc.CancelPython(code.completionJob);
+            code.completionJob=0;code.completionSource=prefix;
+            code.completionDue=ImGui::GetTime()+(ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space)?0:.25);
         }
-        if(editor.completionDue && ImGui::GetTime()>=editor.completionDue) {
-            editor.completionDue=0;PythonRequest request;request.action=PythonAction::Completion;request.source=editor.completionSource;request.worksheet=sheet;
-            if(&editor==&consoleCode)request.consoleSession=1;
-            editor.completionJob=doc.SubmitPython(std::move(request));
+        if(code.completionDue && ImGui::GetTime()>=code.completionDue) {
+            code.completionDue=0;PythonRequest request;request.action=PythonAction::Completion;request.source=code.completionSource;request.worksheet=sheet;
+            if(&code==&consoleCode)request.consoleSession=1;
+            code.completionJob=doc.SubmitPython(std::move(request));
         }
     }
-    if(editor.completionJob) {
-        const auto& result=doc.PollPython(editor.completionJob);
-        if(!result.running){editor.completions=result.completions;editor.completionJob=0;}
+    if(code.completionJob) {
+        const auto& result=doc.PollPython(code.completionJob);
+        if(!result.running){code.completions=result.completions;code.completionJob=0;}
     }
     bool inserted=false;
     // Keep controls below the editor stationary while asynchronous suggestions arrive.
-    if(&editor!=&formulaCode || formulaMode) {
+    if(&code!=&formulaCode || formulaMode) {
         ImGui::TextDisabled("Completion (Ctrl+Space); hover for signature and help");
         if(ImGui::BeginChild("##completions",{0,72},ImGuiChildFlags_Borders)) {
-            for(const auto& item:editor.completions) {
+            for(const auto& item:code.completions) {
                 if(ImGui::Selectable((item.insert+item.signature).c_str())) {
-                    auto cursor=std::min(text.size(),static_cast<std::size_t>(std::max(editor.cursor,0)));auto begin=cursor;
+                    const auto cursor=std::min(text.size(),static_cast<std::size_t>(std::max(code.cursor,0)));auto begin=cursor;
                     while(begin && Word(text[begin-1]))--begin;
-                    text.replace(begin,cursor-begin,item.insert);editor.moveCursor=static_cast<int>(begin+item.insert.size());editor.refocus=true;inserted=true;
+                    editor.Replace(begin,cursor,item.insert);text=editor.Text();code.cursor=static_cast<int>(begin+item.insert.size());code.refocus=true;inserted=true;
                 }
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("%s%s\n%s",item.insert.c_str(),item.signature.c_str(),item.documentation.c_str());
             }
         }ImGui::EndChild();
     }
-    ImGui::PopID();return changed||inserted;
+    ImGui::PopID();return frame.changed||inserted;
 }
 bool WorkspacePanel::PythonHeader(pl::Id column) {
     auto& doc=*state->document;const auto& object=doc.project->object(column);const auto& definition=std::get<pl::Column>(object.data).formula;

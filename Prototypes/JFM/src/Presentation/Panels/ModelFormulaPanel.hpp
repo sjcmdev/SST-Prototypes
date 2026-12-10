@@ -3,7 +3,8 @@
 #include "Core/Presentation/Panels/EditorWindow.hpp"
 #include "Core/Undo/UndoStack.hpp"
 #include "Presentation/Panels/ModelNodesView.hpp"
-#include <array>
+#include <sst/ui/CodeEditor.hpp>
+#include <string>
 
 namespace SST::Prototypes::JFM {
 class ModelFormulaPanel final : public EditorWindow {
@@ -11,7 +12,11 @@ class ModelFormulaPanel final : public EditorWindow {
     Ref<JFMModelDocuments> models;
     Ref<UndoStack> undo;
     ModelNodesView nodes;
-    std::array<char,JFMFormulaLimit+1> text{};
+    // Host history: formula edits live in the shared UndoStack with the nodes (no editor-local undo).
+    sst::ui::CodeEditor editor{sst::ui::HistoryMode::Host, sst::ui::CodeLanguage::ModelFormula};
+    std::string shown;                 // draft text last loaded into or read from the editor
+    std::string markerKey;             // revision + message of the markers on screen
+    bool editorFocused = false;
     ProjectHandle project = InvalidProjectHandle;
     bool grouped = false;
     std::uint64_t gesture = 0;

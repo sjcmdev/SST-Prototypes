@@ -3,6 +3,7 @@
 struct ImGuiPayload;
 #include <sst/ui/Plot/Editor.hpp>
 #include <sst/ui/Plot/RangeSelector.hpp>
+#include <sst/ui/CodeEditor.hpp>
 #include "Core/JobSystem/JobSystem.hpp"
 #include "Core/Layer.hpp"
 #include "Core/Presentation/Panels/HostedWindows.hpp"
@@ -192,12 +193,13 @@ namespace SST::Prototypes::PlotLab
         int rowFrom = 1, rowTo = 0, recalculate = 1;
         int formulaMode = 0;
         struct CodeState {
-            int cursor=0, first=0, last=0, jumpLine=0, moveCursor=-1;
+            int cursor=0, first=0, last=0, jumpLine=0;
             bool refocus=false;
             JobId completionJob=0;
             double completionDue=0;
             std::string completionSource;
             std::vector<PythonCompletion> completions;
+            std::unique_ptr<sst::ui::CodeEditor> editor; // created on first render; reset with the state
         };
         CodeState formulaCode, scriptCode, consoleCode;
         std::map<pl::Id,std::string> headerDrafts;

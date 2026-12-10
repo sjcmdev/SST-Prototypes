@@ -80,7 +80,8 @@ ImGuiWindow* UiWindow(const char* prefix) {
 void FormulaText(ImGuiTestContext* ctx,const char* text) {
     auto* window=UiWindow("Set Values");IM_CHECK(window!=nullptr);
     const auto input=ImHashStr("##code",0,ImHashStr("Column formula",0,window->ID));
-    ctx->ItemInput(input);ctx->KeyCharsReplace(text);
+    // Shared CodeEditor is a child window without items: the hovered id stays 0, so skip TE hovered-id check.
+    ctx->ItemClick(input,0,ImGuiTestOpFlags_NoCheckHoveredId);ctx->KeyCharsReplace(text);
 }
 struct Fixture {
     Ref<WorkspacePanel> panel;
@@ -1694,13 +1695,13 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto* parent=UiWindow("Set Values");IM_CHECK(parent!=nullptr);
         const auto id=ImHashStr("##code",0,ImHashStr("Column formula",0,parent->ID));
         ImGuiWindow* child=nullptr;for(auto* w:GImGui->Windows)if(w->Active && w->ChildId==id)child=w;
-        IM_CHECK(child!=nullptr);
-        // Inspect the actual input child: parent decorations are painted underneath it.
+        IM_CHECK(child!=nullptr);if(!child)return;
+        // Shared CodeEditor child: every token class keeps the old PlotLab colour (keyword, number, string, comment, call).
+        // Glyph quads of one token have 4+ vertices in its colour; the token sizes give the expected minimum.
         for(const auto& [token,colour]:std::vector<std::pair<std::string_view,ImU32>>{{"True",IM_COL32(125,170,235,255)},{"12",IM_COL32(180,205,150,255)},{"'ab'",IM_COL32(210,165,110,255)},{"# note",IM_COL32(106,160,110,255)},{"where",IM_COL32(220,205,125,255)}}) {
-            const auto begin=source.find(token);const float left=child->Pos.x+ImGui::GetStyle().FramePadding.x+ImGui::CalcTextSize(source.data(),source.data()+begin).x;
-            const float right=left+ImGui::CalcTextSize(token.data(),token.data()+token.size()).x;
-            int vertices=0;for(const auto& v:child->DrawList->VtxBuffer)if(v.col==colour && child->InnerClipRect.Contains(v.pos) && v.pos.x>=left && v.pos.x<=right)++vertices;
-            IM_CHECK_GE(vertices,4);
+            int vertices=0;for(const auto& v:child->DrawList->VtxBuffer)if(v.col==colour && child->InnerClipRect.Contains(v.pos))++vertices;
+            int glyphs=0;for(char c:token)glyphs+=c!=' ';
+            IM_CHECK_GE(vertices,4*glyphs);
         }
         ctx->CaptureScreenshotWindow(parent->ID);
         ctx->ItemClick("Cancel");
