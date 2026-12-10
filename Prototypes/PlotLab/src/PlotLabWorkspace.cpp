@@ -622,6 +622,11 @@ namespace SST::Prototypes::PlotLab
             const auto editor=state->plotEditors.find(pl::activeLayer(p,state->selected));
             if(editor!=state->plotEditors.end() && editor->second.shapeSelected)return true;
         }
+        if(!contentsFocused && Exists(p,state->selected,4) && (action=="copy" || action=="paste" || action=="add_columns")) { // OWN1210-44: graph objects
+            if(action=="paste")return shapeClipboard.has_value();
+            const auto editor=state->plotEditors.find(pl::activeLayer(p,state->selected));
+            return editor!=state->plotEditors.end() && editor->second.shapeSelected.has_value();
+        }
         if(action=="enter_subproject")return Exists(p,state->selected,0);
         if(action=="leave_subproject")return pl::enteredFolder(p)!=p.root();
         for(const auto& type:plot::PlotTypeCommands)if(action==type.action)return PlotTypeDisabledReason(type.kind)==nullptr;
@@ -783,9 +788,16 @@ namespace SST::Prototypes::PlotLab
             editor.layer=layer;editor.layerId=layer;editor.context=pl::describePlotDetails(p,layer);
             if(!editor.details && !editor.selected.empty() && editor.objectGroup.empty()) {editor.detailsLevel=2;editor.detailsNode=std::stoull(editor.selected.front());}
             editor.removeLayer=[this](std::uint64_t id){removeLayer=id;}; // applied by the graph window next frame
-            plot::RenderPlotObjectTree(editor);editor.removeLayer={};
+            plot::RenderPlotObjectTree(editor,true);editor.removeLayer={};
             for(const auto& range:std::get<pl::Layer>(p.object(layer).data).ranges){ImGui::PushID(static_cast<int>(range.id));
-                if(ImGui::Selectable(range.name.c_str(),doc.Workflow().rangeLayer==layer && doc.Workflow().rangeId==range.id)){doc.Workflow().rangeLayer=layer;doc.Workflow().rangeId=range.id;if(range.linearFit && !range.curves.empty())Attempt([&]{doc.Workflow().RunRange(layer,range.id);});}
+                const bool current=doc.Workflow().rangeLayer==layer && doc.Workflow().rangeId==range.id;
+                if(ImGui::Selectable(range.name.c_str(),current)){doc.Workflow().rangeLayer=layer;doc.Workflow().rangeId=range.id;
+                    if(!editor.details)editor.detailsLevel=-1;editor.selected.clear(); // the range is now the Object Manager selection (Del target)
+                    if(range.linearFit && !range.curves.empty())Attempt([&]{doc.Workflow().RunRange(layer,range.id);});}
+                // OWN1210-43: right-click Delete and Del on the selected range / gadget, undoable.
+                bool remove=current && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() && editor.detailsLevel<0 && ImGui::IsKeyPressed(ImGuiKey_Delete,false);
+                if(ImGui::BeginPopupContextItem("range-actions")){if(ImGui::MenuItem("Delete","Del"))remove=true;ImGui::EndPopup();}
+                if(remove){const auto rangeId=range.id;ImGui::PopID();Attempt([&]{doc.Execute(pl::removeGraphRange(p,layer,rangeId));});break;}
                 ImGui::PopID();}
             if(editor.layer!=layer && Exists(p,editor.layer,5)) {
                 auto& target=state->plotEditors[editor.layer];
@@ -904,6 +916,25 @@ namespace SST::Prototypes::PlotLab
         if(action=="clear" && graph) { // OWN-14: Delete removes the selected graphic object of the active layer.
             const auto layer=pl::activeLayer(p,graph);auto& editor=state->plotEditors[layer];
             if(editor.shapeSelected){plot::RemoveSelectedShape(std::get<pl::Layer>(p.object(layer).data).spec,editor);return;}
+        }
+        if(graph && (action=="copy" || action=="paste" || action=="add_columns")) { // OWN1210-44: Ctrl+C / Ctrl+V / Ctrl+D of graph objects
+            const auto layer=pl::activeLayer(p,graph);auto& editor=state->plotEditors[layer];const auto& source=std::get<pl::Layer>(p.object(layer).data);
+            const bool selected=editor.shapeSelected && *editor.shapeSelected<source.spec.annotations.size();
+            if(action=="copy"){if(selected)shapeClipboard=source.spec.annotations[*editor.shapeSelected];return;}
+            auto note=action=="paste"?shapeClipboard:selected?std::optional{source.spec.annotations[*editor.shapeSelected]}:std::nullopt;
+            if(!note)return;
+            // A copy lands a little down-right of the original (3 % of the frame). ponytail: linear step in data units, so on log axes it is uneven.
+            double dx=.03,dy=-.03;
+            if(!note->plotRelative && !(note->pageRelative && note->kind!=plot::Annotation::Kind::Text)) {
+                const auto view=state->views.find(layer);
+                const auto viewport=view!=state->views.end() && view->second.viewport?view->second.viewport:source.view.viewport;
+                if(viewport){dx*=viewport->maxX-viewport->minX;dy*=viewport->maxY-viewport->minY;}else dx=dy=0;
+            }
+            note->x+=dx;note->y+=dy;note->x2+=dx;note->y2+=dy;
+            if(action=="paste")shapeClipboard=note; // the next paste cascades
+            plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Annotation;edit.annotationAppend=true;edit.annotation=*note;editor.pending.push_back(std::move(edit));
+            editor.shapeSelected=source.spec.annotations.size(); // the new object is appended last and becomes the selection
+            return;
         }
         if(action.starts_with("tool_")) {
             static const std::pair<const char*,plot::PlotTool> tools[]={{"tool_zoom",plot::PlotTool::Zoom},{"tool_pan",plot::PlotTool::Pan},{"tool_screen",plot::PlotTool::ScreenReader},
