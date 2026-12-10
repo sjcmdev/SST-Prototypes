@@ -2535,6 +2535,110 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK_LE(page->Pos.y+page->Size.y,types->Pos.y+1);          // the plot-type strip sits below the page
         ObjectCapture(ctx,"OWN1210-04-strip-padding.png");
     });
+    // Owner 12-10 #29 / #6: drawn objects and texts can be selected, moved, resized and edited with the Pointer.
+    add("OWN1210_29_ShapesAndTextEditable",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
+        const auto notes=[&]()->const std::vector<plot::Annotation>&{return std::get<pl::Layer>(p.object(layer).data).spec.annotations;};
+        const auto first=notes().size();
+        // Rectangle in the empty upper-left part (the curve rises from bottom-left to top-right).
+        const auto a=ReaderPixel(*f,layer,1.3,7.2),b=ReaderPixel(*f,layer,2.0,6.0);
+        doc.SetTool(layer,plot::PlotTool::Rectangle);ctx->Yield(4);
+        ctx->MouseMoveToPos(a);ctx->Yield(2);ctx->MouseDown(0);ctx->MouseMoveToPos(b);ctx->Yield(2);ctx->MouseUp(0);ctx->Yield(5);
+        IM_CHECK_EQ(notes().size(),first+1);
+        IM_CHECK(doc.graphViews.at(layer).reader.tool==plot::PlotTool::Pointer); // like Origin: back to Pointer after drawing
+        IM_CHECK(editor.shapeSelected.has_value() && *editor.shapeSelected==first);
+        ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);editor.shapeSelected.reset();
+        // A click inside the rectangle (not on its edge) selects it.
+        ctx->MouseMoveToPos({(a.x+b.x)*.5f,(a.y+b.y)*.5f});ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(4);
+        IM_CHECK(editor.shapeSelected.has_value() && *editor.shapeSelected==first);
+        ObjectCapture(ctx,"OWN1210-29-rect-selected.png");
+        // The (x2,y) corner handle resizes: right edge and top edge follow, the opposite corner stays.
+        const auto before=notes()[first];const auto depth=doc.undo->GetUndoDepth();
+        const ImVec2 corner{b.x,a.y};
+        ctx->MouseMoveToPos(corner);ctx->Yield(2);ctx->MouseDown(0);ctx->MouseMoveToPos({corner.x+40,corner.y-20});ctx->Yield(2);ctx->MouseUp(0);ctx->Yield(4);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        IM_CHECK(notes()[first].x2>before.x2);IM_CHECK(notes()[first].y>before.y);
+        IM_CHECK_EQ(notes()[first].x,before.x);IM_CHECK_EQ(notes()[first].y2,before.y2);
+        // Text from the Text tool (data anchored): click selects it, drag moves it, the properties edit its text.
+        doc.SetTool(layer,plot::PlotTool::Text);ctx->Yield(3);
+        const auto t=ReaderPixel(*f,layer,3.2,3.0);ctx->MouseMoveToPos(t);ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(3);
+        IM_CHECK(editor.inlineEdit.has_value());ctx->KeyCharsReplace("Note");ctx->KeyPress(ImGuiKey_Enter);ctx->Yield(5);
+        IM_CHECK_EQ(notes().size(),first+2);const auto text=first+1;
+        doc.EndReader();ctx->Yield(4);editor.shapeSelected.reset();
+        const plot::InlineTextTarget* target=nullptr;for(const auto& candidate:editor.inlineTargets)if(candidate.annotation && candidate.index==text)target=&candidate;
+        IM_CHECK(target!=nullptr);if(!target)return; // data-anchored text needs an inline target on page layers (was missing: not selectable / editable)
+        const ImVec2 inside{(target->rect[0]+target->rect[2])*.5f,(target->rect[1]+target->rect[3])*.5f};
+        ctx->MouseMoveToPos(inside);ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(4);
+        IM_CHECK(editor.shapeSelected.has_value() && *editor.shapeSelected==text);
+        const auto placed=notes()[text];
+        ctx->Sleep(.6f);ctx->MouseMoveToPos(inside);ctx->Yield(2);ctx->MouseDown(0);ctx->MouseMoveToPos({inside.x+40,inside.y+30});ctx->Yield(2);ctx->MouseUp(0);ctx->Yield(4);
+        IM_CHECK(notes()[text].x>placed.x);IM_CHECK(notes()[text].y<placed.y);IM_CHECK_EQ(notes()[text].text,std::string("Note"));
+        editor.shapePropertiesRequest=true;ctx->Yield(4);
+        const auto field=Item(ctx,"###Text");IM_CHECK_NE(field,0u);ctx->ItemInputValue(field,"Peak A");ctx->Yield(4);
+        IM_CHECK_EQ(notes()[text].text,std::string("Peak A"));
+        ObjectCapture(ctx,"OWN1210-29-text-properties.png");
+        ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);ctx->PopupCloseAll();ctx->Yield(3);
+        // Double click edits the data-anchored text in place.
+        std::optional<ImVec2> again;for(const auto& candidate:editor.inlineTargets)if(candidate.annotation && candidate.index==text)again=ImVec2{(candidate.rect[0]+candidate.rect[2])*.5f,(candidate.rect[1]+candidate.rect[3])*.5f};
+        IM_CHECK(again.has_value());if(!again)return;
+        ctx->Sleep(.6f);ctx->MouseMoveToPos(*again);ctx->Yield(2);ctx->MouseDoubleClick(0);ctx->Yield(4);
+        IM_CHECK(editor.inlineEdit.has_value());ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);
+    });
+    // Owner 12-10 #33 (survey: all four Origin selection behaviours).
+    add("OWN1210_33a_CurveClickSelectsPointAndDetails",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
+        const auto key=plot::SeriesKey(pl::legendLabel(p,p.children(layer).front())+"###"+std::to_string(p.children(layer).front()));
+        ctx->MouseMoveToPos(ReaderPixel(*f,layer,2.5,5));ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(4); // on the line between two points
+        IM_CHECK_EQ(editor.graphSelection,key);IM_CHECK(!editor.selectedPoint.has_value());
+        ObjectCapture(ctx,"OWN1210-33a-curve-selected.png");
+        ctx->Sleep(.6f);ctx->MouseMoveToPos(ReaderPixel(*f,layer,3,6));ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(4); // second click: one point
+        IM_CHECK(editor.selectedPoint.has_value());IM_CHECK_EQ(editor.selectedPoint->point,2u);
+        ObjectCapture(ctx,"OWN1210-33a-point-selected.png");
+        ctx->Sleep(.6f);ctx->MouseMoveToPos(ReaderPixel(*f,layer,1.3,7.5));ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(4); // nothing there: clears
+        IM_CHECK(editor.graphSelection.empty());
+        ctx->Sleep(.6f);ctx->MouseMoveToPos(ReaderPixel(*f,layer,2.5,5));ctx->Yield(2);ctx->MouseDoubleClick(0);ctx->Yield(4);
+        IM_CHECK(editor.details);IM_CHECK_EQ(editor.graphSelection,key);
+        editor.details=false;ctx->Yield(3);
+    });
+    add("OWN1210_33b_ClickEmptySelectsLayerWithHandles",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
+        ctx->MouseMoveToPos(ReaderPixel(*f,layer,1.3,7.5));ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(4);
+        IM_CHECK(editor.frameGesture.selected);IM_CHECK(!editor.layoutLocked);
+        ObjectCapture(ctx,"OWN1210-33b-layer-selected.png");
+    });
+    add("OWN1210_33c_AxisAndLegendSelectAndOpenDialogs",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.dataRect.has_value());
+        const auto r=*editor.dataRect;const ImVec2 axis{(r[0]+r[2])*.5f,r[3]+6};
+        ctx->MouseMoveToPos(axis);ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(4);
+        IM_CHECK(editor.selectedAxis.has_value() && *editor.selectedAxis==plot::AxisSide::Bottom);
+        ObjectCapture(ctx,"OWN1210-33c-axis-selected.png");
+        ctx->Sleep(.6f);ctx->MouseDoubleClick(0);ctx->Yield(4);
+        IM_CHECK(editor.axisDialog.has_value() && *editor.axisDialog==plot::AxisSide::Bottom);
+        editor.axisDialog.reset();ctx->Yield(3);ctx->PopupCloseAll();ctx->Yield(2);
+        IM_CHECK(editor.legendRect.has_value());const auto l=*editor.legendRect;
+        ctx->Sleep(.6f);ctx->MouseMoveToPos({(l[0]+l[2])*.5f,(l[1]+l[3])*.5f});ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(4);
+        IM_CHECK(editor.legendSelected);
+        ctx->Sleep(.6f);ctx->MouseDoubleClick(0);ctx->Yield(4);IM_CHECK(editor.legendDialog);
+        editor.legendDialog=false;ctx->Yield(3);
+    });
+    add("OWN1210_33d_DataSelectorSelectsPoints",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
+        IM_CHECK(doc.commands->Execute(CommandID{"plotlab.ui.tool_select"}));ctx->Yield(3);
+        IM_CHECK(doc.graphViews.at(layer).reader.tool==plot::PlotTool::DataSelector);
+        const auto depth=doc.undo->GetUndoDepth();
+        ctx->MouseMoveToPos(ReaderPixel(*f,layer,1.6,3.0));ctx->Yield(2);ctx->MouseDown(0);ctx->MouseMoveToPos(ReaderPixel(*f,layer,3.4,7.0));ctx->Yield(2);ctx->MouseUp(0);ctx->Yield(5);
+        IM_CHECK_EQ(editor.dataSelection.size(),1u);
+        if(editor.dataSelection.size()==1)IM_CHECK(editor.dataSelection.front().second==(std::vector<std::size_t>{1,2}));
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth); // selection is view state, not an edit
+        ObjectCapture(ctx,"OWN1210-33d-data-selector.png");
+        FocusGraph(ctx,*f);ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(4);IM_CHECK(editor.dataSelection.empty());
+        doc.EndReader();ctx->Yield(3);
+    });
     add("GAD-21_AxisFitCapturesSpace",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& w=doc.Workflow();doc.SetValues(f->columns[1],std::vector<double>{100,1000,10000,100000});
         const auto layer=pl::activeLayer(*doc.project,f->graph);auto object=doc.project->object(layer);std::get<pl::Layer>(object.data).spec.y.scale=plot::AxisScale::Log10;doc.Execute(doc.project->change("Log fixture",{object}));

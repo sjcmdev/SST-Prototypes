@@ -101,7 +101,7 @@ namespace SST::Prototypes::PlotLab
             {"contents", "Layer Contents...", "Graph"}, {"details", "Plot Details...", "Graph", "F2"}, {"axes", "Axes...", "Graph"},
             {"legend", "Legend...", "Graph"}, {"rescale", "Rescale", "Graph", "Ctrl+R"},
             {"tool_zoom", "Zoom In (rectangle)", "Graph"}, {"zoom_out", "Zoom Out", "Graph", "Ctrl+Minus"}, {"tool_pan", "Pan (Scroll)", "Graph"}, {"tool_screen", "Screen Reader", "Graph"},
-            {"tool_text", "Text Tool", "Graph"}, {"tool_line", "Line Tool", "Graph"}, {"tool_arrow", "Arrow Tool", "Graph"}, {"tool_rect", "Rectangle Tool", "Graph"},
+            {"tool_text", "Text Tool", "Graph"}, {"tool_line", "Line Tool", "Graph"}, {"tool_arrow", "Arrow Tool", "Graph"}, {"tool_rect", "Rectangle Tool", "Graph"}, {"tool_select", "Regional Data Selector", "Graph"},
             {"new_folder", "New Folder", "Project"}, {"new_book", "New Workbook", "Project"}, {"new_graph", "New Graph...", "Project"},
             {"new_note", "New Note", "Project"}, {"enter_subproject", "Enter subproject", "Project"}, {"leave_subproject", "Show whole project", "Project"},
             {"tags", "Tags...", "Project"}, {"rename", "Rename", "Project", "F2"}, {"delete_object", "Delete...", "Project"}, {"activate", "Show / Activate", "Project", "Enter"},
@@ -745,7 +745,8 @@ namespace SST::Prototypes::PlotLab
                 {"tool_text",ICON_FA_FONT,"Text",active==plot::PlotTool::Text},
                 {"tool_line",ICON_FA_SLASH,"Line",active==plot::PlotTool::Line},
                 {"tool_arrow",ICON_FA_ARROW_RIGHT_LONG,"Arrow",active==plot::PlotTool::Arrow},
-                {"tool_rect",ICON_FA_VECTOR_SQUARE,"Rectangle",active==plot::PlotTool::Rectangle}};
+                {"tool_rect",ICON_FA_VECTOR_SQUARE,"Rectangle",active==plot::PlotTool::Rectangle},
+                {"tool_select",ICON_FA_OBJECT_GROUP,"Regional Data Selector (drag a rectangle; Esc or right-click clears)",active==plot::PlotTool::DataSelector}};
             const ImVec2 size{ImGui::GetFrameHeight()*1.3f,ImGui::GetFrameHeight()*1.3f};
             for(const auto& tool:tools) {
                 ImGui::PushID(tool.action);const bool enabled=Exists(p,graph,4) || std::string_view(tool.action)=="reader_end";
@@ -905,7 +906,7 @@ namespace SST::Prototypes::PlotLab
         }
         if(action.starts_with("tool_")) {
             static const std::pair<const char*,plot::PlotTool> tools[]={{"tool_zoom",plot::PlotTool::Zoom},{"tool_pan",plot::PlotTool::Pan},{"tool_screen",plot::PlotTool::ScreenReader},
-                {"tool_text",plot::PlotTool::Text},{"tool_line",plot::PlotTool::Line},{"tool_arrow",plot::PlotTool::Arrow},{"tool_rect",plot::PlotTool::Rectangle}};
+                {"tool_text",plot::PlotTool::Text},{"tool_line",plot::PlotTool::Line},{"tool_arrow",plot::PlotTool::Arrow},{"tool_rect",plot::PlotTool::Rectangle},{"tool_select",plot::PlotTool::DataSelector}};
             for(const auto& [name,tool]:tools)if(action==name)doc.SetTool(doc.ReaderLayer(graph)?doc.ReaderLayer(graph):pl::activeLayer(p,graph),tool);
             return;
         }
@@ -2212,7 +2213,8 @@ namespace SST::Prototypes::PlotLab
             for(auto layer:layers) {
                 auto& editor=state->plotEditors[layer];
                 ConfigurePlotLayout(p,layer,editor,true);
-                editor.frameGesture.selected=std::get<pl::Layer>(p.object(layer).data).active;
+                // OWN1210-33b: the active layer (also the only one) shows its handles while it is the selection, like an Origin layer click.
+                editor.frameGesture.selected=pl::activeLayer(p,id)==layer && !editor.layerDeselected;
                 const auto& sourceFrame=std::get<pl::Layer>(p.object(layer).data).frame;
                 if(const auto* drag=ImGui::GetDragDropPayload();drag && drag->IsDataType("SST_PLOT_COLUMNS")) {
                     const ImVec2 a{origin.x+static_cast<float>(sourceFrame[0])*size.x,origin.y+static_cast<float>(1-sourceFrame[1]-sourceFrame[3])*size.y};
@@ -2239,6 +2241,7 @@ namespace SST::Prototypes::PlotLab
                     Attempt([&]{const auto result=ExecutePlotEdit(*doc.commands,doc.project,layer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
                 }
                 if(!wasSelected && editor.frameGesture.selected) {
+                    editor.layerDeselected=false;
                     plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;
                     Attempt([&]{const auto result=ExecutePlotEdit(*doc.commands,doc.project,layer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
                 }
