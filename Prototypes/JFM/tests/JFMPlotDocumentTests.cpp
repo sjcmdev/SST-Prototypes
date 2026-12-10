@@ -611,7 +611,13 @@ struct JFMPlotSessionTestAccess {
     static std::string Encode(MonteCarloScatterPanel& panel) {return panel.EncodeViewState(panel.CaptureViewState());}
     static void Decode(MonteCarloScatterPanel& panel,const std::string& value) {(void)panel.RestoreViewState(panel.DecodeViewState(value));}
     static void Overlay(RawPlotPanel& panel,const std::vector<CharacteristicId>& ids) {panel.AppendGroups(panel.m_PlotAreas.front(),{{"test","Test",ids,{}, {}}});}
-    static std::size_t CurveCount(RawPlotPanel& panel) {std::size_t n=0;for(auto& group:panel.m_PlotAreas.front().groups)n+=group.characteristicIds.size();return n;}
+    static RawPlotPanel::PlotCurveGroup& Group(RawPlotPanel& panel) {return panel.m_PlotAreas.front().groups.front();}
+    static void Step(RawPlotPanel& panel,int direction) {
+        auto& area=panel.m_PlotAreas.front();const auto state=panel.m_Store->CaptureProjectState(area.project);
+        panel.SelectAdjacentCurveInWorkspace(area,state?state->selectedCharacteristicId:InvalidCharacteristicId,direction);
+    }
+    static nlohmann::json GroupJson(const nlohmann::json& value) {return nlohmann::json(value.get<RawPlotPanel::PlotCurveGroup>());}
+    static std::size_t CurveCount(RawPlotPanel& panel) {std::size_t n=0;for(auto& group:panel.m_PlotAreas.front().groups)n+=group.members.size();return n;}
     static std::vector<Ref<JFMPlotDocument>> Seed(RawPlotPanel& raw, ArrheniusPlotPanel& arrhenius, MonteCarloScatterPanel& mc) {
         arrhenius.m_PlotWindows.emplace_back();arrhenius.m_PlotWindows.back().id=9;
         arrhenius.m_PlotWindows.back().title="Saved Arrhenius";
@@ -824,6 +830,32 @@ TEST(JFMPlotDocumentTests, JFMX_OVL_AddDeduplicatesAcrossGroupsAndUndoRestoresSo
     JFMPlotSessionTestAccess::Overlay(panel,ids);EXPECT_EQ(JFMPlotSessionTestAccess::CurveCount(panel),1u);
     JFMPlotSessionTestAccess::Overlay(panel,ids);EXPECT_EQ(JFMPlotSessionTestAccess::CurveCount(panel),1u);
     ASSERT_EQ(history->GetUndoDepth(),1u);ASSERT_TRUE(history->Undo());EXPECT_EQ(JFMPlotSessionTestAccess::CurveCount(panel),0u);EXPECT_FALSE(history->CanUndo());
+}
+TEST(JFMPlotDocumentTests, JFMFAM1_CurveFamilyOrderArrowsAndLegacySessionKeys) {
+    // Owner 12-10: Up/Down step the active curve through the shown curves in family order; temperature order puts
+    // curves without a temperature last; hidden curves are skipped; saved Raw plots keep their pre-family key names.
+    const auto store=CreateRef<JFMWorkspaceStore>();const auto bus=CreateRef<EventBus>();
+    const auto series=store->AddSeries("Temperatures");
+    JFMCharacteristic hot,cold,unknown;hot.info.name="300 K";hot.info.temperatureK=300;cold.info.name="200 K";cold.info.temperatureK=200;unknown.info.name="?";
+    for(auto* curve:{&hot,&cold,&unknown}){curve->data.voltage={0,1};curve->data.current={1,2};}
+    const auto ids=store->AddCharacteristics({hot,cold,unknown},series.id);const auto project=store->GetActiveProjectHandle();
+    RawPlotPanel panel(store,{},bus,{},{});JFMPlotSessionTestAccess::Overlay(panel,ids);
+    const auto active=[&]{return store->CaptureProjectState(project)->selectedCharacteristicId;};
+    store->SetSelectedCharacteristics(project,{ids[0]},ids[0]);
+    JFMPlotSessionTestAccess::Step(panel,1);EXPECT_EQ(active(),ids[1]);                 // source order
+    JFMPlotSessionTestAccess::Group(panel).order=sst::plotlab::FamilyOrder::Parameter;     // 200 K, 300 K, no T
+    store->SetSelectedCharacteristics(project,{ids[1]},ids[1]);
+    JFMPlotSessionTestAccess::Step(panel,1);EXPECT_EQ(active(),ids[0]);
+    JFMPlotSessionTestAccess::Step(panel,1);EXPECT_EQ(active(),ids[2]);
+    JFMPlotSessionTestAccess::Step(panel,1);EXPECT_EQ(active(),ids[2]);
+    JFMPlotSessionTestAccess::Group(panel).hidden={ids[0]};
+    JFMPlotSessionTestAccess::Step(panel,-1);EXPECT_EQ(active(),ids[1]);
+    const auto legacy=nlohmann::json::parse(R"({"key":"k","title":"T","characteristicIds":[5,6],"hiddenCharacteristicIds":[6],"colors":[[5,[1,0,0,1]]],
+        "groupingId":"","bucketKey":"","visible":true,"gradientStart":[0,0,1,1],"gradientEnd":[1,0,0,1]})");
+    const auto saved=JFMPlotSessionTestAccess::GroupJson(legacy);
+    EXPECT_EQ(saved.at("characteristicIds"),legacy.at("characteristicIds"));EXPECT_EQ(saved.at("hiddenCharacteristicIds"),legacy.at("hiddenCharacteristicIds"));
+    EXPECT_EQ(saved.at("colors"),legacy.at("colors"));EXPECT_EQ(saved.at("order"),0);
+    auto parameter=saved;parameter["order"]=1;EXPECT_EQ(JFMPlotSessionTestAccess::GroupJson(parameter).at("order"),1);
 }
 TEST(JFMPlotDocumentTests, JFMX_MCW_LocatedRunReopensWithSameHashAndNeverUsesLatest) {
     const auto store=CreateRef<JFMWorkspaceStore>();const auto bus=CreateRef<EventBus>();
