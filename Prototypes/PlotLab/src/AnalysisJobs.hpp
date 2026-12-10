@@ -55,6 +55,7 @@ public:
     void Cancel();
     void Accept(pl::Id folder=0);
     const AnalysisStatus& Status() const {return status;}
+    bool updateReports=true; // OWN1210-38: live Quick Fit results are exact but never rewrite saved Fit report sheets during a drag.
     Document& document;
 private:
     Ref<JobSystem> jobs;

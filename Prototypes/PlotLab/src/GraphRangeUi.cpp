@@ -221,7 +221,7 @@ void WorkspacePanel::RangeTools(pl::Id layer) {
             if(ImGui::SmallButton("Copy results"))ImGui::SetClipboardText(copy.c_str());
         }
         if(changed || controlEnded)Attempt([&]{workflow.SetRange(layer,range,editing || controlEnded?gesture.controlToken:0,!editing);gesture.pending=true;});
-        if(!workflow.rangeSaving && range.linearFit && !range.curves.empty() && (workflow.rangeAnalysis.Status().stage==AnalysisStage::Stale || gesture.pending && (!editing || ImGui::GetTime()-gesture.submitted>.06))) {
+        if(!workflow.rangeSaving && range.linearFit && !range.curves.empty() && (workflow.rangeAnalysis.Status().stage==AnalysisStage::Stale || gesture.pending && (!editing || workflow.rangeAnalysis.Status().stage!=AnalysisStage::Running))) { // OWN1210-38: one running + latest pending, no cancel starvation
             gesture.pending=false;gesture.submitted=ImGui::GetTime();Attempt([&]{workflow.RunRange(layer,range.id);});
         }
         ImGui::BeginDisabled(!range.linearFit || range.curves.empty());
@@ -269,7 +269,7 @@ void WorkspacePanel::RangeOverlay(pl::Id layer,const plot::PreviewMetrics& metri
             if(moved.started)gesture.token=0;
             if(moved.changed)Attempt([&]{if(!gesture.token)gesture.token=rangeGestureToken++;range.lower=lower;range.upper=upper;workflow.SetRange(layer,range,gesture.token,false);gesture.pending=true;});
             if(moved.ended && gesture.token){Attempt([&]{workflow.SetRange(layer,range,gesture.token,true);});gesture.token=0;}
-            if(gesture.pending && (moved.ended || ImGui::GetTime()-gesture.submitted>.06) && range.linearFit && !range.curves.empty()) {
+            if(gesture.pending && (moved.ended || workflow.rangeAnalysis.Status().stage!=AnalysisStage::Running) && range.linearFit && !range.curves.empty()) { // OWN1210-38
                 gesture.pending=false;gesture.submitted=ImGui::GetTime();Attempt([&]{workflow.RunRange(layer,range.id);});
             }
         }

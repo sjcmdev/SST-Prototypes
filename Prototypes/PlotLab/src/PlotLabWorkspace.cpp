@@ -2034,7 +2034,7 @@ namespace SST::Prototypes::PlotLab
         if(readerOn){ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));ImGui::PushStyleColor(ImGuiCol_Border,ImGui::GetStyleColorVec4(ImGuiCol_CheckMark));ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,2);}
         if(ImGui::Button("Reader"))Attempt([&]{RunAction("reader");});
         if(readerOn){ImGui::PopStyleVar();ImGui::PopStyleColor(2);}
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",readerOn?"Data Reader is ON: click or drag anywhere in the plot to read the nearest point. Click again or press Esc to end it.":"Data Reader is off. Click to read source points and physical differences.");
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",readerOn?"Data Reader is ON: the crosshair follows the mouse on the reader's curve; click pins the nearest point (and picks its curve), Left/Right move point by point, Up/Down change curve. Click again or press Esc to end it.":"Data Reader is off. Click to read source points and physical differences.");
         if(toolbarAction=="layers"){state->status="Choose the active layer, inset frame and shared ranges.";ImGui::OpenPopup("Layers / inset");}
         // Labelled controls use stretch tables, which need a finite width inside auto-sized popups.
         ImGui::SetNextWindowSizeConstraints({540,0},{FLT_MAX,FLT_MAX});
@@ -2191,7 +2191,8 @@ namespace SST::Prototypes::PlotLab
                     GraphLayer(id,layer,metrics);
                     if(editor.surface){const auto& surface=*editor.surface;state->views[layer].renderedLayerRectPx=std::array<double,4>{surface.frameMin.x-origin.x,surface.frameMin.y-origin.y,surface.frameMax.x-surface.frameMin.x,surface.frameMax.y-surface.frameMin.y};}
                     if(ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))hoveredLayers.insert(layer);
-                    if(!editor.pointReaderActive && !editor.blockPlotInput && ImGui::IsWindowHovered() && ImGui::IsMouseClicked(0) && pl::activeLayer(p,id)!=layer)Attempt([&]{plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;const auto result=ExecutePlotEdit(*doc.commands,doc.project,layer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
+                    // OWN1210-31: a click that grabbed another layer's handle (range edge under this layer) does not make this layer active.
+                    if(!editor.pointReaderActive && !editor.blockPlotInput && ImGui::IsWindowHovered() && ImGui::IsMouseClicked(0) && pl::activeLayer(p,id)!=layer && (!ImGui::GetActiveID() || GImGui->ActiveIdWindow==ImGui::GetCurrentWindow()))Attempt([&]{plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;const auto result=ExecutePlotEdit(*doc.commands,doc.project,layer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
                     
                 }ImGui::EndChild();ImGui::PopStyleVar();ImGui::PopID();
             }
