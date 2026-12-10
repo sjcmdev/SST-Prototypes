@@ -2842,7 +2842,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
         IM_CHECK(w.RangePreview()!=nullptr);IM_CHECK_LT(std::abs(w.RangePreview()->items[0].result->parameters[2]-1),1e-10);
         ctx->ItemOpen(Item(ctx,"Parameters / fixed"));ctx->Yield(3);IM_CHECK_NE(Item(ctx,"##fixed"),0u);ctx->ItemClick(Item(ctx,"##fixed"));ctx->Yield(3);IM_CHECK(pl::graphRange(*doc.project,layer,w.rangeId).linearFit->parameters[0].fixed);
-        CheckAnalysisWindow(ctx,"###graph-range-",{"###First row","###Last row (0 = all)","###Curves","###Function","###Order","###Fit space"});
+        CheckAnalysisWindow(ctx,"###plotlab-gadgets",{"###First row","###Last row (0 = all)","###Curves","###Function","###Order","###Fit space"});
         IM_CHECK(UiText(ctx).find("Y [V] vs X [s]; R\xC2\xB2 1")!=std::string::npos);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-30-polynomial-fixed.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
         Choose(ctx,Item(ctx,"###Function"),"Exponential + baseline");ctx->Yield(3);IM_CHECK_EQ(pl::graphRange(*doc.project,layer,w.rangeId).linearFit->operation,pl::ScientificOperation::ExponentialFit);
@@ -2858,7 +2858,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->ItemClick(Item(ctx,"Save result"));for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
         IM_CHECK_EQ(w.RangeAnalysis().Status().stage,AnalysisStage::Accepted);IM_CHECK_EQ(w.RangeAnalysis().Status().outputWorksheets.size(),1u);
         const auto report=w.RangeAnalysis().Status().outputWorksheets[0];IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(report).data).rows.size(),2u);
-        CheckAnalysisWindow(ctx,"###graph-range-",{"###First row","###Curves","###Function","###Fit space"});
+        CheckAnalysisWindow(ctx,"###plotlab-gadgets",{"###First row","###Curves","###Function","###Fit space"});
         IM_CHECK(UiText(ctx).find("Y vs X; R\xC2\xB2 1")!=std::string::npos);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-31-all-curves.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
@@ -2870,7 +2870,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(w.RangePreview()!=nullptr);const auto& r=*w.RangePreview()->items[0].result;IM_CHECK(r.foundX.value.has_value());IM_CHECK(r.foundY.value.has_value());IM_CHECK_LT(std::abs(*r.foundX.value-3),1e-10);IM_CHECK_LT(std::abs(*r.foundY.value-4),1e-10);
         range.linearFit->findXAtY=100;w.SetRange(layer,range);w.RunRange(layer,range.id);for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
         IM_CHECK(!w.RangePreview()->items[0].result->foundX.value);IM_CHECK(w.RangePreview()->items[0].result->foundX.message.find("no crossing")!=std::string::npos);ctx->Yield(3);
-        CheckAnalysisWindow(ctx,"###graph-range-",{"###First row","###Curves","###Function","###Fit space"});
+        CheckAnalysisWindow(ctx,"###plotlab-gadgets",{"###First row","###Curves","###Function","###Fit space"});
         IM_CHECK(UiText(ctx).find("Y vs X; R\xC2\xB2 1")!=std::string::npos);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-32-find-xy.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
@@ -2935,7 +2935,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         pl::GraphRange range;range.id=doc.project->reserveId();range.name="Quick Fit";range.lower=1;range.upper=4;range.linearFit=pl::RangeLinearFit{};
         w.SetRange(layer,range);ctx->Yield(4);
         IM_CHECK(UiText(ctx).find("No fit yet")!=std::string::npos);
-        CheckAnalysisWindow(ctx,"###graph-range-",{"###First row","###Curves","###Function","###Fit space"});
+        CheckAnalysisWindow(ctx,"###plotlab-gadgets",{"###First row","###Curves","###Function","###Fit space"});
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-34-quick-fit-empty.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
         range.curves=doc.project->children(layer);w.SetRange(layer,range);w.RunRange(layer,range.id);
         for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();ctx->Yield(3);
