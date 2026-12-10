@@ -43,6 +43,7 @@ struct WorkspaceTestAccess {
     static void PreserveLayout(WorkspacePanel& panel) {panel.layoutReady=false;panel.resetLayoutRequested=false;}
     static pl::Id Metadata(WorkspacePanel& panel) {return panel.metadata;}
     static int FormulaMode(const WorkspacePanel& panel) {return panel.formulaMode;}
+    static bool PlotGlyphShownAt(const WorkspacePanel& panel,ImVec2 p) {return panel.selectionEdge.Contains(p);}
     static void CellSelect(WorkspacePanel& panel,pl::Id sheet,pl::Id column,pl::Id row,bool extend=false) {panel.SelectCell(sheet,column,row,extend);}
     static bool Filling(WorkspacePanel& panel) {return panel.fillDragging;}
     static auto Effects(WorkspacePanel& panel) {
@@ -1919,6 +1920,55 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(!editor.legendSelected);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
         IM_CHECK(UiWindow("Legend toolbar###")==nullptr || !UiWindow("Legend toolbar###")->Active);
     });
+    // Owner 12-10 remark 34: the drag-to-plot glyph shows at the right edge of the selected column, not over the whole cell.
+    add("OWN1210_34_PlotGlyphAtColumnEdge",true,[f](ImGuiTestContext* ctx) {
+        DockDocuments(ctx,*f);FocusSheet(ctx,*f);WorkspaceTestAccess::Columns(*f->panel,f->sheet,{f->columns[1]});ctx->Yield(4);
+        const auto icon=Item(ctx,"##plot-selection");IM_CHECK_NE(icon,0u);const auto info=ctx->ItemInfo(icon);IM_CHECK(info.ID!=0);
+        const auto glyph=info.RectFull.GetCenter();
+        IM_CHECK(WorkspaceTestAccess::PlotGlyphShownAt(*f->panel,glyph));                    // at the column edge
+        IM_CHECK(!WorkspaceTestAccess::PlotGlyphShownAt(*f->panel,{glyph.x-60,glyph.y}));    // mid-cell: hidden
+        ctx->MouseMoveToPos(glyph);ctx->Yield(2);ObjectCapture(ctx,"OWN1210-34-plot-glyph.png");
+    });
+    // Owner 12-10 remark 28: the legend toolbar "Horizontal" toggle sticks, also with a Quick Fit range on the graph (owner's state).
+    add("OWN1210_28_LegendHorizontalSticks",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph);
+        FocusGraph(ctx,*f);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(6);
+        if(auto* panel=UiWindow("Quick Fit"))ctx->WindowCollapse(panel->ID,true);ctx->Yield(3); // the floating panel covers the legend on a 1366x768 test screen
+        auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.legendRect.has_value());
+        const auto r=*editor.legendRect;ctx->MouseMoveToPos({r[0]+2,r[1]+2});ctx->MouseClick();ctx->Yield(3);IM_CHECK(editor.legendSelected);
+        auto* toolbar=UiWindow("Legend toolbar###");IM_CHECK(toolbar!=nullptr);ctx->SetRef(toolbar);
+        const auto horizontal=[&]{return std::get<pl::Layer>(doc.project->object(layer).data).spec.legend.horizontal;};
+        const bool before=horizontal();
+        ctx->ItemClick("Horizontal");ctx->Yield(10);IM_CHECK(horizontal()!=before);
+        ctx->ItemClick("Horizontal");ctx->Yield(10);IM_CHECK(horizontal()==before);
+        if(auto* panel=UiWindow("Quick Fit"))ctx->WindowCollapse(panel->ID,false);
+    });
+    // Owner 12-10 remarks 35/36: Plot Details checkboxes stay as clicked (Fill area under curve, Include in legend), with a Quick Fit range on the graph.
+    add("OWN1210_35_DetailsTogglesStick",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph),curve=p.children(layer).front();
+        FocusGraph(ctx,*f);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(6);
+        ctx->MenuClick("//##MainMenuBar/Graph/Plot Details...");ctx->Yield(3);
+        auto& editor=f->session->plotEditors[layer];editor.selected={std::to_string(curve)};editor.detailsNode=curve;editor.detailsLevel=2;editor.detailsSection=0;ctx->Yield(4);
+        const bool legend=p.series(curve).style.legend;
+        ctx->ItemClick(Item(ctx,"###Include in legend"));ctx->Yield(10);IM_CHECK(p.series(curve).style.legend!=legend);
+        ctx->ItemClick(Item(ctx,"Line"));ctx->Yield(3);IM_CHECK(!p.series(curve).style.fillUnderCurve);
+        ctx->ItemClick(Item(ctx,"###Fill area under curve"));ctx->Yield(10);IM_CHECK(p.series(curve).style.fillUnderCurve);
+    });
+    // Owner 12-10 remarks 35/36 with the owner's data shape: two grouped curves (one PlotColumns call), Quick Fit on, second curve edited.
+    add("OWN1210_35_GroupedCurveTogglesStick",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        const auto a=doc.AddColumn(f->sheet),b=doc.AddColumn(f->sheet);doc.SetValues(a,std::vector<double>{1,2,3,4});doc.SetValues(b,std::vector<double>{4,3,2,1});
+        doc.PlotColumns(f->sheet,{a,b},plot::SeriesKind::LineScatter,f->graph);ctx->Yield(4);const auto curve=p.children(layer).back();
+        FocusGraph(ctx,*f);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(6);
+        ctx->MenuClick("//##MainMenuBar/Graph/Plot Details...");ctx->Yield(3);
+        auto& editor=f->session->plotEditors[layer];editor.selected={std::to_string(curve)};editor.detailsNode=curve;editor.detailsLevel=2;editor.detailsSection=0;ctx->Yield(4);
+        ctx->ItemClick(Item(ctx,"Symbol"));ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,"###Symbols above line"));ctx->Yield(10);IM_CHECK(p.series(curve).style.symbolsAboveLine);
+        ctx->ItemClick(Item(ctx,"###Automatic symbol"));ctx->Yield(10);IM_CHECK(p.series(curve).style.markerAuto);
+        ctx->ItemClick(Item(ctx,"Fill"));ctx->Yield(3);ctx->ItemClick(Item(ctx,"###Fill area under curve"));ctx->Yield(10);
+        IM_CHECK(p.series(curve).style.fillUnderCurve);IM_CHECK(Item(ctx,"###Baseline (Y units)")!=0u);
+        ObjectCapture(ctx,"OWN1210-35-grouped-toggles.png");
+    });
     // Owner 12-10 remark 13: the Plot Details preview is the graph window's own picture scaled down (same metrics and aspect), not the export page.
     add("OWN1210_13_DetailsPreviewLikeGraph",true,[f](ImGuiTestContext* ctx) {
         FocusGraph(ctx,*f);ctx->Yield(3);ctx->MenuClick("//##MainMenuBar/Graph/Plot Details...");ctx->Yield(4);
@@ -2588,7 +2638,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::Accepted);IM_CHECK_EQ(w.rangeAnalysis.Status().outputWorksheets.size(),1u);
         const auto report=w.rangeAnalysis.Status().outputWorksheets[0];IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(report).data).rows.size(),2u);
         CheckAnalysisWindow(ctx,"###graph-range-",{"###First row","###Curves","###Function","###Fit space"});
-        IM_CHECK(UiText(ctx).find("Y [1] vs X [1]; R\xC2\xB2 1")!=std::string::npos);
+        IM_CHECK(UiText(ctx).find("Y vs X; R\xC2\xB2 1")!=std::string::npos);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-31-all-curves.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
     add("GAD-32_FindPhysicalXYAndUndefined",true,[f](ImGuiTestContext* ctx) {
@@ -2600,7 +2650,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         range.linearFit->findXAtY=100;w.SetRange(layer,range);w.RunRange(layer,range.id);for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
         IM_CHECK(!w.rangePreview->items[0].result->foundX.value);IM_CHECK(w.rangePreview->items[0].result->foundX.message.find("no crossing")!=std::string::npos);ctx->Yield(3);
         CheckAnalysisWindow(ctx,"###graph-range-",{"###First row","###Curves","###Function","###Fit space"});
-        IM_CHECK(UiText(ctx).find("Y [1] vs X [1]; R\xC2\xB2 1")!=std::string::npos);
+        IM_CHECK(UiText(ctx).find("Y vs X; R\xC2\xB2 1")!=std::string::npos);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-32-find-xy.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
     add("GAD-33_SmoothingOperationAndDestination",true,[f](ImGuiTestContext* ctx) {

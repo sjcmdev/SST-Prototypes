@@ -1858,6 +1858,7 @@ namespace SST::Prototypes::PlotLab
                     if(plotHandle)ImGui::SetNextItemAllowOverlap();
                     if (selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick | static_cast<ImGuiSelectableFlags>(ImGuiSelectableFlags_SelectOnClick)) && !overPlotHandle && !(selected && ImGui::IsMouseHoveringRect({ImGui::GetItemRectMax().x-14,ImGui::GetItemRectMax().y-8},{ImGui::GetItemRectMax().x-7,ImGui::GetItemRectMax().y-1},false))) SelectCell(id, column, rows[r], io.KeyShift);
                     const auto cellMin=ImGui::GetItemRectMin(),cellMax=ImGui::GetItemRectMax();auto* draw=ImGui::GetWindowDrawList();
+                    if(selected && at==lastColumn) {const StripRect band{{cellMax.x-36,cellMin.y},{cellMax.x+2,cellMax.y}};if(r==firstRow){selectionEdge=selectionEdgeNext;selectionEdgeNext=band;}else{selectionEdgeNext.min.y=std::min(selectionEdgeNext.min.y,band.min.y);selectionEdgeNext.max.y=std::max(selectionEdgeNext.max.y,band.max.y);}}
                     const auto accent=ImGui::ColorConvertFloat4ToU32(selectionAccent);
                     if(selected && v.row && !selectedRows.empty()) {
                         if(r==firstRow)draw->AddLine(cellMin,{cellMax.x,cellMin.y},accent);
@@ -1934,8 +1935,8 @@ namespace SST::Prototypes::PlotLab
                         const ImRect rect(icon,{icon.x+14,icon.y+14});const auto key=ImGui::GetID("##plot-selection");bool hovered=false,held=false;
                         if(ImGui::ItemAdd(rect,key))ImGui::ButtonBehavior(rect,key,&hovered,&held);
                         IMGUI_TEST_ENGINE_ITEM_INFO(key,"##plot-selection",GImGui->LastItemData.StatusFlags);
-                        // OWN-07: the drag-to-plot glyph stays a hit target but is drawn only while the cell or the glyph is hovered, so it no longer reads as a stray orange square.
-                        if(overPlotHandle || ImGui::IsMouseHoveringRect(cellMin,cellMax,false)) {draw->AddRect(icon,{icon.x+13,icon.y+13},accent);draw->AddLine({icon.x+2,icon.y+10},{icon.x+6,icon.y+6},accent);draw->AddLine({icon.x+6,icon.y+6},{icon.x+11,icon.y+3},accent);}
+                        // OWN-07 / OWN1210-34: the drag-to-plot glyph stays a hit target but is drawn only while the mouse is at the right edge of the selected column (Origin: drag the selection edge onto a graph).
+                        if(overPlotHandle || selectionEdge.Contains(ImGui::GetMousePos())) {draw->AddRect(icon,{icon.x+13,icon.y+13},accent);draw->AddLine({icon.x+2,icon.y+10},{icon.x+6,icon.y+6},accent);draw->AddLine({icon.x+6,icon.y+6},{icon.x+11,icon.y+3},accent);}
                         if(ImGui::IsItemHovered()) {ImGui::SetTooltip("Drag the shared column selection onto a layer, New layer or New graph");ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);}
                         ColumnDragSource();
                         g.LastItemData=saved;

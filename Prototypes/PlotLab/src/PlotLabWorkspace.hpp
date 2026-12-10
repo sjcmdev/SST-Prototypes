@@ -159,6 +159,7 @@ namespace SST::Prototypes::PlotLab
         void ToolsStrip(pl::Id graph,ImVec2 origin);
         struct StripRect {ImVec2 min{},max{};bool Contains(ImVec2 p) const {return p.x>=min.x && p.y>=min.y && p.x<=max.x && p.y<=max.y;}};
         StripRect toolsStripRect,plotStripRect;float plotStripHeight=40;
+        StripRect selectionEdge,selectionEdgeNext; // OWN1210-34: right-edge band of the selected column (previous frame); the drag-to-plot glyph shows only there
         const char* PlotTypeDisabledReason(plot::SeriesKind) const;
         void PrepareLayout();
         void Activate(pl::Id);

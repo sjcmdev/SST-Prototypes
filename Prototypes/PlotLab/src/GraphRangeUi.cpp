@@ -237,7 +237,20 @@ void WorkspacePanel::RangeTools(pl::Id layer) {
             if(workflow.rangePreview)for(const auto& item:workflow.rangePreview->items) {
                 const auto& r=*item.result;const auto curve=CurveOfFit(p,range,r.yColumn);
                 ImGui::SeparatorText(("Fit of "+(curve?CurveName(p,curve):p.objects().contains(r.yColumn)?p.object(r.yColumn).name:std::string("curve"))).c_str());
-                ImGui::TextWrapped("%s",pl::linearFitLabel(r).c_str());
+                // Owner 12-10 #39: "name = value ± error" lines as an aligned two-column table, other lines as text.
+                const auto label=pl::linearFitLabel(r);std::size_t start=0;bool table=false;
+                while(start<=label.size()) {
+                    const auto end=std::min(label.find('\n',start),label.size());const std::string line=label.substr(start,end-start);start=end+1;
+                    const auto eq=line.find(" = ");
+                    if(eq!=std::string::npos && line.find("Find ")!=0) {
+                        if(!table)table=ImGui::BeginTable(("##fit-parameters"+std::to_string(r.yColumn)).c_str(),2,ImGuiTableFlags_SizingFixedFit|ImGuiTableFlags_BordersInnerH);
+                        if(table){ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::TextUnformatted(line.substr(0,eq).c_str());ImGui::TableNextColumn();ImGui::TextUnformatted(line.substr(eq+3).c_str());}
+                        continue;
+                    }
+                    if(table){ImGui::EndTable();table=false;}
+                    if(!line.empty())ImGui::TextWrapped("%s",line.c_str());
+                }
+                if(table)ImGui::EndTable();
             }
             if(range.linearFit)AnalysisFitStatus(workflow.rangeAnalysis.Status());}
     }ImGui::End();ImGui::PopID();
