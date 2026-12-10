@@ -85,6 +85,7 @@ namespace SST::Prototypes::PlotLab
         struct CurveToolView {
             double tangentAt=0,halfWidth=1;bool tangentDefaulted=false;
             pl::Id curveA=0,curveB=0,tangentCurve=0; // Owner 12-10: chosen among the range's curves; 0 or a removed curve = default order.
+            pl::Id analysisCurve=0; // Owner 12-10 #40: curve that Open in Analysis takes (view state).
             struct Key {std::vector<pl::Id> curves;std::size_t rowFrom=0,rowTo=0;double lower=0,upper=0,tangentAt=0,halfWidth=0;std::uint64_t revision=0;bool operator==(const Key&) const=default;};
             std::optional<Key> key;
             CurveToolResults results;
@@ -147,6 +148,11 @@ namespace SST::Prototypes::PlotLab
         void ObjectManager();
         void AddRange(pl::Id layer,bool quickFit);
         void RangeTools(pl::Id layer);
+        void AddGadget(pl::Id layer);                          // Gadgets > Fit: a new Fit gadget (ROI + fit) on the layer
+        void GadgetsWindow(pl::Id layer);
+        void RangeInspector(pl::Id layer,pl::GraphRange range); // settings + result of one range / gadget instance
+        pl::Id gadgetShown=0;   // instance the Gadgets window showed last frame
+        int gadgetLayout=-1;    // -1 not loaded yet, 0 tab per gadget, 1 tab per type (app preference file)
         void RangeOverlay(pl::Id layer,const plot::PreviewMetrics&);
         void ReaderTools(pl::Id graph);
         void ReaderOverlay(pl::Id layer);

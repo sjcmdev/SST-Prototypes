@@ -86,7 +86,7 @@ namespace SST::Prototypes::PlotLab
             {"add_layer", "Add Layer", "Graph"}, {"map", "Heatmap / 3D gallery...", "Plot"}, {"templates", "Graph templates / batch...", "Graph"},
             {"map_settings", "Map / contour settings...", "Graph"}, {"delete_graph", "Delete Graph...", "Graph"},
             {"layers", "Layers / inset...", "Graph"}, {"uncertainty", "Series / errors...", "Graph"},
-            {"reader", "Data Reader", "Graph", "Ctrl+Shift+D"}, {"reader_end", "Pointer / End Data Reader", "Graph", "Esc"}, {"add_range", "Region selector (X range)", "Graph"},
+            {"reader", "Data Reader", "Graph", "Ctrl+Shift+D"}, {"reader_end", "Pointer / End Data Reader", "Graph", "Esc"}, {"add_range", "Region selector (X range)", "Graph"}, {"gadget_fit", "Fit", "Analysis/Gadgets"},
             {"analysis", "Fit model / scientific analysis...", "Analysis"},
             {"global_fit", "Global fit (shared / local)...", "Analysis"},
             {"extrapolate", "Extrapolate (explicit range)...", "Analysis"},
@@ -615,7 +615,7 @@ namespace SST::Prototypes::PlotLab
         if(contentsFocused && (action=="cut" || action=="copy" || action=="paste"))return false;
         if(contentsFocused && action=="clear")return !contentsSelection.empty();
         if(action.starts_with("set_"))return !p.selectedColumns().empty();
-        if(action=="reader" || action=="add_range")return Exists(p,state->selected,4);
+        if(action=="reader" || action=="add_range" || action=="gadget_fit")return Exists(p,state->selected,4);
         if(action=="reader_end")return true;
         if(action.starts_with("tool_") || action=="zoom_out")return Exists(p,state->selected,4);
         if(action=="clear" && !contentsFocused && Exists(p,state->selected,4)) {
@@ -852,6 +852,7 @@ namespace SST::Prototypes::PlotLab
         if (helpOnly) { if (ImGui::BeginMenu("Help")) { drawItems("Help"); ImGui::EndMenu(); } return; }
         for (const char* menu : {"File", "Edit", "View", "Plot", "Column", "Worksheet", "Graph", "Analysis"}) if (ImGui::BeginMenu(menu)) {
             if (std::string_view(menu) == "Column" && ImGui::BeginMenu("Set As...", !state->document->project->selectedColumns().empty())) { drawItems("Column/Set As..."); ImGui::EndMenu(); }
+            if (std::string_view(menu) == "Analysis" && ImGui::BeginMenu("Gadgets")) { drawItems("Analysis/Gadgets"); ImGui::EndMenu(); } // Owner 12-10 #40
             drawItems(menu);
             if(std::string_view(menu)=="Edit" && ImGui::BeginMenu("Paste Format")) {
                 auto& p=*state->document->project;const bool graph=Exists(p,state->selected,4);
@@ -937,6 +938,7 @@ namespace SST::Prototypes::PlotLab
         else if(action=="folder_contents")contentsPanelOpen=!contentsPanelOpen;
         else if(action=="tools_toolbar")toolsToolbarOpen=!toolsToolbarOpen;
         else if(action=="add_range") {const auto layer=pl::activeLayer(p,graph);AddRange(layer,false);}
+        else if(action=="gadget_fit") {const auto layer=pl::activeLayer(p,graph);AddGadget(layer);}
         else if(action=="add_layer")doc.AddLayer(graph,doc.NextName(5,"Layer",graph),&state->views);
         else if(action=="copy_page") { OpenGraphExport(WorkspaceExportSource(state,graph),true); }
         else if (action == "new") state->File(FileAction::New);
@@ -2472,7 +2474,8 @@ namespace SST::Prototypes::PlotLab
             if (ImGui::BeginPopup("Graph actions")) {
                 editor.contextAxis.reset();plot::RenderGridMenu(spec,editor);
                 plot::RenderAnnotationMenu(spec,editor);
-                if(ImGui::MenuItem("Quick Fit..."))Attempt([&]{AddRange(layer,true);});
+                // Owner 12-10 #40: quick analysis as gadgets (ROI + live result); X range stays a separate tool below.
+                if(ImGui::BeginMenu("Gadgets")){if(ImGui::MenuItem("Fit"))Attempt([&]{AddGadget(layer);});ImGui::EndMenu();}
                 if(ImGui::MenuItem("Data Reader",nullptr,editor.pointReaderActive))Attempt([&]{
                     const auto owner=readerLayer?readerLayer:layer;auto& reader=state->views.at(owner).reader;
                     doc.ReaderMode(owner,!reader.enabled,reader.cursor,reader.linkedX);

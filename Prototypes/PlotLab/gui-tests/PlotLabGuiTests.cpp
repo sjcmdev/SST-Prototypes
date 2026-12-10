@@ -37,6 +37,7 @@ struct BatchPanelTestAccess {
 };
 struct WorkspaceTestAccess {
     static void AddRange(WorkspacePanel& panel,pl::Id layer,bool fit=true) {panel.AddRange(layer,fit);}
+    static void AddGadget(WorkspacePanel& panel,pl::Id layer) {panel.AddGadget(layer);}
     static Ref<Session> State(WorkspacePanel& panel) { return panel.state; }
     static void Select(WorkspacePanel& panel,pl::Id sheet,pl::Id column) { panel.SelectColumn(sheet,column,false,false); }
     static ImGuiID Dock(WorkspacePanel& panel) {return panel.contentDock;}
@@ -1933,7 +1934,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     add("OWN1210_28_LegendHorizontalSticks",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph);
         FocusGraph(ctx,*f);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(6);
-        if(auto* panel=UiWindow("Quick Fit"))ctx->WindowCollapse(panel->ID,true);ctx->Yield(3); // the floating panel covers the legend on a 1366x768 test screen
+        for(const char* title:{"Quick Fit","Gadgets"})if(auto* panel=UiWindow(title))ctx->WindowCollapse(panel->ID,true);ctx->Yield(3); // the floating panel covers the legend on a 1366x768 test screen
         auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.legendRect.has_value());
         const auto r=*editor.legendRect;ctx->MouseMoveToPos({r[0]+2,r[1]+2});ctx->MouseClick();ctx->Yield(3);IM_CHECK(editor.legendSelected);
         auto* toolbar=UiWindow("Legend toolbar###");IM_CHECK(toolbar!=nullptr);ctx->SetRef(toolbar);
@@ -1941,7 +1942,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const bool before=horizontal();
         ctx->ItemClick("Horizontal");ctx->Yield(10);IM_CHECK(horizontal()!=before);
         ctx->ItemClick("Horizontal");ctx->Yield(10);IM_CHECK(horizontal()==before);
-        if(auto* panel=UiWindow("Quick Fit"))ctx->WindowCollapse(panel->ID,false);
+        for(const char* title:{"Quick Fit","Gadgets"})if(auto* panel=UiWindow(title))ctx->WindowCollapse(panel->ID,false);
     });
     // Owner 12-10 remarks 35/36: Plot Details checkboxes stay as clicked (Fill area under curve, Include in legend), with a Quick Fit range on the graph.
     add("OWN1210_35_DetailsTogglesStick",true,[f](ImGuiTestContext* ctx) {
@@ -2523,7 +2524,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto range=pl::graphRange(*doc.project,layer,id);const auto lower=range.lower;const auto depth=doc.undo->GetUndoDepth();
         range.lower+=.05;w.SetRange(layer,range,2020,false);range.lower+=.05;w.SetRange(layer,range,2020,true);
         w.RunRange(layer,id);for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
-        IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::PreviewReady);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        IM_CHECK_EQ(w.RangeAnalysis().Status().stage,AnalysisStage::PreviewReady);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
         IM_CHECK(doc.undo->Undo());IM_CHECK_EQ(pl::graphRange(*doc.project,layer,id).lower,lower);IM_CHECK(doc.undo->Redo());ctx->Yield(4);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-20-range.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
@@ -2586,16 +2587,76 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         FocusGraph(ctx,*f);auto& doc=*f->session->document;auto& w=doc.Workflow();const auto layer=pl::activeLayer(*doc.project,f->graph);
         WorkspaceTestAccess::AddRange(*f->panel,layer,true);ctx->Yield(6);
         auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1.5;range.upper=3.5;w.SetRange(layer,range);ctx->Yield(4);
-        for(const char* title:{"X range","Quick Fit"})if(auto* panel=UiWindow(title))ctx->WindowCollapse(panel->ID,true);ctx->Yield(3); // the panel floats over the graph on a 1366x768 test screen
+        for(const char* title:{"X range","Quick Fit","Gadgets"})if(auto* panel=UiWindow(title))ctx->WindowCollapse(panel->ID,true);ctx->Yield(3); // the panel floats over the graph on a 1366x768 test screen
         auto edge=ReaderPixel(*f,layer,3.5,5);edge.x+=3;const auto target=ReaderPixel(*f,layer,4.2,5);
         ctx->MouseMoveToPos(edge);ctx->Yield(2);ctx->MouseDown();ctx->MouseMoveToPos({edge.x+12,edge.y});ctx->Yield(2);ctx->MouseMoveToPos({target.x,edge.y});
-        const auto usedPoints=[&]{return w.rangePreview && !w.rangePreview->items.empty()?w.rangePreview->items[0].result->usedPoints:std::size_t{0};};
-        for(int frame=0;frame<600 && (frame<6 || w.rangeAnalysis.Status().stage==AnalysisStage::Running || usedPoints()!=3);++frame)ctx->Yield(); // mouse still held
-        const auto status=w.rangeAnalysis.Status();const auto used=usedPoints();
+        const auto usedPoints=[&]{return w.RangePreview() && !w.RangePreview()->items.empty()?w.RangePreview()->items[0].result->usedPoints:std::size_t{0};};
+        for(int frame=0;frame<600 && (frame<6 || w.RangeAnalysis().Status().stage==AnalysisStage::Running || usedPoints()!=3);++frame)ctx->Yield(); // mouse still held
+        const auto status=w.RangeAnalysis().Status();const auto used=usedPoints();
         ObjectCapture(ctx,"OWN1210-38-live-fit.png");
-        ctx->MouseUp();ctx->Yield(4);for(const char* title:{"X range","Quick Fit"})if(auto* panel=UiWindow(title))ctx->WindowCollapse(panel->ID,false);
+        ctx->MouseUp();ctx->Yield(4);for(const char* title:{"X range","Quick Fit","Gadgets"})if(auto* panel=UiWindow(title))ctx->WindowCollapse(panel->ID,false);
         IM_CHECK(status.exact);IM_CHECK(status.stage==AnalysisStage::PreviewReady);IM_CHECK_EQ(used,3u);          // x = 2, 3, 4 inside [1.5, 4.2]
         IM_CHECK(status.message.find("release")==std::string::npos);
+    });
+    add("OWN1210_40_FitGadgetOwnerSequence",true,[f](ImGuiTestContext* ctx) {
+        // Owner 12-10 #40: right-click > Gadgets > Fit, choose curve, drag both edges and the band with the result changing during the
+        // drag, Ctrl+Z undoes one whole gesture, two gadgets on one layer, Open in Analysis keeps the chosen curve, a saved report stays.
+        auto& doc=*f->session->document;auto& w=doc.Workflow();auto& p=*doc.project;
+        doc.AddSeries(f->graph,f->sheet,f->columns[1],f->columns[0]);ctx->Yield(3);                   // a second curve with its own name
+        FocusGraph(ctx,*f);const auto layer=pl::activeLayer(p,f->graph);ctx->Yield(3);
+        const auto curveOne=p.children(layer).front(),second=p.children(layer).back();IM_CHECK(pl::legendLabel(p,curveOne)!=pl::legendLabel(p,second));
+        const auto fits=[&]{std::vector<pl::Id> out;for(const auto& r:std::get<pl::Layer>(p.object(layer).data).ranges)if(r.linearFit)out.push_back(r.id);return out;};
+        const auto* chart=GImPlot->Plots.GetByKey(f->session->plotEditors.at(layer).surface->inputId);IM_CHECK(chart!=nullptr);
+        ctx->MouseMoveToPos({chart->PlotRect.Max.x-30,chart->PlotRect.Max.y-30});ctx->Yield(2);ctx->MouseClick(ImGuiMouseButton_Right);ctx->Yield(3);
+        IM_CHECK_NE(Item(ctx,"Gadgets"),0u);ctx->ItemClick(Item(ctx,"Gadgets"));ctx->Yield(2);
+        IM_CHECK_NE(Item(ctx,"Fit"),0u);ctx->ItemClick(Item(ctx,"Fit"));ctx->Yield(6);
+        IM_CHECK_EQ(fits().size(),1u);const auto first=fits()[0];IM_CHECK_EQ(w.rangeId,first);IM_CHECK(UiWindow("Gadgets")!=nullptr);
+        auto range=pl::graphRange(p,layer,first);IM_CHECK_EQ(range.curves.size(),1u);
+        range.curves={curveOne};range.lower=1.5;range.upper=3.5;w.SetRange(layer,range);ctx->Yield(4);
+        for(int frame=0;frame<600 && w.RangeAnalysis(first).Status().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        if(auto* panel=UiWindow("Gadgets"))ctx->WindowCollapse(panel->ID,true);ctx->Yield(3); // the window floats over the graph on a 1366x768 test screen
+        const auto used=[&]{const auto preview=w.RangePreview(first);return preview && !preview->items.empty()?preview->items[0].result->usedPoints:std::size_t{0};};
+        const auto depth=doc.undo->GetUndoDepth();
+        auto edge=ReaderPixel(*f,layer,3.5,5);edge.x+=3;const auto target=ReaderPixel(*f,layer,4.2,5);
+        ctx->MouseMoveToPos(edge);ctx->Yield(2);ctx->MouseDown();ctx->MouseMoveToPos({edge.x+12,edge.y});ctx->Yield(2);ctx->MouseMoveToPos({target.x,edge.y});
+        for(int frame=0;frame<600 && (frame<6 || used()!=3);++frame)ctx->Yield();                       // mouse still held
+        const auto usedDuringDrag=used();ctx->MouseUp();ctx->Yield(4);
+        IM_CHECK_EQ(usedDuringDrag,3u);IM_CHECK_GT(pl::graphRange(p,layer,first).upper,4.);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);                                                   // one undo step for the whole gesture
+        auto low=ReaderPixel(*f,layer,1.5,5);low.x-=3;
+        ctx->MouseMoveToPos(low);ctx->Yield(2);ctx->MouseDown();ctx->MouseMoveToPos({low.x-12,low.y});ctx->Yield(2);ctx->MouseMoveToPos({ReaderPixel(*f,layer,1.2,5).x,low.y});ctx->Yield(2);ctx->MouseUp();ctx->Yield(4);
+        IM_CHECK_LT(pl::graphRange(p,layer,first).lower,1.4);
+        const auto beforeBand=pl::graphRange(p,layer,first);
+        auto grip=ReaderPixel(*f,layer,(beforeBand.lower+beforeBand.upper)*.5,5);grip.y=chart->PlotRect.Min.y+14;
+        ctx->MouseMoveToPos(grip);ctx->Yield(2);ctx->MouseDown();ctx->MouseMoveToPos({grip.x-12,grip.y});ctx->Yield(2);ctx->MouseMoveToPos({grip.x-30,grip.y});ctx->Yield(2);ctx->MouseUp();ctx->Yield(4);
+        const auto band=pl::graphRange(p,layer,first);
+        IM_CHECK_LT(band.lower,beforeBand.lower-.02);IM_CHECK_LT(std::abs((band.upper-band.lower)-(beforeBand.upper-beforeBand.lower)),1e-6);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);                                                       // Ctrl+Z: the band move as one step
+        IM_CHECK_EQ(pl::graphRange(p,layer,first).lower,beforeBand.lower);IM_CHECK_EQ(pl::graphRange(p,layer,first).upper,beforeBand.upper);
+        if(auto* panel=UiWindow("Gadgets"))ctx->WindowCollapse(panel->ID,false);ctx->Yield(3);
+        auto both=pl::graphRange(p,layer,first);both.curves={curveOne,second};w.SetRange(layer,both);ctx->Yield(4);  // choose curves, then the one Analysis takes
+        Choose(ctx,Item(ctx,"###Analysis curve"),("\""+pl::legendLabel(p,second)+"\"").c_str());ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,"+ Fit"));ctx->Yield(6);
+        IM_CHECK_EQ(fits().size(),2u);const auto two=fits()[1];IM_CHECK_EQ(w.rangeId,two);
+        for(int frame=0;frame<600 && w.RangeAnalysis(two).Status().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK(w.RangePreview(first)!=nullptr);IM_CHECK(w.RangePreview(two)!=nullptr);                // both gadgets keep their own result
+        ctx->ItemClick(Item(ctx,(pl::graphRange(p,layer,first).name+"###gadget-"+std::to_string(first)).c_str()));ctx->Yield(4);
+        IM_CHECK_EQ(w.rangeId,first);
+        ctx->ItemClick(Item(ctx,"Open in Analysis"));ctx->Yield(4);
+        IM_CHECK_EQ(w.panel.Recipe().graphCurve,second);IM_CHECK_EQ(w.panel.Recipe().settings.xTo,pl::graphRange(p,layer,first).upper);
+        IM_CHECK(!fits().empty() && fits()[0]==first);                                                   // the gadget stays
+        w.panel.open=false;ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,"Save result"));for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
+        IM_CHECK_EQ(w.RangeAnalysis(first).Status().stage,AnalysisStage::Accepted);
+        const auto reports=w.RangeAnalysis(first).Status().outputWorksheets;IM_CHECK(!reports.empty());
+        std::map<pl::Id,pl::Values> saved;for(auto id:reports)for(auto col:p.children(id))if(std::holds_alternative<pl::Column>(p.object(col).data))saved[col]=std::get<pl::Column>(p.object(col).data).values();
+        auto again=pl::graphRange(p,layer,first);again.lower=1;again.upper=4;w.SetRange(layer,again);w.RunRange(layer,first);
+        for(int frame=0;frame<600 && w.RangeAnalysis(first).Status().stage==AnalysisStage::Running;++frame)ctx->Yield();w.PollRange();ctx->Yield(3);
+        const auto same=[](const pl::Values& a,const pl::Values& b){  // NaN-aware: a 2-point fit has a NaN standard error
+            const auto* x=std::get_if<std::vector<double>>(&a);const auto* y=std::get_if<std::vector<double>>(&b);if(!x || !y)return a==b;
+            return x->size()==y->size() && std::equal(x->begin(),x->end(),y->begin(),[](double u,double v){return u==v || (std::isnan(u) && std::isnan(v));});};
+        for(const auto& [id,values]:saved)if(!same(std::get<pl::Column>(p.object(id).data).values(),values)){ctx->LogError("report column changed: %s / %s",p.object(p.object(id).parent).name.c_str(),p.object(id).name.c_str());IM_CHECK(false);}  // the saved report is not touched by later drags
+        ObjectCapture(ctx,"OWN1210-40-fit-gadgets.png");
     });
     add("OWN1210_10_RemoveLayer",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;const auto base=pl::activeLayer(p,f->graph);
@@ -2751,7 +2812,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         FocusGraph(ctx,*f);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;w.SetRange(layer,range);ctx->Yield(3);
         Choose(ctx,Item(ctx,"###Fit space"),"Axis scale (capture axes)");
         for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
-        IM_CHECK(w.rangePreview!=nullptr);IM_CHECK_LT(std::abs(w.rangePreview->items[0].result->parameters[1]-1),1e-10);
+        IM_CHECK(w.RangePreview()!=nullptr);IM_CHECK_LT(std::abs(w.RangePreview()->items[0].result->parameters[1]-1),1e-10);
         object=doc.project->object(layer);std::get<pl::Layer>(object.data).spec.y.scale=plot::AxisScale::Linear;doc.Execute(doc.project->change("Display only",{object}));
         IM_CHECK(pl::graphRange(*doc.project,layer,w.rangeId).linearFit->logY);ctx->Yield(4);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-21-axis-space.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
@@ -2760,7 +2821,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         FocusGraph(ctx,*f);auto& doc=*f->session->document;auto& w=doc.Workflow();const auto layer=pl::activeLayer(*doc.project,f->graph);
         WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;w.SetRange(layer,range);ctx->Yield(3);
         ctx->ItemClick(Item(ctx,"Save result"));for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
-        IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::Accepted);IM_CHECK(!w.rangeAnalysis.Status().outputWorksheets.empty());
+        IM_CHECK_EQ(w.RangeAnalysis().Status().stage,AnalysisStage::Accepted);IM_CHECK(!w.RangeAnalysis().Status().outputWorksheets.empty());
         ctx->ItemClick(Item(ctx,"Open in Analysis"));ctx->Yield(5);IM_CHECK(w.panel.open);IM_CHECK(w.panel.Recipe().settings.xFrom==range.lower);IM_CHECK_EQ(w.panel.Recipe().graphCurve,range.curves.front());
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-22-analysis.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
@@ -2768,9 +2829,9 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto& doc=*f->session->document;auto& w=doc.Workflow();doc.SetValues(f->columns[0],std::vector<double>{0,1,1,0});doc.SetValues(f->columns[1],std::vector<double>{1,3,13,11});
         FocusGraph(ctx,*f);const auto layer=pl::activeLayer(*doc.project,f->graph);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(4);
         auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=0;range.upper=1;w.SetRange(layer,range);w.RunRange(layer,range.id);
-        for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::Failed);
+        for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();IM_CHECK_EQ(w.RangeAnalysis().Status().stage,AnalysisStage::Failed);
         range.rowFrom=2;w.SetRange(layer,range);w.RunRange(layer,range.id);for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
-        IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::PreviewReady);IM_CHECK_LT(std::abs(w.rangePreview->items[0].result->parameters[1]-2),1e-10);ctx->Yield(4);
+        IM_CHECK_EQ(w.RangeAnalysis().Status().stage,AnalysisStage::PreviewReady);IM_CHECK_LT(std::abs(w.RangePreview()->items[0].result->parameters[1]-2),1e-10);ctx->Yield(4);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-23-branch.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
     });
     add("GAD-30_QuickFitFunctionsAndFixedParameters",true,[f](ImGuiTestContext* ctx) {
@@ -2779,7 +2840,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         FocusGraph(ctx,*f);const auto layer=pl::activeLayer(*doc.project,f->graph);WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);
         Choose(ctx,Item(ctx,"###Function"),"Polynomial (2-5)");ctx->Yield(4);auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;w.SetRange(layer,range);w.RunRange(layer,range.id);
         for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
-        IM_CHECK(w.rangePreview!=nullptr);IM_CHECK_LT(std::abs(w.rangePreview->items[0].result->parameters[2]-1),1e-10);
+        IM_CHECK(w.RangePreview()!=nullptr);IM_CHECK_LT(std::abs(w.RangePreview()->items[0].result->parameters[2]-1),1e-10);
         ctx->ItemOpen(Item(ctx,"Parameters / fixed"));ctx->Yield(3);IM_CHECK_NE(Item(ctx,"##fixed"),0u);ctx->ItemClick(Item(ctx,"##fixed"));ctx->Yield(3);IM_CHECK(pl::graphRange(*doc.project,layer,w.rangeId).linearFit->parameters[0].fixed);
         CheckAnalysisWindow(ctx,"###graph-range-",{"###First row","###Last row (0 = all)","###Curves","###Function","###Order","###Fit space"});
         IM_CHECK(UiText(ctx).find("Y [V] vs X [s]; R\xC2\xB2 1")!=std::string::npos);
@@ -2795,8 +2856,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->ItemClick(Item(ctx,"All curves"));ctx->Yield(3);auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;w.SetRange(layer,range);ctx->Yield(3);
         IM_CHECK_EQ(pl::graphRange(*doc.project,layer,range.id).curves.size(),2u);
         ctx->ItemClick(Item(ctx,"Save result"));for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
-        IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::Accepted);IM_CHECK_EQ(w.rangeAnalysis.Status().outputWorksheets.size(),1u);
-        const auto report=w.rangeAnalysis.Status().outputWorksheets[0];IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(report).data).rows.size(),2u);
+        IM_CHECK_EQ(w.RangeAnalysis().Status().stage,AnalysisStage::Accepted);IM_CHECK_EQ(w.RangeAnalysis().Status().outputWorksheets.size(),1u);
+        const auto report=w.RangeAnalysis().Status().outputWorksheets[0];IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(report).data).rows.size(),2u);
         CheckAnalysisWindow(ctx,"###graph-range-",{"###First row","###Curves","###Function","###Fit space"});
         IM_CHECK(UiText(ctx).find("Y vs X; R\xC2\xB2 1")!=std::string::npos);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-31-all-curves.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
@@ -2806,9 +2867,9 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->ItemClick(Item(ctx,"###Find X"));ctx->ItemClick(Item(ctx,"###Find Y"));ctx->Yield(3);
         auto range=pl::graphRange(*doc.project,layer,w.rangeId);range.lower=1;range.upper=4;range.linearFit->findXAtY=6.;range.linearFit->findYAtX=2.;w.SetRange(layer,range);w.RunRange(layer,range.id);
         for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
-        IM_CHECK(w.rangePreview!=nullptr);const auto& r=*w.rangePreview->items[0].result;IM_CHECK(r.foundX.value.has_value());IM_CHECK(r.foundY.value.has_value());IM_CHECK_LT(std::abs(*r.foundX.value-3),1e-10);IM_CHECK_LT(std::abs(*r.foundY.value-4),1e-10);
+        IM_CHECK(w.RangePreview()!=nullptr);const auto& r=*w.RangePreview()->items[0].result;IM_CHECK(r.foundX.value.has_value());IM_CHECK(r.foundY.value.has_value());IM_CHECK_LT(std::abs(*r.foundX.value-3),1e-10);IM_CHECK_LT(std::abs(*r.foundY.value-4),1e-10);
         range.linearFit->findXAtY=100;w.SetRange(layer,range);w.RunRange(layer,range.id);for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();
-        IM_CHECK(!w.rangePreview->items[0].result->foundX.value);IM_CHECK(w.rangePreview->items[0].result->foundX.message.find("no crossing")!=std::string::npos);ctx->Yield(3);
+        IM_CHECK(!w.RangePreview()->items[0].result->foundX.value);IM_CHECK(w.RangePreview()->items[0].result->foundX.message.find("no crossing")!=std::string::npos);ctx->Yield(3);
         CheckAnalysisWindow(ctx,"###graph-range-",{"###First row","###Curves","###Function","###Fit space"});
         IM_CHECK(UiText(ctx).find("Y vs X; R\xC2\xB2 1")!=std::string::npos);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-32-find-xy.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
@@ -2878,7 +2939,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-34-quick-fit-empty.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
         range.curves=doc.project->children(layer);w.SetRange(layer,range);w.RunRange(layer,range.id);
         for(int frame=0;frame<1000 && w.PollRange().stage==AnalysisStage::Running;++frame)ctx->Yield();ctx->Yield(3);
-        IM_CHECK_EQ(w.rangeAnalysis.Status().stage,AnalysisStage::Failed);
+        IM_CHECK_EQ(w.RangeAnalysis().Status().stage,AnalysisStage::Failed);
         IM_CHECK(UiText(ctx).find("Fit failed:")!=std::string::npos);
     });
     add("GAD-01_SmoothingMethodsKeepRows",true,[f](ImGuiTestContext* ctx) {
