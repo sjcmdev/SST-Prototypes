@@ -2806,6 +2806,106 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         FocusGraph(ctx,*f);ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(4);IM_CHECK(editor.dataSelection.empty());
         doc.EndReader();ctx->Yield(3);
     });
+    // Owner 12-10 round 6 (#41-#51), fork G.
+    add("OWN1210_41_ShapePropertiesWideEnough",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
+        const auto a=ReaderPixel(*f,layer,1.3,7.2),b=ReaderPixel(*f,layer,2.0,6.0);
+        doc.SetTool(layer,plot::PlotTool::Arrow);ctx->Yield(4);
+        ctx->MouseMoveToPos(a);ctx->Yield(2);ctx->MouseDown(0);ctx->MouseMoveToPos(b);ctx->Yield(2);ctx->MouseUp(0);ctx->Yield(5);
+        IM_CHECK(editor.shapeSelected.has_value());editor.shapePropertiesRequest=true;ctx->Yield(5);
+        IM_CHECK(!GImGui->OpenPopupStack.empty());if(GImGui->OpenPopupStack.empty())return;
+        const auto* popup=GImGui->OpenPopupStack.back().Window;IM_CHECK(popup!=nullptr);if(!popup)return;
+        IM_CHECK_GE(popup->Size.x,ImGui::CalcTextSize("Automatic colour").x+ImGui::GetFontSize()*9);
+        ObjectCapture(ctx,"OWN1210-41-arrow-properties.png");ctx->PopupCloseAll();ctx->Yield(3);
+    });
+    add("OWN1210_51_AddRowsPopupWideEnough",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto rows=std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows;
+        WorkspaceTestAccess::CellSelect(*f->panel,f->sheet,f->columns[1],rows[1]);
+        ctx->MenuClick("//##MainMenuBar/Worksheet/Add New Rows");ctx->Yield(5);auto* window=UiWindow("Add rows");IM_CHECK(window!=nullptr);if(!window)return;
+        IM_CHECK_GE(window->Size.x,ImGui::CalcTextSize("Count").x+ImGui::GetFontSize()*9);
+        ObjectCapture(ctx,"OWN1210-51-add-rows.png");ctx->ItemClick(ImHashStr("Cancel",0,window->ID));ctx->Yield(3);
+    });
+    add("OWN1210_43_ObjectManagerDeleteMenuAndKey",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph);
+        const auto before=doc.project->children(layer);IM_CHECK_GE(before.size(),1u);const auto curve=before.front();const auto depth=doc.undo->GetUndoDepth();
+        ctx->ItemClick(ObjectItem(layer,curve,"##curve"),ImGuiMouseButton_Right);ctx->Yield(3);ctx->ItemClick(Item(ctx,"Delete"));ctx->Yield(5);
+        IM_CHECK_EQ(doc.project->children(layer).size(),before.size()-1);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(4);IM_CHECK(doc.project->children(layer)==before);
+        ctx->ItemClick(ObjectItem(layer,curve,"##curve"));ctx->Yield(3);ctx->KeyPress(ImGuiKey_Delete);ctx->Yield(5);
+        IM_CHECK_EQ(doc.project->children(layer).size(),before.size()-1);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(4);IM_CHECK(doc.project->children(layer)==before);
+        // The X range node: right-click Delete.
+        auto& w=doc.Workflow();WorkspaceTestAccess::AddRange(*f->panel,layer);ctx->Yield(5);
+        const auto ranges=std::get<pl::Layer>(doc.project->object(layer).data).ranges.size();IM_CHECK_GE(ranges,1u);
+        const auto range=pl::graphRange(*doc.project,layer,w.rangeId);
+        ctx->ItemClick(Item(ctx,range.name.c_str()),ImGuiMouseButton_Right);ctx->Yield(3);ctx->ItemClick(Item(ctx,"Delete"));ctx->Yield(5);
+        IM_CHECK_EQ(std::get<pl::Layer>(doc.project->object(layer).data).ranges.size(),ranges-1);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(4);
+    });
+    add("OWN1210_44_GraphObjectsCopyPasteDuplicate",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
+        const auto notes=[&]()->const std::vector<plot::Annotation>&{return std::get<pl::Layer>(p.object(layer).data).spec.annotations;};
+        const auto first=notes().size();const auto a=ReaderPixel(*f,layer,1.3,7.2),b=ReaderPixel(*f,layer,2.0,6.0);
+        doc.SetTool(layer,plot::PlotTool::Rectangle);ctx->Yield(4);
+        ctx->MouseMoveToPos(a);ctx->Yield(2);ctx->MouseDown(0);ctx->MouseMoveToPos(b);ctx->Yield(2);ctx->MouseUp(0);ctx->Yield(5);
+        IM_CHECK_EQ(notes().size(),first+1);IM_CHECK(editor.shapeSelected.has_value());
+        FocusGraph(ctx,*f);ctx->Yield(2);editor.shapeSelected=first;
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_C);ctx->Yield(3);ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_V);ctx->Yield(5);
+        IM_CHECK_EQ(notes().size(),first+2);if(notes().size()<first+2)return;
+        IM_CHECK(notes()[first+1].kind==plot::Annotation::Kind::Rectangle);IM_CHECK_GT(notes()[first+1].x,notes()[first].x); // offset down-right
+        IM_CHECK(editor.shapeSelected.has_value() && *editor.shapeSelected==first+1);
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_D);ctx->Yield(5);IM_CHECK_EQ(notes().size(),first+3);
+        ObjectCapture(ctx,"OWN1210-44-copies.png");
+        for(int i=0;i<3;++i){IM_CHECK(doc.undo->Undo());ctx->Yield(2);}
+        IM_CHECK_EQ(notes().size(),first);
+    });
+    add("OWN1210_48_DoubleClickCurveOpensItsStyle",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);const auto curve=p.children(layer).front();
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];editor.details=false;editor.selected.clear();editor.graphSelection.clear();
+        ctx->Sleep(.6f);ctx->MouseMoveToPos(ReaderPixel(*f,layer,2.5,5));ctx->Yield(2);ctx->MouseDoubleClick(0);ctx->Yield(6);
+        IM_CHECK(editor.details);IM_CHECK_EQ(editor.detailsLevel,2);IM_CHECK_EQ(editor.detailsNode,curve);
+        IM_CHECK(editor.detailsCheckpoint!=nullptr); // the Plot Details window opened on that curve
+        ObjectCapture(ctx,"OWN1210-48-curve-style.png");ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);
+    });
+    add("OWN1210_42F_CtrlShiftAngleStepsFont",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
+        const auto& spec=[&]()->const plot::PlotSpec&{return std::get<pl::Layer>(p.object(layer).data).spec;};
+        const float before=spec().x.labels.fontSizePt;editor.selectedAxis=plot::AxisSide::Bottom;
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_Period);ctx->Yield(4);
+        IM_CHECK_GT(spec().x.labels.fontSizePt,before);IM_CHECK_GT(spec().x.title.fontSizePt,0.f);
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_Comma);ctx->Yield(4);
+        IM_CHECK(doc.undo->Undo());IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK_EQ(spec().x.labels.fontSizePt,before);editor.selectedAxis.reset();
+    });
+    add("OWN1210_54_GraphSelectionFollowsCurveSelection",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);const auto curve=p.children(layer).front();
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
+        ctx->Sleep(.6f);ctx->MouseMoveToPos(ReaderPixel(*f,layer,2.5,5));ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(4);
+        IM_CHECK_EQ(editor.graphSelection,std::to_string(curve));
+        // Change Plot To Line keeps the selection (as in Origin) ...
+        plot::PlotEdit kind;kind.kind=plot::PlotEditKind::Kind;kind.seriesKind=plot::SeriesKind::Line;kind.sourceLayer=layer;kind.series={std::to_string(curve)};editor.pending.push_back(kind);ctx->Yield(4);
+        ObjectCapture(ctx,"OWN1210-54-line-selected.png");
+        // ... but another active plot (Object Manager / legend selection) drops the markers.
+        ctx->ItemClick(ObjectItem(0,0,"##graph-node"));ctx->Yield(4);
+        editor.selected.clear();ctx->Yield(4);IM_CHECK(editor.graphSelection.empty());IM_CHECK(!editor.selectedPoint.has_value());
+        ObjectCapture(ctx,"OWN1210-54-cleared.png");IM_CHECK(doc.undo->Undo());ctx->Yield(3);
+    });
+    add("OWN1210_55_ShapeLineStyle",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
+        const auto notes=[&]()->const std::vector<plot::Annotation>&{return std::get<pl::Layer>(p.object(layer).data).spec.annotations;};
+        const auto a=ReaderPixel(*f,layer,1.3,7.2),b=ReaderPixel(*f,layer,2.0,6.0);
+        doc.SetTool(layer,plot::PlotTool::Line);ctx->Yield(4);
+        ctx->MouseMoveToPos(a);ctx->Yield(2);ctx->MouseDown(0);ctx->MouseMoveToPos(b);ctx->Yield(2);ctx->MouseUp(0);ctx->Yield(5);
+        IM_CHECK(editor.shapeSelected.has_value());if(!editor.shapeSelected)return;const auto index=*editor.shapeSelected;const auto depth=doc.undo->GetUndoDepth();
+        editor.shapePropertiesRequest=true;ctx->Yield(5);
+        Choose(ctx,Item(ctx,"###Line style"),"Dashed");ctx->Yield(4);
+        IM_CHECK(notes()[index].lineStyle==plot::LineStyle::Dashed);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        ObjectCapture(ctx,"OWN1210-55-dashed-line.png");ctx->PopupCloseAll();ctx->Yield(3);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(notes()[index].lineStyle==plot::LineStyle::Solid);
+    });
     add("GAD-21_AxisFitCapturesSpace",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& w=doc.Workflow();doc.SetValues(f->columns[1],std::vector<double>{100,1000,10000,100000});
         const auto layer=pl::activeLayer(*doc.project,f->graph);auto object=doc.project->object(layer);std::get<pl::Layer>(object.data).spec.y.scale=plot::AxisScale::Log10;doc.Execute(doc.project->change("Log fixture",{object}));

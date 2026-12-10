@@ -108,6 +108,7 @@ namespace SST::Prototypes::PlotLab
         void GraphLayer(pl::Id,pl::Id,const sst::ui::plot::PreviewMetrics&);
         void ApplyPlotEdits(pl::Id,pl::Id);
         pl::Id layerPopupGraph=0,errorPopupGraph=0,removeLayer=0;
+        std::optional<plot::Annotation> shapeClipboard; // OWN1210-44: Ctrl+C of a graph object (text, line, arrow, box); Ctrl+V pastes into any graph.
         void Dialogs();
         void ResetLayout() { SetVisible(true); layoutReady = false; resetLayoutRequested = true; }
         void RegisterCommands(Ref<KeymapResolver> keymap = {});
