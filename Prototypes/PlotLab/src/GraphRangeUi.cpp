@@ -23,18 +23,29 @@ std::span<const double> RangeRows(const double* data,std::size_t count,const pl:
     const auto last=range.rowTo?std::min(range.rowTo+1,count):count;
     return last>first?std::span<const double>(data+first,last-first):std::span<const double>{};
 }
+// Curves A, B and the tangent curve: the view's choice when it is still in the range, else the range's order.
+struct ToolCurves {pl::Id a=0,b=0,tangent=0;};
+ToolCurves ResolveToolCurves(const pl::GraphRange& range,const CurveToolView& view) {
+    const auto valid=[&](pl::Id id){return id && std::find(range.curves.begin(),range.curves.end(),id)!=range.curves.end();};
+    const pl::Id first=range.curves.empty()?0:range.curves.front();
+    ToolCurves out{valid(view.curveA)?view.curveA:first,0,valid(view.tangentCurve)?view.tangentCurve:first};
+    if(valid(view.curveB))out.b=view.curveB;
+    else for(auto id:range.curves)if(id!=out.a){out.b=id;break;}
+    if(out.a==out.b)out.b=0; // Area and intersections need two different curves.
+    return out;
+}
 // Pure engine calls on the raw source samples (plot offsets ignored, like the range fit).
-CurveToolResults ComputeCurveTools(pl::Project& p,const pl::GraphRange& range,double tangentAt,double halfWidth) {
+CurveToolResults ComputeCurveTools(pl::Project& p,const pl::GraphRange& range,const ToolCurves& curves,double tangentAt,double halfWidth) {
     CurveToolResults out;
-    if(range.curves.size()>=2) {
-        const auto a=p.series(range.curves[0]),b=p.series(range.curves[1]);
+    if(curves.a && curves.b) {
+        const auto a=p.series(curves.a),b=p.series(curves.b);
         const auto ax=RangeRows(a.data.x,a.data.count,range),ay=RangeRows(a.data.y,a.data.count,range);
         const auto bx=RangeRows(b.data.x,b.data.count,range),by=RangeRows(b.data.y,b.data.count,range);
         out.crossings=pl::curveIntersections(ax,ay,bx,by,range.lower,range.upper);
         out.area=pl::curveAreaBetween(ax,ay,bx,by,range.lower,range.upper);
     }
-    if(!range.curves.empty()) {
-        const auto a=p.series(range.curves.front());
+    if(curves.tangent) {
+        const auto a=p.series(curves.tangent);
         out.tangent=pl::curveTangentAt(RangeRows(a.data.x,a.data.count,range),RangeRows(a.data.y,a.data.count,range),tangentAt,halfWidth);
     }
     return out;
@@ -42,21 +53,38 @@ CurveToolResults ComputeCurveTools(pl::Project& p,const pl::GraphRange& range,do
 // Result cache per range: recomputed only when curves, branch rows, ROI, tangent inputs or the project revision change.
 // ponytail: the project revision bumps on any edit, so one edit recomputes once; per-series revisions would avoid that.
 const CurveToolResults& CachedCurveTools(pl::Project& p,const pl::GraphRange& range,CurveToolView& view) {
-    CurveToolView::Key key{range.curves,range.rowFrom,range.rowTo,range.lower,range.upper,view.tangentAt,view.halfWidth,p.revision()};
+    const auto curves=ResolveToolCurves(range,view);
+    CurveToolView::Key key{{curves.a,curves.b,curves.tangent},range.rowFrom,range.rowTo,range.lower,range.upper,view.tangentAt,view.halfWidth,p.revision()};
     if(!view.key || !(*view.key==key)) {
-        view.results=ComputeCurveTools(p,range,view.tangentAt,view.halfWidth);
+        view.results=ComputeCurveTools(p,range,curves,view.tangentAt,view.halfWidth);
         view.key=std::move(key);
     }
     return view.results;
 }
-// Finite X span of the first curve's branch; nullopt when it has no finite samples.
-std::optional<std::pair<double,double>> CurveXSpan(pl::Project& p,const pl::GraphRange& range) {
-    if(range.curves.empty())return std::nullopt;
-    const auto a=p.series(range.curves.front());
+// Finite X span of the curve's branch; nullopt when it has no finite samples.
+std::optional<std::pair<double,double>> CurveXSpan(pl::Project& p,const pl::GraphRange& range,pl::Id curve) {
+    if(!curve)return std::nullopt;
+    const auto a=p.series(curve);
     double lo=std::numeric_limits<double>::infinity(),hi=-lo;
     for(double x:RangeRows(a.data.x,a.data.count,range))if(std::isfinite(x)){lo=std::min(lo,x);hi=std::max(hi,x);}
     if(!(lo<=hi))return std::nullopt;
     return std::pair{lo,hi};
+}
+// Quoted legend name of a curve, the name the owner sees on the graph (owner 12-10: results must name curves).
+std::string CurveName(const pl::Project& p,pl::Id curve) {return curve && p.objects().contains(curve)?"\""+pl::legendLabel(p,curve)+"\"":"(none)";}
+// The range curve whose Y column produced a fit result; 0 when none.
+pl::Id CurveOfFit(const pl::Project& p,const pl::GraphRange& range,pl::Id yColumn) {
+    for(auto id:range.curves)if(p.objects().contains(id) && std::get<pl::Plot>(p.object(id).data).y==yColumn)return id;
+    return 0;
+}
+// Combo over the range's curves; true when the choice changed.
+bool CurvePicker(const pl::Project& p,const pl::GraphRange& range,const char* label,pl::Id& chosen,pl::Id shown,const char* tooltip) {
+    bool changed=false;
+    if(w::BeginCombo(label,CurveName(p,shown).c_str(),0,tooltip)) {
+        for(auto id:range.curves){ImGui::PushID(static_cast<int>(id));if(ImGui::Selectable(CurveName(p,id).c_str(),id==shown)){chosen=id;changed=true;}ImGui::PopID();}
+        w::EndCombo();
+    }
+    return changed;
 }
 }
 void WorkspacePanel::AddRange(pl::Id layer,bool quickFit) {
@@ -104,8 +132,8 @@ void WorkspacePanel::RangeTools(pl::Id layer) {
         ImGui::BeginDisabled(workflow.rangeSaving);
         changed|=w::Checkbox("Visible",&range.visible,"Show the range and its preview on the source graph.");
         const auto& spec=std::get<pl::Layer>(p.object(layer).data).spec;
-        track(w::Double(("From X ["+spec.x.unit+"]").c_str(),&range.lower,.01f,"%.6g","Lower range boundary in source X units; Ctrl+click for exact typing."));
-        track(w::Double(("To X ["+spec.x.unit+"]").c_str(),&range.upper,.01f,"%.6g","Upper range boundary in source X units; Ctrl+click for exact typing."));
+        track(w::Double(("From X"+plot::UnitSuffix(spec.x.unit)).c_str(),&range.lower,.01f,"%.6g","Lower range boundary in source X units; Ctrl+click for exact typing."));
+        track(w::Double(("To X"+plot::UnitSuffix(spec.x.unit)).c_str(),&range.upper,.01f,"%.6g","Upper range boundary in source X units; Ctrl+click for exact typing."));
         int first=static_cast<int>(range.rowFrom)+1,last=range.rowTo?static_cast<int>(range.rowTo)+1:0;
         track(w::Int("First row",&first,1,1,100000000,"One-based first row of the chosen branch; points are never sorted."));
         track(w::Int("Last row (0 = all)",&last,1,0,100000000,"One-based inclusive last row; zero means through the end."));
@@ -145,39 +173,50 @@ void WorkspacePanel::RangeTools(pl::Id layer) {
                 if(ImGui::CollapsingHeader("Parameters / fixed") && AnalysisParameterRows(parameters)){settings.parameters=std::move(parameters);changed=true;}
                 for(bool x:{true,false}) {auto& target=x?settings.findXAtY:settings.findYAtX;bool enabled=target.has_value();
                     if(w::Checkbox(x?"Find X":"Find Y",&enabled,x?"First crossing in the fitted range, in physical X units. No crossing or flat fit is undefined.":"Evaluate Y inside the fitted range. Inputs and outputs use physical units, also for Apparent Fit.")){target=enabled?std::optional(0.):std::nullopt;changed=true;}
-                    if(target){const auto& unit=std::get<pl::Column>(p.object(x?curve.y:curve.x).data).units;changed|=w::LogValue(((x?"At Y [":"At X [")+unit+"]").c_str(),&*target,-100,100,"Physical value; drag mantissa/exponent, Ctrl+click for exact entry.");}
+                    if(target){const auto& unit=std::get<pl::Column>(p.object(x?curve.y:curve.x).data).units;const float speed=*target!=0?static_cast<float>(std::abs(*target)*.01):.01f;
+                        changed|=w::Double(((x?"At Y":"At X")+plot::UnitSuffix(unit)).c_str(),&*target,speed,"%.6g","Physical value; drag, or Ctrl+click and type a number such as 1e-3.");}
                 }
             }
             ImGui::TextWrapped(settings.combinedReport?"Save result: one worksheet, one row per chosen curve, parameters +/- errors with units.":"Legacy output: separate result workbooks per curve.");
         }
         if(ImGui::CollapsingHeader("Curve tools")) {
             auto& tools=curveTools[range.id];
+            const auto chosen=ResolveToolCurves(range,tools);
             if(!tools.tangentDefaulted) {
                 // First use: X = 0 outside the data would give an undefined tangent, so start at the data middle.
                 tools.tangentDefaulted=true;
-                if(const auto span=CurveXSpan(p,range); span && !(span->first<=0 && 0<=span->second))tools.tangentAt=(span->first+span->second)*.5;
+                if(const auto span=CurveXSpan(p,range,chosen.tangent); span && !(span->first<=0 && 0<=span->second))tools.tangentAt=(span->first+span->second)*.5;
             }
             const auto& tangentUnit=std::get<pl::Layer>(p.object(layer).data).spec.x.unit;
-            if(range.curves.empty())ImGui::TextWrapped("Choose curves: the first two give intersections and area, the first gives the tangent.");
-            w::Double(("At X ["+tangentUnit+"]").c_str(),&tools.tangentAt,.01f,"%.6g","Tangent point in source X units (view only, does not change the fit).");
-            w::Double(("Window half-width ["+tangentUnit+"]").c_str(),&tools.halfWidth,.01f,"%.6g","Samples within this distance of the tangent point form the local least-squares line.");
+            if(range.curves.empty())ImGui::TextWrapped("Choose curves above: two curves give intersections and the area between them, one gives the tangent.");
+            if(range.curves.size()>=2) {
+                CurvePicker(p,range,"Curve A",tools.curveA,chosen.a,"First curve of intersections and of the area A - B.");
+                CurvePicker(p,range,"Curve B",tools.curveB,chosen.b,"Second curve; the area is signed A - B.");
+            }
+            if(!range.curves.empty())CurvePicker(p,range,"Tangent curve",tools.tangentCurve,chosen.tangent,"Curve whose local slope is measured.");
+            w::Double(("Tangent at X"+plot::UnitSuffix(tangentUnit)).c_str(),&tools.tangentAt,.01f,"%.6g","Tangent point in source X units (view only, does not change the fit).");
+            w::Double(("Window half-width"+plot::UnitSuffix(tangentUnit)).c_str(),&tools.halfWidth,.01f,"%.6g","Samples within this distance of the tangent point form the local least-squares line.");
             tools.halfWidth=std::max(0.,tools.halfWidth);
             const auto& results=CachedCurveTools(p,range,tools);
+            const auto curves=ResolveToolCurves(range,tools);const auto nameA=CurveName(p,curves.a),nameB=CurveName(p,curves.b);
             std::string copy;char buffer[160];
-            if(range.curves.size()>=2) {
-                std::snprintf(buffer,sizeof buffer,"Intersections: %zu",results.crossings.size());ImGui::TextUnformatted(buffer);copy+=buffer;copy+='\n';
+            if(curves.a && curves.b) {
+                ImGui::SeparatorText((nameA+" and "+nameB).c_str());
+                std::snprintf(buffer,sizeof buffer,"Intersections: %zu",results.crossings.size());ImGui::TextUnformatted(buffer);copy+=nameA+" and "+nameB+": "+buffer;copy+='\n';
                 for(std::size_t i=0;i<results.crossings.size();++i) {
                     std::snprintf(buffer,sizeof buffer,"x = %.6g, y = %.6g",results.crossings[i].x,results.crossings[i].y);
                     copy+=buffer;copy+='\n';if(i<20){ImGui::Text("  %s",buffer);}else if(i==20)ImGui::TextUnformatted("  ...");
                 }
-                if(results.area.defined)std::snprintf(buffer,sizeof buffer,"Area A-B: signed %.6g, absolute %.6g",results.area.signedArea,results.area.absoluteArea);
-                else std::snprintf(buffer,sizeof buffer,"Area: undefined, no common samples in the range");
-                ImGui::TextUnformatted(buffer);copy+=buffer;copy+='\n';
+                if(results.area.defined)std::snprintf(buffer,sizeof buffer,": signed %.6g, absolute %.6g",results.area.signedArea,results.area.absoluteArea);
+                else std::snprintf(buffer,sizeof buffer,": undefined, no common samples in the range");
+                const auto area="Area "+nameA+" - "+nameB+buffer;ImGui::TextWrapped("%s",area.c_str());copy+=area+'\n';
             }
-            if(!range.curves.empty()) {
-                if(results.tangent.defined)std::snprintf(buffer,sizeof buffer,"Tangent slope %.6g at x = %.6g (y = %.6g, %zu points)",results.tangent.slope,results.tangent.x0,results.tangent.y0,results.tangent.points);
-                else std::snprintf(buffer,sizeof buffer,"Tangent: undefined, needs two distinct X samples in the window");
-                ImGui::TextWrapped("%s",buffer);copy+=buffer;copy+='\n';
+            else if(range.curves.size()==1)ImGui::TextWrapped("Choose a second curve above for intersections and area.");
+            if(curves.tangent) {
+                const auto nameT=CurveName(p,curves.tangent);ImGui::SeparatorText(("Tangent to "+nameT).c_str());
+                if(results.tangent.defined)std::snprintf(buffer,sizeof buffer,"Slope %.6g at x = %.6g (y = %.6g, %zu points)",results.tangent.slope,results.tangent.x0,results.tangent.y0,results.tangent.points);
+                else std::snprintf(buffer,sizeof buffer,"Undefined, needs two distinct X samples in the window");
+                ImGui::TextWrapped("%s",buffer);copy+="Tangent to "+nameT+": "+buffer;copy+='\n';
             }
             if(ImGui::SmallButton("Copy results"))ImGui::SetClipboardText(copy.c_str());
         }
@@ -194,7 +233,12 @@ void WorkspacePanel::RangeTools(pl::Id layer) {
         ImGui::SameLine();if(ImGui::Button("Delete range"))Attempt([&]{doc.Execute(pl::removeGraphRange(p,layer,range.id));});
         ImGui::EndDisabled();
         if(workflow.rangeLayer==layer && workflow.rangeId==range.id){ImGui::TextWrapped("%s",workflow.rangeAnalysis.Status().message.c_str());
-            if(workflow.rangePreview)for(const auto& item:workflow.rangePreview->items)ImGui::TextWrapped("%s",pl::linearFitLabel(*item.result).c_str());
+            // Owner 12-10: one titled block per curve; unnamed repeated blocks were unreadable.
+            if(workflow.rangePreview)for(const auto& item:workflow.rangePreview->items) {
+                const auto& r=*item.result;const auto curve=CurveOfFit(p,range,r.yColumn);
+                ImGui::SeparatorText(("Fit of "+(curve?CurveName(p,curve):p.objects().contains(r.yColumn)?p.object(r.yColumn).name:std::string("curve"))).c_str());
+                ImGui::TextWrapped("%s",pl::linearFitLabel(r).c_str());
+            }
             if(range.linearFit)AnalysisFitStatus(workflow.rangeAnalysis.Status());}
     }ImGui::End();ImGui::PopID();
     if(!open){workflow.rangeLayer=0;workflow.rangeId=0;}
@@ -236,7 +280,7 @@ void WorkspacePanel::RangeOverlay(pl::Id layer,const plot::PreviewMetrics& metri
         std::string label=stage==AnalysisStage::Failed || stage==AnalysisStage::Stale?"Previous preview: "+workflow.rangeAnalysis.Status().message+"\n":"";
         for(const auto& item:workflow.rangePreview->items) {
             const auto& r=*item.result;if(!label.empty())label+="\n";
-            if(p.objects().contains(r.yColumn))label+=p.object(r.yColumn).name+": ";
+            if(const auto curve=CurveOfFit(p,range,r.yColumn))label+=CurveName(p,curve)+": ";else if(p.objects().contains(r.yColumn))label+=p.object(r.yColumn).name+": ";
             label+=pl::linearFitLabel(r);if(!r.ok())continue;
             auto& cache=gesture.curves[r.yColumn];
             if(cache.source.lock()!=item.result) {
@@ -251,9 +295,11 @@ void WorkspacePanel::RangeOverlay(pl::Id layer,const plot::PreviewMetrics& metri
             ImPlot::PlotLine(("##range-fit-"+item.id).c_str(),x.data(),y.data(),static_cast<int>(x.size()),style);
         }
         auto pixel=ImPlot::PlotToPixels(range.lower,0);if(!std::isfinite(pixel.x))pixel.x=ImPlot::GetPlotPos().x;pixel.x=std::max(pixel.x,ImPlot::GetPlotPos().x);pixel.y=ImPlot::GetPlotPos().y+28;
-        ImPlot::PushPlotClipRect();auto* draw=ImPlot::GetPlotDrawList();const auto size=ImGui::CalcTextSize(label.c_str());
-        draw->AddRectFilled({pixel.x+4,pixel.y},{pixel.x+size.x+12,pixel.y+size.y+8},IM_COL32(255,250,230,235),3);
-        draw->AddText({pixel.x+8,pixel.y+4},IM_COL32(35,35,35,255),label.c_str());ImPlot::PopPlotClipRect();
+        // Owner 12-10: the fit box was too small to read; draw it at 1.2x the UI font.
+        ImPlot::PushPlotClipRect();auto* draw=ImPlot::GetPlotDrawList();const float fontSize=ImGui::GetFontSize()*1.2f;
+        const auto size=ImGui::GetFont()->CalcTextSizeA(fontSize,FLT_MAX,0,label.c_str());
+        draw->AddRectFilled({pixel.x+4,pixel.y},{pixel.x+size.x+14,pixel.y+size.y+10},IM_COL32(255,250,230,235),3);
+        draw->AddText(ImGui::GetFont(),fontSize,{pixel.x+9,pixel.y+5},IM_COL32(35,35,35,255),label.c_str());ImPlot::PopPlotClipRect();
     }
 }
 }

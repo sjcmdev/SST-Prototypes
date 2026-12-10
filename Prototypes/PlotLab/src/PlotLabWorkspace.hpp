@@ -84,6 +84,7 @@ namespace SST::Prototypes::PlotLab
         // View-only inputs of the range's Curve tools, plus the last result and the key it was computed for.
         struct CurveToolView {
             double tangentAt=0,halfWidth=1;bool tangentDefaulted=false;
+            pl::Id curveA=0,curveB=0,tangentCurve=0; // Owner 12-10: chosen among the range's curves; 0 or a removed curve = default order.
             struct Key {std::vector<pl::Id> curves;std::size_t rowFrom=0,rowTo=0;double lower=0,upper=0,tangentAt=0,halfWidth=0;std::uint64_t revision=0;bool operator==(const Key&) const=default;};
             std::optional<Key> key;
             CurveToolResults results;

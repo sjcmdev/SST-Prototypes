@@ -13,9 +13,11 @@ namespace SST::Prototypes::PlotLab {
 namespace w=sst::ui::widgets;
 namespace {
 bool ParameterControl(const char* label,double& value,const std::string& units) {
-    const auto tip="Physical value ["+units+"]. Drag mantissa/exponent; Ctrl+click for exact entry.";
-    const auto caption=std::string(label)+(units.empty()?"":" ["+units+"]");
-    return w::LogValue(caption.c_str(),&value,-100,100,tip.c_str());
+    // Owner 12-10: one plain number field; the mantissa x 10^exp pair read as a log scale. Drag steps 1 % of the value.
+    const auto tip="Physical value"+plot::UnitSuffix(units)+". Drag, or Ctrl+click and type a number such as 1e-3.";
+    const auto caption=std::string(label)+plot::UnitSuffix(units);
+    const float speed=value!=0 && std::isfinite(value)?static_cast<float>(std::abs(value)*.01):.01f;
+    return w::Double(caption.c_str(),&value,speed,"%.6g",tip.c_str());
 }
 plot::Color IdentityColor(const std::string& id) {
     std::uint32_t hash=2166136261u;for(unsigned char c:id)hash=(hash^c)*16777619u;
@@ -31,7 +33,7 @@ bool SourcePicker(const pl::Project& project,const char* label,pl::Id& selected,
             const auto* column=std::get_if<pl::Column>(&object->data);
             if(!worksheet?!std::holds_alternative<pl::Worksheet>(object->data):!column || object->parent!=*worksheet || column->values().index()!=0)continue;
             ImGui::PushID(static_cast<int>(id));
-            if(ImGui::Selectable((object->name+(column?" ["+column->units+"]":"")).c_str(),selected==id)){selected=id;changed=true;}
+            if(ImGui::Selectable((object->name+(column?plot::UnitSuffix(column->units):"")).c_str(),selected==id)){selected=id;changed=true;}
             ImGui::PopID();
         }w::EndCombo();
     }ImGui::EndDisabled();return changed;
@@ -40,7 +42,7 @@ bool SourcePicker(const pl::Project& project,const char* label,pl::Id& selected,
 bool AnalysisParameterRows(std::vector<pl::AnalysisParameter>& parameters,bool local,const std::vector<double>* errors) {
     bool changed=false;
     const float em=ImGui::GetFontSize(),height=(parameters.size()+1)*ImGui::GetFrameHeightWithSpacing()+ImGui::GetStyle().ScrollbarSize;
-    const float nameWidth=std::max(5*em,std::accumulate(parameters.begin(),parameters.end(),0.f,[](float width,const auto& p){return std::max(width,ImGui::CalcTextSize((p.name+" ["+p.units+"]").c_str()).x);}));
+    const float nameWidth=std::max(5*em,std::accumulate(parameters.begin(),parameters.end(),0.f,[](float width,const auto& p){return std::max(width,ImGui::CalcTextSize((p.name+plot::UnitSuffix(p.units)).c_str()).x);}));
     const float numeric=6*em,small=3.5f*em;
     const float required=nameWidth+numeric*4+small*2+14*ImGui::GetStyle().CellPadding.x;
     if(ImGui::BeginTable("Parameters",7,ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_ScrollX|ImGuiTableFlags_SizingFixedFit,{0,height},std::max(required,ImGui::GetContentRegionAvail().x))) {
@@ -52,7 +54,7 @@ bool AnalysisParameterRows(std::vector<pl::AnalysisParameter>& parameters,bool l
         ImGui::TableSetupColumn("Upper",ImGuiTableColumnFlags_WidthFixed,numeric);
         ImGui::TableSetupColumn("Error",ImGuiTableColumnFlags_WidthFixed,numeric);ImGui::TableHeadersRow();
         for(auto& p:parameters) {
-            ImGui::PushID(p.name.c_str());ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::Text("%s [%s]",p.name.c_str(),p.units.c_str());if(ImGui::IsItemHovered())ImGui::SetTooltip("%s [%s]",p.name.c_str(),p.units.c_str());
+            ImGui::PushID(p.name.c_str());ImGui::TableNextRow();ImGui::TableNextColumn();const auto name=p.name+plot::UnitSuffix(p.units);ImGui::TextUnformatted(name.c_str());if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",name.c_str());
             ImGui::BeginDisabled(local && p.shared);
             ImGui::TableNextColumn();ImGui::SetNextItemWidth(-1);if(ImGui::DragScalar("##start",ImGuiDataType_Double,&p.start,.01f,nullptr,nullptr,"%.6g")) {
                 if(p.lower<=p.upper)p.start=std::clamp(p.start,p.lower,p.upper);
@@ -305,20 +307,21 @@ void AnalysisPanel::Draw() {
     if(pl::isAnalysisFit(recipe.settings.operation))AnalysisFitStatus(status);
     if(!linkedOutput && status.preview && !status.preview->items.empty()) {
         const auto& result=*status.preview->items.front().result;
-        ImGui::Text("Used: %zu   Skipped: %zu",result.usedPoints,result.excludedPoints);
+        // Owner 12-10: "Skipped" here (all unused rows) contradicted "skipped (masks/gaps)" in the fit label; name each count.
+        ImGui::Text("Used %zu, outside the X/row range %zu, skipped %zu (masks/gaps)",result.usedPoints,result.excludedPoints-std::min(result.excludedPoints,result.skippedPoints),result.skippedPoints);
         ImGui::Text("Method: %s v%u",result.methodId.c_str(),result.methodVersion);
         if(pl::isAnalysisFit(result.settings.operation))ImGui::TextWrapped("%s",pl::linearFitLabel(result).c_str());
-        if(result.settings.operation==pl::ScientificOperation::Integrate && !result.values.empty()){auto it=std::find_if(result.values.rbegin(),result.values.rend(),[](double v){return std::isfinite(v);});if(it!=result.values.rend()){const auto i=result.values.size()-1-(it-result.values.rbegin());ImGui::Text("Area: %.9g [%s]",*it,result.outputUnits.c_str());if(i<result.uncertainties.size())ImGui::Text("Standard uncertainty: %.6g [%s]",result.uncertainties[i],result.outputUnits.c_str());}}
+        if(result.settings.operation==pl::ScientificOperation::Integrate && !result.values.empty()){auto it=std::find_if(result.values.rbegin(),result.values.rend(),[](double v){return std::isfinite(v);});if(it!=result.values.rend()){const auto i=result.values.size()-1-(it-result.values.rbegin());const auto unit=plot::UnitSuffix(result.outputUnits);ImGui::Text("Area: %.9g%s",*it,unit.c_str());if(i<result.uncertainties.size())ImGui::Text("Standard uncertainty: %.6g%s",result.uncertainties[i],unit.c_str());}}
         if(pl::isAnalysisFit(result.settings.operation)){w::SameLineIfFits(350);ImGui::Text("%sobjective: %.6g   DoF: %d",result.globalFit?"Global ":"",result.objective,result.degreesOfFreedom);}
         if(!result.message.empty())ImGui::TextWrapped("%s",result.message.c_str());
         if(!result.peakX.empty() && ImGui::BeginTable("Peak report",3,ImGuiTableFlags_BordersInnerH)) {
-            ImGui::TableSetupColumn(("Position ["+result.xUnits+"]").c_str());ImGui::TableSetupColumn(("Height ["+result.yUnits+"]").c_str());ImGui::TableSetupColumn(("FWHM ["+result.xUnits+"]").c_str());ImGui::TableHeadersRow();
+            ImGui::TableSetupColumn(("Position"+plot::UnitSuffix(result.xUnits)).c_str());ImGui::TableSetupColumn(("Height"+plot::UnitSuffix(result.yUnits)).c_str());ImGui::TableSetupColumn(("FWHM"+plot::UnitSuffix(result.xUnits)).c_str());ImGui::TableHeadersRow();
             for(std::size_t i=0;i<result.peakX.size();++i){ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::Text("%.8g",result.peakX[i]);ImGui::TableNextColumn();ImGui::Text("%.8g",result.peakHeight[i]);ImGui::TableNextColumn();if(std::isfinite(result.peakFwhm[i]))ImGui::Text("%.8g",result.peakFwhm[i]);else ImGui::TextUnformatted("Unavailable");}ImGui::EndTable();
         }
         if(!result.taylorCoefficients.empty()){ImGui::TextUnformatted("Taylor coefficients c[k] * (X-x0)^k");for(std::size_t k=0;k<result.taylorCoefficients.size();++k)ImGui::Text("c%zu = %.9g",k,result.taylorCoefficients[k]);}
         if(!result.parameters.empty() && ImGui::BeginTable("Fit parameters",3,ImGuiTableFlags_BordersInnerH)) {
             ImGui::TableSetupColumn("Parameter / unit");ImGui::TableSetupColumn("Value");ImGui::TableSetupColumn("Standard error");ImGui::TableHeadersRow();
-            for(std::size_t i=0;i<result.parameters.size();++i) {ImGui::TableNextRow();ImGui::TableNextColumn();const auto& p=result.parameterDefinitions[i];ImGui::Text("%s [%s]",p.name.c_str(),p.units.c_str());ImGui::TableNextColumn();ImGui::Text("%.8g",result.parameters[i]);ImGui::TableNextColumn();if(std::isfinite(result.standardErrors[i]))ImGui::Text("%.5g",result.standardErrors[i]);else ImGui::TextUnformatted("Unavailable");}
+            for(std::size_t i=0;i<result.parameters.size();++i) {ImGui::TableNextRow();ImGui::TableNextColumn();const auto& p=result.parameterDefinitions[i];ImGui::TextUnformatted((p.name+plot::UnitSuffix(p.units)).c_str());ImGui::TableNextColumn();ImGui::Text("%.8g",result.parameters[i]);ImGui::TableNextColumn();if(std::isfinite(result.standardErrors[i]))ImGui::Text("%.5g",result.standardErrors[i]);else ImGui::TextUnformatted("Unavailable");}
             ImGui::EndTable();
         }
     }
@@ -342,7 +345,7 @@ void AnalysisPanel::DrawBatch() {
             if(selected)for(int axis=0;axis<(recipe.settings.weights==pl::WeightSemantics::Unweighted?2:3);++axis) {
                 const char* label=axis==0?"Physical X":axis==1?"Signal Y":"Sigma Y";auto& chosen=batchInputs[id][axis];auto found=project.objects().find(chosen);
                 if(w::BeginCombo(label,found==project.objects().end()?"Choose numeric column":found->second->name.c_str(),0,"Stable numeric column ID; units and range use the main recipe's settings.")) {
-                    for(auto column:project.children(id)) {const auto& object=project.object(column);const auto& c=std::get<pl::Column>(object.data);if(c.values().index()!=0)continue;ImGui::PushID(static_cast<int>(column));if(ImGui::Selectable((object.name+" ["+c.units+"]").c_str(),chosen==column)){chosen=column;batchChecked=false;}ImGui::PopID();}w::EndCombo();
+                    for(auto column:project.children(id)) {const auto& object=project.object(column);const auto& c=std::get<pl::Column>(object.data);if(c.values().index()!=0)continue;ImGui::PushID(static_cast<int>(column));if(ImGui::Selectable((object.name+plot::UnitSuffix(c.units)).c_str(),chosen==column)){chosen=column;batchChecked=false;}ImGui::PopID();}w::EndCombo();
                 }
             }ImGui::PopID();
         }
@@ -483,9 +486,14 @@ bool AnalysisPanel::DrawPreview() {
         range.applied=bounds;
     };
     axes(series,previewView,previewRange);
+    // Owner 12-10: tick labels were clipped (minus signs, X labels). This preview keeps ImPlot axes (customAxes off), whose
+    // default 10 px padding has no room for painted tick labels; reserve about one label width/height around the frame.
+    // ponytail: fixed em-based room; other customAxes-off hosts still use RenderPlot's default padding.
+    const float em=ImGui::GetFontSize();ImPlot::PushStyleVar(ImPlotStyleVar_PlotPadding,ImVec2(4.5f*em,1.8f*em));
+    struct PaddingGuard{~PaddingGuard(){ImPlot::PopStyleVar();}} paddingGuard;
     const float available=std::max(180.f,ImGui::GetContentRegionAvail().y-150.f);
     const float previewHeight=recipe.showResiduals?available*.65f:available;
-    if(!series.empty()) {plot::RenderPlot("analysis-preview",spec,series.data(),series.size(),previewView,metrics,{0,previewHeight},nullptr,[&] {
+    if(!series.empty()) {plot::RenderPlot("analysis-preview",spec,series.data(),series.size(),previewView,metrics,{-1,previewHeight},nullptr,[&] {
         if(status.preview && !status.preview->items.empty()) {const auto& r=*status.preview->items.front().result;const auto& d=r.settings.drawing;
             std::vector<plot::PlotBandView> bands;
             const plot::Color fill{d.color[0],d.color[1],d.color[2],.18f};
@@ -511,14 +519,14 @@ bool AnalysisPanel::DrawPreview() {
             if(plot::DragPlotHandle(handle,metrics)) {
                 center->start=std::clamp(x,center->lower,center->upper);height->start=std::clamp(y-baseline(center->start),height->lower,height->upper);parametersChanged=true;
             }
-            if(handle.hovered)ImGui::SetTooltip("%s: drag start center [%s] and height [%s]. Fixed parameters stay at the dragged value; free parameters are fitted on Recalculate.",peak.id.c_str(),center->units.c_str(),height->units.c_str());
+            if(handle.hovered)ImGui::SetTooltip("%s: drag start center%s and height%s. Fixed parameters stay at the dragged value; free parameters are fitted on Recalculate.",peak.id.c_str(),plot::UnitSuffix(center->units).c_str(),plot::UnitSuffix(height->units).c_str());
         }
     });}
     if(recipe.showResiduals && status.preview && !status.preview->items.empty()) {
         spec.annotations.clear();
         std::vector<plot::SeriesEntryView> residuals;
         for(const auto& item:status.preview->items){const auto& r=*item.result;if(r.residuals.size()==r.x.size() && !r.x.empty()){plot::SeriesEntryView view;view.id="Residual##"+item.id;view.data={r.x.data(),r.residuals.data(),r.x.size()};view.style.color=IdentityColor(item.id);residuals.push_back(std::move(view));}}
-        if(!residuals.empty()){spec.y.label="Residual";spec.y.unit=status.preview->items.front().result->yUnits;axes(residuals,residualView,residualRange);plot::RenderPlot("analysis-residuals",spec,residuals.data(),residuals.size(),residualView,metrics,{0,std::max(90.f,available-previewHeight)});}
+        if(!residuals.empty()){spec.y.label="Residual";spec.y.unit=status.preview->items.front().result->yUnits;axes(residuals,residualView,residualRange);plot::RenderPlot("analysis-residuals",spec,residuals.data(),residuals.size(),residualView,metrics,{-1,std::max(90.f,available-previewHeight)});}
     }
     return parametersChanged;
 }

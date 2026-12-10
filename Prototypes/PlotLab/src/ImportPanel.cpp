@@ -18,7 +18,7 @@ void tablePreview(const char* id,const pl::Table& t) {
     const auto count=std::min<std::size_t>(5,std::visit([](const auto& v){return v.size();},t.columns.front().values()));
     if(columns<t.columns.size())ImGui::Text("First %zu of %zu columns; mapping and validation cover the complete schema.",columns,t.columns.size());
     if(ImGui::BeginTable(id,static_cast<int>(columns),ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollX,ImVec2(0,(ImGui::GetTextLineHeight()+2*ImGui::GetStyle().CellPadding.y)*static_cast<float>(count+1)+ImGui::GetStyle().ScrollbarSize+2))) {
-        for(std::size_t c=0;c<columns;++c)ImGui::TableSetupColumn((t.names[c]+" ["+t.columns[c].units+"]").c_str());
+        for(std::size_t c=0;c<columns;++c)ImGui::TableSetupColumn((t.names[c]+plot::UnitSuffix(t.columns[c].units)).c_str());
         ImGui::TableHeadersRow();
         for(std::size_t row=0;row<count;++row){ImGui::TableNextRow();for(std::size_t c=0;c<columns;++c){ImGui::TableSetColumnIndex(static_cast<int>(c));std::visit([&](const auto& v){using T=typename std::decay_t<decltype(v)>::value_type;if constexpr(std::is_same_v<T,double>)ImGui::Text("%.8g",v[row]);else ImGui::TextUnformatted(v[row].c_str());},t.columns[c].values());}}
         ImGui::EndTable();

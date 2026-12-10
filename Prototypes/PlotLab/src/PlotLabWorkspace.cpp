@@ -58,6 +58,19 @@ namespace SST::Prototypes::PlotLab
     }
     namespace
     {
+        // Owner 12-10: a worksheet column starts ~15 % wider than its content (name, long name, units, first rows).
+        // ponytail: samples the first 64 rows; a wider value further down is clipped until the column is resized.
+        float AutoColumnWidth(const pl::Project& p, pl::Id id, float minimum) {
+            const auto& object = p.object(id); const auto& column = std::get<pl::Column>(object.data);
+            float width = std::max({ImGui::CalcTextSize(object.name.c_str()).x, ImGui::CalcTextSize(column.longName.c_str()).x, ImGui::CalcTextSize(column.units.c_str()).x});
+            std::visit([&](const auto& values) {
+                for (std::size_t r = 0; r < std::min<std::size_t>(values.size(), 64); ++r) {
+                    if constexpr (std::is_same_v<std::decay_t<decltype(values)>, std::vector<double>>) width = std::max(width, ImGui::CalcTextSize(pl::formatValue(values[r], column.display).c_str()).x);
+                    else width = std::max(width, ImGui::CalcTextSize(values[r].c_str()).x);
+                }
+            }, column.values());
+            return std::max(minimum, width * 1.15f + 2 * ImGui::GetStyle().CellPadding.x);
+        }
         struct MenuCommand { const char* action; const char* name; const char* category; const char* shortcut = ""; };
         const std::vector<MenuCommand> menuCommands = [] {
         std::vector<MenuCommand> commands = {
@@ -1707,7 +1720,9 @@ namespace SST::Prototypes::PlotLab
         const bool horizontalFill=fillDragging && lastColumn!=columns.end() && fillTarget!=columns.end() && fillTarget-lastColumn>static_cast<std::ptrdiff_t>(fillRow>=lastRow?fillRow-lastRow:0);
         if (count && ImGui::BeginTable("data", static_cast<int>(count + 1), ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingFixedFit, {0, std::max(60.0f, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing())})) {
             ImGui::TableSetupColumn("Row", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Long Name").x + 15);
-            for (std::size_t c = 0; c < count; ++c) ImGui::TableSetupColumn(p.object(columns[c]).name.c_str(), ImGuiTableColumnFlags_WidthFixed, 112 * v.zoom);
+            // ImGui reads the initial width only while the table initializes, so measure the content only then.
+            const bool measure = ImGui::GetCurrentTable()->IsInitializing;
+            for (std::size_t c = 0; c < count; ++c) ImGui::TableSetupColumn(p.object(columns[c]).name.c_str(), ImGuiTableColumnFlags_WidthFixed, measure ? AutoColumnWidth(p, columns[c], 4 * ImGui::GetFontSize()) : 112 * v.zoom);
             int headers = 1;
             for (const auto* h : pl::headerNames) if (std::find(sheet.hiddenHeaders.begin(), sheet.hiddenHeaders.end(), h) == sheet.hiddenHeaders.end()) ++headers;
             for (const auto& row : sheet.parameters) if (row.visible) ++headers;
