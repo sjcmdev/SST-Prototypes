@@ -474,6 +474,13 @@ namespace SST::Prototypes::CapLab
     }
     void CapLabWorkflow::OnUpdate(float)
     {
+        // OWN1210_50: window moves reach the active document's .windows.json live, only for a document whose session this
+        // workflow loaded or saved; a new or other document unbinds it, so no layout lands in a project that is not on screen.
+        if (auto owner = windows.lock()) {
+            std::filesystem::path bound;
+            if (const auto& path = Document().path; path && sessionPaths.contains(path->Native())) bound = path->Native();
+            if (owner->BoundProjectSession() != bound) owner->BindProjectSession(bound);
+        }
         if (!activeJob) return;
         auto &document = *workspace.Find(pendingProject);
         const auto job = jobs->GetJob(activeJob);
@@ -485,7 +492,7 @@ namespace SST::Prototypes::CapLab
             Result<void> sessionResult;
             if (auto owner = windows.lock(); owner && pending->windowSession)
                 sessionResult = owner->SaveProjectSession(pending->path.Native(), *pending->windowSession);
-            if (sessionResult) document.Saved(pending->path,pendingRevision);
+            if (sessionResult) { document.Saved(pending->path,pendingRevision); sessionPaths.insert(pending->path.Native()); }
             else { status = sessionResult.Error().userMessage + ": " + sessionResult.Error().technicalDetails; failure = sessionResult.Error(); }
             TouchRecent(recent,pending->path);
         }
@@ -527,6 +534,7 @@ namespace SST::Prototypes::CapLab
                 if (auto owner = windows.lock()) {
                     const auto result = owner->LoadProjectSession(pending->path.Native());
                     if (!result) { status = result.Error().userMessage + ": " + result.Error().technicalDetails; failure = result.Error(); }
+                    else sessionPaths.insert(pending->path.Native());
                 }
                 TouchRecent(recent,pending->path);
             }

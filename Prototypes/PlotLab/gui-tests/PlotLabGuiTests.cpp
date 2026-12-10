@@ -44,7 +44,6 @@ struct WorkspaceTestAccess {
     static void PreserveLayout(WorkspacePanel& panel) {panel.layoutReady=false;panel.resetLayoutRequested=false;}
     static pl::Id Metadata(WorkspacePanel& panel) {return panel.metadata;}
     static int FormulaMode(const WorkspacePanel& panel) {return panel.formulaMode;}
-    static bool PlotGlyphShownAt(const WorkspacePanel& panel,ImVec2 p) {return panel.selectionEdge.Contains(p);}
     static void CellSelect(WorkspacePanel& panel,pl::Id sheet,pl::Id column,pl::Id row,bool extend=false) {panel.SelectCell(sheet,column,row,extend);}
     static bool Filling(WorkspacePanel& panel) {return panel.fillDragging;}
     static auto Effects(WorkspacePanel& panel) {
@@ -1921,14 +1920,61 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(!editor.legendSelected);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
         IM_CHECK(UiWindow("Legend toolbar###")==nullptr || !UiWindow("Legend toolbar###")->Active);
     });
-    // Owner 12-10 remark 34: the drag-to-plot glyph shows at the right edge of the selected column, not over the whole cell.
-    add("OWN1210_34_PlotGlyphAtColumnEdge",true,[f](ImGuiTestContext* ctx) {
-        DockDocuments(ctx,*f);FocusSheet(ctx,*f);WorkspaceTestAccess::Columns(*f->panel,f->sheet,{f->columns[1]});ctx->Yield(4);
-        const auto icon=Item(ctx,"##plot-selection");IM_CHECK_NE(icon,0u);const auto info=ctx->ItemInfo(icon);IM_CHECK(info.ID!=0);
-        const auto glyph=info.RectFull.GetCenter();
-        IM_CHECK(WorkspaceTestAccess::PlotGlyphShownAt(*f->panel,glyph));                    // at the column edge
-        IM_CHECK(!WorkspaceTestAccess::PlotGlyphShownAt(*f->panel,{glyph.x-60,glyph.y}));    // mid-cell: hidden
-        ctx->MouseMoveToPos(glyph);ctx->Yield(2);ObjectCapture(ctx,"OWN1210-34-plot-glyph.png");
+    // Owner 12-10 remarks 34/53 (Origin): no glyph; the selected column's right edge is the drag-to-graph zone with a move cursor,
+    // inside the border so the header divider still resizes the column.
+    // Owner 12-10 remark 45: the Project Explorer tree lists workbooks and graphs under their folder; click selects, double-click opens.
+    add("OWN1210_45_ExplorerTreeListsWindows",true,[f](ImGuiTestContext* ctx) {
+        auto& p=*f->session->document->project;auto* explorer=UiWindow("Project Explorer");IM_CHECK(explorer!=nullptr);ctx->SetRef(explorer);
+        const auto label=std::string(FolderItemIcon(pl::FolderItemKind::Graph))+" "+p.object(f->graph).name;
+        const auto item=ctx->ItemInfo(("**/tree-item:"+std::to_string(f->graph)+"/"+label).c_str(),ImGuiTestOpFlags_NoError);
+        IM_CHECK(item.ID!=0);
+        ctx->ItemClick(item.ID);ctx->Yield(2);IM_CHECK_EQ(WorkspaceTestAccess::State(*f->panel)->selected,f->graph);
+        ctx->ItemDoubleClick(item.ID);ctx->Yield(4);IM_CHECK(f->session->graphs.contains(f->graph));
+        ObjectCapture(ctx,"OWN1210-45-explorer-tree.png");
+    });
+    // Owner 12-10 remark 50: after the project is saved once, later window moves reach its .windows.json without another Save.
+    add("OWN1210_50_ProjectWindowSessionAutosaves",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto path=GuiTests::EvidenceDirectory()/"own1210-50.plotlab";auto sidecar=path;sidecar+=".windows.json";
+        doc.Save(path);auto windows=Application::Get().GetEditorLayer().GetWindows();IM_CHECK(windows->BoundProjectSession()==path);
+        std::filesystem::remove(sidecar);FocusGraph(ctx,*f);ctx->Yield(2);
+        GuiTests::RunOnMainThread(ctx,[]{(void)ImGui::SaveIniSettingsToMemory();});
+        IM_CHECK(std::filesystem::exists(sidecar));
+        doc.New();f->session->RefreshWindows();IM_CHECK(windows->BoundProjectSession().empty());
+        doc.Open(path);f->session->RefreshWindows();ctx->Yield(4);IM_CHECK(windows->BoundProjectSession()==path);
+    });
+    // Owner 12-10 remark 52: Add rows works again and again on a sheet with a formula column (used to fail with "Detach computed column").
+    add("OWN1210_52_AddRowsRepeatsWithFormulaColumn",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;doc.Execute(doc.project->setFormula(f->columns[1],"X*2"));doc.project->recompute().wait();
+        const auto rows=std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows.size();FocusSheet(ctx,*f);
+        for(std::size_t i=1;i<=2;++i) {
+            ctx->MenuClick("//##MainMenuBar/Worksheet/Add New Rows");ctx->Yield(3);IM_CHECK(UiWindow("Add rows")!=nullptr);
+            ctx->ItemClick(ImHashStr("OK",0,UiWindow("Add rows")->ID));ctx->Yield(3);doc.project->recompute().wait();
+            IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows.size(),rows+i);
+        }
+    });
+    add("OWN1210_53_ColumnEdgeDragsToGraph",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        DockDocuments(ctx,*f);ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(5);FocusSheet(ctx,*f);
+        WorkspaceTestAccess::Columns(*f->panel,f->sheet,{f->columns[1]});ctx->Yield(4);
+        ImGuiID edge=0;float lowest=-FLT_MAX;  // the data-cell strip: header label rows carry the same strip higher up
+        for(auto* window:GImGui->Windows)if(window->Active){ImGuiTestItemList items;ctx->GatherItems(&items,window->ID);for(const auto& item:items)if(std::string_view(item.DebugLabel)=="##plot-selection" && item.RectFull.Min.y>lowest){lowest=item.RectFull.Min.y;edge=item.ID;}}
+        if(!edge)edge=Item(ctx,"##plot-selection");
+        IM_CHECK_NE(edge,0u);const auto info=ctx->ItemInfo(edge);
+        IM_CHECK_LT(info.RectFull.GetWidth(),12.f);                                    // a thin strip, not an icon in the cell
+        ctx->MouseMoveToPos(info.RectFull.GetCenter());ctx->Yield(2);IM_CHECK_EQ(ImGui::GetMouseCursor(),ImGuiMouseCursor_ResizeAll);
+        ctx->MouseMoveToPos({info.RectFull.Min.x-40,info.RectFull.GetCenter().y});ctx->Yield(2);IM_CHECK_NE(ImGui::GetMouseCursor(),ImGuiMouseCursor_ResizeAll);
+        // Origin's mark sits on the label rows (Long Name..Sparklines) at the same edge; the column-name row stays the resize row.
+        auto& sheetObject=std::get<pl::Worksheet>(p.object(f->sheet).data);
+        if(std::find(sheetObject.hiddenHeaders.begin(),sheetObject.hiddenHeaders.end(),std::string("Long Name"))==sheetObject.hiddenHeaders.end()) {
+            const auto header=ctx->ItemInfo(("**/Long Name/0/"+std::to_string(f->columns[1])+"/##plot-selection").c_str(),ImGuiTestOpFlags_NoError);
+            IM_CHECK(header.ID!=0);IM_CHECK_LT(header.RectFull.Max.y,info.RectFull.Min.y);IM_CHECK_LT(std::abs(header.RectFull.Max.x-info.RectFull.Max.x),1.f);
+            ctx->MouseMoveToPos(header.RectFull.GetCenter());ctx->Yield(2);IM_CHECK_EQ(ImGui::GetMouseCursor(),ImGuiMouseCursor_ResizeAll);
+        }
+        const auto layer=pl::activeLayer(p,f->graph);const auto before=p.children(layer).size();const auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.surface.has_value());
+        const auto target=ImVec2((editor.surface->dataMin.x+editor.surface->dataMax.x)*.5f,(editor.surface->dataMin.y+editor.surface->dataMax.y)*.5f);
+        ctx->MouseMove(edge);ctx->MouseDown();ctx->MouseMoveToPos(target);ctx->Yield(3);IM_CHECK(ImGui::GetDragDropPayload()!=nullptr);ctx->MouseUp();ctx->Yield(5);
+        IM_CHECK_EQ(p.children(layer).size(),before+1);
+        ObjectCapture(ctx,"OWN1210-53-column-edge.png");
     });
     // Owner 12-10 remark 28: the legend toolbar "Horizontal" toggle sticks, also with a Quick Fit range on the graph (owner's state).
     add("OWN1210_28_LegendHorizontalSticks",true,[f](ImGuiTestContext* ctx) {

@@ -721,6 +721,20 @@ TEST(JFMPlotDocumentTests, SessionSaveFailureKeepsItsProjectDirtyAfterFocusChang
     EXPECT_FALSE(store->IsDirty(project));EXPECT_FALSE(store->IsDirty(other));
     auto sidecar=path;sidecar+=L".windows.json";EXPECT_TRUE(std::filesystem::exists(sidecar));std::filesystem::remove(sidecar);
 }
+TEST(JFMPlotDocumentTests, OWN1210_50SavedProjectBindsLiveWindowSessionAndNewProjectUnbinds) {
+    const auto path=std::filesystem::temp_directory_path()/"own1210-50-jfm-session.yaml";
+    auto bus=CreateRef<EventBus>();auto store=CreateRef<JFMWorkspaceStore>();
+    const auto project=store->GetActiveProjectHandle();
+    PanelRegistry panels;auto windows=CreateRef<WindowWorkspace>(panels);JFMProjectSessionLayer session(store,windows,bus);
+    auto completion=bus->Subscribe<ProjectSaveCompleted>([&](const auto& event){store->MarkProjectSaved(event.project,event.path);});
+    session.OnImGuiRender();EXPECT_TRUE(windows->BoundProjectSession().empty());
+    bus->PublishNew<ProjectSaveRequested>(Path(path),store->GetProjectSnapshot(project),project);
+    bus->PublishNew<ProjectSaveCompleted>(Path(path),project);
+    session.OnImGuiRender();EXPECT_EQ(windows->BoundProjectSession(),path);
+    (void)store->CreateProject("New project");session.OnImGuiRender();
+    EXPECT_TRUE(windows->BoundProjectSession().empty())<<"A new project must never receive the saved project's layout";
+    auto sidecar=path;sidecar+=L".windows.json";std::filesystem::remove(sidecar);
+}
 TEST(JFMPlotDocumentTests, NativeCurvePublicationMatchesSelectionsAndSemilogWithoutRejectedData) {
     JFMMonteCarloResult result;result.voltage={.2,.3};result.idealCurrent={-1e-5,0};
     result.noisyCurrent={-1e-5,2e-5,3e-5,4e-5};result.samples={{{1e-10,1.5},0,0,1,true},{{1e-9,1.5},0,0,1,false}};

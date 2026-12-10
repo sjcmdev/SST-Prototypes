@@ -1,4 +1,6 @@
 #pragma once
+#include <set>
+#include <filesystem>
 #include "Core/IO/ImportPreview.hpp"
 #include "Core/Layer.hpp"
 #include "Core/App/ProjectWorkspace.hpp"
@@ -62,6 +64,7 @@ namespace SST::Prototypes::CapLab
     {
     public:
         WeakRef<WindowWorkspace> windows;
+        std::set<std::filesystem::path> sessionPaths; // documents whose .windows.json this workflow loaded or wrote
         Json pendingCandidate;
         explicit CapLabWorkflow(Ref<JobSystem> jobs, Ref<EventBus> bus = {}, Ref<UndoStack> undo = {})
             : Layer("CapLabWorkflow"), jobs(std::move(jobs)), bus(std::move(bus)), undo(std::move(undo))

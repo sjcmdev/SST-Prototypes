@@ -76,6 +76,7 @@ public:
             if(!w.path.empty())if(auto owner=w.windows.lock()) {
                 const auto result=owner->LoadProjectSession(std::filesystem::u8path(w.path));
                 if(!result)w.status=result.Error().userMessage+": "+result.Error().technicalDetails;
+                else owner->BindProjectSession(std::filesystem::u8path(w.path)); // OWN1210_50: live sidecar
             }
         }
         w.interacting=ImGui::IsAnyItemActive();

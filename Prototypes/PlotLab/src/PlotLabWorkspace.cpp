@@ -395,6 +395,30 @@ namespace SST::Prototypes::PlotLab
         {
             for (auto child : p.children(id))
                 if(std::holds_alternative<pl::Folder>(p.object(child).data))Tree(child);
+            // OWN1210_45: windows are listed under their folder too, with Folder Contents' selection, open and menu.
+            pl::Id open=0;
+            for (const auto& item : pl::folderContents(p, id)) if (item.kind != pl::FolderItemKind::Folder) {
+                ImGui::PushID(("tree-item:" + std::to_string(item.id)).c_str());
+                auto leaf = ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
+                if (contentsSelection.contains(item.id)) leaf |= ImGuiTreeNodeFlags_Selected;
+                ImGui::TreeNodeEx((std::string(FolderItemIcon(item.kind)) + " " + item.name).c_str(), leaf);
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+                    if (contentsFolder != id) { contentsFolder = id; contentsView = 0; contentsSelection.clear(); }
+                    if (!ImGui::IsItemClicked(ImGuiMouseButton_Right) || !contentsSelection.contains(item.id))
+                        SelectContentsItem(item.id, ImGui::GetIO().KeyShift && ImGui::IsItemClicked(ImGuiMouseButton_Left), ImGui::GetIO().KeyCtrl);
+                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) open = item.id;
+                }
+                if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_Enter)) open = item.id;
+                if (ImGui::BeginDragDropSource()) {
+                    if (!contentsSelection.contains(item.id)) SelectContentsItem(item.id, false, false);
+                    std::vector<pl::Id> ids{p.id()}; ids.insert(ids.end(), contentsSelection.begin(), contentsSelection.end());
+                    ImGui::SetDragDropPayload("SST_FOLDER_ITEMS", ids.data(), ids.size() * sizeof(pl::Id));
+                    ImGui::Text("Move %zu objects", contentsSelection.size()); ImGui::EndDragDropSource();
+                }
+                if (ImGui::BeginPopupContextItem("Actions")) { ContentsMenu(); ImGui::EndPopup(); }
+                ImGui::PopID();
+            }
+            if (open) Attempt([&] { OpenContentsItem(open); });
             ImGui::TreePop();
         }
     }
@@ -1808,6 +1832,18 @@ namespace SST::Prototypes::PlotLab
                 ImGui::PopID();
                 if (context) columnMenuRequested = true;
             }
+            // OWN1210_53: drag-to-graph strip at the selected column's right edge, inside the border (the resize divider stays free).
+            // Origin shows it on the label rows (Long Name..Sparklines) and the selection; the column-name row only resizes.
+            const auto plotEdgeItem=[&](const ImRect& edge) {
+                auto& g=*GImGui;const auto saved=g.LastItemData;
+                const auto key=ImGui::GetID("##plot-selection");bool hovered=false,held=false;
+                if(ImGui::ItemAdd(edge,key))ImGui::ButtonBehavior(edge,key,&hovered,&held);
+                IMGUI_TEST_ENGINE_ITEM_INFO(key,"##plot-selection",GImGui->LastItemData.StatusFlags);
+                if(ImGui::IsItemHovered() || held) {ImGui::SetTooltip("Drag the selected columns onto a layer, New layer or New graph");ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);}
+                ColumnDragSource();
+                g.LastItemData=saved;
+            };
+            const pl::Id edgeColumn=v.row?0:[&]{pl::Id last=0;for(auto key:columns)if(v.columns.contains(key))last=key;return last;}();
             const auto headerRow = [&](const std::string& label, pl::Id parameter) {
                 ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(label == "F(x)" ? "F(x)=" : label.c_str());
                 if (ImGui::BeginPopupContextItem((label + " rows").c_str())) { HeaderMenu(id); ImGui::EndPopup(); }
@@ -1816,6 +1852,8 @@ namespace SST::Prototypes::PlotLab
                     if (!ImGui::TableSetColumnIndex(static_cast<int>(c + 1))) continue;
                     const auto column = columns[c]; const auto columnSnapshot = p.objects().at(column); const auto& col = std::get<pl::Column>(columnSnapshot->data);
                     ImGui::PushID(std::to_string(column).c_str());
+                    const bool headerEdge=column==edgeColumn && !fillDragging;const float cellTop=ImGui::GetCursorScreenPos().y;
+                    if(headerEdge)ImGui::SetNextItemAllowOverlap();
                     if (label == "Sparklines" && !parameter) {
                         if (const auto* values = std::get_if<std::vector<double>>(&col.values()); values && !values->empty()) {
                             float sample[64]; const auto n = static_cast<int>(std::min<std::size_t>(64, values->size()));
@@ -1853,6 +1891,10 @@ namespace SST::Prototypes::PlotLab
                             doc.Execute(p.change("Column header", {std::move(o)}));
                         });
                         if (formulaHeader && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {if(col.producer)doc.Workflow().panel.OpenLinked(column);else {EditColumn(column);valuesDialog = true;}}
+                    }
+                    if(headerEdge) {
+                        const float right=GImGui->CurrentTable->Columns[static_cast<int>(c+1)].MaxX;
+                        plotEdgeItem(ImRect({right-12,cellTop},{right-4,std::max(cellTop+ImGui::GetTextLineHeight(),ImGui::GetItemRectMax().y)}));
                     }
                     ImGui::PopID();
                 }
@@ -1906,13 +1948,16 @@ namespace SST::Prototypes::PlotLab
                         catch(const std::exception&){text="Incompatible fill";}
                     }
                     const auto label = text + "##cell";
-                    const bool plotHandle=selected && at==lastColumn && r==firstRow && !fillDragging;
-                    const ImVec2 plotIcon{GImGui->CurrentTable->Columns[static_cast<int>(c+1)].MaxX-31,ImGui::GetCursorScreenPos().y};
-                    const bool overPlotHandle=plotHandle && ImGui::IsMouseHoveringRect(plotIcon,{plotIcon.x+14,plotIcon.y+14},false);
+                    // OWN1210_53 (Origin): no glyph; the right edge of the selected column is the drag-to-graph zone. It sits just inside
+                    // the border so the table's column-resize divider (border +/- 4 px) keeps working.
+                    const bool plotHandle=selected && at==lastColumn && !fillDragging;
+                    const float columnRight=GImGui->CurrentTable->Columns[static_cast<int>(c+1)].MaxX;
                     if(plotHandle)ImGui::SetNextItemAllowOverlap();
-                    if (selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick | static_cast<ImGuiSelectableFlags>(ImGuiSelectableFlags_SelectOnClick)) && !overPlotHandle && !(selected && ImGui::IsMouseHoveringRect({ImGui::GetItemRectMax().x-14,ImGui::GetItemRectMax().y-8},{ImGui::GetItemRectMax().x-7,ImGui::GetItemRectMax().y-1},false))) SelectCell(id, column, rows[r], io.KeyShift);
+                    const bool cellClicked=selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick | static_cast<ImGuiSelectableFlags>(ImGuiSelectableFlags_SelectOnClick));
                     const auto cellMin=ImGui::GetItemRectMin(),cellMax=ImGui::GetItemRectMax();auto* draw=ImGui::GetWindowDrawList();
-                    if(selected && at==lastColumn) {const StripRect band{{cellMax.x-36,cellMin.y},{cellMax.x+2,cellMax.y}};if(r==firstRow){selectionEdge=selectionEdgeNext;selectionEdgeNext=band;}else{selectionEdgeNext.min.y=std::min(selectionEdgeNext.min.y,band.min.y);selectionEdgeNext.max.y=std::max(selectionEdgeNext.max.y,band.max.y);}}
+                    const ImRect plotEdge({columnRight-12,cellMin.y},{columnRight-4,cellMax.y});
+                    const bool overPlotHandle=plotHandle && plotEdge.Contains(ImGui::GetMousePos());
+                    if (cellClicked && !overPlotHandle && !(selected && ImGui::IsMouseHoveringRect({cellMax.x-14,cellMax.y-8},{cellMax.x-7,cellMax.y-1},false))) SelectCell(id, column, rows[r], io.KeyShift);
                     const auto accent=ImGui::ColorConvertFloat4ToU32(selectionAccent);
                     if(selected && v.row && !selectedRows.empty()) {
                         if(r==firstRow)draw->AddLine(cellMin,{cellMax.x,cellMin.y},accent);
@@ -1984,17 +2029,7 @@ namespace SST::Prototypes::PlotLab
                         if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape,ImGuiInputFlags_None,ImGuiKeyOwner_Any)) ImGui::CloseCurrentPopup();
                         ImGui::EndPopup();
                     }
-                    if(selected && at==lastColumn && r==firstRow && !fillDragging) {
-                        auto& g=*GImGui;const auto saved=g.LastItemData;const ImVec2 icon=plotIcon;
-                        const ImRect rect(icon,{icon.x+14,icon.y+14});const auto key=ImGui::GetID("##plot-selection");bool hovered=false,held=false;
-                        if(ImGui::ItemAdd(rect,key))ImGui::ButtonBehavior(rect,key,&hovered,&held);
-                        IMGUI_TEST_ENGINE_ITEM_INFO(key,"##plot-selection",GImGui->LastItemData.StatusFlags);
-                        // OWN-07 / OWN1210-34: the drag-to-plot glyph stays a hit target but is drawn only while the mouse is at the right edge of the selected column (Origin: drag the selection edge onto a graph).
-                        if(overPlotHandle || selectionEdge.Contains(ImGui::GetMousePos())) {draw->AddRect(icon,{icon.x+13,icon.y+13},accent);draw->AddLine({icon.x+2,icon.y+10},{icon.x+6,icon.y+6},accent);draw->AddLine({icon.x+6,icon.y+6},{icon.x+11,icon.y+3},accent);}
-                        if(ImGui::IsItemHovered()) {ImGui::SetTooltip("Drag the shared column selection onto a layer, New layer or New graph");ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);}
-                        ColumnDragSource();
-                        g.LastItemData=saved;
-                    }
+                    if(plotHandle)plotEdgeItem(plotEdge);
                     ImGui::PopID();
                 }
                 ImGui::PopID();
