@@ -548,3 +548,29 @@ TEST(OwnerRemarksTools, OWN31ObjectPropertiesAreUndoableAndSurviveJson) {
     EXPECT_ANY_THROW(plot::DecodeAnnotation(nlohmann::json::parse(R"([1,2,"",false,{"kind":2,"x2":3,"y2":4,"width":1.5,"color":[0,0,0,-1],"head":7}])")));
     ASSERT_TRUE(f.undo->Undo());EXPECT_FALSE(f.Spec().annotations[0].pageRelative);EXPECT_EQ(f.Spec().annotations[0].head,plot::Annotation::Head::Open);
 }
+
+TEST(OwnerRemarksGraphState, OWN1210_49MergeGraphCopiesLayersIntoInsetFrameAndUndoes) {
+    // Owner 12-10 #49: insert an existing graph into a graph (Origin Merge Graph). Layers, curves and links between them are copied
+    // into the target, frames scaled into the inset frame; the source graph stays; one undo step removes the copy.
+    auto undo=CreateRef<UndoStack>();Document doc(CreateRef<CommandRegistry>(),undo,CreateRef<EventBus>());auto& p=*doc.project;
+    pl::Table table;table.names={"X","Y","Z"};table.columns.resize(3);
+    table.columns[0].role=pl::Role::X;table.columns[1].role=table.columns[2].role=pl::Role::Y;
+    for(auto& column:table.columns)column.values()=std::vector<double>{1,2,3};
+    doc.Execute(pl::importTable(p,p.root(),"Merge",table));const auto sheet=p.children(p.children(p.root()).front()).front();const auto columns=p.children(sheet);
+    const auto target=doc.PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line),source=doc.PlotColumns(sheet,{columns[1],columns[2]},plot::SeriesKind::Scatter);
+    const auto linked=doc.AddLayer(source,"Layer2");const auto sourceLayers=p.children(source);ASSERT_EQ(sourceLayers.size(),2u);
+    const auto targetLayers=p.children(target).size();const auto depth=undo->GetUndoDepth();
+    const std::array<double,4> frame{.5,.5,.4,.4};
+    doc.Execute(pl::insertGraph(p,target,source,frame));
+    EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+    const auto layers=p.children(target);ASSERT_EQ(layers.size(),targetLayers+2);
+    const auto copy=layers[targetLayers],copyLinked=layers[targetLayers+1];
+    EXPECT_EQ(p.children(copy).size(),2u);const auto original=p.children(sourceLayers[0]);for(auto curve:p.children(copy))EXPECT_EQ(std::count(original.begin(),original.end(),curve),0);
+    const auto& l=std::get<pl::Layer>(p.object(copy).data);const auto& s=std::get<pl::Layer>(p.object(sourceLayers[0]).data);
+    for(int k=0;k<2;++k)EXPECT_NEAR(l.frame[k],frame[k]+s.frame[k]*frame[k+2],1e-12);
+    for(int k=2;k<4;++k)EXPECT_NEAR(l.frame[k],s.frame[k]*frame[k],1e-12);
+    EXPECT_FALSE(l.active);EXPECT_EQ(std::get<pl::Layer>(p.object(copyLinked).data).sharedX,copy); // the overlay stays linked to the copy, not to the source
+    EXPECT_EQ(std::get<pl::Layer>(p.object(linked).data).sharedX,sourceLayers[0]);EXPECT_EQ(p.children(source).size(),2u);
+    EXPECT_THROW(pl::insertGraph(p,target,target,frame),std::invalid_argument);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(p.children(target).size(),targetLayers);EXPECT_TRUE(p.objects().contains(source));
+}

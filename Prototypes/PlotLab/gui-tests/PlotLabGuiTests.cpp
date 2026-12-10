@@ -2598,6 +2598,41 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(status.exact);IM_CHECK(status.stage==AnalysisStage::PreviewReady);IM_CHECK_EQ(used,3u);          // x = 2, 3, 4 inside [1.5, 4.2]
         IM_CHECK(status.message.find("release")==std::string::npos);
     });
+    add("OWN1210_47_GraphViewAndShapeUndo",true,[f](ImGuiTestContext* ctx) {
+        // Owner 12-10 #47: Ctrl+Z / Ctrl+Y for graph actions. A wheel-zoom burst is ONE undo step; Undo restores the view, Redo the zoom.
+        // Shapes undo as one step too. Edit > Undo/Redo is the same command as Ctrl+Z/Ctrl+Y (Core keymap; the test engine cannot inject GLFW keys).
+        auto& doc=*f->session->document;auto& p=*doc.project;FocusGraph(ctx,*f);const auto layer=pl::activeLayer(p,f->graph);ctx->Yield(3);
+        const auto* chart=GImPlot->Plots.GetByKey(f->session->plotEditors.at(layer).surface->inputId);IM_CHECK(chart!=nullptr);
+        IM_CHECK(f->session->views.at(layer).viewport.has_value());
+        const auto width=[&]{const auto& v=*f->session->views.at(layer).viewport;return v.maxX-v.minX;};
+        const auto before=width();const auto depth=doc.undo->GetUndoDepth();
+        ctx->MouseMoveToPos(chart->PlotRect.GetCenter());ctx->Yield(2);ctx->MouseWheelY(1);ctx->Yield(2);ctx->MouseWheelY(1);ctx->Yield(2);
+        ctx->SleepNoSkip(.8f,1.f/30);ctx->Yield(4);
+        const auto zoomed=width();IM_CHECK_LT(zoomed,before*.99);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        ctx->MenuClick("//##MainMenuBar/Edit/Undo");ctx->Yield(5);IM_CHECK_LT(std::abs(width()-before),before*1e-6);
+        ctx->MenuClick("//##MainMenuBar/Edit/Redo");ctx->Yield(5);IM_CHECK_LT(std::abs(width()-zoomed),zoomed*1e-6);
+        const auto shapes=[&]{return std::get<pl::Layer>(p.object(layer).data).spec.annotations.size();};const auto count=shapes();
+        plot::PlotEdit arrow;arrow.kind=plot::PlotEditKind::Annotation;arrow.annotationAppend=true;
+        arrow.annotation.kind=plot::Annotation::Kind::Arrow;arrow.annotation.plotRelative=true;arrow.annotation.x=.2;arrow.annotation.y=.2;arrow.annotation.x2=.6;arrow.annotation.y2=.6;
+        f->session->plotEditors.at(layer).pending.push_back(arrow);ctx->Yield(4);IM_CHECK_EQ(shapes(),count+1);
+        ctx->MenuClick("//##MainMenuBar/Edit/Undo");ctx->Yield(4);IM_CHECK_EQ(shapes(),count);
+        ctx->MenuClick("//##MainMenuBar/Edit/Redo");ctx->Yield(4);IM_CHECK_EQ(shapes(),count+1);
+    });
+    add("OWN1210_49_InsertGraphIntoGraph",true,[f](ImGuiTestContext* ctx) {
+        // Owner 12-10 #49: Add Inset Graph (empty layer) and Merge Graph (copy of another graph as an inset) from the 2D Graphs toolbar.
+        auto& doc=*f->session->document;auto& p=*doc.project;FocusGraph(ctx,*f);ctx->Yield(3);
+        const auto layers=p.children(f->graph).size();
+        IM_CHECK_NE(Item(ctx,ICON_FA_WINDOW_RESTORE "##add-inset"),0u);ctx->ItemClick(Item(ctx,ICON_FA_WINDOW_RESTORE "##add-inset"));ctx->Yield(4);
+        IM_CHECK_EQ(p.children(f->graph).size(),layers+1);const auto inset=pl::activeLayer(p,f->graph);
+        IM_CHECK(p.children(inset).empty());IM_CHECK_LT(std::get<pl::Layer>(p.object(inset).data).frame[2],.5);
+        const auto other=doc.PlotColumns(f->sheet,{f->columns[1]},plot::SeriesKind::Scatter);ctx->Yield(3);
+        FocusGraph(ctx,*f);ctx->Yield(3);ctx->MenuClick("//##MainMenuBar/Graph/Merge Graph...");ctx->Yield(3); // same command as the toolbar button
+        IM_CHECK_NE(Item(ctx,(p.object(other).name+"###merge"+std::to_string(other)).c_str()),0u);
+        ctx->ItemClick(Item(ctx,(p.object(other).name+"###merge"+std::to_string(other)).c_str()));ctx->Yield(4);
+        IM_CHECK_EQ(p.children(f->graph).size(),layers+2);IM_CHECK_EQ(p.children(p.children(f->graph).back()).size(),1u);
+        IM_CHECK(p.objects().contains(other));
+        ctx->MenuClick("//##MainMenuBar/Edit/Undo");ctx->Yield(4);IM_CHECK_EQ(p.children(f->graph).size(),layers+1);
+    });
     add("OWN1210_40_FitGadgetOwnerSequence",true,[f](ImGuiTestContext* ctx) {
         // Owner 12-10 #40: right-click > Gadgets > Fit, choose curve, drag both edges and the band with the result changing during the
         // drag, Ctrl+Z undoes one whole gesture, two gadgets on one layer, Open in Analysis keeps the chosen curve, a saved report stays.
