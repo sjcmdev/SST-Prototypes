@@ -251,6 +251,25 @@ TEST_F(ColumnPairingCase, DRG_01_MultiSheetPairs) {
     for(auto id:p.children(pl::activeLayer(p,stable))) {const auto& plot=std::get<pl::Plot>(p.object(id).data);if(plot.y==first[1]){EXPECT_EQ(plot.x,first[0]);found=true;}}
     EXPECT_TRUE(found);
 }
+TEST_F(ColumnPairingCase, OWN1211_67_FitColumnWidthIsOneUndoAndPersists) {
+    Import({pl::Role::X,pl::Role::Y});auto& p=*doc.project;const auto column=columns[1];
+    const auto measure=[](const std::string& text){return 7.0*static_cast<double>(text.size());};
+    const double plain=pl::fitColumnWidth(p,column,measure,16.0);
+    pl::ColumnSettings settings;settings.column=column;settings.longName="Photocurrent density measured at the reference junction";
+    settings.comments="first line\nthe longest comment line of this column is here";doc.WorksheetCommand(settings);
+    const double fitted=pl::fitColumnWidth(p,column,measure,16.0);
+    EXPECT_GT(fitted,plain);EXPECT_GE(fitted,measure(settings.longName.value())*1.15+16.0);
+    EXPECT_GE(fitted,measure(settings.comments.value().substr(settings.comments.value().find('\n')+1))*1.15+16.0);
+    const auto depth=undo->GetUndoDepth();
+    doc.WorksheetCommand(pl::ColumnWidths{{column},{fitted/2}});
+    EXPECT_EQ(undo->GetUndoDepth(),depth+1);EXPECT_EQ(std::get<pl::Column>(p.object(column).data).widthPx,fitted/2);
+    const auto file=std::filesystem::temp_directory_path()/"own1211-67-width.plotlab";
+    p.save(file);const auto reopened=pl::Project::load(file);std::filesystem::remove(file);
+    EXPECT_EQ(std::get<pl::Column>(reopened.object(column).data).widthPx,fitted/2);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<pl::Column>(p.object(column).data).widthPx,0.0);
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(std::get<pl::Column>(p.object(column).data).widthPx,fitted/2);
+    EXPECT_THROW(doc.WorksheetCommand(pl::ColumnWidths{{column},{-1.0}}),std::invalid_argument);
+}
 TEST_F(ColumnPairingCase, DRG_02_TargetLayerUndo) {
     Import({pl::Role::X,pl::Role::Y});auto& p=*doc.project;
     const auto graph=doc.AddGraph(p.root(),sheet,columns[0],columns[1]),first=pl::activeLayer(p,graph);

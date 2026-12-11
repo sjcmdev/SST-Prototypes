@@ -99,7 +99,7 @@ namespace SST::Prototypes::PlotLab
             {"set_yerr", "yErr", "Column/Set As..."}, {"set_xerr", "xErr", "Column/Set As..."}, {"set_label", "Label", "Column/Set As..."}, {"set_disregard", "Disregard", "Column/Set As..."},
             {"values", "Set Column Values...", "Column", "Ctrl+Q"}, {"properties", "Properties...", "Column", "F4"},
             {"add_columns", "Add New Columns", "Column", "Ctrl+D"}, {"add_rows", "Add New Rows", "Worksheet", "Ctrl+Alt+D"}, {"mask", "Mask", "Column"}, {"unmask", "Unmask", "Column"},
-            {"sort_column", "Sort...", "Column"}, {"fill_sequence", "Row Numbers", "Column/Fill"}, {"fill_random", "Uniform Random", "Column/Fill"},
+            {"sort_column", "Sort...", "Column"}, {"fit_column_width", "Fit Column Width", "Column"}, {"fill_sequence", "Row Numbers", "Column/Fill"}, {"fill_random", "Uniform Random", "Column/Fill"},
             {"add_sheet", "Add Sheet", "Worksheet"}, {"sort_sheet", "Sort Worksheet...", "Worksheet"}, {"statistics", "Statistics...", "Worksheet"},
             {"contents", "Layer Contents...", "Graph"}, {"details", "Plot Details...", "Graph", "F2"}, {"axes", "Axes...", "Graph"},
             {"legend", "Legend...", "Graph"}, {"rescale", "Rescale", "Graph", "Ctrl+R"},
@@ -1105,6 +1105,7 @@ namespace SST::Prototypes::PlotLab
         } else if (action == "add_columns" || action == "add_rows") BeginInsert(sheet,action=="add_rows");
         else if (action == "mask" || action == "unmask") MaskSelection(sheet, action == "mask");
         else if (action == "fill_sequence" || action == "fill_random") FillSelection(sheet, action == "fill_random");
+        else if (action == "fit_column_width") { const auto& selected = p.selectedColumns(); FitColumnWidths(sheet, {selected.begin(), selected.end()}); }
         else if (action == "sort_column" || action == "sort_sheet" || action == "statistics") {
             operationsSheet = sheet; dataAction = action == "statistics" ? 13 : 0; columnOnly = action == "sort_column"; confirmBreak = false;
         } else if (action == "add_sheet") NewWorksheet(p.object(sheet).parent);
@@ -1453,6 +1454,22 @@ namespace SST::Prototypes::PlotLab
             ImGui::EndDragDropSource();
         }
     }
+    // OWN1211_67: one undo step for the whole action. Selected columns (any sheet), or every visible column of the sheet when none is selected.
+    void WorkspacePanel::FitColumnWidths(pl::Id sheet,std::vector<pl::Id> columns) {
+        auto& doc=*state->document;auto& p=*doc.project;
+        if(columns.empty())for(auto id:p.children(sheet))if(!std::get<pl::Column>(p.object(id).data).hidden)columns.push_back(id);
+        if(columns.empty())throw std::invalid_argument("Select a column first.");
+        const float zoom=sheetViews[sheet].zoom;
+        const auto measure=[](const std::string& text){return static_cast<double>(ImGui::CalcTextSize(text.c_str()).x);};
+        const double padding=2.0*ImGui::GetStyle().CellPadding.x;
+        pl::ColumnWidths edit;
+        for(auto id:columns) {
+            if(!std::holds_alternative<pl::Column>(p.object(id).data))continue;
+            const double px=std::max(4.0*ImGui::GetFontSize(),pl::fitColumnWidth(p,id,measure,padding));
+            edit.columns.push_back(id);edit.widthsPx.push_back(px/zoom); // stored unzoomed; the table multiplies by its zoom
+        }
+        if(!edit.columns.empty())doc.WorksheetCommand(edit);
+    }
     void WorkspacePanel::AcceptColumnDrop(const ImGuiPayload& payload,pl::ColumnDropTarget target,pl::Id graph,pl::Id layer) {
         if(payload.DataSize<static_cast<int>(2*sizeof(pl::Id)) || payload.DataSize%sizeof(pl::Id))throw std::invalid_argument("Invalid column drag payload");
         const auto* ids=static_cast<const pl::Id*>(payload.Data);
@@ -1465,7 +1482,31 @@ namespace SST::Prototypes::PlotLab
                 plot::SeriesKind::LineScatter,{},pairing.issues,request};
             return;
         }
-        state->Show(doc.DropColumns(request));
+        // OWN1211_66: the drop and its axis fix are one undo step. Data outside manual axes: autofit layers drop the manual ranges here,
+        // manual layers get the non-modal Rescale notice.
+        auto& p=*doc.project;auto group=doc.undo->ScopedGroup("Drop selected columns");
+        try {
+            const auto result=doc.DropColumns(request);
+            if(request.target==pl::ColumnDropTarget::ExistingLayer) {
+                rescaleNoticeLayer=0;
+                const auto spec=std::get<pl::Layer>(p.object(request.layer).data).spec;
+                const auto outside=[&](pl::Id column,const std::optional<std::array<double,2>>& range) {
+                    if(!column || !range || !std::holds_alternative<pl::Column>(p.object(column).data))return false;
+                    const auto& values=std::get<pl::Column>(p.object(column).data).values();
+                    if(!std::holds_alternative<std::vector<double>>(values))return false;
+                    for(double value:std::get<std::vector<double>>(values))if(std::isfinite(value) && (value<(*range)[0] || value>(*range)[1]))return true;
+                    return false;
+                };
+                bool beyond=false;
+                for(const auto& series:pairing.series)beyond|=outside(series.x,spec.x.range) || outside(series.y,spec.y.range);
+                if(beyond && spec.autoFit!=plot::AutoFit::Manual) {
+                    auto object=p.object(request.layer);auto& target=std::get<pl::Layer>(object.data);target.spec.x.range.reset();target.spec.y.range.reset();
+                    doc.Execute(p.change("Rescale",{std::move(object)}));
+                } else if(beyond)rescaleNoticeLayer=request.layer;
+            }
+            const auto committed=group.Commit();if(!committed)throw std::runtime_error(committed.Error().technicalDetails);
+            state->Show(result);
+        } catch(...) {(void)group.Cancel();throw;}
     }
     void WorkspacePanel::ColumnDropButton(const char* label,pl::ColumnDropTarget target,pl::Id graph) {
         ImGui::SmallButton(label);
@@ -1888,7 +1929,20 @@ namespace SST::Prototypes::PlotLab
             ImGui::TableSetupColumn("Row", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Long Name").x + 15);
             // ImGui reads the initial width only while the table initializes, so measure the content only then.
             const bool measure = ImGui::GetCurrentTable()->IsInitializing;
-            for (std::size_t c = 0; c < count; ++c) ImGui::TableSetupColumn(p.object(columns[c]).name.c_str(), ImGuiTableColumnFlags_WidthFixed, measure ? AutoColumnWidth(p, columns[c], 4 * ImGui::GetFontSize()) : 112 * v.zoom);
+            for (std::size_t c = 0; c < count; ++c) {
+                const auto& column = std::get<pl::Column>(p.object(columns[c]).data);
+                const float width = column.widthPx > 0 ? static_cast<float>(column.widthPx) * v.zoom : measure ? AutoColumnWidth(p, columns[c], 4 * ImGui::GetFontSize()) : 112 * v.zoom;
+                ImGui::TableSetupColumn(p.object(columns[c]).name.c_str(), ImGuiTableColumnFlags_WidthFixed, width);
+            }
+            // OWN1211_67: a width changed in the model (Fit Column Width, Undo/Redo, reopen) is pushed into the table once; later drags stay with ImGui.
+            for (std::size_t c = 0; c < count; ++c) {
+                const auto id = columns[c]; const double desired = std::get<pl::Column>(p.object(id).data).widthPx;
+                const auto applied = v.appliedWidths.find(id);
+                if (applied != v.appliedWidths.end() ? applied->second != desired : desired > 0) {
+                    ImGui::TableSetColumnWidth(static_cast<int>(c) + 1, desired > 0 ? static_cast<float>(desired) * v.zoom : 112 * v.zoom);
+                    v.appliedWidths[id] = desired;
+                }
+            }
             int headers = 1;
             for (const auto* h : pl::headerNames) if (std::find(sheet.hiddenHeaders.begin(), sheet.hiddenHeaders.end(), h) == sheet.hiddenHeaders.end()) ++headers;
             for (const auto& row : sheet.parameters) if (row.visible) ++headers;
@@ -1896,6 +1950,12 @@ namespace SST::Prototypes::PlotLab
             for(auto column:columns)for(const auto& field:p.object(column).tags)if(std::find(metadataFields.begin(),metadataFields.end(),field.name)==metadataFields.end())metadataFields.push_back(field.name);
             headers+=static_cast<int>(metadataFields.size());
             ImGui::TableSetupScrollFreeze(1, headers);
+            // OWN1211_67: double-click on a header divider fits that column (Origin / Excel). Columns[0] is the Row column.
+            if (const auto* table = ImGui::GetCurrentTable(); ImGui::IsMouseDoubleClicked(0)) {
+                const auto mouse = ImGui::GetMousePos();
+                if (mouse.y >= table->OuterRect.Min.y && mouse.y < table->OuterRect.Min.y + ImGui::GetFrameHeight())
+                    for (std::size_t c = 0; c < count; ++c) if (std::abs(mouse.x - table->Columns[c + 1].MaxX) <= 4) Attempt([&] { FitColumnWidths(id, {columns[c]}); });
+            }
             ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Row");
             if (ImGui::BeginPopupContextItem("Header rows")) { HeaderMenu(id); ImGui::EndPopup(); }
             for (std::size_t c = 0; c < count; ++c) {
@@ -2393,6 +2453,17 @@ namespace SST::Prototypes::PlotLab
                 plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;edit.targetLayer=legendTarget;
                 state->plotEditors[legendTarget].pending.push_back(edit);
             }
+            // OWN1211_66: the whole graph window takes a column drop. The receiving layer is the topmost frame under the cursor, else the active layer.
+            const bool columnDrag=ImGui::GetDragDropPayload() && ImGui::GetDragDropPayload()->IsDataType("SST_PLOT_COLUMNS");
+            pl::Id dropLayer=0;
+            if(columnDrag) {
+                for(auto layer:layers) {
+                    const auto& f=std::get<pl::Layer>(p.object(layer).data).frame;
+                    const ImRect frameRect(origin.x+static_cast<float>(f[0])*size.x,origin.y+static_cast<float>(1-f[1]-f[3])*size.y,origin.x+static_cast<float>(f[0]+f[2])*size.x,origin.y+static_cast<float>(1-f[1])*size.y);
+                    if(frameRect.Contains(mouse))dropLayer=layer;
+                }
+                if(!dropLayer)dropLayer=pl::activeLayer(p,id);
+            }
             std::set<pl::Id> hoveredLayers;
             for(auto layer:layers) {
                 auto& editor=state->plotEditors[layer];
@@ -2434,19 +2505,14 @@ namespace SST::Prototypes::PlotLab
                 // OWN1210-33b: the active layer (also the only one) shows its handles while it is the selection, like an Origin layer click.
                 editor.frameGesture.selected=pl::activeLayer(p,id)==layer && !editor.layerDeselected;
                 const auto& sourceFrame=std::get<pl::Layer>(p.object(layer).data).frame;
-                if(const auto* drag=ImGui::GetDragDropPayload();drag && drag->IsDataType("SST_PLOT_COLUMNS")) {
+                if(columnDrag) {
                     const ImVec2 a{origin.x+static_cast<float>(sourceFrame[0])*size.x,origin.y+static_cast<float>(1-sourceFrame[1]-sourceFrame[3])*size.y};
                     const ImVec2 b{a.x+static_cast<float>(sourceFrame[2])*size.x,a.y+static_cast<float>(sourceFrame[3])*size.y};
-                    const ImRect target(a,b);
-                    // OWN-27: every layer shows a thin outline while a column is dragged; the hovered one gets a fill and a thick outline.
+                    // OWN-27 / OWN1211_66: every layer shows a thin outline while a column is dragged; the receiving layer gets a fill and a thick outline.
                     ImGui::GetWindowDrawList()->AddRect(a,b,ImGui::GetColorU32(ImGuiCol_DragDropTarget,.6f),0,0,1);
-                    if(ImGui::BeginDragDropTargetCustom(target,ImGui::GetID(("column-drop-"+std::to_string(layer)).c_str()))) {
+                    if(layer==dropLayer) {
                         ImGui::GetWindowDrawList()->AddRectFilled(a,b,ImGui::GetColorU32(ImGuiCol_DragDropTarget,.15f));
                         ImGui::GetWindowDrawList()->AddRect(a,b,ImGui::GetColorU32(ImGuiCol_DragDropTarget),0,0,3);
-                        if(const auto* payload=ImGui::AcceptDragDropPayload("SST_PLOT_COLUMNS"))Attempt([&]{
-                            AcceptColumnDrop(*payload,pl::ColumnDropTarget::ExistingLayer,id,layer);
-                        });
-                        ImGui::EndDragDropTarget();
                     }
                 }
                 if(!editor.dataRect)continue;
@@ -2465,11 +2531,28 @@ namespace SST::Prototypes::PlotLab
                 }
                 ImGui::PopID();
             }
+            if(columnDrag) {
+                const ImRect graphView(stripOrigin,ImVec2(stripOrigin.x+stripArea.x,stripOrigin.y+stripArea.y));
+                if(ImGui::BeginDragDropTargetCustom(graphView,ImGui::GetID("column-drop-graph"))) {
+                    if(const auto* payload=ImGui::AcceptDragDropPayload("SST_PLOT_COLUMNS"))Attempt([&]{AcceptColumnDrop(*payload,pl::ColumnDropTarget::ExistingLayer,id,dropLayer);});
+                    ImGui::EndDragDropTarget();
+                }
+                ImGui::SetTooltip("Add to Layer %td",std::find(layers.begin(),layers.end(),dropLayer)-layers.begin()+1);
+            }
             ImGui::PushID(static_cast<int>(id));
             indicator.sidebarGadgets=[&]{SidebarGadgets(active);};
             plot::RenderPlotSidebar(curves.data(),curves.size(),view,indicator,stripOrigin,{available.x,std::max(1.f,available.y-stripBottom)},&std::get<pl::Layer>(p.object(active).data).spec);
             indicator.sidebarGadgets=nullptr;
             ImGui::PopID();ApplyPlotEdits(id,active);
+            // OWN1211_66: non-modal notice after a drop put data outside a manual-axis layer (no dialog, Undo stays with the drop).
+            if(rescaleNoticeLayer && std::find(layers.begin(),layers.end(),rescaleNoticeLayer)!=layers.end()) {
+                ImGui::SetCursorScreenPos({stripOrigin.x+8,stripOrigin.y+stripArea.y-ImGui::GetFrameHeightWithSpacing()});
+                ImGui::PushID("rescale-notice");
+                ImGui::TextUnformatted("A significant portion of the new data lies outside the current axes limits.");ImGui::SameLine();
+                if(ImGui::SmallButton("Rescale"))Attempt([&]{plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Rescale;state->plotEditors[rescaleNoticeLayer].pending.push_back(std::move(edit));rescaleNoticeLayer=0;});
+                ImGui::SameLine();if(ImGui::SmallButton("Dismiss"))rescaleNoticeLayer=0;
+                ImGui::PopID();
+            }
             ToolsStrip(id,stripOrigin);PlotTypeStrip(id,stripOrigin,stripArea);
             ImGui::SetCursorScreenPos(stripOrigin);ImGui::Dummy(stripArea);
     }

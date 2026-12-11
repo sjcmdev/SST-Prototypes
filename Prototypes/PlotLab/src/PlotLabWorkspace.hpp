@@ -200,12 +200,14 @@ namespace SST::Prototypes::PlotLab
             std::optional<pl::ColumnDrop> drop;
         };
         std::optional<PendingColumnPlot> pendingColumnPlot;
+        pl::Id rescaleNoticeLayer = 0; // OWN1211_66: a drop put data outside a manual-axis layer; non-modal notice until Rescale or dismiss.
         pl::Id PlotResolved(pl::Id,const std::vector<pl::Id>&,plot::SeriesKind,pl::Id graph=0,pl::Id layer=0,
                             const std::vector<plot::ColumnMapping>& mappings={});
         void ColumnMappingControls();
         void ColumnDragSource(pl::Id column=0);
         void AcceptColumnDrop(const ImGuiPayload&,pl::ColumnDropTarget,pl::Id graph=0,pl::Id layer=0);
         void ColumnDropButton(const char*,pl::ColumnDropTarget,pl::Id graph=0);
+        void FitColumnWidths(pl::Id sheet,std::vector<pl::Id> columns);
         std::string name, units, longName, formula, comments, parameterName, cellText;
         bool fillDragging=false;
         int cellFocusFrames=0;
@@ -252,6 +254,8 @@ namespace SST::Prototypes::PlotLab
             // Last frame's screen geometry of the Origin-style column selection (x1,y1,x2,y2): outlines, corner handle, mini toolbar.
             std::vector<ImVec4> outlines;
             ImVec4 corner{}, toolbar{};
+            // Widths last pushed into the ImGui table per column; a model width change is applied once, then ImGui owns the drag.
+            std::map<pl::Id, double> appliedWidths;
         };
         std::map<pl::Id, SheetView> sheetViews;
         std::map<pl::Id, pl::Id> activeSheets, renderedSheets;

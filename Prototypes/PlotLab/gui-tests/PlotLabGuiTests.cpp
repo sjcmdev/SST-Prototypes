@@ -38,6 +38,7 @@ struct BatchPanelTestAccess {
 struct WorkspaceTestAccess {
     static void AddRange(WorkspacePanel& panel,pl::Id layer,bool fit=true) {panel.AddRange(layer,fit);}
     static void AddGadget(WorkspacePanel& panel,pl::Id layer) {panel.AddGadget(layer);}
+    static void FitColumns(WorkspacePanel& panel,pl::Id sheet,std::vector<pl::Id> columns) {panel.FitColumnWidths(sheet,std::move(columns));}
     static Ref<Session> State(WorkspacePanel& panel) { return panel.state; }
     static void Select(WorkspacePanel& panel,pl::Id sheet,pl::Id column) { panel.SelectColumn(sheet,column,false,false); }
     static ImGuiID Dock(WorkspacePanel& panel) {return panel.contentDock;}
@@ -2077,6 +2078,52 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
     // Owner 12-11 remark 62: column selection looks like OriginPro 2024b (solid header, bold active label, 12 % body tint,
     // 2 px outline per contiguous block, corner square = drag handle, mini toolbar after a multi-column selection).
+    add("OWN1211_66_DropOutsideFrameUsesActiveLayer",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        auto object=p.object(layer);std::get<pl::Layer>(object.data).frame={.2,.2,.6,.6};doc.Execute(p.change("Inset frame for drop test",{object}));
+        auto windows=Application::Get().GetEditorLayer().GetWindows();if(windows->IsLocked())ctx->MenuClick("//##MainMenuBar/Window/Lock layout");
+        DockDocuments(ctx,*f);ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(5);FocusSheet(ctx,*f);p.selectColumns({f->columns[1]});ctx->Yield(3);
+        const auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.surface.has_value());
+        const auto before=p.children(layer);const auto depth=doc.undo->GetUndoDepth();
+        // Outside the layer frame, inside the graph view: the whole graph window accepts the drop.
+        const auto outside=ImVec2(editor.surface->frameMin.x-16,editor.surface->frameMin.y-16);
+        ctx->MouseMove(Item(ctx,"Drag selection"));ctx->MouseDown();ctx->MouseMoveToPos(outside);ctx->Yield(3);IM_CHECK(ImGui::GetDragDropPayload()!=nullptr);ctx->MouseUp();ctx->Yield(5);
+        IM_CHECK_EQ(p.children(layer).size(),before.size()+1);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(p.children(layer)==before);IM_CHECK(doc.undo->Redo());ctx->Yield(3);IM_CHECK_EQ(p.children(layer).size(),before.size()+1);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("OWN1211_66_DropOnNonActiveLayerFrame",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto first=pl::activeLayer(p,f->graph);
+        auto firstObject=p.object(first);std::get<pl::Layer>(firstObject.data).frame={.05,.1,.4,.8};doc.Execute(p.change("Split frames",{firstObject}));
+        pl::Layer settings;settings.active=true;settings.frame={.55,.1,.4,.8};doc.Execute(pl::createLayer(p,f->graph,"Active layer",settings));
+        const auto active=pl::activeLayer(p,f->graph);IM_CHECK(active!=first);
+        auto windows=Application::Get().GetEditorLayer().GetWindows();if(windows->IsLocked())ctx->MenuClick("//##MainMenuBar/Window/Lock layout");
+        DockDocuments(ctx,*f);ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(5);FocusSheet(ctx,*f);p.selectColumns({f->columns[1]});ctx->Yield(3);
+        const auto& editor=f->session->plotEditors[first];IM_CHECK(editor.surface.has_value());
+        const auto target=ImVec2((editor.surface->dataMin.x+editor.surface->dataMax.x)*.5f,(editor.surface->dataMin.y+editor.surface->dataMax.y)*.5f);
+        const auto initialActive=p.children(active);const auto initialFirst=p.children(first);const auto depth=doc.undo->GetUndoDepth();
+        ctx->MouseMove(Item(ctx,"Drag selection"));ctx->MouseDown();ctx->MouseMoveToPos(target);ctx->Yield(3);IM_CHECK(ImGui::GetDragDropPayload()!=nullptr);ctx->MouseUp();ctx->Yield(5);
+        IM_CHECK_EQ(p.children(first).size(),initialFirst.size()+1);IM_CHECK(p.children(active)==initialActive);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(p.children(first)==initialFirst);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("OWN1211_67_FitColumnWidthPersists",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto column=f->columns[1];
+        pl::ColumnSettings settings;settings.column=column;settings.longName="Photocurrent density measured at the reference junction";
+        settings.comments="short\nthis second comment line is the longest line of this column header";doc.WorksheetCommand(settings);
+        FocusSheet(ctx,*f);ctx->Yield(3);
+        const auto depth=doc.undo->GetUndoDepth();
+        WorkspaceTestAccess::FitColumns(*f->panel,f->sheet,{column});ctx->Yield(3);
+        const auto width=std::get<pl::Column>(p.object(column).data).widthPx;
+        IM_CHECK_GT(width,0.0);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        IM_CHECK_GE(width,static_cast<double>(ImGui::CalcTextSize("this second comment line is the longest line of this column header").x)*1.15);
+        IM_CHECK_GE(width,static_cast<double>(ImGui::CalcTextSize(settings.longName->c_str()).x)*1.15);
+        const auto file=std::filesystem::temp_directory_path()/"own1211-67-width-gui.plotlab";
+        p.save(file);const auto reopened=pl::Project::load(file);std::filesystem::remove(file);
+        IM_CHECK_EQ(std::get<pl::Column>(reopened.object(column).data).widthPx,width);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK_EQ(std::get<pl::Column>(p.object(column).data).widthPx,0.0);
+        IM_CHECK(doc.undo->Redo());ctx->Yield(3);IM_CHECK_EQ(std::get<pl::Column>(p.object(column).data).widthPx,width);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("OWN1211_62_ColumnSelectionLook",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;
         for(int i=0;i<2;++i){const auto extra=doc.AddColumn(f->sheet);doc.SetValues(extra,std::vector<double>{1,2,3,4});f->columns.push_back(extra);}
