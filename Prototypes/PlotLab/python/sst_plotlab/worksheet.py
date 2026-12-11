@@ -536,9 +536,90 @@ class Sheet(Object):
         id = column.id if isinstance(column, Column) else self[column].id
         self._project._native.sort(self.id, id, bool(descending))
 
+    @property
+    def link_sets(self):
+        """Linked column sets; a sort permutes every set that holds the key (see LinkSet.sort)."""
+        return LinkSets(self)
+
+    def sort_together(self, columns, *, descending=False, confirm_break_rows=False):
+        """One-shot: sort the selected columns together by the leftmost one, without a persistent set."""
+        ids = self._project._column_ids(columns)
+        self._project._native.link_set_command("sort_selected", self.id, 0, "", 0, ids, 0, bool(descending), bool(confirm_break_rows))
+
     def to_pandas(self):
         import pandas as pd
         return pd.DataFrame({c.long_name or c.name: np.asarray(c) for c in self.columns})
+
+
+class LinkSets:
+    """Linked column sets of one sheet. Index by stable set ID."""
+
+    def __init__(self, sheet):
+        self._sheet = sheet
+
+    def _items(self):
+        native = self._sheet._project._native
+        return [dict(id=set_id, name=native.link_set_name(self._sheet.id, set_id),
+                     color=native.link_set_color(self._sheet.id, set_id),
+                     members=native.link_set_members(self._sheet.id, set_id))
+                for set_id in native.link_set_ids(self._sheet.id)]
+
+    def __iter__(self):
+        return iter([LinkSet(self._sheet, item["id"]) for item in self._items()])
+
+    def __len__(self):
+        return len(self._items())
+
+    def __getitem__(self, set_id):
+        if not any(item["id"] == set_id for item in self._items()):
+            raise KeyError(f"No link set {set_id} on this sheet")
+        return LinkSet(self._sheet, set_id)
+
+    def create(self, name, columns, *, color=None):
+        """Link columns into a new set. Overlap with other sets is allowed; the new set wins the shared alignment."""
+        ids = self._sheet._project._column_ids(columns)
+        new_id = self._sheet._project._native.link_set_command("create", self._sheet.id, 0, str(name), int(color or 0), ids, 0, False, False)
+        return LinkSet(self._sheet, new_id)
+
+
+class LinkSet:
+    """One linked column set: members sort together and keep their record identity."""
+
+    def __init__(self, sheet, set_id):
+        self._sheet, self.id = sheet, set_id
+
+    def _info(self):
+        for item in self._sheet.link_sets._items():
+            if item["id"] == self.id:
+                return item
+        raise KeyError(f"Link set {self.id} was deleted")
+
+    @property
+    def name(self):
+        return self._info()["name"]
+
+    @property
+    def color(self):
+        return self._info()["color"]
+
+    @property
+    def columns(self):
+        return tuple(self._sheet._project.by_id(id) for id in self._info()["members"])
+
+    def rename(self, name):
+        self._sheet._project._native.link_set_command("rename", self._sheet.id, self.id, str(name), 0, [], 0, False, False)
+
+    def sort(self, by, *, descending=False):
+        """Sort by a member column. Every set that holds this column is permuted together."""
+        key = by.id if isinstance(by, Column) else self._sheet[by].id
+        self._sheet._project._native.link_set_command("sort", self._sheet.id, self.id, "", 0, [], key, bool(descending), False)
+
+    def unlink(self, columns):
+        ids = self._sheet._project._column_ids(columns)
+        self._sheet._project._native.link_set_command("unlink", self._sheet.id, self.id, "", 0, ids, 0, False, False)
+
+    def delete(self):
+        self._sheet._project._native.link_set_command("delete", self._sheet.id, self.id, "", 0, [], 0, False, False)
 
 
 class Column(Object, NDArrayOperatorsMixin):

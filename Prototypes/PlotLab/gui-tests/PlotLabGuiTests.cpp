@@ -2051,6 +2051,25 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows.size(),rows+i);
         }
     });
+    add("OWN1211_63_LinkSetSortIsOneUndoStepAndKeepsOrder",true,[f](ImGuiTestContext* ctx) {
+        // Same typed requests as the Column > Link sets menu: create a set, sort by a member, undo once.
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        DockDocuments(ctx,*f);FocusSheet(ctx,*f);
+        const auto a=f->columns[0],b=f->columns[1];
+        WorkspaceTestAccess::Columns(*f->panel,f->sheet,{a,b});ctx->Yield(3);
+        pl::LinkSetRequest create;create.action=pl::LinkSetAction::Create;create.worksheet=f->sheet;create.columns={a,b};
+        doc.WorksheetCommand(std::move(create));ctx->Yield(3);
+        IM_CHECK_EQ(std::get<pl::Worksheet>(p.object(f->sheet).data).linkSets.size(),1u);
+        const auto depth=doc.undo->GetUndoDepth();
+        pl::LinkSetRequest sort;sort.action=pl::LinkSetAction::Sort;sort.worksheet=f->sheet;sort.key=a;
+        doc.WorksheetCommand(std::move(sort));ctx->Yield(3);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        const auto& sorted=std::get<pl::Column>(p.object(a).data).values();
+        IM_CHECK(std::get<std::vector<double>>(sorted).size()>0);
+        IM_CHECK(std::is_sorted(std::get<std::vector<double>>(sorted).begin(),std::get<std::vector<double>>(sorted).end()));
+        IM_CHECK(doc.undo->Undo());ctx->Yield(2);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
+    });
     add("OWN1210_53_ColumnEdgeDragsToGraph",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;
         DockDocuments(ctx,*f);ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(5);FocusSheet(ctx,*f);
