@@ -249,6 +249,9 @@ namespace SST::Prototypes::PlotLab
             std::set<pl::Id> columns;
             pl::Id anchorColumn = 0, column = 0, anchorRow = 0, row = 0;
             float zoom = 1;
+            // Last frame's screen geometry of the Origin-style column selection (x1,y1,x2,y2): outlines, corner handle, mini toolbar.
+            std::vector<ImVec4> outlines;
+            ImVec4 corner{}, toolbar{};
         };
         std::map<pl::Id, SheetView> sheetViews;
         std::map<pl::Id, pl::Id> activeSheets, renderedSheets;
@@ -267,6 +270,7 @@ namespace SST::Prototypes::PlotLab
         void ChangeDecimals(pl::Id,int);
         void SetSelectedRole(pl::Role);
         void ColumnSelectionControls(pl::Id);
+        void ColumnToolbar(pl::Id);
         void ApplyColumnSettings(const std::vector<pl::Id>&, pl::ColumnSettings);
         std::vector<pl::Id> metadataColumns, removeColumns, copyColumns;
         bool formatOnly = false;

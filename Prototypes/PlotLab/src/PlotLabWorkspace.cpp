@@ -1500,6 +1500,46 @@ namespace SST::Prototypes::PlotLab
         if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Set the role of all selected columns in one Undo step. Select columns first.");
         ImGui::EndDisabled();
     }
+    // OWN1211_62: Origin's floating mini toolbar after a multi-column selection. It stays faded and lets clicks through
+    // (NoInputs) until the mouse is over it, so it never steals a click from the cells it floats over.
+    void WorkspacePanel::ColumnToolbar(pl::Id sheet)
+    {
+        using A=sst::ui::worksheet::ColumnAction;
+        auto& v=sheetViews[sheet];
+        if(v.row || v.columns.size()<2 || v.outlines.empty() || fillDragging || ImGui::GetDragDropPayload() || ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {v.toolbar={};return;}
+        const auto& block=v.outlines.front();
+        const bool hovered=v.toolbar.z>v.toolbar.x && ImGui::IsMouseHoveringRect({v.toolbar.x,v.toolbar.y},{v.toolbar.z,v.toolbar.w},false);
+        ImGui::SetNextWindowPos({block.x+(block.z-block.x)*.45f,block.y+ImGui::GetFrameHeight()});
+        ImGui::SetNextWindowViewport(ImGui::GetWindowViewport()->ID);
+        ImGui::SetNextWindowBgAlpha(.9f);
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha,hovered?1.f:.45f);
+        const auto flags=ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoFocusOnAppearing
+            |ImGuiWindowFlags_NoNav|ImGuiWindowFlags_NoDocking|(hovered?ImGuiWindowFlags_None:ImGuiWindowFlags_NoInputs);
+        if(ImGui::Begin(("##column-toolbar-"+std::to_string(sheet)).c_str(),nullptr,flags)) {
+            if(!ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId))ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+            const auto tool=[&](const char* icon,const char* tooltip,auto action){
+                if(ImGui::Button(icon))Attempt(action);
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",tooltip);
+                ImGui::SameLine();
+            };
+            // Origin: Hide, Column width, Find, Plot, Copy, Delete, Move, Freeze. Column width and Freeze have no PlotLab action yet.
+            tool(ICON_FA_EYE_SLASH "##hide","Hide the selected columns",[&]{ColumnAction(sheet,{A::Hide});});
+            tool(ICON_FA_MAGNIFYING_GLASS "##find","Find and replace in the selected columns",[&]{operationsSheet=sheet;operationColumns=v.columns;dataAction=3;});
+            tool(ICON_FA_CHART_LINE "##plot","Plot the selected columns (Line + Symbol)",[&]{PlotSelection(sheet,plot::SeriesKind::LineScatter);});
+            tool(ICON_FA_COPY "##copy","Copy the selected columns",[&]{ColumnAction(sheet,{A::Copy});});
+            tool(ICON_FA_TRASH "##delete","Delete the selected columns",[&]{ColumnAction(sheet,{A::Delete});});
+            if(ImGui::Button(ICON_FA_ARROWS_LEFT_RIGHT "##move"))ImGui::OpenPopup("Move columns");
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("Move the selected columns");
+            if(ImGui::BeginPopup("Move columns")) {
+                const std::pair<const char*,A> moves[]={{"Move Left",A::Left},{"Move Right",A::Right},{"Move to First",A::First},{"Move to Last",A::Last}};
+                for(const auto& move:moves)if(ImGui::MenuItem(move.first))Attempt([&]{ColumnAction(sheet,{move.second});});
+                ImGui::EndPopup();
+            }
+            const auto at=ImGui::GetWindowPos(),size=ImGui::GetWindowSize();v.toolbar={at.x,at.y,at.x+size.x,at.y+size.y};
+        }
+        ImGui::End();
+        ImGui::PopStyleVar();
+    }
     void WorkspacePanel::ApplyColumnSettings(const std::vector<pl::Id>& columns, pl::ColumnSettings settings)
     {
         auto& doc=*state->document;
@@ -1727,7 +1767,15 @@ namespace SST::Prototypes::PlotLab
         const auto* app=Application::TryGet();
         const auto appAccent=app?app->GetConfig().appearance.accentColor:AppearanceConfig{}.accentColor;
         const ImVec4 selectionAccent{appAccent[0],appAccent[1],appAccent[2],appAccent[3]};
-        const auto selectionColor = ImGui::ColorConvertFloat4ToU32({selectionAccent.x,selectionAccent.y,selectionAccent.z,.13f});
+        // OWN1211_62 (OriginPro 2024b dark): body tint = accent at 12 % (19,19,19 -> 24,34,42 with Origin's blue); the selected
+        // header is a solid, more saturated and darker accent (58,142,210 -> 18,94,156: S x1.22, V x0.75), white label.
+        const auto selectionColor = ImGui::ColorConvertFloat4ToU32({selectionAccent.x,selectionAccent.y,selectionAccent.z,.12f});
+        float accentH=0,accentS=0,accentV=0;ImGui::ColorConvertRGBtoHSV(selectionAccent.x,selectionAccent.y,selectionAccent.z,accentH,accentS,accentV);
+        ImVec4 headerFill{0,0,0,1};ImGui::ColorConvertHSVtoRGB(accentH,std::min(1.f,accentS*1.22f),accentV*.75f,headerFill.x,headerFill.y,headerFill.z);
+        const auto headerFillColor=ImGui::ColorConvertFloat4ToU32(headerFill);
+        const auto tinted=[&](ImVec4 base){for(int k=0;k<3;++k)(&base.x)[k]+=((&selectionAccent.x)[k]-(&base.x)[k])*.12f;return base;};
+        const float uiScale=ImGui::GetStyle().FontSizeBase*ImGui::GetStyle().FontScaleMain*ImGui::GetMainViewport()->DpiScale/13;
+        const float outlineWidth=std::max(2.f,std::round(2*uiScale)),cornerSize=std::max(6.f,std::round(6*uiScale));
         const auto selectable = [](const char* label, bool selected, ImGuiSelectableFlags flags) {
             if (selected) { ImGui::PushStyleColor(ImGuiCol_HeaderHovered, {0,0,0,0}); ImGui::PushStyleColor(ImGuiCol_HeaderActive, {0,0,0,0}); }
             const bool pressed = ImGui::Selectable(label, false, flags);
@@ -1856,8 +1904,17 @@ namespace SST::Prototypes::PlotLab
                 ImGui::PushID(std::to_string(column).c_str());
                 auto letter=std::string{};for(auto n=c+1;n;n=(n-1)/26)letter.insert(letter.begin(),char('A'+(n-1)%26));
                 const auto label = letter + "(" + pl::roleTag(col.role) + ")";
-                if (v.columns.contains(column)) ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, selectionColor);
-                if (selectable(label.c_str(), v.columns.contains(column), ImGuiSelectableFlags_AllowDoubleClick)) SelectColumn(id, column, io.KeyShift, io.KeyCtrl);
+                const bool columnSelected=v.columns.contains(column),headerSelected=columnSelected && !v.row;
+                if (columnSelected) ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, headerSelected?headerFillColor:selectionColor);
+                if (headerSelected) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);
+                const auto labelPos=ImGui::GetCursorScreenPos();
+                const bool headerPressed=selectable(label.c_str(), columnSelected, ImGuiSelectableFlags_AllowDoubleClick);
+                if (headerSelected) {
+                    // ponytail: bold = 1 px overdraw of the regular font; a real bold face when Core loads one.
+                    if (column == v.column) ImGui::GetWindowDrawList()->AddText({labelPos.x + 1, labelPos.y}, IM_COL32_WHITE, label.c_str());
+                    ImGui::PopStyleColor();
+                }
+                if (headerPressed) SelectColumn(id, column, io.KeyShift, io.KeyCtrl);
                 ColumnDragSource(column);
                 if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) { EditColumn(column); valuesDialog = false; }
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
@@ -1869,6 +1926,7 @@ namespace SST::Prototypes::PlotLab
                 ImGui::PopID();
                 if (context) columnMenuRequested = true;
             }
+            const float headerBottom=GImGui->CurrentTable->RowPosY2;bool cornerRow=true;
             // OWN1210_53: drag-to-graph strip at the selected column's right edge, inside the border (the resize divider stays free).
             // Origin shows it on the label rows (Long Name..Sparklines) and the selection; the column-name row only resizes.
             const auto plotEdgeItem=[&](const ImRect& edge) {
@@ -1885,10 +1943,13 @@ namespace SST::Prototypes::PlotLab
                 ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(label == "F(x)" ? "F(x)=" : label.c_str());
                 if (ImGui::BeginPopupContextItem((label + " rows").c_str())) { HeaderMenu(id); ImGui::EndPopup(); }
                 ImGui::PushID(label.c_str()); ImGui::PushID(std::to_string(parameter).c_str());
+                const bool corner=std::exchange(cornerRow,false);
                 for (std::size_t c = 0; c < count; ++c) {
                     if (!ImGui::TableSetColumnIndex(static_cast<int>(c + 1))) continue;
                     const auto column = columns[c]; const auto columnSnapshot = p.objects().at(column); const auto& col = std::get<pl::Column>(columnSnapshot->data);
                     ImGui::PushID(std::to_string(column).c_str());
+                    const bool tint=v.columns.contains(column) && !v.row;
+                    if(tint){ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg,selectionColor);ImGui::PushStyleColor(ImGuiCol_FrameBg,tinted(ImGui::GetStyleColorVec4(ImGuiCol_FrameBg)));}
                     const bool headerEdge=column==edgeColumn && !fillDragging;const float cellTop=ImGui::GetCursorScreenPos().y;
                     if(headerEdge)ImGui::SetNextItemAllowOverlap();
                     if (label == "Sparklines" && !parameter) {
@@ -1931,8 +1992,10 @@ namespace SST::Prototypes::PlotLab
                     }
                     if(headerEdge) {
                         const float right=GImGui->CurrentTable->Columns[static_cast<int>(c+1)].MaxX;
-                        plotEdgeItem(ImRect({right-12,cellTop},{right-4,std::max(cellTop+ImGui::GetTextLineHeight(),ImGui::GetItemRectMax().y)}));
+                        // The first label row also carries the corner square of the selection outline (Origin's drag handle).
+                        plotEdgeItem(ImRect({right-12,corner?headerBottom-cornerSize*.5f:cellTop},{corner?right+cornerSize*.5f:right-4,std::max(cellTop+ImGui::GetTextLineHeight(),ImGui::GetItemRectMax().y)}));
                     }
+                    if(tint)ImGui::PopStyleColor();
                     ImGui::PopID();
                 }
                 ImGui::PopID(); ImGui::PopID();
@@ -1942,6 +2005,7 @@ namespace SST::Prototypes::PlotLab
             for(const auto& key:metadataFields) {
                 ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::TextUnformatted(key.c_str());
                 for(std::size_t c=0;c<count;++c)if(ImGui::TableSetColumnIndex(static_cast<int>(c+1))) {
+                    if(v.columns.contains(columns[c]) && !v.row)ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg,selectionColor);
                     const auto value=pl::resolveTag(p,columns[c],key);const auto text=pl::tagText(value,true);
                     if(value.state==pl::TagState::Conflict)ImGui::TextUnformatted("Conflict");
                     else if(text.empty())ImGui::TextDisabled("--");
@@ -2071,7 +2135,26 @@ namespace SST::Prototypes::PlotLab
                 }
                 ImGui::PopID();
             }
+            // OWN1211_62: one 2 px accent outline per contiguous block of selected columns, from the header's bottom through
+            // every row, plus the corner square (top right of the last block) where the drag-to-graph handle sits.
+            auto* table=ImGui::GetCurrentTable();auto* inner=table->InnerWindow;
+            v.outlines.clear();v.corner={};
+            if(!v.row) {
+                const float bottom=table->RowPosY2;  // the clipper seeks past the last row, so this is the sheet's real bottom
+                for(std::size_t c=0;c<count;)if(!v.columns.contains(columns[c]))++c;else {
+                    auto end=c;while(end+1<count && v.columns.contains(columns[end+1]))++end;
+                    v.outlines.push_back({table->Columns[static_cast<int>(c+1)].MinX,headerBottom,table->Columns[static_cast<int>(end+1)].MaxX,bottom});c=end+1;
+                }
+            }
             ImGui::EndTable();
+            if(!v.outlines.empty()) {
+                const auto& last=v.outlines.back();v.corner={last.z-cornerSize*.5f,last.y-cornerSize*.5f,last.z+cornerSize*.5f,last.y+cornerSize*.5f};
+                const auto accent=ImGui::ColorConvertFloat4ToU32(selectionAccent);auto* draw=inner->DrawList;
+                draw->PushClipRect({table->Columns[0].MaxX,table->InnerClipRect.Min.y},table->InnerClipRect.Max,false);
+                for(const auto& r:v.outlines)draw->AddRect({r.x,r.y},{r.z,r.w},accent,0,0,outlineWidth);
+                draw->AddRectFilled({v.corner.x,v.corner.y},{v.corner.z,v.corner.w},accent);
+                draw->PopClipRect();
+            }
         }
         if(fillDragging && ImGui::IsMouseReleased(0)) {
             fillDragging=false;
@@ -2083,6 +2166,7 @@ namespace SST::Prototypes::PlotLab
             });
         }
         ImGui::PopStyleVar(); ImGui::PopStyleColor(); ImGui::PopFont();
+        ColumnToolbar(id);
         if (columnMenuRequested) ImGui::OpenPopup("Column menu");
         if (ImGui::BeginPopup("Column menu")) { ColumnMenu(id); ImGui::EndPopup(); }
         ImGui::PopID();
