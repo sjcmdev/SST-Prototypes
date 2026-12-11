@@ -650,6 +650,34 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
             else throw std::invalid_argument("Unknown column metadata");d.WorksheetCommand(std::move(settings));
         })
         .def("sort",[](Document& d,pl::Id sheet,pl::Id column,bool descending){pl::DataRequest r;r.worksheet=sheet;r.column=column;r.keys={{column,descending}};auto result=d.WorksheetCommand(std::move(r));if(result.error)throw std::runtime_error(result.message);})
+        .def("link_set_ids",[](Document& d,pl::Id sheet){
+            std::vector<pl::Id> out;
+            for(const auto& set:std::get<pl::Worksheet>(d.project->object(sheet).data).linkSets) out.push_back(set.id);
+            return out;
+        })
+        .def("link_set_name",[](Document& d,pl::Id sheet,pl::Id set){
+            for(const auto& item:std::get<pl::Worksheet>(d.project->object(sheet).data).linkSets) if(item.id==set) return item.name;
+            throw std::invalid_argument("Unknown link set");
+        })
+        .def("link_set_color",[](Document& d,pl::Id sheet,pl::Id set){
+            for(const auto& item:std::get<pl::Worksheet>(d.project->object(sheet).data).linkSets) if(item.id==set) return item.color;
+            throw std::invalid_argument("Unknown link set");
+        })
+        .def("link_set_members",[](Document& d,pl::Id sheet,pl::Id set){
+            for(const auto& item:std::get<pl::Worksheet>(d.project->object(sheet).data).linkSets) if(item.id==set) return item.members;
+            throw std::invalid_argument("Unknown link set");
+        })
+        .def("link_set_command",[](Document& d,const std::string& action,pl::Id sheet,pl::Id set,const std::string& name,std::uint32_t color,const std::vector<pl::Id>& columns,pl::Id key,bool descending,bool confirm)->pl::Id{
+            std::size_t index=0;
+            while(index<std::size(pl::linkSetActionNames) && action!=pl::linkSetActionNames[index]) ++index;
+            if(index==std::size(pl::linkSetActionNames)) throw std::invalid_argument("Unknown link set action");
+            pl::LinkSetRequest r;r.action=static_cast<pl::LinkSetAction>(index);r.worksheet=sheet;r.set=set;r.name=name;r.color=color;
+            r.columns=columns;r.key=key;r.descending=descending;r.confirmBreakRows=confirm;
+            const bool creates=r.action==pl::LinkSetAction::Create;
+            d.WorksheetCommand(std::move(r));
+            const auto& sets=std::get<pl::Worksheet>(d.project->object(sheet).data).linkSets;
+            return creates && !sets.empty()?sets.back().id:0;
+        })
         .def("undo",[](Document& d){auto r=d.undo->Undo();if(!r)throw std::runtime_error(r.Error().technicalDetails);})
         .def("redo",[](Document& d){auto r=d.undo->Redo();if(!r)throw std::runtime_error(r.Error().technicalDetails);})
         .def_prop_ro("undo_depth",[](Document& d){return d.undo->GetUndoDepth();})

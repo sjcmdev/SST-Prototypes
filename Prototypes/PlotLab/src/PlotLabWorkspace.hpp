@@ -270,6 +270,7 @@ namespace SST::Prototypes::PlotLab
         void SelectColumn(pl::Id, pl::Id, bool extend, bool toggle);
         void SelectCell(pl::Id, pl::Id, pl::Id, bool extend);
         void ColumnMenu(pl::Id);
+        void LinkMenu(pl::Id);
         void ColumnAction(pl::Id, sst::ui::worksheet::ColumnMenuResult);
         void ChangeDecimals(pl::Id,int);
         void SetSelectedRole(pl::Role);

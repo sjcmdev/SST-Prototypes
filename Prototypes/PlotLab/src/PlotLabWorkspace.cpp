@@ -37,6 +37,14 @@
 namespace SST::Prototypes::PlotLab
 {
     namespace {
+    std::vector<const pl::LinkSet*> LinkSetsContaining(const pl::Project& p,pl::Id sheet,pl::Id column) {
+        std::vector<const pl::LinkSet*> sets;
+        for(const auto& set:std::get<pl::Worksheet>(p.object(sheet).data).linkSets)
+            if(std::find(set.members.begin(),set.members.end(),column)!=set.members.end()) sets.push_back(&set);
+        return sets;
+    }
+    }
+    namespace {
     GraphExportSource WorkspaceExportSource(const Ref<Session>& session,pl::Id graph) {
         const auto weak=WeakRef<Session>(session);
         auto source=EngineGraphExportSource(session->document->project,graph,[weak,graph](std::array<double,2> size){
@@ -1146,6 +1154,13 @@ namespace SST::Prototypes::PlotLab
         dataSecondColumn=std::clamp(dataSecondColumn,0,static_cast<int>(columns.size()-1));
         if(widgets::BeginCombo("Column",p.object(columns[dataColumn]).name.c_str())) {for(int i=0;i<static_cast<int>(columns.size());++i) {ImGui::PushID(std::to_string(columns[i]).c_str());if(ImGui::Selectable(p.object(columns[i]).name.c_str(),i==dataColumn)) dataColumn=i;ImGui::PopID();}widgets::EndCombo();}
         if(dataAction==0) {
+            // Range line: states what the click moves before it happens (union of every set holding the key).
+            if(const auto sets=LinkSetsContaining(p,sheet,columns[dataColumn]);sets.empty()) ImGui::TextWrapped("Range: this column alone. Column only sorting breaks row correspondence.");
+            else {
+                std::set<pl::Id> union_;std::string names;
+                for(const auto* set:sets) {for(auto id:set->members) if(union_.insert(id).second && p.objects().contains(id)) names+=(names.empty()?"":", ")+p.object(id).name;}
+                ImGui::TextWrapped("Range: %d linked set%s, %d columns move together (%s). Latest sort wins.",static_cast<int>(sets.size()),sets.size()==1?"":"s",static_cast<int>(union_.size()),names.c_str());
+            }
             widgets::Checkbox("Descending",&descending); widgets::Checkbox("Column only",&columnOnly);
             if(columnOnly) {ImGui::TextWrapped("Warning: sorting one column breaks row correspondence.");widgets::Checkbox("Confirm breaking row correspondence",&confirmBreak);}
             if(!columnOnly) {
@@ -1188,6 +1203,11 @@ namespace SST::Prototypes::PlotLab
         if(dataAction==14) {widgets::Checkbox("Exclude filtered rows",&excludeFiltered);ImGui::TextWrapped("Count distinct finite values or nonempty text. Masks are excluded; a result worksheet is created per column.");}
         if(dataAction==13) {operationMode=std::clamp(operationMode,0,1);widgets::Combo("Statistics axis",&operationMode,"Column\0Row\0");widgets::Checkbox("Exclude filtered rows",&excludeFiltered);ImGui::TextWrapped("Linked count, sum, mean, min, max and sample standard deviation (N-1). Masks and nonfinite/missing values are excluded; count reports the usable N. Row statistics combine selected numeric columns; choose matching units.");}
         auto submit=[&](bool clear) {
+            if(dataAction==0 && columnOnly && !LinkSetsContaining(p,sheet,columns[dataColumn]).empty()) {
+                // A linked column is never sorted alone: its set is sorted by key instead.
+                pl::LinkSetRequest r;r.action=pl::LinkSetAction::Sort;r.worksheet=sheet;r.key=columns[dataColumn];r.descending=descending;
+                doc.WorksheetCommand(std::move(r));return;
+            }
             pl::DataRequest request;request.action=static_cast<pl::DataAction>(dataAction);request.worksheet=sheet;request.column=columns[dataColumn];request.name=operationName;
             if(!operationColumns.empty())request.columns=std::vector<pl::Id>(operationColumns.begin(),operationColumns.end());
             if(dataAction==0){request.keys={{columns[dataColumn],descending}};request.keys.insert(request.keys.end(),nestedKeys.begin(),nestedKeys.end());request.columnOnly=columnOnly;request.confirmBreakRows=confirmBreak;}
@@ -1671,6 +1691,45 @@ namespace SST::Prototypes::PlotLab
         const auto choice=sst::ui::worksheet::ColumnMenu({true,true,true,left,right,true});
         if(choice.action!=sst::ui::worksheet::ColumnAction::None)Attempt([&]{ColumnAction(sheet,choice);});
         if(ImGui::BeginMenu("Header rows")){HeaderMenu(sheet);ImGui::EndMenu();}
+        LinkMenu(sheet);
+    }
+    // Linked sets: a sort by a member permutes every set holding it (overlap allowed, latest action wins).
+    void WorkspacePanel::LinkMenu(pl::Id sheet)
+    {
+        auto& doc=*state->document;auto& p=*doc.project;
+        const auto columns=p.children(sheet);const auto& selected=sheetViews[sheet].columns;
+        std::vector<pl::Id> ordered;for(auto id:columns) if(selected.contains(id)) ordered.push_back(id);
+        const auto& sets=std::get<pl::Worksheet>(p.object(sheet).data).linkSets;
+        const auto linkRequest=[&](pl::LinkSetAction action) {pl::LinkSetRequest r;r.action=action;r.worksheet=sheet;return r;};
+        if(!ImGui::BeginMenu("Link sets")) return;
+        if(ImGui::MenuItem("Link Selected Columns",nullptr,false,ordered.size()>=2)) Attempt([&]{auto r=linkRequest(pl::LinkSetAction::Create);r.columns=ordered;doc.WorksheetCommand(std::move(r));});
+        const bool oneLinkedSelection=std::none_of(ordered.begin(),ordered.end(),[&](pl::Id id){return !LinkSetsContaining(p,sheet,id).empty();});
+        if(ImGui::MenuItem("Sort Selected Together by Left Key",nullptr,false,ordered.size()>=2 && oneLinkedSelection))
+            Attempt([&]{auto r=linkRequest(pl::LinkSetAction::SortSelected);r.columns=ordered;r.confirmBreakRows=true;doc.WorksheetCommand(std::move(r));});
+        if(contextColumn && p.objects().contains(contextColumn) && p.object(contextColumn).parent==sheet) {
+            const auto owning=LinkSetsContaining(p,sheet,contextColumn);
+            ImGui::Separator();
+            if(!owning.empty()) {
+                std::string scope;for(const auto* set:owning) scope+=(scope.empty()?"":", ")+set->name;
+                if(ImGui::MenuItem("Sort Link Set Ascending")) Attempt([&]{auto r=linkRequest(pl::LinkSetAction::Sort);r.key=contextColumn;doc.WorksheetCommand(std::move(r));});
+                if(ImGui::MenuItem("Sort Link Set Descending")) Attempt([&]{auto r=linkRequest(pl::LinkSetAction::Sort);r.key=contextColumn;r.descending=true;doc.WorksheetCommand(std::move(r));});
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Permutes every set holding this column: %s",scope.c_str());
+                for(const auto* set:owning) {
+                    ImGui::PushID(static_cast<int>(set->id));
+                    if(ImGui::MenuItem(("Unlink From \"" + set->name + "\"").c_str())) Attempt([&]{auto r=linkRequest(pl::LinkSetAction::Unlink);r.set=set->id;r.columns={contextColumn};doc.WorksheetCommand(std::move(r));});
+                    if(ImGui::MenuItem(("Delete Link Set \"" + set->name + "\"").c_str())) Attempt([&]{auto r=linkRequest(pl::LinkSetAction::Delete);r.set=set->id;doc.WorksheetCommand(std::move(r));});
+                    ImGui::PopID();
+                }
+            }
+        }
+        for(const auto& set:sets) {
+            std::vector<pl::Id> inSet;for(auto id:ordered) if(std::find(set.members.begin(),set.members.end(),id)!=set.members.end()) inSet.push_back(id);
+            if(inSet.empty()) continue;
+            ImGui::PushID(static_cast<int>(set.id));
+            if(ImGui::MenuItem(("Unlink Selected From \"" + set.name + "\"").c_str())) Attempt([&]{auto r=linkRequest(pl::LinkSetAction::Unlink);r.set=set.id;r.columns=inSet;doc.WorksheetCommand(std::move(r));});
+            ImGui::PopID();
+        }
+        ImGui::EndMenu();
     }
     void WorkspacePanel::PlotSelection(pl::Id sheet, plot::SeriesKind kind)
     {
@@ -1969,6 +2028,11 @@ namespace SST::Prototypes::PlotLab
                 if (headerSelected) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);
                 const auto labelPos=ImGui::GetCursorScreenPos();
                 const bool headerPressed=selectable(label.c_str(), columnSelected, ImGuiSelectableFlags_AllowDoubleClick);
+                if(const auto sets=LinkSetsContaining(p,id,column);!sets.empty()) {
+                    // Band colour = first set holding the column; overlapping sets are listed in the N-panel Range line.
+                    const auto min=ImGui::GetItemRectMin(),max=ImGui::GetItemRectMax();
+                    ImGui::GetWindowDrawList()->AddRectFilled(min,{max.x,min.y+4},static_cast<ImU32>(sets.front()->color));
+                }
                 if (headerSelected) {
                     // ponytail: bold = 1 px overdraw of the regular font; a real bold face when Core loads one.
                     if (column == v.column) ImGui::GetWindowDrawList()->AddText({labelPos.x + 1, labelPos.y}, IM_COL32_WHITE, label.c_str());
