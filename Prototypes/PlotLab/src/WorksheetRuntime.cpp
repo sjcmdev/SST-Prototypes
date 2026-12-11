@@ -1,4 +1,5 @@
 #include "ColumnSelectionPython.hpp"
+#include "SheetVariablesPython.hpp"
 #include "DerivedPython.hpp"
 #include "Core/ScientificRuntime/Python/PythonSource.hpp"
 #include "WorksheetPython.hpp"
@@ -616,6 +617,7 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
         .def_prop_ro("error_code",[](const PythonResult& r){const char* codes[]={"","execution","cancelled","timeout","conflict"};return codes[static_cast<unsigned>(r.errorCode)];});
     BindColumnSelectionPython(module,cls);
     BindDerivedPython(module,cls);
+    BindSheetVariablesPython(cls);
     cls.def_rw("active_sheet",&Document::activeSheet)
         .def_prop_ro("project_id",[](Document& d){return d.project->id();})
         .def_prop_ro("trusted",&Document::PythonTrusted).def("trust",&Document::TrustPython)

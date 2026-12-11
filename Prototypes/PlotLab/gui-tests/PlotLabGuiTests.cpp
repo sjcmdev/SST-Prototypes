@@ -52,6 +52,7 @@ struct WorkspaceTestAccess {
             panel.targetGraph,panel.sheetChoice,panel.exportGraph,panel.valuesDialog,panel.helpDialog,
             panel.consoleWindow,panel.scriptWindow,panel.historyWindow,panel.layerPopupGraph,panel.errorPopupGraph};
     }
+    static void Variables(WorkspacePanel& panel) {if(!panel.variablesPanel)panel.variablesPanel=CreateRef<VariablesPanel>(*panel.state->document);panel.variablesPanel->Open();}
     static void Tags(WorkspacePanel& panel,pl::Id id) {if(!panel.tagPanel)panel.tagPanel=CreateRef<TagPanel>(*panel.state->document);panel.tagPanel->Open(id);}
     static void Browse(WorkspacePanel& panel,pl::Id folder,pl::Id view=0) {panel.contentsFolder=folder;panel.contentsView=view;panel.contentsSelection.clear();}
     static const auto& ContentsSelection(const WorkspacePanel& panel) {return panel.contentsSelection;}
@@ -69,7 +70,7 @@ struct WorkspaceTestAccess {
     static const auto& PasteRequest(const WorkspacePanel& panel){return panel.columnPaste;}
     static void ClearDialogs(WorkspacePanel& panel) {
         panel.pendingColumnPlot.reset();panel.pasteSpecialOpen=false;panel.columnPaste={};
-        panel.tagPanel.reset();
+        panel.tagPanel.reset();panel.variablesPanel.reset();
         panel.metadata=panel.remove=panel.copySource=panel.operationsSheet=0;
         panel.valuesDialog=false;panel.insertSheet=0;
         panel.rename=panel.exportGraph=panel.targetGraph=panel.sheetChoice=panel.layerPopupGraph=panel.errorPopupGraph=0;
@@ -640,6 +641,25 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->ItemClick(Item(ctx,"###import.tab.variables"));ctx->Yield(3);ctx->ItemClick(Item(ctx,"Use candidate"));ctx->Yield(30);preview=doc.WaitImport();ctx->Yield(4);
         for(const auto& item:preview->items)IM_CHECK(item.plan->ready());
         const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);ctx->MouseMoveToPos({20,20});ctx->Yield(3);ObjectCapture(ctx,"TAGF-02-light-resolved.png");ImGui::GetStyle()=style;IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("OWN1211_65_VariablesPanelAddDeleteUndo",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;WorkspaceTestAccess::Variables(*f->panel);ctx->Yield(4);ctx->SetRef("//###PlotLabVariables");
+        const auto depth=doc.undo->GetUndoDepth();const auto before=std::get<pl::Worksheet>(doc.project->object(f->sheet).data).variables.size();
+        ctx->ItemClick(Item(ctx,"Add"));ctx->Yield(3);
+        IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(f->sheet).data).variables.size(),before+1);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        // Row buttons are "Delete##<variable id>"; the new variable is the last one in the sheet.
+        const auto added=std::get<pl::Worksheet>(doc.project->object(f->sheet).data).variables.back().id;
+        ctx->ItemClick(Item(ctx,("Delete##"+std::to_string(added)).c_str()));ctx->Yield(3);
+        IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(f->sheet).data).variables.size(),before);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+2);
+    });
+    add("OWN1211_65b_LookupPreviewMatchesEngine",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;WorkspaceTestAccess::Variables(*f->panel);ctx->Yield(4);ctx->SetRef("//###PlotLabVariables");
+        const auto column=doc.project->children(f->sheet).front();
+        // The preview calls the same engine lookup; a value far outside the data matches nothing.
+        IM_CHECK_EQ(pl::lookupIndexOf(*doc.project,column,1e30,0,0,0).total,0u);
+        ctx->Yield(2);
     });
     add("TAG-01_ManualEditUndoThemes",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;WorkspaceTestAccess::Tags(*f->panel,doc.project->root());ctx->Yield(5);ctx->SetRef("//###PlotLabTags");

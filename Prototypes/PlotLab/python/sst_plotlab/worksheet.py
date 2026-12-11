@@ -8,6 +8,7 @@ from __future__ import annotations
 import difflib
 from contextvars import ContextVar
 import keyword
+import sys
 import re
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -468,7 +469,67 @@ class ImportSource:
         return self.sheet._project._native.import_relink(worksheet=self.sheet.id, source=self.id, path=str(path))
 
 
+class SheetVariables:
+    """Sheet-scoped variables: sheet.vars["T"] reads, sheet.vars["T"] = 300 sets (undoable), del removes."""
+
+    def __init__(self, sheet):
+        self._sheet = sheet
+
+    def _entries(self):
+        return self._sheet._project._native.sheet_variables(self._sheet.id)
+
+    def _find(self, name):
+        for entry in self._entries():
+            if entry["name"] == name:
+                return entry
+        return None
+
+    def __getitem__(self, name):
+        entry = self._find(name)
+        if entry is None:
+            raise KeyError(name)
+        return entry["value"]
+
+    def __setitem__(self, name, value):
+        self.set(name, value)
+
+    def set(self, name, value, *, unit=None, comment=None):
+        """Create or update a variable; unit and comment keep their old value unless given."""
+        if isinstance(value, (int, np.integer)) and not isinstance(value, bool):
+            value = float(value)
+        current = self._find(name) or {"id": 0, "unit": "", "comment": ""}
+        unit = current["unit"] if unit is None else unit
+        comment = current["comment"] if comment is None else comment
+        self._sheet._project._native.set_variable(self._sheet.id, current["id"], name, value, unit, comment)
+
+    def __delitem__(self, name):
+        entry = self._find(name)
+        if entry is None:
+            raise KeyError(name)
+        self._sheet._project._native.remove_variable(self._sheet.id, entry["id"])
+
+    def __contains__(self, name):
+        return self._find(name) is not None
+
+    def __iter__(self):
+        return iter([entry["name"] for entry in self._entries()])
+
+    def __len__(self):
+        return len(self._entries())
+
+    def keys(self):
+        return [entry["name"] for entry in self._entries()]
+
+    def items(self):
+        return [(entry["name"], entry["value"]) for entry in self._entries()]
+
+
 class Sheet(Object):
+    @property
+    def vars(self) -> SheetVariables:
+        """Sheet-scoped variables, used in formulas as var("name")."""
+        return SheetVariables(self)
+
     @property
     def analysis(self) -> SheetAnalysis:
         from .analysis import SheetAnalysis
@@ -696,6 +757,31 @@ class Column(Object, NDArrayOperatorsMixin):
     def set_cell_formula(self, row, expression):
         """Set a persistent cell formula; row is zero-based, A1 references are one-based."""
         self._project._native.set_cell_formula(self.id, row, expression)
+
+    def indexof(self, x, atol=0.0, rtol=0.0, n=1):
+        """Rows whose value is within atol + rtol*|x| of x, nearest first. Rows are zero-based.
+
+        n=1 (default) returns one (row, value, distance) tuple or None; n=0 returns all matches;
+        n>1 at most n. n != 1 returns a NumPy structured array with fields row, value, distance.
+        """
+        if n < 0:
+            raise ValueError("n must be 0 (all matches) or a positive count")
+        rows, values, distances, _total = self._project._native.lookup_indexof(self.id, float(x), float(atol), float(rtol), int(n))
+        if n == 1:
+            return (int(rows[0]), float(values[0]), float(distances[0])) if len(rows) else None
+        return np.rec.fromarrays([rows.astype(np.int64), values, distances], names="row,value,distance")
+
+    def nearest(self, x):
+        """Closest row to x regardless of tolerance (ties keep the lower row); zero-based, None when empty."""
+        return self.indexof(x, sys.float_info.max, 0.0, 1)
+
+    def value(self, row):
+        """Value at a zero-based row; None when out of range, masked or not finite."""
+        return self._project._native.lookup_value(self.id, int(row))
+
+    def count_matches(self, x, atol=0.0, rtol=0.0):
+        """Number of rows within the tolerance, even when indexof would cut the list."""
+        return int(self._project._native.lookup_indexof(self.id, float(x), float(atol), float(rtol), 1)[3])
 
 
 def _metadata(name):

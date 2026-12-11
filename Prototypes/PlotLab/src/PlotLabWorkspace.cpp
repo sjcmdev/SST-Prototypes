@@ -115,7 +115,7 @@ namespace SST::Prototypes::PlotLab
             {"tool_text", "Text Tool", "Graph"}, {"tool_line", "Line Tool", "Graph"}, {"tool_arrow", "Arrow Tool", "Graph"}, {"tool_rect", "Rectangle Tool", "Graph"}, {"tool_select", "Regional Data Selector", "Graph"},
             {"new_folder", "New Folder", "Project"}, {"new_book", "New Workbook", "Project"}, {"new_graph", "New Graph...", "Project"},
             {"new_note", "New Note", "Project"}, {"enter_subproject", "Enter subproject", "Project"}, {"leave_subproject", "Show whole project", "Project"},
-            {"tags", "Tags...", "Project"}, {"rename", "Rename", "Project", "F2"}, {"delete_object", "Delete...", "Project"}, {"activate", "Show / Activate", "Project", "Enter"},
+            {"tags", "Tags...", "Project"}, {"variables", "Variables...", "Project"}, {"rename", "Rename", "Project", "F2"}, {"delete_object", "Delete...", "Project"}, {"activate", "Show / Activate", "Project", "Enter"},
             {"help", "PlotLab Help", "Help"}, {"about", "About PlotLab", "Help"}
         };
         auto at=std::find_if(commands.begin(),commands.end(),[](const auto& command){return std::string_view(command.action)=="map";});
@@ -570,6 +570,7 @@ namespace SST::Prototypes::PlotLab
         Dialogs();
         FolderDialogs();
         if(tagPanel)tagPanel->Render();
+        if(variablesPanel)variablesPanel->Render();
         if(!state->workflowPanel)state->workflowPanel=CreateRef<PlotWorkflowPanel>(*state);
         state->workflowPanel->Render();
         PythonWindows(true);
@@ -1048,6 +1049,7 @@ namespace SST::Prototypes::PlotLab
         else if(action=="reader_end") {
             if(!ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId))doc.EndReader();
         }
+        else if(action=="variables"){if(!variablesPanel)variablesPanel=CreateRef<VariablesPanel>(doc);variablesPanel->Open();}
         else if(action=="tags"){if(!tagPanel)tagPanel=CreateRef<TagPanel>(doc);tagPanel->Open(state->selected?state->selected:p.root());}
         else if(action=="enter_subproject" || action=="leave_subproject"){state->EnterSubproject(action=="enter_subproject"?state->selected:0);contentsFolder=pl::enteredFolder(p);contentsView=0;}
         else if(action=="object_manager")objectManagerOpen=!objectManagerOpen;

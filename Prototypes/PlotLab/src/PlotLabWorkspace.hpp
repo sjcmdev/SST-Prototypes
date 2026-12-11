@@ -1,4 +1,5 @@
 #include "TagPanel.hpp"
+#include "VariablesPanel.hpp"
 #pragma once
 struct ImGuiPayload;
 #include <sst/ui/Plot/Editor.hpp>
@@ -132,6 +133,7 @@ namespace SST::Prototypes::PlotLab
         bool objectManagerOpen = true, plotToolbarOpen = true, contentsPanelOpen = true, toolsToolbarOpen = true;
         pl::Id objectGraph = 0;
         Ref<TagPanel> tagPanel;
+        Ref<VariablesPanel> variablesPanel;
         pl::Id contentsFolder = 0, contentsView = 0, contentsAnchor = 0, moveFolder = 0;
         std::set<pl::Id> contentsSelection;
         std::vector<pl::FolderItem> contentsRows;
