@@ -492,6 +492,14 @@ class Sheet(Object):
     def rows(self):
         return Rows(self)
 
+    def fit_column_width(self, columns=None):
+        """Fit column widths to their content, like Column > Fit Column Width (one undo step). columns=None means all columns of this sheet."""
+        ids = self._project._column_ids(self.columns if columns is None else columns)
+        try:
+            self._project._native.fit_column_widths(ids)
+        except (ValueError, IndexError, RuntimeError) as error:
+            raise PlotLabError(str(error), "plot.column.invalid") from error
+
     def __getitem__(self, key):
         return self.columns[key]
 
