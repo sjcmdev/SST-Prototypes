@@ -362,11 +362,16 @@ namespace SST::Prototypes::CapLab
             if(cvSettings && (operation==Operation::AnalyzeCV || operation==Operation::SuggestCV)) {
                 job->cvSettings=std::move(cvSettings);cvSettings.reset();pendingCVGeneration=cvGeneration.Next();
                 job->cvSettings->input_revision=document.revision;job->cvSettings->include("input_revision");
+                if(!vbiModel.empty()){job->cvSettings->vbi_model=vbiModel;job->cvSettings->include("vbi_model");}
             } else if(operation==Operation::Batch) {
                 job->analysisOptions=Json::object();
                 job->batchPlan=std::move(batchRequest);batchRequest.reset();job->batchSettings=std::move(batchRequestSettings);
                 job->batchSettings.input_revision=document.revision;
-            } else {job->analysisOptions = analysisOptions; job->analysisOptions["input_revision"] = document.revision;}
+                if(!vbiModel.empty()){job->batchSettings.cv.vbi_model=vbiModel;job->batchSettings.cv.include("vbi_model");}
+            } else {
+                job->analysisOptions = analysisOptions; job->analysisOptions["input_revision"] = document.revision;
+                if(!vbiModel.empty() && job->analysisOptions.value("type",std::string{})=="CV" && !job->analysisOptions.contains("vbi_model"))job->analysisOptions["vbi_model"]=vbiModel;
+            }
             job->sources=std::move(sources); job->recursive=recursive;
             job->measurementProfile=measurementProfile;
             job->sampleOnly=!validateImport; validateImport=false;

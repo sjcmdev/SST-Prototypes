@@ -116,7 +116,7 @@ void RunCV(BatchItemResult& item,const AnalysisMeasurementData& m,const BatchRun
     const auto& best=proposal.candidates.front();
     auto result=AnalyzeCV(m,best.settings,{},context);
     result.record.input_revision=s.input_revision;result.record.include("input_revision");
-    item.N_m3=result.record.N_m3;item.V_b_V=result.record.V_b_V;item.N_spread_relative=proposal.N_spread_relative;
+    item.N_m3=result.record.N_m3;item.V_int_V=result.record.V_int_V;item.N_spread_relative=proposal.N_spread_relative;
     item.components=static_cast<int>(proposal.candidates.size());
     if(result.record.status!="valid"){item.status=BatchItemStatus::Refused;item.reason="invalid CV result: "+(result.record.diagnostics.empty()?std::string("nonphysical"):AnalysisDiagnosticMessage(result.record.diagnostics.back()));}
     else if(proposal.candidates.size()>1 && proposal.N_spread_relative>s.max_cv_N_spread){

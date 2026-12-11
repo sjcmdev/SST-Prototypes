@@ -34,6 +34,12 @@ public:
             } catch (const std::exception &) { state.status="Recent projects file could not be read."; }
         }
         savedRecent=state.recent;
+        labPath=recentPath.parent_path().Join("caplab-cv-vbi-model.txt");  // lab setting: one line, "", "kT/q" or "none"
+        if (TextFileIO::Load(labPath,text,error)) {
+            const auto end=text.find_last_not_of(" \t\r\n");const auto model=end==std::string::npos?std::string{}:text.substr(0,end+1);
+            if (model.empty() || model=="kT/q" || model=="none") state.vbiModel=model; else state.status="Unknown Vbi model in lab settings: "+model;
+        }
+        savedVbiModel=state.vbiModel;
         profilePath=recentPath.parent_path().Join("caplab-import-profiles.json");
         if (TextFileIO::Load(profilePath,text,error)) {
             try {
@@ -49,6 +55,11 @@ public:
             const auto profiles=Prototypes::CapLab::WriteImportProfiles(state.Document().project.importProfiles);
             std::string error;
             if (TextFileIO::Save(profilePath,profiles,error)) savedProfileRevision=state.profileRevision;
+            else state.status=error;
+        }
+        if (state.vbiModel!=savedVbiModel) {
+            std::string error;
+            if (TextFileIO::Save(labPath,state.vbiModel+"\n",error)) savedVbiModel=state.vbiModel;
             else state.status=error;
         }
         if (state.recent!=savedRecent) {
@@ -93,6 +104,8 @@ private:
     Prototypes::CapLab::CapLabWorkflow &state;
     Path recentPath;
     Path profilePath;
+    Path labPath;
+    std::string savedVbiModel;
     std::uint64_t savedProfileRevision=0;
     std::vector<Path> savedRecent;
 };
