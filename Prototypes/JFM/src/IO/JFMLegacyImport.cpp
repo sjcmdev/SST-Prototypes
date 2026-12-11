@@ -228,7 +228,7 @@ std::string InferUnit(const std::string &name) {
 
 std::optional<double> FindTemperature(const std::string &text) {
     static const std::regex kelvin(R"((\d+(?:[.,]\d+)?)\s*K\b)", std::regex::icase);
-    static const std::regex labelled(R"(T(?:emp(?:erature)?)?\s*[_:= -]?\s*(\d+(?:[.,]\d+)?))", std::regex::icase);
+    static const std::regex labelled(R"((?:^|[^A-Za-z])T(?:emp(?:erature)?)?\s*[_:= -]?\s*(\d+(?:[.,]\d+)?))", std::regex::icase);
     std::smatch match;
     for (const auto *pattern : {&kelvin, &labelled})
         if (std::regex_search(text, match, *pattern)) {
