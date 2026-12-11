@@ -2442,10 +2442,16 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         FocusGraph(ctx,*f);ctx->ItemClick(Item(ctx,ICON_FA_LAYER_GROUP));ctx->Yield(3);IM_CHECK_NE(Item(ctx,"###Active layer"),0u);ctx->PopupCloseAll();ctx->Yield(2);ctx->MenuClick("//##MainMenuBar/Graph/Legend...");ctx->Yield(4);IM_CHECK(UiWindow("Text Object - Legend")!=nullptr);
         ctx->ItemInput(Item(ctx,"###Legend text"));ctx->KeyCharsReplace(R"(\l(1) %(1) x^{2})");ctx->Yield(4);
         ctx->ItemClick(Item(ctx,"###Bold"));ctx->Yield(3);ctx->ItemClick(Item(ctx,"###Italic"));ctx->Yield(3);
-        const auto layer=pl::activeLayer(*f->session->document->project,f->graph);const auto legend=std::get<pl::Layer>(f->session->document->project->object(layer).data).spec.legend;
+        const auto layer=pl::activeLayer(*f->session->document->project,f->graph);
+        const auto current=[&]{return std::get<pl::Layer>(f->session->document->project->object(layer).data).spec.legend;};
+        IM_CHECK(!current().bold); // pltext1: the dialog edits a draft; nothing reaches the graph before Apply
+        const auto depth=f->session->document->undo->GetUndoDepth();
+        ctx->ItemClick(Item(ctx,"Apply"));ctx->Yield(4);IM_CHECK_EQ(f->session->document->undo->GetUndoDepth(),depth+1);
+        const auto legend=current();
         IM_CHECK(legend.bold && legend.italic);IM_CHECK(legend.text.find("%(1)")!=std::string::npos);
         auto snapshot=f->session->document->SnapshotGraph(f->graph);IM_CHECK_EQ(snapshot->legendEntries.size(),1u);IM_CHECK(snapshot->legendEntries.front().label.find("x^{2}")!=std::string::npos);
-        ctx->ItemClick(Item(ctx,"Apply"));ctx->Yield(3);const auto path=std::filesystem::absolute("legend.plotlab");f->session->document->Save(path);const auto restored=pl::Project::load(path);IM_CHECK(std::get<pl::Layer>(restored.object(layer).data).spec.legend==legend);
+        const auto path=std::filesystem::absolute("legend.plotlab");f->session->document->Save(path);const auto restored=pl::Project::load(path);IM_CHECK(std::get<pl::Layer>(restored.object(layer).data).spec.legend==legend);
+        ctx->ItemClick(Item(ctx,"Cancel"));ctx->Yield(3);IM_CHECK(UiWindow("Text Object - Legend")==nullptr);IM_CHECK(current()==legend);
     });
     add("PL_43",true,[f](ImGuiTestContext* ctx) {
         FocusGraph(ctx,*f);ctx->Yield(4);const auto layer=pl::activeLayer(*f->session->document->project,f->graph);auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.surface.has_value());
@@ -2989,6 +2995,55 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const float shown=target->rect[2]-target->rect[0],raw=ImGui::GetFont()->CalcTextSizeA(target->fontPx,FLT_MAX,0,source.c_str()).x;
         IM_CHECK_LT(shown,raw*.8f); // typeset formula, much narrower than the LaTeX source
         ObjectCapture(ctx,"OWN1210-42L-math-text.png");
+    });
+    // Owner 12-11 #59 (pltext1): one Origin Text Object dialog for legend, axis titles and text. Tabs; formatting buttons wrap
+    // the selection or insert at the caret; Apply = one undo step, Cancel keeps the last Apply; Apply to Layer copies style
+    // only; save / reopen keeps it; the 1:1 preview is the graph's own picture (same metrics, size and renderer).
+    add("OWN1211_59_TextObjectTabs",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
+        const auto spec=[&]()->const plot::PlotSpec&{return std::get<pl::Layer>(p.object(layer).data).spec;};
+        const auto index=spec().annotations.size();
+        plot::PlotEdit add;add.kind=plot::PlotEditKind::Annotation;add.annotationAppend=true;add.annotation={.5,.92,"Title"};add.annotation.plotRelative=true;
+        doc.EditPlot(layer,add);ctx->Yield(4);IM_CHECK_EQ(spec().annotations.size(),index+1);
+        using Target=plot::PlotEditorState::TextObjectTarget;using Kind=plot::PlotEditorState::TextObjectKind;
+        editor.textObject=Target{Kind::Annotation,plot::AxisSide::Bottom,index};ctx->Yield(4);
+        auto* window=UiWindow("Text Object - Text");IM_CHECK(window!=nullptr);if(!window)return;ctx->SetRef(window);
+        for(const char* tab:{"Text","Frame","Position","Programming"})IM_CHECK_NE(Item(ctx,tab),0u);
+        IM_CHECK_EQ(Item(ctx,"Symbol"),0u); // legend only
+        const auto& draft=[&]()->const std::string&{return editor.textDraft->annotation.text;};
+        ctx->ItemInput(Item(ctx,"###Note text"));ctx->KeyCharsReplace("J sc");ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Shift|ImGuiKey_LeftArrow,2);ctx->Yield(2); // select "sc"
+        ctx->ItemClick(Item(ctx,"x\xE2\x82\x82##fmt-sub"));ctx->Yield(4);IM_CHECK_EQ(draft(),std::string("J \\-(sc)")); // selection wrapped
+        ctx->ItemClick(Item(ctx,"\xCE\xB1\xCE\xB2##fmt-greek"));ctx->Yield(4);IM_CHECK_EQ(draft(),std::string("J \\-(sc)\\g(a)")); // caret after the last insert
+        ctx->ItemInput(Item(ctx,"###Note text"));ctx->KeyPress(ImGuiKey_Home);ctx->Yield(2);
+        ctx->ItemClick(Item(ctx,"x\xC2\xB2##fmt-sup"));ctx->Yield(4);IM_CHECK_EQ(draft(),std::string("\\+(2)J \\-(sc)\\g(a)")); // inserted at the caret
+        IM_CHECK_EQ(spec().annotations[index].text,std::string("Title")); // nothing live before Apply
+        ctx->ItemClick(Item(ctx,"Frame"));ctx->Yield(3);ctx->ItemClick(Item(ctx,"###Border"));ctx->Yield(2);
+        auto depth=doc.undo->GetUndoDepth();
+        ctx->ItemClick(Item(ctx,"Apply"));ctx->Yield(4);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        IM_CHECK(spec().annotations[index].box.border);IM_CHECK_EQ(spec().annotations[index].text,draft());
+        ctx->ItemClick(Item(ctx,"Text"));ctx->Yield(3);ctx->ItemClick(Item(ctx,"###Italic"));ctx->Yield(2);IM_CHECK(editor.textDraft->annotation.italic);
+        ctx->ItemClick(Item(ctx,"Cancel"));ctx->Yield(4);
+        IM_CHECK(!editor.textObject.has_value());IM_CHECK(!spec().annotations[index].italic);IM_CHECK(spec().annotations[index].box.border);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        // Axis title, Apply to Layer: style only (bold), never text or positions of the other objects.
+        const auto legendText=spec().legend.text;const auto x=spec().annotations[index].x,y=spec().annotations[index].y;const auto noteText=spec().annotations[index].text;
+        editor.textObject=Target{Kind::AxisTitle,plot::AxisSide::Bottom,0};ctx->Yield(4);
+        window=UiWindow("Text Object - Axis Title");IM_CHECK(window!=nullptr);if(!window)return;ctx->SetRef(window);
+        ctx->ItemClick(Item(ctx,"###Bold"));ctx->Yield(2);Choose(ctx,Item(ctx,"###Apply to"),"Layer (all text objects)");ctx->Yield(3);
+        depth=doc.undo->GetUndoDepth();ctx->ItemClick(Item(ctx,"Apply"));ctx->Yield(4);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        IM_CHECK(spec().x.title.bold);IM_CHECK(spec().legend.bold);IM_CHECK(spec().annotations[index].bold);
+        IM_CHECK_EQ(spec().legend.text,legendText);IM_CHECK_EQ(spec().annotations[index].text,noteText);IM_CHECK_EQ(spec().annotations[index].x,x);IM_CHECK_EQ(spec().annotations[index].y,y);
+        // Preview at 1:1: the graph's own metrics and pixel size through the same RenderPlot path.
+        ctx->ItemClick(Item(ctx,"Actual size (1:1)"));ctx->Yield(4);
+        IM_CHECK_EQ(editor.textPreviewMetrics.pixelsPerPoint,editor.graphMetrics.pixelsPerPoint);
+        IM_CHECK_EQ(editor.textPreviewSize.x,std::floor(editor.graphSize.x));IM_CHECK_EQ(editor.textPreviewSize.y,std::floor(editor.graphSize.y));
+        ObjectCapture(ctx,"OWN1211-59-text-object.png");
+        Choose(ctx,Item(ctx,"###Apply to"),"This object");ctx->ItemClick(Item(ctx,"Actual size (1:1)"));ctx->Yield(2);
+        ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(4);IM_CHECK(!editor.textObject.has_value());
+        const auto path=std::filesystem::absolute("text-object.plotlab");doc.Save(path);const auto restored=pl::Project::load(path);
+        const auto& reopened=std::get<pl::Layer>(restored.object(layer).data).spec;
+        IM_CHECK(reopened.annotations.at(index)==spec().annotations[index]);IM_CHECK(reopened.x.title==spec().x.title);IM_CHECK(reopened.legend==spec().legend);
     });
     // Owner 12-10 #33 (survey: all four Origin selection behaviours).
     add("OWN1210_33a_CurveClickSelectsPointAndDetails",true,[f](ImGuiTestContext* ctx) {
