@@ -2555,11 +2555,12 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK_EQ(doc.undo->GetUndoDepth(),cursorDepth);
         IM_CHECK(ReaderLine(*f,other,2,IM_COL32(240,130,20,255)));IM_CHECK(ReaderLine(*f,layer,3,IM_COL32(0,175,220,255)));
         const auto depth=doc.undo->GetUndoDepth();
+        for(auto key:{layer,other})f->session->views.at(key).curvesColumn=true;ctx->Yield(3); // OWN1210-46: the N sidebar (Curves tab with Filter) is hidden by default
         const auto filter=Item(ctx,"###Filter");IM_CHECK_NE(filter,0u);ctx->ItemInput(filter);ctx->KeyCharsReplace("Y");ctx->Yield(3);IM_CHECK(ImGui::GetIO().WantTextInput);
         ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);IM_CHECK(doc.graphViews.at(layer).reader.enabled);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
         ctx->MouseMoveToPos(ReaderPixel(*f,layer,2.5,5));ctx->MouseClick();ctx->Yield(2);
         GuiTests::ExecuteShortcut(ctx,Application::Get(),"Esc","plotlab.ui.reader_end");ctx->Yield(3);IM_CHECK(!doc.graphViews.at(layer).reader.enabled);
-        IM_CHECK_EQ(doc.ReaderReadout(layer).first.row,r.first.row);f->session->views.at(other).curvesColumn=false;ctx->MouseMoveToPos({20,20});ctx->Yield(4);ReaderCapture(ctx,*f,layer,other,"RDR-03-dark-linked-x.png");
+        IM_CHECK_EQ(doc.ReaderReadout(layer).first.row,r.first.row);f->session->views.at(other).curvesColumn=false;f->session->views.at(layer).curvesColumn=false;ctx->MouseMoveToPos({20,20});ctx->Yield(4);ReaderCapture(ctx,*f,layer,other,"RDR-03-dark-linked-x.png");
         const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(4);ReaderCapture(ctx,*f,layer,other,"RDR-03-light-linked-x.png");ImGui::GetStyle()=style;IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
     add("GAD-20_RangeObjectLiveResizeAndUndo",true,[f](ImGuiTestContext* ctx) {
@@ -2967,11 +2968,12 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->MouseMoveToPos(a);ctx->Yield(2);ctx->MouseDown(0);ctx->MouseMoveToPos(b);ctx->Yield(2);ctx->MouseUp(0);ctx->Yield(5);
         IM_CHECK_EQ(notes().size(),first+1);IM_CHECK(editor.shapeSelected.has_value());
         FocusGraph(ctx,*f);ctx->Yield(2);editor.shapeSelected=first;
-        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_C);ctx->Yield(3);ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_V);ctx->Yield(5);
+        // Copy/Paste/Duplicate are app keymap commands (Core key events), not ImGui polling: run them as the keymap would.
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+C","plotlab.ui.copy");ctx->Yield(3);GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+V","plotlab.ui.paste");ctx->Yield(5);
         IM_CHECK_EQ(notes().size(),first+2);if(notes().size()<first+2)return;
         IM_CHECK(notes()[first+1].kind==plot::Annotation::Kind::Rectangle);IM_CHECK_GT(notes()[first+1].x,notes()[first].x); // offset down-right
         IM_CHECK(editor.shapeSelected.has_value() && *editor.shapeSelected==first+1);
-        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_D);ctx->Yield(5);IM_CHECK_EQ(notes().size(),first+3);
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+D","plotlab.ui.add_columns");ctx->Yield(5);IM_CHECK_EQ(notes().size(),first+3);
         ObjectCapture(ctx,"OWN1210-44-copies.png");
         for(int i=0;i<3;++i){IM_CHECK(doc.undo->Undo());ctx->Yield(2);}
         IM_CHECK_EQ(notes().size(),first);
@@ -2988,6 +2990,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
         FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
         const auto& spec=[&]()->const plot::PlotSpec&{return std::get<pl::Layer>(p.object(layer).data).spec;};
+        ctx->MouseMoveToPos(ReaderPixel(*f,layer,1.5,5));ctx->MouseClick();ctx->Yield(3); // the graph takes keyboard focus on a click, as the owner selects an axis
         const float before=spec().x.labels.fontSizePt;editor.selectedAxis=plot::AxisSide::Bottom;
         ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_Period);ctx->Yield(4);
         IM_CHECK_GT(spec().x.labels.fontSizePt,before);IM_CHECK_GT(spec().x.title.fontSizePt,0.f);

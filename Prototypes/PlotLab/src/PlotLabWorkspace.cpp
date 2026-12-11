@@ -2358,10 +2358,12 @@ namespace SST::Prototypes::PlotLab
         auto& view=state->views.try_emplace(layer,std::get<pl::Layer>(p.object(layer).data).view).first->second;
             auto pending = std::move(editor.pending); editor.pending.clear();
             for (const auto& edit : pending) Attempt([&] {
-                auto saved = p.object(layer); std::get<pl::Layer>(saved.data).view = view;
+                auto next = view;
                 // OWN1210-47: without the axis snapshot, Undo of a zoom re-applies the stored viewport instead of keeping ImPlot's limits.
-                if(edit.kind==plot::PlotEditKind::Rescale)std::get<pl::Layer>(saved.data).view.axisState.reset();
-                p.change("Graph viewport", {std::move(saved)}).apply(p);
+                if(edit.kind==plot::PlotEditKind::Rescale)next.axisState.reset();
+                // The edit's undo snapshot carries the current view. setView keeps the layer revision: a revision-bumping write here made
+                // Undo of the previous graph edit fail with "Operation conflicts with current object revision".
+                p.setView(layer,std::move(next));
                 doc.EditPlot(edit.sourceLayer?edit.sourceLayer:layer,edit,[owner=WeakRef<Session>(state),project=WeakRef<pl::Project>(doc.project),layer,target=edit.targetLayer,series=edit.series,moving=edit.kind==plot::PlotEditKind::Place || edit.kind==plot::PlotEditKind::Transfer] {
                     if(auto session=owner.lock();session && session->document->project==project.lock()) {
                         for(auto key:{layer,target})if(Exists(*session->document->project,key,5)) {
@@ -2599,8 +2601,11 @@ namespace SST::Prototypes::PlotLab
             editor.pointPickFilter={};
             if(auto* rendered=ImPlot::GetPlot("##graph")) {
                 auto& gesture=viewGestures[layer];const auto& io=ImGui::GetIO();
+                // A view gesture is a wheel or a press that started on this plot; a drag-and-drop passing over it (column to graph) is not,
+                // otherwise the drop's auto-fit lands as an extra Rescale undo step.
+                bool pressedHere=false;for(int button=0;button<ImGuiMouseButton_COUNT;++button)pressedHere|=io.MouseDown[button] && rendered->FrameRect.Contains(io.MouseClickedPos[button]);
                 const bool input=rendered->FrameRect.Contains(io.MousePos) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
-                    && (io.MouseWheel!=0 || io.MouseWheelH!=0 || ImGui::IsAnyMouseDown());
+                    && !ImGui::GetDragDropPayload() && (io.MouseWheel!=0 || io.MouseWheelH!=0 || pressedHere);
                 if(input){if(!gesture.active)gesture.before=gesture.stable;gesture.active=true;gesture.last=ImGui::GetTime();}
                 else if(gesture.active && !ImGui::IsAnyMouseDown() && ImGui::GetTime()-gesture.last>.4) {
                     gesture.active=false; // ponytail: 0.4 s idle closes a wheel burst; slower scrolling makes several undo steps.
