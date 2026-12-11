@@ -56,6 +56,7 @@ private:
     const ImportItemResult* Current() const;
     void RenderSource(const ImportItemResult*,bool running);
     void RenderFormat(const ImportItemResult*);
+    void RenderParser(const ImportItemResult*);
     void RenderColumns(const ImportItemResult*);
     void RenderVariables(const ImportItemResult*);
     void RenderTarget(const ImportItemResult*);

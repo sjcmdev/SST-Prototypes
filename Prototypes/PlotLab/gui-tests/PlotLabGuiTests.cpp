@@ -1623,6 +1623,34 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(!result->items[0].plan->diagnostics.empty() && result->items[0].plan->diagnostics.front().code==pl::ImportError::Trust);IM_CHECK_GE(WorkspaceTestAccess::ImportErrors(panel,ImportPanel::Columns),1);
         IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
+    add("IMPTAB_05_PythonImporter",false,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;const auto source=std::filesystem::absolute("imptab05.dat");
+        {std::ofstream out(source,std::ios::binary);out<<"Area\t47.5\tmm^2\tName\tCell_9\t\r\nU\tC\r\nV\tF\r\n-2.0\t4.9e-8\r\n-1.95\t4.9e-8\r\n";}
+        // Python importer: returns columns as NumPy arrays and header values as Variables; runs as an import job.
+        const std::string good="def import_file(path, options):\n"
+            " return dict(columns=[dict(name='U', units='V', role=1, numeric=True, values=[-2.0, -1.95]), dict(name='C', units='F', role=2, numeric=True, values=[4.9e-8, 4.9e-8])],"
+            " source={'decimal': '.'}, metadata=[dict(name='Area', value=47.5, units='mm^2')])\n";
+        pl::ImportRecipe recipe;recipe.options.extra["parser"]="python";recipe.options.extra["parser.source"]=good;
+        doc.TrustImportRecipe(recipe);doc.importUi.recipe=recipe;
+        f->session->importPanel=CreateRef<ImportPanel>(*f->session);f->session->importPanel->Open({source});ctx->Yield(30);
+        const auto preview=doc.WaitImport();ctx->Yield(3);
+        auto& panel=*f->session->importPanel;const auto shown=WorkspaceTestAccess::ImportShown(panel);
+        IM_CHECK(shown!=nullptr && preview->items[0].plan->ready());
+        IM_CHECK(preview->items[0].plan->table->names==(std::vector<std::string>{"U","C"}));
+        IM_CHECK(!preview->items[0].plan->table->metadata.empty() && preview->items[0].plan->table->metadata.front().name=="Area");
+        ctx->ItemClick(Item(ctx,"###import.tab.format"));ctx->Yield(3);
+        IM_CHECK_NE(Item(ctx,"###import.parser.run"),0u);
+        // A raising importer is reported on Format (its tab badge), never on Source.
+        pl::ImportRecipe broken=recipe;broken.options.extra["parser.source"]="def import_file(path, options):\n raise RuntimeError('broken importer')\n";
+        doc.TrustImportRecipe(broken);doc.importUi.recipe=broken;
+        f->session->importPanel=CreateRef<ImportPanel>(*f->session);f->session->importPanel->Open({source});ctx->Yield(30);
+        const auto failed=doc.WaitImport();ctx->Yield(3);
+        auto& second=*f->session->importPanel;
+        IM_CHECK(failed && !failed->items[0].plan->ready());
+        IM_CHECK(failed->items[0].plan->diagnostics.front().code==pl::ImportError::Hook);
+        IM_CHECK_GE(WorkspaceTestAccess::ImportErrors(second,ImportPanel::Format),1);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("PL_04_FilterKeepsSourceValues",true,[f](ImGuiTestContext* ctx) {
         const auto before=Values(*f,0);ctx->MenuClick("//##MainMenuBar/Worksheet/Sort Worksheet...");
         // Use the rendered controls to switch Sort to Filter and choose the range.

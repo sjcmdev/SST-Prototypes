@@ -6,6 +6,7 @@
 #include <sst/ui/Widgets/LabelledControls.hpp>
 #include <algorithm>
 #include "Core/IO/ImportSources.hpp"
+#include "Core/IO/TextFileIO.hpp"
 #include "Core/Presentation/Panels/MeasurementImportPanel.hpp"
 
 namespace SST::Prototypes::PlotLab {
@@ -210,9 +211,48 @@ void ImportPanel::RenderSource(const ImportItemResult* current,bool running) {
     }
     HookEditor(pl::ImportStage::PreParse,current);
 }
+void ImportPanel::RenderParser(const ImportItemResult* current) {
+    auto& doc=*state.document;auto& extra=recipe.options.extra;
+    const std::string parser=extra.contains("parser")?extra.at("parser"):std::string{};
+    int choice=parser=="lab_dat"?1:parser=="python"?2:0;
+    if(widgets::Combo("Parser",&choice,"Built-in CSV / delimited\0Lab .dat (SST-Physics reader)\0Python importer (import_file)\0",-1,
+                      "Built-in: delimiter, header and units detection. Lab .dat: 3-line header (name/value/unit triples, names, units) and numeric rows; header values become Variables, Name names the sheet. Python: your import_file(path, options) returns the table.")) {
+        if(choice==0)extra.erase("parser");else extra["parser"]=choice==1?"lab_dat":"python";
+        Changed();
+    }
+    if(choice!=2)return;
+    auto load=[&](const std::filesystem::path& path) {
+        std::string text,error;
+        if(!SST::TextFileIO::Load(path,text,error)){message="Cannot open importer script: "+utf8(path)+" ("+error+")";return;}
+        extra["parser.source"]=std::move(text);extra["parser.path"]=utf8(path);
+        HookEdited();
+    };
+    const auto folder=(doc.path.empty()?std::filesystem::current_path():doc.path.parent_path())/"importers";
+    if(widgets::BeginCombo("Importers folder","Choose script",0,"Python scripts in <project>/importers. Choosing one loads its text below; the recipe keeps the text, so the profile works without the file.")) {
+        std::error_code ec;
+        if(std::filesystem::is_directory(folder,ec))for(const auto& entry:std::filesystem::directory_iterator(folder,ec)) {
+            if(!entry.is_regular_file(ec) || entry.path().extension()!=".py")continue;
+            const auto label=utf8(entry.path().filename());ImGui::PushID(label.c_str());
+            if(ImGui::Selectable(label.c_str()))load(entry.path());
+            ImGui::PopID();
+        }
+        widgets::EndCombo();
+    }
+    ImGui::SameLine();if(ImGui::Button("Load script...###import.parser.load"))if(auto path=OpenFileDialog({"Python importer","py"}))load(path->Native());
+    if(extra.contains("parser.path") && !extra.at("parser.path").empty())ImGui::TextUnformatted(("Script file: "+utf8(std::filesystem::u8path(extra.at("parser.path")).filename())).c_str());
+    ImGui::TextWrapped("Contract: def import_file(path, options) -> dict: columns [{name, units, role, numeric, values}] with NumPy arrays, source {}, metadata [{name, value, units}]. Runs as an import job with a time limit and Cancel; trusted per recipe, no sandbox.");
+    std::string& source=extra["parser.source"];
+    if(widgets::MultilineText("import_file(path, options)",&source,ImVec2(-1,140),0,"Python importer source. Editing does not run it; press Run preview."))HookEdited();
+    if(ImGui::Button("Run preview###import.parser.run")){Changed();due=0;}
+    if(ImGui::IsItemHovered())ImGui::SetTooltip("Runs the whole pipeline on the selected files with the current importer script.");
+    if(pl::hasImportHooks(recipe) && !doc.ImportRecipeTrusted(recipe)){ImGui::SameLine();if(ImGui::Button("Trust this recipe's Python hooks###import.parser.trust")){doc.TrustImportRecipe(recipe);Changed();}}
+}
 void ImportPanel::RenderFormat(const ImportItemResult* current) {
     if(widgets::Text("Encoding",&recipe.encoding,0,"Supported: UTF-8. Other encodings are rejected explicitly."))Changed();
-    if(RenderImportFormat(recipe))Changed();
+    RenderParser(current);
+    const bool builtin=!recipe.options.extra.contains("parser");
+    if(!builtin)ImGui::TextUnformatted("Delimiter, header and units settings belong to the built-in parser; the selected parser reads the file itself.");
+    else if(RenderImportFormat(recipe))Changed();
     if(current && current->plan) {
         const auto& p=*current->plan;ImGui::TextUnformatted("Detected in the viewed file:");
         for(auto key:{"delimiter","decimal","header","units"})if(auto it=p.parsedPreview.source.find(key);it!=p.parsedPreview.source.end()){ImGui::SameLine();ImGui::Text("%s: %s",key,it->second=="\t"?"Tab":it->second==" "?"Whitespace":it->second.c_str());}

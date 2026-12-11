@@ -98,8 +98,19 @@ nb::dict MoveImportTable(pl::Table& table) {
     d["columns"]=columns;d["source"]=table.source;return d;
 }
 pl::Table ImportTableFrom(const nb::dict& d) {
-    ImportKeys(d,{"columns","source"});
+    ImportKeys(d,{"columns","source","metadata"});
     pl::Table table;table.source=ImportField<pl::Parameters>(d,"source",{});
+    // Optional header values of a Python importer: [{name, value (number or text), units}] -> Variables.
+    if(d.contains("metadata"))for(auto item:nb::cast<nb::list>(d["metadata"])) {
+        auto m=nb::cast<nb::dict>(item);ImportKeys(m,{"name","value","units"});
+        pl::MetadataField field;field.name=nb::cast<std::string>(m["name"]);field.units=ImportField<std::string>(m,"units","");
+        field.status=pl::MetadataStatus::Extracted;field.definition="python importer";
+        if(m.contains("value")) {
+            if(nb::isinstance<nb::str>(m["value"]))field.value=nb::cast<std::string>(m["value"]);
+            else field.value=nb::cast<double>(m["value"]);
+        }
+        table.metadata.push_back(std::move(field));
+    }
     for(auto item:nb::cast<nb::list>(d["columns"])) {auto column=nb::cast<nb::dict>(item);table.names.push_back(nb::cast<std::string>(column["name"]));table.columns.push_back(ImportColumnFrom(column));}
     return table;
 }
@@ -246,6 +257,13 @@ pl::ImportHooks PythonImportHooks(const pl::ImportRecipe& recipe) {
     };
     hooks.naming=[r](const pl::Table& table,std::string name,const pl::ImportHookContext& c) {
         nb::gil_scoped_acquire gil;Runtime();return nb::cast<std::string>(RunImportHook(*r,pl::ImportStage::Naming,nb::make_tuple(ImportTable(table,0,c.tableOwner),name),c));
+    };
+    // Python importer: the same host job, deadline and cancel as the hooks; returns the typed dict shape of the hooks.
+    hooks.parse=[r](const pl::ImportHookContext& c) {
+        nb::gil_scoped_acquire gil;Runtime();
+        std::function<bool()> cancelled=c.work.cancelled?c.work.cancelled:[] {return false;};
+        auto value=nb::module_::import_("sst_plotlab.importing").attr("run_parser")(r->options.extra.at("parser.source"),c.path,r->options.extra,r->timeoutSeconds,cancelled);
+        return ImportTableFrom(nb::cast<nb::dict>(value));
     };
     return hooks;
 #else
