@@ -48,7 +48,7 @@ class Graphs(GraphCollection['Graph']):
 class Layers(GraphCollection['Layer']):
     def __init__(self, graph: Graph):
         ...
-    def new(self, name: str='Layer') -> Layer:
+    def new(self, name: str='Layer', axes: str='right_y') -> Layer:
         ...
 
 class Curves(GraphCollection['Curve']):
@@ -79,6 +79,8 @@ class Graph(GraphObject):
         ...
 
 class Layer(GraphObject):
+    def toggle_axis(self, side: str) -> None:
+        ...
     def add_columns(self, worksheet_id: int, column_ids: list[int], mappings=()) -> None:
         ...
 

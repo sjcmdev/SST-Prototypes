@@ -138,9 +138,14 @@ class Layers(GraphCollection["Layer"]):
         super().__init__(graph._project, 5, graph.id)
         self._graph = graph
 
-    def new(self, name: str = "Layer") -> Layer:
-        """Add Layer: right Y, linked X, like the graph toolbar."""
-        result = self._project.edit_plot(action="add_layer", objects=[self._graph], name=name)
+    def new(self, name: str = "Layer", axes: str = "right_y") -> Layer:
+        """Add a layer over the active one, like Graph > New Layer (Axes).
+
+        axes: right_y (linked X), top_x (linked Y), top_x_right_y, offset_left_y (linked X),
+        offset_right_y (linked X) or bottom_x_right_y; one undo step.
+        """
+        result = self._project.edit_plot(action="add_layer", objects=[self._graph], name=name,
+                                         kind="" if axes == "right_y" else axes)
         return Layer(self._project, result["object_id"])
 
 
@@ -227,6 +232,10 @@ class Graph(GraphObject):
 
 
 class Layer(GraphObject):
+    def toggle_axis(self, side: str) -> None:
+        """Show or hide the top or right axis of this layer (one undo step)."""
+        self._project.edit_plot(action="toggle_axis", objects=[self], kind=side)
+
     def add_columns(self, worksheet_id: int, column_ids: list[int], mappings=()) -> None:
         """Resolve designated column groups and add them atomically through Core Undo."""
         self._project._native.add_columns(self.id, worksheet_id, column_ids, mappings)

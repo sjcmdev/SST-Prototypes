@@ -902,7 +902,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
     add("OBJ-08_AddLayerAndPreserveSavedLayout",true,[f](ImGuiTestContext* ctx) {
         FocusGraph(ctx,*f);ctx->Yield(4);auto& doc=*f->session->document;ObjectCapture(ctx,"OBJ-08-before.png");const auto depth=doc.undo->GetUndoDepth();
-        ctx->ItemClick(Item(ctx,ICON_FA_LAYER_GROUP "##add-layer"));ctx->Yield(4);IM_CHECK_EQ(doc.project->children(f->graph).size(),2u);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        ctx->ItemClick(Item(ctx,"##add-layer"));ctx->Yield(4);IM_CHECK_EQ(doc.project->children(f->graph).size(),2u);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
         const auto added=pl::activeLayer(*doc.project,f->graph);const auto& overlay=std::get<pl::Layer>(doc.project->object(added).data);IM_CHECK(overlay.spec.right.has_value());IM_CHECK(!overlay.spec.x.visible && !overlay.spec.y.visible);IM_CHECK_NE(overlay.sharedX,0u);
         IM_CHECK(doc.undo->Undo());ctx->Yield(4);IM_CHECK_EQ(doc.project->children(f->graph).size(),1u);
         auto workspace=Application::Get().GetEditorLayer().GetWindows();Ref<EditorWindow> manager;
@@ -2664,6 +2664,30 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         f->session->plotEditors.at(layer).pending.push_back(arrow);ctx->Yield(4);IM_CHECK_EQ(shapes(),count+1);
         ctx->MenuClick("//##MainMenuBar/Edit/Undo");ctx->Yield(4);IM_CHECK_EQ(shapes(),count);
         ctx->MenuClick("//##MainMenuBar/Edit/Redo");ctx->Yield(4);IM_CHECK_EQ(shapes(),count+1);
+    });
+    add("OWN1211_60_ToolbarInsertAxes",true,[f](ImGuiTestContext* ctx) {
+        // Owner 12-11 #60: Origin New Layer (Axes) buttons on the 2D Graphs toolbar; each one adds one layer in one undo step.
+        auto& doc=*f->session->document;auto& p=*doc.project;FocusGraph(ctx,*f);ctx->Yield(3);
+        const auto base=pl::activeLayer(p,f->graph);const auto layers=p.children(f->graph).size();
+        struct Case{const char* id;bool top,right,left,bottom,linkX,linkY,offset;};
+        for(const Case c:{Case{"##add-layer-top-x",true,false,false,false,false,true,false},Case{"##add-layer-top-x-right-y",true,true,false,false,false,false,false},
+                          Case{"##add-layer-offset-left-y",false,false,true,false,true,false,true},Case{"##add-layer-offset-right-y",false,true,false,false,true,false,true},
+                          Case{"##add-layer-bottom-x-right-y",false,true,false,true,false,false,true}}) {
+            FocusGraph(ctx,*f);ctx->Yield(2);const auto depth=doc.undo->GetUndoDepth();
+            IM_CHECK_NE(Item(ctx,c.id),0u);ctx->ItemClick(Item(ctx,c.id));ctx->Yield(4);
+            IM_CHECK_EQ(p.children(f->graph).size(),layers+1);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+            const auto added=pl::activeLayer(p,f->graph);IM_CHECK_NE(added,base);const auto& l=std::get<pl::Layer>(p.object(added).data);
+            IM_CHECK_EQ(l.spec.top.has_value() && l.spec.top->visible,c.top);IM_CHECK_EQ(l.spec.right.has_value() && l.spec.right->visible,c.right);
+            IM_CHECK_EQ(l.spec.y.visible,c.left);IM_CHECK_EQ(l.spec.x.visible,c.bottom);
+            IM_CHECK_EQ(l.sharedX==base,c.linkX);IM_CHECK_EQ(l.sharedY==base,c.linkY);
+            const float offset=c.left?l.spec.y.positionOffsetPt:c.bottom?l.spec.x.positionOffsetPt:c.right?l.spec.right->positionOffsetPt:0.f;IM_CHECK_EQ(offset>0,c.offset);
+            IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK_EQ(p.children(f->graph).size(),layers);
+        }
+        const auto topBefore=std::get<pl::Layer>(p.object(base).data).spec.top;const auto depth=doc.undo->GetUndoDepth();
+        ctx->ItemClick(Item(ctx,"##toggle-top-axis"));ctx->Yield(3);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        const auto topAfter=std::get<pl::Layer>(p.object(base).data).spec.top;IM_CHECK(topAfter.has_value());
+        IM_CHECK_NE(topBefore.has_value() && topBefore->visible,topAfter->visible);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(std::get<pl::Layer>(p.object(base).data).spec.top==topBefore);
     });
     add("OWN1210_49_InsertGraphIntoGraph",true,[f](ImGuiTestContext* ctx) {
         // Owner 12-10 #49: Add Inset Graph (empty layer) and Merge Graph (copy of another graph as an inset) from the 2D Graphs toolbar.

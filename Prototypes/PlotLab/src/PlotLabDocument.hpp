@@ -198,7 +198,8 @@ namespace SST::Prototypes::PlotLab
         std::string NextName(std::size_t type, std::string_view prefix, pl::Id parent = 0) const;
         pl::Id AddGraph(pl::Id folder, pl::Id sheet, pl::Id x, pl::Id y, pl::Id error = 0);
         pl::Id AddSeries(pl::Id graph, pl::Id sheet, pl::Id x, pl::Id y, pl::Id error = 0);
-        pl::Id AddLayer(pl::Id graph, std::string name, const std::map<pl::Id,plot::PlotViewState>* views = nullptr);
+        pl::Id AddLayer(pl::Id graph, std::string name, const std::map<pl::Id,plot::PlotViewState>* views = nullptr, pl::LayerAxes axes = pl::LayerAxes::RightY);
+        void ToggleOppositeAxis(pl::Id layer, bool top); // Show/hide the top (or right) axis of a layer.
         void ArrangeLayers(pl::Id graph, unsigned columns, bool sharedX, bool sharedY);
         pl::Id PlotColumns(pl::Id sheet, const std::vector<pl::Id>& columns, plot::SeriesKind,
                            pl::Id graph = 0, pl::Id explicitX = 0, pl::Id error = 0,

@@ -94,6 +94,9 @@ for source in (
     "graphs[0].layers[0].legend.horizontal = True",
     "graphs[0].width_mm = 120; graphs[0].height_mm = 90",
     "graphs[0].layers.new('Overlay')",
+    "graphs[0].layers.new('Top', axes='top_x')",
+    "graphs[0].layers.new('Offset', axes='offset_left_y')",
+    "graphs[0].layers[0].toggle_axis('top')",
 ):
     edit_and_undo(source)
 

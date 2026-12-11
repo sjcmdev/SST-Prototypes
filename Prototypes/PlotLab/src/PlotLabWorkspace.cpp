@@ -83,7 +83,10 @@ namespace SST::Prototypes::PlotLab
             {"cut", "Cut", "Edit", "Ctrl+X"}, {"copy", "Copy", "Edit", "Ctrl+C"}, {"paste", "Paste", "Edit", "Ctrl+V"}, {"paste_special", "Paste Special...", "Column"}, {"clear", "Delete", "Edit", "Delete"},
             {"explorer", "Project Explorer", "View"}, {"folder_contents", "Folder Contents", "View"}, {"object_manager", "Object Manager", "View"}, {"plot_toolbar", "2D Graphs Toolbar", "View"}, {"tools_toolbar", "Tools", "View"},
             {"python_console", "Python Console", "View"}, {"python_script", "Python Script", "View"}, {"python_history", "History as Python", "View"},
-            {"add_layer", "Add Layer", "Graph"}, {"map", "Heatmap / 3D gallery...", "Plot"}, {"templates", "Graph templates / batch...", "Graph"},
+            {"add_layer", "Right-Y (linked X)", "Graph/New Layer (Axes)"}, {"add_layer_top_x", "Top-X (linked Y)", "Graph/New Layer (Axes)"},
+            {"add_layer_top_x_right_y", "Top-X Right-Y", "Graph/New Layer (Axes)"}, {"add_layer_offset_left_y", "Offset Left-Y (linked X)", "Graph/New Layer (Axes)"},
+            {"add_layer_offset_right_y", "Offset Right-Y (linked X)", "Graph/New Layer (Axes)"}, {"add_layer_bottom_x_right_y", "Bottom-X Right-Y", "Graph/New Layer (Axes)"},
+            {"toggle_top_axis", "Show/Hide Top Axis", "Graph"}, {"toggle_right_axis", "Show/Hide Right Axis", "Graph"}, {"map", "Heatmap / 3D gallery...", "Plot"}, {"templates", "Graph templates / batch...", "Graph"},
             {"map_settings", "Map / contour settings...", "Graph"}, {"delete_graph", "Delete Graph...", "Graph"},
             {"layers", "Layers / inset...", "Graph"}, {"add_inset", "Add Inset Graph", "Graph"}, {"merge_graph", "Merge Graph...", "Graph"}, {"uncertainty", "Series / errors...", "Graph"},
             {"reader", "Data Reader", "Graph", "Ctrl+Shift+D"}, {"reader_end", "Pointer / End Data Reader", "Graph", "Esc"}, {"add_range", "Region selector (X range)", "Graph"}, {"gadget_fit", "Fit", "Analysis/Gadgets"},
@@ -474,7 +477,7 @@ namespace SST::Prototypes::PlotLab
             state->importPanel.reset();state->importProject=state->document->project;
             if(state->document->importUi.open)state->importPanel=CreateRef<ImportPanel>(*state);
         }
-        sheetViews.clear(); activeSheets.clear(); renderedSheets.clear(); maskPreviews.clear(); graphFonts.clear();legendFonts.clear(); graphSources.clear();rangeGestures.clear();
+        sheetViews.clear(); activeSheets.clear(); renderedSheets.clear(); maskPreviews.clear(); graphFonts.clear();legendFonts.clear(); graphSources.clear();rangeGestures.clear();viewGestures.clear();
         availableColumns.clear(); plottedSeries.clear();
         nestedKeys.clear(); operationColumns.clear(); joinSheet = 0;
         pythonRun=previewJob=parameterJob=0;scriptId=0;scriptWindow=false;lastPreviewSource.clear();formulaCode={};scriptCode={};consoleCode={};
@@ -663,7 +666,7 @@ namespace SST::Prototypes::PlotLab
         if(action=="enter_subproject")return Exists(p,state->selected,0);
         if(action=="leave_subproject")return pl::enteredFolder(p)!=p.root();
         for(const auto& type:plot::PlotTypeCommands)if(action==type.action)return PlotTypeDisabledReason(type.kind)==nullptr;
-        if(action=="add_layer" || action=="add_inset" || action=="merge_graph")return Exists(p,state->selected,4) && !std::get<pl::Graph>(p.object(state->selected).data).layoutLocked;
+        if(action.starts_with("add_layer") || action.starts_with("toggle_") || action=="add_inset" || action=="merge_graph")return Exists(p,state->selected,4) && !std::get<pl::Graph>(p.object(state->selected).data).layoutLocked;
         if (action == "undo") return state->document->undo->GetUndoDepth() > 0;
         if (action == "redo") return state->document->undo->GetRedoDepth() > 0;
         if (action == "analysis" || action == "global_fit" || action == "extrapolate" || action == "multi_peak") return CurrentSheet()!=0 || (Exists(p,state->selected,4) && !p.children(pl::activeLayer(p,state->selected)).empty());
@@ -718,6 +721,25 @@ namespace SST::Prototypes::PlotLab
         }
         return nullptr;
     }
+    struct AxesButton { const char* action; const char* id; const char* sides; bool offset; const char* tooltip; };
+    constexpr AxesButton kAxesButtons[]{
+        {"add_layer","add-layer","R",false,"Add Right-Y Layer (linked X)"},
+        {"add_layer_top_x","add-layer-top-x","T",false,"Add Top-X Layer (linked Y)"},
+        {"add_layer_top_x_right_y","add-layer-top-x-right-y","TR",false,"Add Top-X Right-Y Layer (independent scales, linked dimension)"},
+        {"add_layer_offset_left_y","add-layer-offset-left-y","L",true,"Add Offset Left-Y Layer (linked X)"},
+        {"add_layer_offset_right_y","add-layer-offset-right-y","R",true,"Add Offset Right-Y Layer (linked X)"},
+        {"add_layer_bottom_x_right_y","add-layer-bottom-x-right-y","BR",true,"Add Bottom-X Right-Y Layer (independent scales, offset X)"},
+        {"toggle_top_axis","toggle-top-axis","T",false,"Show / Hide Top Axis of the active layer"},
+        {"toggle_right_axis","toggle-right-axis","R",false,"Show / Hide Right Axis of the active layer"},
+    };
+    static pl::LayerAxes LayerAxesForAction(std::string_view action) {
+        if(action=="add_layer_top_x")return pl::LayerAxes::TopX;
+        if(action=="add_layer_top_x_right_y")return pl::LayerAxes::TopXRightY;
+        if(action=="add_layer_offset_left_y")return pl::LayerAxes::OffsetLeftY;
+        if(action=="add_layer_offset_right_y")return pl::LayerAxes::OffsetRightY;
+        if(action=="add_layer_bottom_x_right_y")return pl::LayerAxes::BottomXRightY;
+        return pl::LayerAxes::RightY;
+    }
     // OWN-28: the Tools palette and the plot-type palette are slim overlay strips drawn on the graph (Origin style), not dock windows:
     // no title bar, no layout column. Every button still runs the same `plotlab.ui.*` command as the menu item and its shortcut.
     void WorkspacePanel::PlotTypeStrip(pl::Id owner,ImVec2 origin,ImVec2 size) {
@@ -741,10 +763,24 @@ namespace SST::Prototypes::PlotLab
                 });
             }
             ImGui::SameLine();ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);ImGui::SameLine();
-            const bool enabled=ActionEnabled("add_layer");ImGui::BeginDisabled(!enabled);
-            if(ImGui::Button(ICON_FA_LAYER_GROUP "##add-layer"))Attempt([&]{RunAction("add_layer");});
-            ImGui::EndDisabled();
-            if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s",enabled?"Add Layer (Right Y, linked X)":"Add Layer - activate an unlocked graph first.");
+            // OWN1211-60: Origin Graph > New Layer (Axes) and Show/Hide top/right axis. Glyph: grey = existing axes, accent = what the button adds.
+            const bool enabled=ActionEnabled("add_layer");
+            for(const auto& b:kAxesButtons) {
+                const bool toggle=b.action[0]=='t',on=enabled;ImGui::SameLine(0,2);ImGui::BeginDisabled(!on);
+                const float side=ImGui::GetFrameHeight();
+                if(ImGui::Button((std::string("##")+b.id).c_str(),{side,side}))Attempt([&]{RunAction(b.action);});
+                const auto min=ImGui::GetItemRectMin(),max=ImGui::GetItemRectMax();auto* draw=ImGui::GetWindowDrawList();
+                const ImU32 grey=ImGui::GetColorU32(ImGuiCol_TextDisabled),accent=ImGui::GetColorU32(on?ImGuiCol_PlotLinesHovered:ImGuiCol_TextDisabled);
+                const float pad=side*.26f,l=min.x+pad,r=max.x-pad,t=min.y+pad,bo=max.y-pad,gap=side*.12f;
+                draw->AddLine({l,bo},{r,bo},grey);draw->AddLine({l,t},{l,bo},grey); // parent layer: left Y + bottom X
+                const auto axis=[&](char s,bool offset){const float o=offset?gap:0;
+                    ImVec2 a,c,n;if(s=='L'){a={l-o,t};c={l-o,bo};n={-1,0};}else if(s=='R'){a={r+o,t};c={r+o,bo};n={1,0};}else if(s=='T'){a={l,t};c={r,t};n={0,-1};}else{a={l,bo+o};c={r,bo+o};n={0,1};}
+                    draw->AddLine(a,c,accent,2);for(float f:{.25f,.5f,.75f}){const ImVec2 q{a.x+(c.x-a.x)*f,a.y+(c.y-a.y)*f};draw->AddLine(q,{q.x+n.x*gap*.9f,q.y+n.y*gap*.9f},accent);}};
+                for(const char* s=b.sides;*s;++s)axis(*s,b.offset);
+                if(toggle){const ImVec2 c{(l+r)/2,(t+bo)/2};draw->AddLine({c.x-gap,c.y},{c.x+gap,c.y},accent);}
+                ImGui::EndDisabled();
+                if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s",on?b.tooltip:"New Layer (Axes) - activate an unlocked graph first.");
+            }
             // OWN1210-49: insert a graph into a graph (Origin Add Inset Graph / Merge Graph).
             ImGui::SameLine();ImGui::BeginDisabled(!enabled);
             if(ImGui::Button(ICON_FA_WINDOW_RESTORE "##add-inset"))Attempt([&]{RunAction("add_inset");});
@@ -1012,7 +1048,8 @@ namespace SST::Prototypes::PlotLab
         else if(action=="tools_toolbar")toolsToolbarOpen=!toolsToolbarOpen;
         else if(action=="add_range") {const auto layer=pl::activeLayer(p,graph);AddRange(layer,false);}
         else if(action=="gadget_fit") {const auto layer=pl::activeLayer(p,graph);AddGadget(layer);}
-        else if(action=="add_layer")doc.AddLayer(graph,doc.NextName(5,"Layer",graph),&state->views);
+        else if(action.starts_with("add_layer"))doc.AddLayer(graph,doc.NextName(5,"Layer",graph),&state->views,LayerAxesForAction(action));
+        else if(action=="toggle_top_axis" || action=="toggle_right_axis")doc.ToggleOppositeAxis(pl::activeLayer(p,graph),action=="toggle_top_axis");
         else if(action=="add_inset") {pl::Layer inset;inset.active=true;inset.frame=InsetFrame(p,graph);inset.spec.autoFit=plot::AutoFit::Once;doc.Execute(pl::createLayer(p,graph,doc.NextName(5,"Inset",graph),std::move(inset)));}
         else if(action=="merge_graph")mergePopupGraph=graph;
         else if(action=="copy_page") { OpenGraphExport(WorkspaceExportSource(state,graph),true); }

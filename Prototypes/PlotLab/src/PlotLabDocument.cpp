@@ -645,14 +645,30 @@ namespace SST::Prototypes::PlotLab
         Execute(project->change("Add series", {{id, layer, project->object(y).name, 0, p}}));
         return id;
     }
-    pl::Id Document::AddLayer(pl::Id graph,std::string name,const std::map<pl::Id,plot::PlotViewState>* views) {
+    static const char* LayerAxesName(pl::LayerAxes axes) {
+        static constexpr const char* names[]{"right_y","top_x","top_x_right_y","offset_left_y","offset_right_y","bottom_x_right_y"};
+        return names[static_cast<int>(axes)];
+    }
+    static pl::LayerAxes ParseLayerAxes(std::string_view name) {
+        for(int i=0;i<6;++i)if(name==LayerAxesName(static_cast<pl::LayerAxes>(i)))return static_cast<pl::LayerAxes>(i);
+        throw std::invalid_argument("plot.layer.axes: expected right_y, top_x, top_x_right_y, offset_left_y, offset_right_y or bottom_x_right_y");
+    }
+    pl::Id Document::AddLayer(pl::Id graph,std::string name,const std::map<pl::Id,plot::PlotViewState>* views,pl::LayerAxes axes) {
         const auto before=project->children(graph);
-        Execute(pl::createOverlayLayer(*project,graph,name,views?views:&graphViews));
+        Execute(pl::createOverlayLayer(*project,graph,name,views?views:&graphViews,axes));
         for(auto id:project->children(graph))if(std::find(before.begin(),before.end(),id)==before.end()) {
-            RecordPython("project.by_id("+std::to_string(graph)+").layers.new("+PythonString(name)+")");
+            RecordPython("project.by_id("+std::to_string(graph)+").layers.new("+PythonString(name)+(axes==pl::LayerAxes::RightY?std::string():std::string(", axes='")+LayerAxesName(axes)+"'")+")");
             return id;
         }
         throw std::logic_error("Add layer did not create a layer");
+    }
+    void Document::ToggleOppositeAxis(pl::Id layer,bool top) {
+        auto object=project->object(layer);auto& spec=std::get<pl::Layer>(object.data).spec;auto& axis=top?spec.top:spec.right;
+        if(axis)axis->visible=!axis->visible;
+        else {axis=top?spec.x:spec.y;axis->visible=true;axis->grid=axis->minorGrid=false;axis->labelsVisible=false;axis->title.show=false;}
+        spec.customAxes=true;
+        Execute(project->change(top?"Toggle top axis":"Toggle right axis",{std::move(object)}));
+        RecordPython("project.by_id("+std::to_string(layer)+").toggle_axis("+(top?"'top'":"'right'")+")");
     }
     void Document::ArrangeLayers(pl::Id graph,unsigned columns,bool sharedX,bool sharedY) {
         Execute(pl::arrangeLayers(*project,graph,columns,sharedX,sharedY));
@@ -1073,7 +1089,10 @@ NB_MODULE(_sst_plotlab, module)
             const auto& first=doc.project->object(ids.front());
             if(action=="add_layer") {
                 if(ids.size()!=1 || !std::holds_alternative<pl::Graph>(first.data))throw std::invalid_argument("plot.target: add_layer requires one graph");
-                created=doc.AddLayer(first.id,name.empty()?doc.NextName(5,"Layer",first.id):name);
+                created=doc.AddLayer(first.id,name.empty()?doc.NextName(5,"Layer",first.id):name,nullptr,kind.empty()?pl::LayerAxes::RightY:ParseLayerAxes(kind));
+            } else if(action=="toggle_axis") {
+                if(ids.size()!=1 || !std::holds_alternative<pl::Layer>(first.data) || (kind!="top" && kind!="right"))throw std::invalid_argument("plot.target: toggle_axis requires one layer and side 'top' or 'right'");
+                doc.ToggleOppositeAxis(first.id,kind=="top");
             } else if(action=="visibility") {
                 std::vector<pl::Id> curves;std::function<void(pl::Id)> collect=[&](pl::Id id) {
                     const auto& object=doc.project->object(id);
@@ -1103,7 +1122,7 @@ NB_MODULE(_sst_plotlab, module)
                 } else if(action=="group") {edit.kind=plot::PlotEditKind::Group;edit.text=group.is_none()?"":nb::cast<std::string>(group);}
                 else if(action=="remove")edit.kind=plot::PlotEditKind::Remove;
                 else if(action=="rename"){edit.kind=plot::PlotEditKind::Rename;edit.text=name;}
-                else throw std::invalid_argument("plot.action: expected visibility, move, kind, group, remove, rename or add_layer");
+                else throw std::invalid_argument("plot.action: expected visibility, move, kind, group, remove, rename, add_layer or toggle_axis");
                 doc.EditPlot(layer,edit);
             }
             nb::dict result;result["ok"]=true;result["object_id"]=created;return result;
