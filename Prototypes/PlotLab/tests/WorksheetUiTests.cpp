@@ -527,10 +527,10 @@ TEST_F(WorksheetUi, SelectionPaintsAccentCellsAndActiveOutlineAtUiScale) {
             for (const auto& v : window->DrawList->VtxBuffer) if (v.col == color && table->OuterRect.Contains(v.pos)) ++found;
         return found;
     };
-    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.941f,.541f,.141f,.13f})), 16u);
+    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.941f,.541f,.141f,.12f})), 16u);
     WorkspaceTestAccess::SelectCell(panel, sheet, columns[1], rows[1]);
     WorkspaceTestAccess::SelectCell(panel, sheet, columns[2], rows[3], true); Frame();
-    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.941f,.541f,.141f,.13f})), 16u);
+    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.941f,.541f,.141f,.12f})), 16u);
     EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.941f,.541f,.141f,1})), 0u);
     EXPECT_EQ(WorkspaceTestAccess::View(panel, sheet).columns.size(), 2u);
     EXPECT_EQ(doc->project->selection().rows.size(), 3u);

@@ -57,6 +57,7 @@ struct WorkspaceTestAccess {
     static const auto& ContentsRows(const WorkspacePanel& panel) {return panel.contentsRows;}
     static void Columns(WorkspacePanel& panel,pl::Id sheet,const std::vector<pl::Id>& columns) {panel.sheetViews[sheet].columns={columns.begin(),columns.end()};panel.state->document->project->selectColumns(columns);}
     static void PasteSpecial(WorkspacePanel& panel){panel.BeginPasteSpecial();}
+    static const auto& View(WorkspacePanel& panel,pl::Id sheet){return panel.sheetViews[sheet];}
     static void Copy(WorkspacePanel& panel,pl::Id sheet){panel.CopySelection(sheet);}
     static const auto& PasteError(const WorkspacePanel& panel){return panel.pasteError;}
     static const auto& PasteRequest(const WorkspacePanel& panel){return panel.columnPaste;}
@@ -1967,7 +1968,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto& sheetObject=std::get<pl::Worksheet>(p.object(f->sheet).data);
         if(std::find(sheetObject.hiddenHeaders.begin(),sheetObject.hiddenHeaders.end(),std::string("Long Name"))==sheetObject.hiddenHeaders.end()) {
             const auto header=ctx->ItemInfo(("**/Long Name/0/"+std::to_string(f->columns[1])+"/##plot-selection").c_str(),ImGuiTestOpFlags_NoError);
-            IM_CHECK(header.ID!=0);IM_CHECK_LT(header.RectFull.Max.y,info.RectFull.Min.y);IM_CHECK_LT(std::abs(header.RectFull.Max.x-info.RectFull.Max.x),1.f);
+            IM_CHECK(header.ID!=0);IM_CHECK_LT(header.RectFull.Max.y,info.RectFull.Min.y);IM_CHECK_LT(std::abs(header.RectFull.Min.x-info.RectFull.Min.x),1.f);IM_CHECK_GE(header.RectFull.Max.x,info.RectFull.Max.x);  // OWN1211_62: the first label row also covers the corner square
             ctx->MouseMoveToPos(header.RectFull.GetCenter());ctx->Yield(2);IM_CHECK_EQ(ImGui::GetMouseCursor(),ImGuiMouseCursor_ResizeAll);
         }
         const auto layer=pl::activeLayer(p,f->graph);const auto before=p.children(layer).size();const auto& editor=f->session->plotEditors[layer];IM_CHECK(editor.surface.has_value());
@@ -1975,6 +1976,77 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->MouseMove(edge);ctx->MouseDown();ctx->MouseMoveToPos(target);ctx->Yield(3);IM_CHECK(ImGui::GetDragDropPayload()!=nullptr);ctx->MouseUp();ctx->Yield(5);
         IM_CHECK_EQ(p.children(layer).size(),before+1);
         ObjectCapture(ctx,"OWN1210-53-column-edge.png");
+    });
+    // Owner 12-11 remark 62: column selection looks like OriginPro 2024b (solid header, bold active label, 12 % body tint,
+    // 2 px outline per contiguous block, corner square = drag handle, mini toolbar after a multi-column selection).
+    add("OWN1211_62_ColumnSelectionLook",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        for(int i=0;i<2;++i){const auto extra=doc.AddColumn(f->sheet);doc.SetValues(extra,std::vector<double>{1,2,3,4});f->columns.push_back(extra);}
+        FocusSheet(ctx,*f);ctx->Yield(4);
+        auto* table=WorksheetTable();IM_CHECK(table!=nullptr);
+        const auto& view=WorkspaceTestAccess::View(*f->panel,f->sheet);
+        const float y=table->OuterRect.Min.y+ImGui::GetTextLineHeight()*.5f+3;
+        const auto header=[&](int c,ImGuiKeyChord mod=0) {
+            if(mod)ctx->KeyDown(mod);
+            ctx->MouseMoveToPos({(table->Columns[c+1].MinX+table->Columns[c+1].MaxX)*.5f,y});ctx->MouseClick();
+            if(mod)ctx->KeyUp(mod);
+            ctx->MouseMoveToPos({table->Columns[0].MinX+4,table->InnerClipRect.Max.y-4});ctx->Yield(3);  // park the mouse on the row numbers
+        };
+        const auto same=[](float a,float b){return std::abs(a-b)<1.5f;};
+        const auto toolbar=[&]{return UiWindow(("##column-toolbar-"+std::to_string(f->sheet)).c_str());};
+        // Single selection: one outline over the column, corner square at its top right, no mini toolbar.
+        header(1);
+        IM_CHECK_EQ(view.columns.size(),1u);IM_CHECK_EQ(view.column,f->columns[1]);IM_CHECK_EQ(view.outlines.size(),1u);
+        IM_CHECK(same(view.outlines[0].x,table->Columns[2].MinX));IM_CHECK(same(view.outlines[0].z,table->Columns[2].MaxX));
+        IM_CHECK_GT(view.outlines[0].w,view.outlines[0].y);IM_CHECK_GT(view.outlines[0].y,table->OuterRect.Min.y);
+        IM_CHECK(same((view.corner.x+view.corner.z)*.5f,view.outlines[0].z));IM_CHECK(same((view.corner.y+view.corner.w)*.5f,view.outlines[0].y));
+        IM_CHECK(toolbar()==nullptr);
+        auto& sheetObject=std::get<pl::Worksheet>(p.object(f->sheet).data);
+        if(std::find(sheetObject.hiddenHeaders.begin(),sheetObject.hiddenHeaders.end(),std::string("Long Name"))==sheetObject.hiddenHeaders.end()) {
+            const auto handle=ctx->ItemInfo(("**/Long Name/0/"+std::to_string(f->columns[1])+"/##plot-selection").c_str(),ImGuiTestOpFlags_NoError);
+            IM_CHECK(handle.ID!=0);
+            IM_CHECK(handle.RectFull.Contains(ImVec2{view.corner.x+1,(view.corner.y+view.corner.w)*.5f}));  // the corner square drags the selection
+        }
+        ObjectCapture(ctx,"OWN1211-62-column-selection.png");
+        {ImGuiCaptureImageBuf captured;ctx->CaptureReset();
+         ctx->CaptureArgs->InCaptureRect=ImRect(table->OuterRect.Min,ImMin(table->OuterRect.Max,ImVec2(table->OuterRect.Min.x+440,table->OuterRect.Min.y+305)));
+         ctx->CaptureArgs->InOutputImageBuf=&captured;IM_CHECK(ctx->CaptureScreenshot());ctx->CaptureArgs->InOutputImageBuf=nullptr;
+         IM_CHECK(captured.SaveFile("OWN1211-62-ours-B.png"));}
+        // Ctrl adds a non-contiguous column: two outlines, the last clicked column is active (bold), the mini toolbar appears.
+        header(3,ImGuiMod_Ctrl);
+        IM_CHECK_EQ(view.columns.size(),2u);IM_CHECK_EQ(view.column,f->columns[3]);IM_CHECK_EQ(view.outlines.size(),2u);
+        IM_CHECK(same(view.corner.z-view.corner.x,view.corner.w-view.corner.y));IM_CHECK(same((view.corner.x+view.corner.z)*.5f,table->Columns[4].MaxX));
+        auto* bar=toolbar();IM_CHECK(bar!=nullptr);
+        IM_CHECK((bar->Flags&ImGuiWindowFlags_NoMouseInputs)!=0);  // faded and click-through while the mouse is elsewhere
+        // Shift range: one outline over A..C.
+        header(0);header(2,ImGuiMod_Shift);
+        IM_CHECK_EQ(view.columns.size(),3u);IM_CHECK_EQ(view.column,f->columns[2]);IM_CHECK_EQ(view.outlines.size(),1u);
+        IM_CHECK(same(view.outlines[0].x,table->Columns[1].MinX));IM_CHECK(same(view.outlines[0].z,table->Columns[3].MaxX));
+        {ImGuiCaptureImageBuf captured;ctx->CaptureReset();
+         ctx->CaptureArgs->InCaptureRect=ImRect(table->OuterRect.Min,ImMin(table->OuterRect.Max,ImVec2(table->OuterRect.Min.x+440,table->OuterRect.Min.y+305)));
+         ctx->CaptureArgs->InOutputImageBuf=&captured;IM_CHECK(ctx->CaptureScreenshot());ctx->CaptureArgs->InOutputImageBuf=nullptr;
+         IM_CHECK(captured.SaveFile("OWN1211-62-ours-ABC.png"));}
+        // Mini toolbar buttons run the column actions.
+        const auto ref=std::string("//##column-toolbar-")+std::to_string(f->sheet)+"/";
+        const auto click=[&](const char* label) {
+            auto* window=toolbar();IM_CHECK_RETV(window!=nullptr,false);
+            ctx->MouseMoveToPos(window->Rect().GetCenter());ctx->Yield(3);IM_CHECK_RETV((toolbar()->Flags&ImGuiWindowFlags_NoMouseInputs)==0,false);  // NoInputs also holds NoNav, which the bar always sets
+            ctx->ItemClick((ref+label).c_str());ctx->Yield(3);return true;
+        };
+        ImGui::SetClipboardText("");
+        IM_CHECK(click(ICON_FA_COPY "##copy"));IM_CHECK(std::string_view(ImGui::GetClipboardText()).find('3')!=std::string_view::npos);
+        IM_CHECK(click(ICON_FA_MAGNIFYING_GLASS "##find"));IM_CHECK_EQ(std::get<4>(WorkspaceTestAccess::Effects(*f->panel)),f->sheet);
+        WorkspaceTestAccess::ClearDialogs(*f->panel);ctx->Yield(3);
+        const auto graphs=f->session->graphs.size();
+        IM_CHECK(click(ICON_FA_CHART_LINE "##plot"));IM_CHECK_GT(f->session->graphs.size(),graphs);
+        FocusSheet(ctx,*f);WorkspaceTestAccess::Columns(*f->panel,f->sheet,{f->columns[0],f->columns[1],f->columns[2]});ctx->Yield(4);table=WorksheetTable();IM_CHECK(table!=nullptr);
+        IM_CHECK(click(ICON_FA_ARROWS_LEFT_RIGHT "##move"));ctx->ItemClick("//$FOCUSED/Move to Last");ctx->Yield(3);
+        IM_CHECK_EQ(p.children(f->sheet).front(),f->columns[3]);
+        WorkspaceTestAccess::Columns(*f->panel,f->sheet,{f->columns[0],f->columns[1]});ctx->Yield(4);
+        IM_CHECK(click(ICON_FA_TRASH "##delete"));IM_CHECK_EQ(std::get<3>(WorkspaceTestAccess::Effects(*f->panel)),f->columns[0]);  // the delete confirmation is armed
+        WorkspaceTestAccess::ClearDialogs(*f->panel);ctx->Yield(3);
+        IM_CHECK(click(ICON_FA_EYE_SLASH "##hide"));
+        IM_CHECK(std::get<pl::Column>(p.object(f->columns[0]).data).hidden);IM_CHECK(std::get<pl::Column>(p.object(f->columns[1]).data).hidden);
     });
     // Owner 12-10 remark 28: the legend toolbar "Horizontal" toggle sticks, also with a Quick Fit range on the graph (owner's state).
     add("OWN1210_28_LegendHorizontalSticks",true,[f](ImGuiTestContext* ctx) {
