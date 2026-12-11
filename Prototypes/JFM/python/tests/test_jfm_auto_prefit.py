@@ -102,6 +102,37 @@ def test_residual_window_size_respects_configured_bounds() -> None:
     assert window_size(200, narrow) % 2 == 1
 
 
+def test_bridge_residual_options_reach_run_auto(monkeypatch) -> None:
+    # The C++ bridge sends the JFM Numeric residual window as options["residual"];
+    # a non-default fraction must reach ResidualOptions and change the window size.
+    from types import SimpleNamespace
+
+    from jfm_prefit import cpp_adapter
+
+    seen = {}
+
+    def fake_run_auto_prefit(sample, options):
+        seen["options"] = options
+        return SimpleNamespace(selected=None, warnings=())
+
+    monkeypatch.setattr(cpp_adapter, "run_auto_prefit", fake_run_auto_prefit)
+    voltage = np.linspace(0.02, 0.85, 84)
+    current = evaluate_current(
+        voltage, 300.0, "SD-RsRsh", {"I0": 1e-10, "A": 1.5, "Rs": 10.0, "Rsh": 1e5}
+    )
+    cpp_adapter.auto_prefit_characteristic_native(
+        voltage,
+        current,
+        300.0,
+        "A",
+        {"residual": {"local_window_fraction": 0.5, "local_window_min": 3, "local_window_max": 7}},
+    )
+    residual = seen["options"].residual
+    assert residual.local_window_fraction == 0.5
+    assert window_size(84, residual) == 7
+    assert window_size(84, ResidualOptions()) == 5
+
+
 def test_local_expansion_points_bounds_range_growth() -> None:
     sample = _dark_sample()
     options = AutoPrefitOptions(adaptive_range=AdaptiveRangeOptions(local_expansion_points=2))

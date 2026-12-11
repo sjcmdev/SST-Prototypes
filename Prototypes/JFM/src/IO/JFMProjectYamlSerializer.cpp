@@ -413,7 +413,6 @@ namespace SST::Prototypes::JFM
 
     YAML::Node refreshSettingsNode(const JFMFitMonteCarloSettings& settings) {
         YAML::Node node(YAML::NodeType::Map);
-        node["autoCalibrateGpuSimplexIterations"]=settings.autoCalibrateGpuSimplexIterations;
         node["fitMaxIterations"]=settings.fitMaxIterations;
         node["fitMethod"]=settings.fitMethod; node["recoveryStrategy"]=settings.recoveryStrategy;
         node["fitReducedChiSquaredTolerance"]=settings.fitReducedChiSquaredTolerance;
@@ -428,8 +427,6 @@ namespace SST::Prototypes::JFM
         node["savedSampleLimit"]=settings.savedSampleLimit;
         node["saveSamples"]=settings.saveSamples;
         node["sigmaAbsolute"]=settings.sigmaAbsolute;
-        node["simplexCalibrationExtraIterations"]=settings.simplexCalibrationExtraIterations;
-        node["simplexCalibrationRuns"]=settings.simplexCalibrationRuns;
         node["useCpuWithGpu"]=settings.useCpuWithGpu;
         for (const auto& [name,bound]:settings.parameters) { node["parameters"][name]["minimum"]=bound.minimum; node["parameters"][name]["maximum"]=bound.maximum; node["parameters"][name]["free"]=bound.monteCarloFree; }
         return node;
@@ -437,7 +434,6 @@ namespace SST::Prototypes::JFM
     std::optional<JFMFitMonteCarloSettings> readRefreshSettings(const YAML::Node& node) {
         if (!node || !node.IsMap()) return std::nullopt;
         JFMFitMonteCarloSettings settings;
-        settings.autoCalibrateGpuSimplexIterations=readOr<bool>(node,"autoCalibrateGpuSimplexIterations",settings.autoCalibrateGpuSimplexIterations);
         settings.fitMaxIterations=readOr<int>(node,"fitMaxIterations",settings.fitMaxIterations);
         settings.fitMethod=readOr<std::string>(node,"fitMethod",settings.fitMethod);
         settings.recoveryStrategy=readOr<std::string>(node,"recoveryStrategy",settings.recoveryStrategy);
@@ -453,8 +449,6 @@ namespace SST::Prototypes::JFM
         settings.savedSampleLimit=readOr<int>(node,"savedSampleLimit",settings.savedSampleLimit);
         settings.saveSamples=readOr<bool>(node,"saveSamples",settings.saveSamples);
         settings.sigmaAbsolute=readOr<double>(node,"sigmaAbsolute",settings.sigmaAbsolute);
-        settings.simplexCalibrationExtraIterations=readOr<int>(node,"simplexCalibrationExtraIterations",settings.simplexCalibrationExtraIterations);
-        settings.simplexCalibrationRuns=readOr<int>(node,"simplexCalibrationRuns",settings.simplexCalibrationRuns);
         settings.useCpuWithGpu=readOr<bool>(node,"useCpuWithGpu",settings.useCpuWithGpu);
         if (node["parameters"]) for (const auto& pair:node["parameters"]) { const auto b=pair.second; settings.parameters[pair.first.as<std::string>()]={b["minimum"].as<double>(),b["maximum"].as<double>(),b["free"].as<bool>()}; }
         return settings;

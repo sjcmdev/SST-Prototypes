@@ -27,9 +27,6 @@ fit_monte_carlo:
   fit_reduced_chi2_tolerance: 1
   mc_samples: 3000
   mc_max_iterations: 50
-  auto_calibrate_gpu_simplex_iterations: true
-  simplex_calibration_runs: 100
-  simplex_calibration_extra_iterations: 50
   mc_noise_percent: 0.5
   mc_start_perturbation_percent: 3
   mc_seed: 3190758099

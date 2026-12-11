@@ -255,7 +255,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(ui.drt.status==DrtStatus::Ok);IM_CHECK(ui.drt.lambdaAuto);IM_CHECK_EQ(ui.drt.peaks.size(),2u);   // the peak count is the number of time constants
         IM_CHECK_LT(std::abs(ui.drt.peaks[0].tau_s/.01-1),.2);IM_CHECK_LT(std::abs(ui.drt.peaks[1].tau_s/.75-1),.2);
         Capture(ctx,"CAP-IS2-drt-auto-lambda");
-        const double autoLambda=ui.drt.lambda;ui.drtAuto=false;ui.drtLogLambda=-5.f;ctx->Yield(3);   // slider takes over from GCV
+        const double autoLambda=ui.drt.lambda;{auto& is=state->Document().project.panelDefaults.is;is.drtAuto=false;is.drtLogLambda=-5.f;}ctx->Yield(3);   // slider takes over from GCV
         IM_CHECK(!ui.drt.lambdaAuto);
         ctx->ItemInputValue("**/###Regularisation log10(lambda)",-1.f);ctx->Yield(3);
         IM_CHECK(!ui.drt.lambdaAuto);IM_CHECK_LT(std::abs(ui.drt.lambda/.1-1),1e-6);IM_CHECK(ui.drt.lambda>autoLambda);   // live: more smoothing
@@ -267,7 +267,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto isPanel=setupIS(ctx,m,&start);if(!isPanel)return;
         auto& ui=isPanel->ISAutoForTesting();ctx->Yield(4);
         IM_CHECK(ui.kk.status==LinKKStatus::Ok);
-        ui.fitMethod=1;ui.multistart=4;ui.useKkSigma=true;ctx->Yield(2);   // Levenberg-Marquardt, DRT starts, sigma from Lin-KK
+        {auto& is=state->Document().project.panelDefaults.is;is.fitMethod=1;is.multistart=4;is.useKkSigma=true;}ctx->Yield(2);   // Levenberg-Marquardt, DRT starts, sigma from Lin-KK
         ctx->ItemClick("**/Fit IS draft");
         for(int i=0;i<600 && !(state->analysisDraft && !state->analysisDraft->analyses.empty() && state->analysisDraft->analyses.back().contains("score"));++i)ctx->Yield(2);
         IM_CHECK(state->analysisDraft && !state->analysisDraft->analyses.empty());if(!(state->analysisDraft && !state->analysisDraft->analyses.empty()))return;

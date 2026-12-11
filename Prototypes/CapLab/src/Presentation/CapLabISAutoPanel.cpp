@@ -43,6 +43,7 @@ void DrawAutoPlot(const char *id, const char *xLabel, const char *yLabel, bool l
 
 void CapLabPrototypePanel::RenderISAuto(const AnalysisMeasurementData &m) {
     auto &ui = isAuto;
+    auto &isDefaults = state->Document().project.panelDefaults.is;   // analysis values, saved per project
     const auto project = state->workspace.active;
     const auto revision = state->Document().revision;
     if (ui.measurement != circuitMeasurement || ui.project != project || ui.revision != revision) {
@@ -61,18 +62,18 @@ void CapLabPrototypePanel::RenderISAuto(const AnalysisMeasurementData &m) {
     const float dataLow = static_cast<float>(std::log10(*lo)), dataHigh = static_cast<float>(std::log10(*hi));
     sst::ui::widgets::SliderFloat("Lin-KK low frequency [log10 Hz]", &ui.lgLow, dataLow, dataHigh, "%.2f");
     sst::ui::widgets::SliderFloat("Lin-KK high frequency [log10 Hz]", &ui.lgHigh, dataLow, dataHigh, "%.2f");
-    sst::ui::widgets::SliderFloat("Pass band, residual RMS [%]", &ui.bandPercent, .1f, 10.f, "%.2f");
-    sst::ui::widgets::SliderFloat("mu threshold c (paper 0.85, provisional)", &ui.muThreshold, .5f, .99f, "%.2f");
-    sst::ui::widgets::Checkbox("Series inductance L", &ui.inductance);
-    sst::ui::widgets::Checkbox("Series capacitance C", &ui.capacitance);
-    const std::string key = std::to_string(ui.lgLow) + "|" + std::to_string(ui.lgHigh) + "|" + std::to_string(ui.bandPercent) + "|" +
-        std::to_string(ui.muThreshold) + "|" + std::to_string(ui.inductance) + std::to_string(ui.capacitance) + "|" + std::to_string(ui.measurement) + "|" + std::to_string(ui.revision);
+    sst::ui::widgets::SliderFloat("Pass band, residual RMS [%]", &isDefaults.bandPercent, .1f, 10.f, "%.2f");
+    sst::ui::widgets::SliderFloat("mu threshold c (paper 0.85, provisional)", &isDefaults.muThreshold, .5f, .99f, "%.2f");
+    sst::ui::widgets::Checkbox("Series inductance L", &isDefaults.inductance);
+    sst::ui::widgets::Checkbox("Series capacitance C", &isDefaults.capacitance);
+    const std::string key = std::to_string(ui.lgLow) + "|" + std::to_string(ui.lgHigh) + "|" + std::to_string(isDefaults.bandPercent) + "|" +
+        std::to_string(isDefaults.muThreshold) + "|" + std::to_string(isDefaults.inductance) + std::to_string(isDefaults.capacitance) + "|" + std::to_string(ui.measurement) + "|" + std::to_string(ui.revision);
     if (key != ui.key) {
         ui.key = key;
         ui.range = ISSpectrumInRange(ui.full, std::pow(10., ui.lgLow) * (1 - 1e-6), std::pow(10., ui.lgHigh) * (1 + 1e-6));  // float slider endpoints
         LinKKOptions options;
-        options.muThreshold = ui.muThreshold; options.passBand = ui.bandPercent / 100.;
-        options.fitInductance = ui.inductance; options.fitCapacitance = ui.capacitance;
+        options.muThreshold = isDefaults.muThreshold; options.passBand = isDefaults.bandPercent / 100.;
+        options.fitInductance = isDefaults.inductance; options.fitCapacitance = isDefaults.capacitance;
         ui.kk = LinKK(ui.range.frequency_Hz, ui.range.z, options);
     }
     const auto &kk = ui.kk;
@@ -91,22 +92,22 @@ void CapLabPrototypePanel::RenderISAuto(const AnalysisMeasurementData &m) {
     }
     for (auto &l : lines) { l.kind = SeriesKind::LineScatter; l.marker = Marker::Circle; }
     ImGui::PushID("KK plot");
-    DrawAutoPlot("##KKResiduals", "Frequency [Hz]", "(Z - Z_KK) / |Z| [%]", true, false, lines, {-ui.bandPercent, 0., ui.bandPercent}, ui.kkView, 220.f);
+    DrawAutoPlot("##KKResiduals", "Frequency [Hz]", "(Z - Z_KK) / |Z| [%]", true, false, lines, {-isDefaults.bandPercent, 0., isDefaults.bandPercent}, ui.kkView, 220.f);
         ImGui::PopID();
     ImGui::Spacing(); ImGui::SeparatorText("Distribution of relaxation times (DRT)");
-    sst::ui::widgets::Combo("DRT data", &ui.drtData, "Re and Im (combined)\0Real part only\0");
-    sst::ui::widgets::Combo("DRT penalty", &ui.drtOrder, "1st derivative of gamma\0002nd derivative of gamma\0");
-    sst::ui::widgets::Checkbox("Automatic regularisation (GCV)", &ui.drtAuto);
-    ImGui::BeginDisabled(ui.drtAuto);
-    sst::ui::widgets::SliderFloat("Regularisation log10(lambda)", &ui.drtLogLambda, -9.f, 1.f, "%.2f");
+    sst::ui::widgets::Combo("DRT data", &isDefaults.drtData, "Re and Im (combined)\0Real part only\0");
+    sst::ui::widgets::Combo("DRT penalty", &isDefaults.drtOrder, "1st derivative of gamma\0002nd derivative of gamma\0");
+    sst::ui::widgets::Checkbox("Automatic regularisation (GCV)", &isDefaults.drtAuto);
+    ImGui::BeginDisabled(isDefaults.drtAuto);
+    sst::ui::widgets::SliderFloat("Regularisation log10(lambda)", &isDefaults.drtLogLambda, -9.f, 1.f, "%.2f");
     ImGui::EndDisabled();
-    const std::string drtKey = key + "|" + std::to_string(ui.drtData) + std::to_string(ui.drtOrder) + std::to_string(ui.drtAuto) + "|" + std::to_string(ui.drtLogLambda);
+    const std::string drtKey = key + "|" + std::to_string(isDefaults.drtData) + std::to_string(isDefaults.drtOrder) + std::to_string(isDefaults.drtAuto) + "|" + std::to_string(isDefaults.drtLogLambda);
     if (drtKey != ui.drtKey) {
         ui.drtKey = drtKey;
         DrtOptions options;
-        options.data = ui.drtData ? DrtData::Real : DrtData::Combined;
-        options.derivativeOrder = ui.drtOrder + 1;
-        options.lambda = ui.drtAuto ? 0. : std::pow(10., ui.drtLogLambda);
+        options.data = isDefaults.drtData ? DrtData::Real : DrtData::Combined;
+        options.derivativeOrder = isDefaults.drtOrder + 1;
+        options.lambda = isDefaults.drtAuto ? 0. : std::pow(10., isDefaults.drtLogLambda);
         ui.drt = ComputeDrt(ui.range.frequency_Hz, ui.range.z, options);
     }
     const auto &drt = ui.drt;
@@ -130,11 +131,12 @@ void CapLabPrototypePanel::RenderISAuto(const AnalysisMeasurementData &m) {
 
 void CapLabPrototypePanel::RenderISShortlist(const AnalysisMeasurementData &m) {
     auto &ui = isAuto;
+    auto &isDefaults = state->Document().project.panelDefaults.is;   // analysis values, saved per project
     ImGui::Spacing(); ImGui::SeparatorText("Circuit shortlist (Lin-KK frequency range)");
-    sst::ui::widgets::SliderInt("Maximum number of arcs", &ui.shortlistArcs, 1, 3);
-    sst::ui::widgets::Combo("Series inductor L", &ui.shortlistInductor, "Automatic (inductive high-frequency tail)\0Never\0Always\0");
-    const bool kkSigma = ui.useKkSigma && ui.kk.status == LinKKStatus::Ok && ui.kk.pass && !ui.full.z.empty();
-    const std::string key = ui.drtKey + "|" + std::to_string(ui.shortlistArcs) + std::to_string(ui.shortlistInductor) + std::to_string(kkSigma);
+    sst::ui::widgets::SliderInt("Maximum number of arcs", &isDefaults.shortlistArcs, 1, 3);
+    sst::ui::widgets::Combo("Series inductor L", &isDefaults.shortlistInductor, "Automatic (inductive high-frequency tail)\0Never\0Always\0");
+    const bool kkSigma = isDefaults.useKkSigma && ui.kk.status == LinKKStatus::Ok && ui.kk.pass && !ui.full.z.empty();
+    const std::string key = ui.drtKey + "|" + std::to_string(isDefaults.shortlistArcs) + std::to_string(isDefaults.shortlistInductor) + std::to_string(kkSigma);
     const bool running = ui.shortlistTask.valid();
     if (running && ui.shortlistTask.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         try { ui.shortlist = ui.shortlistTask.get(); } catch (const std::exception &e) { ui.shortlist.clear(); ui.shortlistError = e.what(); }
@@ -151,7 +153,7 @@ void CapLabPrototypePanel::RenderISShortlist(const AnalysisMeasurementData &m) {
     } else if (ImGui::Button("Fit circuit shortlist")) {
         ui.shortlistKey = key; ui.shortlistError.clear(); ui.shortlist.clear();
         ISShortlistOptions o;
-        o.maxArcs = ui.shortlistArcs; o.inductor = ui.shortlistInductor == 0 ? -1 : ui.shortlistInductor == 1 ? 0 : 1;
+        o.maxArcs = isDefaults.shortlistArcs; o.inductor = isDefaults.shortlistInductor == 0 ? -1 : isDefaults.shortlistInductor == 1 ? 0 : 1;
         o.frequencyMin_Hz = std::pow(10., ui.lgLow) * (1 - 1e-6); o.frequencyMax_Hz = std::pow(10., ui.lgHigh) * (1 + 1e-6);
         if (kkSigma) o.sigma_Ohm = ui.kk.SigmaOhm(ui.full.z);   // estimated noise, never "known"
         ui.shortlistCancel = std::make_shared<std::atomic_bool>(false);

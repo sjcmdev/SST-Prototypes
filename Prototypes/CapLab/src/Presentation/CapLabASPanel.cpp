@@ -12,20 +12,22 @@ void CapLabPrototypePanel::RenderAS() {
     auto &p=state->Document().project;
     auto &sample=state->Document().selectedSample;
     auto &measurement=state->Document().selectedMeasurement;
-    static std::uint64_t selectionProject = 0;
-    if (selectionProject != state->workspace.active) { selectionProject=state->workspace.active; state->pendingCandidate=nullptr; }
-    static char name[128]="Defect", provenance[256]="Manual point";
-    static double manualT=300, manualF=1000, gamma=0;
-    static char gammaSource[256]="";
-    static bool useGamma=false;
-    static bool smoothing=false, compare=true, compat=false;
-    static int window=5, degree=3;
+    // Analysis values are saved in the project (panelDefaults.as); buffers and drafts are view state (panelView).
+    auto &as=p.panelDefaults.as;
+    auto &name=panelView.defectName;
+    auto &provenance=panelView.pointProvenance;
+    auto &addFrequency=panelView.addFrequency;
+    if (panelView.asSelectionProject != state->workspace.active) { panelView.asSelectionProject=state->workspace.active; state->pendingCandidate=nullptr; }
+    auto &manualT=as.manualT, &manualF=as.manualF, &gamma=as.gamma;
+    auto &gammaSource=as.gammaSource;
+    auto &useGamma=as.useGamma;
+    auto &smoothing=as.smoothing, &compare=as.compare, &compat=as.compat;
+    auto &window=as.window, &degree=as.degree;
     // AS automation (experimental): peak quality gate and multi-Gaussian fit of the spectrum.
-    static bool peakFilter=false, gaussFit=false, gaussBaseline=false, manualMode=false;
-    static ASPeakSettings peakSettings;
-    static int maxComponents=4, spectrumChoice=0;
-    static std::vector<double> manualFrequencies;
-    static double addFrequency=1000;
+    auto &peakFilter=as.peakFilter, &gaussFit=as.gaussFit, &gaussBaseline=as.gaussBaseline, &manualMode=as.manualMode;
+    auto &peakSettings=as.peakSettings;
+    auto &maxComponents=as.maxComponents, &spectrumChoice=as.spectrumChoice;
+    auto &manualFrequencies=as.manualFrequencies;
     auto edit=[&](Json value) {
         CommandContext context; context.Set("edit",std::move(value));
         (void)commands->Execute(CommandID{"caplab.defect"},std::move(context));
@@ -140,7 +142,7 @@ void CapLabPrototypePanel::RenderAS() {
         sst::ui::widgets::Checkbox("Explicit gamma for default-model sigma", &useGamma);
         if (useGamma) {
             sst::ui::widgets::LogValue("gamma (cm^-2 s^-1 K^-2)", &gamma);
-            sst::ui::widgets::Text("gamma source", gammaSource, sizeof(gammaSource));
+            sst::ui::widgets::Text("gamma source", &gammaSource);
         }
         Json settings{{"type","Arrhenius"},{"defect_id",selectedDefect},
             {"models",compare ? Json{"omega-T2","ProPho-compat"} : Json{compat ? "ProPho-compat" : "omega-T2"}}};

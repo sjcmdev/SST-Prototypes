@@ -64,14 +64,9 @@ namespace SST::Prototypes::JFM
 		bool changed = false;
 		ImGui::PushID(id);
         changed |= RenderJFMFitMethod(settings, characteristic);
-		int simplexIterations = settings.fitMaxIterations;
-		if (sst::ui::widgets::Int("Fit iterations", &simplexIterations))
-		{
-			settings.fitMaxIterations = simplexIterations;
-			settings.monteCarloMaxIterations = simplexIterations;
-			changed = true;
-		}
+		changed |= sst::ui::widgets::Int("Fit iterations", &settings.fitMaxIterations);
 		ImGui::SeparatorText("Monte Carlo");
+		changed |= sst::ui::widgets::Int("MC iterations", &settings.monteCarloMaxIterations);
 		const int sampleLimit = JFMMonteCarloSampleLimit(modelId);
 		changed |= sst::ui::widgets::SliderInt("N", &settings.monteCarloSamples, 1, std::max(1, sampleLimit), "%d", 0,
 			"Samples per characteristic; limited to 64 MiB of parameter results. Ctrl+click to type an exact count.");

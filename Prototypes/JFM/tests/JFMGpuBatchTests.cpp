@@ -233,7 +233,7 @@ TEST(JFMGpuBatch, ChunkSizeAndRetentionPreserveEverySample) {
     JFMFitMonteCarloSettings s; s.monteCarloSamples = 641; s.monteCarloMaxIterations = 80;
     s.monteCarloStartPerturbationPercent = 3.; s.saveSamples = false;
     for (const auto* method : {"lm", "nm"}) {
-        s.fitMethod = method; s.simplexCalibrationRuns = 129;
+        s.fitMethod = method;
         ChunkOverride old("64");
         const auto a = RunJFMMonteCarlo(r, *r.info.prefit, f, s); ASSERT_TRUE(a);
         ASSERT_EQ(a->state.backend, "cuda"); EXPECT_TRUE(a->result.noisyCurrent.empty());
@@ -263,7 +263,7 @@ TEST(JFMGpuBatch, CpuGpuParityIncludesRemainderAndSignedObjective) {
     JFMFitMonteCarloSettings s; s.monteCarloSamples = 129; s.monteCarloMaxIterations = 80;
     s.saveSamples = false; s.monteCarloStartPerturbationPercent = 3.;
     for (const auto* method : {"lm", "nm"}) for (const auto* objective : {"auto", "signed_sigma"}) {
-        s.fitMethod = method; s.objectiveMode = objective; s.autoCalibrateGpuSimplexIterations = false;
+        s.fitMethod = method; s.objectiveMode = objective;
         s.preferGpu = false; auto cpu = RunJFMMonteCarlo(r,*r.info.prefit,f,s); ASSERT_TRUE(cpu);
         s.preferGpu = true; auto gpu = RunJFMMonteCarlo(r,*r.info.prefit,f,s); ASSERT_TRUE(gpu);
         ASSERT_EQ(gpu->state.backend, "cuda");
@@ -282,8 +282,8 @@ TEST(JFMGpuBatch, CancelAtChunkBoundaryNeverPublishesPartialResult) {
     if (!gpuQueryDevice().available) GTEST_SKIP() << gpuQueryDevice().message;
     auto r = GpuRecord(); auto f = FitFor(r); ChunkOverride chunk("64");
     JFMFitMonteCarloSettings s; s.monteCarloSamples = 65; s.monteCarloMaxIterations = 40;
-    for (const auto [method, calibration] : {std::pair{"lm",false},std::pair{"nm",false},std::pair{"nm",true}}) {
-        s.fitMethod = method; s.autoCalibrateGpuSimplexIterations=calibration;
+    for (const auto *method : {"lm","nm"}) {
+        s.fitMethod = method;
         const auto expected=RunJFMMonteCarlo(r,*r.info.prefit,f,s); ASSERT_TRUE(expected);
         ASSERT_EQ(expected->state.backend,"cuda");
         bool cancel = false; int progress = 0;
@@ -299,7 +299,7 @@ TEST(JFMGpuBatch, SplitPreservesEverySampleAndBackendIdentity) {
     if (!JFMGpuAvailable()) GTEST_SKIP() << "CUDA unavailable";
     const auto r=GpuRecord(); const auto fit=FitFor(r);
     JFMFitMonteCarloSettings settings; settings.monteCarloSamples=521; settings.monteCarloMaxIterations=50;
-    settings.autoCalibrateGpuSimplexIterations=false; settings.saveSamples=true;
+    settings.saveSamples=true;
     for (double noise:{.5,1.,3.,5.}) {
         settings.monteCarloNoisePercent=noise; settings.preferGpu=false;
         const auto cpu=RunJFMMonteCarlo(r,*r.info.prefit,fit,settings); ASSERT_TRUE(cpu);

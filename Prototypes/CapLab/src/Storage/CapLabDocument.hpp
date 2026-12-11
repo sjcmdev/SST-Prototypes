@@ -5,6 +5,7 @@
 #include <set>
 #include <nlohmann/json.hpp>
 #include "Storage/AnalysisData.hpp"
+#include "Storage/CapLabPanelDefaults.hpp"
 #include "Storage/ImportData.hpp"
 #include "IO/ImportHistoryJson.hpp"
 #include "IO/CircuitJson.hpp"
@@ -70,6 +71,7 @@ namespace SST::Prototypes::CapLab
         std::map<std::string,ImportProfile> importProfiles;
         std::map<pl::Id,WorksheetSource> sources;
         std::vector<RecordedImport> importHistory;
+        CapLabPanelDefaults panelDefaults;   // AS / IS / Walter panel values, saved per project
     };
     // These codecs are used only when reading/writing files or the Python schema.
     inline Json MeasurementHeaderFromJson(const Json &value) {
@@ -573,6 +575,8 @@ namespace SST::Prototypes::CapLab
         if(!p.importHistory.empty()) {result["import_history"]=Json::array();for(const auto& r:p.importHistory)result["import_history"].push_back(ImportRecordJson(r));}
         WriteAnalysisInputs(p,result["analyses"]);
         if (result.contains("comparisons")) WriteAnalysisInputs(p,result["comparisons"]);
+        // Written only when changed from the built-in values, so projects that never used these panels stay byte-identical.
+        if (!(p.panelDefaults==CapLabPanelDefaults{})) result["panel_defaults"]=CapLabPanelDefaultsJson(p.panelDefaults);
         return result;
     }
     inline std::string Serialize(const Project &p) { return ProjectJson(p).dump(); }
@@ -581,8 +585,9 @@ namespace SST::Prototypes::CapLab
         if (j.at("schema_version") != 1) throw std::runtime_error("Unsupported CapLab schema; file will not be overwritten.");
         Project p;
         p.extensions=ExtraFieldsFromJson(j,{"schema_version","id","name","engine","graph","samples","sweeps","measurements",
-            "historical","imports","analyses","defects","circuits","comparisons","import_profiles","import_history"});
+            "historical","imports","analyses","defects","circuits","comparisons","import_profiles","import_history","panel_defaults"});
         p.importProfiles=ReadImportProfiles(j.value("import_profiles",Json::object()).dump());
+        if (j.contains("panel_defaults")) p.panelDefaults=CapLabPanelDefaultsFromJson(j.at("panel_defaults"));
         for(const auto& r:j.value("import_history",Json::array()))p.importHistory.push_back(ImportRecordFromJson(r));
         auto engine=j.at("engine");
         for (auto &object:engine.at("objects")) if (object.contains("source")) {

@@ -52,7 +52,8 @@ namespace SST::Prototypes::JFM
         }
 
         Result<JFMPrefitBridgeResult> runWithPython(const Path& pythonRoot,
-            const JFMCharacteristicRecord& characteristic, bool automatic = false) {
+            const JFMCharacteristicRecord& characteristic, bool automatic = false,
+            const JFMAutoPrefitSettings& autoPrefit = {}) {
             if (!characteristic.data || characteristic.data->voltage.empty())
                 return makePrefitError("Raw characteristic arrays are unavailable.");
             if (!characteristic.info.temperatureK)
@@ -71,6 +72,14 @@ namespace SST::Prototypes::JFM
                 rangeOptions["manual_lower_voltage"] = *requested.manualLowerVoltage;
                 rangeOptions["manual_upper_voltage"] = *requested.manualUpperVoltage;
                 options["range_options"] = rangeOptions;
+            }
+            if (automatic) {
+                // Field names mirror jfm_prefit.types.ResidualOptions (local_window_*).
+                nb::dict residualOptions;
+                residualOptions["local_window_fraction"] = autoPrefit.residualWindowFraction;
+                residualOptions["local_window_min"] = autoPrefit.residualWindowMinPoints;
+                residualOptions["local_window_max"] = autoPrefit.residualWindowMaxPoints;
+                options["residual"] = residualOptions;
             }
             const auto voltage = inputArray(characteristic.data->voltage, characteristic.data);
             const auto amps = inputArray(current, characteristic.data);
@@ -149,7 +158,7 @@ namespace SST::Prototypes::JFM
 #endif
 	}
 
-	Result<JFMPrefitBridgeResult> JFMPythonPrefitBridge::RunAuto(const JFMCharacteristicRecord &characteristic) const
+	Result<JFMPrefitBridgeResult> JFMPythonPrefitBridge::RunAuto(const JFMCharacteristicRecord &characteristic, const JFMAutoPrefitSettings &autoPrefit) const
 	{
 #if DS_PYTHON_CAPI_AVAILABLE
 		if (m_PythonRoot.Empty() || !FileSystem::Exists(m_PythonRoot.Native()))
@@ -161,7 +170,7 @@ namespace SST::Prototypes::JFM
 			return makePrefitError("Python GIL is not held by the current prefit job.");
 		try
 		{
-			return runWithPython(m_PythonRoot, characteristic, true);
+			return runWithPython(m_PythonRoot, characteristic, true, autoPrefit);
 		}
 		catch (const nb::python_error &error)
 		{

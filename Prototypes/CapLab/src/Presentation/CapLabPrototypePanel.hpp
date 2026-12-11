@@ -9,6 +9,8 @@
 #include "Domain/ISDrt.hpp"
 #include "Domain/ISSpectrum.hpp"
 #include "Domain/ISShortlist.hpp"
+#include "Domain/CapLabWalterAuto.hpp"
+#include "Storage/CapLabPanelDefaults.hpp"
 #include <optional>
 #include <atomic>
 #include <chrono>
@@ -22,21 +24,14 @@ struct ISAutoState {
     AnalysisMeasurementData data;   // the selected sweep WITH its columns (the IS panel passes metadata only)
     ISSpectrum full,range;
     std::string error,key;
-    float lgLow=0,lgHigh=0;
-    bool inductance=true,capacitance=false;
-    float muThreshold=.85f,bandPercent=1.f;
+    float lgLow=0,lgHigh=0;   // view: frequency window of the selected sweep (reset per measurement)
+    // Lin-KK, DRT and shortlist settings are analysis values: they live in CapLabPanelDefaults::is (saved per project).
     LinKKResult kk;
     sst::ui::plot::PlotViewState kkView;
-    int fitMethod=0,multistart=4;   // IS fit: 0 Nelder-Mead, 1 Levenberg-Marquardt with DRT starts
-    bool useKkSigma=false;
-    int drtData=0,drtOrder=0;
-    bool drtAuto=true;
-    float drtLogLambda=-5.f;
     std::string drtKey;
     DrtResult drt;
     sst::ui::plot::PlotViewState drtView;
-    // Circuit shortlist (isshort1). ponytail: kept in panel state like Lin-KK/DRT, not saved in the project yet.
-    int shortlistArcs=2,shortlistInductor=0;   // inductor: 0 automatic, 1 never, 2 always
+    // Circuit shortlist (isshort1).
     std::vector<ISShortlistEntry> shortlist;
     std::string shortlistKey,shortlistError;
     double shortlistMs=0;
@@ -91,6 +86,26 @@ private:
     void RenderCV(const AnalysisMeasurementData& measurement);
     // IS automation (isauto2): Lin-KK validity, DRT and start values for the selected IS measurement.
     ISAutoState isAuto;
+    // View state of the AS / IS / Walter panels (text buffers, selections, last results). Analysis values are in
+    // state->Document().project.panelDefaults, never here.
+    struct PanelViewState {
+        // AS
+        char defectName[128]="Defect";
+        char pointProvenance[256]="Manual point";
+        double addFrequency=1000;
+        std::uint64_t asSelectionProject=0;
+        // IS
+        char circuitName[128]="Circuit";
+        char sampleName[128]="Simulation";
+        std::size_t lastFitRows=0;   // measurement rows inside the last fitted frequency window (reduced chi-squared)
+        // Walter
+        pl::Id walterCv=0, walterArrhenius=0, walterDlcp=0, walterXdMeasurement=0, walterPreviousSample=0;
+        std::set<pl::Id> walterSelected;
+        std::uint64_t walterSelectionProject=0;
+        std::optional<WalterAutoResult> walterAutoResult;
+        std::uint64_t walterAutoRevision=0;
+        std::string walterAutoError;
+    } panelView;
     bool isHeaderOpenForTesting=false;   // set by the GUI-test hook only
     void RenderISAuto(const AnalysisMeasurementData& measurement);
     void RenderISShortlist(const AnalysisMeasurementData& measurement);
