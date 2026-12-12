@@ -54,3 +54,4 @@ assert not report._info["analysis_outdated"]
 project.undo()
 assert abs(parameter(report, "intercept") - 2) < 1e-9
 assert report._info["analysis_outdated"]
+print("fit reimport headless passed", flush=True)
