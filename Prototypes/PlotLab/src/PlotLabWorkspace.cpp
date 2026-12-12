@@ -1864,7 +1864,11 @@ namespace SST::Prototypes::PlotLab
         SyncProject();
         if(pendingColumnPlot && pendingColumnPlot->sheet==id && !pendingColumnPlot->layer && (!pendingColumnPlot->drop || !pendingColumnPlot->graph) && !graphDialog)ColumnMappingControls();
         auto& doc = *state->document; auto& p = *doc.project; auto& v = sheetViews[id];
-        if(std::get<pl::Worksheet>(p.object(id).data).analysisOutdated)ImGui::TextUnformatted("Analysis outdated: source data changed. Recalculate before using this result.");
+        if(std::get<pl::Worksheet>(p.object(id).data).analysisOutdated) {
+            ImGui::TextUnformatted("Analysis outdated: source data changed. Recalculate before using this result.");
+            const bool recalculable=std::get<pl::Worksheet>(p.object(id).data).fit && std::get<pl::Worksheet>(p.object(id).data).fit->mode==pl::FitRecalculate::Manual;
+            if(recalculable) {ImGui::SameLine();if(ImGui::Button("Recalculate fit"))Attempt([&]{doc.Execute(pl::recalculateFit(*doc.project,id));});}
+        }
         doc.activeSheet=id;
         const auto* app=Application::TryGet();
         const auto appAccent=app?app->GetConfig().appearance.accentColor:AppearanceConfig{}.accentColor;

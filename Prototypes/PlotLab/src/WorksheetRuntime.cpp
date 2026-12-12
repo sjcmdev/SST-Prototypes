@@ -565,6 +565,10 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
     cls.def("import_refresh",[](Document& d,pl::Id worksheet,pl::Id source,const std::optional<std::string>& path) {
         try{std::optional<std::filesystem::path> file;if(path)file=std::filesystem::u8path(*path);d.RefreshImport(worksheet,source,file);return ImportResponse(d.WaitImport());}catch(const std::exception& e){return ImportFailure(e);}
     },nb::arg("worksheet"),nb::arg("source"),nb::arg("path")=nb::none());
+    cls.def("fit_recalculate",[](Document& d,pl::Id worksheet) {
+        try{d.Execute(pl::recalculateFit(*d.project,worksheet));nb::dict r;r["ok"]=true;r["analysis_outdated"]=std::get<pl::Worksheet>(d.project->object(worksheet).data).analysisOutdated;return r;}
+        catch(const std::exception& e){return ImportFailure(e);}
+    },nb::arg("worksheet"));
     cls.def("import_apply",[](Document& d,bool replaceLocal,bool acceptGrid,bool asNew) {
         try{d.CommitImport(d.PollImport(),replaceLocal,acceptGrid,asNew);return ImportResponse(d.WaitImport());}catch(const std::exception& e){return ImportFailure(e);}
     },nb::arg("replace_local")=false,nb::arg("accept_grid")=false,nb::arg("as_new")=false);

@@ -535,6 +535,11 @@ class Sheet(Object):
         from .analysis import SheetAnalysis
         return SheetAnalysis(self)
 
+    def recalculate_fit(self):
+        """Re-run the fit attached to this report sheet; its existing output columns are rewritten as one undo step."""
+        from .graphs import checked
+        return checked(self._project._native.fit_recalculate, self.id)
+
     @property
     def import_sources(self):
         """Stable source objects; each owns a column group or row segment."""

@@ -8,7 +8,10 @@
 #include "PlotWorkflow.hpp"
 #include "PlotWorkflowPanel.hpp"
 #include <sst/plotlab/GraphSnapshot.hpp>
+#include <sst/plotlab/AnalysisPublication.hpp>
 #include <sst/ui/Theme/ScientificPlotPreset.hpp>
+#include <limits>
+#include <span>
 #include <implot.h>
 #include <implot_internal.h>
 #include <imgui_te_engine.h>
@@ -324,6 +327,26 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(!p.recomputeInfo(output).stale);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
         IM_CHECK(std::abs(std::get<std::vector<double>>(std::get<pl::Column>(p.object(output).data).values())[1]-3.)<1e-10);
         ObjectCapture(ctx,"DEP-02-clean.png");IM_CHECK(doc.undo->Undo());IM_CHECK(p.recomputeInfo(output).stale);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("FIT-01_StaleBadgeRecalculateFitUpdatesOutputsInPlace",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        pl::AnalysisRecipe recipe;recipe.id="fit-gui";recipe.name="Linear fit";recipe.worksheet=f->sheet;recipe.xColumn=f->columns[0];recipe.yColumn=f->columns[1];recipe.settings.operation=pl::ScientificOperation::LinearFit;
+        auto source=pl::captureAnalysisSource(p,recipe);
+        auto result=std::make_shared<const pl::ScientificResult>(pl::analyze(source.View(),recipe.settings));IM_CHECK(result->ok());
+        pl::AnalysisBatchResult item{recipe.id,recipe.id,result};
+        auto publication=pl::publishAnalysis(p,std::span(&item,1),std::span(&recipe,1));doc.Execute(std::move(publication.operation));
+        pl::Id report=0;for(auto id:publication.worksheets)if(p.object(id).name=="Fit report")report=id;IM_CHECK(report!=0);
+        // A re-import flags the report through the same field; the badge and button read it.
+        auto marked=p.object(report);std::get<pl::Worksheet>(marked.data).analysisOutdated=true;doc.Execute(p.change("Mark fit outdated",{std::move(marked)}));
+        f->session->selected=report;f->session->activate=report;f->session->RefreshWindows();ctx->Yield(3);
+        WorkspaceTestAccess::Select(*f->panel,report,p.children(report).front());ctx->Yield(5);
+        ObjectCapture(ctx,"FIT-01-stale.png");
+        const auto depth=doc.undo->GetUndoDepth();ctx->ItemClick(Item(ctx,"Recalculate fit"));
+        for(int n=0;n<200 && std::get<pl::Worksheet>(p.object(report).data).analysisOutdated;++n)ctx->Yield();
+        IM_CHECK(!std::get<pl::Worksheet>(p.object(report).data).analysisOutdated);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        const auto valueOf=[&](const char* name){for(auto id:p.children(report))if(p.object(id).name==name)return std::get<std::vector<double>>(std::get<pl::Column>(p.object(id).data).values()).front();return std::numeric_limits<double>::quiet_NaN();};
+        IM_CHECK(std::abs(valueOf("slope")-result->parameters[1])<1e-9);IM_CHECK(std::abs(valueOf("intercept")-result->parameters[0])<1e-9);
+        ObjectCapture(ctx,"FIT-01-clean.png");IM_CHECK(doc.undo->Undo());IM_CHECK(std::get<pl::Worksheet>(p.object(report).data).analysisOutdated);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
     add("DEP-03_SaveMoveReopenDelete",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;
