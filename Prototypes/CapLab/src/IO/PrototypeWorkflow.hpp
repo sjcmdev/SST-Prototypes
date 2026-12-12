@@ -110,6 +110,8 @@ namespace SST::Prototypes::CapLab
         bool IsDirty() const;
         bool closeRequested = false, closeApplication = false, closeReady = false;
         std::vector<Path> recent;
+        // Lab setting (saved per user config, copied into every new CV result): "" = not chosen, "kT/q" or "none".
+        std::string vbiModel;
         Json WorkspaceJson() const;
         void RestoreWorkspace(const Json &value);
         Result<void> WorkspaceRequest(const Json &request);

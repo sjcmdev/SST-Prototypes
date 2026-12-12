@@ -29,7 +29,7 @@ def test_real_lab_cv_derived_errors(case):
     coeff, cov = np.polyfit(v[selected], y[selected], 1, cov=True)
     slope, intercept = coeff; cov = cov[::-1, ::-1]
     vb_grad = np.array([-1/slope, intercept/slope**2])
-    assert r['V_b_standard_error_V'] == pytest.approx(math.sqrt(vb_grad@cov@vb_grad), rel=1e-8)
+    assert r['V_int_standard_error_V'] == pytest.approx(math.sqrt(vb_grad@cov@vb_grad), rel=1e-8)
     assert r['N_standard_error_m3'] == pytest.approx(abs(r['N_m3']/slope)*math.sqrt(cov[1, 1]), rel=1e-8)
     width = r['x_d_fit']
     grad = width['value_m']/(2*(intercept+slope*width['bias_V']))*np.array([1., width['bias_V']])
@@ -78,7 +78,7 @@ def test_noisy_dlcp_covariance_cross_term_and_width_interpolation():
 def test_cv_no_dof_and_no_fit_width_extrapolation():
     settings = options(); settings['excluded_row_ids'] = [12, 13, 14]
     r = analyze(cv(), settings)
-    assert r['V_b_standard_error_V'] is None and r['N_standard_error_m3'] is None
+    assert r['V_int_standard_error_V'] is None and r['N_standard_error_m3'] is None
     assert r['x_d_fit']['standard_error_m'] is None
     settings['as_bias_V'] = 10
     assert analyze(cv(), settings)['x_d_fit']['value_m'] is None

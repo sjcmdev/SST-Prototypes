@@ -9,10 +9,10 @@ namespace {
 JobContext Context(){return JobContext({}, {}, {}, {}, []{return false;});}
 constexpr Id kSample=2;
 
-AnalysisRecord CvRecord(Id id,double temperature,Id sample=kSample,const char* illumination=nullptr) {
+AnalysisRecord CvRecord(Id id,double temperature,Id sample=kSample,const char* illumination=nullptr,const char* vbiModel="none") {
     auto m=CVFixture::Measurement();m.metadata.id=100+id;m.metadata.sample_id=sample;m.metadata.temperature_K=temperature;
     if(illumination)m.metadata.metadata_variables["Illumination"]=illumination;
-    auto context=Context();auto settings=CVFixture::Settings();settings.measurement_id=m.metadata.id;
+    auto context=Context();auto settings=CVFixture::Settings();settings.measurement_id=m.metadata.id;settings.vbi_model=vbiModel;settings.include("vbi_model");
     auto result=AnalyzeCV(m,settings,{},context);
     auto record=result.record;record.id=id;record.sample_id=sample;record.inputs={m.metadata};
     record.present.insert({"id","sample_id","inputs"});return record;
@@ -132,5 +132,14 @@ TEST(CapLabWalterLink, AppliedChoiceFeedsAWalterRunWithTheLinkedSources) {
     ASSERT_EQ(result.record.spectra.size(),3u);EXPECT_EQ(result.record.settings.cv_fit_id,1u);
     EXPECT_NEAR(*result.record.V_b_V,*analyses[0].V_b_V,1e-12);EXPECT_NEAR(*result.record.zeta_s_1_K_2,analyses[1].fits.front().prefactor,1e-9*analyses[1].fits.front().prefactor);
     std::printf("[capauto3] R4 link: V_b=%g V, E_F=%g eV from CV #1; zeta=%g s^-1 K^-2 from Arrhenius #2; %zu spectra\n",*result.record.V_b_V,*result.record.E_F_eV,*result.record.zeta_s_1_K_2,result.record.spectra.size());
+}
+TEST(CapLabWalterLink, CvWithoutVbiModelIsNotLinked) {
+    // Vint alone never feeds Walter: without a named Vbi model (lab setting) the CV fit has no V_b and the link stops.
+    const auto target=MakeWalterLinkTarget(AsSelection({300}));
+    const std::vector<AnalysisRecord> analyses{CvRecord(1,300,kSample,nullptr,"")};
+    ASSERT_FALSE(analyses[0].V_b_V);ASSERT_TRUE(analyses[0].V_int_V);
+    const auto proposal=ProposeWalterLinks(target,analyses,std::vector<MeasurementMetadata>{});
+    const auto* cv=Find(proposal,WalterLinkRole::CVFit,1);ASSERT_TRUE(cv);EXPECT_EQ(cv->fit,WalterLinkFit::Incompatible);
+    EXPECT_FALSE(proposal.proposed.at(WalterLinkRole::CVFit).has_value());
 }
 }

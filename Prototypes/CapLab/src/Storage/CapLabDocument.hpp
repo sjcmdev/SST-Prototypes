@@ -576,6 +576,13 @@ namespace SST::Prototypes::CapLab
         return result;
     }
     inline std::string Serialize(const Project &p) { return ProjectJson(p).dump(); }
+    // Projects before capvint1 stored the fitted CV intercept as V_b_V (no Vbi model): it becomes V_int_V; Vbi waits for a named model.
+    inline void UpgradeLegacyCV(AnalysisRecord& a) {
+        if(a.type!="CV" || a.contains("V_int_V") || !a.contains("V_b_V"))return;
+        a.V_int_V=a.V_b_V;a.V_int_standard_error_V=a.V_b_standard_error_V;a.V_b_V.reset();a.V_b_standard_error_V.reset();
+        a.present.erase("V_b_V");a.present.erase("V_b_standard_error_V");a.present.insert({"V_int_V","V_int_standard_error_V"});
+        a.diagnostics.emplace_back("Legacy CV: the stored V_b_V is the fitted intercept, now Vint; choose a Vbi model (lab setting) and re-run for Vbi");
+    }
     inline Project ProjectFromJson(const Json &j)
     {
         if (j.at("schema_version") != 1) throw std::runtime_error("Unsupported CapLab schema; file will not be overwritten.");
@@ -637,6 +644,7 @@ namespace SST::Prototypes::CapLab
         for(const auto& c:j.value("circuits",Json::array()))p.circuits.push_back(CircuitRecordFromJson(c));
         auto comparisons = j.value("comparisons",Json::array());
         ReadAnalysisInputs(p,analyses);ReadRecordField(analyses,p.analyses); ReadAnalysisInputs(p,comparisons);ReadRecordField(comparisons,p.comparisons);
+        for(auto& a:p.analyses)UpgradeLegacyCV(a);
         Validate(p);
         return p;
     }

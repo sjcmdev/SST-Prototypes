@@ -89,9 +89,28 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     add("AUTO-CV-04_UncertaintyShown",[state,setupCV](ImGuiTestContext* ctx){
         setupCV(ctx);ctx->ItemClick("**/Propose CV ranges");Wait(ctx,[&]{return state->activeJob==0 && state->cvProposal.has_value();});
         IM_CHECK_EQ(state->cvProposal->status,CVProposalStatus::Ready);
-        for(const auto& c:state->cvProposal->candidates){IM_CHECK(c.N_standard_error_m3.has_value());IM_CHECK(c.V_b_standard_error_V.has_value());}
+        for(const auto& c:state->cvProposal->candidates){IM_CHECK(c.N_standard_error_m3.has_value());IM_CHECK(c.V_int_standard_error_V.has_value());}
+        IM_CHECK(state->cvProposal->conditional);
         IM_CHECK_GT(state->cvProposal->candidates.size(),1u);IM_CHECK_GE(state->cvProposal->N_spread_relative,0.);
         Capture(ctx,"AUTO-CV-04-uncertainty");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("AUTO-CV-05_VintThenVbiModelOneClick",[state,setupCV,cvPanel](ImGuiTestContext* ctx){
+        // Accepting a range shows Vint only; Vbi appears after one click on the lab Vbi model, recomputed into the same preview.
+        state->vbiModel.clear();setupCV(ctx);ctx->ItemClick("**/Propose CV ranges");Wait(ctx,[&]{return state->activeJob==0 && state->cvProposal.has_value();});
+        ctx->ItemClick("**/Preview candidate 1");Wait(ctx,[&]{return state->activeJob==0 && state->analysisDraft.has_value();});
+        IM_CHECK(state->analysisDraft->analyses.back().V_int_V.has_value());IM_CHECK(!state->analysisDraft->analyses.back().V_b_V.has_value());
+        Capture(ctx,"AUTO-CV-05-vint-choose-model");
+        auto* window=ImGui::FindWindowByName(cvPanel->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)return;
+        const auto seed=ImHashStr(std::to_string(state->workspace.active).c_str(),0,window->ID);
+        ctx->ItemClick(ImHashStr("###Vbi model (lab setting)",0,seed));ctx->ItemClick("//$FOCUSED/Vbi = Vint (no correction, depletion approximation)");
+        IM_CHECK_EQ(state->vbiModel,std::string("none"));
+        Wait(ctx,[&]{return state->activeJob==0 && state->analysisDraft.has_value() && state->analysisDraft->analyses.back().V_b_V.has_value();});
+        const auto& a=state->analysisDraft->analyses.back();IM_CHECK_EQ(a.settings.vbi_model,std::string("none"));IM_CHECK_EQ(*a.V_b_V,*a.V_int_V);
+        state->vbiModel="kT/q";auto settings=state->analysisDraft->analyses.back().settings;IM_CHECK(state->RequestCV(settings,false).HasValue());
+        Wait(ctx,[&]{return state->activeJob==0 && state->analysisDraft.has_value() && state->analysisDraft->analyses.back().settings.vbi_model=="kT/q";});
+        const auto& k=state->analysisDraft->analyses.back();IM_CHECK(k.V_b_V.has_value());if(k.V_b_V)IM_CHECK_GT(*k.V_b_V,*k.V_int_V);
+        Capture(ctx,"AUTO-CV-05-vbi-kT-q");state->vbiModel.clear();ctx->ItemClick("**/Discard preview");ctx->Yield(2);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
     add("AUTO-AS-01_PeakFilterGaussianPreviewManualRemove",[state,panel,findAS](ImGuiTestContext* ctx){
         ctx->Yield(2);auto asPanel=findAS();IM_CHECK(asPanel!=nullptr);if(!asPanel)return;
@@ -146,6 +165,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         std::vector<Id> cvIds;for(const auto& m:doc.project.measurements)if(m.metadata.kind=="CVSweep")cvIds.push_back(m.id);
         for(const Id id:cvIds) {
             JobContext context({}, {}, {}, {}, []{return false;});auto settings=CVFixture::Settings();settings.measurement_id=id;
+            settings.vbi_model="kT/q";settings.include("vbi_model");   // capvint1: Walter needs V_b; with no lab Vbi model the CV source is incompatible by design
             const auto input=AnalysisMeasurement(doc.project,id);
             auto result=AnalyzeCV(input,settings,{},context);AppendAnalysis(doc.project,std::move(result));
             if(input.metadata.temperature_K && std::abs(*input.metadata.temperature_K-200)<1e-9)cvAt200=doc.project.analyses.back().id;

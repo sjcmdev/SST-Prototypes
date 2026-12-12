@@ -88,7 +88,7 @@ WalterLinkProposal ProposeWalterLinks(const WalterLinkTarget& target,std::span<c
         std::optional<double> t;
         const std::string label=a.type+" #"+std::to_string(a.id);
         if(cv) {
-            if(!a.V_b_V || !a.E_F_eV)v.Stop("no V_b / E_F (the material has no N_ref or the CV is invalid)");
+            if(!a.V_b_V || !a.E_F_eV)v.Stop("no V_b / E_F (no Vbi model chosen in lab settings, the material has no N_ref or the CV is invalid)");
             if(!a.inputs.empty()){t=a.inputs.front().temperature_K;CheckConditions(v,a.inputs.front(),target);}
             CheckTemperature(v,t,target,rules,"CV");
             out.candidates.push_back(Finish(WalterLinkRole::CVFit,a.id,label,t,std::move(v)));

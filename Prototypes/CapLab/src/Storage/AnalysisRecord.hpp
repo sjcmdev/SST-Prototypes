@@ -306,9 +306,11 @@ struct CVRangeSettings : RecordFields {
     int min_points=8,min_dof=6,max_windows=496,max_candidates=5;
     double min_span_V=.1,max_relative_rms=.02,max_relative_residual=.06;
     double max_curvature=.15,max_slope_relative_se=.1,max_density_sensitivity=.15,max_vbi_sensitivity=.15;
+    double max_vint_spread_V=.2;                    // provisional: admissible windows whose Vint differ by more ask for a decision
+    std::optional<double> series_resistance_Ohm;    // known Rs enables the omega*Rs*C << 1 check; unknown = not checked
     bool manual_override=false;
     std::string decision="manual",reason;
-#define CAPLAB_CVRANGE_FIELDS(F) F(first_row_id) F(last_row_id) F(min_points) F(min_dof) F(max_windows) F(max_candidates) F(min_span_V) F(max_relative_rms) F(max_relative_residual) F(max_curvature) F(max_slope_relative_se) F(max_density_sensitivity) F(max_vbi_sensitivity) F(manual_override) F(decision) F(reason)
+#define CAPLAB_CVRANGE_FIELDS(F) F(first_row_id) F(last_row_id) F(min_points) F(min_dof) F(max_windows) F(max_candidates) F(min_span_V) F(max_relative_rms) F(max_relative_residual) F(max_curvature) F(max_slope_relative_se) F(max_density_sensitivity) F(max_vbi_sensitivity) F(max_vint_spread_V) F(series_resistance_Ohm) F(manual_override) F(decision) F(reason)
     CAPLAB_RECORD_FIELDS(CAPLAB_CVRANGE_FIELDS)
     CVRangeSettings() { fields([&](const char* key,const auto&){include(key);}); }
     bool operator==(const CVRangeSettings&) const = default;
@@ -358,6 +360,7 @@ struct AnalysisSettings : RecordFields {
     std::string parameter_source{};
     std::string emission_source{};
     std::string gamma_source{};
+    std::string vbi_model{};  // CV: "" = not chosen (Vbi unavailable), "kT/q" = Vint + kT/q, "none" = Vint (depletion approximation)
     Id measurement_id{};
     Id sample_id{};
     Id circuit_id{};
@@ -408,7 +411,7 @@ struct AnalysisSettings : RecordFields {
     std::vector<AnalysisRecord> source_analyses{};
     std::shared_ptr<const AnalysisRecord> dlcp_fit{};
     HistoricalRecord historical{};
-#define CAPLAB_ANALYSISSETTINGS_FIELDS(F) F(cv_range) F(peak_detection) F(gaussian_fit) F(type) F(material) F(reference_band) F(xd_source) F(xd_policy) F(xd_description) F(model) F(parameter_source) F(emission_source) F(gamma_source) F(measurement_id) F(sample_id) F(circuit_id) F(defect_id) F(xd_measurement_id) F(cv_fit_id) F(arrhenius_fit_id) F(dlcp_fit_id) F(input_revision) F(measurement_ids) F(excluded_row_ids) F(range_V) F(range_amplitude_V) F(temperature_range_K) F(frequency_range_Hz) F(energy_range_eV) F(integration_range_eV) F(frequency_Hz) F(sigma_Ohm) F(models) F(as_bias_V) F(xd_manual_m) F(V_b_V) F(E_F_eV) F(B_s_1) F(zeta_s_1_K_2) F(temperature_K) F(bias_V) F(gamma_cm_2_s_K_2) F(Z_floor_Ohm) F(score_tolerance) F(frequency_min_Hz) F(frequency_max_Hz) F(degree) F(max_iterations) F(fit) F(fit_method) F(multistart) F(sigma_absolute) F(smoothing) F(project_material) F(frequency_sweep) F(constants) F(parameters) F(defect) F(measurements) F(point_inputs) F(source_analyses) F(dlcp_fit) F(historical)
+#define CAPLAB_ANALYSISSETTINGS_FIELDS(F) F(cv_range) F(peak_detection) F(gaussian_fit) F(type) F(material) F(reference_band) F(xd_source) F(xd_policy) F(xd_description) F(model) F(parameter_source) F(emission_source) F(gamma_source) F(vbi_model) F(measurement_id) F(sample_id) F(circuit_id) F(defect_id) F(xd_measurement_id) F(cv_fit_id) F(arrhenius_fit_id) F(dlcp_fit_id) F(input_revision) F(measurement_ids) F(excluded_row_ids) F(range_V) F(range_amplitude_V) F(temperature_range_K) F(frequency_range_Hz) F(energy_range_eV) F(integration_range_eV) F(frequency_Hz) F(sigma_Ohm) F(models) F(as_bias_V) F(xd_manual_m) F(V_b_V) F(E_F_eV) F(B_s_1) F(zeta_s_1_K_2) F(temperature_K) F(bias_V) F(gamma_cm_2_s_K_2) F(Z_floor_Ohm) F(score_tolerance) F(frequency_min_Hz) F(frequency_max_Hz) F(degree) F(max_iterations) F(fit) F(fit_method) F(multistart) F(sigma_absolute) F(smoothing) F(project_material) F(frequency_sweep) F(constants) F(parameters) F(defect) F(measurements) F(point_inputs) F(source_analyses) F(dlcp_fit) F(historical)
     CAPLAB_RECORD_FIELDS(CAPLAB_ANALYSISSETTINGS_FIELDS)
     bool operator==(const AnalysisSettings& other) const {
         if(!RecordFields::operator==(other))return false;
@@ -469,6 +472,8 @@ struct AnalysisRecord : RecordFields {
     AnalysisNumbers residual_ImZ_Ohm{};
     std::optional<double> temperature_K{};
     std::optional<double> bias_V{};
+    std::optional<double> V_int_V{};  // CV: fitted Mott-Schottky intercept; V_b_V only through settings.vbi_model
+    std::optional<double> V_int_standard_error_V{};
     std::optional<double> V_b_V{};
     std::optional<double> N_m3{};
     std::optional<double> E_F_eV{};
@@ -498,7 +503,7 @@ struct AnalysisRecord : RecordFields {
     std::vector<std::string> coefficient_order{};
     std::vector<std::string> covariance_parameters{};
     std::vector<std::variant<std::string,AnalysisDiagnostic>> diagnostics{};
-#define CAPLAB_ANALYSISRECORD_FIELDS(F) F(cv_quality) F(gaussian_fit) F(peak_noise_sigma_F) F(id) F(sample_id) F(input_revision) F(type) F(model) F(status) F(computed_status) F(source) F(grid_source) F(optimizer) F(weighting) F(score_kind) F(stop_status) F(covariance_status) F(residual_unit) F(covariance_scaling) F(uncertainty_scope) F(emission_unit) F(quantity) F(interpretation) F(historical_limits) F(compatibility) F(kernel_version) F(dof) F(iterations) F(invalid_evaluations) F(settings) F(constants) F(material) F(inputs) F(graphs) F(row_ids) F(selected_row_ids) F(frequency_Hz) F(capacitance_F) F(processed_capacitance_F) F(D_F) F(raw_D_F) F(G_over_omega_F) F(residuals) F(scale_Ohm) F(measured_ReZ_Ohm) F(measured_ImZ_Ohm) F(model_ReZ_Ohm) F(model_ImZ_Ohm) F(residual_ReZ_Ohm) F(residual_ImZ_Ohm) F(temperature_K) F(bias_V) F(V_b_V) F(N_m3) F(E_F_eV) F(V_b_standard_error_V) F(N_standard_error_m3) F(B_s_1) F(zeta_s_1_K_2) F(slope) F(intercept) F(sum_squared_residuals) F(score) F(initial_score) F(Z_floor_Ohm) F(smoothing) F(profile) F(x_d) F(x_d_fit) F(groups) F(fits) F(spectra) F(candidates) F(defect) F(historical) F(source_analyses) F(covariance) F(parameters) F(coefficient_order) F(covariance_parameters) F(diagnostics)
+#define CAPLAB_ANALYSISRECORD_FIELDS(F) F(cv_quality) F(gaussian_fit) F(peak_noise_sigma_F) F(id) F(sample_id) F(input_revision) F(type) F(model) F(status) F(computed_status) F(source) F(grid_source) F(optimizer) F(weighting) F(score_kind) F(stop_status) F(covariance_status) F(residual_unit) F(covariance_scaling) F(uncertainty_scope) F(emission_unit) F(quantity) F(interpretation) F(historical_limits) F(compatibility) F(kernel_version) F(dof) F(iterations) F(invalid_evaluations) F(settings) F(constants) F(material) F(inputs) F(graphs) F(row_ids) F(selected_row_ids) F(frequency_Hz) F(capacitance_F) F(processed_capacitance_F) F(D_F) F(raw_D_F) F(G_over_omega_F) F(residuals) F(scale_Ohm) F(measured_ReZ_Ohm) F(measured_ImZ_Ohm) F(model_ReZ_Ohm) F(model_ImZ_Ohm) F(residual_ReZ_Ohm) F(residual_ImZ_Ohm) F(temperature_K) F(bias_V) F(V_int_V) F(V_int_standard_error_V) F(V_b_V) F(N_m3) F(E_F_eV) F(V_b_standard_error_V) F(N_standard_error_m3) F(B_s_1) F(zeta_s_1_K_2) F(slope) F(intercept) F(sum_squared_residuals) F(score) F(initial_score) F(Z_floor_Ohm) F(smoothing) F(profile) F(x_d) F(x_d_fit) F(groups) F(fits) F(spectra) F(candidates) F(defect) F(historical) F(source_analyses) F(covariance) F(parameters) F(coefficient_order) F(covariance_parameters) F(diagnostics)
     CAPLAB_RECORD_FIELDS(CAPLAB_ANALYSISRECORD_FIELDS)
     bool operator==(const AnalysisRecord& other) const {
         if(!RecordFields::operator==(other))return false;
