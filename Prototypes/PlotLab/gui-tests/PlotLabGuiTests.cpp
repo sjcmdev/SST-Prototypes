@@ -2114,6 +2114,22 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(doc.undo->Undo());ctx->Yield(2);
         IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
     });
+    add("PLMASK1_LinkSetMaskStaysInsideTheSet",true,[f](ImGuiTestContext* ctx) {
+        // Owner 12-12: a sheet-level mask on a selection inside a link set must not hide the unlinked column beside it.
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        DockDocuments(ctx,*f);FocusSheet(ctx,*f);
+        const auto a=f->columns[0],b=f->columns[1];
+        pl::LinkSetRequest create;create.action=pl::LinkSetAction::Create;create.worksheet=f->sheet;create.columns={a};
+        doc.WorksheetCommand(std::move(create));ctx->Yield(3);
+        pl::DataRequest mask;mask.action=pl::DataAction::Mask;mask.worksheet=f->sheet;mask.columns=std::vector<pl::Id>{a};mask.column=0;
+        mask.rowFrom=0;mask.rowTo=2;mask.masked=true;mask.color=0xff3d8bf2u;
+        doc.WorksheetCommand(std::move(mask));ctx->Yield(3);
+        IM_CHECK_NE(p.maskColor(a,0),0u);
+        IM_CHECK_EQ(p.maskColor(b,0),0u);
+        ctx->Yield(2);ObjectCapture(ctx,"PLMASK1-link-set-mask.png");
+        doc.undo->Undo();ctx->Yield(2);
+        IM_CHECK_EQ(p.maskColor(a,0),0u);
+    });
     add("OWN1210_53_ColumnEdgeDragsToGraph",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;
         DockDocuments(ctx,*f);ctx->MenuClick("//##MainMenuBar/Window/Tile vertically");ctx->Yield(5);FocusSheet(ctx,*f);
