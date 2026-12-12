@@ -223,7 +223,8 @@ nb::object Values(const Objects& objects,pl::Id id) {
 std::vector<pl::Id> Rows(const Objects& objects,pl::Id sheet) {return std::get<pl::Worksheet>(objects.at(sheet)->data).rows;}
 std::vector<bool> Masks(const Objects& objects,pl::Id id) {
     const auto& o=*objects.at(id);const auto& c=std::get<pl::Column>(o.data);const auto& s=std::get<pl::Worksheet>(objects.at(o.parent)->data);
-    std::vector<bool> result;result.reserve(s.rows.size());for(auto row:s.rows)result.push_back(s.masks.contains(row)||c.masks.contains(row));return result;
+    const auto& ids=pl::recordIdentities(s,id);
+    std::vector<bool> result;result.reserve(s.rows.size());for(auto row:ids)result.push_back(s.masks.contains(row)||c.masks.contains(row));return result;
 }
 using FormulaOutput=std::tuple<std::vector<double>,std::map<std::string,pl::Id>,std::map<std::string,pl::Id>>;
 FormulaOutput Evaluate(const Objects& objects,pl::Id worksheet,const pl::Formula& f,std::stop_token stop,double timeout=2,std::size_t limit=0,pl::Project* snapshot=nullptr) {
@@ -518,11 +519,13 @@ void Document::SetMasks(pl::Id id,const std::vector<bool>& masks) {
     const auto& node=project->object(id);const auto& rows=std::get<pl::Worksheet>(project->object(node.parent).data).rows;
     if(masks.size()!=rows.size())throw std::invalid_argument("Mask length must match worksheet rows");
     auto sheet=project->object(node.parent);auto& rowMasks=std::get<pl::Worksheet>(sheet.data).masks;
+    const auto& sheetData=std::get<pl::Worksheet>(sheet.data);
     std::vector<pl::Object> updates;
     for(auto column:project->children(node.parent)) {
         auto o=project->object(column);auto& c=std::get<pl::Column>(o.data);
-        if(column==id) {c.masks.clear();for(std::size_t i=0;i<rows.size();++i)if(masks[i])c.masks[rows[i]]=0xff0000ff;}
-        else for(const auto& [row,color]:rowMasks)c.masks.try_emplace(row,color);
+        // Masks are keyed by each column's record identity; sheet-level entries move into the column that already sees them.
+        if(column==id) {const auto& ids=pl::recordIdentities(sheetData,column);c.masks.clear();for(std::size_t i=0;i<rows.size();++i)if(masks[i])c.masks[ids[i]]=0xff0000ff;}
+        else {const auto& ids=pl::recordIdentities(sheetData,column);for(const auto& row:ids)if(auto at=rowMasks.find(row);at!=rowMasks.end())c.masks.try_emplace(row,at->second);}
         if(column==id || !rowMasks.empty())updates.push_back(std::move(o));
     }
     if(!rowMasks.empty()){rowMasks.clear();updates.push_back(std::move(sheet));}
@@ -610,7 +613,8 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
             const auto& sheet=std::get<pl::Worksheet>(v.objects->at(o.parent)->data);
             if((!v.excludeMasked || (sheet.masks.empty() && c.masks.empty())) && (!v.excludeFiltered || sheet.filters.empty()))return Values(*v.objects,id);
             auto values=new std::vector<double>(std::get<std::vector<double>>(c.values()));
-            for(std::size_t row=0;row<values->size();++row)if((v.excludeMasked && (sheet.masks.contains(sheet.rows[row]) || c.masks.contains(sheet.rows[row]))) || (v.excludeFiltered && !sheet.filters.empty() && !std::binary_search(sheet.visibleRows.begin(),sheet.visibleRows.end(),row)))(*values)[row]=std::numeric_limits<double>::quiet_NaN();
+            const auto& ids=pl::recordIdentities(sheet,id);
+            for(std::size_t row=0;row<values->size();++row)if((v.excludeMasked && (sheet.masks.contains(ids[row]) || c.masks.contains(ids[row]))) || (v.excludeFiltered && !sheet.filters.empty() && !std::binary_search(sheet.visibleRows.begin(),sheet.visibleRows.end(),row)))(*values)[row]=std::numeric_limits<double>::quiet_NaN();
             auto owner=nb::capsule(values,[](void* p)noexcept{delete static_cast<std::vector<double>*>(p);});
             return nb::cast(nb::ndarray<nb::numpy,const double>(values->data(),{values->size()},owner));
         })

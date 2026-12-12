@@ -1299,20 +1299,26 @@ namespace SST::Prototypes::PlotLab
             if (!changes.contains(column)) changes.emplace(column, p.object(column));
             return std::get<pl::Column>(changes.at(column).data).masks;
         };
+        // Masks are keyed by record identity: a column's link set rows, or the worksheet rows when unlinked.
+        const auto& sheetData = std::get<pl::Worksheet>(p.object(sheet).data);
         if (!masked) {
-            const auto& rowMasks = std::get<pl::Worksheet>(p.object(sheet).data).masks;
-            for (const auto& [row, colour] : rowMasks) if (selectedRow(row)) {
-                if (!changes.contains(sheet)) changes.emplace(sheet, p.object(sheet));
-                std::get<pl::Worksheet>(changes.at(sheet).data).masks.erase(row);
-                for (auto column : p.children(sheet)) if (!v.columns.contains(column)) columnMasks(column).try_emplace(row, colour);
+            // Sheet-level entries under the selected columns move to the other columns, keyed by their identities.
+            for (auto column : v.columns) {
+                const auto& ids = pl::recordIdentities(sheetData, column);
+                for (std::size_t r = 0; r < rows.size(); ++r) if (selectedRow(rows[r])) if (const auto it = sheetData.masks.find(ids[r]); it != sheetData.masks.end()) {
+                    if (!changes.contains(sheet)) changes.emplace(sheet, p.object(sheet));
+                    std::get<pl::Worksheet>(changes.at(sheet).data).masks.erase(ids[r]);
+                    for (auto other : p.children(sheet)) if (!v.columns.contains(other)) columnMasks(other).try_emplace(pl::recordIdentities(sheetData, other)[r], it->second);
+                }
             }
         }
         std::vector<pl::Object> updates;
         for (auto column : v.columns) {
             auto& masks = columnMasks(column);
-            for (auto row : rows) if (selectedRow(row)) {
-                if (masked) masks[row] = IM_COL32(255, 65, 65, 180);
-                else masks.erase(row);
+            const auto& ids = pl::recordIdentities(sheetData, column);
+            for (std::size_t r = 0; r < rows.size(); ++r) if (selectedRow(rows[r])) {
+                if (masked) masks[ids[r]] = IM_COL32(255, 65, 65, 180);
+                else masks.erase(ids[r]);
             }
         }
         for (auto& [column, o] : changes) updates.push_back(std::move(o));
