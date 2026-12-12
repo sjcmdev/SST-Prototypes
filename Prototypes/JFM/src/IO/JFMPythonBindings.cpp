@@ -512,7 +512,7 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
         if (!std::isfinite(settings.monteCarloNoisePercent) || settings.monteCarloNoisePercent < 0 || settings.monteCarloNoisePercent > 100
             || !std::isfinite(settings.monteCarloStartPerturbationPercent) || settings.monteCarloStartPerturbationPercent < 0 || settings.monteCarloStartPerturbationPercent > 1000)
             throw std::invalid_argument("noise_percent must be in [0, 100] and start_perturbation_percent in [0, 1000]");
-        settings.autoCalibrateGpuSimplexIterations = false; settings.saveSamples = request.value("save_samples",false);
+        settings.saveSamples = request.value("save_samples",false);
         const auto exportDirectory=request.value("export_samples_tsv_directory",std::string{});
         if (settings.monteCarloSamples==0 && (settings.saveSamples || !exportDirectory.empty()))
             throw std::invalid_argument("MC sample persistence and export require samples > 0");
@@ -699,7 +699,7 @@ nb::dict pyFit(const nb::dict& request,const std::string& method) {
         settings.monteCarloSamples=request.contains("samples")?static_cast<int>(pyInteger(request["samples"],0,INT32_MAX,"samples")):0;
         settings.monteCarloNoisePercent=pyValue(request,"noise_percent",1.);settings.monteCarloStartPerturbationPercent=pyValue(request,"start_perturbation_percent",5.);
         settings.monteCarloSeed=request.contains("seed")?static_cast<std::uint32_t>(pyInteger(request["seed"],0,UINT32_MAX,"seed")):42;
-        settings.autoCalibrateGpuSimplexIterations=false;settings.saveSamples=pyValue(request,"save_samples",false);
+        settings.saveSamples=pyValue(request,"save_samples",false);
         if(request.contains("bounds"))for(auto [key,value]:nb::cast<nb::dict>(request["bounds"])) {
             const auto bounds=pyNumbers(value);if(bounds.size()!=2)throw std::invalid_argument("Bounds require two values");
             settings.parameters[ParameterField(nb::cast<std::string>(key),density,true)]={bounds[0],bounds[1],true};

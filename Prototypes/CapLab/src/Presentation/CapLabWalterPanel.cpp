@@ -15,14 +15,17 @@ void CapLabPrototypePanel::RenderWalter() {
     ImGui::PushID("Walter");
     auto &p=state->Document().project;
     auto &sample=state->Document().selectedSample;
-    static pl::Id cv=0, arrhenius=0, dlcp=0, xdMeasurement=0, previousSample=0;
-    static std::set<pl::Id> selected;
-    static std::uint64_t selectionProject = 0;
+    // Analysis values are saved in the project (panelDefaults.walter); the chosen fits, selection and last auto run are view state.
+    auto &w=p.panelDefaults.walter;
+    auto &cv=panelView.walterCv, &arrhenius=panelView.walterArrhenius, &dlcp=panelView.walterDlcp, &xdMeasurement=panelView.walterXdMeasurement, &previousSample=panelView.walterPreviousSample;
+    auto &selected=panelView.walterSelected;
+    auto &selectionProject=panelView.walterSelectionProject;
     if (selectionProject != state->workspace.active) { selectionProject=state->workspace.active; cv=arrhenius=dlcp=xdMeasurement=0; selected.clear(); }
     if (previousSample!=sample) {previousSample=sample; selected.clear(); cv=arrhenius=dlcp=xdMeasurement=0;}
-    static int model=0, source=0, policy=0;
-    static double vb=0, ef=0, prefactor=0, width=1, bias=0, tlo=1, thi=500, flo=100, fhi=1e6, elo=0, ehi=1, ilo=.1, ihi=.5;
-    static char provenance[256]="", emissionSource[256]="", description[256]="";
+    auto &model=w.model, &source=w.source, &policy=w.policy;
+    auto &vb=w.vb, &ef=w.ef, &prefactor=w.prefactor, &width=w.width, &bias=w.bias;
+    auto &tlo=w.tlo, &thi=w.thi, &flo=w.flo, &fhi=w.fhi, &elo=w.elo, &ehi=w.ehi, &ilo=w.ilo, &ihi=w.ihi;
+    auto &provenance=w.provenance, &emissionSource=w.emissionSource, &description=w.description;
     if (sst::ui::widgets::BeginCombo("Sample", std::to_string(sample).c_str())) {
         for (const auto &s : p.samples) if (ImGui::Selectable(s.name.c_str(),s.id==sample)) {SelectObject("sample",s.id); selected.clear(); cv=arrhenius=dlcp=xdMeasurement=0;}
         sst::ui::widgets::EndCombo();
@@ -86,8 +89,8 @@ void CapLabPrototypePanel::RenderWalter() {
     if (!model) chooseFit("Arrhenius / defect fit", "Arrhenius",arrhenius);
     if (!model && arrhenius) options["arrhenius_fit_id"]=arrhenius;
     else {sst::ui::widgets::LogValue(model ? "B (s^-1)" : "zeta (s^-1 K^-2)", &prefactor); options[model ? "B_s_1" : "zeta_s_1_K_2"]=prefactor;}
-    sst::ui::widgets::Text("Parameter source", provenance, sizeof(provenance)); options["parameter_source"]=provenance;
-    if (model) {sst::ui::widgets::Text("B source (required)", emissionSource, sizeof(emissionSource)); options["emission_source"]=emissionSource;}
+    sst::ui::widgets::Text("Parameter source", &provenance); options["parameter_source"]=provenance;
+    if (model) {sst::ui::widgets::Text("B source (required)", &emissionSource); options["emission_source"]=emissionSource;}
     sst::ui::widgets::Combo("x_d source", &source, "CV at AS bias\0DLCP at V=0\0Manual\0");
     sst::ui::widgets::Combo("Missing point policy", &policy, "Block\0Linear interpolation\0Nearest point (warning)\0");
     options["xd_source"]=source==0 ? "CV" : source==1 ? "DLCP" : "manual";
@@ -97,7 +100,7 @@ void CapLabPrototypePanel::RenderWalter() {
         if (dlcp) options["dlcp_fit_id"]=dlcp;
     }
     if (source==2) {
-        sst::ui::widgets::Double("x_d (um)", &width, .01f, "%.6g"); sst::ui::widgets::Text("x_d description", description, sizeof(description));
+        sst::ui::widgets::Double("x_d (um)", &width, .01f, "%.6g"); sst::ui::widgets::Text("x_d description", &description);
         options["xd_manual_m"]=width*1e-6; options["xd_description"]=description;
     } else {
         if (sst::ui::widgets::BeginCombo("Width measurement", std::to_string(xdMeasurement).c_str())) {
@@ -108,12 +111,14 @@ void CapLabPrototypePanel::RenderWalter() {
         if (xdMeasurement) options["xd_measurement_id"]=xdMeasurement;
         if (source==0) {
             sst::ui::widgets::Double("Confirmed AS bias (V)", &bias, .01f, "%.6g"); options["as_bias_V"]=bias;
-            static int mat=-1;
+            auto &material=w.material;
             std::vector<std::string> names{"ProPho-compat"};
             const sst::physics::MaterialLibrary library;
             for (const auto &m : library.list()) if (m.eps_r) names.push_back(m.name);
+            int mat=-1;
+            for (std::size_t i=0;i<names.size();++i) if (names[i]==material) mat=int(i);
             if (sst::ui::widgets::BeginCombo("Width material", mat<0 ? "Select material" : names.at(mat).c_str())) {
-                for (std::size_t i=0;i<names.size();++i) if (ImGui::Selectable(names[i].c_str(),mat==int(i))) mat=int(i);
+                for (std::size_t i=0;i<names.size();++i) if (ImGui::Selectable(names[i].c_str(),mat==int(i))) {mat=int(i); material=names[i];}
                 sst::ui::widgets::EndCombo();
             }
             if (mat>=0) options["material"]=names.at(mat);
@@ -127,7 +132,11 @@ void CapLabPrototypePanel::RenderWalter() {
     options["energy_range_eV"]={elo,ehi}; options["integration_range_eV"]={ilo,ihi}; options["measurement_ids"]=selected;
     const bool calculate=ImGui::Button("Preview Walter");
     if (!selected.empty() && ImGui::TreeNodeEx("Walter Auto: shared smoothing and uncertainty bands (provisional)", ImGuiTreeNodeFlags_DefaultOpen)) {
-        static bool smooth=true; static int window=9, degree=3, realizations=64; static std::optional<WalterAutoResult> autoResult; static std::uint64_t autoRevision=0; static std::string autoError;
+        auto &smooth=w.smooth;
+        auto &window=w.window, &degree=w.degree, &realizations=w.realizations;
+        auto &autoResult=panelView.walterAutoResult;
+        auto &autoRevision=panelView.walterAutoRevision;
+        auto &autoError=panelView.walterAutoError;
         ImGui::TextWrapped("Uses the AS smoothing (Savitzky-Golay on C) and propagates the capacitance noise (sigma_C from second differences) into a 1-sigma band per point. V_b, E_F and the emission prefactor are taken as exact: their uncertainty is not in the band. Thresholds are provisional.");
         sst::ui::widgets::Checkbox("Savitzky-Golay smoothing (as in AS)", &smooth);
         sst::ui::widgets::Int("Smoothing window (odd)", &window, 2.f, 3, 101); sst::ui::widgets::Int("Smoothing degree", &degree, 1.f, 0, 8);

@@ -43,9 +43,6 @@ namespace SST::Prototypes::JFM {
 		double fitReducedChiSquaredTolerance = 1.0;
 		int monteCarloSamples = 512;
 		int monteCarloMaxIterations = 1500;
-		bool autoCalibrateGpuSimplexIterations = true;
-		int simplexCalibrationRuns = 100;
-		int simplexCalibrationExtraIterations = 50;
 		double monteCarloNoisePercent = 1.0;
 		double monteCarloStartPerturbationPercent = 5.0;
 		std::uint32_t monteCarloSeed = 42;

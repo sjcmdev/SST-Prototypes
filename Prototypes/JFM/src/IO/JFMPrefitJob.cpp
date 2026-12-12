@@ -47,7 +47,7 @@ namespace SST::Prototypes::JFM
 		m_JobScheduled = false;
 	}
 
-	JFMPrefitJob::JFMPrefitJob(Ref<EventBus> eventBus, Ref<JFMWorkspaceStore> store, Path pythonRoot, Ref<JFMPrefitWorkQueue> queue)
+	JFMPrefitJob::JFMPrefitJob(Ref<EventBus> eventBus, Ref<JFMWorkspaceStore> store, Path pythonRoot, Ref<JFMPrefitWorkQueue> queue, JFMAutoPrefitSettings autoPrefit)
 		: m_EventBus(std::move(eventBus)), m_Store(std::move(store)), m_PythonRoot(std::move(pythonRoot)), m_Queue(std::move(queue))
 	{
 	}
@@ -88,7 +88,7 @@ namespace SST::Prototypes::JFM
 						continue;
 
 					const bool useAuto = item.characteristic.info.prefit && item.characteristic.info.prefit->autoModelSelection;
-					auto result = useAuto ? bridge.RunAuto(item.characteristic) : bridge.Run(item.characteristic);
+					auto result = useAuto ? bridge.RunAuto(item.characteristic, m_AutoPrefit) : bridge.Run(item.characteristic);
 					if (m_EventBus == nullptr)
 						continue;
 					if (result)
