@@ -14,6 +14,7 @@ struct ParameterDiagnostic {
     bool profiled=false, lowerClosed=false, upperClosed=false, physicalLower=false;
     bool nuisanceBoundary=false;
     std::array<double,2> interval68={NAN,NAN}, interval95={NAN,NAN};
+    std::array<double,2> bound95={NAN,NAN}; // One-sided 95 % profile crossings (G/G2 for shunts); NaN = open side.
 };
 struct Determinability {
     std::array<ParameterDiagnostic,8> parameters;
@@ -276,6 +277,26 @@ inline Determinability determinabilityAtPoint(GpuModelType model, const GpuParam
                 endpoints={interval.lower,interval.upper};
         }
         if(out.lowerMinimum || out.profileFailed)break;
+    }
+    // Unidentified shunt: the one-sided 95 % crossings of the same profile replace the MC spread (no two-sided interval).
+    if(!out.lowerMinimum && !out.profileFailed)for(int j=0;j<n;++j) {
+        auto& diagnostic=out.parameters[j];
+        const int physical=layout.free_to_total[j];
+        if((physical!=3 && physical!=5) || !diagnostic.profiled || diagnostic.classification==ParameterClass::Determined)continue;
+        Determinability boundDiagnostic;
+        const auto bound=profileParameter(model,layout,accepted,v,y,count,reference,j,diagnostic.relativeCrb,
+            absoluteInformation[j],profileDelta95,budget,boundDiagnostic,checkpoint,context);
+        out.profileSolves+=boundDiagnostic.profileSolves;out.boundBasinSolves+=boundDiagnostic.boundBasinSolves;
+        out.minimumProfileDelta=std::min(out.minimumProfileDelta,boundDiagnostic.minimumProfileDelta);
+        out.lowerMinimum|=boundDiagnostic.lowerMinimum;
+        if(boundDiagnostic.lowerChi<out.lowerChi) {
+            out.lowerChi=boundDiagnostic.lowerChi;std::copy_n(boundDiagnostic.lowerPoint,8,out.lowerPoint);
+        }
+        if(!out.lowerMinimum && !boundDiagnostic.profileFailed) {
+            if(bound.lowerClosed)diagnostic.bound95[0]=bound.lower;
+            if(bound.upperClosed)diagnostic.bound95[1]=bound.upper;
+        }
+        if(out.lowerMinimum || boundDiagnostic.profileFailed)break;
     }
     // A lower constrained objective is evidence about the fit, never about identifiability.
     if(out.lowerMinimum || out.profileFailed)for(int j=0;j<n;++j)out.parameters[j].classification=ParameterClass::FitUnreliable;

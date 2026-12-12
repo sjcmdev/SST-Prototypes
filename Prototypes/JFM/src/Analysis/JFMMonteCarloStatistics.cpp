@@ -37,7 +37,14 @@ namespace SST::Prototypes::JFM
                 !result.estimatorParity ? "legacy_mc_estimator" : !result.confidenceAvailable ? "zero_noise_variance" : "incomplete_draws";
             s.conductance=result.parameterNames[j]=="Rsh" || result.parameterNames[j]=="Rsh2";
             s.profileLikelihood=j<result.determinability.size() && (result.determinability[j].nuisanceBoundary || (result.determinability[j].profileInterval68.has_value() && result.determinability[j].profileInterval95.has_value()));
-            const bool report=j>=result.determinability.size() || (!result.determinability[j].fixed && result.determinability[j].classification==JFMParameterClass::Determined);
+            // A parameter coupled to an unidentified shunt moves along the shunt's flat valley: its draws form a mixed cloud, not an sd.
+            bool coupledToUnidentified=false;
+            if(j<result.determinability.size())
+                for(const auto& partner:result.determinability[j].couplingPartners) {
+                    const auto k=static_cast<std::size_t>(std::find(result.parameterNames.begin(),result.parameterNames.end(),partner)-result.parameterNames.begin());
+                    coupledToUnidentified|=k<result.determinability.size() && JFMIsNotIdentifiable(result.determinability[k]);
+                }
+            const bool report=!coupledToUnidentified && (j>=result.determinability.size() || (!result.determinability[j].fixed && result.determinability[j].classification==JFMParameterClass::Determined));
             std::vector<double> values;if(report)values.reserve(s.sampleCount);
             s.mean=s.standardDeviation=std::numeric_limits<double>::quiet_NaN();
             s.quantiles.fill(std::numeric_limits<double>::quiet_NaN());
@@ -56,6 +63,7 @@ namespace SST::Prototypes::JFM
             if(!report) {
                 if(result.pointMinimumStatus==JFMMinimumStatus::Passed && result.estimatorParity && result.confidenceAvailable && s.finiteCount==s.sampleCount)
                     s.intervalUnavailableReason=result.determinability[j].reason;
+                if(coupledToUnidentified)s.intervalUnavailableReason="coupled_shunt_not_identifiable; see one-sided profile bound";
                 continue;
             }
             // An incomplete draw set has no full-population moments; never shrink its denominator.

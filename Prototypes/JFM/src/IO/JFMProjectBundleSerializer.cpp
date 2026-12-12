@@ -482,7 +482,9 @@ namespace SST::Prototypes::JFM
 			if (!line.empty() && line.back() == '\r')
 				line.pop_back();
 			const std::vector<std::string> header = SplitTabs(line);
-			const auto chiIt = std::find(header.begin(), header.end(), "chi_squared");
+			// jfmmc2 renamed the anchor to distance_to_ideal_chi_squared; files written before it still say chi_squared.
+			auto chiIt = std::find(header.begin(), header.end(), "distance_to_ideal_chi_squared");
+			if (chiIt == header.end()) chiIt = std::find(header.begin(), header.end(), "chi_squared");
 			const std::size_t chiIndex = chiIt == header.end() ? header.size() : static_cast<std::size_t>(std::distance(header.begin(), chiIt));
 			for (std::size_t index = 1; index < chiIndex; ++index)
 				result.parameterNames.push_back(header[index]);
@@ -695,6 +697,7 @@ namespace SST::Prototypes::JFM
 					{
 						node["monte_carlo_files"]["hdf5"] = "mc/" + SanitizedId(info.id) + "/samples.h5";
                         node["monte_carlo_files"]["free_parameter_count"] = mcById.at(info.id)->result->freeParameterCount;
+                        node["monte_carlo_files"]["fit_point_count"] = mcById.at(info.id)->result->fitPointCount;
                         node["monte_carlo_files"]["confidence_available"] = mcById.at(info.id)->result->confidenceAvailable;
 					}
 				}
@@ -736,6 +739,7 @@ namespace SST::Prototypes::JFM
                     : ReadMonteCarloTsv(bundleRoot / Path(parameterFile), noiseFile.empty() ? Path{} : bundleRoot / Path(noiseFile));
                 if (result) {
                     result->freeParameterCount = ReadOr<int>(files, "free_parameter_count", result->freeParameterCount);
+                    result->fitPointCount = ReadOr<int>(files, "fit_point_count", result->fitPointCount);
                     result->confidenceAvailable = ReadOr<bool>(files, "confidence_available", info.monteCarlo ? info.monteCarlo->noisePercent > 0.0 : result->confidenceAvailable);
                     result->currentUnit=info.monteCarlo?info.monteCarlo->objective.currentUnit:std::string{};
                     result->uncertainty=CalculateJFMUncertainty(*result);

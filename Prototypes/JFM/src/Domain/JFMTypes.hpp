@@ -11,6 +11,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -178,10 +179,24 @@ namespace SST::Prototypes::JFM
         double confidence = .95, deltaChiSquared = 3.841458820694124;
         bool nuisanceBoundary = false;
         std::optional<std::array<double,2>> profileInterval68, profileInterval95; // Nuisance-refitted LR, nominal delta=1/3.841458820694124.
+        std::optional<double> bound95Lower, bound95Upper; // One-sided 95 % profile crossings, G/G2 for shunts; absent = open side.
         std::string reason = "diagnostics unavailable; refit this curve";
         std::vector<std::string> couplingPartners;
         bool operator==(const JFMParameterDeterminability&) const = default;
     };
+
+    // Typed flag: a shunt conductance whose profile is open on at least one side. Its MC spread is not an sd.
+    inline bool JFMIsNotIdentifiable(const JFMParameterDeterminability& p) noexcept {
+        return p.conductance && p.profiled && !p.fixed
+            && (p.classification == JFMParameterClass::OneSidedLimit || p.classification == JFMParameterClass::NotDeterminable);
+    }
+    // One-sided 95 % bound in resistance units {lower, upper}: R >= 1/G_upper and R <= 1/G_lower; NaN where the side is open.
+    inline std::array<double, 2> JFMShuntResistanceBound95(const JFMParameterDeterminability& p) noexcept {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double lower = p.bound95Upper && *p.bound95Upper > 0 ? 1.0 / *p.bound95Upper : nan;
+        const double upper = p.bound95Lower && *p.bound95Lower > 0 ? 1.0 / *p.bound95Lower : nan;
+        return {lower, upper};
+    }
 
     struct JFMDeterminability {
         std::unordered_map<std::string, JFMParameterDeterminability> parameters;
@@ -296,6 +311,7 @@ namespace SST::Prototypes::JFM
 	{
 		std::vector<std::string> parameterNames;
 		int freeParameterCount = 0;
+		int fitPointCount = 0; // Fit-window points used by the draws; 0 = unknown (legacy file), dof then falls back to the full curve.
 		bool confidenceAvailable = true;
 		std::vector<JFMMonteCarloSample> samples;
         std::vector<double> parameterLowerBounds, parameterUpperBounds;
@@ -318,6 +334,11 @@ namespace SST::Prototypes::JFM
         std::vector<JFMParameterDeterminability> determinability; // Same order as parameterNames; legacy populations leave empty.
         std::string currentUnit; // Runtime metadata comes from the objective/project manifest, not numeric HDF5 datasets.
 	};
+    // Residual degrees of freedom of the fit window; legacy results without fitPointCount fall back to the stored curve.
+    inline int JFMMonteCarloFitDof(const JFMMonteCarloResult& result) noexcept {
+        const int points = result.fitPointCount > 0 ? result.fitPointCount : static_cast<int>(result.voltage.size());
+        return points - result.freeParameterCount;
+    }
 
 	struct JFMMonteCarloBundleRecord
 	{

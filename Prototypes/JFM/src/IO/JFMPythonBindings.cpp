@@ -426,7 +426,7 @@ nlohmann::json HeadlessFitJson(const JFMHeadlessFitResult& value) {
         for(std::size_t i=0;i<mc.samples.size();++i) {
             const auto& s=mc.samples[i];samples.push_back({{"sample_id",i},{"parameters",s.parameters},{"chi_squared",s.chiSquared},
                 {"objective_chi_squared",s.objectiveChiSquared},{"linear_points",s.linearPoints},{"log_points",s.logPoints},{"reduced_chi_squared",s.reducedChiSquared},
-                {"accepted",s.accepted},{"converged",s.solverConverged},{"solver_converged",s.solverConverged},{"stop_reason",s.stopReason},{"fit_method",s.fitMethod},
+                {"accepted",s.accepted},{"converged",s.converged},{"solver_converged",s.solverConverged},{"stop_reason",s.stopReason},{"fit_method",s.fitMethod},
                 {"restart_count",s.restartCount},{"lm_status",s.lmStatus},{"flat_directions",s.flatDirections},{"iterations",s.iterations},{"sample_backend",s.usedGpu?"cuda":"cpu"}});
         }
         for(const auto& q:mc.uncertainty)quality.push_back({{"quality",JFMUncertaintyQualityName(q.quality)},{"draws",q.sampleCount},{"finite",q.finiteCount},
@@ -438,7 +438,7 @@ nlohmann::json HeadlessFitJson(const JFMHeadlessFitResult& value) {
         result={{"ok",true},{"samples",std::move(samples)},{"uncertainty",std::move(quality)},{"parameter_names",mc.parameterNames},{"voltage_V",mc.voltage},
             {"ideal_current_A",mc.idealCurrent},{"noisy_current_A",std::move(noisy)},{"total_ms",state.totalMilliseconds},{"accepted_count",state.acceptedCount},
             {"converged_count",state.convergedCount},{"backend",state.backend},{"warnings",state.warnings},{"objective",objectiveJson(state.objective)},
-            {"sigma_current_A",mc.currentSigma},{"free_parameter_count",mc.freeParameterCount},{"fit_dof",static_cast<int>(mc.voltage.size())-mc.freeParameterCount},
+            {"sigma_current_A",mc.currentSigma},{"free_parameter_count",mc.freeParameterCount},{"fit_dof",JFMMonteCarloFitDof(mc)},
             {"sample_save_status",state.sampleSaveStatus},{"sample_directory",state.outputPath.Utf8()}};
         if(value.saveError)result["sample_save_error"]=PythonBoundary::Failure(*value.saveError)["error"];
     }
@@ -447,7 +447,8 @@ nlohmann::json HeadlessFitJson(const JFMHeadlessFitResult& value) {
         {"classification",JFMParameterClassName(p.classification)},{"reason",p.reason},{"profiled",p.profiled},{"fixed",p.fixed},
         {"conductance",p.conductance},{"relative_crb",p.relativeCrb?Json(*p.relativeCrb):Json(nullptr)},
         {"lower",p.lower?Json(*p.lower):Json(nullptr)},{"upper",p.upper?Json(*p.upper):Json(nullptr)},
-        {"nuisance_boundary",p.nuisanceBoundary},{"profile_interval68",p.profileInterval68?Json(*p.profileInterval68):Json(nullptr)},{"profile_interval95",p.profileInterval95?Json(*p.profileInterval95):Json(nullptr)},{"confidence",p.confidence},{"delta_chi_squared",p.deltaChiSquared},{"coupling_partners",p.couplingPartners}};
+        {"nuisance_boundary",p.nuisanceBoundary},{"profile_interval68",p.profileInterval68?Json(*p.profileInterval68):Json(nullptr)},{"profile_interval95",p.profileInterval95?Json(*p.profileInterval95):Json(nullptr)},{"confidence",p.confidence},{"delta_chi_squared",p.deltaChiSquared},{"coupling_partners",p.couplingPartners},
+        {"not_identifiable",JFMIsNotIdentifiable(p)},{"resistance_bound_95",[&]{const auto b=JFMShuntResistanceBound95(p);Json out=Json::array();for(double v:b)out.push_back(std::isfinite(v)?Json(v):Json(nullptr));return out;}()}};
     result["determinability"]=std::move(classification);
     if(value.exportJob){result["export_job_id"]=value.exportJob;result["export_ok"]=value.exportOk;}
     if(value.exportError)result["sample_export_error"]=PythonBoundary::Failure(*value.exportError)["error"];
@@ -625,7 +626,7 @@ nb::dict pySample(const JFMMonteCarloSample& s,std::size_t id,Ref<const JFMMonte
     nb::dict out;out["sample_id"]=id;out["parameters"]=pySharedArray(s.parameters,std::move(owner));
     out["chi_squared"]=s.chiSquared;out["objective_chi_squared"]=s.objectiveChiSquared;
     out["linear_points"]=s.linearPoints;out["log_points"]=s.logPoints;out["reduced_chi_squared"]=s.reducedChiSquared;
-    out["accepted"]=s.accepted;out["converged"]=s.solverConverged;out["solver_converged"]=s.solverConverged;
+    out["accepted"]=s.accepted;out["converged"]=s.converged;out["solver_converged"]=s.solverConverged;
     out["stop_reason"]=s.stopReason;out["fit_method"]=s.fitMethod;out["restart_count"]=s.restartCount;
     out["lm_status"]=s.lmStatus;out["flat_directions"]=s.flatDirections;out["iterations"]=s.iterations;
     out["sample_backend"]=s.usedGpu?"cuda":"cpu";return out;
@@ -665,7 +666,7 @@ nb::dict pyFitResult(const JFMHeadlessFitResult& value,bool density,bool include
         }
         out["total_ms"]=state.totalMilliseconds;out["accepted_count"]=state.acceptedCount;out["converged_count"]=state.convergedCount;
         out["backend"]=state.backend;out["warnings"]=state.warnings;out["objective"]=pyObjective(state.objective,density);
-        out["free_parameter_count"]=mc.freeParameterCount;out["fit_dof"]=static_cast<int>(mc.voltage.size())-mc.freeParameterCount;
+        out["free_parameter_count"]=mc.freeParameterCount;out["fit_dof"]=JFMMonteCarloFitDof(mc);
         out["sample_save_status"]=state.sampleSaveStatus;out["sample_directory"]=state.outputPath.Utf8();
         if(value.saveError)out["sample_save_error"]=pyError(*value.saveError);
     }
@@ -1049,6 +1050,9 @@ NB_MODULE(sst_jfm, module)
         .def_ro("confidence",&JFMParameterDeterminability::confidence).def_ro("delta_chi_squared",&JFMParameterDeterminability::deltaChiSquared)
         .def_ro("nuisance_boundary",&JFMParameterDeterminability::nuisanceBoundary)
         .def_ro("profile_interval68",&JFMParameterDeterminability::profileInterval68).def_ro("profile_interval95",&JFMParameterDeterminability::profileInterval95)
+        .def_prop_ro("not_identifiable",[](const JFMParameterDeterminability& p){return JFMIsNotIdentifiable(p);})
+        .def_prop_ro("resistance_bound_95",[](const JFMParameterDeterminability& p){const auto b=JFMShuntResistanceBound95(p);return std::vector<double>(b.begin(),b.end());})
+        .def_ro("bound95_lower",&JFMParameterDeterminability::bound95Lower).def_ro("bound95_upper",&JFMParameterDeterminability::bound95Upper)
         .def_ro("reason",&JFMParameterDeterminability::reason).def_ro("coupling_partners",&JFMParameterDeterminability::couplingPartners);
     nb::class_<JFMDeterminability>(module,"FitDeterminability")
         .def_ro("parameters",&JFMDeterminability::parameters).def_ro("parameter_names",&JFMDeterminability::parameterNames)

@@ -4,6 +4,9 @@
 #include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMCampaignJobs.hpp"
 #include "IO/JFMDeterminabilityYaml.hpp"
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
 #include <limits>
 #include <fstream>
 
@@ -31,6 +34,65 @@ namespace SST::Prototypes::JFM
         r.samples[0].minimumStatus=JFMMinimumStatus::Failed;q=CalculateJFMUncertainty(r);
         EXPECT_FALSE(q[0].interval95);EXPECT_EQ(q[0].sampleCount,3);EXPECT_EQ(q[0].finiteCount,3);
         r.determinability[0].classification=JFMParameterClass::NotDeterminable;q=CalculateJFMUncertainty(r);EXPECT_FALSE(q[0].interval95);EXPECT_EQ(q[0].sampleCount,3);
+    }
+
+    TEST(JFMMonteCarloStatisticsTests, UnidentifiedShuntGivesTypedFlagBoundAndNoCoupledSd) {
+        JFMMonteCarloResult r;r.parameterNames={"Rsh","Rsh2"};r.freeParameterCount=2;
+        r.voltage={.1,.2};r.idealCurrent={1e-8,2e-8};r.parameterLowerBounds={1,1};r.parameterUpperBounds={1e15,1e15};r.parameterFree={true,true};
+        r.pointMinimumStatus=JFMMinimumStatus::Passed;r.estimatorParity=true;r.confidenceAvailable=true;
+        JFMParameterDeterminability rsh;rsh.classification=JFMParameterClass::OneSidedLimit;rsh.conductance=rsh.profiled=true;
+        rsh.upper=1/2e4;rsh.upperClosed=true;rsh.bound95Upper=1/2e4;rsh.couplingPartners={"Rsh2"};
+        JFMParameterDeterminability rsh2;rsh2.classification=JFMParameterClass::Determined;rsh2.conductance=rsh2.profiled=true;rsh2.couplingPartners={"Rsh"};
+        r.determinability={rsh,rsh2};
+        for(auto [a,b]:{std::pair{1e5,1e4},std::pair{2e5,1.1e4},std::pair{5e4,9e3}}) {JFMMonteCarloSample s;s.parameters={a,b};s.converged=s.accepted=s.solverConverged=true;s.minimumStatus=JFMMinimumStatus::Passed;r.samples.push_back(s);}
+        EXPECT_TRUE(JFMIsNotIdentifiable(rsh));EXPECT_FALSE(JFMIsNotIdentifiable(rsh2));
+        const auto bound=JFMShuntResistanceBound95(rsh);
+        EXPECT_NEAR(bound[0],2e4,2e4*1e-12);EXPECT_TRUE(std::isnan(bound[1]));
+        const auto q=CalculateJFMUncertainty(r);
+        ASSERT_EQ(q.size(),2);
+        EXPECT_TRUE(std::isnan(q[0].standardDeviation));EXPECT_TRUE(std::isnan(q[1].standardDeviation));
+        EXPECT_EQ(q[1].intervalUnavailableReason,"coupled_shunt_not_identifiable; see one-sided profile bound");
+        JFMDeterminability diagnostics;diagnostics.parameters["Rsh"]=rsh;
+        EXPECT_EQ(ReadJFMDeterminability(JFMDeterminabilityNode(diagnostics)).parameters.at("Rsh"),rsh);
+    }
+    TEST(JFMMonteCarloStatisticsTests, IdentifiedShuntKeepsItsSd) {
+        JFMMonteCarloResult r;r.parameterNames={"Rsh"};r.freeParameterCount=1;
+        r.voltage={.1,.2};r.idealCurrent={1e-8,2e-8};r.parameterLowerBounds={1};r.parameterUpperBounds={1e15};r.parameterFree={true};
+        r.pointMinimumStatus=JFMMinimumStatus::Passed;r.estimatorParity=true;r.confidenceAvailable=true;
+        JFMParameterDeterminability p;p.classification=JFMParameterClass::Determined;p.conductance=p.profiled=true;
+        r.determinability={p};
+        for(double value:{1.9e4,2e4,2.1e4}) {JFMMonteCarloSample s;s.parameters={value};s.converged=s.accepted=s.solverConverged=true;s.minimumStatus=JFMMinimumStatus::Passed;r.samples.push_back(s);}
+        EXPECT_FALSE(JFMIsNotIdentifiable(p));
+        const auto q=CalculateJFMUncertainty(r);
+        ASSERT_EQ(q.size(),1);EXPECT_TRUE(std::isfinite(q[0].standardDeviation));EXPECT_TRUE(std::isfinite(q[0].mean));
+    }
+    TEST(JFMMonteCarloStatisticsTests, FitDofUsesFitWindowAndExportNamesAreExplicit) {
+        JFMMonteCarloResult r;r.parameterNames={"I0","Rs"};r.freeParameterCount=2;
+        r.voltage.assign(301,.01);r.idealCurrent.assign(301,1e-8);
+        EXPECT_EQ(JFMMonteCarloFitDof(r),299);
+        r.fitPointCount=90;
+        EXPECT_EQ(JFMMonteCarloFitDof(r),88);
+        r.voltage={.1,.2};r.idealCurrent={1e-8,2e-8};r.fitPointCount=2;r.freeParameterCount=1;
+        JFMMonteCarloSample s;s.parameters={1e-9,7.0};s.chiSquared=.5;s.objectiveChiSquared=.25;s.converged=s.accepted=true;s.solverConverged=false;
+        s.minimumStatus=JFMMinimumStatus::Passed;r.samples.push_back(s);r.parameterNames={"I0","Rs"};
+        r.determinability.clear();
+        const auto directory=Path::FromResolved(std::filesystem::temp_directory_path()/"jfmmc2-tsv");
+        std::filesystem::create_directories(directory.Native());
+        ASSERT_TRUE(ExportJFMMonteCarloTsv(directory,r,1.0));
+        std::string header,row;
+        {
+            std::ifstream in(directory.Native()/"parameters.tsv");std::getline(in,header);std::getline(in,row);
+        }
+        EXPECT_NE(header.find("\tdistance_to_ideal_chi_squared\t"),std::string::npos);
+        EXPECT_NE(header.find("\taccepted_legacy\t"),std::string::npos);
+        EXPECT_EQ(header.find("\tconverged\t"),std::string::npos);
+        EXPECT_EQ(std::count(header.begin(),header.end(),'\t'),std::count(row.begin(),row.end(),'\t'));
+        std::filesystem::remove_all(directory.Native());
+        r.parameterNames={"I0","Rs"};
+        const auto file=Path::FromResolved(std::filesystem::temp_directory_path()/"jfmmc2-fitpoints.h5");
+        ASSERT_TRUE(SaveJFMMonteCarloHdf5(file,r));const auto restored=ReadJFMMonteCarloHdf5(file);ASSERT_TRUE(restored);
+        EXPECT_EQ(restored->fitPointCount,2);
+        std::filesystem::remove(file.Native());
     }
 
     TEST(JFMMonteCarloStatisticsTests, DeterminedParameterReportsProfileIntervalsWithoutNuisanceBoundary) {
