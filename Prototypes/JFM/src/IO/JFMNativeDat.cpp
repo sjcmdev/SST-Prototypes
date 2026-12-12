@@ -12,7 +12,8 @@ namespace SST::Prototypes::JFM {
 namespace {
 std::optional<double> Temperature(std::string value) {
     static const std::regex pattern(R"((?:^|[^A-Za-z0-9])([-+]?\d+(?:[.,]\d+)?)\s*(?:°|\xC2\xB0)?\s*([KC])\b)", std::regex::icase);
-    static const std::regex fallback(R"((?:^|[^A-Za-z0-9])T(?:emp(?:erature)?)?\s*[_:= -]?\s*([-+]?\d+(?:[.,]\d+)?))", std::regex::icase);
+    // Same label rule as JFMLegacyImport FindTemperature (batch_t5 is not a temperature).
+    static const std::regex fallback(R"((?:(?:^|[^A-Za-z0-9_])[Tt]|_T|(?:^|[^A-Za-z0-9])[Tt][Ee][Mm][Pp](?:[Ee][Rr][Aa][Tt][Uu][Rr][Ee])?)\s*[_:= -]?\s*([-+]?\d+(?:[.,]\d+)?))");
     std::smatch match;
     const bool unit = std::regex_search(value, match, pattern);
     if (!unit && !std::regex_search(value, match, fallback)) return {};

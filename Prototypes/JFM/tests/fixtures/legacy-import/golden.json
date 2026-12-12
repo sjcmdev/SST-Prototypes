@@ -692,7 +692,7 @@
     "density": "5d44978d0fbaf738",
     "header": "x y z",
     "metadata": {
-     "T": "20.0",
+     "T": "",
      "file_name": "odd_values_t20.dat",
      "file_stem": "odd_values_t20",
      "folder": "legacy-import",
@@ -716,8 +716,8 @@
      "stem_0": "odd",
      "stem_1": "values",
      "stem_2": "t20",
-     "temperature_K": "20.0",
-     "temperature_source": "filename"
+     "temperature_K": "",
+     "temperature_source": "missing"
     },
     "name": "odd_values_t20",
     "record_key": "0",
@@ -728,16 +728,18 @@
      1500.0,
      3
     ],
-    "temperature": 20.0,
-    "temperature_source": "filename",
+    "temperature": null,
+    "temperature_source": "missing",
     "voltage": "6ade1ba3b31c14aa",
     "warnings": [
+     "temperature_missing",
      "non_monotonic_sweep"
     ]
    }
   ],
   "parser": "dat",
   "warnings": [
+   "temperature_missing",
    "non_monotonic_sweep"
   ]
  },
@@ -3559,7 +3561,7 @@
     "density": "5d44978d0fbaf738",
     "header": "x y z",
     "metadata": {
-     "T": "20.0",
+     "T": "",
      "file_name": "odd_values_t20.dat",
      "file_stem": "odd_values_t20",
      "folder": "legacy-import",
@@ -3583,8 +3585,8 @@
      "stem_0": "odd",
      "stem_1": "values",
      "stem_2": "t20",
-     "temperature_K": "20.0",
-     "temperature_source": "filename"
+     "temperature_K": "",
+     "temperature_source": "missing"
     },
     "name": "odd_values_t20",
     "record_key": "0",
@@ -3595,16 +3597,18 @@
      1500.0,
      3
     ],
-    "temperature": 20.0,
-    "temperature_source": "filename",
+    "temperature": null,
+    "temperature_source": "missing",
     "voltage": "6ade1ba3b31c14aa",
     "warnings": [
+     "temperature_missing",
      "non_monotonic_sweep"
     ]
    }
   ],
   "parser": "dat",
   "warnings": [
+   "temperature_missing",
    "non_monotonic_sweep"
   ]
  },

@@ -144,6 +144,12 @@ TEST(JFMLegacyImportTemperature, FolderTokenNeedsBoundary) {
     EXPECT_EQ(*t300.temperatureK, 300.0);
     EXPECT_EQ(t300.temperatureSource, "path");
 
+    // Owner 12-12: a lone lower-case t after "_" is not a label; upper-case T is.
+    EXPECT_FALSE(infoOf("batch_t5").temperatureK.has_value());
+    const auto upper = infoOf("batch_T250");
+    ASSERT_TRUE(upper.temperatureK.has_value());
+    EXPECT_EQ(*upper.temperatureK, 250.0);
+
     fs::remove_all(base);
 }
 }
