@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "IO/PrototypeWorkflow.hpp"
 #include "Core/IO/TextFileIO.hpp"
+#include "Core/Presentation/Panels/PanelRegistry.hpp"
 #include "CapLabCommands.hpp"
 #include "TestProject.hpp"
 #include "IO/PrototypePythonBindings.hpp"
@@ -280,6 +281,16 @@ TEST(CapLabWorkspace, SuccessfulSaveClosesOnlyRequestedProjectAndTouchesRecent) 
     const auto path=Temp("caplab-close-success.json"); w.ResolveClose("save",path); jobs->Shutdown(); w.OnUpdate(0);
     EXPECT_NE(w.workspace.active,id); EXPECT_FALSE(w.closeRequested); ASSERT_EQ(w.recent.size(),1); EXPECT_EQ(w.recent.front(),path);
     EXPECT_TRUE(FileSystem::Remove(path.Native()));
+}
+
+TEST(CapLabWorkspace, OWN1210_50SavedDocumentBindsLiveWindowSessionAndNewUnbinds) {
+    auto jobs=CreateRef<JobSystem>(nullptr,1); CapLabWorkflow w(jobs); w.Document().project=FixtureProject(); w.Changed();
+    PanelRegistry panels; auto windows=CreateRef<WindowWorkspace>(panels); w.windows=windows;
+    const auto path=Temp("caplab-own1210-50.json"); w.Start(Operation::Save,path); jobs->Shutdown(); w.OnUpdate(0); w.OnUpdate(0);
+    EXPECT_EQ(windows->BoundProjectSession(),path.Native());
+    w.Start(Operation::New); w.OnUpdate(0);
+    EXPECT_TRUE(windows->BoundProjectSession().empty())<<"A new document must never receive the saved document's layout";
+    auto sidecar=path.Native(); sidecar+=L".windows.json"; FileSystem::Remove(sidecar); FileSystem::Remove(path.Native());
 }
 
 TEST(CapLabWorkspace, JobsBlockSwitchAndCancelledSaveNeverCloses) {

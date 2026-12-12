@@ -266,6 +266,7 @@ namespace SST::Prototypes::PlotLab
     void Document::New()
     {
         projectSessionRestored = false;
+        if (auto owner = windows.lock()) owner->BindProjectSession({});
         Replace(CreateRef<pl::Project>("Untitled"));
         path.clear();
     }
@@ -275,6 +276,7 @@ namespace SST::Prototypes::PlotLab
     }
     void Document::Open(Ref<pl::Project> next, const std::filesystem::path &source, std::optional<ProjectSidecars> sidecars)
     {
+        if (auto owner = windows.lock()) owner->BindProjectSession({}); // Never write the old project's sidecar during the swap.
         std::unique_ptr<ProjectFilesLock> lock;
         if(!sidecars) {
             lock=std::make_unique<ProjectFilesLock>(source);
@@ -322,6 +324,7 @@ namespace SST::Prototypes::PlotLab
             if (!result) throw std::runtime_error(result.Error().userMessage + ": " + result.Error().technicalDetails);
             auto session = source; session += L".windows.json";
             projectSessionRestored = std::filesystem::exists(session);
+            owner->BindProjectSession(source);
         }
     }
     namespace {
@@ -394,6 +397,7 @@ namespace SST::Prototypes::PlotLab
         if (auto owner = windows.lock()) {
             const auto result = owner->SaveProjectSession(destination, owner->CaptureProjectSession());
             if (!result) throw std::runtime_error(result.Error().userMessage + ": " + result.Error().technicalDetails);
+            owner->BindProjectSession(destination);
         }
         importPresetsDirty=false;
         path = destination;
@@ -485,9 +489,27 @@ namespace SST::Prototypes::PlotLab
     }
     void Document::Delete(pl::Id id)
     {
+        if(std::holds_alternative<pl::Layer>(project->object(id).data)){RemoveLayer(id);return;}
         const auto& object=project->object(id);const auto line=std::holds_alternative<pl::Column>(object.data)?"del project.by_id("+std::to_string(object.parent)+")["+PythonString(object.name)+"]":object.data.index()>=4 && object.data.index()<=6?"project.by_id("+std::to_string(id)+").remove()":"";
         DeleteObjects({id});
         if(!line.empty())RecordPython(line);
+    }
+    // OWN1210-10: removing a layer keeps the graph consistent: the last layer stays, links to the removed layer are cut,
+    // and another layer becomes active; one undo step, same path for GUI and Python (Layer.remove).
+    void Document::RemoveLayer(pl::Id layer) {
+        const auto graph=project->object(layer).parent;const auto siblings=project->children(graph);
+        if(siblings.size()<2)throw std::invalid_argument("A graph keeps at least one layer; delete the graph instead.");
+        if(std::get<pl::Graph>(project->object(graph).data).layoutLocked)throw std::invalid_argument("plot.layout.locked: unlock the layout to remove a layer.");
+        bool activate=std::get<pl::Layer>(project->object(layer).data).active;
+        std::vector<pl::Object> updates;
+        for(auto id:siblings)if(id!=layer) {
+            auto object=project->object(id);auto& l=std::get<pl::Layer>(object.data);bool changed=false;
+            for(auto* link:{&l.sharedX,&l.sharedY,&l.insetOf})if(*link==layer){*link=0;changed=true;}
+            if(activate){l.active=true;activate=false;changed=true;}
+            if(changed)updates.push_back(std::move(object));
+        }
+        Execute(project->change("Remove layer",std::move(updates),RemovalIds(layer)));
+        RecordPython("project.by_id("+std::to_string(layer)+").remove()");
     }
     void Document::DeleteObjects(const std::vector<pl::Id>& objects) {
         if(objects.empty())return;
@@ -623,14 +645,30 @@ namespace SST::Prototypes::PlotLab
         Execute(project->change("Add series", {{id, layer, project->object(y).name, 0, p}}));
         return id;
     }
-    pl::Id Document::AddLayer(pl::Id graph,std::string name,const std::map<pl::Id,plot::PlotViewState>* views) {
+    static const char* LayerAxesName(pl::LayerAxes axes) {
+        static constexpr const char* names[]{"right_y","top_x","top_x_right_y","offset_left_y","offset_right_y","bottom_x_right_y"};
+        return names[static_cast<int>(axes)];
+    }
+    static pl::LayerAxes ParseLayerAxes(std::string_view name) {
+        for(int i=0;i<6;++i)if(name==LayerAxesName(static_cast<pl::LayerAxes>(i)))return static_cast<pl::LayerAxes>(i);
+        throw std::invalid_argument("plot.layer.axes: expected right_y, top_x, top_x_right_y, offset_left_y, offset_right_y or bottom_x_right_y");
+    }
+    pl::Id Document::AddLayer(pl::Id graph,std::string name,const std::map<pl::Id,plot::PlotViewState>* views,pl::LayerAxes axes) {
         const auto before=project->children(graph);
-        Execute(pl::createOverlayLayer(*project,graph,name,views?views:&graphViews));
+        Execute(pl::createOverlayLayer(*project,graph,name,views?views:&graphViews,axes));
         for(auto id:project->children(graph))if(std::find(before.begin(),before.end(),id)==before.end()) {
-            RecordPython("project.by_id("+std::to_string(graph)+").layers.new("+PythonString(name)+")");
+            RecordPython("project.by_id("+std::to_string(graph)+").layers.new("+PythonString(name)+(axes==pl::LayerAxes::RightY?std::string():std::string(", axes='")+LayerAxesName(axes)+"'")+")");
             return id;
         }
         throw std::logic_error("Add layer did not create a layer");
+    }
+    void Document::ToggleOppositeAxis(pl::Id layer,bool top) {
+        auto object=project->object(layer);auto& spec=std::get<pl::Layer>(object.data).spec;auto& axis=top?spec.top:spec.right;
+        if(axis)axis->visible=!axis->visible;
+        else {axis=top?spec.x:spec.y;axis->visible=true;axis->grid=axis->minorGrid=false;axis->labelsVisible=false;axis->title.show=false;}
+        spec.customAxes=true;
+        Execute(project->change(top?"Toggle top axis":"Toggle right axis",{std::move(object)}));
+        RecordPython("project.by_id("+std::to_string(layer)+").toggle_axis("+(top?"'top'":"'right'")+")");
     }
     void Document::ArrangeLayers(pl::Id graph,unsigned columns,bool sharedX,bool sharedY) {
         Execute(pl::arrangeLayers(*project,graph,columns,sharedX,sharedY));
@@ -1051,7 +1089,10 @@ NB_MODULE(_sst_plotlab, module)
             const auto& first=doc.project->object(ids.front());
             if(action=="add_layer") {
                 if(ids.size()!=1 || !std::holds_alternative<pl::Graph>(first.data))throw std::invalid_argument("plot.target: add_layer requires one graph");
-                created=doc.AddLayer(first.id,name.empty()?doc.NextName(5,"Layer",first.id):name);
+                created=doc.AddLayer(first.id,name.empty()?doc.NextName(5,"Layer",first.id):name,nullptr,kind.empty()?pl::LayerAxes::RightY:ParseLayerAxes(kind));
+            } else if(action=="toggle_axis") {
+                if(ids.size()!=1 || !std::holds_alternative<pl::Layer>(first.data) || (kind!="top" && kind!="right"))throw std::invalid_argument("plot.target: toggle_axis requires one layer and side 'top' or 'right'");
+                doc.ToggleOppositeAxis(first.id,kind=="top");
             } else if(action=="visibility") {
                 std::vector<pl::Id> curves;std::function<void(pl::Id)> collect=[&](pl::Id id) {
                     const auto& object=doc.project->object(id);
@@ -1081,7 +1122,7 @@ NB_MODULE(_sst_plotlab, module)
                 } else if(action=="group") {edit.kind=plot::PlotEditKind::Group;edit.text=group.is_none()?"":nb::cast<std::string>(group);}
                 else if(action=="remove")edit.kind=plot::PlotEditKind::Remove;
                 else if(action=="rename"){edit.kind=plot::PlotEditKind::Rename;edit.text=name;}
-                else throw std::invalid_argument("plot.action: expected visibility, move, kind, group, remove, rename or add_layer");
+                else throw std::invalid_argument("plot.action: expected visibility, move, kind, group, remove, rename, add_layer or toggle_axis");
                 doc.EditPlot(layer,edit);
             }
             nb::dict result;result["ok"]=true;result["object_id"]=created;return result;
@@ -1109,10 +1150,10 @@ NB_MODULE(_sst_plotlab, module)
                 result["axes"]={{"bottom",plot::EncodeAxis(s.x)},{"left",plot::EncodeAxis(s.y)},
                     {"top",plot::EncodeAxis(s.top.value_or(s.x))},{"right",plot::EncodeAxis(s.right.value_or(s.y))}};
                 const auto& legend=s.legend;
-                result["legend"]={{"visible",legend.visible},{"position",legend.position},{"text",legend.text}};
+                result["legend"]={{"visible",legend.visible},{"position",legend.position},{"text",legend.text},{"reverse",legend.reverse},{"horizontal",legend.horizontal}};
             } else if(const auto* curve=std::get_if<pl::Plot>(&object.data)) {
                 const auto style=pl::resolveGroupStyle(*doc.project,id);
-                result={{"color",style.color},{"line_style",style.lineStyle},{"marker",style.marker},
+                result={{"color",style.color},{"line_style",style.lineStyle},{"marker",style.marker},{"connect",style.connect},
                     {"kind",curve->kind},{"visible",curve->visible}};
             } else throw std::invalid_argument("plot.target: expected a graph, layer or curve");
             return SST::PlotEditingPython::Response(result);

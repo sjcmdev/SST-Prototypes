@@ -4730,6 +4730,24 @@
         {
             "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
             "rule": "python",
+            "line": 569,
+            "code": "try{d.Execute(pl::recalculateFit(*d.project,worksheet));nb::dict r;r[\"ok\"]=true;r[\"analysis_outdated\"]=std::get<pl::Worksheet>(d.project->object(worksheet).data).analysisOutdated;return r;}",
+            "sha256": "913911fc36c66a763792662bb8f749f862ceff6b5d6559f885b7b010c8c99cb1",
+            "count": 1,
+            "reason": "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+            "rule": "python",
+            "line": 571,
+            "code": "},nb::arg(\"worksheet\"));",
+            "sha256": "08b3228b30f353e48f462a6bd28d9d3680b0927fd9c92f5462851f0050308194",
+            "count": 1,
+            "reason": "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+            "rule": "python",
             "line": 28,
             "code": "return nb::module_::import_(\"sst_plotlab.runtime\");",
             "sha256": "cf5357611101c696bc657c459f181bd10a942f59e1177f6e17b1e76707c8bd20",
@@ -10326,6 +10344,94 @@
             "code": "auto optional=[](const YAML::Node& n)->std::optional<double> {",
             "sha256": "0332b2ed04e3cf196d9c6b20e2be9a7bc884dc008e82dfabafa1bade71592378",
             "reason": "Project manifest disk edge: typed parameter classes, Fisher metadata and profile crossings are saved/read only by the YAML project and bundle serializers; fitting, MC and Python use typed objects."
+        },
+        {
+            "file": "Prototypes/JFM/src/Presentation/Panels/RawPlotPanel.hpp",
+            "rule": "json-api",
+            "line": 74,
+            "code": "friend void to_json(nlohmann::json& j, const PlotCurveGroup& g) {",
+            "sha256": "d3469c84730a81e60f175e2fdcdf817f944ae57dbd7a0f3c144d410fb039ced5",
+            "reason": "EditorWindow EncodeViewState/DecodeViewState file codec for the project .windows.json sidecar: PlotCurveGroup keeps the pre-family key names so saved Raw plots still load (jfmfam1). CaptureViewState and RestoreViewState exchange owned typed C++ view objects."
+        },
+        {
+            "file": "Prototypes/JFM/src/Presentation/Panels/RawPlotPanel.hpp",
+            "rule": "json-api",
+            "line": 79,
+            "code": "friend void from_json(const nlohmann::json& j, PlotCurveGroup& g) {",
+            "sha256": "c19ad4b8b1e235459780ff7f3a73403087631c819fcef0894f75cbfb474ee45a",
+            "reason": "EditorWindow EncodeViewState/DecodeViewState file codec for the project .windows.json sidecar: PlotCurveGroup keeps the pre-family key names so saved Raw plots still load (jfmfam1). CaptureViewState and RestoreViewState exchange owned typed C++ view objects."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+            "rule": "python",
+            "line": 104,
+            "code": "if(d.contains(\"metadata\"))for(auto item:nb::cast<nb::list>(d[\"metadata\"])) {",
+            "sha256": "ea62c5ad93b0bd1fe479abdcde686ffdba5781ef591119b7435a0fc58b2c37be",
+            "count": 2,
+            "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+            "rule": "python",
+            "line": 105,
+            "code": "auto m=nb::cast<nb::dict>(item);ImportKeys(m,{\"name\",\"value\",\"units\"});",
+            "sha256": "be26be845d9179ea119d22f561ab4583d81cae438a1c7ac7abdecd936edf0202",
+            "count": 2,
+            "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+            "rule": "python",
+            "line": 106,
+            "code": "pl::MetadataField field;field.name=nb::cast<std::string>(m[\"name\"]);field.units=ImportField<std::string>(m,\"units\",\"\");",
+            "sha256": "46288017233576dcebd5b8ed00d971881d0fed12dc8add25b81bfa040858f205",
+            "count": 1,
+            "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+            "rule": "python",
+            "line": 109,
+            "code": "if(nb::isinstance<nb::str>(m[\"value\"]))field.value=nb::cast<std::string>(m[\"value\"]);",
+            "sha256": "57bab93008585173c5ceb4e791660fe74e47b0fda01695ba58f1d815d6a7d0ce",
+            "count": 3,
+            "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+            "rule": "python",
+            "line": 110,
+            "code": "else field.value=nb::cast<double>(m[\"value\"]);",
+            "sha256": "94b903ed35257e22011f67c5650e61472041e02f332887eb9c3a157d0cf7f01c",
+            "count": 1,
+            "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+            "rule": "python",
+            "line": 263,
+            "code": "nb::gil_scoped_acquire gil;Runtime();",
+            "sha256": "a8109da2dd5b5a719f5932db1dfbae727bb06221809598635974946c0208b645",
+            "count": 1,
+            "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+            "rule": "python",
+            "line": 265,
+            "code": "auto value=nb::module_::import_(\"sst_plotlab.importing\").attr(\"run_parser\")(r->options.extra.at(\"parser.source\"),c.path,r->options.extra,r->timeoutSeconds,cancelled);",
+            "sha256": "161d550faee9c066ac00c80d2ad9be81bae3b7b77b1d02dab4c21f0d2405dffb",
+            "count": 1,
+            "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
+        },
+        {
+            "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+            "rule": "python",
+            "line": 266,
+            "code": "return ImportTableFrom(nb::cast<nb::dict>(value));",
+            "sha256": "4a07f0f30c261ebf72d16da7455b619e70fb3f7fad31cf2b2a2ee429da83b9ef",
+            "count": 2,
+            "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
         }
     ],
     "known-debt": [

@@ -24,6 +24,13 @@ inline void BindColumnSelectionPython(nanobind::module_& module,nanobind::class_
     cls.def_prop_ro("selected_columns",[](Document& d){return d.project->selectedColumns();})
         .def("select_columns",[](Document& d,const std::vector<pl::Id>& ids,bool add){d.project->selectColumns(ids,add);},nb::arg("columns"),nb::arg("add")=false)
         .def("set_column_roles",[](Document& d,const std::vector<pl::Id>& ids,pl::Role role){d.WorksheetCommand(pl::SetColumnRoles{ids,role});})
+        .def("fit_column_widths",[](Document& d,const std::vector<pl::Id>& ids){
+            // Headless: no font here, so text is estimated at 7 px per character; the GUI measures with the real font.
+            const auto estimate=[](const std::string& text){return 7.0*static_cast<double>(text.size());};
+            pl::ColumnWidths edit;
+            for(auto id:ids){edit.columns.push_back(id);edit.widthsPx.push_back(pl::fitColumnWidth(*d.project,id,estimate,16.0));}
+            if(!edit.columns.empty())d.WorksheetCommand(edit);
+        })
 ;
 
 }

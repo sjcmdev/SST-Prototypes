@@ -48,7 +48,7 @@ class Graphs(GraphCollection['Graph']):
 class Layers(GraphCollection['Layer']):
     def __init__(self, graph: Graph):
         ...
-    def new(self, name: str='Layer') -> Layer:
+    def new(self, name: str='Layer', axes: str='right_y') -> Layer:
         ...
 
 class Curves(GraphCollection['Curve']):
@@ -79,6 +79,8 @@ class Graph(GraphObject):
         ...
 
 class Layer(GraphObject):
+    def toggle_axis(self, side: str) -> None:
+        ...
     def add_columns(self, worksheet_id: int, column_ids: list[int], mappings=()) -> None:
         ...
 
@@ -129,6 +131,12 @@ class Curve(GraphObject):
         ...
     @symbol.setter
     def symbol(self, value: str) -> None:
+        ...
+    @property
+    def connect(self) -> str:
+        ...
+    @connect.setter
+    def connect(self, value: str) -> None:
         ...
     @property
     def visible(self) -> bool:
@@ -207,6 +215,18 @@ class Legend:
         ...
     @text.setter
     def text(self, value: str) -> None:
+        ...
+    @property
+    def reverse(self) -> bool:
+        ...
+    @reverse.setter
+    def reverse(self, value: bool) -> None:
+        ...
+    @property
+    def horizontal(self) -> bool:
+        ...
+    @horizontal.setter
+    def horizontal(self, value: bool) -> None:
         ...
 
 

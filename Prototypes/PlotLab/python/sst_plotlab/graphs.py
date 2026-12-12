@@ -21,6 +21,7 @@ KINDS = ("line", "scatter", "line_symbol", "error_bars", "surface", "scatter_3d"
          "histogram", "box", "filled_area", "waterfall", "error_band", "horizontal_step", "vertical_step", "spline_connected")
 LINES = ("solid", "dashed", "dotted", "dash_dot")
 SYMBOLS = ("none", "circle", "square", "diamond", "cross", "plus", "asterisk", "up", "down", "left", "right")
+CONNECTS = ("straight", "step_horizontal", "step_vertical", "step_horizontal_center", "step_vertical_center")
 SCALES = ("linear", "log10", "ln", "log2", "reciprocal", "offset_reciprocal", "probability", "logit", "formula")
 POSITIONS = ("top_right", "top_left", "bottom_right", "bottom_left", "outside_right", "outside_top", "outside_bottom")
 
@@ -137,9 +138,14 @@ class Layers(GraphCollection["Layer"]):
         super().__init__(graph._project, 5, graph.id)
         self._graph = graph
 
-    def new(self, name: str = "Layer") -> Layer:
-        """Add Layer: right Y, linked X, like the graph toolbar."""
-        result = self._project.edit_plot(action="add_layer", objects=[self._graph], name=name)
+    def new(self, name: str = "Layer", axes: str = "right_y") -> Layer:
+        """Add a layer over the active one, like Graph > New Layer (Axes).
+
+        axes: right_y (linked X), top_x (linked Y), top_x_right_y, offset_left_y (linked X),
+        offset_right_y (linked X) or bottom_x_right_y; one undo step.
+        """
+        result = self._project.edit_plot(action="add_layer", objects=[self._graph], name=name,
+                                         kind="" if axes == "right_y" else axes)
         return Layer(self._project, result["object_id"])
 
 
@@ -226,6 +232,10 @@ class Graph(GraphObject):
 
 
 class Layer(GraphObject):
+    def toggle_axis(self, side: str) -> None:
+        """Show or hide the top or right axis of this layer (one undo step)."""
+        self._project.edit_plot(action="toggle_axis", objects=[self], kind=side)
+
     def add_columns(self, worksheet_id: int, column_ids: list[int], mappings=()) -> None:
         """Resolve designated column groups and add them atomically through Core Undo."""
         self._project._native.add_columns(self.id, worksheet_id, column_ids, mappings)
@@ -311,6 +321,15 @@ class Curve(GraphObject):
     @symbol.setter
     def symbol(self, value: str) -> None:
         self._edit("style", style={"marker": choice(value, SYMBOLS)})
+
+    @property
+    def connect(self) -> str:
+        """How successive points are joined (Plot Details > Line > Connect); symbols stay."""
+        return CONNECTS[self._settings["connect"]]
+
+    @connect.setter
+    def connect(self, value: str) -> None:
+        self._edit("style", style={"connect": choice(value, CONNECTS)})
 
     @property
     def visible(self) -> bool:
@@ -432,6 +451,24 @@ class Legend:
     @text.setter
     def text(self, value: str) -> None:
         self._edit(text=value)
+
+    @property
+    def reverse(self) -> bool:
+        """Reversed legend entries; the curve plotting order stays."""
+        return self._settings["reverse"]
+
+    @reverse.setter
+    def reverse(self, value: bool) -> None:
+        self._edit(reverse=value)
+
+    @property
+    def horizontal(self) -> bool:
+        """Every entry in one row; the column count is kept for switching back."""
+        return self._settings["horizontal"]
+
+    @horizontal.setter
+    def horizontal(self, value: bool) -> None:
+        self._edit(horizontal=value)
 
 
 class GraphRange:

@@ -251,6 +251,25 @@ TEST_F(ColumnPairingCase, DRG_01_MultiSheetPairs) {
     for(auto id:p.children(pl::activeLayer(p,stable))) {const auto& plot=std::get<pl::Plot>(p.object(id).data);if(plot.y==first[1]){EXPECT_EQ(plot.x,first[0]);found=true;}}
     EXPECT_TRUE(found);
 }
+TEST_F(ColumnPairingCase, OWN1211_67_FitColumnWidthIsOneUndoAndPersists) {
+    Import({pl::Role::X,pl::Role::Y});auto& p=*doc.project;const auto column=columns[1];
+    const auto measure=[](const std::string& text){return 7.0*static_cast<double>(text.size());};
+    const double plain=pl::fitColumnWidth(p,column,measure,16.0);
+    pl::ColumnSettings settings;settings.column=column;settings.longName="Photocurrent density measured at the reference junction";
+    settings.comments="first line\nthe longest comment line of this column is here";doc.WorksheetCommand(settings);
+    const double fitted=pl::fitColumnWidth(p,column,measure,16.0);
+    EXPECT_GT(fitted,plain);EXPECT_GE(fitted,measure(settings.longName.value())*1.15+16.0);
+    EXPECT_GE(fitted,measure(settings.comments.value().substr(settings.comments.value().find('\n')+1))*1.15+16.0);
+    const auto depth=undo->GetUndoDepth();
+    doc.WorksheetCommand(pl::ColumnWidths{{column},{fitted/2}});
+    EXPECT_EQ(undo->GetUndoDepth(),depth+1);EXPECT_EQ(std::get<pl::Column>(p.object(column).data).widthPx,fitted/2);
+    const auto file=std::filesystem::temp_directory_path()/"own1211-67-width.plotlab";
+    p.save(file);const auto reopened=pl::Project::load(file);std::filesystem::remove(file);
+    EXPECT_EQ(std::get<pl::Column>(reopened.object(column).data).widthPx,fitted/2);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(std::get<pl::Column>(p.object(column).data).widthPx,0.0);
+    ASSERT_TRUE(undo->Redo());EXPECT_EQ(std::get<pl::Column>(p.object(column).data).widthPx,fitted/2);
+    EXPECT_THROW(doc.WorksheetCommand(pl::ColumnWidths{{column},{-1.0}}),std::invalid_argument);
+}
 TEST_F(ColumnPairingCase, DRG_02_TargetLayerUndo) {
     Import({pl::Role::X,pl::Role::Y});auto& p=*doc.project;
     const auto graph=doc.AddGraph(p.root(),sheet,columns[0],columns[1]),first=pl::activeLayer(p,graph);
@@ -547,4 +566,30 @@ TEST(OwnerRemarksTools, OWN31ObjectPropertiesAreUndoableAndSurviveJson) {
     EXPECT_EQ(legacy.head,plot::Annotation::Head::Open);EXPECT_FALSE(legacy.pageRelative);
     EXPECT_ANY_THROW(plot::DecodeAnnotation(nlohmann::json::parse(R"([1,2,"",false,{"kind":2,"x2":3,"y2":4,"width":1.5,"color":[0,0,0,-1],"head":7}])")));
     ASSERT_TRUE(f.undo->Undo());EXPECT_FALSE(f.Spec().annotations[0].pageRelative);EXPECT_EQ(f.Spec().annotations[0].head,plot::Annotation::Head::Open);
+}
+
+TEST(OwnerRemarksGraphState, OWN1210_49MergeGraphCopiesLayersIntoInsetFrameAndUndoes) {
+    // Owner 12-10 #49: insert an existing graph into a graph (Origin Merge Graph). Layers, curves and links between them are copied
+    // into the target, frames scaled into the inset frame; the source graph stays; one undo step removes the copy.
+    auto undo=CreateRef<UndoStack>();Document doc(CreateRef<CommandRegistry>(),undo,CreateRef<EventBus>());auto& p=*doc.project;
+    pl::Table table;table.names={"X","Y","Z"};table.columns.resize(3);
+    table.columns[0].role=pl::Role::X;table.columns[1].role=table.columns[2].role=pl::Role::Y;
+    for(auto& column:table.columns)column.values()=std::vector<double>{1,2,3};
+    doc.Execute(pl::importTable(p,p.root(),"Merge",table));const auto sheet=p.children(p.children(p.root()).front()).front();const auto columns=p.children(sheet);
+    const auto target=doc.PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line),source=doc.PlotColumns(sheet,{columns[1],columns[2]},plot::SeriesKind::Scatter);
+    const auto linked=doc.AddLayer(source,"Layer2");const auto sourceLayers=p.children(source);ASSERT_EQ(sourceLayers.size(),2u);
+    const auto targetLayers=p.children(target).size();const auto depth=undo->GetUndoDepth();
+    const std::array<double,4> frame{.5,.5,.4,.4};
+    doc.Execute(pl::insertGraph(p,target,source,frame));
+    EXPECT_EQ(undo->GetUndoDepth(),depth+1);
+    const auto layers=p.children(target);ASSERT_EQ(layers.size(),targetLayers+2);
+    const auto copy=layers[targetLayers],copyLinked=layers[targetLayers+1];
+    EXPECT_EQ(p.children(copy).size(),2u);const auto original=p.children(sourceLayers[0]);for(auto curve:p.children(copy))EXPECT_EQ(std::count(original.begin(),original.end(),curve),0);
+    const auto& l=std::get<pl::Layer>(p.object(copy).data);const auto& s=std::get<pl::Layer>(p.object(sourceLayers[0]).data);
+    for(int k=0;k<2;++k)EXPECT_NEAR(l.frame[k],frame[k]+s.frame[k]*frame[k+2],1e-12);
+    for(int k=2;k<4;++k)EXPECT_NEAR(l.frame[k],s.frame[k]*frame[k],1e-12);
+    EXPECT_FALSE(l.active);EXPECT_EQ(std::get<pl::Layer>(p.object(copyLinked).data).sharedX,copy); // the overlay stays linked to the copy, not to the source
+    EXPECT_EQ(std::get<pl::Layer>(p.object(linked).data).sharedX,sourceLayers[0]);EXPECT_EQ(p.children(source).size(),2u);
+    EXPECT_THROW(pl::insertGraph(p,target,target,frame),std::invalid_argument);
+    ASSERT_TRUE(undo->Undo());EXPECT_EQ(p.children(target).size(),targetLayers);EXPECT_TRUE(p.objects().contains(source));
 }

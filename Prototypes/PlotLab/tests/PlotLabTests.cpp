@@ -1158,6 +1158,16 @@ TEST_F(PlotLabApp, PL46InsertCountPreservesRowIdentitiesValuesAndSingleUndo) {
     EXPECT_THROW(doc.WorksheetCommand(pl::WorksheetInsert{sheet,10001,true,0}),std::invalid_argument);
     EXPECT_THROW(doc.WorksheetCommand(pl::WorksheetInsert{sheet,1,true,x}),std::invalid_argument);
 }
+TEST_F(PlotLabApp, OWN1210_52AddRowsTwiceWithFormulaColumn) {
+    doc.Execute(doc.project->setFormula(y, "X*2"));doc.project->recompute().wait();
+    const auto rows=std::get<pl::Worksheet>(doc.project->object(sheet).data).rows;
+    for(std::size_t i=1;i<=2;++i) {
+        ASSERT_NO_THROW(doc.WorksheetCommand(pl::WorksheetInsert{sheet,1,true,0}));doc.project->recompute().wait();
+        EXPECT_EQ(std::get<pl::Worksheet>(doc.project->object(sheet).data).rows.size(),rows.size()+i);
+        EXPECT_EQ(Values(x).size(),rows.size()+i);EXPECT_EQ(Values(y).size(),rows.size()+i);EXPECT_DOUBLE_EQ(Values(y)[2],6);
+    }
+    EXPECT_TRUE(undo->Undo());doc.project->recompute().wait();EXPECT_EQ(Values(y).size(),rows.size()+1);
+}
 TEST_F(PlotLabApp, PL44PointColorsUseTypedViewsSurviveSnapshotAndUndo) {
     const auto layer=pl::activeLayer(*doc.project,graph),curve=doc.project->children(layer).front();
     const plot::Palette colors{{1,0,0,1},{0,0,1,1}};

@@ -527,10 +527,10 @@ TEST_F(WorksheetUi, SelectionPaintsAccentCellsAndActiveOutlineAtUiScale) {
             for (const auto& v : window->DrawList->VtxBuffer) if (v.col == color && table->OuterRect.Contains(v.pos)) ++found;
         return found;
     };
-    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.941f,.541f,.141f,.13f})), 16u);
+    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.941f,.541f,.141f,.12f})), 16u);
     WorkspaceTestAccess::SelectCell(panel, sheet, columns[1], rows[1]);
     WorkspaceTestAccess::SelectCell(panel, sheet, columns[2], rows[3], true); Frame();
-    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.941f,.541f,.141f,.13f})), 16u);
+    EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.941f,.541f,.141f,.12f})), 16u);
     EXPECT_GT(count(ImGui::ColorConvertFloat4ToU32({.941f,.541f,.141f,1})), 0u);
     EXPECT_EQ(WorkspaceTestAccess::View(panel, sheet).columns.size(), 2u);
     EXPECT_EQ(doc->project->selection().rows.size(), 3u);
@@ -715,6 +715,7 @@ TEST_F(WorksheetUi, SaveAndReopenRestoreTheTypedGraphViewport) {
 }
 
 TEST_F(WorksheetUi, PhysicalPageAndFontsCalibrateTheInteractiveGraph) {
+    WorkspaceTestAccess::HideOverlayStrips(panel); // OWN1210-4: open strips reserve a band beside the page; these checks calibrate the page itself.
     const auto graph = doc->PlotColumns(sheet,{columns[1]},plot::SeriesKind::LineScatter);
     auto object=doc->project->object(graph); auto& settings=std::get<pl::Graph>(object.data);
     settings.widthMm=300; settings.heightMm=20; settings.fontSizePt=72;
@@ -726,19 +727,17 @@ TEST_F(WorksheetUi, PhysicalPageAndFontsCalibrateTheInteractiveGraph) {
         ImGui::GetStyle().FontScaleMain=scale; GraphFrame(graph); GraphFrame(graph);
         auto* owner=ImGui::FindWindowByName("Graph test");
         const auto* plot=Chart(graph); ASSERT_NE(plot,nullptr);
-        const ImGuiWindow* column=nullptr;
+        const ImGuiWindow* sidebar=nullptr;
         for(const auto* child:owner->DC.ChildWindows)
-            if(child->Active && std::string_view(child->Name).find("##plot-curves-column")!=std::string_view::npos)column=child;
-        ASSERT_NE(column,nullptr);
-        if(expanded)EXPECT_FLOAT_EQ(column->Size.x,width);
-        else EXPECT_LT(column->Size.x,280.f);
-        // The embedded column is editor chrome, outside the physical publication page.
-        const float plotAreaWidth=owner->WorkRect.GetWidth()-column->Size.x-6;
-        EXPECT_GE(plot->FrameRect.GetWidth(),plotAreaWidth*.9f);
-        EXPECT_NEAR(plot->FrameRect.GetWidth(),plotAreaWidth,1.f);
+            if(child->Active && std::string_view(child->Name).find("##plot-sidebar")!=std::string_view::npos)sidebar=child;
+        // OWN1210-46: the N sidebar is an overlay drawn over the page; the page never reflows when it opens, closes or resizes.
+        if(expanded) {
+            ASSERT_NE(sidebar,nullptr);
+            EXPECT_GT(sidebar->Size.x,width);EXPECT_LT(sidebar->Size.x,width+ImGui::GetFontSize()*4); // the column width plus the vertical tab strip
+            EXPECT_NEAR(sidebar->Pos.x+sidebar->Size.x,owner->WorkRect.Max.x,1.f);
+        } else EXPECT_EQ(sidebar,nullptr);
+        EXPECT_NEAR(plot->FrameRect.GetWidth(),owner->WorkRect.GetWidth(),1.f);
         EXPECT_NEAR(plot->FrameRect.Min.x,owner->WorkRect.Min.x,1.f);
-        EXPECT_NEAR(plot->FrameRect.Max.x+6,column->Pos.x,1.f);
-        EXPECT_NEAR(column->Pos.x+column->Size.x,owner->WorkRect.Max.x,1.f);
         ASSERT_TRUE(session->views[Layer(graph)].legendLayout);
         EXPECT_FLOAT_EQ(view.legendLayout->fontSizePt,72);
         EXPECT_NEAR(view.renderedDpi,96.f*ImGui::GetWindowDpiScale()*ImGui::GetStyle().FontScaleMain,.01); // OWN-30: fixed pixels-per-point (page follows the window), no longer tied to the page width.
@@ -826,6 +825,7 @@ TEST_F(WorksheetUi, DefaultInsetStaysInsideParentDataFrame) {
 }
 
 TEST_F(WorksheetUi, PublicationLegendReservesTheSamePhysicalPageSpaceInPreviewAndExport) {
+    WorkspaceTestAccess::HideOverlayStrips(panel); // OWN1210-4: open strips reserve a band beside the page; these checks calibrate the page itself.
     const auto graph=doc->PlotColumns(sheet,{columns[1]},plot::SeriesKind::Line);
     auto& p=*doc->project;const auto layer=p.children(graph).front();
     auto object=p.object(layer);std::get<pl::Layer>(object.data).spec.legend.outside=true;p.change("Outside legend",{object}).apply(p);

@@ -2,6 +2,7 @@
 #include "ImportWorkflow.hpp"
 #include "Core/Utils/Memory.hpp"
 #include <sst/ui/Plot/Editor.hpp>
+#include <array>
 #include <set>
 #include "Core/IO/ImportPreview.hpp"
 
@@ -9,6 +10,9 @@ namespace SST::Prototypes::PlotLab {
 struct Session;
 class ImportPanel {
 public:
+    // Pipeline order; values are persisted in the project import sidecar.
+    enum Tab : int {Source, Format, Columns, Variables, Target, TabCount};
+    enum View : int {Raw, Parsed, Result};
     explicit ImportPanel(Session&);
     void Open(std::vector<std::filesystem::path>);
     void OpenLinked(pl::Id worksheet = 0, pl::Id source = 0);
@@ -38,8 +42,26 @@ private:
     bool overrideNumeric=false,overrideSelected=false;
     sst::ui::plot::PlotViewState plotView;
     sst::ui::plot::PlotEditorState plotEditor;
+    // View state: active tab, requested switch, preview mode and badges.
+    int tab=Source,requestTab=Source,view=Result,staleTab=-1,focusHook=-1;
+    std::array<int,TabCount> errors{};
+    std::array<bool,TabCount> scriptPending{};
+    std::string focusColumn;
     void AddSources(std::vector<std::filesystem::path>);
     void Changed();
+    void HookEdited();
+    void Persist();
     void Preview(bool validate=false);
+    void Select(std::size_t item,int target,const std::string& column);
+    const ImportItemResult* Current() const;
+    void RenderSource(const ImportItemResult*,bool running);
+    void RenderFormat(const ImportItemResult*);
+    void RenderParser(const ImportItemResult*);
+    void RenderColumns(const ImportItemResult*);
+    void RenderVariables(const ImportItemResult*);
+    void RenderTarget(const ImportItemResult*);
+    void RenderPreview(const ImportItemResult*,bool running);
+    void RenderFooter();
+    void HookEditor(pl::ImportStage,const ImportItemResult*);
 };
 }

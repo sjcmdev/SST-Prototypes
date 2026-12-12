@@ -1,4 +1,5 @@
 #include "TagPanel.hpp"
+#include "VariablesPanel.hpp"
 #pragma once
 struct ImGuiPayload;
 #include <sst/ui/Plot/Editor.hpp>
@@ -14,6 +15,8 @@ struct ImGuiPayload;
 #include <imgui.h>
 #include <sst/plotlab/host/PlotFont.hpp>
 #include <sst/plotlab/PlotEditing.hpp>
+#include <sst/plotlab/CurveTools.hpp>
+#include <optional>
 
 namespace SST::Prototypes::PlotLab
 {
@@ -78,6 +81,16 @@ namespace SST::Prototypes::PlotLab
         int frames = 0;
     };
     const char* FolderItemIcon(pl::FolderItemKind); // Icon-font glyph for tree and Folder Contents rows (OWN-04).
+    struct CurveToolResults {std::vector<pl::CurveCrossing> crossings;pl::CurveAreaResult area;pl::CurveTangent tangent;};
+        // View-only inputs of the range's Curve tools, plus the last result and the key it was computed for.
+        struct CurveToolView {
+            double tangentAt=0,halfWidth=1;bool tangentDefaulted=false;
+            pl::Id curveA=0,curveB=0,tangentCurve=0; // Owner 12-10: chosen among the range's curves; 0 or a removed curve = default order.
+            pl::Id analysisCurve=0; // Owner 12-10 #40: curve that Open in Analysis takes (view state).
+            struct Key {std::vector<pl::Id> curves;std::size_t rowFrom=0,rowTo=0;double lower=0,upper=0,tangentAt=0,halfWidth=0;std::uint64_t revision=0;bool operator==(const Key&) const=default;};
+            std::optional<Key> key;
+            CurveToolResults results;
+        };
     class WorkspacePanel final : public IPanel
     {
       public:
@@ -95,7 +108,11 @@ namespace SST::Prototypes::PlotLab
         void GraphContents(pl::Id);
         void GraphLayer(pl::Id,pl::Id,const sst::ui::plot::PreviewMetrics&);
         void ApplyPlotEdits(pl::Id,pl::Id);
-        pl::Id layerPopupGraph=0,errorPopupGraph=0;
+        pl::Id layerPopupGraph=0,errorPopupGraph=0,mergePopupGraph=0,removeLayer=0;
+        // OWN1210-47: one ImPlot view gesture (wheel zoom, drag pan, box zoom, double-click fit) = one undoable Rescale step. View state only.
+        struct ViewGesture { std::optional<sst::ui::plot::Bounds> stable, before; double last = 0; bool active = false; };
+        std::map<pl::Id,ViewGesture> viewGestures;
+        std::optional<plot::Annotation> shapeClipboard; // OWN1210-44: Ctrl+C of a graph object (text, line, arrow, box); Ctrl+V pastes into any graph.
         void Dialogs();
         void ResetLayout() { SetVisible(true); layoutReady = false; resetLayoutRequested = true; }
         void RegisterCommands(Ref<KeymapResolver> keymap = {});
@@ -116,6 +133,7 @@ namespace SST::Prototypes::PlotLab
         bool objectManagerOpen = true, plotToolbarOpen = true, contentsPanelOpen = true, toolsToolbarOpen = true;
         pl::Id objectGraph = 0;
         Ref<TagPanel> tagPanel;
+        Ref<VariablesPanel> variablesPanel;
         pl::Id contentsFolder = 0, contentsView = 0, contentsAnchor = 0, moveFolder = 0;
         std::set<pl::Id> contentsSelection;
         std::vector<pl::FolderItem> contentsRows;
@@ -136,6 +154,12 @@ namespace SST::Prototypes::PlotLab
         void ObjectManager();
         void AddRange(pl::Id layer,bool quickFit);
         void RangeTools(pl::Id layer);
+        void AddGadget(pl::Id layer);                          // Gadgets > Fit: a new Fit gadget (ROI + fit) on the layer
+        void GadgetsWindow(pl::Id layer);
+        void SidebarGadgets(pl::Id layer);                    // OWN1210-46: N sidebar Gadgets tab (settings; results stay in the Gadgets window)
+        void RangeInspector(pl::Id layer,pl::GraphRange range); // settings + result of one range / gadget instance
+        pl::Id gadgetShown=0;   // instance the Gadgets window showed last frame
+        int gadgetLayout=-1;    // -1 not loaded yet, 0 tab per gadget, 1 tab per type (app preference file)
         void RangeOverlay(pl::Id layer,const plot::PreviewMetrics&);
         void ReaderTools(pl::Id graph);
         void ReaderOverlay(pl::Id layer);
@@ -143,6 +167,7 @@ namespace SST::Prototypes::PlotLab
         struct RangeGesture {plot::RangeSelectorState selector;std::uint64_t token=0,controlToken=0;double submitted=0;bool pending=false,restored=false;std::map<pl::Id,RangeCurvePreview> curves;};
         std::map<pl::Id,RangeGesture> rangeGestures;
         std::uint64_t rangeGestureToken=1;
+        std::map<pl::Id,CurveToolView> curveTools;
         void PlotTypeStrip(pl::Id owner,ImVec2 origin,ImVec2 size); // OWN-28 overlay strips (children of the graph / worksheet window).
         void ToolsStrip(pl::Id graph,ImVec2 origin);
         struct StripRect {ImVec2 min{},max{};bool Contains(ImVec2 p) const {return p.x>=min.x && p.y>=min.y && p.x<=max.x && p.y<=max.y;}};
@@ -177,12 +202,14 @@ namespace SST::Prototypes::PlotLab
             std::optional<pl::ColumnDrop> drop;
         };
         std::optional<PendingColumnPlot> pendingColumnPlot;
+        pl::Id rescaleNoticeLayer = 0; // OWN1211_66: a drop put data outside a manual-axis layer; non-modal notice until Rescale or dismiss.
         pl::Id PlotResolved(pl::Id,const std::vector<pl::Id>&,plot::SeriesKind,pl::Id graph=0,pl::Id layer=0,
                             const std::vector<plot::ColumnMapping>& mappings={});
         void ColumnMappingControls();
         void ColumnDragSource(pl::Id column=0);
         void AcceptColumnDrop(const ImGuiPayload&,pl::ColumnDropTarget,pl::Id graph=0,pl::Id layer=0);
         void ColumnDropButton(const char*,pl::ColumnDropTarget,pl::Id graph=0);
+        void FitColumnWidths(pl::Id sheet,std::vector<pl::Id> columns);
         std::string name, units, longName, formula, comments, parameterName, cellText;
         bool fillDragging=false;
         int cellFocusFrames=0;
@@ -226,6 +253,11 @@ namespace SST::Prototypes::PlotLab
             std::set<pl::Id> columns;
             pl::Id anchorColumn = 0, column = 0, anchorRow = 0, row = 0;
             float zoom = 1;
+            // Last frame's screen geometry of the Origin-style column selection (x1,y1,x2,y2): outlines, corner handle, mini toolbar.
+            std::vector<ImVec4> outlines;
+            ImVec4 corner{}, toolbar{};
+            // Widths last pushed into the ImGui table per column; a model width change is applied once, then ImGui owns the drag.
+            std::map<pl::Id, double> appliedWidths;
         };
         std::map<pl::Id, SheetView> sheetViews;
         std::map<pl::Id, pl::Id> activeSheets, renderedSheets;
@@ -240,10 +272,12 @@ namespace SST::Prototypes::PlotLab
         void SelectColumn(pl::Id, pl::Id, bool extend, bool toggle);
         void SelectCell(pl::Id, pl::Id, pl::Id, bool extend);
         void ColumnMenu(pl::Id);
+        void LinkMenu(pl::Id);
         void ColumnAction(pl::Id, sst::ui::worksheet::ColumnMenuResult);
         void ChangeDecimals(pl::Id,int);
         void SetSelectedRole(pl::Role);
         void ColumnSelectionControls(pl::Id);
+        void ColumnToolbar(pl::Id);
         void ApplyColumnSettings(const std::vector<pl::Id>&, pl::ColumnSettings);
         std::vector<pl::Id> metadataColumns, removeColumns, copyColumns;
         bool formatOnly = false;

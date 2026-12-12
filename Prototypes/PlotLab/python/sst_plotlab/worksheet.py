@@ -8,6 +8,7 @@ from __future__ import annotations
 import difflib
 from contextvars import ContextVar
 import keyword
+import sys
 import re
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -468,11 +469,76 @@ class ImportSource:
         return self.sheet._project._native.import_relink(worksheet=self.sheet.id, source=self.id, path=str(path))
 
 
+class SheetVariables:
+    """Sheet-scoped variables: sheet.vars["T"] reads, sheet.vars["T"] = 300 sets (undoable), del removes."""
+
+    def __init__(self, sheet):
+        self._sheet = sheet
+
+    def _entries(self):
+        return self._sheet._project._native.sheet_variables(self._sheet.id)
+
+    def _find(self, name):
+        for entry in self._entries():
+            if entry["name"] == name:
+                return entry
+        return None
+
+    def __getitem__(self, name):
+        entry = self._find(name)
+        if entry is None:
+            raise KeyError(name)
+        return entry["value"]
+
+    def __setitem__(self, name, value):
+        self.set(name, value)
+
+    def set(self, name, value, *, unit=None, comment=None):
+        """Create or update a variable; unit and comment keep their old value unless given."""
+        if isinstance(value, (int, np.integer)) and not isinstance(value, bool):
+            value = float(value)
+        current = self._find(name) or {"id": 0, "unit": "", "comment": ""}
+        unit = current["unit"] if unit is None else unit
+        comment = current["comment"] if comment is None else comment
+        self._sheet._project._native.set_variable(self._sheet.id, current["id"], name, value, unit, comment)
+
+    def __delitem__(self, name):
+        entry = self._find(name)
+        if entry is None:
+            raise KeyError(name)
+        self._sheet._project._native.remove_variable(self._sheet.id, entry["id"])
+
+    def __contains__(self, name):
+        return self._find(name) is not None
+
+    def __iter__(self):
+        return iter([entry["name"] for entry in self._entries()])
+
+    def __len__(self):
+        return len(self._entries())
+
+    def keys(self):
+        return [entry["name"] for entry in self._entries()]
+
+    def items(self):
+        return [(entry["name"], entry["value"]) for entry in self._entries()]
+
+
 class Sheet(Object):
+    @property
+    def vars(self) -> SheetVariables:
+        """Sheet-scoped variables, used in formulas as var("name")."""
+        return SheetVariables(self)
+
     @property
     def analysis(self) -> SheetAnalysis:
         from .analysis import SheetAnalysis
         return SheetAnalysis(self)
+
+    def recalculate_fit(self):
+        """Re-run the fit attached to this report sheet; its existing output columns are rewritten as one undo step."""
+        from .graphs import checked
+        return checked(self._project._native.fit_recalculate, self.id)
 
     @property
     def import_sources(self):
@@ -491,6 +557,14 @@ class Sheet(Object):
     @property
     def rows(self):
         return Rows(self)
+
+    def fit_column_width(self, columns=None):
+        """Fit column widths to their content, like Column > Fit Column Width (one undo step). columns=None means all columns of this sheet."""
+        ids = self._project._column_ids(self.columns if columns is None else columns)
+        try:
+            self._project._native.fit_column_widths(ids)
+        except (ValueError, IndexError, RuntimeError) as error:
+            raise PlotLabError(str(error), "plot.column.invalid") from error
 
     def __getitem__(self, key):
         return self.columns[key]
@@ -536,9 +610,90 @@ class Sheet(Object):
         id = column.id if isinstance(column, Column) else self[column].id
         self._project._native.sort(self.id, id, bool(descending))
 
+    @property
+    def link_sets(self):
+        """Linked column sets; a sort permutes every set that holds the key (see LinkSet.sort)."""
+        return LinkSets(self)
+
+    def sort_together(self, columns, *, descending=False, confirm_break_rows=False):
+        """One-shot: sort the selected columns together by the leftmost one, without a persistent set."""
+        ids = self._project._column_ids(columns)
+        self._project._native.link_set_command("sort_selected", self.id, 0, "", 0, ids, 0, bool(descending), bool(confirm_break_rows))
+
     def to_pandas(self):
         import pandas as pd
         return pd.DataFrame({c.long_name or c.name: np.asarray(c) for c in self.columns})
+
+
+class LinkSets:
+    """Linked column sets of one sheet. Index by stable set ID."""
+
+    def __init__(self, sheet):
+        self._sheet = sheet
+
+    def _items(self):
+        native = self._sheet._project._native
+        return [dict(id=set_id, name=native.link_set_name(self._sheet.id, set_id),
+                     color=native.link_set_color(self._sheet.id, set_id),
+                     members=native.link_set_members(self._sheet.id, set_id))
+                for set_id in native.link_set_ids(self._sheet.id)]
+
+    def __iter__(self):
+        return iter([LinkSet(self._sheet, item["id"]) for item in self._items()])
+
+    def __len__(self):
+        return len(self._items())
+
+    def __getitem__(self, set_id):
+        if not any(item["id"] == set_id for item in self._items()):
+            raise KeyError(f"No link set {set_id} on this sheet")
+        return LinkSet(self._sheet, set_id)
+
+    def create(self, name, columns, *, color=None):
+        """Link columns into a new set. Overlap with other sets is allowed; the new set wins the shared alignment."""
+        ids = self._sheet._project._column_ids(columns)
+        new_id = self._sheet._project._native.link_set_command("create", self._sheet.id, 0, str(name), int(color or 0), ids, 0, False, False)
+        return LinkSet(self._sheet, new_id)
+
+
+class LinkSet:
+    """One linked column set: members sort together and keep their record identity."""
+
+    def __init__(self, sheet, set_id):
+        self._sheet, self.id = sheet, set_id
+
+    def _info(self):
+        for item in self._sheet.link_sets._items():
+            if item["id"] == self.id:
+                return item
+        raise KeyError(f"Link set {self.id} was deleted")
+
+    @property
+    def name(self):
+        return self._info()["name"]
+
+    @property
+    def color(self):
+        return self._info()["color"]
+
+    @property
+    def columns(self):
+        return tuple(self._sheet._project.by_id(id) for id in self._info()["members"])
+
+    def rename(self, name):
+        self._sheet._project._native.link_set_command("rename", self._sheet.id, self.id, str(name), 0, [], 0, False, False)
+
+    def sort(self, by, *, descending=False):
+        """Sort by a member column. Every set that holds this column is permuted together."""
+        key = by.id if isinstance(by, Column) else self._sheet[by].id
+        self._sheet._project._native.link_set_command("sort", self._sheet.id, self.id, "", 0, [], key, bool(descending), False)
+
+    def unlink(self, columns):
+        ids = self._sheet._project._column_ids(columns)
+        self._sheet._project._native.link_set_command("unlink", self._sheet.id, self.id, "", 0, ids, 0, False, False)
+
+    def delete(self):
+        self._sheet._project._native.link_set_command("delete", self._sheet.id, self.id, "", 0, [], 0, False, False)
 
 
 class Column(Object, NDArrayOperatorsMixin):
@@ -607,6 +762,31 @@ class Column(Object, NDArrayOperatorsMixin):
     def set_cell_formula(self, row, expression):
         """Set a persistent cell formula; row is zero-based, A1 references are one-based."""
         self._project._native.set_cell_formula(self.id, row, expression)
+
+    def indexof(self, x, atol=0.0, rtol=0.0, n=1):
+        """Rows whose value is within atol + rtol*|x| of x, nearest first. Rows are zero-based.
+
+        n=1 (default) returns one (row, value, distance) tuple or None; n=0 returns all matches;
+        n>1 at most n. n != 1 returns a NumPy structured array with fields row, value, distance.
+        """
+        if n < 0:
+            raise ValueError("n must be 0 (all matches) or a positive count")
+        rows, values, distances, _total = self._project._native.lookup_indexof(self.id, float(x), float(atol), float(rtol), int(n))
+        if n == 1:
+            return (int(rows[0]), float(values[0]), float(distances[0])) if len(rows) else None
+        return np.rec.fromarrays([rows.astype(np.int64), values, distances], names="row,value,distance")
+
+    def nearest(self, x):
+        """Closest row to x regardless of tolerance (ties keep the lower row); zero-based, None when empty."""
+        return self.indexof(x, sys.float_info.max, 0.0, 1)
+
+    def value(self, row):
+        """Value at a zero-based row; None when out of range, masked or not finite."""
+        return self._project._native.lookup_value(self.id, int(row))
+
+    def count_matches(self, x, atol=0.0, rtol=0.0):
+        """Number of rows within the tolerance, even when indexof would cut the list."""
+        return int(self._project._native.lookup_indexof(self.id, float(x), float(atol), float(rtol), 1)[3])
 
 
 def _metadata(name):

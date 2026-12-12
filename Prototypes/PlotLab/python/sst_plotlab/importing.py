@@ -64,6 +64,33 @@ def run_hook(source, stage, args, context, numbers, strings, timeout_s, cancelle
         return result
 
 
+PARSER_CONTRACT = 'import_file(path: str, options: dict) -> dict(columns=[{name, units, role, numeric, values}], source={}, metadata=[{name, value, units}])'
+
+
+def run_parser(source, path, options, timeout_s, cancelled):
+    """Python importer (recipe option parser=python). Runs inside the host import job with the same
+    deadline and cancellation as the hooks. Returns the typed dict that the native edge converts."""
+    from .runtime import Budget
+    with Budget(timeout_s, cancelled):
+        env = {'np': np, '__name__': '__plotlab_import_parser__'}
+        exec(compile(source, '<import:python>', 'exec'), env)
+        parser = env.get('import_file')
+        if not callable(parser):
+            raise ValueError('Python importer must define ' + PARSER_CONTRACT)
+        result = parser(str(path), dict(options))
+        if not isinstance(result, dict) or not isinstance(result.get('columns'), list) or not result['columns']:
+            raise TypeError('import_file must return a dict with a non-empty "columns" list')
+        for column in result['columns']:
+            if column.get('numeric', True):
+                values = np.ascontiguousarray(np.asarray(column['values'], dtype=np.float64))
+                if values.ndim != 1:
+                    raise ValueError('Numeric importer arrays must be one dimensional')
+                column['values'] = values
+            elif isinstance(column.get('values'), np.ndarray):
+                column['values'] = column['values'].tolist()
+        return result
+
+
 def save_presets(path, presets, ui=None, recipes=None):
     """Atomic JSON file edge; never writes source data or executes hooks."""
     path = Path(path)

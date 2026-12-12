@@ -1,4 +1,5 @@
 #include "ColumnSelectionPython.hpp"
+#include "SheetVariablesPython.hpp"
 #include "DerivedPython.hpp"
 #include "Core/ScientificRuntime/Python/PythonSource.hpp"
 #include "WorksheetPython.hpp"
@@ -98,8 +99,19 @@ nb::dict MoveImportTable(pl::Table& table) {
     d["columns"]=columns;d["source"]=table.source;return d;
 }
 pl::Table ImportTableFrom(const nb::dict& d) {
-    ImportKeys(d,{"columns","source"});
+    ImportKeys(d,{"columns","source","metadata"});
     pl::Table table;table.source=ImportField<pl::Parameters>(d,"source",{});
+    // Optional header values of a Python importer: [{name, value (number or text), units}] -> Variables.
+    if(d.contains("metadata"))for(auto item:nb::cast<nb::list>(d["metadata"])) {
+        auto m=nb::cast<nb::dict>(item);ImportKeys(m,{"name","value","units"});
+        pl::MetadataField field;field.name=nb::cast<std::string>(m["name"]);field.units=ImportField<std::string>(m,"units","");
+        field.status=pl::MetadataStatus::Extracted;field.definition="python importer";
+        if(m.contains("value")) {
+            if(nb::isinstance<nb::str>(m["value"]))field.value=nb::cast<std::string>(m["value"]);
+            else field.value=nb::cast<double>(m["value"]);
+        }
+        table.metadata.push_back(std::move(field));
+    }
     for(auto item:nb::cast<nb::list>(d["columns"])) {auto column=nb::cast<nb::dict>(item);table.names.push_back(nb::cast<std::string>(column["name"]));table.columns.push_back(ImportColumnFrom(column));}
     return table;
 }
@@ -246,6 +258,13 @@ pl::ImportHooks PythonImportHooks(const pl::ImportRecipe& recipe) {
     };
     hooks.naming=[r](const pl::Table& table,std::string name,const pl::ImportHookContext& c) {
         nb::gil_scoped_acquire gil;Runtime();return nb::cast<std::string>(RunImportHook(*r,pl::ImportStage::Naming,nb::make_tuple(ImportTable(table,0,c.tableOwner),name),c));
+    };
+    // Python importer: the same host job, deadline and cancel as the hooks; returns the typed dict shape of the hooks.
+    hooks.parse=[r](const pl::ImportHookContext& c) {
+        nb::gil_scoped_acquire gil;Runtime();
+        std::function<bool()> cancelled=c.work.cancelled?c.work.cancelled:[] {return false;};
+        auto value=nb::module_::import_("sst_plotlab.importing").attr("run_parser")(r->options.extra.at("parser.source"),c.path,r->options.extra,r->timeoutSeconds,cancelled);
+        return ImportTableFrom(nb::cast<nb::dict>(value));
     };
     return hooks;
 #else
@@ -546,6 +565,10 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
     cls.def("import_refresh",[](Document& d,pl::Id worksheet,pl::Id source,const std::optional<std::string>& path) {
         try{std::optional<std::filesystem::path> file;if(path)file=std::filesystem::u8path(*path);d.RefreshImport(worksheet,source,file);return ImportResponse(d.WaitImport());}catch(const std::exception& e){return ImportFailure(e);}
     },nb::arg("worksheet"),nb::arg("source"),nb::arg("path")=nb::none());
+    cls.def("fit_recalculate",[](Document& d,pl::Id worksheet) {
+        try{d.Execute(pl::recalculateFit(*d.project,worksheet));nb::dict r;r["ok"]=true;r["analysis_outdated"]=std::get<pl::Worksheet>(d.project->object(worksheet).data).analysisOutdated;return r;}
+        catch(const std::exception& e){return ImportFailure(e);}
+    },nb::arg("worksheet"));
     cls.def("import_apply",[](Document& d,bool replaceLocal,bool acceptGrid,bool asNew) {
         try{d.CommitImport(d.PollImport(),replaceLocal,acceptGrid,asNew);return ImportResponse(d.WaitImport());}catch(const std::exception& e){return ImportFailure(e);}
     },nb::arg("replace_local")=false,nb::arg("accept_grid")=false,nb::arg("as_new")=false);
@@ -598,6 +621,7 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
         .def_prop_ro("error_code",[](const PythonResult& r){const char* codes[]={"","execution","cancelled","timeout","conflict"};return codes[static_cast<unsigned>(r.errorCode)];});
     BindColumnSelectionPython(module,cls);
     BindDerivedPython(module,cls);
+    BindSheetVariablesPython(cls);
     cls.def_rw("active_sheet",&Document::activeSheet)
         .def_prop_ro("project_id",[](Document& d){return d.project->id();})
         .def_prop_ro("trusted",&Document::PythonTrusted).def("trust",&Document::TrustPython)
@@ -632,6 +656,34 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
             else throw std::invalid_argument("Unknown column metadata");d.WorksheetCommand(std::move(settings));
         })
         .def("sort",[](Document& d,pl::Id sheet,pl::Id column,bool descending){pl::DataRequest r;r.worksheet=sheet;r.column=column;r.keys={{column,descending}};auto result=d.WorksheetCommand(std::move(r));if(result.error)throw std::runtime_error(result.message);})
+        .def("link_set_ids",[](Document& d,pl::Id sheet){
+            std::vector<pl::Id> out;
+            for(const auto& set:std::get<pl::Worksheet>(d.project->object(sheet).data).linkSets) out.push_back(set.id);
+            return out;
+        })
+        .def("link_set_name",[](Document& d,pl::Id sheet,pl::Id set){
+            for(const auto& item:std::get<pl::Worksheet>(d.project->object(sheet).data).linkSets) if(item.id==set) return item.name;
+            throw std::invalid_argument("Unknown link set");
+        })
+        .def("link_set_color",[](Document& d,pl::Id sheet,pl::Id set){
+            for(const auto& item:std::get<pl::Worksheet>(d.project->object(sheet).data).linkSets) if(item.id==set) return item.color;
+            throw std::invalid_argument("Unknown link set");
+        })
+        .def("link_set_members",[](Document& d,pl::Id sheet,pl::Id set){
+            for(const auto& item:std::get<pl::Worksheet>(d.project->object(sheet).data).linkSets) if(item.id==set) return item.members;
+            throw std::invalid_argument("Unknown link set");
+        })
+        .def("link_set_command",[](Document& d,const std::string& action,pl::Id sheet,pl::Id set,const std::string& name,std::uint32_t color,const std::vector<pl::Id>& columns,pl::Id key,bool descending,bool confirm)->pl::Id{
+            std::size_t index=0;
+            while(index<std::size(pl::linkSetActionNames) && action!=pl::linkSetActionNames[index]) ++index;
+            if(index==std::size(pl::linkSetActionNames)) throw std::invalid_argument("Unknown link set action");
+            pl::LinkSetRequest r;r.action=static_cast<pl::LinkSetAction>(index);r.worksheet=sheet;r.set=set;r.name=name;r.color=color;
+            r.columns=columns;r.key=key;r.descending=descending;r.confirmBreakRows=confirm;
+            const bool creates=r.action==pl::LinkSetAction::Create;
+            d.WorksheetCommand(std::move(r));
+            const auto& sets=std::get<pl::Worksheet>(d.project->object(sheet).data).linkSets;
+            return creates && !sets.empty()?sets.back().id:0;
+        })
         .def("undo",[](Document& d){auto r=d.undo->Undo();if(!r)throw std::runtime_error(r.Error().technicalDetails);})
         .def("redo",[](Document& d){auto r=d.undo->Redo();if(!r)throw std::runtime_error(r.Error().technicalDetails);})
         .def_prop_ro("undo_depth",[](Document& d){return d.undo->GetUndoDepth();})

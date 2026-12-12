@@ -605,6 +605,8 @@ void Workflow::OnUpdate(float) {
             if(auto owner=windows.lock()) {
                 const auto result=owner->LoadProjectSession(std::filesystem::u8path(path));
                 if(!result) sessionError=result.Error().userMessage+": "+result.Error().technicalDetails;
+                // OWN1210_50: keep the sidecar live; a converted (non-.scapslab) source has no project file yet.
+                owner->BindProjectSession(projectDirty || !result?std::filesystem::path{}:std::filesystem::u8path(path));
             }
         } else if(op.starts_with("device_") || op=="project_edit") {
             const auto before=project;SetWorkspace(pending->workspace);
@@ -621,6 +623,7 @@ void Workflow::OnUpdate(float) {
             if(auto owner=windows.lock();owner && pending->windowSession) {
                 const auto result=owner->SaveProjectSession(std::filesystem::u8path(path),*pending->windowSession);
                 if(!result) {projectDirty=true;sessionError=result.Error().userMessage+": "+result.Error().technicalDetails;}
+                else owner->BindProjectSession(std::filesystem::u8path(path));
             }
             for(auto &device:project.devices) {device->dirty=false;device->metadataDirty=false;device->undo.MarkClean();}
         } else {

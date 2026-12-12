@@ -23,24 +23,30 @@ void PlotWorkflow::SetRange(pl::Id layer,pl::GraphRange range,std::uint64_t gest
         doc.RecordPython("project.by_id("+std::to_string(layer)+").set_range(range_id="+std::to_string(range.id)+", name="+PythonString(range.name)+", x_range_x_units=("+pl::fullPrecision(range.lower)+", "+pl::fullPrecision(range.upper)+"), curve_ids="+curves+", row_from="+std::to_string(range.rowFrom)+", row_to="+std::to_string(range.rowTo)+", visible="+(range.visible?"True":"False")+", quick_fit="+(range.linearFit?"True":"False")+", axis_scale="+(range.linearFit && range.linearFit->axisScale?"True":"False")+", log_x="+(range.linearFit && range.linearFit->logX?"True":"False")+", log_y="+(range.linearFit && range.linearFit->logY?"True":"False")+settings+")");
     }
 }
-JobId PlotWorkflow::RunRange(pl::Id layer,pl::Id id,bool save) {
+JobId PlotWorkflow::RunRange(pl::Id layer,pl::Id id,bool save,bool select) {
     const auto& range=pl::graphRange(*doc.project,layer,id);
     std::vector<std::pair<std::string,pl::AnalysisRecipe>> recipes;
     const auto prefix=save?"quick-save-"+std::to_string(doc.project->reserveId()):"range-live-"+std::to_string(id);
     for(auto curve:range.curves){auto key=prefix+"-"+std::to_string(curve);recipes.emplace_back(key,pl::graphRangeRecipe(*doc.project,layer,id,curve,key));}
-    auto job=rangeAnalysis.SubmitBatch(std::move(recipes),panel.userModel,!save);
-    if(rangeLayer!=layer || rangeId!=id)rangePreview.reset();
+    // OWN1210-38: the live range fit is exact (default tolerance) so it updates while dragging; only a save rewrites Fit report sheets.
+    // Gadgets step 1: every range (gadget instance) has its own controller and preview, so several gadgets on one layer run side by side.
+    auto& run=Run(id);run.analysis.updateReports=save;auto job=run.analysis.SubmitBatch(std::move(recipes),panel.userModel,false);
     if(save)doc.RecordPython("next(r for r in project.by_id("+std::to_string(layer)+").ranges if r.id == "+std::to_string(id)+").fit(save=True)");
-    rangeLayer=layer;rangeId=id;rangeSaving=save;return job;
+    if(select){rangeLayer=layer;rangeId=id;}run.saving=save;return job;
+}
+PlotWorkflow::RangeRun& PlotWorkflow::Run(pl::Id range) {
+    auto& run=rangeRuns[range];if(!run)run=std::make_unique<RangeRun>(doc,jobs);return *run;
 }
 const AnalysisStatus& PlotWorkflow::PollRange() {
-    const auto& status=rangeAnalysis.Poll();
-    if(status.stage==AnalysisStage::PreviewReady) {
-        rangePreview=status.preview;
-        if(rangeSaving){rangeAnalysis.Accept();rangeSaving=false;}
+    for(auto& [id,run]:rangeRuns) {
+        const auto& status=run->analysis.Poll();
+        if(status.stage==AnalysisStage::PreviewReady) {
+            run->preview=status.preview;
+            if(run->saving){run->analysis.Accept();run->saving=false;}
+        }
+        if(status.stage==AnalysisStage::Failed || status.stage==AnalysisStage::Stale || status.stage==AnalysisStage::Cancelled)run->saving=false;
     }
-    if(status.stage==AnalysisStage::Failed || status.stage==AnalysisStage::Stale || status.stage==AnalysisStage::Cancelled)rangeSaving=false;
-    return rangeAnalysis.Status();
+    return RangeAnalysis().Status();
 }
 void PlotWorkflow::OpenRangeAnalysis(pl::Id layer,pl::Id id,pl::Id curve) {
     auto recipe=pl::graphRangeRecipe(*doc.project,layer,id,curve,"range-analysis-"+std::to_string(doc.project->reserveId()));
@@ -117,7 +123,7 @@ BatchPlotPreview PreviewBatchPlot(const pl::Project& source,const pl::BatchPlotP
     const auto graph=NewGraph(*project,ids);
     return {std::move(project),graph};
 }
-PlotWorkflow::PlotWorkflow(Document& d,Ref<JobSystem> pool):analysis(d,pool),panel(analysis),rangeAnalysis(d,pool),batchAnalysis(d,pool),doc(d),jobs(std::move(pool)) {
+PlotWorkflow::PlotWorkflow(Document& d,Ref<JobSystem> pool):analysis(d,pool),panel(analysis),batchAnalysis(d,pool),doc(d),jobs(std::move(pool)) {
     panel.SetRecipe(doc.workflowState.recipe);panel.open=doc.workflowState.analysisOpen;
     panel.previewView=doc.workflowState.previewView;panel.residualView=doc.workflowState.residualView;
     if(!doc.commands->HasCommand(CommandID{"plotlab.export.file"})) {

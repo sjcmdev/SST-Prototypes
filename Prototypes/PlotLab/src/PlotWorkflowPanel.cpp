@@ -253,7 +253,7 @@ void PlotWorkflowPanel::Image() {
     if(ImGui::Begin("Calibrated image map",&imageOpen)) {
         if(ImGui::Button("Choose intensity image..."))Attempt([&]{if(auto path=OpenFileDialog({"Intensity image","png,tif,tiff,jpg,jpeg"}))imageFile=path->Native();});
         ImGui::TextUnformatted(Path(imageFile.filename()).Utf8().c_str());
-        w::Double(("First X centre ["+calibration.xUnit+"]").c_str(),&calibration.firstX);w::Double(("First Y centre ["+calibration.yUnit+"]").c_str(),&calibration.firstY);w::Double(("Pixel step X ["+calibration.xUnit+"]").c_str(),&calibration.stepX);w::Double(("Pixel step Y ["+calibration.yUnit+"]").c_str(),&calibration.stepY);
+        w::Double(("First X centre"+plot::UnitSuffix(calibration.xUnit)).c_str(),&calibration.firstX);w::Double(("First Y centre"+plot::UnitSuffix(calibration.yUnit)).c_str(),&calibration.firstY);w::Double(("Pixel step X"+plot::UnitSuffix(calibration.xUnit)).c_str(),&calibration.stepX);w::Double(("Pixel step Y"+plot::UnitSuffix(calibration.yUnit)).c_str(),&calibration.stepY);
         w::Text("X units",&calibration.xUnit);w::Text("Y units",&calibration.yUnit);w::Text("Intensity units",&calibration.zUnit);
         ImGui::TextWrapped("Rows retain image order. Set negative Y step for a downward image axis. Multichannel images require an explicit intensity channel before import.");
         if(ImGui::Button("Create image map"))Attempt([&]{auto grid=LoadIntensityImage(imageFile,calibration);auto graph=session.document->Workflow().CreateImage(std::move(grid));session.Show(graph);imageOpen=false;});

@@ -42,13 +42,16 @@ public:
     ~PlotWorkflow();
     AnalysisController analysis;
     AnalysisPanel panel;
-    AnalysisController rangeAnalysis;
     BatchAnalysisController batchAnalysis;
-    pl::Id rangeLayer=0,rangeId=0;
-    bool rangeSaving=false;
-    std::shared_ptr<const AnalysisJobResult> rangePreview;
+    pl::Id rangeLayer=0,rangeId=0; // selected range / gadget instance (inspector)
+    // Run state of one range (gadget instance): its own job controller and last preview (view state, not persisted).
+    struct RangeRun {RangeRun(Document& d,Ref<JobSystem> j):analysis(d,std::move(j)){} AnalysisController analysis;std::shared_ptr<const AnalysisJobResult> preview;bool saving=false;};
+    RangeRun& Run(pl::Id range);
+    AnalysisController& RangeAnalysis(pl::Id range=0) {return Run(range?range:rangeId).analysis;} // 0 = selected range
+    std::shared_ptr<const AnalysisJobResult> RangePreview(pl::Id range=0) {return Run(range?range:rangeId).preview;}
+    bool RangeSaving(pl::Id range=0) {return Run(range?range:rangeId).saving;}
     void SetRange(pl::Id layer,pl::GraphRange,std::uint64_t gesture=0,bool record=true);
-    JobId RunRange(pl::Id layer,pl::Id range,bool save=false);
+    JobId RunRange(pl::Id layer,pl::Id range,bool save=false,bool select=true); // select=false: refresh a gadget without changing the inspector
     const AnalysisStatus& PollRange();
     void OpenRangeAnalysis(pl::Id layer,pl::Id range,pl::Id curve);
     pl::Id CreateMap(const pl::MapPlotRequest&);
@@ -71,6 +74,7 @@ private:
     std::uint64_t revision=0;
     std::string batchFormat;
     std::filesystem::path batchPythonRoot;
+    std::map<pl::Id,std::unique_ptr<RangeRun>> rangeRuns; // ponytail: kept until the workflow closes; a removed range's controller is tiny and idle
     Ref<MapPreviewJob> mapWork;
     MapPreviewStatus mapStatus;
     JobId mapJob=0;

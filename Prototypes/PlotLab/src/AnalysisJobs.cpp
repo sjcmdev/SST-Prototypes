@@ -132,7 +132,7 @@ const AnalysisStatus& AnalysisController::Poll() {
     const auto ok=std::count_if(items.begin(),items.end(),[](const auto& item){return item.result->ok();});
     if(!ok) {status.stage=AnalysisStage::Failed;status.error=items.front().result->error;status.message=items.front().result->message.empty()?"Analysis failed without diagnostic details.":items.front().result->message;return status;}
     resultRevision=document.project->revision();status.preview=std::move(finished->result);status.stage=AnalysisStage::PreviewReady;status.error=pl::AnalysisError::None;
-    status.message=coarsePreview?"Live preview; release control for exact result":"Exact result ready to accept";if(!coarsePreview)UpdateReports();return status;
+    status.message=coarsePreview?"Live preview; release control for exact result":updateReports?"Exact result ready to accept":"Exact result";if(!coarsePreview && updateReports)UpdateReports();return status;
 }
 const AnalysisStatus& AnalysisController::Wait() {if(work && document.ActiveJobContext())(void)document.ActiveJobContext()->WaitForJob(status.job);while(Poll().stage==AnalysisStage::Running)std::this_thread::sleep_for(std::chrono::milliseconds(1));return status;}
 void AnalysisController::UpdateReports() {
