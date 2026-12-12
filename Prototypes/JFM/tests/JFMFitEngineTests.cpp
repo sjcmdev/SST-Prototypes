@@ -911,7 +911,9 @@ TEST(JFMObjectiveTests, LightFitUsesMeasuredShiftAndReportsBranches) {
     auto data=CreateRef<JFMCharacteristicData>(*record.data);
     data->voltage.insert(data->voltage.begin(),{-.1,0.});
     data->current.insert(data->current.begin(),{EvaluateJFMCurrent("SD-RsRsh-I_ph",-.1,300.,Parameters),EvaluateJFMCurrent("SD-RsRsh-I_ph",0.,300.,Parameters)});
-    record.data=data; record.info.prefit->fitRange.lowerVoltage=-.1;
+    // fitfix9: the estimator floor needs a zero crossing in the window, so the curve is extended past Voc (~0.75 V).
+    for(double v : {.76,.8,.84}) {data->voltage.push_back(v);data->current.push_back(EvaluateJFMCurrent("SD-RsRsh-I_ph",v,300.,Parameters));}
+    record.data=data; record.info.prefit->fitRange.lowerVoltage=-.1; record.info.prefit->fitRange.upperVoltage=.85;
     JFMFitMonteCarloSettings options; options.preferGpu=false;
     for(auto mode : {"auto","isc_shift","signed_sigma"}) {
         options.objectiveMode=mode;
@@ -927,6 +929,27 @@ TEST(JFMObjectiveTests, LightFitUsesMeasuredShiftAndReportsBranches) {
     }
     options.objectiveMode="log_legacy";
     EXPECT_FALSE(RunJFMSimplexFit(record,options));
+}
+TEST(JFMObjectiveTests, EstimatorFloorIsOnlyUsedWhenFittedCurrentChangesSign) {
+    // fitfix9: dark curve (no sign change) gets pure relative weights (1e-12*max|y| guard); light curve keeps the 1e-4 median floor.
+    JFMFitMonteCarloSettings options; options.preferGpu=false; options.objectiveMode="signed_sigma";
+    auto dark=MakeRecord("SD-RsRsh");
+    auto darkFit=RunJFMSimplexFit(dark,options);
+    ASSERT_TRUE(darkFit) << darkFit.Error().technicalDetails;
+    const double maxDark=*std::max_element(dark.data->current.begin(),dark.data->current.end());
+    EXPECT_DOUBLE_EQ(darkFit->state.objective.sigmaAbsolute,maxDark*1e-12);
+    auto light=MakeRecord("SD-RsRsh-I_ph");
+    auto extended=CreateRef<JFMCharacteristicData>(*light.data);
+    for(double v : {.76,.8,.84}) {extended->voltage.push_back(v);extended->current.push_back(EvaluateJFMCurrent("SD-RsRsh-I_ph",v,300.,Parameters));}
+    light.data=extended;
+    light.info.prefit->fitRange.upperVoltage=.85;
+    auto lightFit=RunJFMSimplexFit(light,options);
+    ASSERT_TRUE(lightFit) << lightFit.Error().technicalDetails;
+    auto magnitudes=light.data->current;for(double &y:magnitudes)y=std::abs(y);std::sort(magnitudes.begin(),magnitudes.end());
+    EXPECT_DOUBLE_EQ(lightFit->state.objective.sigmaAbsolute,magnitudes[magnitudes.size()/2]*1e-4);
+    options.sigmaAbsolute=1e-7; // a user floor always wins
+    auto userFit=RunJFMSimplexFit(dark,options);
+    ASSERT_TRUE(userFit);EXPECT_DOUBLE_EQ(userFit->state.objective.sigmaAbsolute,1e-7);
 }
 TEST(JFMObjectiveTests, StatisticalMonteCarloHandlesZeroCrossingAndAbsoluteNoise) {
     auto record=MakeRecord("SD-RsRsh-I_ph");
