@@ -70,7 +70,7 @@ struct BatchItemResult {
     std::string reason;
     std::shared_ptr<const AnalysisResult> result;   // preview analysis; null when refused
     // Summary shown in the table (CV: N, Vb, window; AS: components, f_t).
-    std::optional<double> N_m3,V_b_V,N_spread_relative;
+    std::optional<double> N_m3,V_int_V,N_spread_relative;  // CV: Vint = fitted intercept (no Vbi model applied)
     std::vector<double> frequency_Hz;
     std::vector<double> ln_frequency_standard_error;
     int components=0;

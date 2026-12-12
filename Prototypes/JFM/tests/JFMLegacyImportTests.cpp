@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <random>
 
 // Parity of the C++ legacy import (dat / scaps_iv) with the Python jfm_import reference.
 // tests/fixtures/legacy-import/golden.json is produced by gen_golden.py from the Python parsers.
@@ -85,9 +86,13 @@ TEST(JFMLegacyImportParity, MatchesPythonReferenceOnExamplesAndFixtures) {
             EXPECT_EQ(info.parser, expected.at("parser").get<std::string>());
             EXPECT_EQ(Normalize(info.name, root), want.at("name").get<std::string>());
             EXPECT_EQ(info.sourceRecordKey, want.at("record_key").get<std::string>());
-            ASSERT_EQ(info.temperatureK.has_value(), !want.at("temperature").is_null());
-            if (info.temperatureK) EXPECT_EQ(*info.temperatureK, want.at("temperature").get<double>());
-            EXPECT_EQ(info.temperatureSource, want.at("temperature_source").get<std::string>());
+            // Temperature taken from a folder ancestor depends on where the repository lives (folders above the root
+            // differ per machine), so it is not compared; name, header and in-repo values are compared.
+            if (info.temperatureSource != "path") {
+                ASSERT_EQ(info.temperatureK.has_value(), !want.at("temperature").is_null());
+                if (info.temperatureK) EXPECT_EQ(*info.temperatureK, want.at("temperature").get<double>());
+                EXPECT_EQ(info.temperatureSource, want.at("temperature_source").get<std::string>());
+            }
             std::map<std::string, std::string> meta, wantMeta = want.at("metadata").get<std::map<std::string, std::string>>();
             for (const auto &[k, v] : info.metadata) meta[k] = Normalize(v, root);
             EXPECT_EQ(Comparable(meta), Comparable(wantMeta));
@@ -111,5 +116,40 @@ TEST(JFMLegacyImportParity, MatchesPythonReferenceOnExamplesAndFixtures) {
     }
     EXPECT_EQ(compared, cases.size());
     EXPECT_GE(compared, 90u);
+}
+
+// Folder names are scanned for a temperature (file name first, then parent folders). A token must start at a boundary:
+// "plint12" and "Set3" give none, "T300" gives 300 K from the folder. The tree lives in a fresh temp directory whose
+// name carries no T-token; ancestors above it are not controlled by the test.
+TEST(JFMLegacyImportTemperature, FolderTokenNeedsBoundary) {
+    const fs::path source = fs::path(__FILE__).parent_path() / "fixtures" / "legacy-import" / "loop_sweep.dat";
+    const fs::path base = fs::temp_directory_path() / ("sst-boundary-" + std::to_string(std::random_device{}()));
+    const auto place = [&](const fs::path &folder) {
+        const auto dir = base / folder;
+        fs::create_directories(dir);
+        fs::copy_file(source, dir / "loop.dat", fs::copy_options::overwrite_existing);
+        return Path::FromResolved(fs::absolute(dir / "loop.dat"));
+    };
+    const auto options = ToOptions(Json::object());
+    const auto infoOf = [&](const fs::path &folder) {
+        return ParseLegacyFile(place(folder), options, false).curves.at(0).characteristic.info;
+    };
+
+    const auto plint = infoOf("plint12/Set3");
+    EXPECT_FALSE(plint.temperatureK.has_value());
+    EXPECT_NE(plint.temperatureSource, "path");
+
+    const auto t300 = infoOf("T300");
+    ASSERT_TRUE(t300.temperatureK.has_value());
+    EXPECT_EQ(*t300.temperatureK, 300.0);
+    EXPECT_EQ(t300.temperatureSource, "path");
+
+    // Owner 12-12: a lone lower-case t after "_" is not a label; upper-case T is.
+    EXPECT_FALSE(infoOf("batch_t5").temperatureK.has_value());
+    const auto upper = infoOf("batch_T250");
+    ASSERT_TRUE(upper.temperatureK.has_value());
+    EXPECT_EQ(*upper.temperatureK, 250.0);
+
+    fs::remove_all(base);
 }
 }

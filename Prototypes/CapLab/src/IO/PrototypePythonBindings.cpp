@@ -655,6 +655,8 @@ NB_MODULE(sst_caplab, module)
         .def_prop_ro("cv_settings",[](const AnalysisResult& r){return r.record.settings;})
         .def_prop_ro("cv_quality",[](const AnalysisResult& r){return r.record.cv_quality;})
         .def_prop_ro("N_m3",[](const AnalysisResult& r){return r.record.N_m3;})
+        .def_prop_ro("V_int_V",[](const AnalysisResult& r){return r.record.V_int_V;})
+        .def_prop_ro("vbi_model",[](const AnalysisResult& r){return r.record.settings.vbi_model;})
         .def_prop_ro("V_b_V",[](const AnalysisResult& r){return r.record.V_b_V;})
         .def_ro("inputs",&AnalysisResult::inputs)
         .def_prop_ro("values",[](const AnalysisResult& r){auto out=nb::cast<nb::dict>(Python::RecordPython(r.record));if(r.circuitData.circuit)out["circuit"]=Python::RecordPython(*r.circuitData.circuit);if(r.circuitData.initial)out["initial_circuit"]=Python::RecordPython(*r.circuitData.initial);return out;})
@@ -764,7 +766,7 @@ NB_MODULE(sst_caplab, module)
     BIND_CV_SETTING(measurement_id) BIND_CV_SETTING(range_V)
     BIND_CV_SETTING(material) BIND_CV_SETTING(reference_band) BIND_CV_SETTING(project_material)
     BIND_CV_SETTING(xd_source) BIND_CV_SETTING(xd_policy) BIND_CV_SETTING(xd_description)
-    BIND_CV_SETTING(xd_manual_m) BIND_CV_SETTING(as_bias_V) BIND_CV_SETTING(xd_measurement_id) BIND_CV_SETTING(cv_range)
+    BIND_CV_SETTING(xd_manual_m) BIND_CV_SETTING(as_bias_V) BIND_CV_SETTING(xd_measurement_id) BIND_CV_SETTING(cv_range) BIND_CV_SETTING(vbi_model)
 #undef BIND_CV_SETTING
     using CVRowIds=nb::ndarray<nb::numpy,const Id,nb::ndim<1>,nb::c_contig,nb::device::cpu>;
     cvSettings.def_prop_rw("excluded_row_ids",[](const AnalysisSettings& o){return Python::Copy<Id>(o.excluded_row_ids);},
@@ -776,15 +778,15 @@ NB_MODULE(sst_caplab, module)
         .def_prop_rw("reference_band",[](const AnalysisMaterial& m){return m.reference_band;},[](AnalysisMaterial& m,std::optional<std::string> v){m.reference_band=std::move(v);m.include("reference_band");});
     nb::class_<CVRangeCandidate>(module,"CVRangeCandidate")
         .def_ro("settings",&CVRangeCandidate::settings).def_ro("quality",&CVRangeCandidate::quality)
-        .def_ro("N_m3",&CVRangeCandidate::N_m3).def_ro("V_b_V",&CVRangeCandidate::V_b_V)
+        .def_ro("N_m3",&CVRangeCandidate::N_m3).def_ro("V_int_V",&CVRangeCandidate::V_int_V).def_ro("extrapolation_V",&CVRangeCandidate::extrapolation_V)
         .def_ro("slope",&CVRangeCandidate::slope).def_ro("intercept",&CVRangeCandidate::intercept)
-        .def_ro("N_standard_error_m3",&CVRangeCandidate::N_standard_error_m3).def_ro("V_b_standard_error_V",&CVRangeCandidate::V_b_standard_error_V);
+        .def_ro("N_standard_error_m3",&CVRangeCandidate::N_standard_error_m3).def_ro("V_int_standard_error_V",&CVRangeCandidate::V_int_standard_error_V);
     nb::enum_<CVProposalStatus>(module,"CVProposalStatus").value("Ready",CVProposalStatus::Ready).value("NeedsInput",CVProposalStatus::NeedsInput);
     nb::class_<CVRangeProposal>(module,"CVRangeProposal")
         .def_ro("status",&CVRangeProposal::status).def_ro("settings",&CVRangeProposal::settings)
         .def_ro("candidates",&CVRangeProposal::candidates).def_ro("reasons",&CVRangeProposal::reasons)
         .def_ro("scanned_windows",&CVRangeProposal::scanned_windows).def_ro("experimental",&CVRangeProposal::experimental)
-        .def_ro("N_spread_relative",&CVRangeProposal::N_spread_relative).def_ro("V_b_spread_V",&CVRangeProposal::V_b_spread_V);
+        .def_ro("N_spread_relative",&CVRangeProposal::N_spread_relative).def_ro("V_int_spread_V",&CVRangeProposal::V_int_spread_V).def_ro("conditional",&CVRangeProposal::conditional);
     nb::class_<PythonSession>(module,"Session")
         .def(nb::init<>())
         .def_static("from_dict",[](nb::dict project){auto session=std::make_unique<PythonSession>();session->state.Document().project=ProjectFromJson(AnalysisValue(project));return session;})

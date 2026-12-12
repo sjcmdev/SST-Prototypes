@@ -62,7 +62,7 @@ def test_pfs_c1_c5_and_saved_project(case):
     m.update(id=1,sample_id=2,area_m2=area)
     o=options(); o.update(range_V=limits,xd_source='DLCP')
     r=analyze(m,o)
-    ours=[r['V_b_V'],r['x_d']['value_m'],r['E_F_eV'],r['N_m3']/1e6]
+    ours=[r['V_int_V'],r['x_d']['value_m'],r['E_F_eV'],r['N_m3']/1e6]
     # Published precision: Vb/Ef 2 decimal places, xd and Nd 3 significant figures.
     rounded=[float(f'{ours[0]:.2f}'),float(f'{ours[1]:.3g}'),float(f'{ours[2]:.2f}'),float(f'{ours[3]:.3g}')]
     assert rounded == list(expected)
@@ -74,7 +74,7 @@ def test_pfs_c1_c5_and_saved_project(case):
     o.update(material='project',project_material=dict(eps_r=10,N_ref_m3=1.24315e25,source='PFS CV reconstruction',reference_band='compat'),
              constants=dict(eps0_F_m=8.8541878128e-12))
     legacy=analyze(m,o)
-    for a,b in zip([legacy['V_b_V'],legacy['x_d']['value_m'],legacy['E_F_eV'],legacy['N_m3']/1e6],
+    for a,b in zip([legacy['V_int_V'],legacy['x_d']['value_m'],legacy['E_F_eV'],legacy['N_m3']/1e6],
                    [f['Vb'],f['xd'],f['E_finf'],f['Nd']]):
         assert a == pytest.approx(b,rel=1e-6)
     assert np.shape(r['covariance'])==(4,)
@@ -86,7 +86,13 @@ def test_pfs_c1_c5_and_saved_project(case):
 
 def test_synthetic_cv():
     r=analyze(cv(),options())
-    assert r['V_b_V']==pytest.approx(.8,rel=1e-6)
+    assert r['V_int_V']==pytest.approx(.8,rel=1e-6)
+    # Vbi only through a named model (lab setting): none -> unavailable, 'none' -> Vint, 'kT/q' -> Vint + kT/q at the measurement T.
+    assert r.get('V_b_V') is None and any('choose a Vbi model' in str(d) for d in r['diagnostics'])
+    assert analyze(cv(),options(vbi_model='none'))['V_b_V']==r['V_int_V']
+    kt=analyze(cv(),options(vbi_model='kT/q'))
+    assert kt['V_b_V']==pytest.approx(r['V_int_V']+kt['constants']['kappa_eV_K']*cv()['temperature_K'],rel=1e-12)
+    assert kt['settings']['vbi_model']=='kT/q'
     assert r['N_m3']==pytest.approx(1e21,rel=1e-6)
     assert r['profile']['N_m3']==pytest.approx([1e21]*5,rel=1e-6)
 

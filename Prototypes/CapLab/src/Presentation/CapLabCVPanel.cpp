@@ -6,6 +6,25 @@
 #include <cstdlib>
 #include <cstdio>
 namespace SST::Prototypes::CapLab {
+namespace {
+// Vint is the fitted intercept; Vbi only through the lab's named model, never a silent convention.
+std::string VbiText(const AnalysisRecord& a) {
+    if(a.V_b_V)return WithStandardError(a.V_b_V,a.V_b_standard_error_V)+" V ("+(a.settings.vbi_model=="kT/q"?"Vint + kT/q":"Vint, depletion approximation")+")";
+    return a.settings.vbi_model.empty()?"choose model (lab setting)":"unavailable (needs measurement T)";
+}
+// One-click lab setting: which named model turns Vint into Vbi for every new CV result (saved in each result).
+bool VbiModelCombo(std::string& model) {
+    static constexpr std::pair<const char*,const char*> options[]={{"","Not chosen (Vbi: choose model)"},
+        {"kT/q","Vbi = Vint + kT/q (Heath-Zabierowski, CVMeasurement.pdf p. 98-99)"},{"none","Vbi = Vint (no correction, depletion approximation)"}};
+    const char* preview=options[0].second;for(const auto& [key,label]:options)if(model==key)preview=label;
+    bool changed=false;
+    if(sst::ui::widgets::BeginCombo("Vbi model (lab setting)",preview)) {
+        for(const auto& [key,label]:options)if(ImGui::Selectable(label,model==key) && model!=key){model=key;changed=true;}
+        sst::ui::widgets::EndCombo();
+    }
+    return changed;
+}
+}
 void CapLabPrototypePanel::RenderAnalysis() {
     if (!ImGui::CollapsingHeader("CV / raw DLCP analysis",ImGuiTreeNodeFlags_DefaultOpen)) return;
     auto &p = state->Document().project;
@@ -84,8 +103,9 @@ void CapLabPrototypePanel::RenderAnalysis() {
             ImGui::PushID(static_cast<int>(a.id));
             if (ImGui::TreeNode((a.model+" / "+a.status).c_str())) {
                 for (const auto &d : a.diagnostics) ImGui::TextWrapped("%s",AnalysisDiagnosticMessage(d).c_str());
-                if (a.contains("V_b_V")) {
-                    ImGui::TextWrapped("V_b: %s V",WithStandardError(a.V_b_V,a.V_b_standard_error_V).c_str());
+                if (a.contains("V_int_V") || a.contains("V_b_V")) {
+                    if (a.type=="CV") ImGui::TextWrapped("Vint: %s V; Vbi: %s",WithStandardError(a.V_int_V,a.V_int_standard_error_V).c_str(),VbiText(a).c_str());
+                    else ImGui::TextWrapped("V_b: %s V",WithStandardError(a.V_b_V,a.V_b_standard_error_V).c_str());
                     ImGui::TextWrapped("N: %s m^-3; E_F: %s eV",WithStandardError(a.N_m3,a.N_standard_error_m3).c_str(),PhysicalText(a.E_F_eV).c_str());
                 }
                 if (a.contains("x_d_fit")) ImGui::TextWrapped("CV fit x_d at %s V: %s m",PhysicalText(a.x_d_fit.bias_V).c_str(),WithStandardError(a.x_d_fit.value_m,a.x_d_fit.standard_error_m).c_str());
@@ -129,7 +149,8 @@ void CapLabPrototypePanel::RenderCV(const AnalysisMeasurementData& m) {
     }
     auto& limits=*cvUI.cv_range;
     if(cvBranch>=0 && cvBranch<static_cast<int>(branches.size())){limits.first_row_id=branches[cvBranch].first_row_id;limits.last_row_id=branches[cvBranch].last_row_id;}
-    ImGui::TextWrapped("Area: %s m^2. Units: V, total C in F (or A2/C2 in m4/F2). Model: negative slope, N=-2/(q epsilon slope).",PhysicalText(m.metadata.area_m2).c_str());
+    ImGui::TextWrapped("Area: %s m^2. Units: V, total C in F (or A2/C2 in m4/F2). Model: negative slope, N=-2/(q epsilon slope); Vint = intercept of (A/C)^2 = 0.",PhysicalText(m.metadata.area_m2).c_str());
+    if(VbiModelCombo(state->vbiModel))edited=true;
     edited|=w::Double("Fit minimum voltage (V)",&cvUI.range_V[0],.01f,"%.6g");
     edited|=w::Double("Fit maximum voltage (V)",&cvUI.range_V[1],.01f,"%.6g");
     const sst::physics::MaterialLibrary library;
@@ -181,7 +202,10 @@ void CapLabPrototypePanel::RenderCV(const AnalysisMeasurementData& m) {
         edited|=w::Double("Maximum half-slope curvature [1]",&limits.max_curvature,.01f,"%.6g");
         edited|=w::Double("Maximum slope relative SE [1]",&limits.max_slope_relative_se,.01f,"%.6g");
         edited|=w::Double("Maximum boundary delta N/N [1]",&limits.max_density_sensitivity,.01f,"%.6g");
-        edited|=w::Double("Maximum boundary delta Vbi/span [1]",&limits.max_vbi_sensitivity,.01f,"%.6g");
+        edited|=w::Double("Maximum boundary delta Vint/span [1]",&limits.max_vbi_sensitivity,.01f,"%.6g");
+        edited|=w::Double("Maximum Vint spread over windows (V)",&limits.max_vint_spread_V,.01f,"%.6g");
+        double rs=limits.series_resistance_Ohm.value_or(0);
+        if(w::Double("Series resistance Rs (Ohm, 0 = unknown)",&rs,.1f,"%.6g")){limits.series_resistance_Ohm=rs>0?std::optional(rs):std::nullopt;edited=true;}
         ImGui::TextWrapped("Voltage separation > 1e-12 * max(1, |V|); candidate overlap (intersection/union) <= 0.85.");
         ImGui::TextWrapped("Scan: bounded grid of both endpoints; widest admissible windows first, then RMS. Curvature compares half-window slopes. Sensitivity: add/remove one point at either boundary. No R2 maximisation or automatic outlier removal.");
         ImGui::TreePop();
@@ -196,14 +220,14 @@ void CapLabPrototypePanel::RenderCV(const AnalysisMeasurementData& m) {
     ImGui::EndDisabled();
     if(state->cvProposal) {
         const auto& proposal=*state->cvProposal;
-        ImGui::Text("%s; scanned %d windows",proposal.status==CVProposalStatus::Ready?"Experimental candidates":"Needs input",proposal.scanned_windows);
-        if(proposal.candidates.size()>1)ImGui::TextWrapped("Selection uncertainty (spread over the admissible windows): N %.3g %%, Vbi %.4g V. Per-window errors below are conditional on the window.",100*proposal.N_spread_relative,proposal.V_b_spread_V);
+        ImGui::Text("%s; scanned %d windows",proposal.status==CVProposalStatus::Ready?(proposal.conditional?"Experimental candidates (Vint conditional)":"Experimental candidates"):"Needs input",proposal.scanned_windows);
+        if(proposal.candidates.size()>1)ImGui::TextWrapped("Selection uncertainty (spread over the admissible windows): N %.3g %%, Vint %.4g V. Per-window errors below are conditional on the window.",100*proposal.N_spread_relative,proposal.V_int_spread_V);
         for(const auto& reason:proposal.reasons)ImGui::TextWrapped("%s",reason.c_str());
         for(std::size_t i=0;i<proposal.candidates.size();++i) {
             const auto& c=proposal.candidates[i];ImGui::PushID(static_cast<int>(i));
-            ImGui::TextWrapped("%zu: %.6g .. %.6g V; %d points, dof %d; N %s m^-3, Vbi %s V",i+1,c.settings.range_V[0],c.settings.range_V[1],c.quality.points,c.quality.dof,
-                WithStandardError(c.N_m3,c.N_standard_error_m3).c_str(),WithStandardError(c.V_b_V,c.V_b_standard_error_V).c_str());
-            ImGui::TextWrapped("RMS/signal %.4g, max residual/signal %.4g, curvature %.4g; boundary delta N/N %.4g, delta Vbi/span %.4g (%d neighbors)",c.quality.relative_rms,c.quality.relative_residual,c.quality.curvature,c.quality.density_sensitivity,c.quality.vbi_sensitivity,c.quality.neighbors);
+            ImGui::TextWrapped("%zu: %.6g .. %.6g V; %d points, dof %d; N %s m^-3, Vint %s V (extrapolated %.3g V)",i+1,c.settings.range_V[0],c.settings.range_V[1],c.quality.points,c.quality.dof,
+                WithStandardError(c.N_m3,c.N_standard_error_m3).c_str(),WithStandardError(c.V_int_V,c.V_int_standard_error_V).c_str(),c.extrapolation_V);
+            ImGui::TextWrapped("RMS/signal %.4g, max residual/signal %.4g, curvature %.4g; boundary delta N/N %.4g, delta Vint/span %.4g (%d neighbors)",c.quality.relative_rms,c.quality.relative_residual,c.quality.curvature,c.quality.density_sensitivity,c.quality.vbi_sensitivity,c.quality.neighbors);
             ImGui::BeginDisabled(state->activeJob!=0 || state->cvProposalRevision!=doc.revision);
             if(ImGui::Button(("Preview candidate "+std::to_string(i+1)).c_str())) {
                 cvUI=c.settings;cvUI.range_V=c.settings.range_V;
@@ -223,7 +247,9 @@ void CapLabPrototypePanel::RenderCV(const AnalysisMeasurementData& m) {
     }
     auto& project=state->analysisDraft?*state->analysisDraft:doc.project;
     for(auto a=project.analyses.rbegin();a!=project.analyses.rend();++a)if(a->type=="CV" && a->inputs.at(0).id==m.metadata.id) {
-        ImGui::TextWrapped("%s: N %s m^-3; Vbi %s V. %s",state->analysisDraft?"Preview":"Accepted",WithStandardError(a->N_m3,a->N_standard_error_m3).c_str(),WithStandardError(a->V_b_V,a->V_b_standard_error_V).c_str(),a->status.c_str());
+        ImGui::TextWrapped("%s: N %s m^-3; Vint %s V; Vbi: %s. %s",state->analysisDraft?"Preview":"Accepted",WithStandardError(a->N_m3,a->N_standard_error_m3).c_str(),
+            WithStandardError(a->V_int_V,a->V_int_standard_error_V).c_str(),VbiText(*a).c_str(),a->status.c_str());
+        for(const auto& d:a->diagnostics)if(const auto text=AnalysisDiagnosticMessage(d);text.starts_with("Vint") || text.starts_with("Vbi"))ImGui::TextWrapped("%s",text.c_str());
         if(a->cv_quality){for(const auto& reason:a->cv_quality->reasons)ImGui::TextWrapped("%s",reason.c_str());}
         ImGui::TextWrapped("SE: residual covariance only; area, permittivity and calibration held fixed. Boundary sensitivity is not a confidence interval.");
         ImGui::TextUnformatted("Preview curves, fit and residuals are available in the plot window:");

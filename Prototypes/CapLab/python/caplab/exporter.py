@@ -37,7 +37,7 @@ def lab_results(data):
     """Tidy lab table: one measured/fitted quantity per row, with stable IDs and units."""
     header = ["analysis_id", "analysis_type", "model", "status", "sample_id", "sample_name", "section", "row_id", "quantity", "value", "unit"]
     rows = [header]
-    units = dict(V_b_V="V", N_m3="m^-3", E_F_eV="eV", E_a_eV="eV", sigma_cm2="cm^2",
+    units = dict(V_int_V="V", V_int_standard_error_V="V", V_b_V="V", N_m3="m^-3", E_F_eV="eV", E_a_eV="eV", sigma_cm2="cm^2",
                  x_e_m="m", N_DL_m3="m^-3", W_m="m", density_cm3="cm^-3", density_cm3_eV="cm^-3 eV^-1",
                  frequency_Hz="Hz", temperature_K="K", bias_V="V", energy_eV="eV", capacitance_F="F",
                  processed_capacitance_F="F", D_F="F", raw_D_F="F", G_over_omega_F="F", D_c_F_m2="F m^-2",

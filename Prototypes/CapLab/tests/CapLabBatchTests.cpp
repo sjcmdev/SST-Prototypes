@@ -119,7 +119,7 @@ TEST(CapLabBatch, SyntheticCvSeriesRunsEachItemOwnWindow) {
     ASSERT_EQ(run.items.size(),3u);
     for(const auto& item:run.items){
         ASSERT_EQ(item.status,BatchItemStatus::Ready)<<item.reason;ASSERT_TRUE(item.result);
-        EXPECT_NEAR(*item.N_m3/1e21,1.,1e-6);EXPECT_NEAR(*item.V_b_V,.8,1e-9);EXPECT_EQ(item.result->record.type,"CV");
+        EXPECT_NEAR(*item.N_m3/1e21,1.,1e-6);EXPECT_NEAR(*item.V_int_V,.8,1e-9);EXPECT_EQ(item.result->record.type,"CV");
     }
 }
 TEST(CapLabBatch, RealLabCvFilesAreRepeatedAcquisitionsAndRunWithoutMergingThem) {
@@ -134,7 +134,7 @@ TEST(CapLabBatch, RealLabCvFilesAreRepeatedAcquisitionsAndRunWithoutMergingThem)
         EXPECT_NE(item.status,BatchItemStatus::Pending);
         if(item.status==BatchItemStatus::Refused)EXPECT_FALSE(item.reason.empty());
         std::printf("[capauto3] R3 lab CV id %llu: %s; N=%s m^-3 Vb=%s V; %s\n",static_cast<unsigned long long>(item.measurement_id),BatchStatusName(item.status),
-            PhysicalText(item.N_m3).c_str(),PhysicalText(item.V_b_V).c_str(),item.reason.c_str());
+            PhysicalText(item.N_m3).c_str(),PhysicalText(item.V_int_V).c_str(),item.reason.c_str());
     }
 }
 TEST(CapLabBatch, RealSeries133RunsEveryTemperatureIndependently) {

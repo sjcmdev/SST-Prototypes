@@ -100,11 +100,11 @@ def test_auto_cv_range_on_owner_files(path):
     proposal = session.suggest_cv_range(settings)
     emit(path.stem, 'status', proposal.status, 'windows', proposal.scanned_windows, 'reasons', list(proposal.reasons)[:3])
     for c in proposal.candidates:
-        emit(path.stem, 'range', list(c.settings.range_V), 'N=%.3e m^-3' % c.N_m3, 'SE', c.N_standard_error_m3, 'Vb', c.V_b_V, 'SE', c.V_b_standard_error_V)
+        emit(path.stem, 'range', list(c.settings.range_V), 'N=%.3e m^-3' % c.N_m3, 'SE', c.N_standard_error_m3, 'Vint', c.V_int_V, 'SE', c.V_int_standard_error_V, 'extrapolation', c.extrapolation_V)
         assert c.quality.admissible and -2. <= c.settings.range_V[0] < c.settings.range_V[1] <= .8
         assert c.N_standard_error_m3 is not None and c.N_standard_error_m3 > 0
     if proposal.status == native.CVProposalStatus.Ready:
         assert proposal.N_spread_relative >= 0
-        emit(path.stem, 'selection spread: N %.3g %%, Vb %.3g V' % (100 * proposal.N_spread_relative, proposal.V_b_spread_V))
+        emit(path.stem, 'selection spread: N %.3g %%, Vint %.3g V' % (100 * proposal.N_spread_relative, proposal.V_int_spread_V))
     else:
         assert not proposal.candidates and proposal.reasons

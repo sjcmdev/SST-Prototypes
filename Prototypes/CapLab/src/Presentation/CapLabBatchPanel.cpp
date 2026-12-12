@@ -108,7 +108,7 @@ void CapLabPrototypePanel::RenderBatch(BatchRule rule) {
                 ImGui::TableNextColumn();ImGui::TextUnformatted(PhysicalText(item.temperature_K).c_str());
                 ImGui::TableNextColumn();ImGui::TextColored(StatusColor(item.status),"%s",BatchStatusName(item.status));
                 ImGui::TableNextColumn();
-                if(cv){if(item.N_m3)ImGui::Text("N %.3g m^-3, Vb %.3g V",*item.N_m3,item.V_b_V.value_or(0));}
+                if(cv){if(item.N_m3)ImGui::Text("N %.3g m^-3, Vint %.3g V",*item.N_m3,item.V_int_V.value_or(0));}
                 else for(std::size_t c=0;c<item.frequency_Hz.size();++c){
                     if(c)ImGui::SameLine();
                     if(std::isfinite(item.ln_frequency_standard_error[c]))ImGui::Text("f_t %.4g Hz (ln f +/- %.2g)",item.frequency_Hz[c],item.ln_frequency_standard_error[c]);
