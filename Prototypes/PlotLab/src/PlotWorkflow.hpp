@@ -1,6 +1,7 @@
 #pragma once
 #include "AnalysisPanel.hpp"
 #include "BatchAnalysisJobs.hpp"
+#include "AnalysisTemplateJobs.hpp"
 #include <sst/plotlab/GraphTemplates.hpp>
 #include <sst/plotlab/PlotEditing.hpp>
 #include <set>
@@ -43,6 +44,7 @@ public:
     AnalysisController analysis;
     AnalysisPanel panel;
     BatchAnalysisController batchAnalysis;
+    SnapshotJobController templateJobs; // analysis template replay and fit recalculation (plreimp4)
     pl::Id rangeLayer=0,rangeId=0; // selected range / gadget instance (inspector)
     // Run state of one range (gadget instance): its own job controller and last preview (view state, not persisted).
     struct RangeRun {RangeRun(Document& d,Ref<JobSystem> j):analysis(d,std::move(j)){} AnalysisController analysis;std::shared_ptr<const AnalysisJobResult> preview;bool saving=false;};

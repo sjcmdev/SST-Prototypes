@@ -4730,10 +4730,10 @@
         {
             "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
             "rule": "python",
-            "line": 569,
-            "code": "try{d.Execute(pl::recalculateFit(*d.project,worksheet));nb::dict r;r[\"ok\"]=true;r[\"analysis_outdated\"]=std::get<pl::Worksheet>(d.project->object(worksheet).data).analysisOutdated;return r;}",
-            "sha256": "913911fc36c66a763792662bb8f749f862ceff6b5d6559f885b7b010c8c99cb1",
-            "count": 1,
+            "line": 570,
+            "code": "try{auto& jobs=d.Workflow().templateJobs;jobs.RecalculateFit(worksheet);{nb::gil_scoped_release release;jobs.Wait();}if(jobs.Status().stage!=SnapshotStage::Published)throw std::runtime_error(jobs.Status().message);nb::dict r;r[\"ok\"]=true;r[\"analysis_outdated\"]=std::get<pl::Worksheet>(d.project->object(worksheet).data).analysisOutdated;return r;}",
+            "sha256": "1abdefb2b999bda12a099400ccc0172850be667a3dccd29a71bb1332fbfa91e3",
+            "count": 2,
             "reason": "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
         },
         {

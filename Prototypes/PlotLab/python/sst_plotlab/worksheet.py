@@ -239,6 +239,15 @@ class Project:
         """Apply the reviewed preview in one recorded operation; unchanged data is a no-op."""
         return self._native.import_apply(replace_local=replace_local, accept_grid=accept_grid, as_new=as_new)
 
+    def apply_analysis_template(self, path, files, *, folder=None):
+        """Each file becomes a new book with the template's chain; one undo step.
+
+        Returns {stage, message, files: [{path, status: done|blocked|failed, message, workbook_id, sheet_ids,
+        report_ids, graph_ids, preflight: [{step, expected, actual, blocked}]}]}. Blocked files do not stop the others.
+        """
+        from .graphs import checked
+        return checked(self._native.analysis_template_apply, str(path), [str(f) for f in files], folder.id if folder else 0)["result"]
+
     def redo(self):
         self._native.redo()
 
@@ -539,6 +548,11 @@ class Sheet(Object):
         """Re-run the fit attached to this report sheet; its existing output columns are rewritten as one undo step."""
         from .graphs import checked
         return checked(self._project._native.fit_recalculate, self.id)
+
+    def save_analysis_template(self, path, name, *, graphs=()):
+        """Capture this imported sheet's chain (formulas, variables, fits, given graphs) to a reusable template file."""
+        from .graphs import checked
+        return checked(self._project._native.analysis_template_save, self.id, str(path), name, [g.id for g in graphs])["result"]
 
     @property
     def import_sources(self):

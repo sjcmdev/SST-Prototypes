@@ -216,6 +216,16 @@ nb::object BatchStatusObject(const BatchAnalysisStatus& s) {
     }
     out["rows"]=rows;return out;
 }
+nb::object TemplateStatusObject(const SnapshotJobStatus& s) {
+    nb::dict out;out["stage"]=snapshotStageNames[static_cast<unsigned>(s.stage)];out["message"]=s.message;nb::list files;
+    for(const auto& r:s.files) {
+        nb::dict row;nb::list steps;row["path"]=r.path;row["status"]=pl::replayStatusNames[static_cast<unsigned>(r.status)];row["message"]=r.message;
+        row["workbook_id"]=r.workbook;row["sheet_ids"]=r.sheets;row["report_ids"]=r.reports;row["graph_ids"]=r.graphs;
+        for(const auto& step:r.preflight.steps){nb::dict item;item["step"]=step.step;item["expected"]=step.expected;item["actual"]=step.actual;item["blocked"]=step.blocked;steps.append(item);}
+        row["preflight"]=steps;files.append(row);
+    }
+    out["files"]=files;return out;
+}
 void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
     nb::class_<pl::SnapshotSeries>(module,"BatchPreviewSeries")
         .def_ro("plot_id",&pl::SnapshotSeries::plot).def_ro("label",&pl::SnapshotSeries::label)
@@ -310,6 +320,17 @@ void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
         auto& w=d.Workflow();w.batchAnalysis.Submit(std::move(t),std::move(files));{nb::gil_scoped_release release;w.batchAnalysis.Wait();}
         const auto& s=w.batchAnalysis.Status();if(s.stage!=BatchStage::Published)throw std::runtime_error(s.message);return BatchStatusObject(s);
     });},nb::arg("request"))
+    // Analysis template (plreimp4): capture a sheet's chain to a file; apply a file to new data files (same job as the GUI).
+    .def("analysis_template_save",[](Document& d,pl::Id sheet,const std::string& file,const std::string& name,const std::vector<pl::Id>& graphs){return Respond([&]()->nb::object {
+        const auto t=CaptureSheetTemplate(d,sheet,name,graphs);pl::saveAnalysisTemplateFile(t,std::filesystem::u8path(file));
+        nb::dict out;out["name"]=t.name;out["columns"]=t.columns.size();out["formulas"]=t.formulas.size();out["fits"]=t.fits.size();out["graphs"]=t.graphs.size();return out;
+    });},nb::arg("sheet_id"),nb::arg("path"),nb::arg("name"),nb::arg("graph_ids")=std::vector<pl::Id>{})
+    .def("analysis_template_apply",[](Document& d,const std::string& file,const std::vector<std::string>& paths,pl::Id folder){return Respond([&]()->nb::object {
+        auto t=std::make_shared<const pl::AnalysisTemplate>(pl::loadAnalysisTemplateFile(std::filesystem::u8path(file)));
+        std::vector<std::filesystem::path> files;for(const auto& f:paths)files.push_back(std::filesystem::u8path(f));
+        auto& jobs=d.Workflow().templateJobs;jobs.ReplayTemplate(std::move(t),std::move(files),folder);{nb::gil_scoped_release release;jobs.Wait();}
+        const auto& s=jobs.Status();if(s.stage!=SnapshotStage::Published)throw std::runtime_error(s.message);return TemplateStatusObject(s);
+    });},nb::arg("path"),nb::arg("files"),nb::arg("folder_id")=0)
     .def("batch_cancel",[](Document& d){return Respond([&]()->nb::object {d.Workflow().batchAnalysis.Cancel();return BatchStatusObject(d.Workflow().batchAnalysis.Status());});})
     .def("create_map",[](Document& d,nb::dict request){return Respond([&]()->nb::object {nb::dict r;r["graph_id"]=d.Workflow().CreateMap(MapRequest(request));return r;});})
     .def("create_layer",[](Document& d,pl::Id graph,nb::dict request){return Respond([&]()->nb::object {
