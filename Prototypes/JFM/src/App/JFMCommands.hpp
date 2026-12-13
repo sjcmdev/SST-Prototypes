@@ -39,6 +39,9 @@ namespace SST::Prototypes::JFM
 	inline constexpr const char *JFMRequestRenameTreeItemCommandId = "jfm.tree.request_rename";
 	inline constexpr const char *JFMRequestPasteTreeItemCommandId = "jfm.tree.request_paste";
 	inline constexpr const char *JFMRequestDuplicateTreeItemCommandId = "jfm.tree.request_duplicate";
+	inline constexpr const char *JFMRawPlotToolsNextCommandId = "jfm.raw_plot.tools_next";         // plview2: Ctrl+H
+	inline constexpr const char *JFMRawPlotToolsPreviousCommandId = "jfm.raw_plot.tools_previous"; // plview2: Ctrl+Alt+H
+	inline constexpr const char *JFMRawPlotFocusedContext = "jfm.raw_plot.focused";
 	inline constexpr const char *JFMAddScriptCommandId = "jfm.script.add";
 	inline constexpr const char *JFMReloadScriptCommandId = "jfm.script.reload";
 	inline constexpr const char *JFMRemoveScriptCommandId = "jfm.script.remove";

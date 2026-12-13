@@ -76,7 +76,8 @@ namespace SST
 			settings,
 			application.GetEventBusRef(),
 			application.GetRuntimeServices().commandRegistry,
-			application.GetRuntimeServices().undoStack);
+			application.GetRuntimeServices().undoStack,
+			application.GetRuntimeServices().contextManager);
 		panelIds.details = editorLayer.RegisterPanel<CharacteristicDetailsPanel>(workspace);
 		panelIds.control = editorLayer.RegisterPanel<ControlPanel>(
 			workspace,

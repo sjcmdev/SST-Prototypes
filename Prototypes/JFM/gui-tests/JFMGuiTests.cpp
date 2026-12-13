@@ -20,6 +20,8 @@
 #include <Python.h>
 #endif
 #include "App/JFMCommands.hpp"
+#include "Core/Input/KeymapResolver.hpp"
+#include "Core/Input/KeyBinding.hpp"
 #include "IO/JFMImportPaths.hpp"
 #include "IO/JFMCampaignJobs.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
@@ -60,6 +62,15 @@ struct JFMPlotSessionTestAccess {
         auto& area=panel.m_PlotAreas.back();area.groups.front().colours[id]={.8f,.2f,.4f,1};return area.document;
     }
     static void Clear(RawPlotPanel& p) { p.m_PlotAreas.clear(); }
+    // plview2: tool level per figure and its round trip through the saved view state.
+    static std::vector<PlotToolLevel> ToolLevels(RawPlotPanel& p) {std::vector<PlotToolLevel> out;for(auto& area:p.m_PlotAreas)out.push_back(area.toolLevel);return out;}
+    static void SetToolLevel(RawPlotPanel& p,std::size_t area,PlotToolLevel level) {p.m_PlotAreas.at(area).toolLevel=level;}
+    static std::vector<PlotToolLevel> RoundTripToolLevels(RawPlotPanel& p,bool dropToolLevel) {
+        auto json=nlohmann::json::parse(p.EncodeViewState(p.CaptureViewState()));
+        if(dropToolLevel)for(auto& area:json)area.erase("toolLevel");   // a session saved before plview2
+        const auto decoded=std::any_cast<std::vector<RawPlotPanel::PlotArea>>(p.DecodeViewState(json.dump()));
+        std::vector<PlotToolLevel> out;for(const auto& area:decoded)out.push_back(area.toolLevel);return out;
+    }
     static auto Documents(RawPlotPanel& p) {
         std::vector<Ref<JFMPlotDocument>> out;
         for (auto& area:p.m_PlotAreas) out.push_back(area.document);
@@ -874,6 +885,76 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         for(const auto& info:f->store->GetProjectSnapshot().characteristics){auto record=f->store->FindCharacteristicRecord({f->project,info.id});IM_CHECK(record && record->data && record->data->voltage.size()>10);}
         f->Show(ctx,"Raw Plot");ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-45-materialized-synthetic-copy.png");IM_CHECK(ctx->CaptureScreenshot());
         std::string after;IM_CHECK(TextFileIO::Load(original,after,error));IM_CHECK(after==text);
+    });
+    add("PLVIEW2_RawPlotToolLevelsCtrlH",[f](ImGuiTestContext* ctx) {
+        // Owner 12-13: three tool levels (None / Unhide / All) per figure; Ctrl+H next, Ctrl+Alt+H previous; the Unhide
+        // set comes from the panel settings; hiding tools never changes the plotted data; only the focused plot changes.
+        f->store->SetSelectedCharacteristics(f->project,f->ids,f->ids.front());
+        f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");ctx->Yield(6);
+        const auto plotWindows=[] {std::vector<ImGuiWindow*> out;for(auto* w:GImGui->Windows)if(w->Active && !(w->Flags&ImGuiWindowFlags_ChildWindow) && std::string_view(w->Name).find("jfm_raw_plot_window_")!=std::string_view::npos)out.push_back(w);return out;};
+        const auto has=[&](ImGuiWindow* w,const char* label) {
+            ImGuiTestItemList items;ctx->GatherItems(&items,w->ID);
+            const auto hidden="###"+std::string(label);   // labels-left controls name their item "###label"
+            for(auto& item:items)if(std::string_view(item.DebugLabel)==label || item.DebugLabel==hidden)return true;
+            return false;
+        };
+        const auto capture=[&](ImGuiWindow* w,const char* file) {
+            ctx->Yield(3);ctx->CaptureReset();ctx->CaptureArgs->InCaptureRect=w->Rect();
+            ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"%s",file);IM_CHECK(ctx->CaptureScreenshot());
+        };
+        Ref<JFMPlotDocument> doc;std::size_t areaIndex=0;
+        {const auto docs=JFMPlotSessionTestAccess::Documents(*f->raw);for(std::size_t n=0;n<docs.size();++n)if(!docs[n]->Snapshot()->series.empty()){doc=docs[n];areaIndex=n;}}
+        IM_CHECK(doc!=nullptr);if(!doc)return;
+        ImGuiWindow* plot=nullptr;for(auto* w:plotWindows())if(std::string_view(w->Name).find("jfm_raw_plot_window_"+std::to_string(doc->project.id()))!=std::string_view::npos)plot=w;
+        IM_CHECK(plot!=nullptr);if(!plot)return;
+        const auto series=doc->Snapshot()->series.size();const auto level=[&]{return JFMPlotSessionTestAccess::ToolLevels(*f->raw).at(areaIndex);};
+        IM_CHECK(level()==PlotToolLevel::All);IM_CHECK(has(plot,"Use Selection"));
+        ctx->WindowFocus(plot->ID);ctx->Yield(3);
+        GuiTests::ExecuteShortcut(ctx,f->app,"Ctrl+H",JFMRawPlotToolsNextCommandId);ctx->Yield(3);
+        IM_CHECK(level()==PlotToolLevel::None);IM_CHECK(!has(plot,"Use Selection"));IM_CHECK(!has(plot,"Tools..."));IM_CHECK(!has(plot,"Export Graph..."));
+        capture(plot,"PLVIEW2-none.png");
+        ctx->WindowFocus(plot->ID);GuiTests::ExecuteShortcut(ctx,f->app,"Ctrl+H",JFMRawPlotToolsNextCommandId);ctx->Yield(3);
+        IM_CHECK(level()==PlotToolLevel::Unhide);IM_CHECK(has(plot,"Tools..."));IM_CHECK(has(plot,"Auto fit"));IM_CHECK(!has(plot,"Use Selection"));IM_CHECK(!has(plot,"Export Graph..."));
+        capture(plot,"PLVIEW2-unhide.png");
+        // The Unhide set lives in the panel settings: adding the export tools shows them at Unhide.
+        auto settings=JFMPlotSessionTestAccess::Settings(*f->raw);IM_CHECK(settings!=nullptr);
+        if(settings) {
+            auto unhide=settings->GetSnapshot().rawPlotUnhideTools.value_or(std::vector<std::string>{"scale","auto_fit","curves","tools"});
+            unhide.push_back("export");settings->SetRawPlotUnhideTools(unhide);ctx->Yield(3);IM_CHECK(has(plot,"Export Graph..."));
+            unhide.pop_back();settings->SetRawPlotUnhideTools(unhide);ctx->Yield(3);IM_CHECK(!has(plot,"Export Graph..."));
+        }
+        ctx->WindowFocus(plot->ID);GuiTests::ExecuteShortcut(ctx,f->app,"Ctrl+H",JFMRawPlotToolsNextCommandId);ctx->Yield(3);
+        IM_CHECK(level()==PlotToolLevel::All);IM_CHECK(has(plot,"Use Selection"));IM_CHECK(has(plot,"Export Graph..."));
+        capture(plot,"PLVIEW2-all.png");
+        ctx->WindowFocus(plot->ID);GuiTests::ExecuteShortcut(ctx,f->app,"Ctrl+Alt+H",JFMRawPlotToolsPreviousCommandId);ctx->Yield(3);
+        IM_CHECK(level()==PlotToolLevel::Unhide);
+        IM_CHECK_EQ(doc->Snapshot()->series.size(),series);   // tools only: the figure keeps its curves
+        // Saved view state keeps the level; a session saved before plview2 opens with All.
+        {const auto saved=JFMPlotSessionTestAccess::RoundTripToolLevels(*f->raw,false);IM_CHECK(std::find(saved.begin(),saved.end(),PlotToolLevel::Unhide)!=saved.end());}
+        {const auto old=JFMPlotSessionTestAccess::RoundTripToolLevels(*f->raw,true);IM_CHECK(std::all_of(old.begin(),old.end(),[](auto l){return l==PlotToolLevel::All;}));}
+        // While typing (rename field active) the shortcut does not resolve.
+        JFMPlotSessionTestAccess::SetToolLevel(*f->raw,areaIndex,PlotToolLevel::All);ctx->WindowFocus(plot->ID);ctx->Yield(3);
+        const auto resolves=[&] {
+            bool found=false;GuiTests::RunOnMainThread(ctx,[&] {
+                const auto& services=f->app.GetRuntimeServices();const auto resolver=services.keymapResolver.lock();const auto contexts=services.contextManager.lock();
+                if(resolver && contexts)found=resolver->Resolve(*ParseKeyChord("Ctrl+H"),*contexts).has_value();
+            });return found;
+        };
+        IM_CHECK(resolves());
+        ctx->SetRef(plot->ID);ctx->ItemClick("**/Rename figure...");ctx->Yield(2);
+        ctx->ItemClick("**/##plot_rename");ctx->Yield(3);IM_CHECK(!resolves());
+        ctx->KeyPress(ImGuiKey_Escape);ctx->ItemClick("**/OK");ctx->Yield(3);
+        // A second plot: Ctrl+H changes only the focused one.
+        ctx->SetRef(plot->ID);ctx->ItemClick("**/+ Empty Plot");ctx->Yield(6);
+        const auto before=JFMPlotSessionTestAccess::ToolLevels(*f->raw);IM_CHECK_GE(before.size(),2u);
+        ImGuiWindow* second=nullptr;for(auto* w:plotWindows())if(w!=plot)second=w;IM_CHECK(second!=nullptr);
+        if(second && before.size()>=2) {
+            ctx->WindowFocus(second->ID);ctx->Yield(3);GuiTests::ExecuteShortcut(ctx,f->app,"Ctrl+H",JFMRawPlotToolsNextCommandId);ctx->Yield(3);
+            const auto after=JFMPlotSessionTestAccess::ToolLevels(*f->raw);
+            IM_CHECK(after.at(areaIndex)==before.at(areaIndex));
+            int changed=0;for(std::size_t n=0;n<after.size();++n)changed+=after[n]!=before[n];IM_CHECK_EQ(changed,1);
+        }
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
     add("IMP-43",[f](ImGuiTestContext* ctx) {
         const Path source{GuiTests::EvidenceDirectory()/"imp43_300K.dat"};std::string error;
