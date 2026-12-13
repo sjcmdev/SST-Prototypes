@@ -123,7 +123,7 @@ BatchPlotPreview PreviewBatchPlot(const pl::Project& source,const pl::BatchPlotP
     const auto graph=NewGraph(*project,ids);
     return {std::move(project),graph};
 }
-PlotWorkflow::PlotWorkflow(Document& d,Ref<JobSystem> pool):analysis(d,pool),panel(analysis),batchAnalysis(d,pool),doc(d),jobs(std::move(pool)) {
+PlotWorkflow::PlotWorkflow(Document& d,Ref<JobSystem> pool):analysis(d,pool),panel(analysis),batchAnalysis(d,pool),templateJobs(d,pool),doc(d),jobs(std::move(pool)) {
     panel.SetRecipe(doc.workflowState.recipe);panel.open=doc.workflowState.analysisOpen;
     panel.previewView=doc.workflowState.previewView;panel.residualView=doc.workflowState.residualView;
     if(!doc.commands->HasCommand(CommandID{"plotlab.export.file"})) {

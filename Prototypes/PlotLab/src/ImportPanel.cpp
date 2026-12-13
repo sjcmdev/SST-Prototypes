@@ -1,5 +1,6 @@
 #include "ImportPanel.hpp"
 #include "PlotLabWorkspace.hpp"
+#include "PlotWorkflow.hpp"
 #include "Core/Platform/NativeFileDialog.hpp"
 #include <imgui.h>
 #include <misc/cpp/imgui_stdlib.h>
@@ -422,10 +423,37 @@ void ImportPanel::RenderFooter() {
         ImGui::SameLine();ImGui::BeginDisabled(busy);if(ImGui::Button("Re-import with diff")){Preview(true);stale=true;}ImGui::EndDisabled();
         ImGui::SameLine();ImGui::BeginDisabled(!canImport);if(ImGui::Button("Import as New")){doc.CommitImport(lastPreview,false,false,true);committing=true;stale=true;}ImGui::EndDisabled();
     }
+    // plreimp4: the same files through a saved analysis template, each as a new book (job; rows below).
+    auto& templateJobs=doc.Workflow().templateJobs;const bool replaying=templateJobs.Status().stage==SnapshotStage::Running;
+    ImGui::SameLine();ImGui::BeginDisabled(busy || replaying || paths.empty());
+    if(ImGui::Button("Apply analysis template..."))try {
+        if(auto file=OpenFileDialog({"Analysis template","plotanalysis"})) {
+            std::vector<std::filesystem::path> files;
+            // Selected files as listed; a folder source contributes the files its preview found.
+            for(const auto& path:paths)if(!excluded.contains(path) && std::filesystem::is_regular_file(path))files.push_back(path);
+            if(lastPreview && std::any_of(paths.begin(),paths.end(),[](const auto& path){return std::filesystem::is_directory(path);}))
+                for(const auto& item:lastPreview->items)if(item.plan && std::find(files.begin(),files.end(),std::filesystem::u8path(item.plan->path))==files.end())files.push_back(std::filesystem::u8path(item.plan->path));
+            templateJobs.ReplayTemplate(std::make_shared<const pl::AnalysisTemplate>(pl::loadAnalysisTemplateFile(file->Native())),std::move(files));message.clear();
+        }
+    } catch(const std::exception& e){message=e.what();}
+    ImGui::EndDisabled();
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Import every file as a new book and rebuild the template's formulas, fits and graphs on it. Files that fail the template's checks are listed and skipped.");
     ImGui::SameLine();if(ImGui::Button("Cancel") || ImportCancelShortcut()){doc.CancelImport();open=false;refresh=false;}
     if(ImportRefreshShortcut()){Preview(true);stale=true;}
     ImGui::Text("%s | %zu / %zu inputs | %s",busy?(committing?"Importing":"Previewing"):"Idle",current?current->items.size():0,current?current->total:0,stale?"Preview stale; last good result retained":"Preview current");
     if(!message.empty())ImGui::TextWrapped("%s",message.c_str());
+    if(const auto& job=templateJobs.Status();job.stage!=SnapshotStage::Idle && (!job.files.empty() || job.stage!=SnapshotStage::Published)) {
+        ImGui::TextUnformatted("Analysis template");ImGui::SameLine();ImGui::TextWrapped("%s",job.message.c_str());
+        if(!job.files.empty() && ImGui::BeginTable("##template.files",3,ImGuiTableFlags_Borders|ImGuiTableFlags_RowBg|ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("File");ImGui::TableSetupColumn("Result");ImGui::TableSetupColumn("Reason");ImGui::TableHeadersRow();
+            for(const auto& row:job.files) {
+                ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::TextUnformatted(Path(std::filesystem::u8path(row.path).filename()).Utf8().c_str());
+                ImGui::TableNextColumn();ImGui::TextUnformatted(pl::replayStatusNames[static_cast<unsigned>(row.status)]);
+                ImGui::TableNextColumn();ImGui::TextWrapped("%s",row.message.empty()?"-":row.message.c_str());
+            }
+            ImGui::EndTable();
+        }
+    }
 }
 void ImportPanel::Render() {
     // Explorer clones share the session's one import window.

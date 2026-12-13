@@ -84,7 +84,7 @@ namespace SST::Prototypes::PlotLab
         std::vector<MenuCommand> commands = {
             {"new", "New Project", "File", "Ctrl+N"}, {"open", "Open...", "File", "Ctrl+O"},
             {"save", "Save", "File", "Ctrl+S"}, {"save_as", "Save As...", "File", "Ctrl+Shift+S"},
-            {"copy_page", "Copy Page", "File"}, {"import", "Import...", "File"}, {"reimport", "Re-import...", "File", "Ctrl+4"}, {"export", "Export...", "File"},
+            {"copy_page", "Copy Page", "File"}, {"import", "Import...", "File"}, {"reimport", "Re-import...", "File", "Ctrl+4"}, {"save_analysis_template", "Save Analysis Template...", "File"}, {"export", "Export...", "File"},
             {"export_data", "Export worksheet data...", "File"}, {"image_map", "Import calibrated image...", "File"},
             {"undo", "Undo", "Edit", "Ctrl+Z"}, {"redo", "Redo", "Edit", "Ctrl+Y"},
             {"copy_format", "Copy Format", "Edit", "Ctrl+Shift+C"}, {"paste_format", "Paste Format (all)", "Edit", "Ctrl+Shift+V"},
@@ -1067,6 +1067,11 @@ namespace SST::Prototypes::PlotLab
         else if (action == "open") state->File(FileAction::Open, path);
         else if (action == "save" || action == "save_as") state->Save(action == "save_as");
         else if (action == "import") BeginImport();
+        else if(action=="save_analysis_template") { // plreimp4: the active imported sheet's chain to a reusable file
+            if(!sheet)throw std::invalid_argument("Activate an imported worksheet first.");
+            if(auto file=SaveFileDialog({"Analysis template","plotanalysis"},"analysis.plotanalysis"))
+                pl::saveAnalysisTemplateFile(CaptureSheetTemplate(doc,sheet,Path(file->Native().stem()).Utf8()),file->Native());
+        }
         else if(action=="reimport"){if(!state->importPanel)state->importPanel=CreateRef<ImportPanel>(*state);state->importProject=doc.project;state->importPanel->OpenLinked(sheet);}
         else if(action=="layers")layerPopupGraph=graph;
         else if(action=="uncertainty")errorPopupGraph=graph;
@@ -1867,7 +1872,11 @@ namespace SST::Prototypes::PlotLab
         if(std::get<pl::Worksheet>(p.object(id).data).analysisOutdated) {
             ImGui::TextUnformatted("Analysis outdated: source data changed. Recalculate before using this result.");
             const bool recalculable=std::get<pl::Worksheet>(p.object(id).data).fit && std::get<pl::Worksheet>(p.object(id).data).fit->mode==pl::FitRecalculate::Manual;
-            if(recalculable) {ImGui::SameLine();if(ImGui::Button("Recalculate fit"))Attempt([&]{doc.Execute(pl::recalculateFit(*doc.project,id));});}
+            if(recalculable) {
+                const auto& job=doc.Workflow().templateJobs.Status();const bool running=job.stage==SnapshotStage::Running;
+                ImGui::SameLine();ImGui::BeginDisabled(running);if(ImGui::Button(running?"Recalculating...###Recalculate fit":"Recalculate fit"))Attempt([&]{(void)doc.Workflow().templateJobs.RecalculateFit(id);});ImGui::EndDisabled();   // job on a snapshot, published by Poll
+                if(job.stage==SnapshotStage::Failed && job.files.empty())ImGui::TextWrapped("%s",job.message.c_str());
+            }
         }
         doc.activeSheet=id;
         const auto* app=Application::TryGet();

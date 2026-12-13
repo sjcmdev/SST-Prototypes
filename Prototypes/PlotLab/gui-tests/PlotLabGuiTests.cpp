@@ -62,6 +62,7 @@ struct WorkspaceTestAccess {
     static const auto& ContentsRows(const WorkspacePanel& panel) {return panel.contentsRows;}
     static void Columns(WorkspacePanel& panel,pl::Id sheet,const std::vector<pl::Id>& columns) {panel.sheetViews[sheet].columns={columns.begin(),columns.end()};panel.state->document->project->selectColumns(columns);}
     static void PasteSpecial(WorkspacePanel& panel){panel.BeginPasteSpecial();}
+    static void Run(WorkspacePanel& panel,const char* action){panel.RunAction(action);}
     static const auto& View(WorkspacePanel& panel,pl::Id sheet){return panel.sheetViews[sheet];}
     static void Copy(WorkspacePanel& panel,pl::Id sheet){panel.CopySelection(sheet);}
     static std::uint64_t ImportGeneration(const ImportPanel& panel){return panel.generation;}
@@ -347,6 +348,47 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto valueOf=[&](const char* name){for(auto id:p.children(report))if(p.object(id).name==name)return std::get<std::vector<double>>(std::get<pl::Column>(p.object(id).data).values()).front();return std::numeric_limits<double>::quiet_NaN();};
         IM_CHECK(std::abs(valueOf("slope")-result->parameters[1])<1e-9);IM_CHECK(std::abs(valueOf("intercept")-result->parameters[0])<1e-9);
         ObjectCapture(ctx,"FIT-01-clean.png");IM_CHECK(doc.undo->Undo());IM_CHECK(std::get<pl::Worksheet>(p.object(report).data).analysisOutdated);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("TPL-01_SaveTemplateThenApplyFromImportWindow",false,[f](ImGuiTestContext* ctx) {
+        // plreimp4: chain Y=2+3X -> Z=2Y -> linear fit on Z, saved through File menu; applied from the Import window
+        // to a file without Y (blocked, listed) and to Y=20+30X (new book, intercept 40, slope 60), one undo step.
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        const auto write=[](const char* name,const std::string& text){const auto path=std::filesystem::absolute(name);std::ofstream out(path,std::ios::binary);out<<text;return path;};
+        const auto linear=[](int a,int b){std::string text="X,Y\n[V],[A]\n";for(int x=0;x<4;++x)text+=std::to_string(x)+","+std::to_string(a+b*x)+"\n";return text;};
+        const auto source=write("tpl01-source.csv",linear(2,3)),missing=write("tpl01-missing.csv","X,W\n[V],[A]\n0,1\n1,2\n2,3\n3,4\n"),good=write("tpl01-good.csv",linear(20,30));
+        const auto file=std::filesystem::absolute("tpl01.plotanalysis");std::error_code ignored;std::filesystem::remove(file,ignored);
+        pl::ImportRecipe recipe;recipe.mapping={{"X","X","V",pl::Role::X},{"Y","Y","A",pl::Role::Y}};doc.importUi.recipe=recipe;
+        ImportRequest request;request.paths={source};request.recipe=recipe;request.validate=true;doc.ImportCommand(request);doc.CommitImport(doc.WaitImport());
+        const auto sheet=doc.WaitImport()->items[0].worksheet;IM_CHECK(sheet!=0);if(!sheet)return;
+        pl::Id x=0,y=0;for(auto id:p.children(sheet)){if(p.object(id).name=="X")x=id;if(p.object(id).name=="Y")y=id;}
+        const auto z=p.reserveId();{pl::Column c;c.role=pl::Role::Y;c.values()=std::vector<double>(4,0.0);doc.Execute(p.change("Add column",{pl::Object{z,sheet,"Z",0,std::move(c),p.children(sheet).size()}}));}
+        {pl::Formula twice;twice.expression="Y*2";twice.bindings={{"Y",y}};doc.Execute(p.setFormula(z,twice));}
+        p.recompute().wait();
+        pl::AnalysisRecipe fit;fit.id="tpl01-fit";fit.name="tpl01-fit";fit.worksheet=sheet;fit.xColumn=x;fit.yColumn=z;fit.settings.operation=pl::ScientificOperation::LinearFit;
+        {auto captured=pl::captureAnalysisSource(p,fit);auto result=std::make_shared<const pl::ScientificResult>(pl::analyze(captured.View(),fit.settings));IM_CHECK(result->ok());
+         pl::AnalysisBatchResult item{fit.id,fit.id,result};doc.Execute(pl::publishAnalysis(p,std::span(&item,1),std::span(&fit,1)).operation);}
+        // The menu item runs this action on the current sheet; the fit publication focused its own book, so select the imported sheet here.
+        GuiTests::SetFileDialogAnswers({Path(file)});f->session->selected=sheet;
+        try{WorkspaceTestAccess::Run(*f->panel,"save_analysis_template");}catch(const std::exception& e){ctx->LogError("save_analysis_template: %s",e.what());}
+        ctx->Yield(3);
+        IM_CHECK(std::filesystem::is_regular_file(file));if(!std::filesystem::is_regular_file(file))return;
+        const auto saved=pl::loadAnalysisTemplateFile(file);IM_CHECK_EQ(saved.formulas.size(),1u);IM_CHECK_EQ(saved.fits.size(),1u);
+
+        f->session->importPanel=CreateRef<ImportPanel>(*f->session);f->session->importPanel->Open({missing,good});ctx->Yield(30);doc.WaitImport();ctx->Yield(3);
+        const auto depth=doc.undo->GetUndoDepth();const auto books=p.children(p.root()).size();
+        GuiTests::SetFileDialogAnswers({Path(file)});ctx->ItemClick(Item(ctx,"Apply analysis template..."));
+        auto& jobs=doc.Workflow().templateJobs;for(int n=0;n<2000 && jobs.Status().stage==SnapshotStage::Running;++n)ctx->Yield();
+        const auto& status=jobs.Status();IM_CHECK_EQ(static_cast<int>(status.stage),static_cast<int>(SnapshotStage::Published));IM_CHECK_EQ(status.files.size(),2u);if(status.files.size()!=2)return;
+        IM_CHECK(status.files[0].status==pl::ReplayStatus::Blocked);IM_CHECK(!status.files[0].message.empty());
+        IM_CHECK(status.files[1].status==pl::ReplayStatus::Done);IM_CHECK_EQ(status.files[1].reports.size(),1u);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);IM_CHECK_GT(p.children(p.root()).size(),books);IM_CHECK(p.object(status.files[1].workbook).parent==p.root()); // new book (+ the fit plot graph)
+        const auto report=status.files[1].reports.front();
+        const auto valueOf=[&](const char* name){for(auto id:p.children(report))if(p.object(id).name==name)return std::get<std::vector<double>>(std::get<pl::Column>(p.object(id).data).values()).front();return std::numeric_limits<double>::quiet_NaN();};
+        IM_CHECK(std::abs(valueOf("intercept")-40)<1e-9);IM_CHECK(std::abs(valueOf("slope")-60)<1e-9);
+        ctx->Yield(5);ObjectCapture(ctx,"TPL-01-import-window.png");
+        IM_CHECK(doc.undo->Undo());IM_CHECK_EQ(p.children(p.root()).size(),books);IM_CHECK(!p.objects().contains(report));
+        for(const auto& path:{source,missing,good,file})std::filesystem::remove(path,ignored);
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
     add("DEP-03_SaveMoveReopenDelete",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& p=*doc.project;

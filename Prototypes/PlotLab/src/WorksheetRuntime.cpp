@@ -3,6 +3,7 @@
 #include "DerivedPython.hpp"
 #include "Core/ScientificRuntime/Python/PythonSource.hpp"
 #include "WorksheetPython.hpp"
+#include "PlotWorkflow.hpp"
 #include "ImportMetadataPython.hpp"
 #include "Core/IO/ImportSources.hpp"
 #include <sst/plotlab/host/PlotRaster.hpp>
@@ -566,7 +567,7 @@ void BindWorksheetRuntime(nb::module_& module,nb::class_<Document>& cls) {
         try{std::optional<std::filesystem::path> file;if(path)file=std::filesystem::u8path(*path);d.RefreshImport(worksheet,source,file);return ImportResponse(d.WaitImport());}catch(const std::exception& e){return ImportFailure(e);}
     },nb::arg("worksheet"),nb::arg("source"),nb::arg("path")=nb::none());
     cls.def("fit_recalculate",[](Document& d,pl::Id worksheet) {
-        try{d.Execute(pl::recalculateFit(*d.project,worksheet));nb::dict r;r["ok"]=true;r["analysis_outdated"]=std::get<pl::Worksheet>(d.project->object(worksheet).data).analysisOutdated;return r;}
+        try{auto& jobs=d.Workflow().templateJobs;jobs.RecalculateFit(worksheet);{nb::gil_scoped_release release;jobs.Wait();}if(jobs.Status().stage!=SnapshotStage::Published)throw std::runtime_error(jobs.Status().message);nb::dict r;r["ok"]=true;r["analysis_outdated"]=std::get<pl::Worksheet>(d.project->object(worksheet).data).analysisOutdated;return r;}
         catch(const std::exception& e){return ImportFailure(e);}
     },nb::arg("worksheet"));
     cls.def("import_apply",[](Document& d,bool replaceLocal,bool acceptGrid,bool asNew) {

@@ -809,6 +809,7 @@ namespace SST::Prototypes::PlotLab
     void Document::PollDataOperation() {
         (void)PollImport();
         PollPythonJobs();
+        if(workflow)(void)workflow->templateJobs.Poll(); // publishes template replay / fit recalculation jobs
         if(!dataJob) return;
         const auto status=dataJobs->GetJob(dataJob);
         if(!status || status->status==JobStatus::Queued || status->status==JobStatus::Running) return;
