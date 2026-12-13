@@ -54,6 +54,32 @@ TEST(JFMDeterminability, FisherWeightsAndProfileThresholdHaveIndependentOracles)
     const auto wider=fitclass1::diagnose(noisyWeights);
     EXPECT_NEAR(wider.parameters[0].upper/g,d.parameters[0].upper/g*2,1.);
 }
+TEST(JFMDeterminability, UnidentifiedShuntGetsOneSidedNinetyFivePercentBound) {
+    // jfmmc2: an open shunt profile keeps its closed side at 95 %; the open side stays NaN (no fake two-sided interval).
+    auto c=LinearShunt();const auto d=fitclass1::diagnose(c);
+    double information=0;
+    for(std::size_t i=0;i<c.voltage.size();++i)information+=std::pow(c.voltage[i]/c.sigma[i],2);
+    const double sd=1/std::sqrt(information),g=1/c.accepted[0];
+    ASSERT_EQ(d.parameters[0].classification,lm::ParameterClass::OneSidedLimit);
+    EXPECT_TRUE(std::isnan(d.parameters[0].bound95[0]));
+    // Linear model: 95 % chi-square(1) endpoint is 1.96 sd on the conductance axis.
+    EXPECT_NEAR(d.parameters[0].bound95[1],g+1.959963984540054*sd,sd*.002);
+    EXPECT_LT(d.parameters[0].bound95[1],d.parameters[0].upper);
+}
+TEST(JFMDeterminability, IdentifiedShuntHasTwoSidedProfileAndNoOneSidedBound) {
+    // jfmmc2: a shunt whose profile closes on both sides is Determined: no unidentified flag, no one-sided bound.
+    auto c=fitclass1::input(7);
+    c.model=GpuModelType::SDRsh;c.layout.n_free=1;c.layout.free_to_total[0]=3;
+    c.layout.min_bounds[0]=1e-6;c.layout.max_bounds[0]=1e15;
+    c.accepted[0]=c.layout.fixed_values[3]=1e3;
+    for(std::size_t i=0;i<c.current.size();++i) {
+        c.current[i]=lm::current(c.model,c.voltage[i],c.layout.fixed_values,c.layout.T,nullptr,true);
+        c.sigma[i]=std::abs(c.current[i])*1e-3+1e-12;
+    }
+    const auto d=fitclass1::diagnose(c);
+    ASSERT_EQ(d.parameters[0].classification,lm::ParameterClass::Determined);
+    EXPECT_TRUE(std::isnan(d.parameters[0].bound95[0]));EXPECT_TRUE(std::isnan(d.parameters[0].bound95[1]));
+}
 TEST(JFMDeterminability, LowerProfilePointInvalidatesFitAndUnresolvedProfileIsNotNonidentifiability) {
     // fitfix8: with adoption off (the pre-fitfix8 contract) a lower profile point still condemns the fit; adoption is tested below.
     auto c=LinearShunt();const auto lower=fitclass1::diagnose(c,100,JfmMinimumStatus::Passed,0);

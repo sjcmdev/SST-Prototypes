@@ -944,7 +944,8 @@ TEST_F(UnicodePaths, JFMProjectAndBundleRoundtrip) {
     ASSERT_TRUE(ExportJFMMonteCarloTsv(bundle/Path("mc/1"),mc,0.));
     std::string exported, exportError;
     ASSERT_TRUE(TextFileIO::Load(bundle / Path("mc/1/parameters.tsv"), exported, exportError)) << exportError;
-    EXPECT_NE(exported.find("\t0\t1\t0\tmax_iter\t"), std::string::npos);
+    // Columns: iterations, accepted_legacy, accepted, solver_converged (jfmmc2 layout).
+    EXPECT_NE(exported.find("\t0\t1\t1\t0\tmax_iter\t"), std::string::npos);
     auto opened = JFMProjectBundleSerializer::Load(bundle);
     ASSERT_TRUE(opened) << opened.Error().technicalDetails;
     EXPECT_EQ(opened->snapshot.project.characteristics[0].monteCarlo->outputPath, bundle / Path("mc/1"));

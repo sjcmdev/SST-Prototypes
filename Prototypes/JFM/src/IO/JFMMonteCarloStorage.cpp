@@ -52,6 +52,7 @@ Result<void> SaveJFMMonteCarloHdf5(const Path& file, const JFMMonteCarloResult& 
         attributes["point_minimum_status"]=std::to_string(static_cast<int>(result.pointMinimumStatus));
         attributes["estimator_parity"]=result.estimatorParity?"1":"0";
         attributes["adopted_lower_minima"]=std::to_string(result.adoptedLowerMinima);
+        if(result.fitPointCount>0)attributes["fit_point_count"]=std::to_string(result.fitPointCount);
         for (std::size_t i=0; i<parameters; ++i) attributes["parameter_"+std::to_string(i)] = result.parameterNames[i];
         std::vector<double> values;
         std::vector<std::int64_t> ids, diagnostics, restarts, minima, counters;
@@ -156,6 +157,10 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
         if(a.contains("adopted_lower_minima"))result.adoptedLowerMinima=std::max(0,std::stoi(a.at("adopted_lower_minima")));
         result.freeParameterCount=std::stoi(a.at("free_parameter_count"));
         if (result.freeParameterCount<0 || result.freeParameterCount>parameters) throw std::runtime_error("Invalid MC free parameter count.");
+        if(a.contains("fit_point_count")) {
+            result.fitPointCount=std::stoi(a.at("fit_point_count"));
+            if(result.fitPointCount<0) throw std::runtime_error("Invalid MC fit point count.");
+        }
         result.confidenceAvailable=a.at("confidence_available")=="1";
         const auto recipe=a.find("noise_recipe_version");
         if ((recipe!=a.end() && recipe->second!="1" && recipe->second!="2")
@@ -318,7 +323,10 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
 			parameters << std::setprecision(17) << "sample";
 			for (const std::string &name : result.parameterNames)
 				parameters << '\t' << name;
-			parameters << "\tchi_squared\treduced_chi_squared\titerations\tconverged\taccepted\tsolver_converged\tstop_reason\tconfidence_available\tfit_method\tflat_directions\tlm_status\tobjective_chi_squared\tlinear_points\tlog_points\trestart_count\n";
+			// distance_to_ideal_chi_squared: squared residuals of the draw against the noise-free current (not the solver objective).
+			// accepted_legacy = accepted (old name "converged"; it used to hold solver_converged, which is the column below);
+			// accepted: finite objective and draw; solver_converged: LM/NM stationary point. Readers accept old "chi_squared" headers.
+			parameters << "\tdistance_to_ideal_chi_squared\treduced_chi_squared\titerations\taccepted_legacy\taccepted\tsolver_converged\tstop_reason\tconfidence_available\tfit_method\tflat_directions\tlm_status\tobjective_chi_squared\tlinear_points\tlog_points\trestart_count\n";
 			for (std::size_t index = 0; index < result.samples.size(); ++index)
 			{
 				if (checkpoint) checkpoint();
@@ -326,7 +334,7 @@ Result<JFMMonteCarloResult> ReadJFMMonteCarloHdf5(const Path& file) {
 				parameters << result.firstSampleId.value_or(0)+index;
 				for (double value : sample.parameters)
 					parameters << '\t' << value;
-				parameters << '\t' << sample.chiSquared << '\t' << sample.reducedChiSquared << '\t' << sample.iterations << '\t' << (sample.solverConverged ? 1 : 0) << '\t' << (sample.accepted ? 1 : 0) << '\t' << (sample.solverConverged ? 1 : 0) << '\t' << sample.stopReason << '\t' << (result.confidenceAvailable ? 1 : 0) << '\t' << sample.fitMethod << '\t' << (sample.flatDirections ? 1 : 0) << '\t' << sample.lmStatus << '\t' << sample.objectiveChiSquared << '\t' << sample.linearPoints << '\t' << sample.logPoints << '\t' << sample.restartCount << '\n';
+				parameters << '\t' << sample.chiSquared << '\t' << sample.reducedChiSquared << '\t' << sample.iterations << '\t' << (sample.converged ? 1 : 0) << '\t' << (sample.accepted ? 1 : 0) << '\t' << (sample.solverConverged ? 1 : 0) << '\t' << sample.stopReason << '\t' << (result.confidenceAvailable ? 1 : 0) << '\t' << sample.fitMethod << '\t' << (sample.flatDirections ? 1 : 0) << '\t' << sample.lmStatus << '\t' << sample.objectiveChiSquared << '\t' << sample.linearPoints << '\t' << sample.logPoints << '\t' << sample.restartCount << '\n';
                 if(parameters.tellp()>=64*1024 && !flush(stream,parameters))return false;
 			}
             return flush(stream,parameters);

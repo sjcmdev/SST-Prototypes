@@ -412,6 +412,8 @@ namespace SST::Prototypes::JFM
                 p.lowerClosed=source.lowerClosed;p.upperClosed=source.upperClosed;
                 if(source.lowerClosed)p.lower=source.lower;
                 if(source.upperClosed)p.upper=source.upper;
+                if(std::isfinite(source.bound95[0]))p.bound95Lower=source.bound95[0];
+                if(std::isfinite(source.bound95[1]))p.bound95Upper=source.bound95[1];
                 p.reason=!numeric.supported?(data.objective.objective!=JfmObjective::SignedSigma?"requires signed_sigma with nonzero instrument noise; refit":
                     data.voltage.size()<=static_cast<std::size_t>(layout.n_free)?"insufficient fit-window points for Fisher screening":"nonfinite Fisher sensitivity or noise; fit unreliable") :
                     solved.outcome.minimumStatus!=JfmMinimumStatus::Passed?"point minimum check failed or unchecked" :
@@ -664,6 +666,7 @@ namespace SST::Prototypes::JFM
 		};
 
 		const FitData source = BuildFitData(characteristic, prefit, settings);
+		output.result.fitPointCount = static_cast<int>(source.voltage.size());
         if (const auto error = ValidateData(source); !error.empty())
             return MakeError(error);
         if (settings.monteCarloSamples <= 0 || !std::isfinite(settings.monteCarloNoisePercent) || settings.monteCarloNoisePercent < 0.0

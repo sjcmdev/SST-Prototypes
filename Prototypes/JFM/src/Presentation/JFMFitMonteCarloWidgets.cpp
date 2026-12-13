@@ -225,6 +225,13 @@ namespace SST::Prototypes::JFM
 
     void RenderJFMFitParameterValue(double value,const JFMParameterDeterminability* p) {
         if(p && !p->fixed && p->classification==JFMParameterClass::Determined)ImGui::Text("%.8g",value);
+        else if(p && JFMIsNotIdentifiable(*p)) {
+            const auto bound=JFMShuntResistanceBound95(*p);
+            if(std::isfinite(bound[0]) && std::isfinite(bound[1]))ImGui::Text("%.8g .. %.8g (95 %%)",bound[0],bound[1]);
+            else if(std::isfinite(bound[0]))ImGui::Text(">= %.8g (95 %%)",bound[0]);
+            else if(std::isfinite(bound[1]))ImGui::Text("<= %.8g (95 %%)",bound[1]);
+            else ImGui::TextUnformatted("no 95 % bound");
+        }
         else if(p && !p->fixed && p->classification==JFMParameterClass::OneSidedLimit) {
             if(p->conductance && p->upper && *p->upper>0)ImGui::Text(">= %.8g",1/ *p->upper);
             else if(p->conductance && p->lower && *p->lower>0)ImGui::Text("<= %.8g",1/ *p->lower);
@@ -234,7 +241,7 @@ namespace SST::Prototypes::JFM
         } else ImGui::TextUnformatted(p && p->fixed?"fixed (not measured)":"--");
     }
     void RenderJFMParameterClass(const JFMParameterDeterminability* p,const JFMFitState& fit) {
-        ImGui::TextUnformatted(JFMParameterClassName(p?p->classification:JFMParameterClass::FitUnreliable));
+        ImGui::TextUnformatted(p && JFMIsNotIdentifiable(*p) ? "not identifiable" : JFMParameterClassName(p?p->classification:JFMParameterClass::FitUnreliable));
         if(ImGui::IsItemHovered()) {
             ImGui::BeginTooltip();ImGui::TextUnformatted(p?p->reason.c_str():"diagnostics unavailable; refit this curve");
             ImGui::Text("Window %.4g..%.4g V; sigma = %.3g |I| + %.3g %s",fit.fitRange.lowerVoltage,fit.fitRange.upperVoltage,

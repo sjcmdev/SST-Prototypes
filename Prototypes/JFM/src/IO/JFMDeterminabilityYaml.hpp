@@ -28,6 +28,8 @@ inline YAML::Node JFMDeterminabilityNode(const JFMDeterminability& value) {
         if(p.relativeCrb)entry["relative_crb"]=*p.relativeCrb;
         if(p.lower)entry["lower"]=*p.lower;
         if(p.upper)entry["upper"]=*p.upper;
+        if(p.bound95Lower)entry["bound95_lower"]=*p.bound95Lower;
+        if(p.bound95Upper)entry["bound95_upper"]=*p.bound95Upper;
     }
     return node;
 }
@@ -75,6 +77,8 @@ inline JFMDeterminability ReadJFMDeterminability(const YAML::Node& node) {
         if((p.relativeCrb && *p.relativeCrb<0) || (p.lower && p.upper && *p.lower>*p.upper)
             || (p.conductance && ((p.lower && *p.lower<0) || (p.upper && *p.upper<0))))throw std::runtime_error("Invalid profile interval.");
         p.lowerClosed=p.lower.has_value();p.upperClosed=p.upper.has_value();
+        p.bound95Lower=optional(n["bound95_lower"]);p.bound95Upper=optional(n["bound95_upper"]);
+        if((p.bound95Lower && *p.bound95Lower<0) || (p.bound95Upper && *p.bound95Upper<0))throw std::runtime_error("Invalid profile bound.");
         if(n["coupling_partners"])p.couplingPartners=n["coupling_partners"].as<std::vector<std::string>>();
         out.parameters.emplace(item.first.as<std::string>(),std::move(p));
     }
