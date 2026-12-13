@@ -172,6 +172,10 @@ namespace SST::Prototypes::JFM
 			candidate.defaultPlotAutoFit = root["default_plot_auto_fit"] ? root["default_plot_auto_fit"].as<bool>() : candidate.defaultPlotAutoFit;
 			candidate.defaultPlotShowLegend = root["default_plot_show_legend"] ? root["default_plot_show_legend"].as<bool>() : candidate.defaultPlotShowLegend;
 			candidate.defaultPlotFitPadding = root["default_plot_fit_padding"] ? root["default_plot_fit_padding"].as<float>() : candidate.defaultPlotFitPadding;
+			if (const auto tools = root["raw_plot_unhide_tools"]; tools.IsDefined()) {
+				if (!tools.IsSequence()) throw std::invalid_argument("Invalid JFM settings: raw_plot_unhide_tools requires a list.");
+				candidate.rawPlotUnhideTools = tools.as<std::vector<std::string>>();
+			}
 			candidate.showPrefitCurves = root["show_prefit_curves"] ? root["show_prefit_curves"].as<bool>() : candidate.showPrefitCurves;
 			candidate.prefitCurveColor = ReadColor(root["prefit_curve_color"], candidate.prefitCurveColor);
 			candidate.prefitCurveLineWeight = root["prefit_curve_line_weight"] ? RequireRange(root["prefit_curve_line_weight"].as<float>(), 0.5f, 8.0f) : candidate.prefitCurveLineWeight;
@@ -307,6 +311,11 @@ namespace SST::Prototypes::JFM
 		out << YAML::Key << "default_plot_auto_fit" << YAML::Value << snapshot.defaultPlotAutoFit;
 		out << YAML::Key << "default_plot_show_legend" << YAML::Value << snapshot.defaultPlotShowLegend;
 		out << YAML::Key << "default_plot_fit_padding" << YAML::Value << snapshot.defaultPlotFitPadding;
+		if (snapshot.rawPlotUnhideTools) {
+			out << YAML::Key << "raw_plot_unhide_tools" << YAML::Value << YAML::Flow << YAML::BeginSeq;
+			for (const auto& id : *snapshot.rawPlotUnhideTools) out << id;
+			out << YAML::EndSeq;
+		}
 		out << YAML::Key << "show_prefit_curves" << YAML::Value << snapshot.showPrefitCurves;
 		out << YAML::Key << "prefit_curve_color" << YAML::Value;
 		EmitColor(out, snapshot.prefitCurveColor);
@@ -436,6 +445,15 @@ namespace SST::Prototypes::JFM
 			m_Settings.defaultPlotAutoFit = autoFit;
 			m_Settings.defaultPlotShowLegend = showLegend;
 			m_Settings.defaultPlotFitPadding = std::clamp(fitPadding, 0.0f, 0.5f);
+		}
+		Save();
+	}
+
+	void JFMUserSettingsStore::SetRawPlotUnhideTools(std::vector<std::string> ids)
+	{
+		{
+			std::scoped_lock lock(m_Mutex);
+			m_Settings.rawPlotUnhideTools = std::move(ids);
 		}
 		Save();
 	}

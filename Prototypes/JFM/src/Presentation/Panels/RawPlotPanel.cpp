@@ -28,6 +28,18 @@
 
 namespace SST::Prototypes::JFM
 {
+	// plview2: hideable tools of a Raw plot window; ids are the persistence keys of JFMUserSettings::rawPlotUnhideTools.
+	constexpr PlotToolItem rawPlotTools[] = {
+		{"create", "Plot creation (+ Empty Plot, Plot Selection ...)", false},
+		{"figure", "Rename figure / Close Plot", false},
+		{"selection", "Use Selection / Clear", false},
+		{"scale", "Linear / Semi-log", true},
+		{"auto_fit", "Auto fit / Scroll out", true},
+		{"curves", "Show only active / Curves window / Curves column", true},
+		{"legend", "Figure legend", false},
+		{"export", "Undo/Redo plot, Save/Open figure, Export, Figure settings", false},
+		{"tools", "Tools... (this settings button)", true},
+	};
 	namespace RawPlotDetail
 	{
 		const std::vector<double> &selectYValues(const JFMCharacteristicData &data)
@@ -210,6 +222,7 @@ namespace SST::Prototypes::JFM
 		Ref<SST::EventBus> eventBus,
 		WeakRef<CommandRegistry> commandRegistry,
 		WeakRef<UndoStack> undoStack,
+		WeakRef<ContextManager> contextManager,
 		std::string title,
 		bool visibleByDefault)
 		: EditorWindow("jfm.raw_plots", std::move(title), visibleByDefault, {.duplicable = true, .kind = PanelKind::Document, .home = DockZone::Main}),
@@ -217,13 +230,18 @@ namespace SST::Prototypes::JFM
 		  m_Settings(std::move(settings)),
 		  m_EventBus(std::move(eventBus)),
 		  m_CommandRegistry(std::move(commandRegistry)),
-		  m_UndoStack(std::move(undoStack))
+		  m_UndoStack(std::move(undoStack)),
+		  m_ContextManager(std::move(contextManager))
 	{
 		if (m_EventBus != nullptr)
 		{
 			AddSubscription(m_EventBus->Subscribe<PlotRequested>([this](const PlotRequested &event) {
 				PlotRequest(event);
 			}));
+            // plview2: Ctrl+H / Ctrl+Alt+H step the tool level of the plot window focused in the last frame.
+            AddSubscription(m_EventBus->Subscribe<RawPlotToolLevelRequested>([this](const RawPlotToolLevelRequested& event) {
+                for(auto& area:m_PlotAreas)if(m_FocusedAreaId && area.id==m_FocusedAreaId)area.toolLevel=StepPlotToolLevel(area.toolLevel,event.direction);
+            }));
             AddSubscription(m_EventBus->Subscribe<JFMPlotOverlayRequested>([this](const auto& event) {
                 for(auto& area:m_PlotAreas)if(area.project==event.project && area.document==event.target.lock()) {
                     AppendGroups(area,event.groups);break;
@@ -235,7 +253,7 @@ namespace SST::Prototypes::JFM
 
 	WindowDuplicate RawPlotPanel::Duplicate() const
 	{
-		auto copy = CreateRef<RawPlotPanel>(m_Store, m_Settings, m_EventBus, m_CommandRegistry, m_UndoStack, GetTitle(), IsVisible());
+		auto copy = CreateRef<RawPlotPanel>(m_Store, m_Settings, m_EventBus, m_CommandRegistry, m_UndoStack, m_ContextManager, GetTitle(), IsVisible());
         copy->m_Windows.UseInstanceIdentity();
         return {copy, {}};
 	}
@@ -281,7 +299,7 @@ namespace SST::Prototypes::JFM
         std::set<std::uint64_t> ids;
         for (const auto& area : areas) {
             if (!area.id || area.id == UINT64_MAX || !ids.insert(area.id).second ||
-                int(area.scale) < 0 || int(area.scale) > 1 || !std::isfinite(area.fitPadding) || area.fitPadding < 0 || area.fitPadding > 1)
+                int(area.scale) < 0 || int(area.scale) > 1 || int(area.toolLevel) > 2 || !std::isfinite(area.fitPadding) || area.fitPadding < 0 || area.fitPadding > 1)
                 throw std::invalid_argument("Invalid saved Raw plot state");
             for(const auto& group:area.groups) {
                 ValidateSessionColor(group.gradientStart);ValidateSessionColor(group.gradientEnd);
@@ -763,6 +781,11 @@ namespace SST::Prototypes::JFM
 
 
 		PlotCreationAction creation = PlotCreationAction::None;
+        std::uint64_t focusedArea=0;
+        const auto unhideTools=[&] {
+            const auto saved=m_Settings?m_Settings->GetSnapshot().rawPlotUnhideTools:std::nullopt;
+            return saved?*saved:DefaultUnhideTools(rawPlotTools);
+        }();
         for (std::size_t areaIndex = 0; areaIndex < m_PlotAreas.size();)
 		{
 			PlotArea &area = m_PlotAreas[areaIndex];
@@ -835,67 +858,96 @@ namespace SST::Prototypes::JFM
 
 			ImGui::PushID(static_cast<int>(area.id));
             if(ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) SetJFMActiveRawPlot(area.document,area.project);
-            const auto requested = RenderPlotCreationActions();
-            if (requested != PlotCreationAction::None) creation = requested;
+            if(ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))focusedArea=area.id;
+            // plview2: tool chrome per level (None / Unhide / All); hiding a tool never changes data, selection, axes or export.
+            const auto shown=[&](std::string_view tool){return PlotToolVisible(area.toolLevel,unhideTools,tool);};
+            bool lineStarted=false;
+            const auto sameLine=[&]{if(lineStarted)ImGui::SameLine();lineStarted=true;};
+            if(shown("create")) {
+                sameLine();const auto requested = RenderPlotCreationActions();
+                if (requested != PlotCreationAction::None) creation = requested;
+            }
 			if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
 				(void)HandleUndoShortcuts();
-			if (ImGui::Button("Rename figure..."))
-			{
-				area.renaming = true;
-				std::snprintf(area.renameBuffer.data(), area.renameBuffer.size(), "%s", area.title.c_str());
-			}
-			ImGui::SameLine();
-			if (area.renaming)
-			{
-				ImGui::SetNextItemWidth(260.0f);
-				const bool accepted = ImGui::InputText("##plot_rename", area.renameBuffer.data(), area.renameBuffer.size(), ImGuiInputTextFlags_EnterReturnsTrue);
-				ImGui::SameLine();
-				if (accepted || ImGui::Button("OK"))
-				{
-					if (area.renameBuffer[0] != '\0')
-						area.title = area.renameBuffer.data();
-					area.renaming = false;
-				}
-			}
-
-            if (ImGui::Button("Use Selection") && area.project==m_Store->GetActiveProjectHandle())
-                AppendGroups(area,{{"selection","Selection",m_Store->GetSelectedCharacteristicIds(),{}, {}}});
-			ImGui::SameLine();
-			if (ImGui::Button("Clear"))
-			{
-				std::vector<PlotArea> before = m_PlotAreas;
-				area.groups.clear();
-				PushPlotUndo(std::move(before), "Clear raw plot");
-			}
-			ImGui::SameLine();
-			if (m_PlotAreas.size() > 1 && ImGui::Button("Close Plot"))
-			{
-				ImGui::PopID();
-				plotVisible = false;
-				return;
-			}
-
-			int scale = static_cast<int>(area.scale);
-			ImGui::SameLine();
-			ImGui::TextUnformatted("Linear");ImGui::SameLine();
-			ImGui::RadioButton("##linear", &scale, static_cast<int>(PlotScale::Linear));
-			ImGui::SameLine();
-			ImGui::TextUnformatted("Semi-log");ImGui::SameLine();
-			ImGui::RadioButton("##semi-log", &scale, static_cast<int>(PlotScale::SemiLog));
-			area.scale = static_cast<PlotScale>(scale);
-			if (!labelled.header.empty())
-			{
-				ImGui::SameLine();
-				ImGui::TextDisabled("%s", labelled.header.c_str());
-			}
-            if(ImGui::BeginTable("##plot-options",6,ImGuiTableFlags_SizingStretchSame)) {
+            lineStarted=false;
+            if(shown("figure")) {
+                sameLine();
+                if (ImGui::Button("Rename figure..."))
+                {
+                    area.renaming = true;
+                    std::snprintf(area.renameBuffer.data(), area.renameBuffer.size(), "%s", area.title.c_str());
+                }
+                if (area.renaming)
+                {
+                    ImGui::SameLine();ImGui::SetNextItemWidth(260.0f);
+                    const bool accepted = ImGui::InputText("##plot_rename", area.renameBuffer.data(), area.renameBuffer.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+                    ImGui::SameLine();
+                    if (accepted || ImGui::Button("OK"))
+                    {
+                        if (area.renameBuffer[0] != '\0')
+                            area.title = area.renameBuffer.data();
+                        area.renaming = false;
+                    }
+                }
+            }
+            if(shown("selection")) {
+                sameLine();
+                if (ImGui::Button("Use Selection") && area.project==m_Store->GetActiveProjectHandle())
+                    AppendGroups(area,{{"selection","Selection",m_Store->GetSelectedCharacteristicIds(),{}, {}}});
+                ImGui::SameLine();
+                if (ImGui::Button("Clear"))
+                {
+                    std::vector<PlotArea> before = m_PlotAreas;
+                    area.groups.clear();
+                    PushPlotUndo(std::move(before), "Clear raw plot");
+                }
+            }
+            if (shown("figure") && m_PlotAreas.size() > 1)
+            {
+                sameLine();
+                if (ImGui::Button("Close Plot"))
+                {
+                    ImGui::PopID();
+                    plotVisible = false;
+                    return;
+                }
+            }
+            if(shown("scale")) {
+                int scale = static_cast<int>(area.scale);
+                sameLine();
+                ImGui::TextUnformatted("Linear");ImGui::SameLine();
+                ImGui::RadioButton("##linear", &scale, static_cast<int>(PlotScale::Linear));
+                ImGui::SameLine();
+                ImGui::TextUnformatted("Semi-log");ImGui::SameLine();
+                ImGui::RadioButton("##semi-log", &scale, static_cast<int>(PlotScale::SemiLog));
+                area.scale = static_cast<PlotScale>(scale);
+                if (!labelled.header.empty())
+                {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%s", labelled.header.c_str());
+                }
+            }
+            if(shown("tools")) {
+                sameLine();
+                if(ImGui::Button("Tools..."))ImGui::OpenPopup("Plot tools");
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("Choose the tools shown at the Unhide level (Ctrl+H / Ctrl+Alt+H step the level)");
+            }
+            if(ImGui::BeginPopup("Plot tools")) {
+                auto edited=unhideTools;
+                if(RenderPlotToolLevelEditor(rawPlotTools,area.toolLevel,edited) && m_Settings)m_Settings->SetRawPlotUnhideTools(std::move(edited));
+                ImGui::EndPopup();
+            }
+            const int optionColumns=(shown("auto_fit")?2:0)+(shown("curves")?3:0)+(shown("legend")?1:0);
+            if(optionColumns>0 && ImGui::BeginTable("##plot-options",optionColumns,ImGuiTableFlags_SizingStretchSame)) {
                 const float labelWidth=sst::ui::widgets::LabelColumnWidth();sst::ui::widgets::LabelColumnWidth()=125;
-                ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Auto fit", &area.autoFit);
-                ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Show only active",&area.showOnlyActive);
-                ImGui::TableNextColumn();sst::ui::widgets::Float("Scroll out", &area.fitPadding, .01f, 0.0f, 0.5f, "%.2f");
-                ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Figure legend", &area.showLegend);
-                ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Curves window", &area.curvesWindowVisible);
-                ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Curves / Legend", &area.document->view.curvesColumn);
+                if(shown("auto_fit")) {ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Auto fit", &area.autoFit);}
+                if(shown("curves")) {ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Show only active",&area.showOnlyActive);}
+                if(shown("auto_fit")) {ImGui::TableNextColumn();sst::ui::widgets::Float("Scroll out", &area.fitPadding, .01f, 0.0f, 0.5f, "%.2f");}
+                if(shown("legend")) {ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Figure legend", &area.showLegend);}
+                if(shown("curves")) {
+                    ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Curves window", &area.curvesWindowVisible);
+                    ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Curves / Legend", &area.document->view.curvesColumn);
+                }
                 sst::ui::widgets::LabelColumnWidth()=labelWidth;
                 ImGui::EndTable();
             }
@@ -914,7 +966,7 @@ namespace SST::Prototypes::JFM
 			const std::string plotId = "##jfm_raw_plot_" + std::to_string(area.id);
 
 			const ImPlotFlags plotFlags = area.showLegend ? ImPlotFlags_None : ImPlotFlags_NoLegend;
-			JFMPlotExportControls(*area.document);
+			if (shown("export")) JFMPlotExportControls(*area.document);
             sst::ui::plot::PlotSpec figureSpec;
             figureSpec.x.label="Voltage";figureSpec.x.unit="V";figureSpec.y.label="Current";figureSpec.y.unit="A";
             if(!records.empty()) {
@@ -1125,6 +1177,11 @@ namespace SST::Prototypes::JFM
 				++areaIndex;
 		}
         m_Windows.EndFrame();
+        // Ctrl+H targets the plot focused this frame; never while typing or in a popup (KeymapResolver context).
+        m_FocusedAreaId=focusedArea;
+        const bool focusContext=focusedArea && !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel);
+        if(auto contexts=m_ContextManager.lock(); contexts && (focusContext || m_FocusContextActive))contexts->SetActive(JFMRawPlotFocusedContext,focusContext);
+        m_FocusContextActive=focusContext;
         switch (creation) {
         case PlotCreationAction::Empty: m_PlotAreas.emplace_back(CreatePlotArea()); break;
         case PlotCreationAction::Selection: PlotIds(m_Store->GetSelectedCharacteristicIds(), {}, m_Store->GetActiveProjectHandle()); break;

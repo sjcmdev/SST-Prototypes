@@ -313,6 +313,12 @@ namespace SST::Prototypes::JFM
 		std::string bucketKey;
 	};
 
+	// plview2: step the tool level (None / Unhide / All) of the focused Raw plot window; +1 next, -1 previous.
+	struct RawPlotToolLevelRequested final : public BusEvent
+	{
+		int direction = 1;
+	};
+
 	struct PlotRequested final : public BusEvent
 	{
 		PlotRequested() = default;

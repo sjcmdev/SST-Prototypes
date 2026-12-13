@@ -3,6 +3,8 @@
 #include <sst/ui/Plot/RangeSelector.hpp>
 #include <sst/plotlab/CurveFamily.hpp>
 #include <sst/plotlab/host/CurveFamilyPanel.hpp>
+#include <sst/plotlab/host/PlotToolLevels.hpp>
+#include "Core/Input/ContextManager.hpp"
 #include "Presentation/JFMPlotSessionJson.hpp"
 
 #include "App/JFMUserSettings.hpp"
@@ -44,6 +46,7 @@ namespace SST::Prototypes::JFM
 			Ref<SST::EventBus> eventBus,
 			WeakRef<CommandRegistry> commandRegistry,
 			WeakRef<UndoStack> undoStack,
+			WeakRef<ContextManager> contextManager = {},
 			std::string title = "Raw Plot",
 			bool visibleByDefault = false);
 
@@ -99,6 +102,7 @@ namespace SST::Prototypes::JFM
 			float fitPadding = 0.08f;
 			bool renaming = false;
 			bool curvesWindowVisible = true;
+			PlotToolLevel toolLevel = PlotToolLevel::All;                         // plview2: None / Unhide / All tool chrome, per figure
 			CharacteristicId hoveredCharacteristicId = InvalidCharacteristicId; // transient emphasis from the Curves window
 			CurveFamilyPanelState curvesPanel;                                   // view state of the Curves window
 			CharacteristicId rangeCharacteristic = InvalidCharacteristicId;
@@ -108,7 +112,8 @@ namespace SST::Prototypes::JFM
 			bool rangeUndoGroupOpen = false;
 			sst::ui::plot::RangeSelectorState rangeInteraction;
 			std::array<char, 128> renameBuffer = {};
-            NLOHMANN_DEFINE_TYPE_INTRUSIVE(PlotArea, document, id, title, groups, scale, showLegend, autoFit, showOnlyActive, fitPadding, curvesWindowVisible)
+            // WITH_DEFAULT: fields added later (toolLevel) fall back to defaults in older saved sessions.
+            NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(PlotArea, document, id, title, groups, scale, showLegend, autoFit, showOnlyActive, fitPadding, curvesWindowVisible, toolLevel)
 		};
 
 		class PlotStateCommand;
@@ -140,7 +145,10 @@ namespace SST::Prototypes::JFM
 		Ref<SST::EventBus> m_EventBus;
 		WeakRef<CommandRegistry> m_CommandRegistry;
 		WeakRef<UndoStack> m_UndoStack;
+		WeakRef<ContextManager> m_ContextManager;
 		std::vector<PlotArea> m_PlotAreas;
+		std::uint64_t m_FocusedAreaId = 0;   // plot window focused in the last frame (target of Ctrl+H)
+		bool m_FocusContextActive = false;   // this panel set JFMRawPlotFocusedContext
 		std::uint64_t m_NextPlotAreaId = 1;
         double m_RuntimePreviewFrameMs = 0;
         double m_PlotFrameMs = 0;
