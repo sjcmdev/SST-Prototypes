@@ -26,6 +26,7 @@
 #include "Presentation/JFMMenu.hpp"
 #include "Presentation/Panels/ArrheniusPlotPanel.hpp"
 #include "Presentation/Panels/CharacteristicDetailsPanel.hpp"
+#include "Presentation/Panels/ReportPanel.hpp"
 #include "Presentation/Panels/ControlPanel.hpp"
 #include "Presentation/Panels/CampaignPanel.hpp"
 #include "Presentation/Panels/ImportStatusPanel.hpp"
@@ -96,6 +97,7 @@ namespace SST
 			application.GetEventBusRef());
         panelIds.monteCarloCurves = panelIds.monteCarloScatter;
 		panelIds.arrhenius = editorLayer.RegisterPanel<ArrheniusPlotPanel>(workspace, application.GetRuntimeServices().commandRegistry);
+		panelIds.report = editorLayer.RegisterPanel<ReportPanel>(workspace, application.GetEventBusRef());
 		// Keep analysis tools available from View without occupying the startup plot dock.
 		for (auto id : {panelIds.details, panelIds.control, panelIds.monteCarloSettings, panelIds.arrhenius})
 			if (auto panel = editorLayer.FindPanel(id).lock()) panel->SetVisible(false);

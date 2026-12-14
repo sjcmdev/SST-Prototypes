@@ -123,6 +123,9 @@ namespace SST::Prototypes::JFM
 				commandMenuItem(services, "Series/Group Characteristics + Fit TSV", nullptr, JFMExportCharacteristicsFitTsvCommandId);
 				ImGui::EndMenu();
 			}
+			if (auto report = editorLayer.FindPanel(panelIds.report).lock())
+				if (ImGui::MenuItem("Report...", nullptr, false, workspace != nullptr && workspace->GetSelectedCharacteristicId() != InvalidCharacteristicId))
+					report->SetVisible(true);
 			ImGui::Separator();
             commandMenuItem(services, "Quit", "Ctrl+Shift+W", "app.quit");
 			ImGui::EndMenu();

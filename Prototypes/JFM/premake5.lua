@@ -354,9 +354,11 @@ for _, target in ipairs(_OPTIONS["gui-tests"] and {"JFM", "JFMTests", "JFMGuiTes
     postbuildcommands { '{COPYDIR} "' .. _SST_ROOT .. '/Core/ScientificRuntime/Python/sst_import_metadata" "%{cfg.targetdir}/python/sst_import_metadata"' }
     sst_link_plotlab()
     sst_link_plotlab_host()
+    sst_link_reporting()
 end
 project "JFMTests"
     files {
+        _SST_ROOT .. "/Prototypes/JFM/src/IO/JFMReport.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/JFMPlotDocument.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/JFMPlotWidgets.cpp",
         _SST_ROOT .. "/Prototypes/JFM/src/Presentation/JFMFitMonteCarloWidgets.cpp",

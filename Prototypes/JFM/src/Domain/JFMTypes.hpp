@@ -14,6 +14,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -442,6 +443,35 @@ namespace SST::Prototypes::JFM
 		std::vector<double> currentDensity;
         bool operator==(const JFMCharacteristicData&) const = default;
 	};
+
+    // Fitting retains imported values; current-density columns take precedence over current.
+    inline std::array<std::string,2> JFMMeasurementUnits(const JFMCharacteristicInfo* info)
+    {
+        auto columnIndex = [&](std::string_view role, std::size_t fallback) {
+            if (info) for (std::size_t i = 0; i < info->columns.size(); ++i)
+                if (info->columns[i].role == role) return i;
+            return fallback;
+        };
+        auto unitAt = [&](std::size_t index, const char* fallback) {
+            return info && index < info->columns.size() && !info->columns[index].unit.empty()
+                ? info->columns[index].unit : std::string(fallback);
+        };
+        const auto voltage = unitAt(columnIndex("voltage", 0), "V");
+        const auto current = unitAt(columnIndex("current_density", columnIndex("current", 1)), "A");
+        return {voltage,current};
+    }
+    // Unit of a fitted parameter in the units the curve was imported in ("1" = dimensionless).
+    inline std::string JFMParameterUnit(std::string_view name, const JFMCharacteristicInfo* info = nullptr)
+    {
+        const auto [voltage,current]=JFMMeasurementUnits(info);
+        const auto resistance = voltage == "V" && current == "A" ? std::string("Ω")
+            : voltage == "V" && (current == "A/cm2" || current == "A/cm^2") ? std::string("Ω·cm²")
+            : voltage == "V" && (current == "A/m2" || current == "A/m^2") ? std::string("Ω·m²")
+            : "(" + voltage + ")/(" + current + ")";
+        return name == "I0" || name == "I_ph" ? current
+            : name == "Rs" || name == "Rsh" ? resistance
+            : name == "Rsh2" ? "(" + voltage + ")^alpha/(" + current + ")" : std::string("1");
+    }
 
 	inline std::array<std::uint64_t,3> JFMDataFingerprint(const JFMCharacteristicData& data)
 	{

@@ -562,6 +562,8 @@ nlohmann::json RunJFMFitRequest(const nlohmann::json &request) {
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/unordered_map.h>
 #include <nanobind/stl/vector.h>
+#include <nanobind/stl/map.h>
+#include "IO/JFMReport.hpp"
 #endif
 
 #if DS_PYTHON_CAPI_AVAILABLE
@@ -860,6 +862,21 @@ struct JFMNativeModelEditor {
         if(!result)throw std::runtime_error(result.Error().technicalDetails);
     }
 };
+}
+namespace {
+// report_prepare / report_render: the same scope builder, resolver and renderer as the JFM "Report..." panel.
+struct JFMPythonReport { sst::report::Template report; sst::report::Prepared prepared; };
+JFMPythonReport PrepareJFMPythonReport(std::optional<CharacteristicId> characteristic,const sst::report::Answers& answers,
+    const std::string& templatePath,std::optional<ProjectHandle> project) {
+    auto store=CampaignWorkspace();
+    const auto state=store->CaptureProjectState(project.value_or(store->GetActiveProjectHandle()));
+    if(!state)throw nb::value_error("jfm.report.validation: unknown project");
+    const auto id=characteristic.value_or(state->selectedCharacteristicId);
+    if(id==InvalidCharacteristicId)throw nb::value_error("jfm.report.validation: no measurement selected; pass characteristic=<id>");
+    auto report=LoadJFMReportTemplate(std::filesystem::path(std::u8string(templatePath.begin(),templatePath.end())));
+    auto prepared=sst::report::prepareReport(report,BuildJFMReportScope(*state,id,JFMReportBuild()),answers);
+    return {std::move(report),std::move(prepared)};
+}
 }
 NB_MODULE(sst_jfm, module)
 {
@@ -1372,6 +1389,48 @@ NB_MODULE(sst_jfm, module)
         }
     });
 
+    nb::class_<sst::report::Question>(module,"ReportQuestion")
+        .def_ro("name",&sst::report::Question::name).def_ro("text",&sst::report::Question::text)
+        .def_ro("note",&sst::report::Question::note).def_ro("options",&sst::report::Question::options,"[option ID, label] pairs; answer with the ID.")
+        .def("__repr__",[](const sst::report::Question& q){return "<ReportQuestion "+q.name+": "+q.text+">";});
+    nb::class_<sst::report::Problem>(module,"ReportProblem")
+        .def_ro("line",&sst::report::Problem::line).def_ro("message",&sst::report::Problem::message)
+        .def("__repr__",[](const sst::report::Problem& p){return "<ReportProblem line "+std::to_string(p.line)+": "+p.message+">";});
+    module.def("report_prepare",[](std::optional<CharacteristicId> characteristic,sst::report::Answers answers,const std::string& templatePath,std::optional<ProjectHandle> project) {
+        const auto call=PrepareJFMPythonReport(characteristic,answers,templatePath,project);
+        nb::dict result;
+        result["ready"]=call.prepared.plan.has_value();
+        result["questions"]=call.prepared.questions;result["errors"]=call.prepared.errors;
+        result["answers"]=call.prepared.plan?call.prepared.plan->answers:answers;
+        return result;
+    },nb::arg("characteristic")=nb::none(),nb::arg("answers")=sst::report::Answers{},nb::arg("template_path")="",nb::arg("project")=nb::none(),
+      "Resolve the report of one measurement (default: the selected one). ready=False lists the open questions (typed) or template errors.");
+    module.def("report_render",[](const std::string& path,std::optional<CharacteristicId> characteristic,sst::report::Answers answers,const std::string& templatePath,std::optional<ProjectHandle> project) {
+        const auto call=PrepareJFMPythonReport(characteristic,answers,templatePath,project);
+        if(!call.prepared.errors.empty()) {
+            std::string message="jfm.report.template: ";
+            for(const auto& e:call.prepared.errors)message+=(e.line?"line "+std::to_string(e.line)+": ":std::string{})+e.message+"; ";
+            throw nb::value_error(message.c_str());
+        }
+        if(!call.prepared.plan) {
+            std::string message="jfm.report.questions: answer these first (answers={name: option ID}): ";
+            for(const auto& q:call.prepared.questions) {
+                message+=q.name+" - "+q.text+(q.note.empty()?"":" ("+q.note+")")+" Options: ";
+                for(const auto& [id,label]:q.options)message+=id+" = "+label+"; ";
+            }
+            throw nb::value_error(message.c_str());
+        }
+        JFMReportOutput output;
+        {
+            nb::gil_scoped_release release;
+            output=RenderJFMReport(call.report,*call.prepared.plan,JFMReportTimestamp());
+            WriteJFMReport(output,std::filesystem::path(std::u8string(path.begin(),path.end())));
+        }
+        std::vector<std::string> figures;for(const auto& f:output.figures)figures.push_back(f.path);
+        nb::dict result;result["path"]=path;result["figures"]=figures;result["answers"]=call.prepared.plan->answers;result["markdown"]=output.markdown;
+        return result;
+    },nb::arg("path"),nb::arg("characteristic")=nb::none(),nb::arg("answers")=sst::report::Answers{},nb::arg("template_path")="",nb::arg("project")=nb::none(),
+      "Write <path>.md, <name>.report.json and assets/ for one measurement. Raises ValueError listing open questions or template errors.");
     module.def("campaign", &pyCampaign, nb::arg("request"));
     module.def("fit", &pyFit, nb::arg("request"), nb::arg("method")="lm");
 

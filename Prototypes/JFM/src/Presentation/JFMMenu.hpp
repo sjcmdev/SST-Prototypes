@@ -20,6 +20,7 @@ namespace SST::Prototypes::JFM
 		PanelId monteCarloScatter = 0;
 		PanelId monteCarloCurves = 0;
 		PanelId arrhenius = 0;
+		PanelId report = 0;
 	};
 
 	void RenderJFMMenu(
