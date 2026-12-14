@@ -38,6 +38,7 @@
 #include <sst/plotlab/host/PlotExport.hpp>
 #include <algorithm>
 #include <chrono>
+#include <format>
 #include <fstream>
 #include <thread>
 #include <cmath>
@@ -1041,6 +1042,48 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->ItemInputValue(Item(ctx,"###Lower index"),20);ctx->Yield(3);
         Wait(ctx,[&]{auto curve=f->store->GetFitCurve(f->RefId());return curve && curve!=before;});
         IM_CHECK(f->store->GetFitState(f->RefId())->status=="completed");
+    });
+    add("RPT-01_ReportQuestionsPreviewSave",[f](ImGuiTestContext* ctx) {
+        // A completed fit plus one runtime run of the same measurement: the report asks which one to use.
+        const auto record=f->store->FindCharacteristic(f->RefId());IM_CHECK(record.has_value());if(!record)return;
+        JFMFitState fit;fit.status="completed";fit.modelId="SD-RsRsh";fit.chiSquared=10;fit.reducedChiSquared=1.1;fit.converged=fit.accepted=true;
+        fit.parameters["n"]={1.4,.02};fit.parameters["Rs"]={2.5,.1};
+        JFMParameterDeterminability determined;determined.classification=JFMParameterClass::Determined;
+        fit.determinability.parameters["n"]=determined;fit.determinability.parameters["Rs"]=determined;
+        JFMPrefitState prefit;prefit.modelId="SD-RsRsh";prefit.status="completed";
+        const auto prefitGeneration=f->store->BeginPrefit(f->RefId());
+        IM_CHECK(f->store->ApplyPrefitResult(f->RefId(),prefitGeneration,prefit,{record->data.voltage,record->data.current}));
+        const auto generation=f->store->BeginFit(f->RefId());
+        IM_CHECK(f->store->ApplyFitResult(f->RefId(),generation,fit,{record->data.voltage,record->data.current}));
+        JFMRuntimeModel model;model.id="rpt-model";
+        JFMRuntimeRun run;run.id="rt-rpt";run.modelId=model.id;run.characteristicId=f->id;run.parameters={1.5};run.chiSquared=11;
+        IM_CHECK(f->store->AppendRuntimeRun(f->project,model,run));
+        ctx->MenuClick("//##MainMenuBar/File/Report...");ctx->Yield(6);
+        f->Show(ctx,"Report");if(ctx->IsError())return;
+        const auto question="###Several fits exist for "+record->info.name+". Which one should the report use?";
+        Wait(ctx,[&]{return Item(ctx,question.c_str())!=0;},20);if(ctx->IsError())return;
+        auto* window=ImGui::FindWindowByID(ctx->GetRef().ID);IM_CHECK(window!=nullptr);if(!window)return;
+        ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"RPT-01-questions.png");
+        ctx->CaptureArgs->InCaptureRect=window->Rect();IM_CHECK(ctx->CaptureScreenshot());
+        Click(ctx,question.c_str());if(ctx->IsError())return;
+        Click(ctx,("SD-RsRsh · "+std::string(record->info.temperatureK?std::format("{:.1f} K",*record->info.temperatureK):"T not recorded")
+            +" · JFM fit "+[&]{std::string id="jfm-fit";for(const auto& r:f->store->GetProjectSnapshot(f->project).fitRuns)if(r.name==record->info.name)id=r.id;return id;}()
+            +" · date not recorded").c_str());
+        if(ctx->IsError())return;
+        // The preview renders the figure through the WYSIWYG raster as a host job.
+        for(int frame=0;frame<120;++frame){ctx->Yield();std::this_thread::sleep_for(std::chrono::milliseconds(5));}
+        ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"RPT-01-preview.png");
+        ctx->CaptureArgs->InCaptureRect=window->Rect();IM_CHECK(ctx->CaptureScreenshot());
+        const auto directory=std::filesystem::temp_directory_path()/"sst-jfm-rpt-gui";std::filesystem::remove_all(directory);
+        const auto md=directory/"report.md";
+        ctx->ItemInputValue(Item(ctx,"###Save to"),md.string().c_str());ctx->Yield(3);
+        Click(ctx,"Save .md");
+        Wait(ctx,[&]{return std::filesystem::exists(md);},60);
+        std::ifstream in(md,std::ios::binary);const std::string text((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+        IM_CHECK(text.find("## Fit: SD-RsRsh")!=std::string::npos);
+        IM_CHECK(std::filesystem::exists(directory/"report.report.json"));
+        IM_CHECK(std::filesystem::exists(directory/"assets"/("jfm-"+std::to_string(f->id)+"-iv.png")));
+        in.close();std::filesystem::remove_all(directory);
     });
     RegisterJFMModelTests(engine,app,f->settings);
 }
