@@ -2,7 +2,9 @@
 #include "ImportWorkflow.hpp"
 #include "Core/Utils/Memory.hpp"
 #include <sst/ui/Plot/Editor.hpp>
+#include <sst/ui/CodeEditor.hpp>
 #include <array>
+#include <map>
 #include <set>
 #include "Core/IO/ImportPreview.hpp"
 
@@ -44,6 +46,8 @@ private:
     sst::ui::plot::PlotEditorState plotEditor;
     // View state: active tab, requested switch, preview mode and badges.
     int tab=Source,requestTab=Source,view=Result,staleTab=-1,focusHook=-1;
+    std::map<std::string,sst::ui::CodeEditor> codeEditors; // per script field, view state only
+    sst::ui::CodeEditor& Code(const std::string& field){return codeEditors.try_emplace(field,sst::ui::HistoryMode::Local,sst::ui::CodeLanguage::Python).first->second;}
     std::array<int,TabCount> errors{};
     std::array<bool,TabCount> scriptPending{};
     std::string focusColumn;

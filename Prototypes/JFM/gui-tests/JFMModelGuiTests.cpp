@@ -71,7 +71,7 @@ struct Fixture {
         ctx->Yield(8);Show(ctx);Ready(ctx);ctx->ItemClose("Model nodes");ctx->Yield(2);
     }
     void Text(ImGuiTestContext* ctx,const char* value) {
-        ctx->ItemClick(formula);ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_A);ctx->KeyChars(value);
+        ctx->ItemClick(formula,0,ImGuiTestOpFlags_NoCheckHoveredId);ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_A);ctx->KeyChars(value);
         auto* window=ImGui::FindWindowByName(panel->ImGuiName().c_str());
         ctx->MouseMoveToPos(window->TitleBarRect().GetCenter());ctx->MouseClick();ctx->Yield(3);
     }
@@ -157,12 +157,25 @@ void RegisterJFMModelTests(ImGuiTestEngine* engine,Application& app,Ref<JFMUserS
         ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_Z);ctx->Yield(3);f->Ready(ctx);
         IM_CHECK_EQ(f->store->GetModelDraft(f->project)->text,std::string("V / R - Iph + 1e-4[A]"));
     });
+    add("MRT-UI-06",[f](ImGuiTestContext* ctx){
+        // Shared CodeEditor in host-history mode: Ctrl+Z inside the editor is one app undo of the typing gesture,
+        // never an editor-local undo on top of it; Ctrl+Shift+Z and Ctrl+Y redo through the app.
+        ctx->ItemClick(f->formula,0,ImGuiTestOpFlags_NoCheckHoveredId);ctx->KeyPress(ImGuiKey_End);ctx->KeyChars(" + 2e-4[A]");ctx->Yield(3);f->Ready(ctx);
+        IM_CHECK_EQ(f->store->GetModelDraft(f->project)->text,std::string("V / R - Iph + 2e-4[A]"));
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Z);ctx->Yield(3);f->Ready(ctx);
+        IM_CHECK_EQ(f->store->GetModelDraft(f->project)->text,std::string("V / R - Iph"));
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Y);ctx->Yield(3);f->Ready(ctx);
+        IM_CHECK_EQ(f->store->GetModelDraft(f->project)->text,std::string("V / R - Iph + 2e-4[A]"));
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Z);ctx->Yield(3);f->Ready(ctx);
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_Z);ctx->Yield(3);f->Ready(ctx);
+        IM_CHECK_EQ(f->store->GetModelDraft(f->project)->text,std::string("V / R - Iph + 2e-4[A]"));
+    });
     add("MRT-UI-03",[f](ImGuiTestContext* ctx){
         auto* window=ImGui::FindWindowByName(f->panel->ImGuiName().c_str());IM_CHECK(window!=nullptr);
         ImGuiTestItemList items;ctx->GatherItems(&items,window->ID);ImGuiID start=0;
         for(const auto& item:items)if(std::string_view(item.DebugLabel)=="##start"){start=item.ID;break;}
         IM_CHECK_NE(start,0u);if(!start)return;
-        ctx->ItemInputValue(start,6.0f);ctx->ItemClick(f->formula);ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);f->Ready(ctx);
+        ctx->ItemInputValue(start,6.0f);ctx->ItemClick(f->formula,0,ImGuiTestOpFlags_NoCheckHoveredId);ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);f->Ready(ctx);
         const auto d=f->store->GetModelDraft(f->project);IM_CHECK_EQ(d->parameters[0].value,600.0);IM_CHECK(d->parameters[0].signature.unit==ohm);
         const auto saved=ImGui::GetStyle();
         for(bool light:{false,true}) {

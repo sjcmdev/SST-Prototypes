@@ -93,7 +93,8 @@ ImGuiWindow* UiWindow(const char* prefix) {
 void FormulaText(ImGuiTestContext* ctx,const char* text) {
     auto* window=UiWindow("Set Values");IM_CHECK(window!=nullptr);
     const auto input=ImHashStr("##code",0,ImHashStr("Column formula",0,window->ID));
-    ctx->ItemInput(input);ctx->KeyCharsReplace(text);
+    // Shared CodeEditor is a child window without items: the hovered id stays 0, so skip TE hovered-id check.
+    ctx->ItemClick(input,0,ImGuiTestOpFlags_NoCheckHoveredId);ctx->KeyCharsReplace(text);
 }
 struct Fixture {
     Ref<WorkspacePanel> panel;
@@ -1105,6 +1106,24 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(col.formula.has_value());
         IM_CHECK_EQ(col.formula->expression,"col(X)*4");
     });
+    add("CODEPAIR-01_WrapSelectionUndo",true,[f](ImGuiTestContext* ctx) {
+        // codeedit3 (owner 12-12): typing ( over a selection wraps it in one undo step; an empty caret types only "(".
+        const auto expression=[&]{return std::get<pl::Column>(f->session->document->project->object(f->columns[1]).data).formula->expression;};
+        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);
+        FormulaText(ctx,"col(X)*4");ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_A);ctx->KeyChars("(");ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Z);ctx->Yield(2);ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Enter);ctx->Yield(4);
+        IM_CHECK_EQ(expression(),"col(X)*4");   // one Ctrl+Z took the whole wrap back
+        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);
+        FormulaText(ctx,"col(X)*4");ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_A);ctx->KeyChars("(");ctx->Yield(2);
+        ObjectCapture(ctx,"CODEPAIR-01-wrapped.png");
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Enter);ctx->Yield(4);
+        IM_CHECK_EQ(expression(),"(col(X)*4)");
+        ctx->MenuClick("//##MainMenuBar/Column/Set Column Values...");ctx->SetRef("Set Values");ctx->Yield(3);
+        FormulaText(ctx,"col(X)*4");ctx->KeyPress(ImGuiKey_End);ctx->KeyChars("+(");ctx->KeyChars("1)");ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Enter);ctx->Yield(4);
+        IM_CHECK_EQ(expression(),"col(X)*4+(1)");  // no auto-pair on an empty caret
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
     add("PL_23_FloatingWindowAndDockingDrag",true,[f](ImGuiTestContext* ctx) {
         std::string graph,book;
         for(const auto& item:Application::Get().GetEditorLayer().GetWindows()->Windows()) {
@@ -1697,7 +1716,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto& panel=*f->session->importPanel;const auto shown=WorkspaceTestAccess::ImportShown(panel);IM_CHECK(shown!=nullptr && preview->items[0].plan->ready());
         ctx->ItemClick(Item(ctx,"###import.tab.columns"));ctx->Yield(3);ctx->ItemClick(Item(ctx,"###import.script.header.column"));ctx->Yield(3);
         const auto generation=WorkspaceTestAccess::ImportGeneration(panel);
-        const auto editor=Item(ctx,"###Python source");IM_CHECK_NE(editor,0u);ctx->ItemClick(editor);ctx->KeyCharsAppend("return column");ctx->Yield(30);
+        const auto editor=Item(ctx,"###Python source");IM_CHECK_NE(editor,0u);ctx->ItemClick(editor,0,ImGuiTestOpFlags_NoCheckHoveredId);ctx->KeyCharsAppend("return column");   // shared CodeEditor: a child window, no hovered itemctx->Yield(30);
         // Typing a script marks the preview stale, keeps the last good preview and starts no job.
         IM_CHECK(doc.PollImport()==preview);IM_CHECK_NE(WorkspaceTestAccess::ImportGeneration(panel),generation);IM_CHECK(WorkspaceTestAccess::ImportStale(panel));IM_CHECK(WorkspaceTestAccess::ImportShown(panel)==shown);
         IM_CHECK(doc.importUi.recipe.hooks[static_cast<unsigned>(pl::ImportStage::Column)].source=="return column");
@@ -1880,13 +1899,13 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto* parent=UiWindow("Set Values");IM_CHECK(parent!=nullptr);
         const auto id=ImHashStr("##code",0,ImHashStr("Column formula",0,parent->ID));
         ImGuiWindow* child=nullptr;for(auto* w:GImGui->Windows)if(w->Active && w->ChildId==id)child=w;
-        IM_CHECK(child!=nullptr);
-        // Inspect the actual input child: parent decorations are painted underneath it.
+        IM_CHECK(child!=nullptr);if(!child)return;
+        // Shared CodeEditor child: every token class keeps the old PlotLab colour (keyword, number, string, comment, call).
+        // Glyph quads of one token have 4+ vertices in its colour; the token sizes give the expected minimum.
         for(const auto& [token,colour]:std::vector<std::pair<std::string_view,ImU32>>{{"True",IM_COL32(125,170,235,255)},{"12",IM_COL32(180,205,150,255)},{"'ab'",IM_COL32(210,165,110,255)},{"# note",IM_COL32(106,160,110,255)},{"where",IM_COL32(220,205,125,255)}}) {
-            const auto begin=source.find(token);const float left=child->Pos.x+ImGui::GetStyle().FramePadding.x+ImGui::CalcTextSize(source.data(),source.data()+begin).x;
-            const float right=left+ImGui::CalcTextSize(token.data(),token.data()+token.size()).x;
-            int vertices=0;for(const auto& v:child->DrawList->VtxBuffer)if(v.col==colour && child->InnerClipRect.Contains(v.pos) && v.pos.x>=left && v.pos.x<=right)++vertices;
-            IM_CHECK_GE(vertices,4);
+            int vertices=0;for(const auto& v:child->DrawList->VtxBuffer)if(v.col==colour && child->InnerClipRect.Contains(v.pos))++vertices;
+            int glyphs=0;for(char c:token)glyphs+=c!=' ';
+            IM_CHECK_GE(vertices,4*glyphs);
         }
         ctx->CaptureScreenshotWindow(parent->ID);
         ctx->ItemClick("Cancel");
