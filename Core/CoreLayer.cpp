@@ -337,12 +337,8 @@ namespace SST
 		if (m_KeymapResolver == nullptr)
 			return;
 
-		for (const KeyBinding &binding : event.bindings)
-		{
-			auto result = m_KeymapResolver->ReplaceBinding(binding);
-			if (!result)
-				DS_LOG_WARN("CoreLayer: loaded binding conflict: {}", result.Error().technicalDetails);
-		}
+		// User bindings override app defaults by id whatever the registration order (apps register after this load).
+		m_KeymapResolver->SetUserBindings(event.bindings);   // logs each conflict once, when it appears
 		DS_LOG_INFO("CoreLayer: {} user keybindings loaded", event.bindings.size());
 	}
 
@@ -352,8 +348,17 @@ namespace SST
 			return false;
 		if(ImGui::GetCurrentContext())if(auto *modal=ImGui::GetTopMostPopupModal();modal && std::string_view(modal->Name).starts_with("Edit shortcut"))return true;
 
-		const KeyChord chord = Input::MakeKeyChord(static_cast<KeyCode>(event.GetKeyCode()));
-		auto inputResult = m_KeyInputProcessor->HandleKeyPressed(chord,Input::IsKeyDown(KeyCode::RightAlt),ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput);
+		return HandleKeyChord(Input::MakeKeyChord(static_cast<KeyCode>(event.GetKeyCode())),Input::IsKeyDown(KeyCode::RightAlt),ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput);
+	}
+	bool CoreLayer::HandleKeyChord(const KeyChord &chord,bool rightAlt,bool textInput)
+	{
+		if (m_CommandService == nullptr || m_KeyInputProcessor == nullptr)
+			return false;
+		// A sequence started in one window never finishes in another.
+		const std::uint32_t focus=ImGui::GetCurrentContext() && GImGui->NavWindow ? GImGui->NavWindow->RootWindow->ID : 0;
+		if(m_KeyInputProcessor->HasPending() && focus!=m_KeySequenceFocus)m_KeyInputProcessor->CancelPending();
+		auto inputResult = m_KeyInputProcessor->HandleKeyPressed(chord,rightAlt,textInput);
+		if(m_KeyInputProcessor->HasPending())m_KeySequenceFocus=focus;
 		if (!inputResult)
 		{
 			DS_LOG_WARN("CoreLayer key input failed: {}", inputResult.Error().technicalDetails);
@@ -367,7 +372,7 @@ namespace SST
 		context.SetSource("CoreLayer shortcut " + ToString(chord));
 		auto commandResult = m_CommandService->Execute(*inputResult->commandId, std::move(context));
 		if (!commandResult)
-			DS_LOG_WARN("CoreLayer command shortcut failed: {}", commandResult.Error().technicalDetails);
+			DS_LOG_WARN("CoreLayer command shortcut failed: command={} chord={}: {}", inputResult->commandId->value, ToString(chord), commandResult.Error().technicalDetails);
 
 		return true;
 	}
@@ -477,6 +482,7 @@ namespace SST
 			CommandID{"edit.undo"},
 			{},
 			KeymapLayer::Global,
+			true,
 			true});
 
 		registerBinding({
@@ -485,6 +491,7 @@ namespace SST
 			CommandID{"edit.redo"},
 			{},
 			KeymapLayer::Global,
+			true,
 			true});
 
 		registerBinding({
@@ -493,6 +500,7 @@ namespace SST
 			CommandID{"app.command_palette"},
 			{},
 			KeymapLayer::Global,
+			true,
 			true});
 
 		registerBinding({
@@ -501,6 +509,7 @@ namespace SST
 			CommandID{"app.quit"},
 			{},
 			KeymapLayer::Global,
+			true,
 			true});
 
 		registerBinding({
@@ -509,6 +518,7 @@ namespace SST
 			CommandID{"project.save"},
 			{},
 			KeymapLayer::Global,
+			true,
 			true});
 
 		DS_LOG_INFO("CoreLayer: system commands and bindings registered");

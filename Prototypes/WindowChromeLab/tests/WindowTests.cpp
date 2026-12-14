@@ -41,6 +41,109 @@ namespace SST
         EXPECT_EQ(ParseKeyChord("Ctrl+,"),commaChord);
         ASSERT_TRUE(ParseKeyChord("Ctrl+,, Ctrl+N"));
     }
+    // kbfix1: a single binding and a prefix on the same first chord: higher layer, then matching `when`, then later wins.
+    TEST(KeySequences, SingleVersusPrefixFollowsLayerAndContext) {
+        KeymapResolver resolver;ContextManager contexts;KeyInputProcessor input(resolver,contexts);
+        const KeyChord ctrlK{KeyCode::K,KeyModifiers::Ctrl},z{KeyCode::Z};
+        ASSERT_TRUE(resolver.RegisterBinding({"global.seq",*ParseKeyChord("Ctrl+K, Z"),CommandID{"seq"}}));
+        ASSERT_TRUE(resolver.RegisterBinding({"local.single",ctrlK,CommandID{"single"},ContextExpr{"panel"},KeymapLayer::WindowLocal}));
+        EXPECT_EQ(resolver.GetConflicts().size(),1u);   // reported across layers: one key cannot be both
+        EXPECT_EQ(resolver.Classify(ctrlK,contexts),KeyMatch::Prefix);   // the local binding is inactive
+        EXPECT_TRUE(input.HandleKeyPressed(ctrlK)->handled);
+        EXPECT_EQ(input.HandleKeyPressed(z)->commandId,std::optional<CommandID>{CommandID{"seq"}});
+        contexts.SetActive("panel");
+        EXPECT_EQ(resolver.Classify(ctrlK,contexts),KeyMatch::Binding);
+        EXPECT_EQ(input.HandleKeyPressed(ctrlK)->commandId,std::optional<CommandID>{CommandID{"single"}});
+        // Same layer, both global: the later registration wins, and the pair is a conflict.
+        KeymapResolver same;ContextManager none;
+        ASSERT_TRUE(same.RegisterBinding({"seq",*ParseKeyChord("Ctrl+R, Up"),CommandID{"seq"}}));
+        ASSERT_TRUE(same.RegisterBinding({"rescale",KeyChord{KeyCode::R,KeyModifiers::Ctrl},CommandID{"rescale"}}));
+        EXPECT_EQ(same.GetConflicts().size(),1u);EXPECT_EQ(same.Classify({KeyCode::R,KeyModifiers::Ctrl},none),KeyMatch::Binding);
+        // Disjoint contexts on the same layer are not a conflict.
+        KeymapResolver disjoint;
+        ASSERT_TRUE(disjoint.RegisterBinding({"a",ctrlK,CommandID{"a"},ContextExpr{"a.focused"}}));
+        ASSERT_TRUE(disjoint.RegisterBinding({"b",*ParseKeyChord("Ctrl+K, Z"),CommandID{"b"},ContextExpr{"b.focused"}}));
+        EXPECT_TRUE(disjoint.GetConflicts().empty());
+    }
+    TEST(KeySequences, WrongSecondKeyIsSwallowedAndContextChangeDropsThePrefix) {
+        KeymapResolver resolver;ContextManager contexts;KeyInputProcessor input(resolver,contexts);
+        ASSERT_TRUE(resolver.RegisterBinding({"close",*ParseKeyChord("Ctrl+W, Ctrl+W"),CommandID{"close"}}));
+        ASSERT_TRUE(resolver.RegisterBinding({"x",KeyChord{KeyCode::X},CommandID{"x"}}));
+        const KeyChord ctrlW{KeyCode::W,KeyModifiers::Ctrl};const auto now=KeyInputProcessor::Clock::now();
+        ASSERT_TRUE(input.HandleKeyPressed(ctrlW,false,false,now)->handled);
+        const auto wrong=input.HandleKeyPressed({KeyCode::X},false,false,now);   // X alone is bound, but not after Ctrl+W
+        EXPECT_TRUE(wrong->handled);EXPECT_FALSE(wrong->commandId);
+        EXPECT_NE(input.PendingHint(now).find("No shortcut Ctrl+W, X"),std::string::npos);
+        EXPECT_TRUE(input.PendingHint(now+std::chrono::seconds(3)).empty());
+        ASSERT_TRUE(input.HandleKeyPressed(ctrlW,false,false,now)->handled);
+        contexts.SetActive("other.panel");   // focus moved: the sequence does not finish elsewhere
+        EXPECT_FALSE(input.HandleKeyPressed(ctrlW,false,false,now)->commandId);
+        EXPECT_TRUE(input.HasPending(now));   // that Ctrl+W started a new sequence
+        EXPECT_EQ(input.HandleKeyPressed(ctrlW,false,false,now)->commandId,std::optional<CommandID>{CommandID{"close"}});
+        contexts.SetActive("other.panel");EXPECT_TRUE(input.HandleKeyPressed(ctrlW,false,false,now)->handled);   // no change, no reset
+        input.CancelPending();EXPECT_FALSE(input.HasPending(now));
+    }
+    TEST(KeySequences, TextFieldOnlyGetsBindingsAllowedInText) {
+        KeymapResolver resolver;ContextManager contexts;KeyInputProcessor input(resolver,contexts);
+        ASSERT_TRUE(resolver.RegisterBinding({"save",KeyChord{KeyCode::S,KeyModifiers::Ctrl},CommandID{"save"},{},KeymapLayer::Global,true,true}));
+        ASSERT_TRUE(resolver.RegisterBinding({"setvalues",KeyChord{KeyCode::Q,KeyModifiers::Ctrl},CommandID{"q"}}));
+        ASSERT_TRUE(resolver.RegisterBinding({"refresh",KeyChord{KeyCode::F5},CommandID{"refresh"},{},KeymapLayer::Global,true,true}));
+        ASSERT_TRUE(resolver.RegisterBinding({"close",*ParseKeyChord("Ctrl+W, Ctrl+W"),CommandID{"close"},{},KeymapLayer::Global,true,true}));
+        EXPECT_EQ(input.HandleKeyPressed({KeyCode::S,KeyModifiers::Ctrl},false,true)->commandId,std::optional<CommandID>{CommandID{"save"}});
+        EXPECT_FALSE(input.HandleKeyPressed({KeyCode::Q,KeyModifiers::Ctrl},false,true)->handled);
+        EXPECT_FALSE(input.HandleKeyPressed({KeyCode::F5},false,true)->handled);   // no Ctrl/Alt: always the text field's
+        EXPECT_FALSE(input.HandleKeyPressed({KeyCode::A,KeyModifiers::Shift},false,true)->handled);
+        EXPECT_TRUE(input.HandleKeyPressed({KeyCode::W,KeyModifiers::Ctrl},false,true)->handled);
+        EXPECT_EQ(input.HandleKeyPressed({KeyCode::W,KeyModifiers::Ctrl},false,true)->commandId,std::optional<CommandID>{CommandID{"close"}});
+        EXPECT_FALSE(input.HandleKeyPressed({KeyCode::S,KeyModifiers::Ctrl},true,true)->handled);   // AltGr never
+        EXPECT_EQ(input.HandleKeyPressed({KeyCode::Q,KeyModifiers::Ctrl})->commandId,std::optional<CommandID>{CommandID{"q"}});
+    }
+    TEST(KeySequences, EveryKeyNameRoundTripsAndRecorderNamesParse) {
+        for(const char* text:{"Ctrl+Minus","Ctrl+Equal","Ctrl+Comma","Ctrl+Period","Ctrl+Slash","Ctrl+Semicolon","Ctrl+Apostrophe",
+            "Ctrl+LeftBracket","Ctrl+RightBracket","Ctrl+Backslash","Ctrl+`","Alt+Left","Ctrl+Shift+Right","Ctrl+PageUp","Ctrl+End",
+            "Insert","Shift+F12","Ctrl+Keypad5","Ctrl+KeypadAdd","Ctrl+KeypadEnter","Ctrl+K, Ctrl+Minus","Ctrl+K, Ctrl+Left","Ctrl+E, Ctrl+1"}) {
+            SCOPED_TRACE(text);const auto chord=ParseKeyChord(text);ASSERT_TRUE(chord);
+            EXPECT_EQ(ToString(*chord),text);EXPECT_EQ(ParseKeyChord(ToString(*chord)),chord);
+        }
+        // Names ImGui gives the Settings recorder, and typed punctuation.
+        EXPECT_EQ(ParseKeyCode("LeftArrow"),std::optional<KeyCode>{KeyCode::Left});
+        EXPECT_EQ(ParseKeyCode("DownArrow"),std::optional<KeyCode>{KeyCode::Down});
+        EXPECT_EQ(ParseKeyCode("Keypad0"),std::optional<KeyCode>{KeyCode::Keypad0});
+        EXPECT_EQ(ParseKeyCode("GraveAccent"),std::optional<KeyCode>{KeyCode::GraveAccent});
+        EXPECT_EQ(ParseKeyCode("Escape"),std::optional<KeyCode>{KeyCode::Escape});
+        EXPECT_FALSE(ParseKeyCode("LeftCtrl"));EXPECT_FALSE(ParseKeyCode("MouseLeft"));
+        EXPECT_EQ(ParseKeyChord("Ctrl+-"),ParseKeyChord("Ctrl+Minus"));EXPECT_EQ(ParseKeyChord("Ctrl+="),ParseKeyChord("Ctrl+Equal"));
+        const std::optional<KeyChord> comma=KeyChord{KeyCode::Comma,KeyModifiers::Ctrl,KeyCode::N,KeyModifiers::Ctrl};
+        EXPECT_EQ(ParseKeyChord("Ctrl+,, Ctrl+N"),comma);EXPECT_EQ(ParseKeyChord("Ctrl+Comma, Ctrl+N"),comma);
+    }
+    // kbfix1: user bindings outlive app registration order, and reset/unbind/extra bindings behave like Settings shows them.
+    TEST(KeymapUserBindings, OverrideSurvivesLateDefaultsRestartAndReset) {
+        ContextManager contexts;
+        const auto userFile=[](const KeymapResolver& r){   // what IOLayer writes and reads back: chords as text
+            std::vector<KeyBinding> out;for(auto b:r.UserBindings()){b.chord=*ParseKeyChord(ToString(b.chord));out.push_back(b);}return out;};
+        KeymapResolver first;
+        ASSERT_TRUE(first.RegisterBinding({"app.copy",KeyChord{KeyCode::J,KeyModifiers::Ctrl},CommandID{"copy"}}));
+        ASSERT_TRUE(first.ReplaceBinding({"app.copy",*ParseKeyChord("Ctrl+K, Ctrl+Minus"),CommandID{"copy"}}));
+        ASSERT_TRUE(first.ReplaceBinding({"user.copy.1",KeyChord{KeyCode::F7},CommandID{"copy"}}));
+        EXPECT_FALSE(first.ReplaceBinding({"user.clash.1",KeyChord{KeyCode::K,KeyModifiers::Ctrl},CommandID{"clash"}}));   // single vs prefix
+        // Restart: the file is loaded first, the app registers its defaults afterwards.
+        KeymapResolver restarted;restarted.SetUserBindings(userFile(first));
+        ASSERT_TRUE(restarted.RegisterBinding({"app.copy",KeyChord{KeyCode::J,KeyModifiers::Ctrl},CommandID{"copy"},{},KeymapLayer::Global,true,true}));
+        EXPECT_FALSE(restarted.Resolve({KeyCode::J,KeyModifiers::Ctrl},contexts));
+        const auto moved=restarted.Resolve(*ParseKeyChord("Ctrl+K, Ctrl+Minus"),contexts);ASSERT_TRUE(moved);
+        EXPECT_TRUE(moved->allowInText);   // a property of the command, kept from the default
+        EXPECT_TRUE(restarted.Resolve({KeyCode::F7},contexts));
+        EXPECT_EQ(restarted.ListBindings().size(),2u);   // re-registering the same id replaces it
+        ASSERT_TRUE(restarted.RegisterBinding({"app.copy",KeyChord{KeyCode::J,KeyModifiers::Ctrl},CommandID{"copy"}}));
+        EXPECT_EQ(restarted.ListBindings().size(),2u);
+        // Unbind, then reset one, then reset all.
+        auto unbound=*restarted.Resolve({KeyCode::F7},contexts);unbound.enabled=false;ASSERT_TRUE(restarted.ReplaceBinding(unbound));
+        EXPECT_FALSE(restarted.Resolve({KeyCode::F7},contexts));
+        restarted.ResetBinding("app.copy");
+        EXPECT_TRUE(restarted.Resolve({KeyCode::J,KeyModifiers::Ctrl},contexts));EXPECT_FALSE(restarted.IsUserBinding("app.copy"));
+        restarted.ResetAll();
+        EXPECT_TRUE(restarted.UserBindings().empty());EXPECT_EQ(restarted.ListBindings().size(),1u);
+    }
     class TestWindow : public EditorWindow
     {
     public:
@@ -96,8 +199,9 @@ namespace SST
         ASSERT_TRUE(bottom);EXPECT_EQ(bottom->commandId,CommandID{"window.zone.bottom"});
         EXPECT_FALSE(keymap->Resolve(*ParseKeyChord("Ctrl+J"),contexts));
         KeyInputProcessor input(*keymap,contexts);
-        EXPECT_EQ(input.HandleKeyPressed(*ParseKeyChord("Ctrl+3"),false,true)->commandId,
-            std::optional<CommandID>{CommandID{"window.group.3"}});
+        // kbfix1: window focus keys are not allowed while a text field has focus; outside one they resolve.
+        EXPECT_FALSE(input.HandleKeyPressed(*ParseKeyChord("Ctrl+3"),false,true)->handled);
+        EXPECT_EQ(input.HandleKeyPressed(*ParseKeyChord("Ctrl+3"))->commandId,std::optional<CommandID>{CommandID{"window.group.3"}});
         EXPECT_FALSE(input.HandleKeyPressed(*ParseKeyChord("Ctrl+3"),true,true)->handled);
         (void)input.HandleKeyPressed(*ParseKeyChord("Ctrl+E"));
         EXPECT_EQ(input.HandleKeyPressed(*ParseKeyChord("Ctrl+N"))->commandId,
@@ -220,6 +324,27 @@ namespace SST
     {
         ASSERT_TRUE(act(WindowAction::CloseType, a)); EXPECT_FALSE(get(a)->IsVisible());
         EXPECT_FALSE(get(b)->IsVisible()); EXPECT_TRUE(get(tools)->IsVisible());
+    }
+    // kbfix1: Ctrl+W, Ctrl+W closes the active window through the same Close path (dirty guard included);
+    // window duplicates moved off Ctrl+Shift+S so an app's single Ctrl+Shift+S (Save As) resolves.
+    TEST_F(WindowStateTest, CtrlWTwiceClosesTheActiveWindowAndSaveAsAndRescaleAreFree)
+    {
+        ContextManager contexts;KeyInputProcessor input(*keymap,contexts);
+        workspace->SetActive(a);
+        EXPECT_TRUE(input.HandleKeyPressed({KeyCode::W,KeyModifiers::Ctrl})->handled);
+        const auto close=input.HandleKeyPressed({KeyCode::W,KeyModifiers::Ctrl})->commandId;
+        ASSERT_EQ(close,std::optional<CommandID>{CommandID{"window.close"}});
+        ASSERT_TRUE(commands->Execute(*close));EXPECT_FALSE(get(a)->IsVisible());EXPECT_TRUE(get(b)->IsVisible());
+        std::static_pointer_cast<TestWindow>(get(b))->dirty=true;workspace->SetActive(b);
+        EXPECT_FALSE(commands->Execute(CommandID{"window.close"}));EXPECT_TRUE(get(b)->IsVisible());
+        ASSERT_TRUE(keymap->RegisterBinding({"app.save_as",KeyChord{KeyCode::S,KeyModifiers::Ctrl|KeyModifiers::Shift},CommandID{"window.next"}}));
+        EXPECT_TRUE(keymap->GetConflicts().empty());
+        EXPECT_EQ(keymap->Classify({KeyCode::S,KeyModifiers::Ctrl|KeyModifiers::Shift},contexts),KeyMatch::Binding);
+        EXPECT_TRUE(keymap->Resolve(*ParseKeyChord("Ctrl+K, Ctrl+Left"),contexts));
+        // PlotLab Rescale (Ctrl+R) used to collide with the enlarge/shrink prefix.
+        ASSERT_TRUE(keymap->RegisterBinding({"app.rescale",KeyChord{KeyCode::R,KeyModifiers::Ctrl},CommandID{"window.next"}}));
+        EXPECT_TRUE(keymap->GetConflicts().empty());
+        const auto enlarge=keymap->Resolve(*ParseKeyChord("Ctrl+K, Ctrl+Shift+Up"),contexts);ASSERT_TRUE(enlarge);EXPECT_EQ(enlarge->id,"window.enlarge");
     }
     TEST_F(WindowStateTest, DirtyBulkCloseIsAtomicAndConfirmationDoesNotEraseData)
     {

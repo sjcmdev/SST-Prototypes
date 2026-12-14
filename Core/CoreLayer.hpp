@@ -43,6 +43,8 @@ namespace SST
 		CommandService &GetCommandService();
 		KeymapResolver &GetKeymapResolver();
 		[[nodiscard]] std::string GetKeySequenceHint() const;
+		// One key press through the live keymap (platform key events and GUI tests use the same path).
+		bool HandleKeyChord(const KeyChord &chord, bool rightAlt, bool textInput);
 		ContextManager &GetContextManager();
 		UndoStack &GetUndoStack();
 		[[nodiscard]] WeakRef<JobSystem> GetJobSystemHandle() const;
@@ -85,5 +87,6 @@ namespace SST
 		Ref<KeymapResolver> m_KeymapResolver;
 		Ref<ContextManager> m_ContextManager;
 		Ref<class KeyInputProcessor> m_KeyInputProcessor;
+		std::uint32_t m_KeySequenceFocus = 0;   // root window that started a pending key sequence
 	};
 } // namespace SST

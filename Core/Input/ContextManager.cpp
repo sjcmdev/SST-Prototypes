@@ -12,16 +12,24 @@ namespace SST
 		if (active)
 		{
 			if (it == m_ActiveContexts.end())
+			{
 				m_ActiveContexts.push_back(std::move(context));
+				++m_Revision;
+			}
 			return;
 		}
 
 		if (it != m_ActiveContexts.end())
+		{
 			m_ActiveContexts.erase(it);
+			++m_Revision;
+		}
 	}
 
 	void ContextManager::Clear()
 	{
+		if (!m_ActiveContexts.empty())
+			++m_Revision;
 		m_ActiveContexts.clear();
 	}
 

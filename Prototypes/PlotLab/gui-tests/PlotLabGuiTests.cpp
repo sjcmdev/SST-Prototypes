@@ -21,6 +21,8 @@
 #include "Core/ScientificRuntime/Python/PythonInterpreter.hpp"
 #include "Core/ScientificRuntime/Python/PythonBridgeBuildConfig.hpp"
 #include "Core/Presentation/Panels/WindowWorkspace.hpp"
+#include "Core/Commands/CommandRegistry.hpp"
+#include "Core/Input/KeymapResolver.hpp"
 #include <sst/plotlab/host/PlotEditing.hpp>
 #include <sst/plotlab/GraphTemplates.hpp>
 #include <sst/plotlab/PlotEditing.hpp>
@@ -28,6 +30,7 @@
 #include <fstream>
 #include <cmath>
 #include <thread>
+#include <atomic>
 #include "Vendor/ImGuiNotify/win32Example/fonts/IconsFontAwesome6.h"
 
 namespace SST { void SetupApplication(Application&); }
@@ -3973,6 +3976,30 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         Choose(ctx,Item(ctx,"###Method"),"PCHIP");ctx->Yield(3);
         IM_CHECK_EQ(workflow.panel.Recipe().settings.method,pl::AnalysisMethod::Pchip);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"GAD-04-interpolation.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
+    });
+    add("KB-01_TwoPartShortcutShowsHintRunsOnceAndSaveAsIsSingle",true,[f](ImGuiTestContext* ctx) {
+        // kbfix1: chords go through the live CoreLayer key path one at a time, as from the keyboard.
+        auto& app=Application::Get();const auto commands=app.GetRuntimeServices().commandRegistry.lock();IM_CHECK(commands!=nullptr);if(!commands)return;
+        // Every Core and PlotLab default is registered by now: a clean start has no single/prefix collision.
+        const auto keys=app.GetRuntimeServices().keymapResolver.lock();IM_CHECK(keys!=nullptr);if(!keys)return;
+        for(const auto& c:keys->GetConflicts())ctx->LogError("conflict %s / %s on %s",c.existingBinding.id.c_str(),c.newBinding.id.c_str(),ToString(c.newBinding.chord).c_str());
+        IM_CHECK_EQ(keys->GetConflicts().size(),std::size_t{0});
+        auto runs=std::make_shared<std::atomic<int>>(0);
+        const auto observer=commands->AddObserver([runs](const CommandExecutionEvent& e){if(e.id.value=="window.group.next" && e.state==CommandExecutionState::Started)++*runs;});
+        GuiTests::PressChord(ctx,app,"Ctrl+E");
+        IM_CHECK(app.GetKeySequenceHint().find("Ctrl+E was pressed")!=std::string::npos);IM_CHECK_EQ(runs->load(),0);
+        ObjectCapture(ctx,"KB-01-pending-hint.png");
+        IM_CHECK(app.GetKeySequenceHint().find("Ctrl+E was pressed")!=std::string::npos);
+        GuiTests::PressChord(ctx,app,"Ctrl+N");
+        IM_CHECK_EQ(runs->load(),1);IM_CHECK(app.GetKeySequenceHint().find("was pressed")==std::string::npos);
+        GuiTests::PressChord(ctx,app,"Ctrl+E");GuiTests::PressChord(ctx,app,"Q");   // wrong second key: swallowed, nothing runs
+        IM_CHECK_EQ(runs->load(),1);IM_CHECK(app.GetKeySequenceHint().find("No shortcut Ctrl+E, Q")!=std::string::npos);
+        commands->RemoveObserver(observer);
+        // Ctrl+Shift+S used to be the window-duplicate prefix and shadowed Save As.
+        const auto file=std::filesystem::absolute("kb01-save-as.plotlab");std::error_code ignored;std::filesystem::remove(file,ignored);
+        GuiTests::SetFileDialogAnswers({Path(file)});GuiTests::PressChord(ctx,app,"Ctrl+Shift+S");ctx->Yield(5);
+        IM_CHECK(std::filesystem::is_regular_file(file));
+        GuiTests::SetFileDialogAnswers({});
     });
     add("BATCH-01_DialogRunPublishesSummaryWorkbook",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;auto& workflow=doc.Workflow();
