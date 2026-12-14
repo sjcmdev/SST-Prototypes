@@ -27,7 +27,7 @@ ModelFormulaPanel::~ModelFormulaPanel(){FinishGesture();}
 void ModelFormulaPanel::FinishGesture(){if(grouped){auto& s=models->Session(project);s.gesture=false;
     if(s.compiling||(s.preview&&s.preview->coarse))models->RefinePreview(project);grouped=false;gesture=0;}}
 void ModelFormulaPanel::Apply(JFMModelDraft draft) {
-    if(!grouped&&ImGui::IsAnyItemActive()) {
+    if(!grouped&&(ImGui::IsAnyItemActive()||editorFocused)) {
         gesture=models->NextGesture();grouped=true;
         auto& session=models->Session(project);session.gesture=true;session.reference=session.preview;
     }
@@ -81,7 +81,8 @@ void ModelFormulaPanel::RenderContent() {
     const auto& d=*session.draft;
     const bool readOnly=d.loadStatus!=ErrorCode::Ok;
     if(readOnly)ImGui::TextWrapped("Read-only model: %s",d.diagnostic.c_str());
-    if(d.text!=text.data()){std::memcpy(text.data(),d.text.data(),d.text.size());text[d.text.size()]=0;}
+    if(d.text!=shown){editor.LoadText(d.text);shown=d.text;}
+    editor.SetReadOnly(readOnly);
     ImGui::Text("Draft r%llu | Compiled r%llu%s",d.revision,session.valid?session.valid->model.revision:0,session.compiling?" | Compiling...":"");
     if(session.completion)ImGui::Text("Compile: %.3f ms",session.completion->compileMs);
     if(!session.viewedRun.empty()) {
@@ -89,9 +90,18 @@ void ModelFormulaPanel::RenderContent() {
         if(ImGui::Button("Back to live"))models->BackToLive(project);
     }
     ImGui::TextUnformatted("Formula I [A]");
-    const bool changed=ImGui::InputTextMultiline("##formula",text.data(),text.size(),ImVec2(-1,115),ImGuiInputTextFlags_NoUndoRedo|(readOnly?ImGuiInputTextFlags_ReadOnly:0));
+    const auto frame=editor.Render("##formula",ImVec2(-1,115));editorFocused=frame.focused;
     tip("Inputs V [V], T [K]. + - * / ^, exp/expm1/log/log1p/sqrt/pow. Units: 1e-3[A]. Optional: let name = expression;");
-    if(changed){auto next=*session.draft;next.text=text.data();next.authoredIR.reset();Apply(std::move(next));}
+    if(frame.changed){shown=editor.Text();auto next=*session.draft;next.text=shown;next.authoredIR.reset();Apply(std::move(next));}
+    {   // Compile diagnostic of the text on screen as a line marker (byte offsets -> line); stale results are not shown.
+        std::vector<sst::ui::Diagnostic> markers;
+        if(!session.compiling&&session.completion&&session.completion->diagnostic&&!session.draft->authoredIR&&session.draft->text==editor.Text()) {
+            const auto& diag=*session.completion->diagnostic;
+            markers.push_back({sst::ui::PositionOfByte(editor.Text(),diag.source.begin).line0,sst::ui::Severity::Error,diag.message});
+        }
+        auto key=std::to_string(editor.Revision())+(markers.empty()?"":markers.front().message);
+        if(key!=markerKey){editor.SetDiagnostics(editor.Revision(),markers);markerKey=std::move(key);}
+    }
     if(ImGui::CollapsingHeader("Diode blocks and syntax")) {
         ImGui::TextWrapped("jfm_2p, jfm_rs, jfm_rsh, jfm_4p, jfm_photo, jfm_rs_photo, jfm_rsh_photo, jfm_5p, jfm_6p, jfm_7p: (V,T,I0,A[,Rs][,Rsh][,alpha,Rsh2][,Iph]).");
         ImGui::TextWrapped("coupled(V,T,I01,n1,I02,n2,Rs,Rsh,Iph): two diodes in one implicit equation. Scalar output must have unit A.");
@@ -156,10 +166,13 @@ void ModelFormulaPanel::RenderContent() {
             ImGui::PopID();
         }
     }
-    if(grouped&&!ImGui::IsAnyItemActive())FinishGesture();
-    if(ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)&&ImGui::GetIO().KeyCtrl&&
-        ImGui::IsKeyPressed(ImGuiKey_Z,false)) {
-        FinishGesture();if(ImGui::GetIO().KeyShift)(void)undo->Redo();else (void)undo->Undo();
+    if(grouped&&!ImGui::IsAnyItemActive()&&!editorFocused)FinishGesture();
+    // Inside the editor the widget hands Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y over (and locks the keys); elsewhere in the panel Ctrl+Z.
+    auto history=frame.history;
+    if(history==sst::ui::HistoryAction::None&&ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)&&ImGui::GetIO().KeyCtrl&&
+        ImGui::IsKeyPressed(ImGuiKey_Z,false))history=ImGui::GetIO().KeyShift?sst::ui::HistoryAction::Redo:sst::ui::HistoryAction::Undo;
+    if(history!=sst::ui::HistoryAction::None) {
+        FinishGesture();if(history==sst::ui::HistoryAction::Redo)(void)undo->Redo();else (void)undo->Undo();
     }
 }
 }

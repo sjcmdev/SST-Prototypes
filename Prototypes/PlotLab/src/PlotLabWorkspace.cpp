@@ -3122,7 +3122,8 @@ namespace SST::Prototypes::PlotLab
                 sst::ui::widgets::Combo("Recalculate", &recalculate, "None\0Auto\0Manual\0");
                 sst::ui::widgets::Checkbox("Exclude filtered rows", &excludeFiltered);
                 if(!formulaMode) {
-                    sst::ui::widgets::MultilineText("Before Formula Scripts (Python)", &beforeScript, {-1, 80});
+                    if(!beforeScriptEditor)beforeScriptEditor=std::make_unique<sst::ui::CodeEditor>(sst::ui::HistoryMode::Local,sst::ui::CodeLanguage::Python);
+                    sst::ui::widgets::CodeText("Before Formula Scripts (Python)", &beforeScript, *beforeScriptEditor, {-1, 80});
                     ImGui::TextDisabled("Scalar assignments; col(stable_id), mean/sum/min/max. No imports or I/O.");
                 }
                 if (previewLibrary) { ImGui::SetNextItemOpen(true); previewLibrary = false; }

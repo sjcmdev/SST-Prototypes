@@ -129,7 +129,7 @@ void ImportPanel::HookEditor(pl::ImportStage stage,const ImportItemResult* curre
     ImGui::PushID(("import.script."+id).c_str());
     ImGui::TextWrapped("def %s",signatures[s]);
     ImGui::TextWrapped("context: path, fingerprint, recipe, recipe_version, preview. settings: numbers, strings. Saved in the recipe/profile. Python has your worksheet permissions; no sandbox. A raised exception blocks the batch.");
-    bool edit=widgets::Text("Source reference",&h.reference);edit|=widgets::Text("Hook version",&h.version);edit|=widgets::MultilineText("Python source",&h.source,ImVec2(-1,110));
+    bool edit=widgets::Text("Source reference",&h.reference);edit|=widgets::Text("Hook version",&h.version);edit|=widgets::CodeText("Python source",&h.source,Code("hook."+id),ImVec2(-1,110));
     ImGui::PushID("numeric_settings");int numberIndex=0;for(auto& [name,value]:h.numbers){ImGui::PushID(numberIndex++);edit|=widgets::Double(name.c_str(),&value,.001f,"%.8g","Typed numeric hook setting; Ctrl+click for exact value.");ImGui::PopID();}ImGui::PopID();
     ImGui::PushID("text_settings");int stringIndex=0;for(auto& [name,value]:h.strings){ImGui::PushID(stringIndex++);edit|=widgets::Text(name.c_str(),&value);ImGui::PopID();}ImGui::PopID();
     if(ImGui::Button("Add numeric setting")){std::string name="value";for(unsigned n=2;h.numbers.contains(name);++n)name="value"+std::to_string(n);h.numbers[name]=1;edit=true;}
@@ -242,7 +242,7 @@ void ImportPanel::RenderParser(const ImportItemResult* current) {
     if(extra.contains("parser.path") && !extra.at("parser.path").empty())ImGui::TextUnformatted(("Script file: "+utf8(std::filesystem::u8path(extra.at("parser.path")).filename())).c_str());
     ImGui::TextWrapped("Contract: def import_file(path, options) -> dict: columns [{name, units, role, numeric, values}] with NumPy arrays, source {}, metadata [{name, value, units}]. Runs as an import job with a time limit and Cancel; trusted per recipe, no sandbox.");
     std::string& source=extra["parser.source"];
-    if(widgets::MultilineText("import_file(path, options)",&source,ImVec2(-1,140),0,"Python importer source. Editing does not run it; press Run preview."))HookEdited();
+    if(widgets::CodeText("import_file(path, options)",&source,Code("parser"),ImVec2(-1,140),"Python importer source. Editing does not run it; press Run preview."))HookEdited();
     if(ImGui::Button("Run preview###import.parser.run")){Changed();due=0;}
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Runs the whole pipeline on the selected files with the current importer script.");
     if(pl::hasImportHooks(recipe) && !doc.ImportRecipeTrusted(recipe)){ImGui::SameLine();if(ImGui::Button("Trust this recipe's Python hooks###import.parser.trust")){doc.TrustImportRecipe(recipe);Changed();}}
