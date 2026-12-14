@@ -637,7 +637,9 @@ namespace SST::Prototypes::PlotLab
                 const auto bindings = keymap->GetAllBindings();
                 const bool reimport=std::string_view(item.action)=="reimport";
                 if (chord && (reimport || std::none_of(bindings.begin(), bindings.end(), [&](const auto& b) { return b.chord == *chord; }))) {
-                    const auto result = keymap->RegisterBinding({id.value, *chord, id,{},reimport?KeymapLayer::Project:KeymapLayer::Global,true});
+                    const std::string_view action=item.action;   // file and history commands also fire from a text field
+                    const auto result = keymap->RegisterBinding({id.value, *chord, id,{},reimport?KeymapLayer::Project:KeymapLayer::Global,true,
+                        action=="save" || action=="save_as" || action=="undo" || action=="redo"});
                     if (!result) throw std::runtime_error(result.Error().technicalDetails);
                 }
             }

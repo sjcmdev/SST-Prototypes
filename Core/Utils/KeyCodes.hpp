@@ -15,6 +15,10 @@ namespace SST
 		Equal = 61,
 		Period = 46,
 		Slash = 47,
+		Semicolon = 59,
+		LeftBracket = 91,
+		Backslash = 92,
+		RightBracket = 93,
 
 		D0 = 48,
 		D1 = 49,
@@ -87,6 +91,16 @@ namespace SST
 		F10 = 299,
 		F11 = 300,
 		F12 = 301,
+
+		Keypad0 = 320,
+		Keypad9 = 329,
+		KeypadDecimal = 330,
+		KeypadDivide = 331,
+		KeypadMultiply = 332,
+		KeypadSubtract = 333,
+		KeypadAdd = 334,
+		KeypadEnter = 335,
+		KeypadEqual = 336,
 
 		LeftShift = 340,
 		LeftControl = 341,

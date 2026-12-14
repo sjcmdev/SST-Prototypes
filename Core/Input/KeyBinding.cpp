@@ -28,93 +28,11 @@ namespace SST
 		return result;
 	}
 
-	std::optional<KeyCode> ParseKeyCode(std::string_view token)
-	{
-		if (token.size() == 1)
-		{
-			const unsigned char ch = static_cast<unsigned char>(token[0]);
-			if (std::isalpha(ch))
-			{
-				const char upper = static_cast<char>(std::toupper(ch));
-				return static_cast<KeyCode>(static_cast<int>(KeyCode::A) + (upper - 'A'));
-			}
-			if (std::isdigit(ch))
-				return static_cast<KeyCode>(static_cast<int>(KeyCode::D0) + (ch - '0'));
-			if (ch == '`')return KeyCode::GraveAccent;
-			if (ch == '.')
-				return KeyCode::Period;
-			if (ch == ',')
-				return KeyCode::Comma;
-			if (ch == '-')
-				return KeyCode::Minus;
-			if (ch == '=' || ch == '+')
-				return KeyCode::Equal;
-		}
-
-		const std::string lower = toLowerCopy(token);
-		if (lower == "space")
-			return KeyCode::Space;
-		if (lower == "enter")
-			return KeyCode::Enter;
-		if (lower == "tab")
-			return KeyCode::Tab;
-		if (lower == "esc" || lower == "escape")
-			return KeyCode::Escape;
-		if (lower == "delete")
-			return KeyCode::Delete;
-		if (lower == "backspace")
-			return KeyCode::Backspace;
-		if (lower == "period" || lower == "dot")
-			return KeyCode::Period;
-		if (lower == "comma")
-			return KeyCode::Comma;
-		if (lower == "minus")
-			return KeyCode::Minus;
-		if (lower == "equal" || lower == "equals" || lower == "plus")
-			return KeyCode::Equal;
-		if (lower == "left")
-			return KeyCode::Left;
-		if (lower == "right")
-			return KeyCode::Right;
-		if (lower == "up")
-			return KeyCode::Up;
-		if (lower == "down")
-			return KeyCode::Down;
-		if (lower == "pageup")
-			return KeyCode::PageUp;
-		if (lower == "pagedown")
-			return KeyCode::PageDown;
-		if (lower == "home")
-			return KeyCode::Home;
-		if (lower == "end")
-			return KeyCode::End;
-		if (lower == "insert")
-			return KeyCode::Insert;
-		if (lower == "pause")
-			return KeyCode::Pause;
-		if (lower == "printscreen")
-			return KeyCode::PrintScreen;
-
-		if (!lower.empty() && lower[0] == 'f')
-		{
-			const std::string numberPart = lower.substr(1);
-			if (!numberPart.empty() && std::all_of(numberPart.begin(), numberPart.end(), [](unsigned char ch) {
-					return std::isdigit(ch) != 0;
-				}))
-			{
-				const int fn = std::stoi(numberPart);
-				if (fn >= 1 && fn <= 12)
-					return static_cast<KeyCode>(static_cast<int>(KeyCode::F1) + (fn - 1));
-			}
-		}
-
-		return std::nullopt;
-	}
-
 	std::optional<KeyChord> ParseKeyChord(std::string_view text)
 	{
-		auto comma=text.find(", ");
-		if(comma==std::string_view::npos)comma=text.find(',');
+		// A sequence separator is a comma that is not the key itself ("Ctrl+," is one chord; ToString writes "Comma").
+		std::size_t comma=std::string_view::npos;
+		for(std::size_t i=1;i<text.size();++i)if(text[i]==','&&text[i-1]!='+'){comma=i;break;}
 		if (comma!=std::string_view::npos && comma+1<text.size()) {
 			auto first=ParseKeyChord(text.substr(0,comma)),second=ParseKeyChord(text.substr(comma+1));
 			if(!first || !second || first->secondKey!=KeyCode::Unknown || second->secondKey!=KeyCode::Unknown)return std::nullopt;

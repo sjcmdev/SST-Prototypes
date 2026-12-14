@@ -15,6 +15,8 @@ const std::filesystem::path& EvidenceDirectory();
 void RunOnMainThread(ImGuiTestContext*, std::function<void()>);
 // Test Engine keys reach ImGui only; global chords use the real Core resolver/command path.
 void ExecuteShortcut(ImGuiTestContext*, Application&, const char* chord, const char* expectedCommand);
+// One chord (e.g. "Ctrl+W") through the live CoreLayer key path; call twice for a two-part shortcut.
+void PressChord(ImGuiTestContext*, Application&, const char* chord, bool textInput = false);
 // Every clicked menu/context action needs an observable postcondition, including harmless actions.
 void ClickAndCheck(ImGuiTestContext*, const char* path, const std::function<bool()>& reacted, bool menu = true);
 }

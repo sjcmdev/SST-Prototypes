@@ -101,7 +101,7 @@ namespace SST::Prototypes::JFM
 			}
 			ImGui::Separator();
 			commandMenuItem(services, "Save Project", "Ctrl+S", "jfm.project.save");
-			commandMenuItem(services, "Save Project As...", "Ctrl+Shift+S, Ctrl+S", "jfm.project.save_as");
+			commandMenuItem(services, "Save Project As...", "Ctrl+Shift+S", "jfm.project.save_as");
 			commandMenuItem(services, "Save Project Bundle As...", nullptr, JFMSaveProjectBundleAsCommandId);
 			ImGui::Separator();
 			if (ImGui::BeginMenu("Import"))

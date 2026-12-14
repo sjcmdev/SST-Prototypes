@@ -59,7 +59,8 @@ for _, prj in ipairs(premake.api.scope.workspace.projects) do
     location (_SST_ROOT .. "/build/gui-tests/generated/%{_ACTION}/" .. prj.name)
     targetdir (_SST_ROOT .. "/build/gui-tests/bin/%{cfg.buildcfg}/%{prj.name}")
     objdir (_SST_ROOT .. "/build/gui-tests/obj/%{cfg.buildcfg}/%{prj.name}")
-    buildoptions { "/utf-8", "/MP6" }
+    -- /bigobj: PlotLabGuiTests.cpp passed the COFF section limit (C1128) once the plint13 wave tests met.
+    buildoptions { "/utf-8", "/MP6", "/bigobj" }
     filter "configurations:Debug"
         runtime "Debug"
     filter "configurations:Release or Dist"

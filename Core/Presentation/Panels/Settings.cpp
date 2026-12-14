@@ -1255,6 +1255,14 @@ namespace SST
 			m_KeyBindingSearchBuffer.data(),
 			m_KeyBindingSearchBuffer.size());
 
+		// Only the user's changes are saved; defaults stay owned by the apps, so a later app update still reaches the user.
+		const auto saveUserBindings = [&] {
+			if(m_EventBus)if(auto config=Application::Get().GetConfigManager().lock())
+				m_EventBus->Queue(AppEvents::Keymap::BindingsSaveRequested{resolver->UserBindings(),ConfigManager::GetKeybindingsPath(config->GetConfigDirectory())});
+		};
+		if(ImGui::Button("Reset all shortcuts")){resolver->ResetAll();saveUserBindings();}
+		ImGui::SameLine();ImGui::TextDisabled("Click a shortcut to change it; + adds another shortcut for the same command.");
+
 		const std::string_view searchText{m_KeyBindingSearchBuffer.data()};
 		const std::vector<KeyBinding> allBindings = resolver->ListBindings();
 
@@ -1265,7 +1273,7 @@ namespace SST
 			ImGuiTableFlags_SizingStretchProp;
 
 		const float tableHeight = ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing();
-		if (!ImGui::BeginTable("##keybindings_table", 4, tableFlags, ImVec2(0.0f, tableHeight)))
+		if (!ImGui::BeginTable("##keybindings_table", 5, tableFlags, ImVec2(0.0f, tableHeight)))
 			return;
 
 		ImGui::TableSetupScrollFreeze(0, 1);
@@ -1273,14 +1281,12 @@ namespace SST
 		ImGui::TableSetupColumn("Command", ImGuiTableColumnFlags_WidthStretch, 0.3f);
 		ImGui::TableSetupColumn("Description", ImGuiTableColumnFlags_WidthStretch, 0.5f);
 		ImGui::TableSetupColumn("Context", ImGuiTableColumnFlags_WidthStretch, 0.2f);
+		ImGui::TableSetupColumn("##actions", ImGuiTableColumnFlags_WidthFixed, 150.0f);
 		ImGui::TableHeadersRow();
 
 		for (const KeyBinding &binding : allBindings)
 		{
-			if (!binding.enabled)
-				continue;
-
-			const std::string chordStr = ToString(binding.chord);
+			const std::string chordStr = binding.enabled ? ToString(binding.chord) : ToString(binding.chord) + " (unbound)";
 
 			std::string commandName = binding.commandId.value;
 			std::string commandDesc;
@@ -1321,7 +1327,9 @@ namespace SST
 
 			ImGui::TableNextColumn();
 			ImGui::PushID(binding.id.c_str());
-			if(ImGui::Selectable(chordStr.c_str())) {m_EditingBinding=binding;copyToBuffer(m_KeyBindingEditBuffer,chordStr);m_RecordingBinding=false;}
+			if(!binding.enabled)ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+			if(ImGui::Selectable(chordStr.c_str())) {m_EditingBinding=binding;copyToBuffer(m_KeyBindingEditBuffer,ToString(binding.chord));m_RecordingBinding=false;m_StatusMessage.clear();}
+			if(!binding.enabled)ImGui::PopStyleColor();
 			ImGui::PopID();
 
 			ImGui::TableNextColumn();
@@ -1341,9 +1349,29 @@ namespace SST
 			ImGui::TableNextColumn();
 			const std::string &ctx = binding.when.GetExpression();
 			ImGui::TextDisabled("%s", ctx.empty() ? "global" : ctx.c_str());
+
+			ImGui::TableNextColumn();
+			ImGui::PushID(binding.id.c_str());
+			if(ImGui::SmallButton("+")) {   // another shortcut for the same command: a user binding of its own
+				std::size_t n=1;std::string id;
+				do id="user."+binding.commandId.value+"."+std::to_string(n++);while(std::any_of(allBindings.begin(),allBindings.end(),[&](const KeyBinding& b){return b.id==id;}));
+				KeyBinding extra=binding;extra.id=id;extra.enabled=true;m_EditingBinding=extra;copyToBuffer(m_KeyBindingEditBuffer,"");m_RecordingBinding=true;m_RecordedPrefix.reset();m_StatusMessage.clear();
+			}
+			if(ImGui::IsItemHovered())ImGui::SetTooltip("Add another shortcut for this command");
+			ImGui::SameLine();
+			if(ImGui::SmallButton(binding.enabled?"Unbind":"Bind")) {
+				auto changed=binding;changed.enabled=!binding.enabled;
+				if(auto result=resolver->ReplaceBinding(std::move(changed)))saveUserBindings();else m_StatusMessage=result.Error().userMessage;
+			}
+			if(resolver->IsUserBinding(binding.id)) {
+				ImGui::SameLine();
+				if(ImGui::SmallButton(resolver->HasDefault(binding.id)?"Reset":"Remove")){resolver->ResetBinding(binding.id);saveUserBindings();}
+			}
+			ImGui::PopID();
 		}
 
 		ImGui::EndTable();
+		if(!m_StatusMessage.empty() && !m_EditingBinding)ImGui::TextWrapped("%s",m_StatusMessage.c_str());
 
 		if(m_EditingBinding) {
 			ImGui::OpenPopup("Edit shortcut");
@@ -1364,10 +1392,10 @@ namespace SST
 				}
 				if(ImGui::Button("Apply")) {
 					if(const auto chord=ParseKeyChord(m_KeyBindingEditBuffer.data())) {
-						auto binding=*m_EditingBinding;binding.chord=*chord;
+						auto binding=*m_EditingBinding;binding.chord=*chord;binding.enabled=true;
 						auto result=resolver->ReplaceBinding(std::move(binding));
 						if(result) {
-							if(m_EventBus)if(auto config=Application::Get().GetConfigManager().lock())m_EventBus->Queue(AppEvents::Keymap::BindingsSaveRequested{resolver->ListBindings(),ConfigManager::GetKeybindingsPath(config->GetConfigDirectory())});
+							saveUserBindings();m_StatusMessage.clear();
 							m_EditingBinding.reset();m_RecordingBinding=false;ImGui::CloseCurrentPopup();
 						}else m_StatusMessage=result.Error().userMessage;
 					}else m_StatusMessage="Invalid shortcut. Use e.g. Ctrl+E, Ctrl+N.";

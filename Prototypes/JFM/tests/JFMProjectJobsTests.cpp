@@ -1634,7 +1634,7 @@ TEST(JFMDockTests, JFMBindingsCoexistWithCoreSequencesAndKeepF5) {
     auto refresh=keys->Resolve(*ParseKeyChord("F5"),contexts);
     ASSERT_TRUE(refresh); EXPECT_EQ(refresh->commandId,CommandID{JFMRefreshCommandId});
     EXPECT_TRUE(keys->Resolve(*ParseKeyChord("Ctrl+N, Ctrl+P"),contexts));
-    EXPECT_TRUE(keys->Resolve(*ParseKeyChord("Ctrl+Shift+S, Ctrl+S"),contexts));
+    EXPECT_TRUE(keys->Resolve(*ParseKeyChord("Ctrl+Shift+S"),contexts));
     for(const auto* chord:{"Ctrl+E, Ctrl+N","Ctrl+E, Ctrl+P","Ctrl+1","Ctrl+9","Ctrl+J","Ctrl+Alt+J","Ctrl+Shift+J","Ctrl+`"}) EXPECT_TRUE(keys->Resolve(*ParseKeyChord(chord),contexts))<<chord;
 }
 }
