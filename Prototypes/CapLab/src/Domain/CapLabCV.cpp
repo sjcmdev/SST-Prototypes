@@ -1,10 +1,12 @@
 #include "Core/dspch.hpp"
 #include "Domain/CapLabCV.hpp"
+#include "Domain/CapLabSpectroscopy.hpp"
 #include "IO/CapLabMaterials.hpp"
 #include <sst/physics/capacitance.hpp>
 #include <sst/physics/materials.hpp>
 #include <sst/math/linear_fit.hpp>
 #include <algorithm>
+#include <numbers>
 #include <numeric>
 #include <set>
 #include <span>
@@ -21,8 +23,8 @@ const std::vector<double>& Column(const AnalysisMeasurementData& m,const char* n
     if(!m.rowIds || values.size()!=m.rowIds->size())throw std::invalid_argument("CV row/column size mismatch");
     return values;
 }
-AnalysisConstants Constants(const AnalysisSettings& o) {
-    AnalysisConstants c;c.q_C=q;c.eps0_F_m=eps0;c.kappa_eV_K=k_B_over_q;c.k_B_J_K=k_B;c.source="CODATA 2022 / SI";
+AnalysisConstants Constants(const AnalysisSettings& o,const char* defaultSource="CODATA 2022 / SI") {
+    AnalysisConstants c;c.q_C=q;c.eps0_F_m=eps0;c.kappa_eV_K=k_B_over_q;c.k_B_J_K=k_B;c.source=defaultSource;
     c.present={"q_C","eps0_F_m","kappa_eV_K","k_B_J_K","source"};
     if(o.contains("constants")) {
         if(o.constants.contains("q_C"))c.q_C=o.constants.q_C;
@@ -54,7 +56,7 @@ AnalysisMaterial Material(const AnalysisMeasurementData& m,const AnalysisSetting
     }
     if(!std::isfinite(mat.eps_r) || mat.eps_r<=0)throw std::invalid_argument("Missing/invalid eps_r; select explicit permittivity");if(mat.N_ref_m3)positiveCapacitanceInput(*mat.N_ref_m3);return mat;
 }
-struct Data { std::vector<double> v,c,y;std::vector<Id> rows;double area=0,epsilon=0;AnalysisMaterial material;AnalysisConstants constants; };
+struct Data { std::vector<double> v,c,y;std::vector<Id> rows,nonpositive_rows;double area=0,epsilon=0;AnalysisMaterial material;AnalysisConstants constants; };
 Data Prepare(const AnalysisMeasurementData& m,const AnalysisSettings& o,bool range,bool keepCapacitance=true) {
     Data d;
     if(!m.metadata.area_m2 || !std::isfinite(*m.metadata.area_m2) || *m.metadata.area_m2<=0)throw std::invalid_argument("Missing/invalid area_m2; select explicit sample geometry");
@@ -79,6 +81,7 @@ Data Prepare(const AnalysisMeasurementData& m,const AnalysisSettings& o,bool ran
         if(excluded.contains((*m.rowIds)[i]))continue;
         if(!std::isfinite(v[i]))throw std::invalid_argument("Nonfinite CV voltage");
         if(range && (v[i]<o.range_V[0] || v[i]>o.range_V[1]))continue;
+        if(raw && std::isfinite(values[i]) && values[i]<=0){d.nonpositive_rows.push_back((*m.rowIds)[i]);continue;}  // excluded automatically, reported as nonpositive_C
         const double c=raw?positiveCapacitanceInput(values[i]):capacitanceFromAreaInverseSquare(values[i],normalization);
         const double y=areaInverseCapacitanceSquared(c,d.area);
         if(!std::isfinite(y))throw std::invalid_argument("Nonfinite inverse capacitance");
@@ -89,12 +92,26 @@ Data Prepare(const AnalysisMeasurementData& m,const AnalysisSettings& o,bool ran
     for(std::size_t i=1;i<d.v.size();++i)if(std::abs(d.v[i]-d.v[i-1])<=1e-12*std::max({1.,std::abs(d.v[i]),std::abs(d.v[i-1])}) || (d.v[i]>d.v[i-1])!=up)throw std::invalid_argument("Select a single CV branch with distinguishable voltages; duplicates are ambiguous");
     return d;
 }
+std::string Short(double v){char text[32];std::snprintf(text,sizeof(text),"%.4g",v);return text;}
+// Settling wait of the lab C-V program header (imported into metadata extensions as wait_ms); empty when unknown.
+std::optional<double> WaitMs(const AnalysisMeasurementData& m) {
+    const auto it=m.metadata.extensions.find("wait_ms");if(it==m.metadata.extensions.end())return {};
+    return std::visit([](const auto& v)->std::optional<double>{
+        using T=std::decay_t<decltype(v)>;
+        if constexpr(std::is_same_v<T,double> || std::is_same_v<T,std::int64_t> || std::is_same_v<T,std::uint64_t>)return static_cast<double>(v);else return {};
+    },it->second.value);
+}
+std::string VintCondition(const AnalysisMeasurementData& m) {
+    const auto wait=WaitMs(m);
+    return !wait || *wait<=0?"Vint conditional: one frequency, no settling time":"Vint conditional: one frequency (settling wait "+Short(*wait)+" ms)";
+}
+double Extrapolation(double vint,double lo,double hi){return std::max({0.,vint-hi,lo-vint});}
 sst::math::LinearFitResult Fit(const Data& d,std::size_t a,std::size_t b) {
     return sst::math::weightedLinearFit(std::span(d.v).subspan(a,b-a),std::span(d.y).subspan(a,b-a),{},false);
 }
 void ValidateThresholds(const CVRangeSettings& s) {
     if(s.min_points<4 || s.min_dof<2 || s.max_windows<3 || s.max_windows>2048 || s.max_candidates<2 || s.max_candidates>10)throw std::invalid_argument("CV thresholds: points>=4, dof>=2, windows 3..2048, candidates 2..10");
-    for(double v:{s.min_span_V,s.max_relative_rms,s.max_relative_residual,s.max_curvature,s.max_slope_relative_se,s.max_density_sensitivity,s.max_vbi_sensitivity})positiveCapacitanceInput(v);
+    for(double v:{s.min_span_V,s.max_relative_rms,s.max_relative_residual,s.max_curvature,s.max_slope_relative_se,s.max_density_sensitivity,s.max_vbi_sensitivity,s.max_vint_spread_V})positiveCapacitanceInput(v);
 }
 CVRangeQuality Quality(const Data& d,std::size_t a,std::size_t b,const CVRangeSettings& s) {
     CVRangeQuality q;const auto f=Fit(d,a,b);q.points=static_cast<int>(b-a);q.dof=q.points-2;q.span_V=std::abs(d.v[b-1]-d.v[a]);
@@ -190,6 +207,20 @@ CVRangeProposal SuggestCVRange(const AnalysisMeasurementData& m,const AnalysisSe
         std::size_t boundaries=2;while(boundaries*(boundaries-1)/2<static_cast<std::size_t>(s.max_windows) && boundaries<n+1)++boundaries;
         if(boundaries*(boundaries-1)/2>static_cast<std::size_t>(s.max_windows))--boundaries;
         std::vector<std::size_t> edges;for(std::size_t i=0;i<boundaries;++i)edges.push_back(i*n/(boundaries-1));
+        if(!d.nonpositive_rows.empty()) {
+            std::string rows;for(auto id:d.nonpositive_rows)rows+=(rows.empty()?"":", ")+std::to_string(id);
+            throw std::invalid_argument("Needs input: "+std::to_string(d.nonpositive_rows.size())+" point(s) with raw C <= 0 (row "+rows+") would be hidden by a positive (A/C)^2; mask them explicitly or check the measurement");
+        }
+        std::vector<std::string> conditions{VintCondition(m)};
+        if(s.series_resistance_Ohm) {
+            const double rs=positiveCapacitanceInput(*s.series_resistance_Ohm);
+            if(!m.metadata.frequency_Hz || !(*m.metadata.frequency_Hz>0))throw std::invalid_argument("Needs input: measurement frequency required for the omega*Rs*C check");
+            const double cmax=d.area/std::sqrt(*std::min_element(d.y.begin(),d.y.end()));
+            const double wrc=2*std::numbers::pi**m.metadata.frequency_Hz*rs*cmax;
+            // ponytail: fixed 0.1 bound for "<< 1" (1 % error in C ~ (wRsC)^2); make it a threshold if the lab calibrates it.
+            if(wrc>.1)throw std::invalid_argument("Needs input: omega*Rs*C = "+Short(wrc)+" > 0.1; series resistance distorts the measured C");
+            conditions.push_back("omega*Rs*C <= "+Short(wrc)+" (Rs "+Short(rs)+" Ohm)");
+        } else conditions.emplace_back("omega*Rs*C not checked: series resistance unknown");
         std::vector<CVRangeCandidate> accepted;std::set<std::string> reasons;
         for(std::size_t i=0;i<edges.size();++i)for(std::size_t j=i+1;j<edges.size();++j) {
             context.ThrowIfCancellationRequested();const auto a=edges[i],b=edges[j];if(b-a<need)continue;++out.scanned_windows;
@@ -197,7 +228,12 @@ CVRangeProposal SuggestCVRange(const AnalysisMeasurementData& m,const AnalysisSe
             if(!quality.admissible){reasons.insert(quality.reasons.begin(),quality.reasons.end());continue;}
             const auto f=Fit(d,a,b);CVRangeCandidate candidate;candidate.settings=out.settings;
             candidate.settings.range_V={std::min(d.v[a],d.v[b-1]),std::max(d.v[a],d.v[b-1])};candidate.settings.include("range_V");
-            candidate.quality=std::move(quality);candidate.N_m3=cvDensity(f.slope,d.epsilon,d.constants.q_C);candidate.V_b_V=-f.intercept/f.slope;candidate.slope=f.slope;candidate.intercept=f.intercept;
+            candidate.quality=std::move(quality);candidate.N_m3=cvDensity(f.slope,d.epsilon,d.constants.q_C);candidate.V_int_V=-f.intercept/f.slope;candidate.slope=f.slope;
+            candidate.extrapolation_V=Extrapolation(candidate.V_int_V,candidate.settings.range_V[0],candidate.settings.range_V[1]);candidate.intercept=f.intercept;
+            if(f.degreesOfFreedom>0) {
+                auto se=[&](double a,double b){return std::sqrt(std::max(0.,a*a*f.covariance[0]+2*a*b*f.covariance[1]+b*b*f.covariance[3]));};
+                candidate.V_int_standard_error_V=se(-1/f.slope,f.intercept/(f.slope*f.slope));candidate.N_standard_error_m3=se(0,-candidate.N_m3/f.slope);
+            }
             accepted.push_back(std::move(candidate));
         }
         std::stable_sort(accepted.begin(),accepted.end(),[](const auto& a,const auto& b){if(a.quality.span_V!=b.quality.span_V)return a.quality.span_V>b.quality.span_V;return a.quality.relative_rms<b.quality.relative_rms;});
@@ -210,9 +246,21 @@ CVRangeProposal SuggestCVRange(const AnalysisMeasurementData& m,const AnalysisSe
             if(similar)continue;
             out.candidates.push_back(std::move(c));if(out.candidates.size()==static_cast<std::size_t>(s.max_candidates))break;
         }
+        if(out.candidates.size()>1) {
+            const auto [lo,hi]=std::minmax_element(out.candidates.begin(),out.candidates.end(),[](const auto& a,const auto& b){return a.N_m3<b.N_m3;});
+            out.N_spread_relative=(hi->N_m3-lo->N_m3)/lo->N_m3;
+            const auto [vlo,vhi]=std::minmax_element(out.candidates.begin(),out.candidates.end(),[](const auto& a,const auto& b){return a.V_int_V<b.V_int_V;});
+            out.V_int_spread_V=vhi->V_int_V-vlo->V_int_V;
+        }
         out.reasons.assign(reasons.begin(),reasons.end());
         if(out.candidates.empty())out.reasons.emplace_back("Needs input: no admissible window; adjust explicit thresholds / mask / manual range");
-        else {out.status=CVProposalStatus::Ready;out.reasons.emplace_back(s.reason);}
+        else if(out.V_int_spread_V>s.max_vint_spread_V)
+            out.reasons.emplace_back("Needs input: admissible windows disagree, Vint spread "+Short(out.V_int_spread_V)+" V > "+Short(s.max_vint_spread_V)+" V; choose a window manually");
+        else {
+            out.status=CVProposalStatus::Ready;out.conditional=true;out.reasons.emplace_back(s.reason);
+            out.reasons.emplace_back("Vint extrapolated "+Short(out.candidates.front().extrapolation_V)+" V beyond the first window; Vbi is not confirmed by accepting a range");
+        }
+        out.reasons.insert(out.reasons.end(),conditions.begin(),conditions.end());
     } catch(const JobCancelledException&) {throw;}
       catch(const std::exception& e){out.reasons.emplace_back(e.what());}
     return out;
@@ -223,13 +271,19 @@ AnalysisResult AnalyzeCV(const AnalysisMeasurementData& m,const AnalysisSettings
     AnalysisResult result;result.inputs.push_back(m);auto& r=result.record;
     r.type="CV";r.model="CV-linear";r.kernel_version=1;r.settings=o;r.constants=d.constants;r.material=d.material;r.status=r.computed_status="valid";
     r.slope=f.slope;r.intercept=f.intercept;r.dof=f.degreesOfFreedom;r.sum_squared_residuals=f.chiSquared;
-    r.V_b_V=-f.intercept/f.slope;r.N_m3=cvDensity(f.slope,d.epsilon,d.constants.q_C);r.selected_row_ids=d.rows;
-    if(!std::isfinite(*r.N_m3) || !std::isfinite(*r.V_b_V))throw std::invalid_argument("Nonfinite CV density / intercept estimate; check material and voltage scale");
+    r.V_int_V=-f.intercept/f.slope;r.N_m3=cvDensity(f.slope,d.epsilon,d.constants.q_C);r.selected_row_ids=d.rows;if(!d.nonpositive_rows.empty())r.diagnostics.emplace_back("nonpositive_C: "+std::to_string(d.nonpositive_rows.size())+" point(s) with C <= 0 excluded from the fit");
+    if(!std::isfinite(*r.N_m3) || !std::isfinite(*r.V_int_V))throw std::invalid_argument("Nonfinite CV density / intercept estimate; check material and voltage scale");
     r.residual_unit="m^4/F^2";r.coefficient_order={"intercept","slope"};r.covariance_scaling="relative residual variance; null when dof=0";
     r.uncertainty_scope="1 standard error from residual covariance; area, material and calibration held fixed";
     auto se=[&](double a,double b)->std::optional<double>{if(f.degreesOfFreedom<=0)return {};return std::sqrt(std::max(0.,a*a*f.covariance[0]+2*a*b*f.covariance[1]+b*b*f.covariance[3]));};
     r.covariance=std::make_shared<const std::vector<double>>(f.covariance.begin(),f.covariance.end());
-    r.V_b_standard_error_V=se(-1/f.slope,f.intercept/(f.slope*f.slope));r.N_standard_error_m3=se(0,-*r.N_m3/f.slope);
+    r.V_int_standard_error_V=se(-1/f.slope,f.intercept/(f.slope*f.slope));r.N_standard_error_m3=se(0,-*r.N_m3/f.slope);
+    r.diagnostics.emplace_back(VintCondition(m));
+    if(const double x=Extrapolation(*r.V_int_V,std::min(d.v.front(),d.v.back()),std::max(d.v.front(),d.v.back()));x>0)
+        r.diagnostics.emplace_back("Vint extrapolated "+Short(x)+" V beyond the fitted window");
+    if(o.vbi_model.empty())r.diagnostics.emplace_back("Vbi: choose a Vbi model (lab setting); Vint is reported");
+    else if((r.V_b_V=CVBuiltInVoltage(*r.V_int_V,o.vbi_model,m.metadata.temperature_K,d.constants.kappa_eV_K))){r.V_b_standard_error_V=r.V_int_standard_error_V;r.present.insert({"V_b_V","V_b_standard_error_V"});}
+    else r.diagnostics.emplace_back("Vbi ("+o.vbi_model+"): measurement temperature missing");
     if(*r.N_m3<=0){r.status=r.computed_status="invalid";r.diagnostics.emplace_back("Nonphysical CV density sign");}
     else if(d.material.N_ref_m3)r.E_F_eV=bulkFermiEnergy(positiveCapacitanceInput(m.metadata.temperature_K.value_or(0)),*d.material.N_ref_m3,*r.N_m3,d.constants.kappa_eV_K);
     std::vector<double> fitted,residuals,widths,profile;
@@ -268,7 +322,15 @@ AnalysisResult AnalyzeCV(const AnalysisMeasurementData& m,const AnalysisSettings
     plot("CV profile","Width (m)","N_CV (m^-3)",{{"CV",widths,profile}});
     if(m.metadata.kind=="DLCPProfile")result.plots.back().curves.push_back({"DLCP",Column(m,"W","m"),Column(m,"N_DL","m^-3")});
     plot("CV residuals","Voltage (V)","Residual (m4/F2)",{{"residuals",d.v,std::move(residuals)}});
-    r.present.insert({"type","model","kernel_version","settings","constants","material","status","computed_status","diagnostics","slope","intercept","dof","sum_squared_residuals","covariance","V_b_V","N_m3","E_F_eV","V_b_standard_error_V","N_standard_error_m3","selected_row_ids","residuals","profile","residual_unit","coefficient_order","covariance_scaling","x_d_fit","uncertainty_scope","x_d"});
+    r.present.insert({"type","model","kernel_version","settings","constants","material","status","computed_status","diagnostics","slope","intercept","dof","sum_squared_residuals","covariance","V_int_V","V_int_standard_error_V","N_m3","E_F_eV","N_standard_error_m3","selected_row_ids","residuals","profile","residual_unit","coefficient_order","covariance_scaling","x_d_fit","uncertainty_scope","x_d"});
     context.ThrowIfCancellationRequested();return result;
 }
+std::optional<double> CVBuiltInVoltage(double vint,const std::string& model,std::optional<double> temperature_K,double kappa_eV_K) {
+    if(model=="none")return vint;  // depletion approximation: Vbi = Vint
+    if(model=="kT/q")return temperature_K && *temperature_K>0?std::optional(vint+kappa_eV_K**temperature_K):std::nullopt;  // Heath-Zabierowski, CVMeasurement.pdf p. 98-99
+    if(model.empty())return {};
+    throw std::invalid_argument("Unknown Vbi model: "+model+" (use \"kT/q\" or \"none\")");
+}
+AnalysisConstants CapLabKernelConstants(const AnalysisSettings& o){return Constants(o,"CODATA 2022 / SI; SST-Physics constants.hpp");}
+AnalysisMaterial CapLabMaterial(const AnalysisMeasurementData& m,const AnalysisSettings& o){return Material(m,o);}
 }

@@ -32,7 +32,7 @@ namespace SST::Prototypes::JFM
 	[[nodiscard]] Result<JFMFitComputation> RunJFMSimplexFit(
 		const JFMCharacteristicRecord &characteristic,
 		const JFMFitMonteCarloSettings &settings,
-		bool useTunedStart = false);
+		bool useTunedStart = false, JobContext* context = nullptr);
 	[[nodiscard]] Result<JFMMonteCarloComputation> RunJFMMonteCarlo(
 		const JFMCharacteristicRecord &characteristic,
 		const JFMPrefitState &prefit,

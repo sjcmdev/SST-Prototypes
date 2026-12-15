@@ -47,12 +47,13 @@ def test_typed_suggestions_preview_accept_undo_and_buffers(monkeypatch):
     np.testing.assert_array_equal(session.measurement(settings.measurement_id).columns[1], before)
     candidate = proposal.candidates[0]
     assert candidate.N_m3 == pytest.approx(1e21, rel=1e-6)
-    assert candidate.V_b_V == pytest.approx(.8)
+    assert candidate.V_int_V == pytest.approx(.8) and candidate.extrapolation_V > 0 and proposal.conditional
     session.preview_cv_candidate(0)
     assert session.has_analysis_draft and session.revision == revision
     analysis = session.analysis(session.analysis_ids[-1])
     assert isinstance(analysis.cv_settings, native.CVSettings)
-    assert analysis.N_m3 == candidate.N_m3 and analysis.V_b_V == candidate.V_b_V
+    assert analysis.N_m3 == candidate.N_m3 and analysis.V_int_V == candidate.V_int_V
+    assert analysis.V_b_V is None and analysis.vbi_model == ''  # accepting a range never confirms a physical Vbi
     assert analysis.cv_quality.admissible
     residuals = analysis.values['residuals']
     assert isinstance(residuals, np.ndarray) and not residuals.flags.writeable
@@ -97,7 +98,7 @@ def test_native_manual_and_legacy_adapter_share_physics():
     data = dict(measurement.metadata, columns=measurement.columns, row_ids=measurement.row_ids)
     options = dict(type='CV', range_V=[-.6, .6], material='ProPho-compat', xd_source='manual', xd_manual_m=1e-6, xd_description='Independent reference')
     legacy = analyze_data(data, options)
-    assert result.N_m3 == legacy['N_m3'] and result.V_b_V == legacy['V_b_V']
+    assert result.N_m3 == legacy['N_m3'] and result.V_int_V == legacy['V_int_V']
     np.testing.assert_array_equal(result.values['residuals'], legacy['residuals'])
     session.discard_preview()
     assert not session.has_analysis_draft and not session.analysis_ids

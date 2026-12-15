@@ -1,6 +1,9 @@
 #include "Core/dspch.hpp"
 
 #include "Presentation/Panels/RawPlotPanel.hpp"
+#include "App/JFMModelDocument.hpp"
+#include <chrono>
+#include "Presentation/JFMCurveLabels.hpp"
 #include "Presentation/JFMPlotWidgets.hpp"
 #include <sst/plotlab/PlotEditing.hpp>
 #include <sst/ui/Widgets/LabelledControls.hpp>
@@ -25,6 +28,18 @@
 
 namespace SST::Prototypes::JFM
 {
+	// plview2: hideable tools of a Raw plot window; ids are the persistence keys of JFMUserSettings::rawPlotUnhideTools.
+	constexpr PlotToolItem rawPlotTools[] = {
+		{"create", "Plot creation (+ Empty Plot, Plot Selection ...)", false},
+		{"figure", "Rename figure / Close Plot", false},
+		{"selection", "Use Selection / Clear", false},
+		{"scale", "Linear / Semi-log", true},
+		{"auto_fit", "Auto fit / Scroll out", true},
+		{"curves", "Show only active / Curves window / Curves column", true},
+		{"legend", "Figure legend", false},
+		{"export", "Undo/Redo plot, Save/Open figure, Export, Figure settings", false},
+		{"tools", "Tools... (this settings button)", true},
+	};
 	namespace RawPlotDetail
 	{
 		const std::vector<double> &selectYValues(const JFMCharacteristicData &data)
@@ -42,21 +57,6 @@ namespace SST::Prototypes::JFM
             return units;
         }
 
-
-		ImVec4 colorFor(const JFMCharacteristicInfo &info)
-		{
-			if (info.plotColor) {
-                const auto& c = *info.plotColor;
-                return {c[0], c[1], c[2], c[3]};
-            }
-			const float hue = static_cast<float>(std::fmod(static_cast<double>((info.id * 37) % 997) / 997.0, 1.0));
-			return ImColor::HSV(hue, 0.78f, 0.96f).Value;
-		}
-
-		std::array<float, 4> toArray(const ImVec4 &color)
-		{
-			return {color.x, color.y, color.z, color.w};
-		}
 
 		ImVec4 toVec4(const std::array<float, 4> &color)
 		{
@@ -116,13 +116,6 @@ namespace SST::Prototypes::JFM
 			ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end());
 			if (hidden)
 				ids.emplace_back(id);
-		}
-
-		std::string shortName(const JFMCharacteristicInfo &info)
-		{
-			if (const auto it = info.metadata.find("short_name"); it != info.metadata.end() && !it->second.empty())
-				return it->second;
-			return info.name.empty() ? std::to_string(info.id) : info.name;
 		}
 
 		std::string displayName(const std::string &name, const std::unordered_map<std::string, std::string> &metadata)
@@ -229,6 +222,7 @@ namespace SST::Prototypes::JFM
 		Ref<SST::EventBus> eventBus,
 		WeakRef<CommandRegistry> commandRegistry,
 		WeakRef<UndoStack> undoStack,
+		WeakRef<ContextManager> contextManager,
 		std::string title,
 		bool visibleByDefault)
 		: EditorWindow("jfm.raw_plots", std::move(title), visibleByDefault, {.duplicable = true, .kind = PanelKind::Document, .home = DockZone::Main}),
@@ -236,13 +230,18 @@ namespace SST::Prototypes::JFM
 		  m_Settings(std::move(settings)),
 		  m_EventBus(std::move(eventBus)),
 		  m_CommandRegistry(std::move(commandRegistry)),
-		  m_UndoStack(std::move(undoStack))
+		  m_UndoStack(std::move(undoStack)),
+		  m_ContextManager(std::move(contextManager))
 	{
 		if (m_EventBus != nullptr)
 		{
 			AddSubscription(m_EventBus->Subscribe<PlotRequested>([this](const PlotRequested &event) {
 				PlotRequest(event);
 			}));
+            // plview2: Ctrl+H / Ctrl+Alt+H step the tool level of the plot window focused in the last frame.
+            AddSubscription(m_EventBus->Subscribe<RawPlotToolLevelRequested>([this](const RawPlotToolLevelRequested& event) {
+                for(auto& area:m_PlotAreas)if(m_FocusedAreaId && area.id==m_FocusedAreaId)area.toolLevel=StepPlotToolLevel(area.toolLevel,event.direction);
+            }));
             AddSubscription(m_EventBus->Subscribe<JFMPlotOverlayRequested>([this](const auto& event) {
                 for(auto& area:m_PlotAreas)if(area.project==event.project && area.document==event.target.lock()) {
                     AppendGroups(area,event.groups);break;
@@ -254,7 +253,7 @@ namespace SST::Prototypes::JFM
 
 	WindowDuplicate RawPlotPanel::Duplicate() const
 	{
-		auto copy = CreateRef<RawPlotPanel>(m_Store, m_Settings, m_EventBus, m_CommandRegistry, m_UndoStack, GetTitle(), IsVisible());
+		auto copy = CreateRef<RawPlotPanel>(m_Store, m_Settings, m_EventBus, m_CommandRegistry, m_UndoStack, m_ContextManager, GetTitle(), IsVisible());
         copy->m_Windows.UseInstanceIdentity();
         return {copy, {}};
 	}
@@ -300,11 +299,11 @@ namespace SST::Prototypes::JFM
         std::set<std::uint64_t> ids;
         for (const auto& area : areas) {
             if (!area.id || area.id == UINT64_MAX || !ids.insert(area.id).second ||
-                int(area.scale) < 0 || int(area.scale) > 1 || !std::isfinite(area.fitPadding) || area.fitPadding < 0 || area.fitPadding > 1)
+                int(area.scale) < 0 || int(area.scale) > 1 || int(area.toolLevel) > 2 || !std::isfinite(area.fitPadding) || area.fitPadding < 0 || area.fitPadding > 1)
                 throw std::invalid_argument("Invalid saved Raw plot state");
             for(const auto& group:area.groups) {
                 ValidateSessionColor(group.gradientStart);ValidateSessionColor(group.gradientEnd);
-                for(const auto& [id,color]:group.colors)ValidateSessionColor(color);
+                for(const auto& [id,color]:group.colours)ValidateSessionColor(color);
             }
         }
         return areas;
@@ -316,6 +315,7 @@ namespace SST::Prototypes::JFM
 		area.id = m_NextPlotAreaId++;
 		area.project = project == InvalidProjectHandle && m_Store != nullptr ? m_Store->GetActiveProjectHandle() : project;
 		area.title = "Raw Plot " + std::to_string(area.id);
+		area.document->view.curvesColumn = false; // the separate Curves window (11-18 UX) lists the curves
 		if (m_Settings != nullptr)
 		{
 			const JFMUserSettings settings = m_Settings->GetSnapshot();
@@ -332,7 +332,7 @@ namespace SST::Prototypes::JFM
 		PlotCurveGroup group;
 		group.key = std::move(request.key);
 		group.title = request.title.empty() ? "Selection" : std::move(request.title);
-		group.characteristicIds = std::move(request.ids);
+		group.members = std::move(request.ids);
 		group.groupingId = std::move(request.groupingId);
 		group.bucketKey = std::move(request.bucketKey);
 		if (m_Settings != nullptr)
@@ -384,7 +384,7 @@ namespace SST::Prototypes::JFM
             }
             expected=units;return true;
         };
-        for(const auto& group:area.groups)for(auto id:group.characteristicIds)if(!accept(id))return false;
+        for(const auto& group:area.groups)for(auto id:group.members)if(!accept(id))return false;
         for(const auto& group:requests)for(auto id:group.ids)if(!accept(id))return false;
         return true;
     }
@@ -394,11 +394,11 @@ namespace SST::Prototypes::JFM
         bool changed=false;
         for(auto& request:requests) {
             std::erase_if(request.ids,[&](auto id){return !m_Store->FindCharacteristicRecord({area.project,id}) ||
-                std::any_of(area.groups.begin(),area.groups.end(),[&](const auto& group){return containsId(group.characteristicIds,id);});});
+                std::any_of(area.groups.begin(),area.groups.end(),[&](const auto& group){return containsId(group.members,id);});});
             if(request.ids.empty())continue;
             auto group=std::find_if(area.groups.begin(),area.groups.end(),[&](const auto& g){return g.key==request.key;});
             if(group==area.groups.end())area.groups.push_back(CreateCurveGroup(std::move(request)));
-            else appendUnique(group->characteristicIds,request.ids);
+            else appendUnique(group->members,request.ids);
             changed=true;
         }
         if(changed)PushPlotUndo(std::move(before),"Add to active plot");
@@ -464,13 +464,13 @@ namespace SST::Prototypes::JFM
 				return candidate.key == group.bucketKey;
 			});
 
-			group.characteristicIds = bucket == buckets.end() ? std::vector<CharacteristicId>{} : bucket->characteristicIds;
-			group.hiddenCharacteristicIds.erase(
+			group.members = bucket == buckets.end() ? std::vector<CharacteristicId>{} : bucket->characteristicIds;
+			group.hidden.erase(
 				std::remove_if(
-					group.hiddenCharacteristicIds.begin(),
-					group.hiddenCharacteristicIds.end(),
-					[&group](CharacteristicId id) { return !containsId(group.characteristicIds, id); }),
-				group.hiddenCharacteristicIds.end());
+					group.hidden.begin(),
+					group.hidden.end(),
+					[&group](CharacteristicId id) { return !containsId(group.members, id); }),
+				group.hidden.end());
 			group.resolvedRevision = revision;
 		}
 	}
@@ -533,30 +533,134 @@ namespace SST::Prototypes::JFM
 		return false;
 	}
 
+	std::map<std::uint64_t, double> RawPlotPanel::FamilyParameter(const PlotArea &area, const PlotCurveGroup &group) const
+	{
+		// Ordering parameter of the Raw plot curve family: the measurement temperature (never parsed from labels).
+		std::map<std::uint64_t, double> temperature;
+		if (m_Store == nullptr || group.order != sst::plotlab::FamilyOrder::Parameter)
+			return temperature;
+		for (CharacteristicId id : group.members)
+			if (const auto record = m_Store->FindCharacteristicRecord({area.project, id}); record && record->info.temperatureK)
+				temperature[id] = *record->info.temperatureK;
+		return temperature;
+	}
+
+	std::vector<CharacteristicId> RawPlotPanel::ShownOrdered(const PlotArea &area) const
+	{
+		std::vector<CharacteristicId> ids;
+		for (const PlotCurveGroup &group : area.groups)
+			for (CharacteristicId id : sst::plotlab::OrderedMembers(group, FamilyParameter(area, group)))
+				if (sst::plotlab::IsShown(group, id))
+					ids.push_back(id);
+		return ids;
+	}
+
 	void RawPlotPanel::SelectAdjacentCurveInWorkspace(const PlotArea &area, CharacteristicId active, int direction)
 	{
 		if (m_Store == nullptr || direction == 0)
 			return;
-		std::vector<CharacteristicId> ids;
+		const auto next = sst::plotlab::AdjacentMember(ShownOrdered(area), active == InvalidCharacteristicId ? std::nullopt : std::optional<std::uint64_t>(active), direction);
+		if (!next)
+			return;
+		const JFMProject project = m_Store->GetProjectSnapshot(area.project);
+		m_Store->SetSelectedCharacteristics(area.project, {*next}, *next, seriesIdForCharacteristic(project, *next));
+	}
+
+	void RawPlotPanel::SelectCurveInWorkspace(const PlotArea &area, const std::vector<CharacteristicId> &ordered, CharacteristicId id, bool additive, bool range)
+	{
+		if (m_Store == nullptr)
+			return;
+		const auto snapshot = m_Store->CaptureProjectState(area.project);
+		std::vector<CharacteristicId> selected = snapshot ? snapshot->selectedCharacteristicIds : std::vector<CharacteristicId>{};
+		const auto first = snapshot ? std::find(ordered.begin(), ordered.end(), snapshot->selectedCharacteristicId) : ordered.end();
+		const auto last = std::find(ordered.begin(), ordered.end(), id);
+		if (range && first != ordered.end() && last != ordered.end())
+			selected.assign(std::min(first, last), std::max(first, last) + 1);
+		else if (additive)
+		{
+			if (containsId(selected, id))
+				selected.erase(std::remove(selected.begin(), selected.end(), id), selected.end());
+			else
+				selected.push_back(id);
+			if (selected.empty())
+				selected.push_back(id);
+		}
+		else
+			selected = {id};
+		const JFMProject project = m_Store->GetProjectSnapshot(area.project);
+		m_Store->SetSelectedCharacteristics(area.project, std::move(selected), id, seriesIdForCharacteristic(project, id));
+	}
+
+	void RawPlotPanel::RenderCurvesWindow(PlotArea &area, const std::unordered_map<CharacteristicId, JFMCharacteristicRecord> &records, CharacteristicId active)
+	{
+		// The old JFM "Raw Plot N Curves" window, now the shared PlotLab curve-family panel.
+		if (!area.curvesWindowVisible)
+			return;
+		const auto *viewport = ImGui::GetMainViewport();
+		ImGui::SetNextWindowPos({viewport->WorkPos.x + viewport->WorkSize.x * .62f, viewport->WorkPos.y + 4 * ImGui::GetFrameHeight()}, ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize({ImGui::GetFontSize() * 30, ImGui::GetFontSize() * 26}, ImGuiCond_FirstUseEver);
+		const std::string title = area.title + " Curves###jfm_raw_plot_curves_" + std::to_string(area.id);
+		if (ImGui::Begin(title.c_str(), &area.curvesWindowVisible))
+		{
+			if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
+				(void)HandleUndoShortcuts();
+			RenderCurvesFamily(area, records, active);
+		}
+		ImGui::End();
+	}
+
+	// The curve-family panel body: the Curves window above and the N sidebar Curves tab (OWN1210-46) show the same panel.
+	void RawPlotPanel::RenderCurvesFamily(PlotArea &area, const std::unordered_map<CharacteristicId, JFMCharacteristicRecord> &records, CharacteristicId active)
+	{
+		const auto selection = m_Store->CaptureProjectState(area.project);
+		std::vector<CurveFamilyView> views;
+		std::vector<std::vector<CharacteristicId>> orders;
 		for (const PlotCurveGroup &group : area.groups)
 		{
-			if (!group.visible)
-				continue;
-			for (CharacteristicId id : group.characteristicIds)
+			auto &view = views.emplace_back();
+			view.family = &group;
+			view.parameterLabel = "Temperature";
+			const auto &ordered = orders.emplace_back(sst::plotlab::OrderedMembers(group, FamilyParameter(area, group)));
+			for (CharacteristicId id : ordered)
 			{
-				if (!containsId(group.hiddenCharacteristicIds, id))
-					ids.push_back(id);
+				const auto record = records.find(id);
+				auto &row = view.rows.emplace_back();
+				row.member = id;
+				row.label = record == records.end() ? std::to_string(id) : displayName(record->second.info.name, record->second.info.metadata);
+				row.tooltip = record == records.end() ? std::string{} : record->second.info.name;
+				row.colour = sst::plotlab::MemberColour(group, ordered, id, record == records.end() ? std::nullopt : record->second.info.plotColor);
+				row.active = id == active;
+				row.selected = selection && containsId(selection->selectedCharacteristicIds, id);
 			}
 		}
-		if (ids.empty())
-			return;
-		auto current = std::find(ids.begin(), ids.end(), active);
-		std::ptrdiff_t index = current == ids.end()
-			? (direction < 0 ? static_cast<std::ptrdiff_t>(ids.size() - 1) : 0)
-			: std::clamp<std::ptrdiff_t>(std::distance(ids.begin(), current) + direction, 0, static_cast<std::ptrdiff_t>(ids.size() - 1));
-		const CharacteristicId next = ids[static_cast<std::size_t>(index)];
-		const JFMProject project = m_Store->GetProjectSnapshot(area.project);
-		m_Store->SetSelectedCharacteristics(area.project, {next}, next, seriesIdForCharacteristic(project, next));
+		std::vector<CurveFamilyPreset> presets;
+		if (m_Settings != nullptr)
+			for (const JFMColorPreset &preset : m_Settings->GetSnapshot().colorPresets)
+				presets.push_back({preset.name, preset.start, preset.end});
+		{
+			const auto result = RenderCurveFamilyPanel(views, area.curvesPanel, presets, &area.showOnlyActive);
+			if (result.hovered)
+				area.hoveredCharacteristicId = *result.hovered;
+			if (result.clicked)
+			{
+				std::vector<CharacteristicId> all;
+				for (const auto &order : orders)
+					all.insert(all.end(), order.begin(), order.end());
+				SelectCurveInWorkspace(area, all, *result.clicked, result.additive, result.range);
+			}
+			if (result.step)
+				SelectAdjacentCurveInWorkspace(area, active, result.step);
+			if (result.family && *result.family < area.groups.size() && (result.edited || result.removeFamily))
+			{
+				std::vector<PlotArea> before = m_PlotAreas;
+				auto &group = area.groups[*result.family];
+				if (result.removeFamily)
+					area.groups.erase(area.groups.begin() + static_cast<std::ptrdiff_t>(*result.family));
+				else
+					static_cast<sst::plotlab::CurveFamily &>(group) = *result.edited;
+				PushPlotUndo(std::move(before), result.description);
+			}
+		}
 	}
 
 	bool RawPlotPanel::RenderRangeDragLines(PlotArea &area, const std::unordered_map<CharacteristicId, JFMCharacteristicRecord> &records)
@@ -665,13 +769,23 @@ namespace SST::Prototypes::JFM
         RenderPlots();
     }
 
-    void RawPlotPanel::RenderPlots()
-    {
+	void RawPlotPanel::RenderPlots()
+	{
+        struct FrameTimer {
+            double& ms;std::chrono::steady_clock::time_point start=std::chrono::steady_clock::now();
+            ~FrameTimer(){ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();}
+        } timer{m_PlotFrameMs};
+        m_RuntimePreviewFrameMs=0;
         m_Windows.BeginFrame();
         if (m_Store == nullptr) { m_Windows.EndFrame(); return; }
 
 
 		PlotCreationAction creation = PlotCreationAction::None;
+        std::uint64_t focusedArea=0;
+        const auto unhideTools=[&] {
+            const auto saved=m_Settings?m_Settings->GetSnapshot().rawPlotUnhideTools:std::nullopt;
+            return saved?*saved:DefaultUnhideTools(rawPlotTools);
+        }();
         for (std::size_t areaIndex = 0; areaIndex < m_PlotAreas.size();)
 		{
 			PlotArea &area = m_PlotAreas[areaIndex];
@@ -679,7 +793,7 @@ namespace SST::Prototypes::JFM
 			std::unordered_map<CharacteristicId, JFMCharacteristicRecord> records;
 			for (const PlotCurveGroup &group : area.groups)
 			{
-				for (CharacteristicId id : group.characteristicIds)
+				for (CharacteristicId id : group.members)
 				{
 					if (records.contains(id))
 						continue;
@@ -689,30 +803,49 @@ namespace SST::Prototypes::JFM
 			}
 			for (PlotCurveGroup &group : area.groups)
 			{
-				group.characteristicIds.erase(
+				group.members.erase(
 					std::remove_if(
-						group.characteristicIds.begin(),
-						group.characteristicIds.end(),
+						group.members.begin(),
+						group.members.end(),
 						[&records](CharacteristicId id) {
 							return !records.contains(id);
 						}),
-					group.characteristicIds.end());
-				group.hiddenCharacteristicIds.erase(
+					group.members.end());
+				group.hidden.erase(
 					std::remove_if(
-						group.hiddenCharacteristicIds.begin(),
-						group.hiddenCharacteristicIds.end(),
-						[&group](CharacteristicId id) { return !containsId(group.characteristicIds, id); }),
-					group.hiddenCharacteristicIds.end());
+						group.hidden.begin(),
+						group.hidden.end(),
+						[&group](CharacteristicId id) { return !containsId(group.members, id); }),
+					group.hidden.end());
 			}
 			area.groups.erase(
 				std::remove_if(area.groups.begin(), area.groups.end(), [](const PlotCurveGroup &group) {
-					return group.characteristicIds.empty() && group.groupingId.empty();
+					return group.members.empty() && group.groupingId.empty();
 				}),
 				area.groups.end());
 
 			area.hoveredCharacteristicId = InvalidCharacteristicId;
 			const auto areaSelection = m_Store->CaptureProjectState(area.project);
 			const CharacteristicId areaActiveId = areaSelection ? areaSelection->selectedCharacteristicId : InvalidCharacteristicId;
+			RenderCurvesWindow(area, records, areaActiveId);
+			// Legend labels come from the plotted curves' conditions; what they all share goes to the plot header.
+			// ponytail: rebuilt every frame (a few short strings per curve); cache by project revision past ~1000 curves.
+			std::vector<JFMCurveConditions> conditions;
+			std::vector<std::pair<const PlotCurveGroup *, CharacteristicId>> plotted;
+			for (const PlotCurveGroup &group : area.groups)
+				for (CharacteristicId id : group.members)
+				{
+					const auto record = records.find(id);
+					if (!group.visible || (area.showOnlyActive && id != areaActiveId) || containsId(group.hidden, id) ||
+						record == records.end() || !record->second.data || std::min(record->second.data->voltage.size(), selectYValues(*record->second.data).size()) == 0)
+						continue;
+					conditions.push_back(JFMConditionsOf(record->second.info, group.title));
+					plotted.emplace_back(&group, id);
+				}
+			auto labelled = LabelJFMCurves(conditions);
+			std::map<std::pair<const PlotCurveGroup *, CharacteristicId>, std::string> curveLabels;   // plotted curves only
+			for (std::size_t n = 0; n < plotted.size(); ++n)
+				curveLabels[plotted[n]] = std::move(labelled.labels[n]);
 			bool plotVisible = true;
 			const auto *viewport = ImGui::GetMainViewport();
 			const float top = viewport->WorkPos.y + ImGui::GetFrameHeightWithSpacing();
@@ -725,71 +858,107 @@ namespace SST::Prototypes::JFM
 
 			ImGui::PushID(static_cast<int>(area.id));
             if(ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) SetJFMActiveRawPlot(area.document,area.project);
-            const auto requested = RenderPlotCreationActions();
-            if (requested != PlotCreationAction::None) creation = requested;
+            if(ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))focusedArea=area.id;
+            // plview2: tool chrome per level (None / Unhide / All); hiding a tool never changes data, selection, axes or export.
+            const auto shown=[&](std::string_view tool){return PlotToolVisible(area.toolLevel,unhideTools,tool);};
+            bool lineStarted=false;
+            const auto sameLine=[&]{if(lineStarted)ImGui::SameLine();lineStarted=true;};
+            if(shown("create")) {
+                sameLine();const auto requested = RenderPlotCreationActions();
+                if (requested != PlotCreationAction::None) creation = requested;
+            }
 			if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
 				(void)HandleUndoShortcuts();
-			if (ImGui::Button("Rename figure..."))
-			{
-				area.renaming = true;
-				std::snprintf(area.renameBuffer.data(), area.renameBuffer.size(), "%s", area.title.c_str());
-			}
-			ImGui::SameLine();
-			if (area.renaming)
-			{
-				ImGui::SetNextItemWidth(260.0f);
-				const bool accepted = ImGui::InputText("##plot_rename", area.renameBuffer.data(), area.renameBuffer.size(), ImGuiInputTextFlags_EnterReturnsTrue);
-				ImGui::SameLine();
-				if (accepted || ImGui::Button("OK"))
-				{
-					if (area.renameBuffer[0] != '\0')
-						area.title = area.renameBuffer.data();
-					area.renaming = false;
-				}
-			}
-
-            if (ImGui::Button("Add selection") && area.project==m_Store->GetActiveProjectHandle())
-                AppendGroups(area,{{"selection","Selection",m_Store->GetSelectedCharacteristicIds(),{}, {}}});
-			ImGui::SameLine();
-			if (ImGui::Button("Clear"))
-			{
-				std::vector<PlotArea> before = m_PlotAreas;
-				area.groups.clear();
-				PushPlotUndo(std::move(before), "Clear raw plot");
-			}
-			ImGui::SameLine();
-			if (m_PlotAreas.size() > 1 && ImGui::Button("Close Plot"))
-			{
-				ImGui::PopID();
-				plotVisible = false;
-				return;
-			}
-
-			int scale = static_cast<int>(area.scale);
-			ImGui::SameLine();
-			ImGui::TextUnformatted("Linear");ImGui::SameLine();
-			ImGui::RadioButton("##linear", &scale, static_cast<int>(PlotScale::Linear));
-			ImGui::SameLine();
-			ImGui::TextUnformatted("Semi-log");ImGui::SameLine();
-			ImGui::RadioButton("##semi-log", &scale, static_cast<int>(PlotScale::SemiLog));
-			area.scale = static_cast<PlotScale>(scale);
-            if(ImGui::BeginTable("##plot-options",5,ImGuiTableFlags_SizingStretchSame)) {
+            lineStarted=false;
+            if(shown("figure")) {
+                sameLine();
+                if (ImGui::Button("Rename figure..."))
+                {
+                    area.renaming = true;
+                    std::snprintf(area.renameBuffer.data(), area.renameBuffer.size(), "%s", area.title.c_str());
+                }
+                if (area.renaming)
+                {
+                    ImGui::SameLine();ImGui::SetNextItemWidth(260.0f);
+                    const bool accepted = ImGui::InputText("##plot_rename", area.renameBuffer.data(), area.renameBuffer.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+                    ImGui::SameLine();
+                    if (accepted || ImGui::Button("OK"))
+                    {
+                        if (area.renameBuffer[0] != '\0')
+                            area.title = area.renameBuffer.data();
+                        area.renaming = false;
+                    }
+                }
+            }
+            if(shown("selection")) {
+                sameLine();
+                if (ImGui::Button("Use Selection") && area.project==m_Store->GetActiveProjectHandle())
+                    AppendGroups(area,{{"selection","Selection",m_Store->GetSelectedCharacteristicIds(),{}, {}}});
+                ImGui::SameLine();
+                if (ImGui::Button("Clear"))
+                {
+                    std::vector<PlotArea> before = m_PlotAreas;
+                    area.groups.clear();
+                    PushPlotUndo(std::move(before), "Clear raw plot");
+                }
+            }
+            if (shown("figure") && m_PlotAreas.size() > 1)
+            {
+                sameLine();
+                if (ImGui::Button("Close Plot"))
+                {
+                    ImGui::PopID();
+                    plotVisible = false;
+                    return;
+                }
+            }
+            if(shown("scale")) {
+                int scale = static_cast<int>(area.scale);
+                sameLine();
+                ImGui::TextUnformatted("Linear");ImGui::SameLine();
+                ImGui::RadioButton("##linear", &scale, static_cast<int>(PlotScale::Linear));
+                ImGui::SameLine();
+                ImGui::TextUnformatted("Semi-log");ImGui::SameLine();
+                ImGui::RadioButton("##semi-log", &scale, static_cast<int>(PlotScale::SemiLog));
+                area.scale = static_cast<PlotScale>(scale);
+                if (!labelled.header.empty())
+                {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%s", labelled.header.c_str());
+                }
+            }
+            if(shown("tools")) {
+                sameLine();
+                if(ImGui::Button("Tools..."))ImGui::OpenPopup("Plot tools");
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("Choose the tools shown at the Unhide level (Ctrl+H / Ctrl+Alt+H step the level)");
+            }
+            if(ImGui::BeginPopup("Plot tools")) {
+                auto edited=unhideTools;
+                if(RenderPlotToolLevelEditor(rawPlotTools,area.toolLevel,edited) && m_Settings)m_Settings->SetRawPlotUnhideTools(std::move(edited));
+                ImGui::EndPopup();
+            }
+            const int optionColumns=(shown("auto_fit")?2:0)+(shown("curves")?3:0)+(shown("legend")?1:0);
+            if(optionColumns>0 && ImGui::BeginTable("##plot-options",optionColumns,ImGuiTableFlags_SizingStretchSame)) {
                 const float labelWidth=sst::ui::widgets::LabelColumnWidth();sst::ui::widgets::LabelColumnWidth()=125;
-                ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Auto fit", &area.autoFit);
-                ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Show only active",&area.showOnlyActive);
-                ImGui::TableNextColumn();sst::ui::widgets::Float("Scroll out", &area.fitPadding, .01f, 0.0f, 0.5f, "%.2f");
-                ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Figure legend", &area.showLegend);
-                ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Curves / Legend", &area.document->view.curvesColumn);
+                if(shown("auto_fit")) {ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Auto fit", &area.autoFit);}
+                if(shown("curves")) {ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Show only active",&area.showOnlyActive);}
+                if(shown("auto_fit")) {ImGui::TableNextColumn();sst::ui::widgets::Float("Scroll out", &area.fitPadding, .01f, 0.0f, 0.5f, "%.2f");}
+                if(shown("legend")) {ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Figure legend", &area.showLegend);}
+                if(shown("curves")) {
+                    ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Curves window", &area.curvesWindowVisible);
+                    ImGui::TableNextColumn();sst::ui::widgets::Checkbox("Curves / Legend", &area.document->view.curvesColumn);
+                }
                 sst::ui::widgets::LabelColumnWidth()=labelWidth;
                 ImGui::EndTable();
             }
 
 
-			if (area.showOnlyActive && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive())
+			// Up/Down step the active curve through the shown curves in family order (owner 12-10: with or without Show only active).
+			if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive())
 			{
-				if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false))
+				if (ImGui::IsKeyPressed(ImGuiKey_DownArrow))
 					SelectAdjacentCurveInWorkspace(area, areaActiveId, 1);
-				else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false))
+				else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow))
 					SelectAdjacentCurveInWorkspace(area, areaActiveId, -1);
 			}
 
@@ -797,20 +966,24 @@ namespace SST::Prototypes::JFM
 			const std::string plotId = "##jfm_raw_plot_" + std::to_string(area.id);
 
 			const ImPlotFlags plotFlags = area.showLegend ? ImPlotFlags_None : ImPlotFlags_NoLegend;
-			JFMPlotExportControls(*area.document);
+			if (shown("export")) JFMPlotExportControls(*area.document);
             sst::ui::plot::PlotSpec figureSpec;
             figureSpec.x.label="Voltage";figureSpec.x.unit="V";figureSpec.y.label="Current";figureSpec.y.unit="A";
             if(!records.empty()) {
                 const auto units=plotUnits(records.begin()->second);figureSpec.x.unit=units[0];figureSpec.y.unit=units[1];
                 if(units[2]=="current_density")figureSpec.y.label="Current density";
             }
+            // Semi-log draws |I| (11-18 behaviour): an explicit JFM transform, named on the axis; stored results keep their sign.
+            if(area.scale==PlotScale::SemiLog)figureSpec.y.label="|"+figureSpec.y.label+"|";
             if(!area.document->editor.error.empty())ImGui::TextWrapped("%s",area.document->editor.error.c_str());
             figureSpec.y.scale = area.scale == PlotScale::SemiLog ? sst::ui::plot::AxisScale::Log10 : sst::ui::plot::AxisScale::Linear;
             figureSpec.legend = {area.showLegend, true, true}; figureSpec.padding=area.fitPadding;
             figureSpec.autoFit = area.autoFit ? sst::ui::plot::AutoFit::Always : sst::ui::plot::AutoFit::Manual;
             area.document->SetSpec(figureSpec);
 			const auto selectionBefore=area.document->editor.selected;
+            area.document->editor.sidebarCurves = [&] { RenderCurvesFamily(area, records, areaActiveId); }; // OWN1210-46 N sidebar Curves tab
             const bool plotFont = BeginPlotDocumentFrame(*area.document);
+            area.document->editor.sidebarCurves = nullptr;
 			if (plotFont && ImPlot::BeginPlot(plotId.c_str(), area.document->preview.size, plotFlags))
 			{
 				ImPlot::SetupAxes("Voltage (V)", "Current (A)");
@@ -820,51 +993,84 @@ namespace SST::Prototypes::JFM
 					ImPlot::SetupAxisScale(ImAxis_Y1, ImPlotScale_Log10);
 
 				const JFMUserSettings plotSettings = m_Settings != nullptr ? m_Settings->GetSnapshot() : JFMUserSettings{};
+				const bool semiLog = area.scale == PlotScale::SemiLog;
+				const auto magnitude = [semiLog](const double *y, std::size_t n, std::vector<double> &storage) -> const double * {
+					if (!semiLog)
+						return y;
+					storage.assign(y, y + n);
+					for (double &value : storage)
+						value = std::abs(value);
+					return storage.data();
+				};
+				std::vector<std::string> emphasized; // transient: hovered curve + its models, models of selected curves
 				for (const PlotCurveGroup &group : area.groups)
 				{
                     area.document->currentGroup=group.key;
-                    auto layerObject=area.document->project.object(area.document->layer);
-                    auto& rules=std::get<sst::plotlab::Layer>(layerObject.data).groupRules;
-                    if(auto rule=rules.find(group.key);rule!=rules.end() && rule->second.metadata &&
-                        std::any_of(group.characteristicIds.begin(),group.characteristicIds.end(),[&](auto id){return !records.at(id).info.temperatureK;})) {
-                        rule->second.metadata.reset();area.document->project.change("Missing temperature",{std::move(layerObject)}).apply(area.document->project);
-                    }
+                    // The curve family colours this group (rank gradient, overrides); layer group rules from older figures are
+                    // dropped once, keeping their look (setGroupRules bakes the resolved style).
+                    if(std::get<sst::plotlab::Layer>(area.document->project.object(area.document->layer).data).groupRules.contains(group.key))
+                        sst::plotlab::setGroupRules(area.document->project,area.document->layer,group.key,std::nullopt).apply(area.document->project);
 					if (!group.visible)
 						continue;
-					for (CharacteristicId id : group.characteristicIds)
+					const auto ordered = sst::plotlab::OrderedMembers(group, FamilyParameter(area, group));
+					for (CharacteristicId id : group.members)
 					{
-						if (area.showOnlyActive && id != areaActiveId)
-							continue;
-						if (containsId(group.hiddenCharacteristicIds, id))
+						const auto measurementLabel = curveLabels.find({&group, id});
+						if (measurementLabel == curveLabels.end())
 							continue;
 						const auto characteristic = records.find(id);
-						if (characteristic == records.end() || !characteristic->second.data)
-							continue;
 						const JFMCharacteristicData &data = *characteristic->second.data;
                         const auto add=[&](const sst::ui::plot::SeriesEntryView& source,
                             const std::optional<std::map<std::string,sst::plotlab::SeriesMetadata>>& metadata=std::nullopt) {
                             const auto plot=AddPlotDocumentSeries(*area.document,source,area.scale==PlotScale::SemiLog,metadata);
                             if(plot)area.sourceCharacteristics[plot]=id;
+                            return plot;
                         };
 						const std::vector<double> &x = data.voltage;
 						const std::vector<double> &rawY = selectYValues(data);
 						const std::size_t count = std::min(x.size(), rawY.size());
-						if (count == 0)
-							continue;
-						const auto color = group.colors.find(id);
-						const std::array<float, 4> fallbackColor = toArray(colorFor(characteristic->second.info));
-						const bool hasMetadataColor = characteristic->second.info.plotColor.has_value();
-						const ImPlotSpec spec(ImPlotProp_LineColor, toVec4(hasMetadataColor || color == group.colors.end() ? fallbackColor : color->second));
-						ImPlotSpec rawSpec = spec;
-						if (area.hoveredCharacteristicId == id)
-							rawSpec.LineWeight = plotSettings.hoveredCurveLineWeight;
-						const std::string curveLabel = group.title + " / " + shortName(characteristic->second.info)
-							+ "###curve_" + group.key + "_" + std::to_string(id);
+						// Curve-family colour: figure override > colour stored on the measurement > rank gradient (hidden curves keep their slot).
+						const ImPlotSpec rawSpec(ImPlotProp_LineColor, toVec4(sst::plotlab::MemberColour(group, ordered, id, characteristic->second.info.plotColor)));
+						const std::string curveLabel = JFMCurveSeriesId(JFMCurveRole::Raw, measurementLabel->second, group.key, id);
                         area.document->currentGroup=group.key;
                         std::map<std::string,sst::plotlab::SeriesMetadata> metadata;
                         if(characteristic->second.info.temperatureK)metadata["T_K"]={*characteristic->second.info.temperatureK,"K"};
-                        add({curveLabel.c_str(), {x.data(), rawY.data(), static_cast<std::size_t>(count)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(rawSpec)},metadata);
+                        const auto rawStyle=sst::ui::plot::FromImPlotStyle(rawSpec);
+                        std::vector<double> rawMagnitude;
+                        const auto rawPlot=add({curveLabel.c_str(), {x.data(), magnitude(rawY.data(),count,rawMagnitude), static_cast<std::size_t>(count)}, sst::ui::plot::SeriesKind::Line, rawStyle},metadata);
+                        if(rawPlot && area.hoveredCharacteristicId==id)emphasized.push_back(std::to_string(rawPlot));
                         area.document->currentGroup=group.key+":model";
+                        // Model curves wear the colour the measurement is drawn in (T map, group palette or user override),
+                        // differ by line style, and thicken while their measurement is selected.
+                        auto measuredColor=rawPlot?sst::plotlab::resolveGroupStyle(area.document->project,rawPlot).color:rawStyle.color;
+                        if(measuredColor[3]<0)measuredColor=rawStyle.color;
+                        // Emphasis is transient (editor.emphasized): it never writes the stored style, so no revision or Undo.
+                        const bool highlighted=area.hoveredCharacteristicId==id || (areaSelection && containsId(areaSelection->selectedCharacteristicIds,id));
+                        const auto addModel=[&](JFMCurveRole role,const std::vector<double>& modelX,const std::vector<double>& modelY,float weight,const std::array<float,4>& legacyColor) {
+                            const std::size_t points=std::min(modelX.size(),modelY.size());
+                            if(points==0)return;
+                            ImPlotSpec lineSpec;lineSpec.LineWeight=weight;
+                            auto style=sst::ui::plot::FromImPlotStyle(lineSpec);style.color=measuredColor;style.lineStyle=JFMCurveLineStyle(role);
+                            std::vector<double> modelMagnitude;
+                            if(const auto plot=add({JFMCurveSeriesId(role,measurementLabel->second,group.key,id),{modelX.data(),magnitude(modelY.data(),points,modelMagnitude),points},sst::ui::plot::SeriesKind::Line,style})) {
+                                LinkJFMModelStyle(area.document->project,plot,style,legacyColor);
+                                if(highlighted)emphasized.push_back(std::to_string(plot));
+                            }
+                        };
+                        const auto [runtime,reference]=m_Store->GetRuntimePreview(area.project);
+                        const auto runtimeStart=std::chrono::steady_clock::now();
+                        const auto overlay=[&](const Ref<const JFMModelPreview>& curve,bool live) {
+                            if(!curve||curve->characteristic!=id)return;
+                            const auto label=(live?"Model preview r":"Previous model r")+std::to_string(curve->revision->model.revision)+
+                                (curve->runId.empty()?"":" / "+curve->runId)+"###runtime_"+(live?std::string("live_"):std::string("reference_"))+group.key+"_"+std::to_string(id);
+                            ImPlotSpec style;style.LineColor=live?ImVec4(.15f,.65f,.7f,1):ImVec4(.85f,.55f,.15f,1);
+                            style.LineWeight=2;
+                            const std::size_t points=std::min(curve->voltage.size(),curve->current.size());std::vector<double> overlayMagnitude;
+                            const auto plot=add({label.c_str(),{curve->voltage.data(),magnitude(curve->current.data(),points,overlayMagnitude),points},sst::ui::plot::SeriesKind::Line,sst::ui::plot::FromImPlotStyle(style)});
+                            if(plot && area.hoveredCharacteristicId==id)emphasized.push_back(std::to_string(plot));
+                        };
+                        overlay(reference,false);overlay(runtime,true);
+                        if(runtime||reference)m_RuntimePreviewFrameMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-runtimeStart).count();
 						const auto fitCurve = m_Store->GetFitCurve({area.project, id});
 						if (plotSettings.showFitCurves && fitCurve)
 						{
@@ -878,16 +1084,7 @@ namespace SST::Prototypes::JFM
 								fitX = &fitRangeX;
 								fitY = &fitRangeY;
 							}
-							const std::size_t fitCount = std::min(fitX->size(), fitY->size());
-							if (fitCount > 0)
-							{
-								ImPlotSpec fitSpec;
-								fitSpec.LineColor = toVec4(plotSettings.fitCurveColor);
-								fitSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.fitCurveLineWeight;
-								fitSpec.Flags = ImPlotItemFlags_NoLegend;
-								const std::string fitLabel = "##jfm_raw_fit_" + group.key + "_" + std::to_string(id);
-								add({fitLabel.c_str(), {fitX->data(), fitY->data(), static_cast<std::size_t>(fitCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(fitSpec)});
-							}
+							addModel(JFMCurveRole::Fit, *fitX, *fitY, plotSettings.fitCurveLineWeight, plotSettings.fitCurveColor);
 						}
 						if (plotSettings.showTunedCurves && characteristic->second.info.temperatureK && (characteristic->second.info.fit || characteristic->second.info.prefit))
 						{
@@ -911,16 +1108,7 @@ namespace SST::Prototypes::JFM
 									tunedY = std::move(rangeY);
 								}
 							}
-							const std::size_t tunedCount = std::min(tunedX.size(), tunedY.size());
-							if (tunedCount > 0)
-							{
-								ImPlotSpec tunedSpec;
-								tunedSpec.LineColor = toVec4(plotSettings.tunedCurveColor);
-								tunedSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.tunedCurveLineWeight;
-								tunedSpec.Flags = ImPlotItemFlags_NoLegend;
-								const std::string tunedLabel = "##jfm_raw_tuned_" + group.key + "_" + std::to_string(id);
-								add({tunedLabel.c_str(), {tunedX.data(), tunedY.data(), static_cast<std::size_t>(tunedCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(tunedSpec)});
-							}
+							addModel(JFMCurveRole::Tuned, tunedX, tunedY, plotSettings.tunedCurveLineWeight, plotSettings.tunedCurveColor);
 						}
                         // Keep the thinner prefit visible when fit and prefit coincide.
 						const auto curve = m_Store->GetPrefitCurve({area.project, id});
@@ -939,44 +1127,15 @@ namespace SST::Prototypes::JFM
 								prefitX = &fitRangeX;
 								prefitY = &fitRangeY;
 							}
-							const std::size_t curveCount = std::min(prefitX->size(), prefitY->size());
-							if (curveCount > 0)
-							{
-								ImPlotSpec prefitSpec;
-								prefitSpec.LineColor = toVec4(plotSettings.prefitCurveColor);
-								prefitSpec.LineWeight = area.hoveredCharacteristicId == id ? plotSettings.hoveredCurveLineWeight : plotSettings.prefitCurveLineWeight;
-								prefitSpec.Flags = ImPlotItemFlags_NoLegend;
-								const std::string prefitLabel = "##jfm_raw_prefit_" + group.key + "_" + std::to_string(id);
-								add({prefitLabel.c_str(), {prefitX->data(), prefitY->data(), static_cast<std::size_t>(curveCount)}, sst::ui::plot::SeriesKind::Line, sst::ui::plot::FromImPlotStyle(prefitSpec)});
-							}
+							addModel(JFMCurveRole::Prefit, *prefitX, *prefitY, plotSettings.prefitCurveLineWeight, plotSettings.prefitCurveColor);
 						}
 					}
 				}
 				SetupPlotDocumentAxes(*area.document, true);
-                for(const auto& group:area.groups) {
-                    const auto object=area.document->project.object(area.document->layer);
-                    if(!std::get<sst::plotlab::Layer>(object.data).groupRules.contains(group.key)) {
-                        sst::plotlab::GroupRules rules;rules.index=sst::plotlab::GroupIndex::Position;
-                        const auto members=area.document->project.children(area.document->layer);
-                        if(std::all_of(group.characteristicIds.begin(),group.characteristicIds.end(),[&](auto id){return records.at(id).info.temperatureK.has_value();}) &&
-                            std::all_of(members.begin(),members.end(),[&](auto id){const auto& source=std::get<sst::plotlab::Plot>(area.document->project.object(id).data);return source.group!=group.key || source.metadata.contains("T_K");}))
-                            rules.metadata=sst::plotlab::GroupMetadataColor{"T_K","K"};
-                        sst::plotlab::setGroupRules(area.document->project,area.document->layer,group.key,rules).apply(area.document->project);
-                        std::vector<sst::plotlab::Object> migrated;
-                        for(const auto plot:members)if(area.sourceCharacteristics.contains(plot)) {
-                            auto object=area.document->project.object(plot);auto& source=std::get<sst::plotlab::Plot>(object.data);
-                            if(source.group!=group.key)continue;
-                            const auto characteristic=area.sourceCharacteristics.at(plot);
-                            auto color=records.at(characteristic).info.plotColor;
-                            if(!color)if(const auto legacy=group.colors.find(characteristic);legacy!=group.colors.end())color=legacy->second;
-                            if(color) {source.groupOverrides.color=color;migrated.push_back(std::move(object));}
-                        }
-                        if(!migrated.empty())area.document->project.change("Migrate saved curve colours",std::move(migrated)).apply(area.document->project);
-                    }
-                }
 				const bool rangeCursor = RenderRangeDragLines(area, records);
+				area.document->editor.emphasized = std::move(emphasized);
 				EndPlotDocument(*area.document, figureSpec, plotId.c_str());
-                if (area.document->autoFitInterrupted) area.autoFit = false;
+				// Auto fit stays on after a manual zoom/pan until the user turns it off (11-18 behaviour, owner 12-10).
 				if (rangeCursor)
 					ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
 			}
@@ -1018,6 +1177,11 @@ namespace SST::Prototypes::JFM
 				++areaIndex;
 		}
         m_Windows.EndFrame();
+        // Ctrl+H targets the plot focused this frame; never while typing or in a popup (KeymapResolver context).
+        m_FocusedAreaId=focusedArea;
+        const bool focusContext=focusedArea && !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel);
+        if(auto contexts=m_ContextManager.lock(); contexts && (focusContext || m_FocusContextActive))contexts->SetActive(JFMRawPlotFocusedContext,focusContext);
+        m_FocusContextActive=focusContext;
         switch (creation) {
         case PlotCreationAction::Empty: m_PlotAreas.emplace_back(CreatePlotArea()); break;
         case PlotCreationAction::Selection: PlotIds(m_Store->GetSelectedCharacteristicIds(), {}, m_Store->GetActiveProjectHandle()); break;

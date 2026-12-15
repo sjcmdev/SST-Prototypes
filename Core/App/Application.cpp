@@ -228,6 +228,11 @@ namespace SST
 		auto coreLayer=m_LayerStack.FindLayerAs<CoreLayer>(LayerId::Core).lock();
 		return coreLayer?coreLayer->GetKeySequenceHint():"";
 	}
+	bool Application::HandleKeyChord(const KeyChord &chord,bool textInput)
+	{
+		auto coreLayer=m_LayerStack.FindLayerAs<CoreLayer>(LayerId::Core).lock();
+		return coreLayer && coreLayer->HandleKeyChord(chord,false,textInput);
+	}
 
 
 	WeakRef<ContextManager> Application::GetContextManagerHandle() const

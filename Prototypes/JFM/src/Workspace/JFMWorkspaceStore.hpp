@@ -14,6 +14,7 @@
 
 namespace SST::Prototypes::JFM
 {
+    struct JFMModelPreview;
 	struct JFMProjectDocumentInfo
 	{
 		ProjectHandle handle = InvalidProjectHandle;
@@ -62,6 +63,12 @@ namespace SST::Prototypes::JFM
 		[[nodiscard]] bool IsImportRunning(ProjectHandle handle) const;
 		[[nodiscard]] bool IsDirty(ProjectHandle handle) const;
 		[[nodiscard]] std::uint64_t GetProjectRevision(ProjectHandle handle) const;
+        std::optional<JFMModelDraft> GetModelDraft(ProjectHandle) const;
+        bool SetModelDraft(ProjectHandle, std::optional<JFMModelDraft>);
+        bool PublishModelIR(ProjectHandle, const JFMRuntimeModel&, const std::optional<std::string>& formulaText = {});
+        bool AppendRuntimeRun(ProjectHandle, const JFMRuntimeModel&, JFMRuntimeRun);
+        void SetRuntimePreview(ProjectHandle, Ref<const JFMModelPreview>, Ref<const JFMModelPreview>);
+        std::pair<Ref<const JFMModelPreview>,Ref<const JFMModelPreview>> GetRuntimePreview(ProjectHandle) const;
 		[[nodiscard]] std::optional<JFMProjectStateSnapshot> CaptureProjectState(ProjectHandle handle) const;
 		[[nodiscard]] std::optional<JFMProjectBundleSnapshot> CaptureProjectBundle(ProjectHandle handle) const;
 		bool RestoreProjectState(ProjectHandle handle, JFMProjectStateSnapshot snapshot, bool activate = true);
@@ -205,6 +212,7 @@ namespace SST::Prototypes::JFM
 
 		struct ProjectDocument : DocumentState
 		{
+            Ref<const JFMModelPreview> runtimePreview, runtimeReference;
 			ProjectHandle handle = InvalidProjectHandle;
 			JFMProject project;
 			std::unordered_map<CharacteristicId, Ref<const JFMCharacteristicData>> characteristicData;

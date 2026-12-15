@@ -18,7 +18,7 @@ void WorkspacePanel::ReaderTools(pl::Id graph) {
         ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(reader.cursor==i?ImGuiCol_ButtonActive:ImGuiCol_Button));
         if(ImGui::Button(i?"B##cursor":"A##cursor",{32,0}))doc.ReaderMode(layer,true,i,reader.linkedX);
         ImGui::PopStyleColor();
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("Place cursor %s by clicking or dragging within 10 pixels of a visible, unmasked source point.",i?"B":"A");
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("Place cursor %s: click or drag anywhere in the plot; it snaps to the nearest visible, unmasked source point.",i?"B":"A");
     }
     ImGui::SameLine();ImGui::TextUnformatted("Linked X");ImGui::SameLine();ImGui::Checkbox("##linked-x",&reader.linkedX);
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Show both X cursors in open graphs with matching X units and axis transforms. Unknown units require the same source column. No interpolation.");

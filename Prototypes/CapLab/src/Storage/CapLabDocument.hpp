@@ -5,6 +5,7 @@
 #include <set>
 #include <nlohmann/json.hpp>
 #include "Storage/AnalysisData.hpp"
+#include "Storage/CapLabPanelDefaults.hpp"
 #include "Storage/ImportData.hpp"
 #include "IO/ImportHistoryJson.hpp"
 #include "IO/CircuitJson.hpp"
@@ -70,6 +71,7 @@ namespace SST::Prototypes::CapLab
         std::map<std::string,ImportProfile> importProfiles;
         std::map<pl::Id,WorksheetSource> sources;
         std::vector<RecordedImport> importHistory;
+        CapLabPanelDefaults panelDefaults;   // AS / IS / Walter panel values, saved per project
     };
     // These codecs are used only when reading/writing files or the Python schema.
     inline Json MeasurementHeaderFromJson(const Json &value) {
@@ -429,7 +431,7 @@ namespace SST::Prototypes::CapLab
                 if(a.model=="CircuitCore-AC-fit") {
                     require(a,{"score","initial_score","Z_floor_Ohm","weighting","stop_status","covariance","parameters","scale_Ohm","iterations","invalid_evaluations"});
                     if(!std::isfinite(a.score) || a.score<0 || !std::isfinite(a.initial_score) || a.initial_score<0 || !std::isfinite(a.Z_floor_Ohm) || a.Z_floor_Ohm<=0)throw std::runtime_error("Invalid IS fit score/floor");
-                    if((a.weighting!="modulus_floor" && a.weighting!="sigma_Ohm") || (a.stop_status!="score_tolerance" && a.stop_status!="max_iterations") || a.parameters.empty() || AnalysisValues(a.scale_Ohm).size()!=n || a.iterations<0 || a.invalid_evaluations<0)throw std::runtime_error("Invalid IS fit metadata");
+                    if((a.weighting!="modulus_floor" && a.weighting!="sigma_Ohm") || !std::set<std::string>{"score_tolerance","max_iterations","cost_tolerance","step_tolerance","stationary","damping_exhausted"}.contains(a.stop_status) || a.parameters.empty() || AnalysisValues(a.scale_Ohm).size()!=n || a.iterations<0 || a.invalid_evaluations<0)throw std::runtime_error("Invalid IS fit metadata");
                     for(double v:AnalysisValues(a.scale_Ohm))if(!std::isfinite(v) || v<=0)throw std::runtime_error("Invalid IS weighting scale");
                     (void)CircuitDocument(snapshot->second.initial->schematic);
                     if(snapshot->second.initial->id!=snapshot->second.circuit->id)throw std::runtime_error("Mismatched IS fit circuit");
@@ -573,16 +575,26 @@ namespace SST::Prototypes::CapLab
         if(!p.importHistory.empty()) {result["import_history"]=Json::array();for(const auto& r:p.importHistory)result["import_history"].push_back(ImportRecordJson(r));}
         WriteAnalysisInputs(p,result["analyses"]);
         if (result.contains("comparisons")) WriteAnalysisInputs(p,result["comparisons"]);
+        // Written only when changed from the built-in values, so projects that never used these panels stay byte-identical.
+        if (!(p.panelDefaults==CapLabPanelDefaults{})) result["panel_defaults"]=CapLabPanelDefaultsJson(p.panelDefaults);
         return result;
     }
     inline std::string Serialize(const Project &p) { return ProjectJson(p).dump(); }
+    // Projects before capvint1 stored the fitted CV intercept as V_b_V (no Vbi model): it becomes V_int_V; Vbi waits for a named model.
+    inline void UpgradeLegacyCV(AnalysisRecord& a) {
+        if(a.type!="CV" || a.contains("V_int_V") || !a.contains("V_b_V"))return;
+        a.V_int_V=a.V_b_V;a.V_int_standard_error_V=a.V_b_standard_error_V;a.V_b_V.reset();a.V_b_standard_error_V.reset();
+        a.present.erase("V_b_V");a.present.erase("V_b_standard_error_V");a.present.insert({"V_int_V","V_int_standard_error_V"});
+        a.diagnostics.emplace_back("Legacy CV: the stored V_b_V is the fitted intercept, now Vint; choose a Vbi model (lab setting) and re-run for Vbi");
+    }
     inline Project ProjectFromJson(const Json &j)
     {
         if (j.at("schema_version") != 1) throw std::runtime_error("Unsupported CapLab schema; file will not be overwritten.");
         Project p;
         p.extensions=ExtraFieldsFromJson(j,{"schema_version","id","name","engine","graph","samples","sweeps","measurements",
-            "historical","imports","analyses","defects","circuits","comparisons","import_profiles","import_history"});
+            "historical","imports","analyses","defects","circuits","comparisons","import_profiles","import_history","panel_defaults"});
         p.importProfiles=ReadImportProfiles(j.value("import_profiles",Json::object()).dump());
+        if (j.contains("panel_defaults")) p.panelDefaults=CapLabPanelDefaultsFromJson(j.at("panel_defaults"));
         for(const auto& r:j.value("import_history",Json::array()))p.importHistory.push_back(ImportRecordFromJson(r));
         auto engine=j.at("engine");
         for (auto &object:engine.at("objects")) if (object.contains("source")) {
@@ -637,6 +649,7 @@ namespace SST::Prototypes::CapLab
         for(const auto& c:j.value("circuits",Json::array()))p.circuits.push_back(CircuitRecordFromJson(c));
         auto comparisons = j.value("comparisons",Json::array());
         ReadAnalysisInputs(p,analyses);ReadRecordField(analyses,p.analyses); ReadAnalysisInputs(p,comparisons);ReadRecordField(comparisons,p.comparisons);
+        for(auto& a:p.analyses)UpgradeLegacyCV(a);
         Validate(p);
         return p;
     }

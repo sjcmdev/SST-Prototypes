@@ -12,6 +12,7 @@ namespace SST::Prototypes::CapLab {
 void CapLabPrototypePanel::RenderIS() {
     if (const auto gallery = std::getenv("SST_CAPLAB_GALLERY_SECTION"))
         ImGui::SetNextItemOpen(std::string_view(gallery) == "IS", ImGuiCond_Once);
+    if (isHeaderOpenForTesting) { ImGui::SetNextItemOpen(true, ImGuiCond_Always); isHeaderOpenForTesting = false; }
     if (!ImGui::CollapsingHeader("IS / CircuitCore schematic")) return;
     ImGui::PushID("IS");
     auto &p=state->Document().project;
@@ -21,20 +22,28 @@ void CapLabPrototypePanel::RenderIS() {
     }
     if (std::getenv("SST_CAPLAB_GALLERY_SECTION") && !selectedCircuit && !p.circuits.empty())
         selectedCircuit=p.circuits.front().id;
-    static char topology[512]="R0-p(R1,C1)", name[128]="Circuit";
-    static double confirmedTemperature=300, confirmedBias=0;
+    // Analysis values are saved in the project (panelDefaults.is); names and drafts are view state (panelView).
+    auto &isDefaults=p.panelDefaults.is;
+    auto &topology=isDefaults.topology;
+    auto &confirmedTemperature=isDefaults.confirmedTemperature, &confirmedBias=isDefaults.confirmedBias;
+    auto &name=panelView.circuitName;
+    auto &lastFitRows=panelView.lastFitRows;   // measurement rows inside the last fitted frequency window (reduced chi-squared)
     auto edit=[&](CircuitEdit value) {
         CommandContext context; context.Set("circuit_edit",std::move(value));
         (void)commands->Execute(CommandID{"caplab.circuit"},std::move(context));
     };
+    if (isAuto.pendingCircuit) {   // circuit chosen in the shortlist last frame
+        const auto old=p.circuits.size();
+        auto request=std::move(*isAuto.pendingCircuit); isAuto.pendingCircuit.reset();
+        try { edit(std::move(request)); } catch (const std::exception &e) { isAuto.shortlistError=e.what(); }
+        if (p.circuits.size()>old) { selectedCircuit=p.circuits.back().id; SelectObject("circuit",selectedCircuit); circuitRecalc=true; circuitAutoReady=false; circuitEditor.reset(); }
+    }
     try {
         ImGui::SeparatorText("Create circuit");
         sst::ui::widgets::Text("Circuit name", name, sizeof(name));
-        sst::ui::widgets::Text("Topology", topology, sizeof(topology));
+        sst::ui::widgets::Text("Topology", &topology);
         auto &sample=state->Document().selectedSample;
-        static std::uint64_t selectionProject = 0;
-        if (selectionProject != state->workspace.active) { selectionProject=state->workspace.active; }
-        static char sampleName[128]="Simulation";
+        auto &sampleName=panelView.sampleName;
         if (sample && std::none_of(p.samples.begin(),p.samples.end(),[&](const auto &s) {return s.id==sample;})) sample=0;
         if (sst::ui::widgets::BeginCombo("Circuit sample", sample ? SelectionLabel(p,sample).c_str() : "New sample")) {
             if (ImGui::Selectable("New sample",!sample)) sample=0;
@@ -79,9 +88,9 @@ void CapLabPrototypePanel::RenderIS() {
             // Commands replace the project; never retain JSON iterators across one.
             selected=std::find_if(p.circuits.begin(),p.circuits.end(),[&](const auto &c) {return c.id==selectedCircuit;});
             ImGui::Spacing(); ImGui::SeparatorText("Model-only simulation");
-            static double startHz=.1, stopHz=1e6, modelTemperature=300., modelBias=0.;
-            static int density=20, gridMode=0;
-            static std::string explicitHz="[1, 10, 100, 1000]";
+            auto &startHz=isDefaults.startHz, &stopHz=isDefaults.stopHz, &modelTemperature=isDefaults.modelTemperature, &modelBias=isDefaults.modelBias;
+            auto &density=isDefaults.density, &gridMode=isDefaults.gridMode;
+            auto &explicitHz=isDefaults.explicitHz;
             sst::ui::widgets::Combo("Frequency grid",&gridMode,"Log sweep\0Explicit list\0");
             if (gridMode==0) {
                 sst::ui::widgets::LogValue("Sweep start [Hz]",&startHz);
@@ -135,6 +144,7 @@ void CapLabPrototypePanel::RenderIS() {
                 }
                 if (ImGui::Button("Simulate IS")) {modelAutoReady=false; circuitAutoReady=true; circuitRecalc=false; state->analysisOptions=settings; (void)commands->Execute(CommandID{"caplab.analyze"});}
                 ImGui::EndDisabled();
+                RenderISAuto(m);
                 ImGui::Spacing(); ImGui::SeparatorText("Fit parameters and bounds");
                 if (fitCircuit!=selectedCircuit || ImGui::Button("Reset fit parameters from schematic")) {
                     fitCircuit=selectedCircuit; isParameters=Json::array();
@@ -164,16 +174,29 @@ void CapLabPrototypePanel::RenderIS() {
                     ImGui::Text("Bounds: %s .. %s",Engineering(lo,unit).c_str(),Engineering(hi,unit).c_str());
                     ImGui::PopID();
                 }
-                static double floor=1., fmin=0., fmax=1e12;
+                auto &floor=isDefaults.floor, &fmin=isDefaults.fmin, &fmax=isDefaults.fmax;
                 sst::ui::widgets::Double("Weighting floor [Ohm]", &floor, .01f, "%.6g");
                 sst::ui::widgets::LogValue("Fit minimum frequency [Hz]", &fmin);
                 sst::ui::widgets::LogValue("Fit maximum frequency [Hz]", &fmax);
-                ImGui::TextUnformatted("Weight = 1/max(|Z|, floor)^2; score is not statistical chi-squared.");
+                auto &fitMethod=isDefaults.fitMethod; auto &multistart=isDefaults.multistart; auto &useKkSigma=isDefaults.useKkSigma;
+                sst::ui::widgets::Combo("Optimizer", &fitMethod, "Nelder-Mead (SST-Math)\0Levenberg-Marquardt, DRT starts\0");
+                ImGui::BeginDisabled(fitMethod!=1);
+                sst::ui::widgets::SliderInt("Starts (user's + DRT, provisional 4)", &multistart, 1, 8);
+                ImGui::EndDisabled();
+                const bool kkUsable=isAuto.kk.status==LinKKStatus::Ok && isAuto.full.z.size()==isAuto.full.frequency_Hz.size() && !isAuto.full.z.empty();
+                ImGui::BeginDisabled(!kkUsable);
+                sst::ui::widgets::Checkbox("Weights from the Lin-KK noise estimate", &useKkSigma);
+                ImGui::EndDisabled();
+                if (useKkSigma && kkUsable) ImGui::Text("sigma = %.3g %% of |Z| (Lin-KK estimate): relative weights, covariance scaled by the residual variance", 100*isAuto.kk.sigmaRelative);
+                else ImGui::TextUnformatted("Weight = 1/max(|Z|, floor)^2; score is not statistical chi-squared.");
                 ImGui::BeginDisabled(state->activeJob!=0);
                 if (ImGui::Button("Fit IS draft")) {
                     circuitAutoReady=true; circuitRecalc=false; fitView={};
                     settings["fit"]=true; settings["parameters"]=isParameters; settings["Z_floor_Ohm"]=floor;
                     settings["frequency_min_Hz"]=fmin; settings["frequency_max_Hz"]=fmax;
+                    lastFitRows=0; for (double f : isAuto.full.frequency_Hz) if (f>=fmin && f<=fmax) ++lastFitRows;
+                    settings["fit_method"]=fitMethod==1 ? "lm" : "nelder_mead"; settings["multistart"]=fitMethod==1 ? multistart : 0;
+                    if (useKkSigma && kkUsable) { settings["sigma_Ohm"]=isAuto.kk.SigmaOhm(isAuto.full.z); settings["sigma_absolute"]=false; }   // KK residual level is an estimate, not known noise (isshort1)
                     state->analysisOptions=std::move(settings); (void)commands->Execute(CommandID{"caplab.analyze"});
                 }
                 ImGui::EndDisabled();
@@ -185,6 +208,13 @@ void CapLabPrototypePanel::RenderIS() {
             const auto &a=draft.analyses.back();
             if (a.contains("score")) {
                 ImGui::Text("Draft score %.9g -> %.9g / %s",a.initial_score,a.score,a.stop_status.c_str());
+                ImGui::Text("Optimizer: %s, %d iteration(s), weighting: %s",a.optimizer.c_str(),a.iterations,a.weighting.c_str());
+                if (a.weighting=="sigma_Ohm") {
+                    const std::size_t rows=lastFitRows;
+                    int free=0; for (const auto &v : a.parameters) if (v.free) ++free;
+                    const double dof=2.*double(rows)-free;
+                    if (dof>0) ImGui::Text("chi-squared = %.4g, reduced chi-squared = %.3f (%g degrees of freedom)",a.score,a.score/dof,dof);
+                }
                 ImGui::TextWrapped("Uncertainty: %s",(a.contains("covariance_status")?a.covariance_status:std::string("unavailable in saved fit")).c_str());
                 const auto fittedCircuit=CircuitDocument(draft.analysisCircuits.at(a.id).circuit->schematic);
                 for (const auto &v : a.parameters) {

@@ -488,6 +488,19 @@ TEST(JFMX_CMP_C2, ReopenDiscoversCommittedRunsMissingFromSavedProjectIndex) {
     auto samples=ReadJFMCampaignSamples(*project.analysisRuns[0]);ASSERT_TRUE(samples);EXPECT_EQ((*samples)->samples.size(),23);
     auto alien=project;alien.id+="alien";alien.analysisRuns.clear();ASSERT_TRUE(RecoverJFMCampaignHistory(alien,h.root));EXPECT_TRUE(alien.analysisRuns.empty());
 }
+TEST(JFMX_CMP_C2, MixedLegacyAndClassifiedChunksKeepDrawsWithoutInventingIntervals) {
+    Harness h;auto d=Definition();d.seeds={42};d.chunkSize=7;d.sampleCounts={23};auto plan=h.Create(d);ASSERT_TRUE(plan);
+    const auto ids=h.Submit(*plan);ASSERT_TRUE(h.Wait(ids[0]));auto run=*h.store->FindAnalysisRun(h.project,ids[0]);run.result.reset();
+    auto before=ReadJFMCampaignSamples(run);ASSERT_TRUE(before);ASSERT_EQ(run.chunks.size(),4);
+    auto first=ReadJFMCampaignChunk(run.chunks.front());ASSERT_TRUE(first);first->determinability.clear();
+    ASSERT_TRUE(SaveJFMMonteCarloHdf5(run.chunks.front().artifact,*first));
+    run.chunks.front().contentHash=JFMCampaignArtifactHash(run.chunks.front().artifact);run.chunk=run.chunks.front();
+    auto combined=ReadJFMCampaignSamples(run);ASSERT_TRUE(combined)<<combined.Error().technicalDetails;
+    SameSamples(**before,**combined);EXPECT_EQ((*combined)->samples.size(),23);
+    ASSERT_EQ((*combined)->determinability.size(),(*combined)->parameterNames.size());
+    for(const auto& p:(*combined)->determinability)EXPECT_EQ(p.classification,JFMParameterClass::FitUnreliable);
+    for(const auto& q:(*combined)->uncertainty){EXPECT_FALSE(q.interval68);EXPECT_FALSE(q.interval95);}
+}
 TEST(JFMX_CMP_C2, MultiChunkProjectAndPortableBundleKeepExactSamples) {
     Harness h;auto d=Definition();d.seeds={42};d.chunkSize=7;d.sampleCounts={23};auto c=h.Create(d);ASSERT_TRUE(c);
     auto ids=h.Submit(*c);ASSERT_TRUE(h.Wait(ids[0]));auto run=h.store->FindAnalysisRun(h.project,ids[0]);

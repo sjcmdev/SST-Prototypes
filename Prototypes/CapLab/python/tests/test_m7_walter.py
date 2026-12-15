@@ -261,7 +261,7 @@ def test_selected_cv_fit_supplies_parameters_default_width_source_and_material()
     p=project_from_preview(preview)
     am=json.loads(kernel.measurement(json.dumps(p),p['measurements'][0]['id']))
     cvm=json.loads(kernel.measurement(json.dumps(p),p['measurements'][1]['id']))
-    a=analyze(cvm,cv_options()); a.pop('plots'); a.update(id=99991,graphs=[])
+    a=analyze(cvm,cv_options(vbi_model='none')); a.pop('plots'); a.update(id=99991,graphs=[])
     p['analyses']=[a]
     o=options(); o.update(measurement_id=am['id'],cv_fit_id=a['id'],xd_source='CV')
     del o['V_b_V']; del o['E_F_eV']

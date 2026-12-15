@@ -196,6 +196,36 @@ pl::UserAnalysisModel LoadUserAnalysisModel(Document& doc,const std::filesystem:
         recipe.settings.operation=pl::ScientificOperation::UserFit;recipe.settings.userModelId=model.id;recipe.settings.modelVersion=model.version;recipe.settings.parameters=std::move(parameters);return model;
     }catch(const nb::python_error& e){throw std::runtime_error(e.what());}
 }
+// Batch Processing edge: typed BatchTemplate in, summary rows out; same command/job/publication as the dialog.
+pl::BatchTemplate BatchTemplateFrom(const nb::dict& d) {
+    Keys(d,{"name","import","x","y","sigma","metadata","analysis","files"});
+    pl::BatchTemplate t;t.name=Field<std::string>(d,"name","Batch");t.x=nb::cast<std::string>(d["x"]);t.y=nb::cast<std::string>(d["y"]);t.sigma=Field<std::string>(d,"sigma","");
+    if(d.contains("import"))t.import=ImportRecipeFrom(nb::cast<nb::dict>(d["import"]));
+    if(d.contains("metadata"))t.metadata=nb::cast<std::vector<std::string>>(d["metadata"]);
+    if(d.contains("analysis")){nb::dict recipe;recipe["worksheet_id"]=0;recipe["x_column_id"]=0;recipe["y_column_id"]=0;recipe["settings"]=d["analysis"];t.analysis=Recipe(recipe).settings;}
+    return t;
+}
+nb::object BatchStatusObject(const BatchAnalysisStatus& s) {
+    nb::dict out;out["stage"]=batchStageNames[static_cast<unsigned>(s.stage)];out["message"]=s.message;out["workbook_id"]=s.workbook;
+    out["analysed"]=s.analysed;out["reused"]=s.reused;out["failed"]=s.failed;nb::list rows;
+    if(s.summary)for(const auto& r:s.summary->rows) {
+        nb::dict row,parameters,errors,metadata;row["path"]=r.path;row["status"]=pl::batchStatusNames[static_cast<unsigned>(r.status)];row["message"]=r.message;
+        for(std::size_t j=0;j<r.parameterDefinitions.size() && j<r.parameters.size();++j){parameters[r.parameterDefinitions[j].name.c_str()]=Number(r.parameters[j]);errors[r.parameterDefinitions[j].name.c_str()]=j<r.standardErrors.size()?Number(r.standardErrors[j]):nb::none();}
+        for(const auto& m:r.metadata)metadata[m.name.c_str()]=m.value?std::visit([](const auto& v){return nb::cast(v);},*m.value):nb::none();
+        row["parameters"]=parameters;row["standard_errors"]=errors;row["metadata"]=metadata;row["r_squared"]=Number(r.rSquared);row["points"]=r.points;rows.append(row);
+    }
+    out["rows"]=rows;return out;
+}
+nb::object TemplateStatusObject(const SnapshotJobStatus& s) {
+    nb::dict out;out["stage"]=snapshotStageNames[static_cast<unsigned>(s.stage)];out["message"]=s.message;nb::list files;
+    for(const auto& r:s.files) {
+        nb::dict row;nb::list steps;row["path"]=r.path;row["status"]=pl::replayStatusNames[static_cast<unsigned>(r.status)];row["message"]=r.message;
+        row["workbook_id"]=r.workbook;row["sheet_ids"]=r.sheets;row["report_ids"]=r.reports;row["graph_ids"]=r.graphs;
+        for(const auto& step:r.preflight.steps){nb::dict item;item["step"]=step.step;item["expected"]=step.expected;item["actual"]=step.actual;item["blocked"]=step.blocked;steps.append(item);}
+        row["preflight"]=steps;files.append(row);
+    }
+    out["files"]=files;return out;
+}
 void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
     nb::class_<pl::SnapshotSeries>(module,"BatchPreviewSeries")
         .def_ro("plot_id",&pl::SnapshotSeries::plot).def_ro("label",&pl::SnapshotSeries::label)
@@ -271,7 +301,7 @@ void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
     });})
     .def("remove_graph_range",[](Document& d,pl::Id layer,pl::Id range){return Respond([&]()->nb::object {d.Execute(pl::removeGraphRange(*d.project,layer,range));return nb::dict();});})
     .def("quick_fit_range",[](Document& d,pl::Id layer,pl::Id range,bool save,bool wait,nb::object descriptor,nb::object callback){return Respond([&]()->nb::object {
-        auto& w=d.Workflow();if(!callback.is_none()){if(descriptor.is_none())throw std::invalid_argument("A named model descriptor is required");nb::dict request;request["user_model"]=descriptor;w.panel.userModel=UserModel(request,std::move(callback),d);}w.RunRange(layer,range,save);if(wait){nb::gil_scoped_release release;w.rangeAnalysis.Wait();}w.PollRange();return AnalysisStatusObject(w.rangeAnalysis.Status(),true);
+        auto& w=d.Workflow();if(!callback.is_none()){if(descriptor.is_none())throw std::invalid_argument("A named model descriptor is required");nb::dict request;request["user_model"]=descriptor;w.panel.userModel=UserModel(request,std::move(callback),d);}w.RunRange(layer,range,save);if(wait){nb::gil_scoped_release release;w.RangeAnalysis(range).Wait();}w.PollRange();return AnalysisStatusObject(w.RangeAnalysis(range).Status(),true);
     });},nb::arg("layer_id"),nb::arg("range_id"),nb::arg("save")=false,nb::arg("wait")=true,nb::arg("user_model")=nb::none(),nb::arg("model_callable")=nb::none());
     cls.def("analysis_load_model",[](Document& d,const std::string& path){return Respond([&]()->nb::object{auto& w=d.Workflow();auto recipe=w.panel.Recipe();auto model=LoadUserAnalysisModel(d,std::filesystem::u8path(path),recipe);w.panel.SetRecipe(recipe);w.panel.userModel=std::move(model);d.workflowDirty=true;return RecipeDict(recipe);});});
     cls.def_prop_ro("analysis_recipes",[](Document& d){nb::list out;for(const auto& [id,recipe]:d.workflowState.acceptedRecipes){nb::dict item;item["output_id"]=id;if(d.project->objects().contains(id) && std::holds_alternative<pl::Column>(d.project->object(id).data))item["column_id"]=id;else item["workbook_id"]=id;item["recipe"]=RecipeDict(*recipe);out.append(item);}return out;});
@@ -285,6 +315,23 @@ void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
     .def("analysis_wait",[](Document& d,JobId id,bool arrays){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);{nb::gil_scoped_release release;w.analysis.Wait();}const auto& s=w.analysis.Status();return AnalysisStatusObject(s,arrays && (s.stage==AnalysisStage::PreviewReady || s.stage==AnalysisStage::Accepted));});},nb::arg("job_id"),nb::arg("include_arrays")=true)
     .def("analysis_cancel",[](Document& d,JobId id){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);w.analysis.Cancel();return AnalysisStatusObject(w.analysis.Status(),false);});})
     .def("analysis_accept",[](Document& d,JobId id,pl::Id folder){return Respond([&]()->nb::object {auto& w=d.Workflow();CheckJob(w,id);w.analysis.Accept(folder);return AnalysisStatusObject(w.analysis.Status(),false);});},nb::arg("job_id"),nb::arg("folder_id")=0)
+    .def("batch_run",[](Document& d,nb::dict request){return Respond([&]()->nb::object {
+        auto t=BatchTemplateFrom(request);std::vector<std::filesystem::path> files;for(const auto& f:nb::cast<std::vector<std::string>>(request["files"]))files.push_back(std::filesystem::u8path(f));
+        auto& w=d.Workflow();w.batchAnalysis.Submit(std::move(t),std::move(files));{nb::gil_scoped_release release;w.batchAnalysis.Wait();}
+        const auto& s=w.batchAnalysis.Status();if(s.stage!=BatchStage::Published)throw std::runtime_error(s.message);return BatchStatusObject(s);
+    });},nb::arg("request"))
+    // Analysis template (plreimp4): capture a sheet's chain to a file; apply a file to new data files (same job as the GUI).
+    .def("analysis_template_save",[](Document& d,pl::Id sheet,const std::string& file,const std::string& name,const std::vector<pl::Id>& graphs){return Respond([&]()->nb::object {
+        const auto t=CaptureSheetTemplate(d,sheet,name,graphs);pl::saveAnalysisTemplateFile(t,std::filesystem::u8path(file));
+        nb::dict out;out["name"]=t.name;out["columns"]=t.columns.size();out["formulas"]=t.formulas.size();out["fits"]=t.fits.size();out["graphs"]=t.graphs.size();return out;
+    });},nb::arg("sheet_id"),nb::arg("path"),nb::arg("name"),nb::arg("graph_ids")=std::vector<pl::Id>{})
+    .def("analysis_template_apply",[](Document& d,const std::string& file,const std::vector<std::string>& paths,pl::Id folder){return Respond([&]()->nb::object {
+        auto t=std::make_shared<const pl::AnalysisTemplate>(pl::loadAnalysisTemplateFile(std::filesystem::u8path(file)));
+        std::vector<std::filesystem::path> files;for(const auto& f:paths)files.push_back(std::filesystem::u8path(f));
+        auto& jobs=d.Workflow().templateJobs;jobs.ReplayTemplate(std::move(t),std::move(files),folder);{nb::gil_scoped_release release;jobs.Wait();}
+        const auto& s=jobs.Status();if(s.stage!=SnapshotStage::Published)throw std::runtime_error(s.message);return TemplateStatusObject(s);
+    });},nb::arg("path"),nb::arg("files"),nb::arg("folder_id")=0)
+    .def("batch_cancel",[](Document& d){return Respond([&]()->nb::object {d.Workflow().batchAnalysis.Cancel();return BatchStatusObject(d.Workflow().batchAnalysis.Status());});})
     .def("create_map",[](Document& d,nb::dict request){return Respond([&]()->nb::object {nb::dict r;r["graph_id"]=d.Workflow().CreateMap(MapRequest(request));return r;});})
     .def("create_layer",[](Document& d,pl::Id graph,nb::dict request){return Respond([&]()->nb::object {
         Keys(request,{"name","frame_page_fraction","copy_layer_id"});auto& p=*d.project;const auto before=p.children(graph);
@@ -362,6 +409,6 @@ void BindPlotWorkflow(nb::module_& module,nb::class_<Document>& cls) {
 }
 #else
 namespace SST::Prototypes::PlotLab::PythonBinding {
-pl::UserAnalysisModel LoadUserAnalysisModel(Document&,const std::filesystem::path&,pl::AnalysisRecipe&) {throw std::runtime_error("Embedded Python is unavailable");}
+pl::UserAnalysisModel LoadUserAnalysisModel(Document&,const std::filesystem::path&,pl::AnalysisRecipe&) {throw std::runtime_error("Built without embedded Python (DS_PYTHON_CAPI_AVAILABLE=0): run scripts\\Windows\\Setup.bat, regenerate, rebuild");}
 }
 #endif

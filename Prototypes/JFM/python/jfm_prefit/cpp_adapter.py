@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, cast
 
 import numpy as np
@@ -10,6 +11,9 @@ from .prefit import run_auto_prefit, run_prefit
 from .preprocessing import prepare_sample
 from .types import (
     AdaptiveRangeOptions,
+    AutoPrefitResult,
+    PrefitResult,
+    Sample,
     AutoPrefitOptions,
     CandidateSummary,
     CharacteristicType,
@@ -23,7 +27,15 @@ from .types import (
 )
 
 
-def prefit_characteristic(
+@dataclass(slots=True, frozen=True)
+class PrefitBridgeResult:
+    sample: Sample
+    result: PrefitResult | AutoPrefitResult
+    prefit_current: np.ndarray
+    warnings: tuple[str, ...]
+
+
+def prefit_characteristic_native(
     voltage: Sequence[float],
     current: Sequence[float],
     temperature_k: float,
@@ -31,7 +43,7 @@ def prefit_characteristic(
     characteristic_type: str = "dark",
     current_unit: str = "A",
     options: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+) -> PrefitBridgeResult:
     sample, preprocessing_warnings = prepare_sample(
         np.asarray(voltage, dtype=float),
         np.asarray(current, dtype=float),
@@ -46,6 +58,14 @@ def prefit_characteristic(
     predicted = evaluate_current(
         sample.voltage, sample.temperature_k, model_id, parameter_values
     )
+    return PrefitBridgeResult(sample, result, predicted, tuple(dict.fromkeys((*preprocessing_warnings, *result.warnings))))
+
+
+def prefit_characteristic(voltage, current, temperature_k, model_id,
+                          characteristic_type="dark", current_unit="A", options=None):
+    value = prefit_characteristic_native(voltage, current, temperature_k, model_id,
+                                        characteristic_type, current_unit, options)
+    sample, result, predicted = value.sample, value.result, value.prefit_current
     fit_window = result.fit_range.fit_range
     return {
         "model_id": result.model_id,
@@ -80,7 +100,7 @@ def prefit_characteristic(
         "voltage": sample.voltage.tolist(),
         "current": sample.current.tolist(),
         "prefit_current": predicted.tolist(),
-        "warnings": list(dict.fromkeys((*preprocessing_warnings, *result.warnings))),
+        "warnings": list(value.warnings),
         "diagnostics": result.diagnostics,
     }
 
@@ -97,13 +117,13 @@ def _options_from_dict(raw: dict[str, Any]) -> PrefitOptions:
     )
 
 
-def auto_prefit_characteristic(
+def auto_prefit_characteristic_native(
     voltage: Sequence[float],
     current: Sequence[float],
     temperature_k: float,
     current_unit: str = "A",
     options: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+) -> PrefitBridgeResult:
     """Automatic branch/model/range selection entry point (docs/model-detection.md).
 
     Unlike prefit_characteristic(), the caller does not pick a model_id or
@@ -131,6 +151,20 @@ def auto_prefit_characteristic(
     )
     result = run_auto_prefit(sample, auto_options)
 
+    selected = result.selected
+    predicted = (
+        evaluate_current(sample.voltage, sample.temperature_k, selected.model_id,
+                         {name: estimate.value for name, estimate in selected.parameters.items()})
+        if selected is not None else np.empty(0, dtype=float)
+    )
+    return PrefitBridgeResult(sample, result, predicted,
+                             tuple(dict.fromkeys((*preprocessing_warnings, *result.warnings))))
+
+
+def auto_prefit_characteristic(voltage, current, temperature_k, current_unit="A", options=None):
+    value = auto_prefit_characteristic_native(voltage, current, temperature_k, current_unit, options)
+    sample, result = value.sample, value.result
+    selected, predicted = result.selected, value.prefit_current.tolist()
     def _candidate_dict(candidate: CandidateSummary) -> dict[str, Any]:
         return {
             "model_id": candidate.model_id,
@@ -156,18 +190,6 @@ def auto_prefit_characteristic(
             "warnings": list(candidate.warnings),
         }
 
-    selected = result.selected
-    predicted = (
-        evaluate_current(
-            sample.voltage,
-            sample.temperature_k,
-            selected.model_id,
-            {name: estimate.value for name, estimate in selected.parameters.items()},
-        ).tolist()
-        if selected is not None
-        else []
-    )
-
     return {
         "branch": result.branch,
         "photo_detection": {
@@ -185,5 +207,5 @@ def auto_prefit_characteristic(
         "voltage": sample.voltage.tolist(),
         "current": sample.current.tolist(),
         "prefit_current": predicted,
-        "warnings": list(dict.fromkeys((*preprocessing_warnings, *result.warnings))),
+        "warnings": list(value.warnings),
     }

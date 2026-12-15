@@ -138,7 +138,18 @@ def metadata(header, source, options):
 def parse_measurement(text, source='', profile='lab_as_cp_rp', decimal='.', options=None,
                       cancelled=lambda: False, progress=lambda value: None, historical=False):
     options = options or {}
-    raw, rows, header = read_rows(text, decimal, cancelled, progress, profile.startswith('scaps_'), options.get('exclude_rows', []), historical)
+    if profile == 'lab_cv_dat':
+        # Typed C++ reader (shared lab .dat format); Python only maps the result to the import dictionary.
+        import sst_caplab
+        if cancelled():
+            raise RuntimeError('Import cancelled')
+        table = sst_caplab.parse_lab_cv_dat(text.lstrip('\ufeff'))
+        raw = [table['V'], table['C']] + ([table['instrument_x_um'], table['instrument_N_cm3']] if table['instrument_N_cm3'] and table['instrument_x_um'] else [])
+        rows = list(range(4, 4 + len(table['V'])))
+        bad_c = [dict(column=1, source_row=rows[i], value=c, reason='nonpositive_C') for i, c in enumerate(table['C']) if not c > 0]
+        header = '\n'.join(text.lstrip('\ufeff').splitlines()[:3])
+    else:
+        raw, rows, header = read_rows(text, decimal, cancelled, progress, profile.startswith('scaps_'), options.get('exclude_rows', []), historical)
     meta = metadata(header, source, options)
     area = positive(options.get('area_m2'), 'area_m2')
     kind, variant = 'FrequencySweep', None
@@ -149,6 +160,16 @@ def parse_measurement(text, source='', profile='lab_as_cp_rp', decimal='.', opti
         kind = 'CV-derived' if len(raw) >= 9 and all(v == 0 for c in raw[3:6] for v in c) and raw[0] == raw[7] and raw[1] == raw[8] else 'DLCPProfile'
         variant = 'DL_CV'
         meta['profiles'] = {'DLCP': None if kind == 'CV-derived' else ['W', 'N_DL'], 'CV': ['W_CV', 'N_CV']}
+    elif profile == 'lab_cv_dat':
+        names, units = ['V', 'C', 'x_instrument', 'N_instrument'][:len(raw)], ['V', 'F', 'm', 'm^-3'][:len(raw)]
+        input_units, factors = ['V', 'F', 'um', 'cm^-3'][:len(raw)], [1, 1, 1e-6, 1e6][:len(raw)]
+        mapping, kind, variant = list(range(len(raw))), 'CVSweep', 'V_C'
+        for key in ('temperature_K', 'frequency_Hz'):  # the file header is authoritative; the file name is only a hint
+            meta[key], meta['header_' + key], meta[key + '_source'] = table[key], table[key], 'header'
+        meta['metadata_conflicts'] = []
+        meta.update(area_m2=table['area_m2'], eps_r=table['eps_r'], sample_name=table['sample_name'] or meta.get('sample_name'))
+        if table['wait_ms'] is not None:
+            meta['wait_ms'] = table['wait_ms']
     elif profile in ('scaps_cf', 'scaps_cv'):
         if area is None:
             raise ValueError('SCAPS requires explicit area_m2; no default area')
@@ -212,7 +233,7 @@ def parse_measurement(text, source='', profile='lab_as_cp_rp', decimal='.', opti
     for i in range(len(raw)):
         if i not in mapping:
             names.append(f'Source{i+1}'); units.append(''); input_units.append(''); factors.append(1); columns.append(raw[i][:])
-    quality = []
+    quality = bad_c if profile == 'lab_cv_dat' else []
     for name in ('f', 'Rp', 'temperature_K', 'frequency_Hz'):
         if name in names:
             for i, v in enumerate(columns[names.index(name)]):
@@ -278,6 +299,10 @@ def import_preview(text, source, decimal='.', options=None, cancelled=lambda: Fa
     profile = options.get('profile', 'lab_as_cp_rp')
     if profile == 'auto':
         profile = {'.cf': 'scaps_cf', '.cv': 'scaps_cv', '.json': 'propho_json'}.get(Path(source).suffix.lower(), 'lab_as_cp_rp')
+        if profile == 'lab_as_cp_rp':
+            import sst_caplab
+            if sst_caplab.looks_like_lab_cv_dat(text.lstrip('\ufeff')):
+                profile = 'lab_cv_dat'
     if profile == 'propho_json':
         data = json.loads(text.lstrip('\ufeff'))
         result = migrate_project(data, text, source, cancelled, progress, options) if 'samples' in data else import_manifest(data, text, source, decimal, options, cancelled, progress, source_observer)
@@ -301,7 +326,7 @@ def import_preview(text, source, decimal='.', options=None, cancelled=lambda: Fa
         m['block_index'] = i
         measurements.append(m)
     return dict(provenance(text, source, profile), decimal=decimal, samples=[dict(name=measurements[0].get('sample_name') or Path(str(source).split(' (Cp/Rp -> C/G)', 1)[0]).stem or 'Sample',
-                area_m2=positive(options.get('area_m2'), 'area_m2'), metadata={'treatment': measurements[0].get('treatment')}, measurements=measurements)], historical=[])
+                area_m2=positive(options.get('area_m2') or measurements[0].get('area_m2'), 'area_m2'), metadata={'treatment': measurements[0].get('treatment')}, measurements=measurements)], historical=[])
 
 
 def import_manifest(data, text, source, decimal, options, cancelled, progress, source_observer=None):

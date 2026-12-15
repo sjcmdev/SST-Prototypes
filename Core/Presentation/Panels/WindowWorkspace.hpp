@@ -61,6 +61,10 @@ namespace SST
         [[nodiscard]] ProjectWindowSession CaptureProjectSession() const;
         Result<void> SaveProjectSession(const std::filesystem::path&, const ProjectWindowSession&) const;
         Result<void> LoadProjectSession(const std::filesystem::path&);
+        // Opt-in live sidecar: while bound, every ImGui settings save (changes, exit) also rewrites <project>.windows.json.
+        // Empty path unbinds (new/closed project).
+        void BindProjectSession(std::filesystem::path project) { m_SessionProject = std::move(project); }
+        [[nodiscard]] const std::filesystem::path &BoundProjectSession() const { return m_SessionProject; }
         bool ClearProjectViewSettings();
         [[nodiscard]] std::vector<Ref<EditorWindow>> Windows() const;
         [[nodiscard]] Ref<EditorWindow> Find(WindowId id) const;
@@ -138,6 +142,7 @@ namespace SST
         std::string m_Error, m_PendingSettings;
         std::string m_FrozenSettings;
         bool m_CapturingIni = false;
+        std::filesystem::path m_SessionProject;
         bool m_DefaultLayoutChecked = false;
         std::function<void()> m_DefaultLayout;
     };

@@ -26,10 +26,10 @@ namespace SST::Prototypes::JFM
         void ValidateFitSettings(const JFMFitMonteCarloSettings& s) {
             if(s.fitMethod!="lm" && s.fitMethod!="nm") throw std::invalid_argument("fit_method must be lm or nm.");
             if(s.objectiveMode!="auto" && s.objectiveMode!="isc_shift" && s.objectiveMode!="signed_sigma" && s.objectiveMode!="log_legacy") throw std::invalid_argument("Unknown objective_mode. Choose auto, isc_shift, signed_sigma or log_legacy.");
+            if(s.recoveryStrategy!="single_start" && s.recoveryStrategy!="local2_v1" && s.recoveryStrategy!="hybrid_v1") throw std::invalid_argument("Invalid recovery strategy.");
             if(!std::isfinite(s.objectiveSwitchK) || s.objectiveSwitchK<=0 || !std::isfinite(s.sigmaAbsolute) || s.sigmaAbsolute<0) throw std::invalid_argument("objective_switch_k must be positive and sigma_absolute nonnegative; both must be finite.");
             RequireMinimum(1,s.fitMaxIterations); RequireMinimum(0.,s.fitReducedChiSquaredTolerance);
             RequireMinimum(1,s.monteCarloSamples); RequireMinimum(1,s.monteCarloMaxIterations);
-            RequireMinimum(1,s.simplexCalibrationRuns); RequireMinimum(0,s.simplexCalibrationExtraIterations);
             RequireRange(s.monteCarloNoisePercent,0.,100.); RequireRange(s.monteCarloStartPerturbationPercent,0.,1000.);
             RequireMinimum(0,s.savedSampleLimit); RequireRange(s.scatterZoomOut,0.f,1.f);
             for(const auto& [name,p]:s.parameters) if(!std::isfinite(p.minimum) || !std::isfinite(p.maximum) || p.minimum>=p.maximum) throw std::invalid_argument("Invalid fit parameter bounds: "+name+" requires finite minimum < maximum.");
@@ -171,6 +171,10 @@ namespace SST::Prototypes::JFM
 			candidate.defaultPlotAutoFit = root["default_plot_auto_fit"] ? root["default_plot_auto_fit"].as<bool>() : candidate.defaultPlotAutoFit;
 			candidate.defaultPlotShowLegend = root["default_plot_show_legend"] ? root["default_plot_show_legend"].as<bool>() : candidate.defaultPlotShowLegend;
 			candidate.defaultPlotFitPadding = root["default_plot_fit_padding"] ? root["default_plot_fit_padding"].as<float>() : candidate.defaultPlotFitPadding;
+			if (const auto tools = root["raw_plot_unhide_tools"]; tools.IsDefined()) {
+				if (!tools.IsSequence()) throw std::invalid_argument("Invalid JFM settings: raw_plot_unhide_tools requires a list.");
+				candidate.rawPlotUnhideTools = tools.as<std::vector<std::string>>();
+			}
 			candidate.showPrefitCurves = root["show_prefit_curves"] ? root["show_prefit_curves"].as<bool>() : candidate.showPrefitCurves;
 			candidate.prefitCurveColor = ReadColor(root["prefit_curve_color"], candidate.prefitCurveColor);
 			candidate.prefitCurveLineWeight = root["prefit_curve_line_weight"] ? RequireRange(root["prefit_curve_line_weight"].as<float>(), 0.5f, 8.0f) : candidate.prefitCurveLineWeight;
@@ -193,14 +197,12 @@ namespace SST::Prototypes::JFM
 				candidate.fitMonteCarlo.fitMethod = ReadOr<std::string>(fit, "fit_method", "lm");
                 candidate.fitMonteCarlo.objectiveMode = ReadOr<std::string>(fit, "objective_mode", "auto");
                 candidate.fitMonteCarlo.objectiveSwitchK = ReadOr<double>(fit, "objective_switch_k", 3.0);
+                candidate.fitMonteCarlo.recoveryStrategy = ReadOr<std::string>(fit, "recovery_strategy", "single_start");
                 candidate.fitMonteCarlo.sigmaAbsolute = ReadOr<double>(fit, "sigma_absolute", 0.0);
 				candidate.fitMonteCarlo.fitMaxIterations = RequireMinimum(1, ReadOr<int>(fit, "fit_max_iterations", candidate.fitMonteCarlo.fitMaxIterations));
 				candidate.fitMonteCarlo.fitReducedChiSquaredTolerance = RequireMinimum(0.0, ReadOr<double>(fit, "fit_reduced_chi2_tolerance", candidate.fitMonteCarlo.fitReducedChiSquaredTolerance));
 				candidate.fitMonteCarlo.monteCarloSamples = RequireMinimum(1, ReadOr<int>(fit, "mc_samples", candidate.fitMonteCarlo.monteCarloSamples));
 				candidate.fitMonteCarlo.monteCarloMaxIterations = RequireMinimum(1, ReadOr<int>(fit, "mc_max_iterations", candidate.fitMonteCarlo.monteCarloMaxIterations));
-				candidate.fitMonteCarlo.autoCalibrateGpuSimplexIterations = ReadOr<bool>(fit, "auto_calibrate_gpu_simplex_iterations", candidate.fitMonteCarlo.autoCalibrateGpuSimplexIterations);
-				candidate.fitMonteCarlo.simplexCalibrationRuns = RequireMinimum(1, ReadOr<int>(fit, "simplex_calibration_runs", candidate.fitMonteCarlo.simplexCalibrationRuns));
-				candidate.fitMonteCarlo.simplexCalibrationExtraIterations = RequireMinimum(0, ReadOr<int>(fit, "simplex_calibration_extra_iterations", candidate.fitMonteCarlo.simplexCalibrationExtraIterations));
 				candidate.fitMonteCarlo.monteCarloNoisePercent = RequireRange(ReadOr<double>(fit, "mc_noise_percent", candidate.fitMonteCarlo.monteCarloNoisePercent), 0.0, 100.0);
 				candidate.fitMonteCarlo.monteCarloStartPerturbationPercent = RequireRange(ReadOr<double>(fit, "mc_start_perturbation_percent", candidate.fitMonteCarlo.monteCarloStartPerturbationPercent), 0.0, 1000.0);
 				candidate.fitMonteCarlo.monteCarloSeed = ReadOr<std::uint32_t>(fit, "mc_seed", candidate.fitMonteCarlo.monteCarloSeed);
@@ -305,6 +307,11 @@ namespace SST::Prototypes::JFM
 		out << YAML::Key << "default_plot_auto_fit" << YAML::Value << snapshot.defaultPlotAutoFit;
 		out << YAML::Key << "default_plot_show_legend" << YAML::Value << snapshot.defaultPlotShowLegend;
 		out << YAML::Key << "default_plot_fit_padding" << YAML::Value << snapshot.defaultPlotFitPadding;
+		if (snapshot.rawPlotUnhideTools) {
+			out << YAML::Key << "raw_plot_unhide_tools" << YAML::Value << YAML::Flow << YAML::BeginSeq;
+			for (const auto& id : *snapshot.rawPlotUnhideTools) out << id;
+			out << YAML::EndSeq;
+		}
 		out << YAML::Key << "show_prefit_curves" << YAML::Value << snapshot.showPrefitCurves;
 		out << YAML::Key << "prefit_curve_color" << YAML::Value;
 		EmitColor(out, snapshot.prefitCurveColor);
@@ -329,14 +336,12 @@ namespace SST::Prototypes::JFM
 		out << YAML::Key << "fit_method" << YAML::Value << snapshot.fitMonteCarlo.fitMethod;
         out << YAML::Key << "objective_mode" << YAML::Value << snapshot.fitMonteCarlo.objectiveMode;
         out << YAML::Key << "objective_switch_k" << YAML::Value << snapshot.fitMonteCarlo.objectiveSwitchK;
+        out << YAML::Key << "recovery_strategy" << YAML::Value << snapshot.fitMonteCarlo.recoveryStrategy;
         out << YAML::Key << "sigma_absolute" << YAML::Value << snapshot.fitMonteCarlo.sigmaAbsolute;
 		out << YAML::Key << "fit_max_iterations" << YAML::Value << snapshot.fitMonteCarlo.fitMaxIterations;
 		out << YAML::Key << "fit_reduced_chi2_tolerance" << YAML::Value << snapshot.fitMonteCarlo.fitReducedChiSquaredTolerance;
 		out << YAML::Key << "mc_samples" << YAML::Value << snapshot.fitMonteCarlo.monteCarloSamples;
 		out << YAML::Key << "mc_max_iterations" << YAML::Value << snapshot.fitMonteCarlo.monteCarloMaxIterations;
-		out << YAML::Key << "auto_calibrate_gpu_simplex_iterations" << YAML::Value << snapshot.fitMonteCarlo.autoCalibrateGpuSimplexIterations;
-		out << YAML::Key << "simplex_calibration_runs" << YAML::Value << snapshot.fitMonteCarlo.simplexCalibrationRuns;
-		out << YAML::Key << "simplex_calibration_extra_iterations" << YAML::Value << snapshot.fitMonteCarlo.simplexCalibrationExtraIterations;
 		out << YAML::Key << "mc_noise_percent" << YAML::Value << snapshot.fitMonteCarlo.monteCarloNoisePercent;
 		out << YAML::Key << "mc_start_perturbation_percent" << YAML::Value << snapshot.fitMonteCarlo.monteCarloStartPerturbationPercent;
 		out << YAML::Key << "mc_seed" << YAML::Value << snapshot.fitMonteCarlo.monteCarloSeed;
@@ -433,6 +438,15 @@ namespace SST::Prototypes::JFM
 			m_Settings.defaultPlotAutoFit = autoFit;
 			m_Settings.defaultPlotShowLegend = showLegend;
 			m_Settings.defaultPlotFitPadding = std::clamp(fitPadding, 0.0f, 0.5f);
+		}
+		Save();
+	}
+
+	void JFMUserSettingsStore::SetRawPlotUnhideTools(std::vector<std::string> ids)
+	{
+		{
+			std::scoped_lock lock(m_Mutex);
+			m_Settings.rawPlotUnhideTools = std::move(ids);
 		}
 		Save();
 	}

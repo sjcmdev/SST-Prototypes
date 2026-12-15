@@ -236,15 +236,17 @@ namespace SST
                 std::tuple{"window.move.right","Move window right","Ctrl+Alt+Right",WindowAction::MoveDirection,DockZone::Right,1},
                 std::tuple{"window.move.up","Move window up","Ctrl+Alt+Up",WindowAction::MoveDirection,DockZone::Main,2},
                 std::tuple{"window.move.down","Move window down","Ctrl+Alt+Down",WindowAction::MoveDirection,DockZone::Bottom,3},
-                std::tuple{"window.duplicate.left","Duplicate plot left","Ctrl+Shift+S, Ctrl+L",WindowAction::DuplicateDirection,DockZone::Main,0},
-                std::tuple{"window.duplicate.right","Duplicate plot right","Ctrl+Shift+S, Ctrl+R",WindowAction::DuplicateDirection,DockZone::Main,1},
-                std::tuple{"window.duplicate.up","Duplicate plot up","Ctrl+Shift+S, Ctrl+U",WindowAction::DuplicateDirection,DockZone::Main,2},
-                std::tuple{"window.duplicate.down","Duplicate plot down","Ctrl+Shift+S, Ctrl+D",WindowAction::DuplicateDirection,DockZone::Main,3},
+                std::tuple{"window.duplicate.left","Duplicate plot left","Ctrl+K, Ctrl+Left",WindowAction::DuplicateDirection,DockZone::Main,0},
+                std::tuple{"window.duplicate.right","Duplicate plot right","Ctrl+K, Ctrl+Right",WindowAction::DuplicateDirection,DockZone::Main,1},
+                std::tuple{"window.duplicate.up","Duplicate plot up","Ctrl+K, Ctrl+Up",WindowAction::DuplicateDirection,DockZone::Main,2},
+                std::tuple{"window.duplicate.down","Duplicate plot down","Ctrl+K, Ctrl+Down",WindowAction::DuplicateDirection,DockZone::Main,3},
+                std::tuple{"window.close","Close window","Ctrl+W, Ctrl+W",WindowAction::Close,DockZone::Main,-1},
                 std::tuple{"window.float","Float window","Ctrl+M, Ctrl+E",WindowAction::Float,DockZone::Float,-1},
-                std::tuple{"window.enlarge","Enlarge window","Ctrl+R, Ctrl+Up",WindowAction::Enlarge,DockZone::Main,-1},
-                std::tuple{"window.shrink","Shrink window","Ctrl+R, Ctrl+Down",WindowAction::Shrink,DockZone::Main,-1}}) {
+                std::tuple{"window.enlarge","Enlarge window","Ctrl+K, Ctrl+Shift+Up",WindowAction::Enlarge,DockZone::Main,-1},
+                std::tuple{"window.shrink","Shrink window","Ctrl+K, Ctrl+Shift+Down",WindowAction::Shrink,DockZone::Main,-1}}) {
                 result=commands->Register({CommandID{id},name,"Window"},[weak,action,zone,direction](CommandContext&){WindowRequest r{action};r.zone=zone;r.direction=direction;return CreateUnique<WindowCommand>(weak,r);});if(!result)return result;
-                result=keymap->RegisterBinding({id,*ParseKeyChord(chord),CommandID{id}});if(!result)return result;
+                // window.close fires from a text field too (like Save); the dirty guard below still asks first.
+                result=keymap->RegisterBinding({id,*ParseKeyChord(chord),CommandID{id},{},KeymapLayer::Global,true,std::string_view(id)=="window.close"});if(!result)return result;
             }
         }
         return {};

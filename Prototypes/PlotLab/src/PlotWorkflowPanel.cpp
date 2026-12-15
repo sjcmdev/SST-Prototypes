@@ -13,7 +13,7 @@
 
 namespace SST::Prototypes::PlotLab {
 namespace w=sst::ui::widgets;
-PlotWorkflowPanel::PlotWorkflowPanel(Session& s):session(s),analysisRevision(s.document->Workflow().panel.StateRevision()) {calibration.xUnit=calibration.yUnit="px";calibration.zUnit="counts";calibration.spec.colorScale=true;}
+PlotWorkflowPanel::PlotWorkflowPanel(Session& s):session(s),batchAnalysis(*s.document),analysisRevision(s.document->Workflow().panel.StateRevision()) {calibration.xUnit=calibration.yUnit="px";calibration.zUnit="counts";calibration.spec.colorScale=true;}
 void PlotWorkflowPanel::OpenMap(pl::Id sheet,plot::SeriesKind kind,std::span<const pl::Id> selected) {
     mapLayer=0;map={};map.worksheet=sheet;map.kind=kind;map.spec.colorScale=true;map.spec.colormap="Viridis";
     auto columns=session.document->project->children(sheet);if(!selected.empty())columns.assign(selected.begin(),selected.end());if(columns.size()>=3) {map.x=columns[0];map.y=columns[1];map.z=columns[2];}
@@ -39,7 +39,7 @@ void PlotWorkflowPanel::OpenAnalysis(pl::Id sheet,pl::Id graph) {
 }
 void PlotWorkflowPanel::Render() {
     if(frame==ImGui::GetFrameCount())return;frame=ImGui::GetFrameCount();
-    auto& workflow=session.document->Workflow();workflow.PollBatch();workflow.panel.Draw();Maps();Templates();Data();Image();
+    auto& workflow=session.document->Workflow();workflow.PollBatch();workflow.panel.Draw();Maps();Templates();Data();Image();batchAnalysis.Draw(workflow);
     if(workflow.panel.StateRevision()!=analysisRevision || workflow.panel.open!=session.document->workflowState.analysisOpen) {session.document->workflowDirty=true;analysisRevision=workflow.panel.StateRevision();session.document->workflowState.analysisOpen=workflow.panel.open;}
 }
 void PlotWorkflowPanel::Maps() {
@@ -253,7 +253,7 @@ void PlotWorkflowPanel::Image() {
     if(ImGui::Begin("Calibrated image map",&imageOpen)) {
         if(ImGui::Button("Choose intensity image..."))Attempt([&]{if(auto path=OpenFileDialog({"Intensity image","png,tif,tiff,jpg,jpeg"}))imageFile=path->Native();});
         ImGui::TextUnformatted(Path(imageFile.filename()).Utf8().c_str());
-        w::Double(("First X centre ["+calibration.xUnit+"]").c_str(),&calibration.firstX);w::Double(("First Y centre ["+calibration.yUnit+"]").c_str(),&calibration.firstY);w::Double(("Pixel step X ["+calibration.xUnit+"]").c_str(),&calibration.stepX);w::Double(("Pixel step Y ["+calibration.yUnit+"]").c_str(),&calibration.stepY);
+        w::Double(("First X centre"+plot::UnitSuffix(calibration.xUnit)).c_str(),&calibration.firstX);w::Double(("First Y centre"+plot::UnitSuffix(calibration.yUnit)).c_str(),&calibration.firstY);w::Double(("Pixel step X"+plot::UnitSuffix(calibration.xUnit)).c_str(),&calibration.stepX);w::Double(("Pixel step Y"+plot::UnitSuffix(calibration.yUnit)).c_str(),&calibration.stepY);
         w::Text("X units",&calibration.xUnit);w::Text("Y units",&calibration.yUnit);w::Text("Intensity units",&calibration.zUnit);
         ImGui::TextWrapped("Rows retain image order. Set negative Y step for a downward image axis. Multichannel images require an explicit intensity channel before import.");
         if(ImGui::Button("Create image map"))Attempt([&]{auto grid=LoadIntensityImage(imageFile,calibration);auto graph=session.document->Workflow().CreateImage(std::move(grid));session.Show(graph);imageOpen=false;});

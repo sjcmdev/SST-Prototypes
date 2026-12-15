@@ -15,10 +15,12 @@ namespace SST::Prototypes::JFM
 		PanelId details = 0;
 		PanelId control = 0;
         PanelId campaigns = 0;
+        PanelId modelFormula = 0;
 		PanelId monteCarloSettings = 0;
 		PanelId monteCarloScatter = 0;
 		PanelId monteCarloCurves = 0;
 		PanelId arrhenius = 0;
+		PanelId report = 0;
 	};
 
 	void RenderJFMMenu(

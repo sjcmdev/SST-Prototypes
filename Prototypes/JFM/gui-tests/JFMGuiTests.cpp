@@ -20,12 +20,15 @@
 #include <Python.h>
 #endif
 #include "App/JFMCommands.hpp"
+#include "Core/Input/KeymapResolver.hpp"
+#include "Core/Input/KeyBinding.hpp"
 #include "IO/JFMImportPaths.hpp"
 #include "IO/JFMCampaignJobs.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMProjectYamlSerializer.hpp"
 #include "IO/JFMPlotExport.hpp"
 #include "Analysis/JFMFitEngine.hpp"
+#include "Analysis/JFMMonteCarloStatistics.hpp"
 #include "Analysis/JFMCampaign.hpp"
 #include "Core/JobSystem/JobSystem.hpp"
 #include <imgui_internal.h>
@@ -37,6 +40,7 @@
 #include <sst/plotlab/host/PlotExport.hpp>
 #include <algorithm>
 #include <chrono>
+#include <format>
 #include <fstream>
 #include <thread>
 #include <cmath>
@@ -45,6 +49,7 @@
 
 namespace SST { void SetupApplication(Application&); }
 namespace SST::Prototypes::JFM {
+void RegisterJFMModelTests(ImGuiTestEngine*, SST::Application&, Ref<JFMUserSettingsStore>);
 // Reuse the existing test seam; application code and its normal setup stay unchanged.
 struct JFMPlotSessionTestAccess {
     static void CloseImport(JFMImportDialogPanel& p) { p.m_Open=false;p.m_PreviewOpen=false; }
@@ -55,9 +60,18 @@ struct JFMPlotSessionTestAccess {
     static auto Settings(RawPlotPanel& p) { return p.m_Settings; }
     static auto LegacyPlot(RawPlotPanel& panel,ProjectHandle project,CharacteristicId id) {
         panel.PlotRequest(PlotRequested{project,{},{{"legacy","Saved colours",{id},{},{}}}});
-        auto& area=panel.m_PlotAreas.back();area.groups.front().colors[id]={.8f,.2f,.4f,1};return area.document;
+        auto& area=panel.m_PlotAreas.back();area.groups.front().colours[id]={.8f,.2f,.4f,1};return area.document;
     }
     static void Clear(RawPlotPanel& p) { p.m_PlotAreas.clear(); }
+    // plview2: tool level per figure and its round trip through the saved view state.
+    static std::vector<PlotToolLevel> ToolLevels(RawPlotPanel& p) {std::vector<PlotToolLevel> out;for(auto& area:p.m_PlotAreas)out.push_back(area.toolLevel);return out;}
+    static void SetToolLevel(RawPlotPanel& p,std::size_t area,PlotToolLevel level) {p.m_PlotAreas.at(area).toolLevel=level;}
+    static std::vector<PlotToolLevel> RoundTripToolLevels(RawPlotPanel& p,bool dropToolLevel) {
+        auto json=nlohmann::json::parse(p.EncodeViewState(p.CaptureViewState()));
+        if(dropToolLevel)for(auto& area:json)area.erase("toolLevel");   // a session saved before plview2
+        const auto decoded=std::any_cast<std::vector<RawPlotPanel::PlotArea>>(p.DecodeViewState(json.dump()));
+        std::vector<PlotToolLevel> out;for(const auto& area:decoded)out.push_back(area.toolLevel);return out;
+    }
     static auto Documents(RawPlotPanel& p) {
         std::vector<Ref<JFMPlotDocument>> out;
         for (auto& area:p.m_PlotAreas) out.push_back(area.document);
@@ -107,8 +121,11 @@ std::vector<JFMCharacteristic> ImportFixtureCurves(const std::filesystem::path& 
 }
 std::vector<JFMCharacteristic> Hzb() {return ImportFixtureCurves(HzbDirectory());}
 ImGuiWindow* Window(const char* prefix) {
+    // "Raw Plot N Curves###jfm_raw_plot_curves_N" also contains "Raw Plot "; it matches only when asked for by its id.
+    const bool curves=std::string_view(prefix).find("jfm_raw_plot_curves_")!=std::string_view::npos;
     for(auto* w:GImGui->Windows)
-        if(w->Active && !(w->Flags&ImGuiWindowFlags_ChildWindow) && std::string_view(w->Name).find(prefix)!=std::string_view::npos)return w;
+        if(w->Active && !(w->Flags&ImGuiWindowFlags_ChildWindow) && std::string_view(w->Name).find(prefix)!=std::string_view::npos
+           && (curves || std::string_view(w->Name).find("jfm_raw_plot_curves_")==std::string_view::npos))return w;
     return nullptr;
 }
 ImGuiID Item(ImGuiTestContext* ctx,const char* label) {
@@ -376,6 +393,32 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             }
         }
     });
+    add("FITFIX2_UncertaintyQuality",[f](ImGuiTestContext* ctx) {
+        f->Select(247);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx,false,true);if(ctx->IsError())return;
+        auto result=CreateRef<JFMMonteCarloResult>(*f->store->GetMonteCarloResult(f->RefId()));
+        const auto it=std::find(result->parameterNames.begin(),result->parameterNames.end(),"Rsh");IM_CHECK(it!=result->parameterNames.end());if(it==result->parameterNames.end())return;
+        const auto j=std::size_t(it-result->parameterNames.begin());
+        IM_CHECK_EQ(result->determinability.size(),result->parameterNames.size());
+        result->determinability[j].classification=JFMParameterClass::Determined;
+        result->determinability[j].fixed=false;
+        result->determinability[j].reason="determined display fixture; MC population intentionally perturbed";
+        result->parameterUpperBounds[j]=1e15;
+        result->parameterLowerBounds[j]=1e-6;
+        for(std::size_t i=0;i<result->samples.size();++i)result->samples[i].parameters[j]=100.+i;
+        for(std::size_t i=0;i<5 && i<result->samples.size();++i)result->samples[i].parameters[j]=1e15;
+        result->samples.back().solverConverged=false;result->uncertainty=CalculateJFMUncertainty(*result);
+        IM_CHECK_EQ(result->uncertainty[j].upperBoundCount,5);IM_CHECK(result->uncertainty[j].resistanceLowerLimit.has_value());
+        auto state=*f->store->FindCharacteristicRecord(f->RefId())->info.monteCarlo;
+        IM_CHECK(f->store->ApplyMonteCarloResult(f->RefId(),f->store->BeginMonteCarlo(f->RefId()),state,result));
+        f->Show(ctx,"Monte Carlo");Click(ctx,"Open result documents");ctx->Yield(6);
+        for(const auto& entry:f->app.GetEditorLayer().PanelsForTesting())if(auto panel=std::dynamic_pointer_cast<MonteCarloScatterPanel>(entry.panel);
+            panel && JFMPlotSessionTestAccess::RunResult(*panel)==result && JFMPlotSessionTestAccess::RunKind(*panel)==1) {
+            auto* window=ImGui::FindWindowByName(panel->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)continue;
+            ctx->WindowFocus(window->ID);ctx->Yield(6);ctx->CaptureReset();ctx->CaptureArgs->InCaptureRect=window->Rect();ImGuiCaptureImageBuf captured;
+            ctx->CaptureArgs->InOutputImageBuf=&captured;const bool ok=ctx->CaptureScreenshot();ctx->CaptureArgs->InOutputImageBuf=nullptr;
+            IM_CHECK(ok);if(ok)IM_CHECK(captured.SaveFile("FITFIX2-quality.png"));
+        }
+    });
     add("JFMX-FIX4_CampaignLayout",[f](ImGuiTestContext* ctx) {
         f->Select(247);f->Prefit(ctx);if(ctx->IsError())return;f->Fit(ctx);if(ctx->IsError())return;f->MC(ctx,false,true);if(ctx->IsError())return;
         Ref<EditorWindow> panel;
@@ -429,16 +472,13 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK_EQ(resumed->durable,28);IM_CHECK_EQ(resumed->attemptId,stopped->attemptId);IM_CHECK_EQ(resumed->chunks.front().contentHash,stopped->chunks.front().contentHash);
         IM_CHECK_EQ(int(f->store->FindAnalysisRun(f->project,other)->status),int(JFMRunStatus::Completed));
     });
-    add("JFMX-LEG1_EmbeddedColumn",[f](ImGuiTestContext* ctx) {
+    add("JFMX-LEG1_CurvesWindowNotColumn",[f](ImGuiTestContext* ctx) {
+        // jfmfam1 (owner 12-10): the separate Curves window of 11-18 lists the curves; the embedded column starts hidden.
         f->store->SetSelectedCharacteristics(f->project,f->ids,f->ids.front());
         f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");ctx->Yield(5);
-        bool column=false;
-        for(auto* window:GImGui->Windows) {
-            if(window->Active && std::string_view(window->Name).find("##plot-curves-column")!=std::string_view::npos)column=true;
-            IM_CHECK(!(window->Active && std::string_view(window->Name).find("jfm_raw_plot_curves_")!=std::string_view::npos));
-        }
-        IM_CHECK(column);
+        IM_CHECK(Window("jfm_raw_plot_curves_")!=nullptr);
         for(const auto& doc:JFMPlotSessionTestAccess::Documents(*f->raw))if(!doc->Snapshot()->series.empty()) {
+            IM_CHECK(!doc->view.curvesColumn); // the Host keeps only its collapsed strip
             doc->view.curvesWidth=345;doc->view.curvesFilter="300";const auto copy=doc->Clone();
             IM_CHECK_EQ(copy->view.curvesWidth,345.f);IM_CHECK_EQ(copy->view.curvesFilter,"300");
         }
@@ -447,8 +487,33 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto doc=JFMPlotSessionTestAccess::LegacyPlot(*f->raw,f->project,f->id);ctx->Yield(6);
         const auto ids=doc->project.children(doc->layer);IM_CHECK_EQ(ids.size(),1u);if(ids.empty())return;
         const auto& source=std::get<sst::plotlab::Plot>(doc->project.object(ids.front()).data);
-        IM_CHECK(source.groupOverrides.color.has_value());
+        // Saved per-curve colours are curve-family overrides now; no layer group rule recolours them.
+        IM_CHECK(!std::get<sst::plotlab::Layer>(doc->project.object(doc->layer).data).groupRules.contains(source.group));
         IM_CHECK(doc->project.series(ids.front()).style.color==(sst::ui::plot::Color{.8f,.2f,.4f,1}));
+    });
+    add("JFMFAM1_CurvesWindowArrowsHoverGradient",[f](ImGuiTestContext* ctx) {
+        // Owner 12-10: the 11-18 Curves window as the shared PlotLab curve-family panel: Up/Down step the active curve,
+        // hovering a row bolds that curve without changing the figure, rank gradient colours, Show only active.
+        f->store->SetSelectedCharacteristics(f->project,f->ids,f->ids.front());
+        f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");ctx->Yield(6);
+        auto* curves=Window("jfm_raw_plot_curves_");IM_CHECK(curves!=nullptr);if(!curves)return;
+        Ref<JFMPlotDocument> doc;for(const auto& candidate:JFMPlotSessionTestAccess::Documents(*f->raw))if(!candidate->Snapshot()->series.empty())doc=candidate;
+        IM_CHECK(doc!=nullptr);if(!doc)return;
+        const auto active=[&]{return f->store->CaptureProjectState(f->project)->selectedCharacteristicId;};
+        ctx->WindowFocus(curves->ID);ctx->SetRef(curves->ID);ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_DownArrow);ctx->Yield(3);IM_CHECK_EQ(active(),f->ids[1]);
+        ctx->KeyPress(ImGuiKey_DownArrow);ctx->Yield(3);IM_CHECK_EQ(active(),f->ids[2]);
+        ctx->KeyPress(ImGuiKey_UpArrow);ctx->Yield(3);IM_CHECK_EQ(active(),f->ids[1]);
+        const auto plots=doc->project.children(doc->layer);IM_CHECK_GE(plots.size(),16u);if(plots.size()<16)return;
+        IM_CHECK(doc->project.series(plots.front()).style.color!=doc->project.series(plots[15]).style.color);
+        const auto record=f->store->FindCharacteristicRecord({f->project,f->ids[3]});IM_CHECK(record.has_value());if(!record)return;
+        const auto shortName=record->info.metadata.find("short_name");
+        const auto label=shortName!=record->info.metadata.end() && !shortName->second.empty()?shortName->second:record->info.name;
+        const auto row=Item(ctx,label.c_str());IM_CHECK_NE(row,0u);if(!row)return;
+        ctx->MouseMove(row);ctx->Yield(3);const auto revision=doc->project.revision();
+        IM_CHECK(!doc->editor.emphasized.empty());ctx->Yield(5);IM_CHECK_EQ(doc->project.revision(),revision);
+        Click(ctx,"Show only active");ctx->Yield(4);IM_CHECK_EQ(doc->Snapshot()->series.size(),1u);
+        Click(ctx,"Show only active");ctx->Yield(4);IM_CHECK_EQ(doc->Snapshot()->series.size(),16u);
     });
     add("JFMX-OVL1_HzbOneLayer",[f](ImGuiTestContext* ctx) {
         std::vector<CharacteristicId> first(f->ids.begin(),f->ids.begin()+8),second(f->ids.begin()+8,f->ids.end());
@@ -636,12 +701,28 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         for(const auto& doc:JFMPlotSessionTestAccess::Documents(*f->raw))
             for(const auto& series:doc->Snapshot()->series) {
                 const auto curve=f->store->GetPrefitCurve(f->RefId());
-                std::vector<double> x,y;
-                if(curve)for(std::size_t n=0;n<curve->voltage.size();++n)
-                    if(std::isfinite(curve->voltage[n]) && std::isfinite(curve->current[n]) && curve->current[n]>0) {x.push_back(curve->voltage[n]);y.push_back(curve->current[n]);}
-                prefit|=curve && ((series.x==curve->voltage && series.y==curve->current) || (!x.empty() && series.x==x && series.y==y));
+                // jfmfam1: semi-log plots |I| as an explicit transform, so the series holds the magnitude of every point.
+                std::vector<double> magnitude;
+                if(curve)for(const double value:curve->current)magnitude.push_back(std::abs(value));
+                prefit|=curve && series.x==curve->voltage && (series.y==curve->current || series.y==magnitude);
             }
         IM_CHECK(prefit);
+    });
+    add("JFM_03_ModelCurveFollowsItsMeasurement",[f](ImGuiTestContext* ctx) {
+        // Results first step (owner 12-09): the prefit wears its measurement's colour, a dotted line and "<measurement> · prefit".
+        f->Select(181);f->Prefit(ctx);if(ctx->IsError())return;
+        f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");ctx->Yield(3);
+        constexpr std::string_view role=" · prefit";bool linked=false;
+        for(const auto& doc:JFMPlotSessionTestAccess::Documents(*f->raw)) {
+            const auto snapshot=doc->Snapshot();
+            for(const auto& model:snapshot->legendEntries)if(model.label.ends_with(role))
+                for(const auto& measured:snapshot->legendEntries)if(measured.label==model.label.substr(0,model.label.size()-role.size())) {
+                    IM_CHECK(measured.style.color==model.style.color);
+                    IM_CHECK(model.style.lineStyle==sst::ui::plot::LineStyle::Dotted);
+                    linked=true;
+                }
+        }
+        IM_CHECK(linked);
     });
     add("JFM_03_ExtendedLMAndNMOnT181",[f](ImGuiTestContext* ctx) {
         f->Select(181);f->Show(ctx,"Control Panel");Choose(ctx,"###Model","SD-RsRsh-alpha-Rsh2");
@@ -741,7 +822,8 @@ void Register(ImGuiTestEngine* engine,Application& app) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         ctx->LogInfo("elapsed_s=%.3f frames=%d worst_yield_s=%.3f; no historical baseline",std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count(),frames,worst);
-        IM_CHECK_LT(worst,1.);IM_CHECK_GT(frames,1);const auto p=f->store->GetPrefitState(f->RefId());IM_CHECK(p && p->status=="completed");
+        // A fast prefit can complete during Click, before the first measured frame.
+        IM_CHECK_LT(worst,1.);IM_CHECK_GE(frames,1);const auto p=f->store->GetPrefitState(f->RefId());IM_CHECK(p && p->status=="completed");
     });
     add("JFM_12_DragRetainsScrollbarAndResizeCursor",[f](ImGuiTestContext* ctx) {
         f->Stage(ctx,{Path::FromResolved(HzbDirectory()/"ivd_HZB25_T181_L0.dat")});if(ctx->IsError())return;
@@ -804,6 +886,76 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         for(const auto& info:f->store->GetProjectSnapshot().characteristics){auto record=f->store->FindCharacteristicRecord({f->project,info.id});IM_CHECK(record && record->data && record->data->voltage.size()>10);}
         f->Show(ctx,"Raw Plot");ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"IMP-45-materialized-synthetic-copy.png");IM_CHECK(ctx->CaptureScreenshot());
         std::string after;IM_CHECK(TextFileIO::Load(original,after,error));IM_CHECK(after==text);
+    });
+    add("PLVIEW2_RawPlotToolLevelsCtrlH",[f](ImGuiTestContext* ctx) {
+        // Owner 12-13: three tool levels (None / Unhide / All) per figure; Ctrl+H next, Ctrl+Alt+H previous; the Unhide
+        // set comes from the panel settings; hiding tools never changes the plotted data; only the focused plot changes.
+        f->store->SetSelectedCharacteristics(f->project,f->ids,f->ids.front());
+        f->Show(ctx,"Raw Plot");Click(ctx,"Plot Selection");ctx->Yield(6);
+        const auto plotWindows=[] {std::vector<ImGuiWindow*> out;for(auto* w:GImGui->Windows)if(w->Active && !(w->Flags&ImGuiWindowFlags_ChildWindow) && std::string_view(w->Name).find("jfm_raw_plot_window_")!=std::string_view::npos)out.push_back(w);return out;};
+        const auto has=[&](ImGuiWindow* w,const char* label) {
+            ImGuiTestItemList items;ctx->GatherItems(&items,w->ID);
+            const auto hidden="###"+std::string(label);   // labels-left controls name their item "###label"
+            for(auto& item:items)if(std::string_view(item.DebugLabel)==label || item.DebugLabel==hidden)return true;
+            return false;
+        };
+        const auto capture=[&](ImGuiWindow* w,const char* file) {
+            ctx->Yield(3);ctx->CaptureReset();ctx->CaptureArgs->InCaptureRect=w->Rect();
+            ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"%s",file);IM_CHECK(ctx->CaptureScreenshot());
+        };
+        Ref<JFMPlotDocument> doc;std::size_t areaIndex=0;
+        {const auto docs=JFMPlotSessionTestAccess::Documents(*f->raw);for(std::size_t n=0;n<docs.size();++n)if(!docs[n]->Snapshot()->series.empty()){doc=docs[n];areaIndex=n;}}
+        IM_CHECK(doc!=nullptr);if(!doc)return;
+        ImGuiWindow* plot=nullptr;for(auto* w:plotWindows())if(std::string_view(w->Name).find("jfm_raw_plot_window_"+std::to_string(doc->project.id()))!=std::string_view::npos)plot=w;
+        IM_CHECK(plot!=nullptr);if(!plot)return;
+        const auto series=doc->Snapshot()->series.size();const auto level=[&]{return JFMPlotSessionTestAccess::ToolLevels(*f->raw).at(areaIndex);};
+        IM_CHECK(level()==PlotToolLevel::All);IM_CHECK(has(plot,"Use Selection"));
+        ctx->WindowFocus(plot->ID);ctx->Yield(3);
+        GuiTests::ExecuteShortcut(ctx,f->app,"Ctrl+H",JFMRawPlotToolsNextCommandId);ctx->Yield(3);
+        IM_CHECK(level()==PlotToolLevel::None);IM_CHECK(!has(plot,"Use Selection"));IM_CHECK(!has(plot,"Tools..."));IM_CHECK(!has(plot,"Export Graph..."));
+        capture(plot,"PLVIEW2-none.png");
+        ctx->WindowFocus(plot->ID);GuiTests::ExecuteShortcut(ctx,f->app,"Ctrl+H",JFMRawPlotToolsNextCommandId);ctx->Yield(3);
+        IM_CHECK(level()==PlotToolLevel::Unhide);IM_CHECK(has(plot,"Tools..."));IM_CHECK(has(plot,"Auto fit"));IM_CHECK(!has(plot,"Use Selection"));IM_CHECK(!has(plot,"Export Graph..."));
+        capture(plot,"PLVIEW2-unhide.png");
+        // The Unhide set lives in the panel settings: adding the export tools shows them at Unhide.
+        auto settings=JFMPlotSessionTestAccess::Settings(*f->raw);IM_CHECK(settings!=nullptr);
+        if(settings) {
+            auto unhide=settings->GetSnapshot().rawPlotUnhideTools.value_or(std::vector<std::string>{"scale","auto_fit","curves","tools"});
+            unhide.push_back("export");settings->SetRawPlotUnhideTools(unhide);ctx->Yield(3);IM_CHECK(has(plot,"Export Graph..."));
+            unhide.pop_back();settings->SetRawPlotUnhideTools(unhide);ctx->Yield(3);IM_CHECK(!has(plot,"Export Graph..."));
+        }
+        ctx->WindowFocus(plot->ID);GuiTests::ExecuteShortcut(ctx,f->app,"Ctrl+H",JFMRawPlotToolsNextCommandId);ctx->Yield(3);
+        IM_CHECK(level()==PlotToolLevel::All);IM_CHECK(has(plot,"Use Selection"));IM_CHECK(has(plot,"Export Graph..."));
+        capture(plot,"PLVIEW2-all.png");
+        ctx->WindowFocus(plot->ID);GuiTests::ExecuteShortcut(ctx,f->app,"Ctrl+Alt+H",JFMRawPlotToolsPreviousCommandId);ctx->Yield(3);
+        IM_CHECK(level()==PlotToolLevel::Unhide);
+        IM_CHECK_EQ(doc->Snapshot()->series.size(),series);   // tools only: the figure keeps its curves
+        // Saved view state keeps the level; a session saved before plview2 opens with All.
+        {const auto saved=JFMPlotSessionTestAccess::RoundTripToolLevels(*f->raw,false);IM_CHECK(std::find(saved.begin(),saved.end(),PlotToolLevel::Unhide)!=saved.end());}
+        {const auto old=JFMPlotSessionTestAccess::RoundTripToolLevels(*f->raw,true);IM_CHECK(std::all_of(old.begin(),old.end(),[](auto l){return l==PlotToolLevel::All;}));}
+        // While typing (rename field active) the shortcut does not resolve.
+        JFMPlotSessionTestAccess::SetToolLevel(*f->raw,areaIndex,PlotToolLevel::All);ctx->WindowFocus(plot->ID);ctx->Yield(3);
+        const auto resolves=[&] {
+            bool found=false;GuiTests::RunOnMainThread(ctx,[&] {
+                const auto& services=f->app.GetRuntimeServices();const auto resolver=services.keymapResolver.lock();const auto contexts=services.contextManager.lock();
+                if(resolver && contexts)found=resolver->Resolve(*ParseKeyChord("Ctrl+H"),*contexts).has_value();
+            });return found;
+        };
+        IM_CHECK(resolves());
+        ctx->SetRef(plot->ID);ctx->ItemClick("**/Rename figure...");ctx->Yield(2);
+        ctx->ItemClick("**/##plot_rename");ctx->Yield(3);IM_CHECK(!resolves());
+        ctx->KeyPress(ImGuiKey_Escape);ctx->ItemClick("**/OK");ctx->Yield(3);
+        // A second plot: Ctrl+H changes only the focused one.
+        ctx->SetRef(plot->ID);ctx->ItemClick("**/+ Empty Plot");ctx->Yield(6);
+        const auto before=JFMPlotSessionTestAccess::ToolLevels(*f->raw);IM_CHECK_GE(before.size(),2u);
+        ImGuiWindow* second=nullptr;for(auto* w:plotWindows())if(w!=plot)second=w;IM_CHECK(second!=nullptr);
+        if(second && before.size()>=2) {
+            ctx->WindowFocus(second->ID);ctx->Yield(3);GuiTests::ExecuteShortcut(ctx,f->app,"Ctrl+H",JFMRawPlotToolsNextCommandId);ctx->Yield(3);
+            const auto after=JFMPlotSessionTestAccess::ToolLevels(*f->raw);
+            IM_CHECK(after.at(areaIndex)==before.at(areaIndex));
+            int changed=0;for(std::size_t n=0;n<after.size();++n)changed+=after[n]!=before[n];IM_CHECK_EQ(changed,1);
+        }
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
     add("IMP-43",[f](ImGuiTestContext* ctx) {
         const Path source{GuiTests::EvidenceDirectory()/"imp43_300K.dat"};std::string error;
@@ -903,6 +1055,41 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto before=f->settings->GetSnapshot().fitMonteCarlo.fitMaxIterations;
         ctx->ItemInputValue(Item(ctx,"###Fit iterations"),500);ctx->Yield(3);IM_CHECK_EQ(f->settings->GetSnapshot().fitMonteCarlo.fitMaxIterations,500);IM_CHECK_NE(before,500);
     });
+    add("FITCLASS1_ParameterClasses",[f](ImGuiTestContext* ctx) {
+        f->Select(181);
+        (void)f->store->SetAutoModelSelection(f->project,{f->id},false);
+        (void)f->store->SetPrefitModel(f->project,{f->id},"SD-RsRsh");
+        JFMPrefitState pre;pre.modelId="SD-RsRsh";pre.status="completed";pre.fitRange={0,70,.11,.8,"display fixture"};
+        IM_CHECK(f->store->ApplyPrefitResult(f->RefId(),f->store->BeginPrefit(f->RefId()),pre,{}));
+        for(bool light:{false,true})for(int kind=0;kind<4;++kind) {
+            if(light)ImGui::StyleColorsLight();else ImGui::StyleColorsDark();
+            JFMFitState fit;fit.modelId="SD-RsRsh";fit.status="completed";fit.accepted=true;
+            fit.minimumStatus=kind==3?JFMMinimumStatus::Failed:JFMMinimumStatus::Passed;fit.converged=kind!=3;
+            fit.fitRange={0,70,.11,.8,"fixture"};fit.objective.mode="signed_sigma";fit.objective.sigmaRelative=.01;
+            for(const auto& [name,value]:std::vector<std::pair<std::string,double>>{{"I0",1e-10},{"A",1.5},{"Rs",10},{"Rsh",1e15}}) {
+                fit.parameters[name]={value,{},"fit_cpu_lm",{}};
+                auto& p=fit.determinability.parameters[name];p.classification=JFMParameterClass::Determined;p.reason="Fisher local two-sided screening";
+            }
+            auto& diagnostic=fit.determinability.parameters["Rsh"];diagnostic.classification=static_cast<JFMParameterClass>(kind);
+            if(kind==0)fit.parameters["Rsh"].value=28322.67;
+            diagnostic.reason=kind==1?"linear shunt indistinguishable from zero; 95% profile upper limit in G":kind==2?"profile open on both sides":kind==3?"profile found a lower objective":"Fisher local two-sided screening";
+            diagnostic.conductance=true;diagnostic.profiled=kind!=0;diagnostic.couplingPartners={"alpha","Rsh2"};
+            if(kind==1){diagnostic.upper=1e-7;diagnostic.upperClosed=true;}
+            if(kind==3)for(auto& [name,p]:fit.determinability.parameters){p.classification=JFMParameterClass::FitUnreliable;p.reason=diagnostic.reason;}
+            IM_CHECK(f->store->ApplyFitResult(f->RefId(),f->store->BeginFit(f->RefId()),fit,{}));
+            f->Show(ctx,"Control Panel");auto* window=ImGui::FindWindowByID(ctx->GetRef().ID);IM_CHECK(window!=nullptr);if(!window)return;
+            ImGuiTable* table=nullptr;
+            for(int i=0;i<GImGui->Tables.GetMapSize();++i)if(auto* t=GImGui->Tables.TryGetMapData(i);t && t->ID==ImHashStr("##jfm_control_parameters",0,window->ID))table=t;
+            IM_CHECK(table!=nullptr);if(!table)return;IM_CHECK_EQ(table->ColumnsCount,6);
+            ImGui::SetScrollFromPosY(window,table->OuterRect.Min.y-window->Pos.y,0);ctx->Yield(6);
+            IM_CHECK_LE(GImGui->DebugDrawIdConflictsCount,1);
+            ctx->CaptureReset();ctx->CaptureArgs->InCaptureRect=window->Rect();ImGuiCaptureImageBuf captured;
+            ctx->CaptureArgs->InOutputImageBuf=&captured;const bool ok=ctx->CaptureScreenshot();ctx->CaptureArgs->InOutputImageBuf=nullptr;IM_CHECK(ok);
+            const auto directory=std::getenv("SST_GUI_TEST_OUTPUT_DIR");IM_CHECK(directory!=nullptr);if(!directory)return;
+            const auto file=std::filesystem::path(directory)/("fitclass1-class"+std::to_string(kind)+(light?"-light.png":"-dark.png"));
+            IM_CHECK(captured.SaveFile(file.string().c_str()));
+        }
+    });
     add("JFM_16_MaximizeRestorePinAndLayoutFile",[f](ImGuiTestContext* ctx) {
         f->Show(ctx,"Raw Plot");auto windows=f->app.GetEditorLayer().GetWindows();
         Ref<EditorWindow> shared;
@@ -937,6 +1124,49 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         Wait(ctx,[&]{auto curve=f->store->GetFitCurve(f->RefId());return curve && curve!=before;});
         IM_CHECK(f->store->GetFitState(f->RefId())->status=="completed");
     });
+    add("RPT-01_ReportQuestionsPreviewSave",[f](ImGuiTestContext* ctx) {
+        // A completed fit plus one runtime run of the same measurement: the report asks which one to use.
+        const auto record=f->store->FindCharacteristic(f->RefId());IM_CHECK(record.has_value());if(!record)return;
+        JFMFitState fit;fit.status="completed";fit.modelId="SD-RsRsh";fit.chiSquared=10;fit.reducedChiSquared=1.1;fit.converged=fit.accepted=true;
+        fit.parameters["n"]={1.4,.02};fit.parameters["Rs"]={2.5,.1};
+        JFMParameterDeterminability determined;determined.classification=JFMParameterClass::Determined;
+        fit.determinability.parameters["n"]=determined;fit.determinability.parameters["Rs"]=determined;
+        JFMPrefitState prefit;prefit.modelId="SD-RsRsh";prefit.status="completed";
+        const auto prefitGeneration=f->store->BeginPrefit(f->RefId());
+        IM_CHECK(f->store->ApplyPrefitResult(f->RefId(),prefitGeneration,prefit,{record->data.voltage,record->data.current}));
+        const auto generation=f->store->BeginFit(f->RefId());
+        IM_CHECK(f->store->ApplyFitResult(f->RefId(),generation,fit,{record->data.voltage,record->data.current}));
+        JFMRuntimeModel model;model.id="rpt-model";
+        JFMRuntimeRun run;run.id="rt-rpt";run.modelId=model.id;run.characteristicId=f->id;run.parameters={1.5};run.chiSquared=11;
+        IM_CHECK(f->store->AppendRuntimeRun(f->project,model,run));
+        ctx->MenuClick("//##MainMenuBar/File/Report...");ctx->Yield(6);
+        f->Show(ctx,"Report");if(ctx->IsError())return;
+        const auto question="###Several fits exist for "+record->info.name+". Which one should the report use?";
+        Wait(ctx,[&]{return Item(ctx,question.c_str())!=0;},20);if(ctx->IsError())return;
+        auto* window=ImGui::FindWindowByID(ctx->GetRef().ID);IM_CHECK(window!=nullptr);if(!window)return;
+        ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"RPT-01-questions.png");
+        ctx->CaptureArgs->InCaptureRect=window->Rect();IM_CHECK(ctx->CaptureScreenshot());
+        Click(ctx,question.c_str());if(ctx->IsError())return;
+        Click(ctx,("SD-RsRsh · "+std::string(record->info.temperatureK?std::format("{:.1f} K",*record->info.temperatureK):"T not recorded")
+            +" · JFM fit "+[&]{std::string id="jfm-fit";for(const auto& r:f->store->GetProjectSnapshot(f->project).fitRuns)if(r.name==record->info.name)id=r.id;return id;}()
+            +" · date not recorded").c_str());
+        if(ctx->IsError())return;
+        // The preview renders the figure through the WYSIWYG raster as a host job.
+        for(int frame=0;frame<120;++frame){ctx->Yield();std::this_thread::sleep_for(std::chrono::milliseconds(5));}
+        ctx->CaptureReset();ImFormatString(ctx->CaptureArgs->InOutputFile,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile),"RPT-01-preview.png");
+        ctx->CaptureArgs->InCaptureRect=window->Rect();IM_CHECK(ctx->CaptureScreenshot());
+        const auto directory=std::filesystem::temp_directory_path()/"sst-jfm-rpt-gui";std::filesystem::remove_all(directory);
+        const auto md=directory/"report.md";
+        ctx->ItemInputValue(Item(ctx,"###Save to"),md.string().c_str());ctx->Yield(3);
+        Click(ctx,"Save .md");
+        Wait(ctx,[&]{return std::filesystem::exists(md);},60);
+        std::ifstream in(md,std::ios::binary);const std::string text((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+        IM_CHECK(text.find("## Fit: SD-RsRsh")!=std::string::npos);
+        IM_CHECK(std::filesystem::exists(directory/"report.report.json"));
+        IM_CHECK(std::filesystem::exists(directory/"assets"/("jfm-"+std::to_string(f->id)+"-iv.png")));
+        in.close();std::filesystem::remove_all(directory);
+    });
+    RegisterJFMModelTests(engine,app,f->settings);
 }
 }
 int main(int argc,char** argv) {

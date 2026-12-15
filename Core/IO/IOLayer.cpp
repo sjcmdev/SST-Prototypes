@@ -117,10 +117,10 @@ namespace SST
 						continue;
 
 					auto chord = ParseKeyChord(chordText);
-					if (!chord)
+					if (!chord)   // one unreadable entry must not drop every other user shortcut
 					{
-						error = "Invalid chord: " + chordText;
-						return false;
+						DS_LOG_WARN("Keybindings: skipped '{}' with invalid chord '{}'", id, chordText);
+						continue;
 					}
 
 					KeyBinding binding;

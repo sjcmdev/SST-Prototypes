@@ -115,12 +115,17 @@ void ExecuteShortcut(ImGuiTestContext* ctx,Application& app,const char* text,con
         const auto& services=app.GetRuntimeServices();const auto resolver=services.keymapResolver.lock();const auto contexts=services.contextManager.lock();
         IM_CHECK(resolver && contexts);if(!resolver || !contexts)return;
         const auto chord=ParseKeyChord(text);IM_CHECK(chord.has_value());if(!chord)return;
-        KeyInputProcessor input(*resolver,*contexts);const auto result=input.HandleKeyPressed(*chord);
+        KeyInputProcessor input(*resolver,*contexts);auto result=input.HandleKeyPressed({chord->key,chord->modifiers});
+        if(chord->secondKey!=KeyCode::Unknown && result && result->handled && !result->commandId)result=input.HandleKeyPressed({chord->secondKey,chord->secondModifiers});
         IM_CHECK(result && result->handled && result->commandId);if(!result || !result->commandId)return;
         ctx->LogInfo("Core shortcut %s -> %s",text,result->commandId->value.c_str());
         IM_CHECK(result->commandId->value==expectedCommand);
         const auto commands=services.commandRegistry.lock();IM_CHECK(commands!=nullptr);if(commands)IM_CHECK(commands->Execute(*result->commandId).HasValue());
     });ctx->Yield(3);
+}
+void PressChord(ImGuiTestContext* ctx,Application& app,const char* text,bool textInput) {
+    const auto chord=ParseKeyChord(text);IM_CHECK(chord.has_value() && chord->secondKey==KeyCode::Unknown);if(!chord)return;
+    RunOnMainThread(ctx,[&]{(void)app.HandleKeyChord(*chord,textInput);});ctx->Yield(2);
 }
 void FatalError(const char* message) {
     if (!engine || stopped) return;

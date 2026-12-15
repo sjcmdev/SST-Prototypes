@@ -1427,14 +1427,20 @@ namespace SST::Prototypes::JFM
 
 		registerBinding(resolver, {"jfm.new_project", *ParseKeyChord("Ctrl+N, Ctrl+P"), NewProjectCommand, {}, KeymapLayer::Project, true});
 		registerBinding(resolver, {"jfm.open_project", KeyChord{KeyCode::O, KeyModifiers::Ctrl}, OpenProjectCommand, {}, KeymapLayer::Project, true});
-		registerBinding(resolver, {"jfm.save_project", KeyChord{KeyCode::S, KeyModifiers::Ctrl}, SaveProjectCommand, {}, KeymapLayer::Project, true});
-		registerBinding(resolver, {"jfm.save_project_as", *ParseKeyChord("Ctrl+Shift+S, Ctrl+S"), SaveProjectAsCommand, {}, KeymapLayer::Project, true});
+		registerBinding(resolver, {"jfm.save_project", KeyChord{KeyCode::S, KeyModifiers::Ctrl}, SaveProjectCommand, {}, KeymapLayer::Project, true, true});
+		registerBinding(resolver, {"jfm.save_project_as", KeyChord{KeyCode::S, KeyModifiers::Ctrl | KeyModifiers::Shift}, SaveProjectAsCommand, {}, KeymapLayer::Project, true, true});
 		registerBinding(resolver, {"jfm.redo_alt", KeyChord{KeyCode::Z, KeyModifiers::Ctrl | KeyModifiers::Shift}, CommandID{"edit.redo"}, {}, KeymapLayer::Project, true});
 		registerBinding(resolver, {"jfm.import_files", KeyChord{KeyCode::I, KeyModifiers::Ctrl | KeyModifiers::Shift}, ImportFilesCommand, {}, KeymapLayer::Project, true});
 		registerBinding(resolver, {"jfm.import_directory", KeyChord{KeyCode::D, KeyModifiers::Ctrl | KeyModifiers::Shift}, ImportDirectoryCommand, {}, KeymapLayer::Project, true});
 		registerBinding(resolver, {"jfm.import_directories", KeyChord{KeyCode::D, KeyModifiers::Ctrl | KeyModifiers::Alt | KeyModifiers::Shift}, ImportDirectoriesCommand, {}, KeymapLayer::Project, true});
 		registerBinding(resolver, {"jfm.import_directories_recursive", KeyChord{KeyCode::R, KeyModifiers::Ctrl | KeyModifiers::Alt | KeyModifiers::Shift}, ImportDirectoriesRecursiveCommand, {}, KeymapLayer::Project, true});
 		registerBinding(resolver, {"jfm.export_raw_tsv", KeyChord{KeyCode::E, KeyModifiers::Ctrl | KeyModifiers::Shift}, ExportRawTsvCommand, {}, KeymapLayer::Project, true});
+		for (const auto& [id, name, direction] : {std::tuple{JFMRawPlotToolsNextCommandId, "Raw Plot: Next Tool Level", 1}, std::tuple{JFMRawPlotToolsPreviousCommandId, "Raw Plot: Previous Tool Level", -1}})
+			registerCommand(registry, CommandMeta{CommandID{id}, name, "JFM", "Show no tools, the chosen tools or all tools of the focused Raw plot.", {}, CommandFlags::None},
+				[eventBus, step = direction](CommandContext&) { RawPlotToolLevelRequested event; event.direction = step; eventBus->Queue(std::move(event)); return Result<void>{}; });
+		const ContextExpr rawPlotFocused{JFMRawPlotFocusedContext};
+		registerBinding(resolver, {"jfm.raw_plot.tools_next", KeyChord{KeyCode::H, KeyModifiers::Ctrl}, CommandID{JFMRawPlotToolsNextCommandId}, rawPlotFocused, KeymapLayer::WindowLocal, true});
+		registerBinding(resolver, {"jfm.raw_plot.tools_previous", KeyChord{KeyCode::H, KeyModifiers::Ctrl | KeyModifiers::Alt}, CommandID{JFMRawPlotToolsPreviousCommandId}, rawPlotFocused, KeymapLayer::WindowLocal, true});
 		const ContextExpr projectTreeFocused{"jfm.project_tree.focused"};
 		registerBinding(resolver, {"jfm.tree.copy", KeyChord{KeyCode::C, KeyModifiers::Ctrl}, CommandID{JFMCopyTreeItemCommandId}, projectTreeFocused, KeymapLayer::WindowLocal, true});
 		registerBinding(resolver, {"jfm.tree.paste", KeyChord{KeyCode::V, KeyModifiers::Ctrl}, CommandID{JFMRequestPasteTreeItemCommandId}, projectTreeFocused, KeymapLayer::WindowLocal, true});

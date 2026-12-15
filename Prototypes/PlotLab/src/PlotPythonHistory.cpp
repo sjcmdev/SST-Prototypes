@@ -4,6 +4,7 @@
 #include <sst/plotlab/PlotEditing.hpp>
 #include <sst/ui/Plot/AxisJson.hpp>
 #include <sst/plotlab/edges/PlotDefaultsJson.hpp>
+#include <sst/plotlab/edges/GroupRulesJson.hpp>
 #include <nlohmann/json.hpp>
 
 namespace SST::Prototypes::PlotLab {
@@ -23,6 +24,7 @@ std::string PlotHistory(const pl::Project& project,pl::Id layer,const plot::Plot
     const char* scales[]={"linear","log10","ln","log2","reciprocal","offset_reciprocal","probability","logit","formula"};
     const char* lines[]={"solid","dashed","dotted","dash_dot"};
     const char* markers[]={"none","circle","square","diamond","cross","plus","asterisk","up","down","left","right"};
+    const char* connects[]={"straight","step_horizontal","step_vertical","step_horizontal_center","step_vertical_center"};
     Json request={{"action",PlotPythonOperations[index].operation}};
     if(!edit.series.empty())request["series_ids"]=edit.series;
     const auto curve=[&](const std::string& id){return Object(std::stoull(plot::SeriesKey(id)));};
@@ -33,7 +35,7 @@ std::string PlotHistory(const pl::Project& project,pl::Id layer,const plot::Plot
         basic.unit=a.unit;basic.scale=a.scale;basic.range=a.range;
         basic.label=a.label;basic.title.text=a.title.text;basic.ticks.mode=a.ticks.mode;basic.ticks.positions=a.ticks.positions;
         if(basic==a && (a.label==old.label && a.title.text==old.title.text || a.label==a.title.text) &&
-           (a.ticks.mode==plot::TickMode::Auto || a.ticks.mode==plot::TickMode::Positions) && edit.axes.empty() && edit.scope==plot::AxisApplyScope::Axis) {
+           (a.ticks.mode==plot::TickMode::Auto || a.ticks.mode==plot::TickMode::Positions) && edit.axes.empty() && edit.scope==plot::AxisApplyScope::Axis && edit.textScope==plot::TextApplyScope::This) {
             const auto axis=target+"."+sides[static_cast<unsigned>(edit.side)];std::string code;
             if(a.title.text!=old.title.text || a.label!=old.label)code+=axis+".title = "+PythonString(a.title.text)+"\n";
             if(a.unit!=old.unit)code+=axis+".unit = "+PythonString(a.unit)+"\n";
@@ -48,13 +50,14 @@ std::string PlotHistory(const pl::Project& project,pl::Id layer,const plot::Plot
     } else if(edit.kind==K::Style || edit.kind==K::GroupStyle) {
         if(edit.kind==K::Style && edit.series.size()==1) {
             const auto old=project.series(std::stoull(plot::SeriesKey(edit.series.front()))).style;auto basic=old;
-            basic.color=edit.style.color;basic.lineStyle=edit.style.lineStyle;basic.marker=edit.style.marker;
+            basic.color=edit.style.color;basic.lineStyle=edit.style.lineStyle;basic.marker=edit.style.marker;basic.connect=edit.style.connect;
             if(old.marker!=basic.marker)basic.markerAuto=false;
             if(basic==edit.style) {
                 const auto c=curve(edit.series.front());std::string code;
                 if(old.color!=basic.color)code+=c+".color = "+Literal(basic.color)+"\n";
                 if(old.lineStyle!=basic.lineStyle)code+=c+".line = "+PythonString(lines[static_cast<unsigned>(basic.lineStyle)])+"\n";
                 if(old.marker!=basic.marker)code+=c+".symbol = "+PythonString(markers[static_cast<unsigned>(basic.marker)])+"\n";
+                if(old.connect!=basic.connect)code+=c+".connect = "+PythonString(connects[static_cast<unsigned>(basic.connect)])+"\n";
                 if(!code.empty())return code;
             }
         }
@@ -63,9 +66,9 @@ std::string PlotHistory(const pl::Project& project,pl::Id layer,const plot::Plot
         const auto& a=edit.legend;auto& legend=request["legend"];
         legend={{"visible",a.visible},{"position",a.position},{"text",a.text},{"outside",a.outside},{"include_units",a.includeUnits},
             {"interactive",a.interactive},{"frame",a.frame},{"padding_pt",a.paddingPt},{"fill",a.fill},{"font_family",a.fontFamily},
-            {"text_color",a.textColor},{"rotation_deg",a.rotationDeg},{"bold",a.bold},{"italic",a.italic},
+            {"text_color",a.textColor},{"rotation_deg",a.rotationDeg},{"bold",a.bold},{"italic",a.italic},{"reverse",a.reverse},{"horizontal",a.horizontal},
             {"columns",a.columns},{"font_pt",a.fontSizePt},{"relative_position",a.relativePosition?Json(*a.relativePosition):Json(nullptr)},
-            {"apply_to",edit.legendAllLayers?"page":"layer"},{"entries",Json::array()}};
+            {"apply_to","layer"},{"entries",Json::array()}};
         for(const auto& e:a.entries) {
             Json item={{"series",e.series},{"text",e.text},{"text_override",e.textOverride},{"hidden",e.hidden},{"symbol",e.symbol}};
             if(e.style) {const auto& s=*e.style;item["style"]={{"color",s.color},{"fill",s.markerFill},{"outline",s.markerOutline},{"marker",s.marker},{"line_style",s.lineStyle},{"line_pt",s.lineWidthPt},{"marker_pt",s.markerSizePt}};}
@@ -96,7 +99,7 @@ std::string PlotHistory(const pl::Project& project,pl::Id layer,const plot::Plot
     } else if(edit.kind==K::Palette || edit.kind==K::PaletteDefault || edit.kind==K::GroupColors)request["colors"]=edit.palette;
     else if(edit.kind==K::Frame || edit.kind==K::LayerFrame)request["frame"]=edit.frame;
     else if(edit.kind==K::LayoutLock)request["locked"]=edit.visible;
-    else if(edit.kind==K::Annotation)request.update({{"annotation_index",edit.offset},{"x_axis_value",edit.annotation.x},{"y_axis_value",edit.annotation.y},{"text",edit.annotation.text}});
+    else if(edit.kind==K::Annotation)request.update({{"annotation_index",edit.offset},{"x_axis_value",edit.annotation.x},{"y_axis_value",edit.annotation.y},{"text",edit.annotation.text},{"annotation",plot::EncodeAnnotation(edit.annotation)}});
     else if(edit.kind==K::AddColumns) {
         const auto pairing=pl::resolvePlotColumns(project,edit.worksheet,edit.columns,plot::SeriesKind::LineScatter,edit.columnMappings);
         if(!pairing.valid())return {};
@@ -112,10 +115,19 @@ std::string PlotHistory(const pl::Project& project,pl::Id layer,const plot::Plot
     else if(edit.kind==K::Errors)request.update({{"x_error_column_id",edit.xError},{"y_error_column_id",edit.yError},{"x_error_plus_column_id",edit.xErrorPlus},{"y_error_plus_column_id",edit.yErrorPlus}});
     else if(edit.kind==K::Kind)request["kind"]=edit.seriesKind;
     else if(edit.kind==K::Group)request["text"]=edit.text;
+    else if(edit.kind==K::GroupRules) {
+        request.erase("series_ids");request["group"]=edit.text;request["rules"]=edit.groupRules?pl::edges::groupRules(*edit.groupRules):Json(nullptr);
+        if(edit.targetLayer)request["layer_id"]=edit.targetLayer;
+    }
     else if(edit.kind==K::IndependentStyle)request["visible"]=edit.visible;
     else if(edit.kind==K::Move)request["offset"]=edit.offset;
     else if(edit.kind==K::ReorderLayer)request["target_layer_id"]=edit.targetLayer;
     if(edit.kind==K::Rescale && edit.bounds)request["bounds"]={edit.bounds->minX,edit.bounds->maxX,edit.bounds->minY,edit.bounds->maxY};
+    if(edit.textScope!=plot::TextApplyScope::This && edit.textStyleParts) { // pltext1: Text Object "Apply to Layer / Page" (style only).
+        const char* scopes[]={"this","layer","page"};const auto& s=edit.textStyle;
+        request["text_apply_to"]=scopes[static_cast<unsigned>(edit.textScope)];request["text_style_parts"]=edit.textStyleParts;
+        request["text_style"]={{"font_family",s.fontFamily},{"font_pt",s.fontSizePt},{"color",s.color},{"bold",s.bold},{"italic",s.italic},{"box",plot::EncodeTextBox(s.box)}};
+    }
     return target+".edit(**"+Literal(request)+")\n";
 }
 }

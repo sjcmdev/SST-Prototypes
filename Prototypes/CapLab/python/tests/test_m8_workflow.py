@@ -37,7 +37,8 @@ def pipeline():
             dict(temperature_K=300, frequency_Hz=1000, amplitude_definition="peak", constant_maximum_voltage=True)))
     p = project_from_preview(preview)
     as_id, cv_id, dl_id = [m["id"] for m in p["measurements"]]
-    for mid, settings in [(cv_id, options()), (dl_id, dl_options()), (as_id, dict(type="AS"))]:
+    # Walter needs Vbi from the CV fit: the pipeline names the model explicitly (lab setting), no silent convention.
+    for mid, settings in [(cv_id, options(vbi_model="none")), (dl_id, dl_options()), (as_id, dict(type="AS"))]:
         p = run(p, "analyze", settings=dict(settings, measurement_id=mid))["project"]
     assert p["analyses"][0]["V_b_V"] == pytest.approx(.8, rel=1e-6)
     assert p["analyses"][0]["N_m3"] == pytest.approx(1e21, rel=1e-6)

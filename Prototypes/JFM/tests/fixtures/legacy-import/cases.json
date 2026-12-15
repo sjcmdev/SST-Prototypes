@@ -1,0 +1,845 @@
+[
+ {
+  "id": "scaps_batch",
+  "file": "example-data/scaps-batch-file.iv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "scaps_batch_sample",
+  "file": "example-data/scaps-batch-file.iv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": true
+ },
+ {
+  "id": "scaps_batch_forced_dat",
+  "file": "example-data/scaps-batch-file.iv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:compatibility/synthetic_220K.dat",
+  "file": "tests/fixtures/compatibility/synthetic_220K.dat",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:compatibility/synthetic_220K.dat",
+  "file": "tests/fixtures/compatibility/synthetic_220K.dat",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:compatibility/synthetic_280K.dat",
+  "file": "tests/fixtures/compatibility/synthetic_280K.dat",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:compatibility/synthetic_280K.dat",
+  "file": "tests/fixtures/compatibility/synthetic_280K.dat",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:compatibility/synthetic_340K.dat",
+  "file": "tests/fixtures/compatibility/synthetic_340K.dat",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:compatibility/synthetic_340K.dat",
+  "file": "tests/fixtures/compatibility/synthetic_340K.dat",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:legacy-import/T-300K/I0-1e-10__A-1p5/clean.dat",
+  "file": "tests/fixtures/legacy-import/T-300K/I0-1e-10__A-1p5/clean.dat",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:legacy-import/T-300K/I0-1e-10__A-1p5/clean.dat",
+  "file": "tests/fixtures/legacy-import/T-300K/I0-1e-10__A-1p5/clean.dat",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:legacy-import/empty_after_nothing.dat",
+  "file": "tests/fixtures/legacy-import/empty_after_nothing.dat",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:legacy-import/empty_after_nothing.dat",
+  "file": "tests/fixtures/legacy-import/empty_after_nothing.dat",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:legacy-import/header_decimal_comma.dat",
+  "file": "tests/fixtures/legacy-import/header_decimal_comma.dat",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:legacy-import/header_decimal_comma.dat",
+  "file": "tests/fixtures/legacy-import/header_decimal_comma.dat",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:legacy-import/loop_sweep.dat",
+  "file": "tests/fixtures/legacy-import/loop_sweep.dat",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:legacy-import/loop_sweep.dat",
+  "file": "tests/fixtures/legacy-import/loop_sweep.dat",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:legacy-import/multi_block_test.iv",
+  "file": "tests/fixtures/legacy-import/multi_block_test.iv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:legacy-import/multi_block_test.iv",
+  "file": "tests/fixtures/legacy-import/multi_block_test.iv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:legacy-import/no_rows.dat",
+  "file": "tests/fixtures/legacy-import/no_rows.dat",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:legacy-import/no_rows.dat",
+  "file": "tests/fixtures/legacy-import/no_rows.dat",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:legacy-import/odd_values_t20.dat",
+  "file": "tests/fixtures/legacy-import/odd_values_t20.dat",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:legacy-import/odd_values_t20.dat",
+  "file": "tests/fixtures/legacy-import/odd_values_t20.dat",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-dark-T200K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T200K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-dark-T200K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T200K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-dark-T220K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T220K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-dark-T220K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T220K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-dark-T240K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T240K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-dark-T240K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T240K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-dark-T260K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T260K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-dark-T260K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T260K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-dark-T280K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T280K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-dark-T280K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T280K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-dark-T300K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T300K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-dark-T300K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T300K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-dark-T320K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T320K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-dark-T320K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T320K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-dark-T340K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T340K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-dark-T340K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-dark-T340K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-light-T200K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T200K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-light-T200K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T200K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-light-T220K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T220K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-light-T220K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T220K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-light-T240K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T240K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-light-T240K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T240K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-light-T260K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T260K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-light-T260K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T260K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-light-T280K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T280K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-light-T280K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T280K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-light-T300K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T300K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-light-T300K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T300K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-light-T320K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T320K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-light-T320K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T320K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cdte-light-T340K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T340K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cdte-light-T340K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cdte-light-T340K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-dark-T200K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T200K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-dark-T200K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T200K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-dark-T220K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T220K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-dark-T220K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T220K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-dark-T240K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T240K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-dark-T240K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T240K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-dark-T260K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T260K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-dark-T260K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T260K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-dark-T280K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T280K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-dark-T280K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T280K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-dark-T300K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T300K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-dark-T300K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T300K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-dark-T320K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T320K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-dark-T320K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T320K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-dark-T340K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T340K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-dark-T340K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-dark-T340K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-light-T200K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T200K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-light-T200K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T200K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-light-T220K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T220K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-light-T220K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T220K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-light-T240K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T240K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-light-T240K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T240K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-light-T260K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T260K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-light-T260K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T260K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-light-T280K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T280K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-light-T280K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T280K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-light-T300K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T300K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-light-T300K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T300K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-light-T320K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T320K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-light-T320K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T320K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:scaps-gold1/cigs-light-T340K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T340K.tsv",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:scaps-gold1/cigs-light-T340K.tsv",
+  "file": "tests/fixtures/scaps-gold1/cigs-light-T340K.tsv",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:series/sweeps_300K.dat",
+  "file": "tests/fixtures/series/sweeps_300K.dat",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:series/sweeps_300K.dat",
+  "file": "tests/fixtures/series/sweeps_300K.dat",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "auto:series/wide_290K.dat",
+  "file": "tests/fixtures/series/wide_290K.dat",
+  "options": {
+   "parser": "auto"
+  },
+  "sample": false
+ },
+ {
+  "id": "dat_python:series/wide_290K.dat",
+  "file": "tests/fixtures/series/wide_290K.dat",
+  "options": {
+   "parser": "dat_python"
+  },
+  "sample": false
+ },
+ {
+  "id": "tokens",
+  "file": "tests/fixtures/legacy-import/T-300K/I0-1e-10__A-1p5/clean.dat",
+  "options": {
+   "parser": "auto",
+   "name_pattern": "{stem}_{stem_0}_{folder_1}_{T}",
+   "short_name_pattern": "{folder_0}-{I0}",
+   "variable_delimiter": "_",
+   "custom_variables": [
+    {
+     "name": "I0",
+     "source": "folder",
+     "token_index": 0,
+     "substring_start": 0,
+     "substring_length": -1
+    }
+   ]
+  },
+  "sample": false
+ },
+ {
+  "id": "tokens_dash",
+  "file": "tests/fixtures/legacy-import/T-300K/I0-1e-10__A-1p5/clean.dat",
+  "options": {
+   "parser": "auto",
+   "variable_delimiter": "-",
+   "name_pattern": "{stem_0}|{folder_1}",
+   "custom_variables": [
+    {
+     "name": "X",
+     "source": "file_name",
+     "token_index": -1,
+     "substring_start": 2,
+     "substring_length": 3
+    }
+   ]
+  },
+  "sample": false
+ },
+ {
+  "id": "custom_temperature",
+  "file": "tests/fixtures/legacy-import/loop_sweep.dat",
+  "options": {
+   "parser": "auto",
+   "name_pattern": "{T}K {stem}",
+   "custom_variables": [
+    {
+     "name": "T",
+     "source": "stem",
+     "token_index": -1,
+     "substring_start": 0,
+     "substring_length": 4
+    },
+    {
+     "name": "temperature_K",
+     "source": "folder",
+     "token_index": 0
+    }
+   ]
+  },
+  "sample": false
+ },
+ {
+  "id": "custom_temperature_text_label",
+  "file": "tests/fixtures/legacy-import/T-300K/I0-1e-10__A-1p5/clean.dat",
+  "options": {
+   "parser": "auto",
+   "custom_variables": [
+    {
+     "name": "T",
+     "source": "stem",
+     "token_index": -1
+    }
+   ]
+  },
+  "sample": false
+ },
+ {
+  "id": "bad_pattern",
+  "file": "tests/fixtures/legacy-import/loop_sweep.dat",
+  "options": {
+   "parser": "auto",
+   "name_pattern": "{nope}",
+   "short_name_pattern": "{index:03d}"
+  },
+  "sample": false
+ },
+ {
+  "id": "escaped_pattern",
+  "file": "tests/fixtures/legacy-import/loop_sweep.dat",
+  "options": {
+   "parser": "auto",
+   "name_pattern": "{{{stem}}}-{file_name!s}"
+  },
+  "sample": false
+ },
+ {
+  "id": "delimiter_semicolon",
+  "file": "tests/fixtures/legacy-import/header_decimal_comma.dat",
+  "options": {
+   "parser": "auto",
+   "delimiter": ";",
+   "decimal_separator": ","
+  },
+  "sample": false
+ },
+ {
+  "id": "delimiter_tab",
+  "file": "tests/fixtures/compatibility/synthetic_220K.dat",
+  "options": {
+   "parser": "auto",
+   "delimiter": "\t"
+  },
+  "sample": false
+ }
+]

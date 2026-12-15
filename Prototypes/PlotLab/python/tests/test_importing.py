@@ -6,11 +6,41 @@ import subprocess
 import pytest
 import numpy as np
 
-from sst_plotlab.importing import STAGES, load_presets, run_hook, save_presets
+from sst_plotlab.importing import STAGES, load_presets, run_hook, run_parser, save_presets
 
 
 def hook(source, stage, args, *, cancelled=lambda: False):
     return run_hook(source, stage, args, {'preview': True}, {'scale': .001}, {}, .1, cancelled)
+
+
+def test_python_importer_contract_typed_arrays_metadata_timeout_and_cancel():
+    source = ('def import_file(path, options):\n'
+              ' return dict(columns=[dict(name="V", units="V", role=1, numeric=True, values=[1, 2, 3])],'
+              ' source={"decimal": "."}, metadata=[dict(name="Area", value=47.5, units="mm^2")])')
+    result = run_parser(source, 'cv.dat', {'parser': 'python'}, 1.0, lambda: False)
+    assert result['columns'][0]['values'].dtype == np.float64
+    assert result['metadata'][0]['value'] == 47.5
+    with pytest.raises(ValueError, match='import_file'):
+        run_parser('x = 1', 'cv.dat', {}, 1.0, lambda: False)
+    with pytest.raises(TypeError, match='columns'):
+        run_parser('def import_file(path, options):\n return {}', 'cv.dat', {}, 1.0, lambda: False)
+    with pytest.raises(Exception, match='time limit'):
+        run_parser('def import_file(path, options):\n while True:\n  pass', 'cv.dat', {}, .05, lambda: False)
+    with pytest.raises(Exception, match='Cancelled'):
+        run_parser(source, 'cv.dat', {}, 1.0, lambda: True)
+
+
+def test_lab_dat_example_importer_documents_the_contract(tmp_path):
+    example = Path(__file__).resolve().parents[2] / 'importers' / 'lab_dat_example.py'
+    path = tmp_path / 'cv.dat'
+    path.write_bytes(b'Area\t47.500E+0\tmm^2\tName\tCell_1\t\r\nU\tC\tx\r\nV\tF\tum\r\n'
+                     b'-2.0000E+0\t4.9204E-8\t8.5480E-2\r\n-1.9500E+0\t4.9007E-8\t8.5819E-2\r\n')
+    result = run_parser(example.read_text(encoding='utf-8'), str(path), {}, 2.0, lambda: False)
+    assert [column['name'] for column in result['columns']] == ['U', 'C', 'x']
+    assert result['columns'][1]['units'] == 'F'
+    np.testing.assert_allclose(result['columns'][0]['values'], [-2.0, -1.95])
+    assert result['metadata'][0] == {'name': 'Area', 'value': 47.5, 'units': 'mm^2'}
+    assert result['metadata'][1] == {'name': 'Name', 'value': 'Cell_1', 'units': ''}
 
 
 def test_five_stage_contracts_and_typed_arrays():

@@ -9,6 +9,7 @@
 #include "App/ApplicationState.hpp"
 #include "App/Managers/ConfigManager.hpp"
 #include "App/Window.hpp"
+#include "Core/Input/KeyChord.hpp"
 #include "Core/Capabilities/CapabilityService.hpp"
 #include "Core/Assets/AssetManager.hpp"
 #include "Core/Diagnostics/StructuredError.hpp"
@@ -78,6 +79,7 @@ namespace SST
 		[[nodiscard]] WeakRef<ProgressTracker> GetProgressTrackerHandle() const;
 		[[nodiscard]] WeakRef<KeymapResolver> GetKeymapResolverHandle() const;
 		[[nodiscard]] std::string GetKeySequenceHint() const;
+		bool HandleKeyChord(const KeyChord &chord, bool textInput = false);
 		[[nodiscard]] WeakRef<ContextManager> GetContextManagerHandle() const;
 		[[nodiscard]] WeakRef<CommandRegistry> GetCommandRegistryHandle() const;
 		[[nodiscard]] IOLayer &GetIOLayer();

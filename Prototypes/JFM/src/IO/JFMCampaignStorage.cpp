@@ -1,6 +1,7 @@
 #include "Core/dspch.hpp"
 #include "IO/JFMCampaignJobs.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
+#include "Analysis/JFMMonteCarloStatistics.hpp"
 #include "Core/Diagnostics/OperationOutcome.hpp"
 #include "Core/IO/TextFileIO.hpp"
 #include "IO/JFMProjectYamlSerializer.hpp"
@@ -112,23 +113,36 @@ Result<Ref<const JFMMonteCarloResult>> ReadJFMCampaignSamples(const JFMRunRecord
         if(run.status==JFMRunStatus::Completed && run.input && next!=run.input->settings.monteCarloSamples)
             throw std::runtime_error("Completed Run has incomplete sample coverage.");
         static std::mutex mutex;
-        static std::map<std::string,WeakRef<const JFMMonteCarloResult>> cache;
+        static std::map<std::pair<std::string,std::string>,WeakRef<const JFMMonteCarloResult>> cache;
         std::scoped_lock lock(mutex);
         std::erase_if(cache,[](const auto& entry){return entry.second.expired();});
-        auto& cached=cache[key];if(auto result=cached.lock())return result;
+        const auto unit=run.input?JFMCampaignCurrentUnit(run.input->characteristic):run.summary.objective.currentUnit;
+        auto& cached=cache[{unit,key}];if(auto result=cached.lock())return result;
         JFMMonteCarloResult combined;
         for(const auto& c:chunks) {
             auto loaded=ReadJFMCampaignChunk(c);if(!loaded)return loaded.Error();
             if(combined.samples.empty()) {combined=std::move(*loaded);combined.samples.reserve(next);}
             else {
+                if(combined.pointMinimumStatus!=loaded->pointMinimumStatus)combined.pointMinimumStatus=JFMMinimumStatus::Failed;
+                combined.estimatorParity=combined.estimatorParity && loaded->estimatorParity;
+                if(combined.determinability!=loaded->determinability) {
+                    combined.determinability.assign(combined.parameterNames.size(),JFMParameterDeterminability{});
+                    for(auto& p:combined.determinability)p.reason="legacy or inconsistent chunk determinability; refit before reporting intervals";
+                }
+                // Resumed legacy Runs may contain chunks without bounds: keep every draw, mark quality unknown.
+                if(combined.parameterLowerBounds!=loaded->parameterLowerBounds || combined.parameterUpperBounds!=loaded->parameterUpperBounds || combined.parameterFree!=loaded->parameterFree) {
+                    combined.parameterLowerBounds.clear();combined.parameterUpperBounds.clear();combined.parameterFree.clear();
+                }
                 if(combined.parameterNames!=loaded->parameterNames || combined.voltage!=loaded->voltage
                     || combined.idealCurrent!=loaded->idealCurrent || combined.noiseSeed!=loaded->noiseSeed
-                    || combined.noiseAmplitude!=loaded->noiseAmplitude || combined.currentSigma!=loaded->currentSigma
+                    || combined.noiseAmplitude!=loaded->noiseAmplitude || combined.currentSigma!=loaded->currentSigma || combined.noisePointIndices!=loaded->noisePointIndices
                     || combined.freeParameterCount!=loaded->freeParameterCount || combined.noiseRecipeVersion!=loaded->noiseRecipeVersion)
                     throw std::runtime_error("Chunk recipe differs within this Run.");
                 combined.samples.insert(combined.samples.end(),std::make_move_iterator(loaded->samples.begin()),std::make_move_iterator(loaded->samples.end()));
             }
         }
+        combined.currentUnit=unit;
+        combined.uncertainty=CalculateJFMUncertainty(combined);
         Ref<const JFMMonteCarloResult> result=CreateRef<const JFMMonteCarloResult>(std::move(combined));cached=result;return result;
     }catch(const std::exception& e){return MakeOperationError(ErrorCategory::IO,e.what(),"JFM campaign","jfm.campaign.samples");}
 }

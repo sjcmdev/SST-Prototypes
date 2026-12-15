@@ -1,10 +1,13 @@
+#include "IO/JFMRuntimeProject.hpp"
 #include "Core/dspch.hpp"
+#include "IO/JFMDeterminabilityYaml.hpp"
 #include "IO/JFMMonteCarloStorage.hpp"
 #include "IO/JFMCampaignJobs.hpp"
 
 #include "IO/JFMProjectBundleSerializer.hpp"
 #include <sst/plotlab/host/PlotColours.hpp>
 #include "Analysis/JFMFitEngine.hpp"
+#include "Analysis/JFMMonteCarloStatistics.hpp"
 
 #include "Core/IO/TextFileIO.hpp"
 #include "IO/JFMProjectYamlSerializer.hpp"
@@ -213,6 +216,7 @@ namespace SST::Prototypes::JFM
 				node["manual_upper_voltage"] = *state.manualUpperVoltage;
 			else
 				node["manual_upper_voltage"] = YAML::Null;
+			node["recompute_for_mc"] = state.recomputeForMonteCarlo;
 			node["fit_range"] = FitRangeNode(state.fitRange);
 			node["parameters"] = ParameterMapNode(state.parameters);
 			node["warnings"] = state.warnings;
@@ -226,6 +230,7 @@ namespace SST::Prototypes::JFM
 			JFMPrefitState state;
 			state.modelId = ReadOr<std::string>(node, "model", "SD-RsRsh");
 			state.status = ReadOr<std::string>(node, "status", "not_started");
+            state.recomputeForMonteCarlo=ReadOr<bool>(node,"recompute_for_mc",false);
 			if (const YAML::Node lower = node["manual_lower_voltage"]; lower && !lower.IsNull())
 				state.manualLowerVoltage = lower.as<double>();
 			if (const YAML::Node upper = node["manual_upper_voltage"]; upper && !upper.IsNull())
@@ -249,6 +254,9 @@ namespace SST::Prototypes::JFM
 			node["iterations"] = state.iterations;
 			node["converged"] = state.converged;
             node["lm_status"] = state.lmStatus;
+        node["minimum_status"] = static_cast<int>(state.minimumStatus);
+        node["determinability"]=JFMDeterminabilityNode(state.determinability);
+            node["restart_count"] = state.restartCount; node["recovery_strategy"]=state.recoveryStrategy;
             node["flat_directions"] = state.flatDirections;
             node["accepted"] = state.accepted;
             node["stop_reason"] = state.stopReason;
@@ -280,6 +288,12 @@ namespace SST::Prototypes::JFM
 			state.iterations = ReadOr<int>(node, "iterations", 0);
 			state.converged = ReadOr<bool>(node, "converged", false);
             state.lmStatus = ReadOr<int>(node, "lm_status", -1);
+        const int minimum=ReadOr<int>(node,"minimum_status",0);
+        if(minimum<0 || minimum>2)throw std::runtime_error("Invalid minimum status.");
+        state.minimumStatus=static_cast<JFMMinimumStatus>(minimum);
+        state.determinability=ReadJFMDeterminability(node["determinability"]);
+            state.restartCount = ReadOr<int>(node, "restart_count", 0);
+            state.recoveryStrategy = ReadOr<std::string>(node,"recovery_strategy","single_start");
             state.flatDirections = ReadOr<bool>(node, "flat_directions", false);
             state.accepted = ReadOr<bool>(node, "accepted", state.converged);
             state.stopReason = ReadOr<std::string>(node, "stop_reason", "unknown");
@@ -468,7 +482,9 @@ namespace SST::Prototypes::JFM
 			if (!line.empty() && line.back() == '\r')
 				line.pop_back();
 			const std::vector<std::string> header = SplitTabs(line);
-			const auto chiIt = std::find(header.begin(), header.end(), "chi_squared");
+			// jfmmc2 renamed the anchor to distance_to_ideal_chi_squared; files written before it still say chi_squared.
+			auto chiIt = std::find(header.begin(), header.end(), "distance_to_ideal_chi_squared");
+			if (chiIt == header.end()) chiIt = std::find(header.begin(), header.end(), "chi_squared");
 			const std::size_t chiIndex = chiIt == header.end() ? header.size() : static_cast<std::size_t>(std::distance(header.begin(), chiIt));
 			for (std::size_t index = 1; index < chiIndex; ++index)
 				result.parameterNames.push_back(header[index]);
@@ -503,6 +519,7 @@ namespace SST::Prototypes::JFM
                     sample.flatDirections = std::stoi(columns[chiIndex+9]) != 0;
                     sample.lmStatus = std::stoi(columns[chiIndex+10]);
                     sample.objectiveChiSquared = std::stod(columns[chiIndex+11]);
+                    if (columns.size()>chiIndex+14) sample.restartCount=std::stoi(columns[chiIndex+14]);
                     if (columns.size() > chiIndex+13) { sample.linearPoints=std::stoi(columns[chiIndex+12]); sample.logPoints=std::stoi(columns[chiIndex+13]); }
                 }
 				result.samples.push_back(std::move(sample));
@@ -534,6 +551,7 @@ namespace SST::Prototypes::JFM
 				}
 				result.noisyCurrent.push_back(std::stod(columns[3]));
 			}
+            result.uncertainty=CalculateJFMUncertainty(result);
 			return result;
 		}
 
@@ -679,6 +697,7 @@ namespace SST::Prototypes::JFM
 					{
 						node["monte_carlo_files"]["hdf5"] = "mc/" + SanitizedId(info.id) + "/samples.h5";
                         node["monte_carlo_files"]["free_parameter_count"] = mcById.at(info.id)->result->freeParameterCount;
+                        node["monte_carlo_files"]["fit_point_count"] = mcById.at(info.id)->result->fitPointCount;
                         node["monte_carlo_files"]["confidence_available"] = mcById.at(info.id)->result->confidenceAvailable;
 					}
 				}
@@ -720,7 +739,10 @@ namespace SST::Prototypes::JFM
                     : ReadMonteCarloTsv(bundleRoot / Path(parameterFile), noiseFile.empty() ? Path{} : bundleRoot / Path(noiseFile));
                 if (result) {
                     result->freeParameterCount = ReadOr<int>(files, "free_parameter_count", result->freeParameterCount);
+                    result->fitPointCount = ReadOr<int>(files, "fit_point_count", result->fitPointCount);
                     result->confidenceAvailable = ReadOr<bool>(files, "confidence_available", info.monteCarlo ? info.monteCarlo->noisePercent > 0.0 : result->confidenceAvailable);
+                    result->currentUnit=info.monteCarlo?info.monteCarlo->objective.currentUnit:std::string{};
+                    result->uncertainty=CalculateJFMUncertainty(*result);
                     snapshot.monteCarloResults.push_back(JFMMonteCarloBundleRecord{id, CreateRef<const JFMMonteCarloResult>(std::move(result).Value())});
                 }
 				else
@@ -756,6 +778,8 @@ namespace SST::Prototypes::JFM
 				return BundleError("JFM bundle directory could not be created.", directoryError.message());
 
 			JFMProject project = snapshot.project;
+            const auto runtime=SaveJFMRuntimeFiles(project,root,Path("campaigns.jfm-data"));
+            if(!runtime)return runtime.Error();
             const auto campaigns=SaveJFMCampaignFiles(project,root,Path("campaigns.jfm-data"));
             if(!campaigns)return campaigns.Error();
 			for (JFMCharacteristicInfo &info : project.characteristics)
@@ -788,21 +812,6 @@ namespace SST::Prototypes::JFM
 			std::string error;
 			std::stringstream projectOut;
 			projectOut << projectNode;
-			if (!SaveText(root / Path("project.yaml"), projectOut.str(), error))
-				return BundleError("project.yaml could not be saved.", error);
-
-			std::stringstream fittingOut;
-			fittingOut << FittingNode(snapshot);
-			if (!SaveText(root / Path("analysis/fitting.yaml"), fittingOut.str(), error))
-				return BundleError("analysis/fitting.yaml could not be saved.", error);
-
-			if (snapshot.arrheniusLayout)
-			{
-				std::stringstream arrheniusOut;
-				arrheniusOut << ArrheniusLayoutNode(*snapshot.arrheniusLayout);
-				if (!SaveText(root / Path("analysis/arrhenius.yaml"), arrheniusOut.str(), error))
-					return BundleError("analysis/arrhenius.yaml could not be saved.", error);
-			}
 
 			std::unordered_map<CharacteristicId, JFMMonteCarloState> mcStateById;
 			for (const JFMCharacteristicInfo &info : snapshot.project.characteristics)
@@ -818,6 +827,23 @@ namespace SST::Prototypes::JFM
 				if (!saved)
 					return saved.Error();
 			}
+			std::stringstream fittingOut;
+			fittingOut << FittingNode(snapshot);
+			if (!SaveText(root / Path("analysis/fitting.yaml"), fittingOut.str(), error))
+				return BundleError("analysis/fitting.yaml could not be saved.", error);
+
+			if (snapshot.arrheniusLayout)
+			{
+				std::stringstream arrheniusOut;
+				arrheniusOut << ArrheniusLayoutNode(*snapshot.arrheniusLayout);
+				if (!SaveText(root / Path("analysis/arrhenius.yaml"), arrheniusOut.str(), error))
+					return BundleError("analysis/arrhenius.yaml could not be saved.", error);
+			}
+
+
+			if (!SaveText(root / Path("project.yaml"), projectOut.str(), error))
+				return BundleError("project.yaml could not be saved.", error);
+
 			return JFMProjectBundleSaveResult{};
 		}
 		catch (const std::exception &error)
@@ -841,6 +867,8 @@ namespace SST::Prototypes::JFM
 
 			JFMProjectBundleLoadResult loaded;
 			loaded.snapshot.project = std::move(project).Value();
+            const auto runtime=LoadJFMRuntimeFiles(loaded.snapshot.project,root);
+            if(!runtime)return runtime.Error();
             const auto campaigns=LoadJFMCampaignFiles(loaded.snapshot.project,root);
             if(!campaigns)return campaigns.Error();
 			std::unordered_map<CharacteristicId, JFMCharacteristicInfo *> infoById;

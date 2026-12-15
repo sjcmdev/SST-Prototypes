@@ -10537,6 +10537,352 @@
       "sha256": "b0e9363b091613089a3260bb086cc010a67c8f86200c1953aa0a5d4afc843cae",
       "count": 1,
       "reason": "SunsVocLab nanobind Python edge; typed analysis runs through Core command/job."
+    },
+    {
+      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+      "rule": "python",
+      "line": 570,
+      "code": "try{auto& jobs=d.Workflow().templateJobs;jobs.RecalculateFit(worksheet);{nb::gil_scoped_release release;jobs.Wait();}if(jobs.Status().stage!=SnapshotStage::Published)throw std::runtime_error(jobs.Status().message);nb::dict r;r[\"ok\"]=true;r[\"analysis_outdated\"]=std::get<pl::Worksheet>(d.project->object(worksheet).data).analysisOutdated;return r;}",
+      "sha256": "1abdefb2b999bda12a099400ccc0172850be667a3dccd29a71bb1332fbfa91e3",
+      "count": 2,
+      "reason": "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
+    },
+    {
+      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+      "rule": "python",
+      "line": 571,
+      "code": "},nb::arg(\"worksheet\"));",
+      "sha256": "08b3228b30f353e48f462a6bd28d9d3680b0927fd9c92f5462851f0050308194",
+      "count": 1,
+      "reason": "Python binding/runtime boundary: nanobind converts typed worksheet objects and results directly at the embedded Python edge; C++ command/job transport stays typed."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 843,
+      "code": "auto type=static_cast<PyObject*>(payload);auto value=nb::borrow<nb::object>(type)(nb::str(error.what()));",
+      "sha256": "4cdeb5c862bb3ec15175d462f9d7a8c03eb74b5b5af9588ffff315d6187b1358",
+      "reason": "Nanobind exception edge: expose the native typed ModelError code as a Python exception attribute; no numeric text serialization."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMPythonBindings.cpp",
+      "rule": "python",
+      "line": 844,
+      "code": "value.attr(\"code\")=int(error.code);PyErr_SetObject(type,value.ptr());",
+      "sha256": "e95d51ce44f2260e140500d85eb6cbed196b65c9dadb64ac88410943192c59e0",
+      "reason": "Nanobind exception edge: expose the native typed ModelError code as a Python exception attribute; no numeric text serialization."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 7,
+      "code": "YAML::Node signature(Signature s) {",
+      "sha256": "83403d88d86d0fe2d9c0a817da619edf61b9a2e8065a0e5325153a51cdb2a1b1",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 8,
+      "code": "YAML::Node n;for(int e:s.unit.powers)n[\"si\"].push_back(e);",
+      "sha256": "1bfe4358ab7f11cc832c8dc338b568911f8dea474ba5fb60ce5f2ae97cc5f677",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 11,
+      "code": "Signature signature(const YAML::Node& n) {",
+      "sha256": "0fb14a503da9cfdcb1f5685e8549963a601400311bb4f713af1e8299d2163867",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 16,
+      "code": "template<class T> void bounded(const YAML::Node& n,T max) {if(!n.IsSequence()||n.size()>std::size_t(max))throw std::runtime_error(\"runtime project sequence limit\");}",
+      "sha256": "d1156588b95c5e92ea10299a8142065cc1d1f23c0c339379887e549f8d08445b",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 17,
+      "code": "template<class E> E enumeration(const YAML::Node& n,int last) {",
+      "sha256": "6023fcec9ded4c08a2594a76ccb7bb4d45f384bd5238121a10ab1fd6ed19d233",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 20,
+      "code": "YAML::Node definition(const ModelDefinition& d) {",
+      "sha256": "8301605c14266de963164754d5bb92c8604f964ed02140e4197c1a8fc5d3bc77",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 21,
+      "code": "YAML::Node n;n[\"schema\"]=d.schemaVersion;n[\"math\"]=d.mathVersion;",
+      "sha256": "3083b19b6270262e44519a8c71548176509a639fcc10467597b3739f9f4b6405",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 22,
+      "code": "n[\"inputs\"]=YAML::Node(YAML::NodeType::Sequence);n[\"parameters\"]=YAML::Node(YAML::NodeType::Sequence);n[\"nodes\"]=YAML::Node(YAML::NodeType::Sequence);",
+      "sha256": "805ac5bf6c3db4d7de2b2e95def817574fcd9f134938a24ab6bbb3affa4c6f51",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 22,
+      "code": "n[\"inputs\"]=YAML::Node(YAML::NodeType::Sequence);n[\"parameters\"]=YAML::Node(YAML::NodeType::Sequence);n[\"nodes\"]=YAML::Node(YAML::NodeType::Sequence);",
+      "sha256": "805ac5bf6c3db4d7de2b2e95def817574fcd9f134938a24ab6bbb3affa4c6f51",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 22,
+      "code": "n[\"inputs\"]=YAML::Node(YAML::NodeType::Sequence);n[\"parameters\"]=YAML::Node(YAML::NodeType::Sequence);n[\"nodes\"]=YAML::Node(YAML::NodeType::Sequence);",
+      "sha256": "805ac5bf6c3db4d7de2b2e95def817574fcd9f134938a24ab6bbb3affa4c6f51",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 25,
+      "code": "YAML::Node q;q[\"id\"]=std::uint32_t(p.id);q[\"name\"]=p.name;q[\"signature\"]=signature(p.signature);",
+      "sha256": "7398bfb626a87c4c09eb50b5a0732e400bf8e4d80e7b06fd6082cc9d0f0b5e93",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 29,
+      "code": "YAML::Node q;q[\"id\"]=std::uint32_t(node.id);q[\"op\"]=int(node.op);q[\"signature\"]=signature(node.signature);",
+      "sha256": "e69e8ee57bd3ccf8b1432895cacaf3a7b3e5868cdee764974279d752ae339cc3",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 30,
+      "code": "q[\"operands\"]=YAML::Node(YAML::NodeType::Sequence);for(auto id:node.operands)q[\"operands\"].push_back(std::uint32_t(id));",
+      "sha256": "47f556d56a2193437e57d22544d23ae9a0b01036a915260c872fdac5dc9ec540",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 37,
+      "code": "ModelDefinition definition(const YAML::Node& n) {",
+      "sha256": "910f3a4c9fee30ac0d6e0ec869fd03e6f99f596a5f36e60f3cf4841aea3920fd",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 55,
+      "code": "void WriteJFMRuntimeProject(YAML::Node& root,const JFMProject& project) {",
+      "sha256": "870cd9f976b8ba6f35279c430166088a242eb6f7c68cc0200c15f08eaed7a520",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 58,
+      "code": "YAML::Node n;n[\"id\"]=model.id;n[\"revision\"]=model.revision;n[\"definition\"]=definition(model.definition);root[\"runtime_models\"].push_back(n);",
+      "sha256": "b59a5dd14473448e98f726c476901076bb2627c6e0c3730dfe94f00605620a78",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 61,
+      "code": "YAML::Node n;n[\"id\"]=run.id;n[\"model_id\"]=run.modelId;n[\"revision\"]=run.revision;n[\"generation\"]=run.generation;n[\"seed\"]=run.seed;",
+      "sha256": "aa52529846e3464e23c05aee279b3cb77e7cfa2cc41fbeed4e87af76b0de58de",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 64,
+      "code": "n[\"parameters\"]=YAML::Node(YAML::NodeType::Sequence);for(double p:run.parameters)n[\"parameters\"].push_back(p);",
+      "sha256": "5f18c0daa57d0823a540f938cc1b89295930807420650dc85364f9c3d78ff208",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 67,
+      "code": "n[\"reasons\"]=YAML::Node(YAML::NodeType::Sequence);for(auto r:a.reasons)n[\"reasons\"].push_back(int(r));",
+      "sha256": "a1a06c794370d256463cb83166bdef085b7c4b7705e13bb9bdfe11892bd79589",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 72,
+      "code": "void ReadJFMRuntimeProject(const YAML::Node& root,JFMProject& project) {",
+      "sha256": "f1b7d375fe598fa5d3c920429dd1421e16e93178bafb152792f0589372fa5bf6",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.hpp",
+      "rule": "text-yaml",
+      "line": 6,
+      "code": "void WriteJFMRuntimeProject(YAML::Node&, const JFMProject&);",
+      "sha256": "f8e2cb1ae7075cc05a2f5e9ba8a417b2f27f55637666b1ccd840c77d855436df",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.hpp",
+      "rule": "text-yaml",
+      "line": 7,
+      "code": "void ReadJFMRuntimeProject(const YAML::Node&, JFMProject&);",
+      "sha256": "50fdd1afc8569acef360434a85bb7b50a38e1128a7572eb3b38bea51354da979",
+      "reason": "Runtime project file edge: ModelDefinition/versions/SI units and immutable run revision are written/read only by JFMProjectYamlSerializer at disk persistence."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 70,
+      "code": "n[\"layout\"]=YAML::Node(YAML::NodeType::Sequence);",
+      "sha256": "a77065a8ef8b0d977a4d8e7ff878cfcafffb05f19eb84ddfd1d58a272ccec978",
+      "reason": "Project file edge only: persist editor node layout outside model semantics; typed draft, preview and jobs never exchange YAML."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMRuntimeProject.cpp",
+      "rule": "text-yaml",
+      "line": 71,
+      "code": "for(const auto& item:d.layout){YAML::Node q;q[\"node\"]=std::uint32_t(item.node);q[\"x\"]=item.x;q[\"y\"]=item.y;q[\"collapsed\"]=item.collapsed;n[\"layout\"].push_back(q);}",
+      "sha256": "0d00cde5cf426b269a22d37ab18bb37ecb42e5dbd5614f382ef01d8793fdc259",
+      "reason": "Project file edge only: persist editor node layout outside model semantics; typed draft, preview and jobs never exchange YAML."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMDeterminabilityYaml.hpp",
+      "rule": "text-yaml",
+      "line": 10,
+      "code": "inline YAML::Node JFMDeterminabilityNode(const JFMDeterminability& value) {",
+      "sha256": "dcd5c09199ab47dcfa53597c8619446083ce723591814b6386dc948e14461fc2",
+      "reason": "Project manifest disk edge: typed parameter classes, Fisher metadata and profile crossings are saved/read only by the YAML project and bundle serializers; fitting, MC and Python use typed objects."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMDeterminabilityYaml.hpp",
+      "rule": "text-yaml",
+      "line": 11,
+      "code": "YAML::Node node;",
+      "sha256": "c308b813b4257feeb04d99c8f70ce1fd4e8cf6c3ab03bce3279f7bdc8d6d9fa2",
+      "reason": "Project manifest disk edge: typed parameter classes, Fisher metadata and profile crossings are saved/read only by the YAML project and bundle serializers; fitting, MC and Python use typed objects."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMDeterminabilityYaml.hpp",
+      "rule": "text-yaml",
+      "line": 30,
+      "code": "inline JFMDeterminability ReadJFMDeterminability(const YAML::Node& node) {",
+      "sha256": "864a4cb5ed6228905b80db5754b841d1e8efea83acddb8ad42e4c628dad4cd96",
+      "reason": "Project manifest disk edge: typed parameter classes, Fisher metadata and profile crossings are saved/read only by the YAML project and bundle serializers; fitting, MC and Python use typed objects."
+    },
+    {
+      "file": "Prototypes/JFM/src/IO/JFMDeterminabilityYaml.hpp",
+      "rule": "text-yaml",
+      "line": 42,
+      "code": "auto optional=[](const YAML::Node& n)->std::optional<double> {",
+      "sha256": "0332b2ed04e3cf196d9c6b20e2be9a7bc884dc008e82dfabafa1bade71592378",
+      "reason": "Project manifest disk edge: typed parameter classes, Fisher metadata and profile crossings are saved/read only by the YAML project and bundle serializers; fitting, MC and Python use typed objects."
+    },
+    {
+      "file": "Prototypes/JFM/src/Presentation/Panels/RawPlotPanel.hpp",
+      "rule": "json-api",
+      "line": 74,
+      "code": "friend void to_json(nlohmann::json& j, const PlotCurveGroup& g) {",
+      "sha256": "d3469c84730a81e60f175e2fdcdf817f944ae57dbd7a0f3c144d410fb039ced5",
+      "reason": "EditorWindow EncodeViewState/DecodeViewState file codec for the project .windows.json sidecar: PlotCurveGroup keeps the pre-family key names so saved Raw plots still load (jfmfam1). CaptureViewState and RestoreViewState exchange owned typed C++ view objects."
+    },
+    {
+      "file": "Prototypes/JFM/src/Presentation/Panels/RawPlotPanel.hpp",
+      "rule": "json-api",
+      "line": 79,
+      "code": "friend void from_json(const nlohmann::json& j, PlotCurveGroup& g) {",
+      "sha256": "c19ad4b8b1e235459780ff7f3a73403087631c819fcef0894f75cbfb474ee45a",
+      "reason": "EditorWindow EncodeViewState/DecodeViewState file codec for the project .windows.json sidecar: PlotCurveGroup keeps the pre-family key names so saved Raw plots still load (jfmfam1). CaptureViewState and RestoreViewState exchange owned typed C++ view objects."
+    },
+    {
+      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+      "rule": "python",
+      "line": 104,
+      "code": "if(d.contains(\"metadata\"))for(auto item:nb::cast<nb::list>(d[\"metadata\"])) {",
+      "sha256": "ea62c5ad93b0bd1fe479abdcde686ffdba5781ef591119b7435a0fc58b2c37be",
+      "count": 2,
+      "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
+    },
+    {
+      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+      "rule": "python",
+      "line": 105,
+      "code": "auto m=nb::cast<nb::dict>(item);ImportKeys(m,{\"name\",\"value\",\"units\"});",
+      "sha256": "be26be845d9179ea119d22f561ab4583d81cae438a1c7ac7abdecd936edf0202",
+      "count": 2,
+      "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
+    },
+    {
+      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+      "rule": "python",
+      "line": 106,
+      "code": "pl::MetadataField field;field.name=nb::cast<std::string>(m[\"name\"]);field.units=ImportField<std::string>(m,\"units\",\"\");",
+      "sha256": "46288017233576dcebd5b8ed00d971881d0fed12dc8add25b81bfa040858f205",
+      "count": 1,
+      "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
+    },
+    {
+      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+      "rule": "python",
+      "line": 109,
+      "code": "if(nb::isinstance<nb::str>(m[\"value\"]))field.value=nb::cast<std::string>(m[\"value\"]);",
+      "sha256": "57bab93008585173c5ceb4e791660fe74e47b0fda01695ba58f1d815d6a7d0ce",
+      "count": 3,
+      "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
+    },
+    {
+      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+      "rule": "python",
+      "line": 110,
+      "code": "else field.value=nb::cast<double>(m[\"value\"]);",
+      "sha256": "94b903ed35257e22011f67c5650e61472041e02f332887eb9c3a157d0cf7f01c",
+      "count": 1,
+      "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
+    },
+    {
+      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+      "rule": "python",
+      "line": 263,
+      "code": "nb::gil_scoped_acquire gil;Runtime();",
+      "sha256": "a8109da2dd5b5a719f5932db1dfbae727bb06221809598635974946c0208b645",
+      "count": 1,
+      "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
+    },
+    {
+      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+      "rule": "python",
+      "line": 265,
+      "code": "auto value=nb::module_::import_(\"sst_plotlab.importing\").attr(\"run_parser\")(r->options.extra.at(\"parser.source\"),c.path,r->options.extra,r->timeoutSeconds,cancelled);",
+      "sha256": "161d550faee9c066ac00c80d2ad9be81bae3b7b77b1d02dab4c21f0d2405dffb",
+      "count": 1,
+      "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
+    },
+    {
+      "file": "Prototypes/PlotLab/src/WorksheetRuntime.cpp",
+      "rule": "python",
+      "line": 266,
+      "code": "return ImportTableFrom(nb::cast<nb::dict>(value));",
+      "sha256": "4a07f0f30c261ebf72d16da7455b619e70fb3f7fad31cf2b2a2ee429da83b9ef",
+      "count": 2,
+      "reason": "plimp7 Python importer edge: nanobind converts the import_file() result (NumPy columns, scalar metadata) into the typed pl::ImportTable at the embedded Python boundary; no JSON or text transport."
     }
   ],
   "known-debt": [

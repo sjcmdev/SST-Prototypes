@@ -14,6 +14,7 @@ set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 add_subdirectory("${ROOT}/Vendor/GoogleTest" googletest EXCLUDE_FROM_ALL)
 add_executable(JFMGpuTests ../JFMGpuBatchTests.cpp
+    "${ROOT}/Prototypes/JFM/src/Analysis/JFMMonteCarloStatistics.cpp"
     "${ROOT}/Prototypes/JFM/src/Analysis/JFMFitEngine.cpp"
     "${ROOT}/Core/JobSystem/JobContext.cpp"
     "${SOLVER}/gpu/gpu_backend.cu" "${SOLVER}/solver/objective.cpp" "${SOLVER}/solver/diode_objective.cpp")

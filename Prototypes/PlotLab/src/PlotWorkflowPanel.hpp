@@ -1,5 +1,6 @@
 #pragma once
 #include "PlotWorkflow.hpp"
+#include "BatchAnalysisPanel.hpp"
 #include <imgui.h>
 namespace SST::PlotGeometry {struct Geometry;}
 namespace SST::Prototypes::PlotLab {
@@ -13,10 +14,12 @@ public:
     void OpenTemplates() {templatesOpen=true;}
     void OpenData(pl::Id worksheet) {if(dataSheet!=worksheet)dataColumns.clear();dataSheet=worksheet;dataOpen=true;}
     void OpenImage() {imageOpen=true;}
+    void OpenBatchAnalysis() {batchAnalysis.Open();}
     void Render();
 private:
     friend struct BatchPanelTestAccess;
     Session& session;
+    BatchAnalysisPanel batchAnalysis;
     int frame=-1;
     std::uint64_t analysisRevision=0;
     bool mapOpen=false,templatesOpen=false,dataOpen=false,imageOpen=false;

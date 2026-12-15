@@ -187,7 +187,7 @@ namespace SST::Prototypes::JFM
 					context.SetMessage(item.characteristic.info.name);
 					if (m_Store == nullptr || !m_Store->IsFitGenerationCurrent(item.ref, item.generation))
 						return;
-					auto result = RunJFMSimplexFit(item.characteristic, item.settings, item.useTunedStart);
+					auto result = RunJFMSimplexFit(item.characteristic, item.settings, item.useTunedStart, &context);
                     if (result) {
                         const bool accepted=result->state.accepted;
                         if (m_EventBus) m_EventBus->Queue(FitCompleted{item.ref,item.generation,std::move(result->state),std::move(result->curve)});

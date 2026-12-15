@@ -58,9 +58,9 @@ TEST(PoolPerformance, FitEightAndMonteCarlo4096) {
     EXPECT_EQ(fitHash,0xf20a0a1197458ee5ull);
     auto mc=CreateRef<McJob>();start=perfguard::Clock::now();cpu=Cpu();ASSERT_TRUE(Wait(jobs,jobs.Submit(mc)));const auto mcWall=std::chrono::duration<double>(perfguard::Clock::now()-start).count();ASSERT_TRUE(mc->result);
     std::cout<<"POOL mc4096 workers="<<workers<<" wall_s="<<mcWall<<" cores="<<(Cpu()-cpu)/mcWall<<" hash="<<std::hex<<Hash(*mc->result)<<std::dec<<" samples="<<mc->result->result.samples.size()<<'\n';
-    // RNG v2: the old MC and statistics hashes depended on shared uniforms.
-    EXPECT_EQ(Hash(*mc->result),0x3b27cf0201a4ccbaull);
-    EXPECT_EQ(StatisticsHash(*mc->result),0x9fb5cb4a4592ce6aull);
+    // fitfix5 estimator golden: stationary roundoff tie-break + bounded failed-draw retry (fitdiag4); point fits and RNG v2 unchanged.
+    EXPECT_EQ(Hash(*mc->result),0x9f3b612ce2288d4full);
+    EXPECT_EQ(StatisticsHash(*mc->result),0x31e7227363bd00b5ull);
     std::cout<<"POOL statistics_hash="<<std::hex<<StatisticsHash(*mc->result)<<std::dec<<'\n';
 }
 TEST(CorePool, MonteCarloIsBitIdenticalAtOneTwoAndTwentyFourWorkers) {

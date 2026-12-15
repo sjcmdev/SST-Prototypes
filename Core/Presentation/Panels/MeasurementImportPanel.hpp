@@ -11,16 +11,20 @@ namespace SST {
 // App adapters provide domain controls; scrolling and actions stay in one place.
 class MeasurementImportPanel {
 public:
+    // footerLines: rows reserved below both columns for the app's action bar.
+    explicit MeasurementImportPanel(float footerLines=1):footer(footerLines) {}
     bool Begin() {
         if(!ImGui::BeginTable("wizard-columns",2,ImGuiTableFlags_Resizable))return false;
         ImGui::TableSetupColumn("Files and settings",ImGuiTableColumnFlags_WidthStretch,1);
         ImGui::TableSetupColumn("Live preview",ImGuiTableColumnFlags_WidthStretch,1.15f);
         ImGui::TableNextRow();ImGui::TableNextColumn();
-        ImGui::BeginChild("settings",ImVec2(0,std::max(80.f,ImGui::GetContentRegionAvail().y-ImGui::GetFrameHeightWithSpacing())),false);
+        ImGui::BeginChild("settings",ImVec2(0,std::max(80.f,ImGui::GetContentRegionAvail().y-footer*ImGui::GetFrameHeightWithSpacing())),false);
         return true;
     }
-    void Preview() {ImGui::EndChild();ImGui::TableNextColumn();ImGui::BeginChild("preview",ImVec2(0,std::max(80.f,ImGui::GetContentRegionAvail().y-ImGui::GetFrameHeightWithSpacing())),false);}
+    void Preview() {ImGui::EndChild();ImGui::TableNextColumn();ImGui::BeginChild("preview",ImVec2(0,std::max(80.f,ImGui::GetContentRegionAvail().y-footer*ImGui::GetFrameHeightWithSpacing())),false);}
     void Footer() {ImGui::EndChild();ImGui::EndTable();}
+private:
+    float footer;
 };
 inline bool ImportRefreshShortcut() {
     return ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F5,false);

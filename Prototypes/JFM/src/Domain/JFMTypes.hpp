@@ -2,6 +2,7 @@
 
 #include "Core/Utils/Memory.hpp"
 #include "Domain/JFMFitSettings.hpp"
+#include "Domain/JFMRuntimeTypes.hpp"
 #include "Core/Utils/Path.hpp"
 
 #include <sst/ui/Plot/Model.hpp>
@@ -10,14 +11,16 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace SST::Prototypes::JFM
 {
-	inline constexpr int JFMProjectSchemaVersion = 6;
+	inline constexpr int JFMProjectSchemaVersion = 7;
 	using ProjectHandle = std::uint64_t;
 	inline constexpr ProjectHandle InvalidProjectHandle = 0;
 	using JFMOperationId = std::uint64_t;
@@ -145,6 +148,7 @@ namespace SST::Prototypes::JFM
 		// modelId above (docs/model-detection.md §12.3). Sticky across re-fits
 		// until an explicit manual model/range edit turns it back off.
 		bool autoModelSelection = false;
+        bool recomputeForMonteCarlo = false; // Default: MC draws reuse the measured curve's prefit window and start; true repeats the full prefit on each draw.
         bool operator==(const JFMPrefitState&) const = default;
 	};
 
@@ -153,6 +157,57 @@ namespace SST::Prototypes::JFM
 		std::vector<double> voltage;
 		std::vector<double> current;
 	};
+
+    enum class JFMMinimumStatus { Unchecked, Passed, Failed };
+
+    enum class JFMParameterClass { Determined, OneSidedLimit, NotDeterminable, FitUnreliable };
+
+    inline const char* JFMParameterClassName(JFMParameterClass value) noexcept {
+        switch(value) {
+        case JFMParameterClass::Determined:return "determined";
+        case JFMParameterClass::OneSidedLimit:return "one-sided limit";
+        case JFMParameterClass::NotDeterminable:return "not determinable from this curve";
+        default:return "fit unreliable";
+        }
+    }
+
+    struct JFMParameterDeterminability {
+        JFMParameterClass classification = JFMParameterClass::FitUnreliable;
+        std::optional<double> relativeCrb;
+        bool fixed = false, profiled = false, conductance = false;
+        bool lowerClosed = false, upperClosed = false;
+        std::optional<double> lower, upper; // Profile crossings in theta, or G/G2 for shunts; never a search bound.
+        double confidence = .95, deltaChiSquared = 3.841458820694124;
+        bool nuisanceBoundary = false;
+        std::optional<std::array<double,2>> profileInterval68, profileInterval95; // Nuisance-refitted LR, nominal delta=1/3.841458820694124.
+        std::optional<double> bound95Lower, bound95Upper; // One-sided 95 % profile crossings, G/G2 for shunts; absent = open side.
+        std::string reason = "diagnostics unavailable; refit this curve";
+        std::vector<std::string> couplingPartners;
+        bool operator==(const JFMParameterDeterminability&) const = default;
+    };
+
+    // Typed flag: a shunt conductance whose profile is open on at least one side. Its MC spread is not an sd.
+    inline bool JFMIsNotIdentifiable(const JFMParameterDeterminability& p) noexcept {
+        return p.conductance && p.profiled && !p.fixed
+            && (p.classification == JFMParameterClass::OneSidedLimit || p.classification == JFMParameterClass::NotDeterminable);
+    }
+    // One-sided 95 % bound in resistance units {lower, upper}: R >= 1/G_upper and R <= 1/G_lower; NaN where the side is open.
+    inline std::array<double, 2> JFMShuntResistanceBound95(const JFMParameterDeterminability& p) noexcept {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double lower = p.bound95Upper && *p.bound95Upper > 0 ? 1.0 / *p.bound95Upper : nan;
+        const double upper = p.bound95Lower && *p.bound95Lower > 0 ? 1.0 / *p.bound95Lower : nan;
+        return {lower, upper};
+    }
+
+    struct JFMDeterminability {
+        std::unordered_map<std::string, JFMParameterDeterminability> parameters;
+        std::vector<std::string> parameterNames; // Free coordinates, in SVD order.
+        std::vector<double> singularValues, weakestDirections; // Two right singular vectors, row-major.
+        double screeningMilliseconds = 0, profileMilliseconds = 0, minimumProfileDelta = 0;
+        int profileSolves = 0;
+        int adoptedLowerMinima = 0; // fitfix8: times a lower profile minimum replaced the point fit (bounded, lm::maxLowerMinimumAdoptions).
+        std::optional<double> shuntSum, shuntSumStandardError; // G+G2, only at alpha=1 and invariant to the null space.
+    };
 
     struct JFMObjectiveSummary
     {
@@ -179,10 +234,14 @@ namespace SST::Prototypes::JFM
         bool accepted = false;
         bool flatDirections = false;
         std::string fitMethod = "NM";
+        std::string recoveryStrategy = "single_start";
         std::string stopReason = "unknown";
         int lmStatus = -1;
+        int restartCount = 0;
 		std::string backend = "cpu";
 		std::vector<std::string> warnings;
+        JFMMinimumStatus minimumStatus = JFMMinimumStatus::Unchecked;
+		JFMDeterminability determinability;
 	};
 
 	struct JFMFitCurve
@@ -225,17 +284,40 @@ namespace SST::Prototypes::JFM
         bool flatDirections = false;
         bool usedGpu = false;
         int lmStatus = -1;
+        int restartCount = 0;
         double objectiveChiSquared = 0.0;
         int linearPoints = 0;
         int logPoints = 0;
+        JFMMinimumStatus minimumStatus = JFMMinimumStatus::Unchecked;
+    };
+
+    enum class JFMUncertaintyQuality { Ok, Boundary, Multimodal, Weak };
+
+    struct JFMParameterUncertainty
+    {
+        JFMMinimumStatus minimumStatus = JFMMinimumStatus::Unchecked;
+        std::optional<std::array<double, 2>> interval68, interval95; // Reported CI in the summary coordinate; quantiles below remain MC spread.
+        bool profileLikelihood = false;
+        std::string intervalUnavailableReason;
+        std::size_t sampleCount = 0, finiteCount = 0;
+        std::size_t lowerBoundCount = 0, upperBoundCount = 0, nonStationaryCount = 0;
+        JFMUncertaintyQuality quality = JFMUncertaintyQuality::Weak;
+        bool conductance = false; // Rsh/Rsh2 summaries use G=1/R, with physical lower bound zero.
+        double mean = 0.0, standardDeviation = 0.0;
+        std::array<double, 5> quantiles{}; // Empirical p2.5, p16, p50, p84, p97.5; not calibrated CI.
+        std::optional<double> resistanceLowerLimit; // 1 / G(p97.5), an empirical one-sided spread limit.
     };
 
     struct JFMMonteCarloResult
 	{
 		std::vector<std::string> parameterNames;
 		int freeParameterCount = 0;
+		int fitPointCount = 0; // Fit-window points used by the draws; 0 = unknown (legacy file), dof then falls back to the full curve.
 		bool confidenceAvailable = true;
 		std::vector<JFMMonteCarloSample> samples;
+        std::vector<double> parameterLowerBounds, parameterUpperBounds;
+        std::vector<bool> parameterFree;
+        std::vector<JFMParameterUncertainty> uncertainty;
 		std::vector<double> voltage;
 		std::vector<double> idealCurrent;
         std::vector<double> currentSigma;
@@ -246,7 +328,18 @@ namespace SST::Prototypes::JFM
 		std::optional<std::uint64_t> firstSampleId; // Present only in campaign chunk schema jfm.mc.3.
 		int noiseRecipeVersion = 2; // HDF5 without a version uses the historical v1 recipe.
 		std::vector<double> noiseAmplitude;
+        std::vector<int> noisePointIndices; // Full-curve points preserve the previous window's noise counters.
+        JFMMinimumStatus pointMinimumStatus = JFMMinimumStatus::Unchecked;
+        int adoptedLowerMinima = 0; // From the fit's determinability; receipts let a closure run count adoptions.
+        bool estimatorParity = false; // Older populations retain spread, never acquire a corrected-estimator interval.
+        std::vector<JFMParameterDeterminability> determinability; // Same order as parameterNames; legacy populations leave empty.
+        std::string currentUnit; // Runtime metadata comes from the objective/project manifest, not numeric HDF5 datasets.
 	};
+    // Residual degrees of freedom of the fit window; legacy results without fitPointCount fall back to the stored curve.
+    inline int JFMMonteCarloFitDof(const JFMMonteCarloResult& result) noexcept {
+        const int points = result.fitPointCount > 0 ? result.fitPointCount : static_cast<int>(result.voltage.size());
+        return points - result.freeParameterCount;
+    }
 
 	struct JFMMonteCarloBundleRecord
 	{
@@ -350,6 +443,35 @@ namespace SST::Prototypes::JFM
 		std::vector<double> currentDensity;
         bool operator==(const JFMCharacteristicData&) const = default;
 	};
+
+    // Fitting retains imported values; current-density columns take precedence over current.
+    inline std::array<std::string,2> JFMMeasurementUnits(const JFMCharacteristicInfo* info)
+    {
+        auto columnIndex = [&](std::string_view role, std::size_t fallback) {
+            if (info) for (std::size_t i = 0; i < info->columns.size(); ++i)
+                if (info->columns[i].role == role) return i;
+            return fallback;
+        };
+        auto unitAt = [&](std::size_t index, const char* fallback) {
+            return info && index < info->columns.size() && !info->columns[index].unit.empty()
+                ? info->columns[index].unit : std::string(fallback);
+        };
+        const auto voltage = unitAt(columnIndex("voltage", 0), "V");
+        const auto current = unitAt(columnIndex("current_density", columnIndex("current", 1)), "A");
+        return {voltage,current};
+    }
+    // Unit of a fitted parameter in the units the curve was imported in ("1" = dimensionless).
+    inline std::string JFMParameterUnit(std::string_view name, const JFMCharacteristicInfo* info = nullptr)
+    {
+        const auto [voltage,current]=JFMMeasurementUnits(info);
+        const auto resistance = voltage == "V" && current == "A" ? std::string("Ω")
+            : voltage == "V" && (current == "A/cm2" || current == "A/cm^2") ? std::string("Ω·cm²")
+            : voltage == "V" && (current == "A/m2" || current == "A/m^2") ? std::string("Ω·m²")
+            : "(" + voltage + ")/(" + current + ")";
+        return name == "I0" || name == "I_ph" ? current
+            : name == "Rs" || name == "Rsh" ? resistance
+            : name == "Rsh2" ? "(" + voltage + ")^alpha/(" + current + ")" : std::string("1");
+    }
 
 	inline std::array<std::uint64_t,3> JFMDataFingerprint(const JFMCharacteristicData& data)
 	{
@@ -548,6 +670,9 @@ namespace SST::Prototypes::JFM
         std::vector<JFMRecordedImport> importHistory;
         std::vector<Ref<const JFMCampaign>> campaigns;
         std::vector<Ref<const JFMRunRecord>> analysisRuns;
+        std::vector<JFMRuntimeModel> runtimeModels;
+        std::vector<JFMRuntimeRun> runtimeRuns;
+        std::optional<JFMModelDraft> runtimeDraft;
 	};
 
 	struct JFMProjectBundleSnapshot

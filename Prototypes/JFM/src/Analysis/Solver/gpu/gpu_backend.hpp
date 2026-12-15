@@ -6,6 +6,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#include <functional>
+
+struct GpuPreparedSample {
+    GpuParamLayout layout;
+    int first_point = 0, point_count = 0;
+};
 
 struct GpuDeviceStatus
 {
@@ -41,6 +47,8 @@ struct GpuNumericValidationResult
 
 struct GpuMonteCarloRequest
 {
+    std::function<GpuPreparedSample(const std::vector<double>&)> prepare_sample;
+    std::vector<int> noise_point_indices;
     GpuModelType model_type = GpuModelType::Diode4P;
     GpuParamLayout layout;
     bool use_lm = true;
@@ -49,8 +57,10 @@ struct GpuMonteCarloRequest
     std::vector<double> voltages;
     std::vector<double> true_current;
     std::vector<double> sigma;
+    std::vector<double> noise_amplitude; // Optional signed generation amplitudes, independent of estimator weights.
     int n_samples = 0;
     int noisy_samples = 0; // Only this prefix is retained on the host; zero returns fit results only.
+    int reference_first = 0, reference_count = 0; // Zero count keeps the full legacy reference curve.
     double noise_pct = 0.0;
     std::uint64_t noise_seed = 42;
     int sample_offset = 0; // Global first sample; never encode chunk offsets in the seed.

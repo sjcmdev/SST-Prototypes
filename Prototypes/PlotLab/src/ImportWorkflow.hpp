@@ -20,7 +20,7 @@ struct ImportResult {
 class ImportRun;
 class Document;
 using ImportRecipes = std::map<std::string,std::shared_ptr<const pl::ImportRecipe>>;
-struct ImportUiState {pl::ImportRecipe recipe;std::vector<std::filesystem::path> paths;bool open=false;std::vector<std::filesystem::path> excluded;bool recursive=false;int focused=0;pl::ImportPlacement placement;pl::Id refreshWorksheet=0,refreshSource=0;};
+struct ImportUiState {pl::ImportRecipe recipe;std::vector<std::filesystem::path> paths;bool open=false;std::vector<std::filesystem::path> excluded;bool recursive=false;int focused=0;pl::ImportPlacement placement;pl::Id refreshWorksheet=0,refreshSource=0;int tab=0,folderFile=0,view=2;};
 pl::ImportHooks PythonImportHooks(const pl::ImportRecipe&);
 void SaveImportPresets(const std::filesystem::path&, const std::map<std::string,pl::ImportRecipe>&,const ImportUiState* = nullptr,const ImportRecipes* = nullptr);
 std::map<std::string,pl::ImportRecipe> LoadImportPresets(const std::filesystem::path&,ImportUiState* = nullptr,ImportRecipes* = nullptr);

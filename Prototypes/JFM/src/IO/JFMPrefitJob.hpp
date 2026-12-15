@@ -4,6 +4,7 @@
 #include "Core/JobSystem/JobSystemTypes.hpp"
 #include "Core/Utils/Memory.hpp"
 #include "Core/Utils/Path.hpp"
+#include "Domain/JFMFitSettings.hpp"
 #include "Domain/JFMTypes.hpp"
 #include "Workspace/JFMWorkspaceStore.hpp"
 
@@ -36,7 +37,7 @@ namespace SST::Prototypes::JFM
 	class JFMPrefitJob final : public IJob
 	{
 	public:
-		JFMPrefitJob(Ref<EventBus> eventBus, Ref<JFMWorkspaceStore> store, Path pythonRoot, Ref<JFMPrefitWorkQueue> queue);
+		JFMPrefitJob(Ref<EventBus> eventBus, Ref<JFMWorkspaceStore> store, Path pythonRoot, Ref<JFMPrefitWorkQueue> queue, JFMAutoPrefitSettings autoPrefit = {});
 
 		[[nodiscard]] std::string GetName() const override;
 		[[nodiscard]] std::string GetType() const override;
@@ -48,5 +49,6 @@ namespace SST::Prototypes::JFM
 		Ref<JFMWorkspaceStore> m_Store;
 		Path m_PythonRoot;
 		Ref<JFMPrefitWorkQueue> m_Queue;
+		JFMAutoPrefitSettings m_AutoPrefit; // snapshot taken when the job is queued
 	};
 }

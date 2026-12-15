@@ -172,14 +172,26 @@ project "CapLabTests"
     files {
         _SST_ROOT .. "/Prototypes/CapLab/src/CapLabCommands.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabCV.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabAdmittance.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabASPeaks.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabDLCP.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabWalter.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabBatch.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabWalterLink.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabBranchTracking.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabWalterAuto.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabSchematicEditor.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabPrototypePanel.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabProjectPanel.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabCVPanel.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabASPanel.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabWalterPanel.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabBatchPanel.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabBranchPanel.cpp",
 
         _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabISPanel.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Presentation/CapLabISAutoPanel.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/IO/LabCvDat.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/IO/PrototypeWorkflow.cpp",
         _SST_ROOT .. "/Prototypes/CapLab/src/IO/PrototypePythonBindings.cpp"
     }
@@ -205,7 +217,15 @@ for _, target in ipairs(_OPTIONS["gui-tests"] and {"CapLab", "CapLabTests", "Cap
     files { circuitRoot .. "/src/**.cpp",
         circuitUiRoot .. "/CircuitDocument.cpp",
         circuitUiRoot .. "/AnalysisRunner.cpp",
-        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabIS.cpp" }
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/CapLabIS.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISLinearAlgebra.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISSpectrum.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISKramersKronig.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISDrt.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISLevenbergMarquardt.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISIdentifiability.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISShortlist.cpp",
+        _SST_ROOT .. "/Prototypes/CapLab/src/Domain/ISStarts.cpp" }
 end
 project "CapLabTests"
     includedirs { _SST_ROOT .. "/Vendor/ImGui", _SST_ROOT .. "/Vendor/implot" }

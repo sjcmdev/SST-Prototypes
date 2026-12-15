@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 
 #include <array>
 #include <cstdint>
@@ -30,6 +31,7 @@ namespace SST::Prototypes::JFM
 		bool defaultPlotAutoFit = true;
 		bool defaultPlotShowLegend = false;
 		float defaultPlotFitPadding = 0.08f;
+		std::optional<std::vector<std::string>> rawPlotUnhideTools; // Raw Plot tools shown at the Unhide level; nullopt = panel defaults (plview2)
 		bool showPrefitCurves = true;
 		std::array<float, 4> prefitCurveColor = {0.20f, 0.85f, 0.36f, 1.00f};
 		float prefitCurveLineWeight = 2.0f;
@@ -71,6 +73,7 @@ namespace SST::Prototypes::JFM
 		void SetDefaultProjectsDirectory(Path path);
 		void SetDefaultScriptsDirectory(Path path);
 		void SetPlotDefaults(bool semiLog, bool autoFit, bool showLegend, float fitPadding);
+		void SetRawPlotUnhideTools(std::vector<std::string> ids);
 		void SetPrefitCurveDefaults(bool show, std::array<float, 4> color, float lineWeight, bool fitRangeOnly, float hoverLineWeight);
 		void SetFitCurveDefaults(bool show, std::array<float, 4> color, float lineWeight, bool fitRangeOnly);
 		void SetTunedCurveDefaults(bool show, std::array<float, 4> color, float lineWeight, bool fitRangeOnly);

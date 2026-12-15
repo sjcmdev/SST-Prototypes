@@ -1,7 +1,9 @@
 #include <sst/plotlab/edges/ImportRecipeJson.hpp>
 #include "Core/dspch.hpp"
+#include "IO/JFMDeterminabilityYaml.hpp"
 
 #include "IO/JFMProjectYamlSerializer.hpp"
+#include "IO/JFMRuntimeProject.hpp"
 #include "IO/JFMImportOptionsJson.hpp"
 #include "Analysis/JFMCampaign.hpp"
 #include <sst/plotlab/host/PlotColours.hpp>
@@ -169,6 +171,7 @@ namespace SST::Prototypes::JFM
 		node["model"] = prefit.modelId;
 		node["status"] = prefit.status;
         node["auto_model_selection"] = prefit.autoModelSelection;
+        node["recompute_for_mc"] = prefit.recomputeForMonteCarlo;
 		emitOptionalDouble(node, "manual_lower_voltage", prefit.manualLowerVoltage);
 		emitOptionalDouble(node, "manual_upper_voltage", prefit.manualUpperVoltage);
 		YAML::Node rangeNode(YAML::NodeType::Map);
@@ -201,6 +204,7 @@ namespace SST::Prototypes::JFM
 		prefit.modelId = readOr<std::string>(node, "model", "SD-RsRsh");
 		prefit.status = readOr<std::string>(node, "status", "not_started");
         prefit.autoModelSelection=readOr<bool>(node,"auto_model_selection",false);
+        prefit.recomputeForMonteCarlo=readOr<bool>(node,"recompute_for_mc",false);
 		prefit.manualLowerVoltage = readOptionalDouble(node, "manual_lower_voltage");
 		prefit.manualUpperVoltage = readOptionalDouble(node, "manual_upper_voltage");
 		const YAML::Node range = node["fit_range"];
@@ -261,6 +265,9 @@ namespace SST::Prototypes::JFM
 		node["accepted"] = fit.accepted;
 		node["flat_directions"] = fit.flatDirections;
 		node["lm_status"] = fit.lmStatus;
+        node["minimum_status"] = static_cast<int>(fit.minimumStatus);
+        node["determinability"]=JFMDeterminabilityNode(fit.determinability);
+        node["restart_count"] = fit.restartCount; node["recovery_strategy"]=fit.recoveryStrategy;
 		node["backend"] = fit.backend;
 		node["objective_mode"] = fit.objective.mode;
 		node["objective_current_unit"] = fit.objective.currentUnit;
@@ -311,6 +318,12 @@ namespace SST::Prototypes::JFM
 		fit.accepted = readOr<bool>(node, "accepted", fit.converged);
 		fit.flatDirections = readOr<bool>(node, "flat_directions", false);
 		fit.lmStatus = readOr<int>(node, "lm_status", -1);
+        const int minimum=readOr<int>(node,"minimum_status",0);
+        if(minimum<0 || minimum>2)throw std::runtime_error("Invalid minimum status.");
+        fit.minimumStatus=static_cast<JFMMinimumStatus>(minimum);
+        fit.determinability=ReadJFMDeterminability(node["determinability"]);
+        fit.restartCount = readOr<int>(node, "restart_count", 0);
+        fit.recoveryStrategy = readOr<std::string>(node,"recovery_strategy","single_start");
 		fit.backend = readOr<std::string>(node, "backend", "cpu");
         fit.objective.mode = readOr<std::string>(node, "objective_mode", "log_legacy");
         fit.objective.currentUnit = readOr<std::string>(node, "objective_current_unit", "A");
@@ -400,9 +413,8 @@ namespace SST::Prototypes::JFM
 
     YAML::Node refreshSettingsNode(const JFMFitMonteCarloSettings& settings) {
         YAML::Node node(YAML::NodeType::Map);
-        node["autoCalibrateGpuSimplexIterations"]=settings.autoCalibrateGpuSimplexIterations;
         node["fitMaxIterations"]=settings.fitMaxIterations;
-        node["fitMethod"]=settings.fitMethod;
+        node["fitMethod"]=settings.fitMethod; node["recoveryStrategy"]=settings.recoveryStrategy;
         node["fitReducedChiSquaredTolerance"]=settings.fitReducedChiSquaredTolerance;
         node["monteCarloMaxIterations"]=settings.monteCarloMaxIterations;
         node["monteCarloNoisePercent"]=settings.monteCarloNoisePercent;
@@ -415,8 +427,6 @@ namespace SST::Prototypes::JFM
         node["savedSampleLimit"]=settings.savedSampleLimit;
         node["saveSamples"]=settings.saveSamples;
         node["sigmaAbsolute"]=settings.sigmaAbsolute;
-        node["simplexCalibrationExtraIterations"]=settings.simplexCalibrationExtraIterations;
-        node["simplexCalibrationRuns"]=settings.simplexCalibrationRuns;
         node["useCpuWithGpu"]=settings.useCpuWithGpu;
         for (const auto& [name,bound]:settings.parameters) { node["parameters"][name]["minimum"]=bound.minimum; node["parameters"][name]["maximum"]=bound.maximum; node["parameters"][name]["free"]=bound.monteCarloFree; }
         return node;
@@ -424,9 +434,9 @@ namespace SST::Prototypes::JFM
     std::optional<JFMFitMonteCarloSettings> readRefreshSettings(const YAML::Node& node) {
         if (!node || !node.IsMap()) return std::nullopt;
         JFMFitMonteCarloSettings settings;
-        settings.autoCalibrateGpuSimplexIterations=readOr<bool>(node,"autoCalibrateGpuSimplexIterations",settings.autoCalibrateGpuSimplexIterations);
         settings.fitMaxIterations=readOr<int>(node,"fitMaxIterations",settings.fitMaxIterations);
         settings.fitMethod=readOr<std::string>(node,"fitMethod",settings.fitMethod);
+        settings.recoveryStrategy=readOr<std::string>(node,"recoveryStrategy",settings.recoveryStrategy);
         settings.fitReducedChiSquaredTolerance=readOr<double>(node,"fitReducedChiSquaredTolerance",settings.fitReducedChiSquaredTolerance);
         settings.monteCarloMaxIterations=readOr<int>(node,"monteCarloMaxIterations",settings.monteCarloMaxIterations);
         settings.monteCarloNoisePercent=readOr<double>(node,"monteCarloNoisePercent",settings.monteCarloNoisePercent);
@@ -439,8 +449,6 @@ namespace SST::Prototypes::JFM
         settings.savedSampleLimit=readOr<int>(node,"savedSampleLimit",settings.savedSampleLimit);
         settings.saveSamples=readOr<bool>(node,"saveSamples",settings.saveSamples);
         settings.sigmaAbsolute=readOr<double>(node,"sigmaAbsolute",settings.sigmaAbsolute);
-        settings.simplexCalibrationExtraIterations=readOr<int>(node,"simplexCalibrationExtraIterations",settings.simplexCalibrationExtraIterations);
-        settings.simplexCalibrationRuns=readOr<int>(node,"simplexCalibrationRuns",settings.simplexCalibrationRuns);
         settings.useCpuWithGpu=readOr<bool>(node,"useCpuWithGpu",settings.useCpuWithGpu);
         if (node["parameters"]) for (const auto& pair:node["parameters"]) { const auto b=pair.second; settings.parameters[pair.first.as<std::string>()]={b["minimum"].as<double>(),b["maximum"].as<double>(),b["free"].as<bool>()}; }
         return settings;
@@ -771,6 +779,7 @@ namespace SST::Prototypes::JFM
         for(const auto& campaign:project.campaigns)node["campaigns"].push_back(campaignNode(*campaign));
         for(const auto& run:project.analysisRuns)node["analysis_runs"].push_back(analysisRunNode(*run));
 		node["groupings"] = groupingsNode;
+		WriteJFMRuntimeProject(node,project);
 		return node;
 	}
 
@@ -810,6 +819,7 @@ namespace SST::Prototypes::JFM
 
 			JFMProject project;
 			project.schemaVersion = JFMProjectSchemaVersion;
+			ReadJFMRuntimeProject(root,project);
 
 			const YAML::Node projectNode = root["project"];
 			project.id = readOr<std::string>(projectNode, "id", "jfm-project");

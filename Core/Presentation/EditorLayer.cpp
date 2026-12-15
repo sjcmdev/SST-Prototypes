@@ -250,7 +250,8 @@ namespace SST
 			const auto *viewport=ImGui::GetMainViewport();
 			ImGui::SetNextWindowPos({viewport->WorkPos.x,viewport->WorkPos.y+viewport->WorkSize.y-ImGui::GetFrameHeight()});
 			ImGui::SetNextWindowSize({viewport->WorkSize.x,ImGui::GetFrameHeight()});
-			ImGui::Begin("##key-sequence-status",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoDocking|ImGuiWindowFlags_NoInputs);
+			// No focus on appearing: the hint must not move focus, or the focus check cancels the sequence it shows.
+			ImGui::Begin("##key-sequence-status",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoDocking|ImGuiWindowFlags_NoInputs|ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoNav);
 			ImGui::TextUnformatted(hint.c_str());ImGui::End();
 		}
 	}

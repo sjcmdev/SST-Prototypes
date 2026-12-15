@@ -31,7 +31,7 @@ class ParseOptions:
 
 _TEMP_PATTERNS = [
     re.compile(r"(?P<temp>\d+(?:[.,]\d+)?)\s*K\b", re.IGNORECASE),
-    re.compile(r"T(?:emp(?:erature)?)?\s*[_:= -]?\s*(?P<temp>\d+(?:[.,]\d+)?)", re.IGNORECASE),
+    re.compile(r"(?:^|[^A-Za-z])T(?:emp(?:erature)?)?\s*[_:= -]?\s*(?P<temp>\d+(?:[.,]\d+)?)", re.IGNORECASE),
 ]
 
 

@@ -10,6 +10,8 @@
 #include "IO/JFMPlotExport.hpp"
 #include "IO/JFMFitJobs.hpp"
 #include "App/JFMUserSettings.hpp"
+#include "App/JFMModelDocument.hpp"
+#include "Presentation/Panels/ModelFormulaPanel.hpp"
 #include "Core/EntryPoint.hpp"
 #include "Core/Commands/CommandRegistry.hpp"
 #include "Core/Input/KeyBinding.hpp"
@@ -24,6 +26,7 @@
 #include "Presentation/JFMMenu.hpp"
 #include "Presentation/Panels/ArrheniusPlotPanel.hpp"
 #include "Presentation/Panels/CharacteristicDetailsPanel.hpp"
+#include "Presentation/Panels/ReportPanel.hpp"
 #include "Presentation/Panels/ControlPanel.hpp"
 #include "Presentation/Panels/CampaignPanel.hpp"
 #include "Presentation/Panels/ImportStatusPanel.hpp"
@@ -52,12 +55,13 @@ namespace SST
 		Application &application,
 		Ref<JFMWorkspaceStore> workspace,
 		Ref<JFMUserSettingsStore> settings,
-		Ref<JFMImportDialogState> importDialog)
+		Ref<JFMImportDialogState> importDialog, Ref<JFMModelDocuments> models)
 	{
 		
 		EditorLayer &editorLayer = application.GetEditorLayer();
 
 		JFMPanelIds panelIds;
+        panelIds.modelFormula=editorLayer.RegisterPanel<ModelFormulaPanel>(workspace,models,application.GetRuntimeServices().undoStack.lock());
 		panelIds.projectTree = editorLayer.RegisterPanel<ProjectTreePanel>(
 			workspace,
 			settings,
@@ -73,7 +77,8 @@ namespace SST
 			settings,
 			application.GetEventBusRef(),
 			application.GetRuntimeServices().commandRegistry,
-			application.GetRuntimeServices().undoStack);
+			application.GetRuntimeServices().undoStack,
+			application.GetRuntimeServices().contextManager);
 		panelIds.details = editorLayer.RegisterPanel<CharacteristicDetailsPanel>(workspace);
 		panelIds.control = editorLayer.RegisterPanel<ControlPanel>(
 			workspace,
@@ -92,6 +97,7 @@ namespace SST
 			application.GetEventBusRef());
         panelIds.monteCarloCurves = panelIds.monteCarloScatter;
 		panelIds.arrhenius = editorLayer.RegisterPanel<ArrheniusPlotPanel>(workspace, application.GetRuntimeServices().commandRegistry);
+		panelIds.report = editorLayer.RegisterPanel<ReportPanel>(workspace, application.GetEventBusRef());
 		// Keep analysis tools available from View without occupying the startup plot dock.
 		for (auto id : {panelIds.details, panelIds.control, panelIds.monteCarloSettings, panelIds.arrhenius})
 			if (auto panel = editorLayer.FindPanel(id).lock()) panel->SetVisible(false);
@@ -215,8 +221,9 @@ namespace SST
 				settings,
 				runtime.commandRegistry,
 				ResolveJFMPythonRoot(*runtime.config)});
-		application.InsertLayerBefore(LayerId::ImGui, CreateUnique<JFMDomainLayer>(workspace,application.GetEventBusRef()));
-		RegisterJFMEditor(application, workspace, settings, importDialog);
+        auto models=CreateRef<JFMModelDocuments>(workspace,runtime.jobSystem.lock(),runtime.commandRegistry.lock(),settings);
+		application.InsertLayerBefore(LayerId::ImGui, CreateUnique<JFMDomainLayer>(workspace,application.GetEventBusRef(),models));
+		RegisterJFMEditor(application, workspace, settings, importDialog,models);
         application.InsertLayerBefore(LayerId::ImGui, CreateUnique<JFMProjectSessionLayer>(workspace,
             application.GetEditorLayer().GetWindows(), eventBus));
 		ConfigureJFMPlotServices(runtime.commandRegistry, application.GetJobSystemHandle());

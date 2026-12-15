@@ -101,7 +101,7 @@ namespace SST::Prototypes::JFM
 			}
 			ImGui::Separator();
 			commandMenuItem(services, "Save Project", "Ctrl+S", "jfm.project.save");
-			commandMenuItem(services, "Save Project As...", "Ctrl+Shift+S, Ctrl+S", "jfm.project.save_as");
+			commandMenuItem(services, "Save Project As...", "Ctrl+Shift+S", "jfm.project.save_as");
 			commandMenuItem(services, "Save Project Bundle As...", nullptr, JFMSaveProjectBundleAsCommandId);
 			ImGui::Separator();
 			if (ImGui::BeginMenu("Import"))
@@ -123,6 +123,9 @@ namespace SST::Prototypes::JFM
 				commandMenuItem(services, "Series/Group Characteristics + Fit TSV", nullptr, JFMExportCharacteristicsFitTsvCommandId);
 				ImGui::EndMenu();
 			}
+			if (auto report = editorLayer.FindPanel(panelIds.report).lock())
+				if (ImGui::MenuItem("Report...", nullptr, false, workspace != nullptr && workspace->GetSelectedCharacteristicId() != InvalidCharacteristicId))
+					report->SetVisible(true);
 			ImGui::Separator();
             commandMenuItem(services, "Quit", "Ctrl+Shift+W", "app.quit");
 			ImGui::EndMenu();
@@ -181,6 +184,7 @@ namespace SST::Prototypes::JFM
 			panelMenuItem(editorLayer, panelIds.details, "Characteristic Details");
 			panelMenuItem(editorLayer, panelIds.control, "Control Panel");
             panelMenuItem(editorLayer, panelIds.campaigns, "Campaigns");
+            panelMenuItem(editorLayer, panelIds.modelFormula, "Model Formula");
 			panelMenuItem(editorLayer, panelIds.monteCarloSettings, "MC Settings");
 			panelMenuItem(editorLayer, panelIds.monteCarloScatter, "Monte Carlo");
 			panelMenuItem(editorLayer, panelIds.arrhenius, "Arrhenius Plots");

@@ -26,7 +26,8 @@ inline constexpr auto PlotPythonOperations=std::to_array<PlotPythonOperation>({
     {"palette_default","Graph Palette > Default","Layer.edit",""},
     {"save_color_list","Save Color List","","Application preferences, outside the project"},
     {"add_columns","Layer Contents > Add","Layer.curves.add / Layer.edit",""},
-    {"annotation","Annotation","Layer.edit",""}, {"place","Object Manager > Drag","Curve.move",""}
+    {"annotation","Annotation","Layer.edit",""}, {"place","Object Manager > Drag","Curve.move",""},
+    {"group_rules","Plot Details > Group","Layer.edit",""}
 });
 static_assert(PlotPythonOperations.size()==static_cast<std::size_t>(plot::PlotEditKind::Count),
               "New plot operation requires Python parity and History replay");

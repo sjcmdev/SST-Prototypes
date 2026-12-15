@@ -257,7 +257,10 @@ namespace SST::Prototypes::JFM
 			return;
 		if (state->prefitQueue == nullptr || !state->prefitQueue->Enqueue(std::move(items)))
 			return;
-		auto job = CreateRef<JFMPrefitJob>(state->eventBus, state->store, state->pythonRoot, state->prefitQueue);
+		const JFMAutoPrefitSettings autoPrefit = state->settings != nullptr
+			? state->settings->GetSnapshot().autoPrefit
+			: JFMAutoPrefitSettings{};
+		auto job = CreateRef<JFMPrefitJob>(state->eventBus, state->store, state->pythonRoot, state->prefitQueue, autoPrefit);
 		state->eventBus->Queue(JobSubmitRequested{job, JobPriority::High, "jfm.prefit"});
 	}
 

@@ -6,6 +6,9 @@
 #include "Vendor/ImGui/imgui_internal.h"
 #include <nlohmann/json.hpp>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
 #include "Vendor/ImGuiNotify/win32Example/fonts/IconsFontAwesome6.h"
 #include "App/Window.hpp"
 #include "App/Managers/ConfigManager.hpp"
@@ -114,6 +117,92 @@ namespace SST
             frame(); frame();
         }
     };
+    TEST_F(WindowChromeTest, OWN1210_50BoundProjectSessionFollowsEveryLayoutSave)
+    {
+        const auto project = std::filesystem::temp_directory_path() / "own1210-50-live-session.project";
+        auto sidecar = project; sidecar += L".windows.json";
+        std::filesystem::remove(sidecar); { std::ofstream out(project); out << "project"; }
+        frame();
+        (void)ImGui::SaveIniSettingsToMemory();
+        EXPECT_FALSE(std::filesystem::exists(sidecar)) << "unbound workspaces never write project files";
+        workspace->BindProjectSession(project);
+        auto state = workspace->Find(a)->GetState(); state.x = 333; workspace->Find(a)->ApplyState(state); frame();
+        (void)ImGui::SaveIniSettingsToMemory();
+        ASSERT_TRUE(std::filesystem::exists(sidecar));
+        PanelRegistry reopened; auto target = CreateRef<WindowWorkspace>(reopened);
+        const auto restored = reopened.Add<ChromeWindow>(); (void)reopened.Add<ChromeWindow>();
+        ASSERT_TRUE(target->LoadProjectSession(project));
+        EXPECT_FLOAT_EQ(target->Find(restored)->GetState().x, workspace->Find(a)->GetState().x);
+        workspace->BindProjectSession({}); std::filesystem::remove(sidecar);
+        (void)ImGui::SaveIniSettingsToMemory();
+        EXPECT_FALSE(std::filesystem::exists(sidecar));
+        std::filesystem::remove(project);
+    }
+    // OWN1210_50: restart round-trip in the app's real order: ImGuiLayer loads imgui.ini before the first frame, while the
+    // SSTWindows handler is installed later, inside the first EditorLayer frame.
+    struct RestartSession
+    {
+        PanelRegistry panels;
+        Ref<WindowWorkspace> workspace = CreateRef<WindowWorkspace>(panels);
+        Ref<CommandRegistry> commands = CreateRef<CommandRegistry>();
+        Ref<UndoStack> undo = CreateRef<UndoStack>();
+        WindowId a = 0, b = 0, c = 0;
+        RestartSession()
+        {
+            ImGui::CreateContext();
+            auto &io = ImGui::GetIO(); io.IniFilename = nullptr; io.DisplaySize = ImVec2(1280, 800);
+            io.ConfigFlags |= ImGuiConfigFlags_DockingEnable; io.Fonts->AddFontDefault(); io.Fonts->Build();
+            commands->SetUndoStack(undo); (void)workspace->Bind(commands, {});
+            a = panels.Add<ChromeWindow>(); b = panels.Add<ChromeWindow>(); c = panels.Add<ChromeWindow>();
+        }
+        ~RestartSession() { workspace->RemoveSettingsHandler(); ImGui::DestroyContext(); }
+        void frame(const std::function<void()> &arrange = {})
+        {
+            ImGui::GetIO().DeltaTime = 1.0f / 60;
+            ImGui::NewFrame();
+            ImGui::DockSpaceOverViewport(ImGui::GetMainViewport()->ID, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
+            if (arrange) arrange();
+            workspace->InstallSettingsHandler();
+            workspace->RenderDockZones();
+            for (const auto &entry : panels.Entries()) entry.panel->Render();
+            workspace->RenderOverlays(); ImGui::Render();
+        }
+        ImGuiWindow *gui(WindowId id) { return ImGui::FindWindowByName(workspace->Find(id)->ImGuiName().c_str()); }
+    };
+    TEST(WindowLayoutRestart, OWN1210_50RestartKeepsDockTreeAndOpenWindows)
+    {
+        std::string ini; ImGuiID dockA = 0, dockB = 0; ImVec2 sizeA;
+        {
+            RestartSession first; first.frame(); ASSERT_NE(first.gui(first.a), nullptr);
+            first.frame([&] {
+                const auto *viewport = ImGui::GetMainViewport(); const auto root = viewport->ID; ImGuiID left = 0, right = 0;
+                ImGui::DockBuilderRemoveNode(root); ImGui::DockBuilderAddNode(root, ImGuiDockNodeFlags_DockSpace);
+                ImGui::DockBuilderSetNodePos(root, viewport->WorkPos); ImGui::DockBuilderSetNodeSize(root, viewport->WorkSize);
+                ImGui::DockBuilderSplitNode(root, ImGuiDir_Left, .3f, &left, &right);
+                ImGui::DockBuilderDockWindow(first.workspace->Find(first.a)->ImGuiName().c_str(), left);
+                ImGui::DockBuilderDockWindow(first.workspace->Find(first.b)->ImGuiName().c_str(), right);
+                ImGui::DockBuilderFinish(root);
+            });
+            ASSERT_TRUE(first.workspace->Execute({WindowAction::Close, first.c}));
+            for (int i = 0; i < 4; ++i) first.frame();
+            ASSERT_NE(first.gui(first.a), nullptr); ASSERT_NE(first.gui(first.b), nullptr);
+            dockA = first.gui(first.a)->DockId; dockB = first.gui(first.b)->DockId; sizeA = first.gui(first.a)->Size;
+            ASSERT_NE(dockA, 0u); ASSERT_NE(dockB, 0u); ASSERT_NE(dockA, dockB);
+            ini = ImGui::SaveIniSettingsToMemory();
+        }
+        RestartSession second;
+        ImGui::LoadIniSettingsFromMemory(ini.c_str(), ini.size());
+        for (int i = 0; i < 4; ++i) second.frame();
+        EXPECT_TRUE(second.workspace->Find(second.a)->IsVisible());
+        EXPECT_TRUE(second.workspace->Find(second.b)->IsVisible());
+        EXPECT_FALSE(second.workspace->Find(second.c)->IsVisible());
+        ASSERT_NE(second.gui(second.a), nullptr); ASSERT_NE(second.gui(second.b), nullptr);
+        EXPECT_EQ(second.gui(second.a)->DockId, dockA);
+        EXPECT_EQ(second.gui(second.b)->DockId, dockB);
+        EXPECT_NEAR(second.gui(second.a)->Size.x, sizeA.x, 2.f);
+        const std::string again = ImGui::SaveIniSettingsToMemory();
+        EXPECT_EQ(again.substr(again.find("[Docking]")), ini.substr(ini.find("[Docking]")));
+    }
     TEST_F(WindowChromeTest, ClickingEveryDockTabSelectsAndRetainsItsContent)
     {
         const auto c = panels.Add<ChromeWindow>(), d = panels.Add<ChromeWindow>();

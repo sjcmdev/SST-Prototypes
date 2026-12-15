@@ -102,14 +102,8 @@ namespace SST::Prototypes::JFM
 	void JFMSettingsPanel::renderNumericSettings(JFMUserSettings settings)
 	{
 		ImGui::SeparatorText("JFM Numeric");
-		JFMFitMonteCarloSettings solver = settings.fitMonteCarlo;
-		bool changed = false;
 		ImGui::TextWrapped("Convergence requires the projected gradient and relative objective/step criteria.");
-		changed |= sst::ui::widgets::Checkbox("Auto-calibrate GPU simplex iterations", &solver.autoCalibrateGpuSimplexIterations);
-		changed |= sst::ui::widgets::Int("Simplex calibration runs", &solver.simplexCalibrationRuns);
-		changed |= sst::ui::widgets::Int("Simplex calibration margin", &solver.simplexCalibrationExtraIterations);
-		if (changed)
-			m_Settings->SetFitMonteCarloSettings(std::move(solver));
+        ImGui::TextWrapped("Monte Carlo refits use the point-fit iteration budget and unperturbed prefit starts.");
 
 		ImGui::SeparatorText("JFM Auto Prefit");
 		JFMAutoPrefitSettings autoPrefit = settings.autoPrefit;
