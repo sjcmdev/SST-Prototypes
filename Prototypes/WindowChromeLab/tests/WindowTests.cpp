@@ -345,6 +345,10 @@ namespace SST
         ASSERT_TRUE(keymap->RegisterBinding({"app.rescale",KeyChord{KeyCode::R,KeyModifiers::Ctrl},CommandID{"window.next"}}));
         EXPECT_TRUE(keymap->GetConflicts().empty());
         const auto enlarge=keymap->Resolve(*ParseKeyChord("Ctrl+K, Ctrl+Shift+Up"),contexts);ASSERT_TRUE(enlarge);EXPECT_EQ(enlarge->id,"window.enlarge");
+        // kbvs2: Origin's Duplicate Window chord; an app may override it on the Project layer without a conflict.
+        const auto duplicate=keymap->Resolve(*ParseKeyChord("Ctrl+Backslash, Ctrl+D"),contexts);ASSERT_TRUE(duplicate);EXPECT_EQ(duplicate->commandId,CommandID{"window.duplicate"});
+        ASSERT_TRUE(keymap->RegisterBinding({"app.duplicate",*ParseKeyChord("Ctrl+Backslash, Ctrl+D"),CommandID{"window.next"},{},KeymapLayer::Project}));
+        EXPECT_TRUE(keymap->GetConflicts().empty());EXPECT_EQ(keymap->Resolve(*ParseKeyChord("Ctrl+Backslash, Ctrl+D"),contexts)->id,"app.duplicate");
     }
     TEST_F(WindowStateTest, DirtyBulkCloseIsAtomicAndConfirmationDoesNotEraseData)
     {

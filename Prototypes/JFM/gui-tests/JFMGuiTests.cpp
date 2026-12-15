@@ -1159,12 +1159,14 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto md=directory/"report.md";
         ctx->ItemInputValue(Item(ctx,"###Save to"),md.string().c_str());ctx->Yield(3);
         Click(ctx,"Save .md");
-        Wait(ctx,[&]{return std::filesystem::exists(md);},60);
-        std::ifstream in(md,std::ios::binary);const std::string text((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+        // Save runs as a host job: the file can exist half written, so wait for the fit section itself (gate flake kbvs2 run 6).
+        const auto read=[&]{std::ifstream in(md,std::ios::binary);return std::string((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());};
+        Wait(ctx,[&]{return std::filesystem::exists(md) && std::filesystem::exists(directory/"report.report.json") && read().find("## Fit: SD-RsRsh")!=std::string::npos;},60);
+        const std::string text=read();
         IM_CHECK(text.find("## Fit: SD-RsRsh")!=std::string::npos);
         IM_CHECK(std::filesystem::exists(directory/"report.report.json"));
         IM_CHECK(std::filesystem::exists(directory/"assets"/("jfm-"+std::to_string(f->id)+"-iv.png")));
-        in.close();std::filesystem::remove_all(directory);
+        std::filesystem::remove_all(directory);
     });
     RegisterJFMModelTests(engine,app,f->settings);
 }

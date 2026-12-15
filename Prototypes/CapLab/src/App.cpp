@@ -130,8 +130,11 @@ void SetupApplication(Application &application) {
     const auto bound = services.keymapResolver.lock()->RegisterBinding({"caplab.open",
         {KeyCode::O, KeyModifiers::Ctrl}, CommandID{"caplab.open"}});
     if (!bound) throw std::runtime_error("Cannot register CapLab shortcut.");
-    if (!services.keymapResolver.lock()->RegisterBinding({"caplab.reimport",*ParseKeyChord("Ctrl+4"),CommandID{"caplab.reimport"},{},KeymapLayer::Project,true}))
+    // kbvs2 (owner 12-15): window groups keep Ctrl+1..9, so Re-import is Ctrl+Alt+4; Ctrl+R, Ctrl+T runs the analysis.
+    if (!services.keymapResolver.lock()->RegisterBinding({"caplab.reimport",*ParseKeyChord("Ctrl+Alt+4"),CommandID{"caplab.reimport"},{},KeymapLayer::Project,true}))
         throw std::runtime_error("Cannot register CapLab re-import shortcut.");
+    if (!services.keymapResolver.lock()->RegisterBinding({"caplab.run_analysis",*ParseKeyChord("Ctrl+R, Ctrl+T"),CommandID{"caplab.analyze"},{},KeymapLayer::Project,true}))
+        throw std::runtime_error("Cannot register CapLab run shortcut.");
     auto &editor = application.GetEditorLayer();
     state->windows = editor.GetWindows();
     ImGui::GetIO().ConfigDebugHighlightIdConflicts=true;
@@ -202,7 +205,7 @@ void SetupApplication(Application &application) {
                 ImGui::EndMenu();
             }
             ImGui::EndDisabled();
-            if (ImGui::MenuItem("Re-import with diff","Ctrl+4",false,state->activeJob==0 && !state->closeRequested))
+            if (ImGui::MenuItem("Re-import with diff","Ctrl+Alt+4",false,state->activeJob==0 && !state->closeRequested))
                 (void)registry->Execute(CommandID{"caplab.reimport"});
             ImGui::EndMenu();
         }

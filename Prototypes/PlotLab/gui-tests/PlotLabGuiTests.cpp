@@ -64,6 +64,10 @@ struct WorkspaceTestAccess {
     static void Tags(WorkspacePanel& panel,pl::Id id) {if(!panel.tagPanel)panel.tagPanel=CreateRef<TagPanel>(*panel.state->document);panel.tagPanel->Open(id);}
     static void Browse(WorkspacePanel& panel,pl::Id folder,pl::Id view=0) {panel.contentsFolder=folder;panel.contentsView=view;panel.contentsSelection.clear();}
     static const auto& ContentsSelection(const WorkspacePanel& panel) {return panel.contentsSelection;}
+    static const auto& WindowClipboard(const WorkspacePanel& panel) {return panel.windowClipboard;}
+    static const std::string& RenameText(const WorkspacePanel& panel) {return panel.name;}
+    static void Script(WorkspacePanel& panel,const std::string& source) {panel.OpenScript(0,source);}
+    static const std::string& PythonOutput(const WorkspacePanel& panel) {return panel.pythonOutput;}
     static const auto& ContentsRows(const WorkspacePanel& panel) {return panel.contentsRows;}
     static void Columns(WorkspacePanel& panel,pl::Id sheet,const std::vector<pl::Id>& columns) {panel.sheetViews[sheet].columns={columns.begin(),columns.end()};panel.state->document->project->selectColumns(columns);}
     static void PasteSpecial(WorkspacePanel& panel){panel.BeginPasteSpecial();}
@@ -1434,7 +1438,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
     add("PL_28_Menu_add_columns",true,[f](ImGuiTestContext* ctx) {
         const auto before=Effects(*f);
-        GuiTests::ClickAndCheck(ctx,R"(//##MainMenuBar/Column/Add New Columns)",[&]{return Effects(*f)!=before;});
+        GuiTests::ClickAndCheck(ctx,R"(//##MainMenuBar/Column/Add New Column)",[&]{return Effects(*f)!=before;});
     });
     add("PL_28_Menu_mask",true,[f](ImGuiTestContext* ctx) {
         const auto before=Effects(*f);
@@ -1637,7 +1641,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ImportRequest request;request.paths={source};request.recipe=recipe;request.validate=true;
         doc.ImportCommand(request);doc.CommitImport(doc.WaitImport());const auto sheet=doc.WaitImport()->items[0].worksheet;
         f->session->selected=sheet;f->session->RefreshWindows();ctx->Yield(5);const auto depth=doc.undo->GetUndoDepth();
-        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+4","plotlab.ui.reimport");ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(3);
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+Alt+4","plotlab.ui.reimport");ctx->Yield(30);auto preview=doc.WaitImport();ctx->Yield(3);
         IM_CHECK(preview->items[0].diff && preview->items[0].diff->unchanged);
         auto* dialog=ImGui::FindWindowByName("Import Measurements");IM_CHECK(dialog!=nullptr);if(!dialog)return;
         ctx->SetRef(dialog->ID);ctx->WindowFocus(dialog->ID);ctx->KeyPress(ImGuiKey_F5);ctx->Yield(30);doc.WaitImport();ctx->Yield(3);
@@ -2658,7 +2662,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->MouseUp();ctx->Yield(3);IM_CHECK(!WorkspaceTestAccess::Filling(*f->panel));IM_CHECK_EQ(Values(*f)[3],7.);
     });
     add("PL_35",true,[f](ImGuiTestContext* ctx) {
-        ctx->MenuClick("//##MainMenuBar/Column/Add New Columns");ctx->Yield(3);ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);
+        ctx->MenuClick("//##MainMenuBar/Column/Add New Columns...");ctx->Yield(3);ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);
         IM_CHECK_NE(Item(ctx,"A(X)"),0u);IM_CHECK_NE(Item(ctx,"B(Y)"),0u);IM_CHECK_NE(Item(ctx,"C(Y)"),0u);
         auto* table=WorksheetTable();IM_CHECK(table!=nullptr);auto* book=UiWindow("Workbook:");IM_CHECK(book!=nullptr);
         IM_CHECK_LT(table->OuterRect.Min.y-book->WorkRect.Min.y,ImGui::GetFrameHeightWithSpacing()*2.2f);
@@ -2806,7 +2810,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
     });
     add("PL_46",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;const auto before=doc.project->children(f->sheet);const auto depth=doc.undo->GetUndoDepth();
-        WorkspaceTestAccess::Select(*f->panel,f->sheet,f->columns[0]);ctx->MenuClick("//##MainMenuBar/Column/Add New Columns");ctx->Yield(3);
+        WorkspaceTestAccess::Select(*f->panel,f->sheet,f->columns[0]);ctx->MenuClick("//##MainMenuBar/Column/Add New Columns...");ctx->Yield(3);
         IM_CHECK(UiWindow("Add columns")!=nullptr);ctx->ItemInput(ImHashStr("###Count",0,UiWindow("Add columns")->ID),ImGuiTestOpFlags_MoveToEdgeL);ctx->KeyCharsReplace("3");
         ctx->KeyPress(ImGuiKey_Tab);ctx->Yield(2);ctx->ItemClick(ImHashStr("OK",0,UiWindow("Add columns")->ID));ctx->Yield(3);
         auto columns=doc.project->children(f->sheet);IM_CHECK_EQ(columns.size(),before.size()+3);IM_CHECK_EQ(columns[0],before[0]);IM_CHECK_EQ(columns[4],before[1]);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
@@ -2817,7 +2821,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->KeyPress(ImGuiKey_Tab);ctx->Yield(2);ctx->ItemClick(ImHashStr("OK",0,UiWindow("Add rows")->ID));ctx->Yield(3);
         const auto& after=std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows;IM_CHECK_EQ(after.size(),rows.size()+2);IM_CHECK_EQ(after[4],rows[2]);IM_CHECK_EQ(Values(*f)[4],6.);
         IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows==rows);
-        ctx->MenuClick("//##MainMenuBar/Column/Add New Columns");ctx->Yield(3);
+        ctx->MenuClick("//##MainMenuBar/Column/Add New Columns...");ctx->Yield(3);
     });
     // cmdtrace1: owner remarks are replayed from actions-<app>-<date>.log; LAP-44 needs the active layer on every line.
     add("CMDTRACE-01_AxisCheckboxAndLayerSelectionLogged",true,[f](ImGuiTestContext* ctx) {
@@ -3820,21 +3824,122 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         IM_CHECK(has(IM_COL32(106,160,110,255)));IM_CHECK(has(IM_COL32(220,205,125,255)));
         ctx->ItemClick("Cancel");ctx->Yield(2);
     });
+    // kbvs2 (owner 12-15, Origin): Ctrl+D adds one column at once, Ctrl+Alt+D opens Add New Columns; Add New Rows is menu-only.
     add("OWN-23_CtrlDAddsColumnsAndCtrlAltDAddsRows",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;const auto before=doc.project->children(f->sheet);const auto depth=doc.undo->GetUndoDepth();
         FocusSheet(ctx,*f);ctx->Yield(2);
         GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+D","plotlab.ui.add_columns");ctx->Yield(3);
+        IM_CHECK(UiWindow("Add columns")==nullptr);IM_CHECK_EQ(doc.project->children(f->sheet).size(),before.size()+1);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        FocusSheet(ctx,*f);ctx->Yield(2);
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+Alt+D","plotlab.ui.add_columns_dialog");ctx->Yield(3);
         IM_CHECK(UiWindow("Add columns")!=nullptr);IM_CHECK(UiWindow("Add rows")==nullptr);
         ctx->Yield(5);ctx->ItemInput(ImHashStr("###Count",0,UiWindow("Add columns")->ID),ImGuiTestOpFlags_MoveToEdgeL);ctx->KeyCharsReplace("3");
         ctx->KeyPress(ImGuiKey_Tab);ctx->Yield(2);ctx->ItemClick(ImHashStr("OK",0,UiWindow("Add columns")->ID));ctx->Yield(3);
-        IM_CHECK_EQ(doc.project->children(f->sheet).size(),before.size()+3);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
-        const auto rows=std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows;
-        FocusSheet(ctx,*f);ctx->Yield(2);
-        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+Alt+D","plotlab.ui.add_rows");ctx->Yield(3);
-        IM_CHECK(UiWindow("Add rows")!=nullptr);IM_CHECK(UiWindow("Add columns")==nullptr);
-        ctx->Yield(5);ctx->ItemInput(ImHashStr("###Count",0,UiWindow("Add rows")->ID),ImGuiTestOpFlags_MoveToEdgeL);ctx->KeyCharsReplace("2");
-        ctx->KeyPress(ImGuiKey_Tab);ctx->Yield(2);ctx->ItemClick(ImHashStr("OK",0,UiWindow("Add rows")->ID));ctx->Yield(3);
-        IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows.size(),rows.size()+2);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+2);
+        IM_CHECK_EQ(doc.project->children(f->sheet).size(),before.size()+4);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+2);
+        const auto meta=doc.commands->GetMeta(CommandID{"plotlab.ui.add_rows"});IM_CHECK(meta && meta->description.empty());
+        const auto resolver=Application::Get().GetRuntimeServices().keymapResolver.lock();
+        IM_CHECK(resolver && resolver->GetConflicts().empty());
+        FocusSheet(ctx,*f);ctx->Yield(2);ObjectCapture(ctx,"kbvs2-ctrl-d-one-column.png");
+        IM_CHECK(doc.undo->Undo());IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(doc.project->children(f->sheet)==before);
+    });
+    // kbvs2 item 2-3: window level Ctrl+C / Ctrl+V / Ctrl+D on a graph with nothing finer selected, and Origin's Ctrl+\, Ctrl+D.
+    add("KBVS2-01_WindowCopyPasteDuplicate",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto depth=doc.undo->GetUndoDepth();
+        const auto graphs=[&]{std::size_t n=0;for(const auto& [id,o]:p.objects())n+=std::holds_alternative<pl::Graph>(o->data);return n;};
+        const auto before=graphs();
+        FocusGraph(ctx,*f);ctx->Yield(3);f->session->plotEditors[pl::activeLayer(p,f->graph)].shapeSelected.reset();
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+C","plotlab.ui.copy");ctx->Yield(3);
+        IM_CHECK(WorkspaceTestAccess::WindowClipboard(*f->panel)==std::vector<pl::Id>{f->graph});
+        FocusGraph(ctx,*f);ctx->Yield(2);
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+V","plotlab.ui.paste");ctx->Yield(5);IM_CHECK_EQ(graphs(),before+1);
+        f->session->selected=f->graph;ctx->Yield(2);
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+D","plotlab.ui.add_columns");ctx->Yield(5);IM_CHECK_EQ(graphs(),before+2);
+        f->session->selected=f->graph;ctx->Yield(2);
+        // The PlotLab command sits on the Project layer above Core's window.duplicate (same Origin chord, no conflict).
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+Backslash, Ctrl+D","plotlab.ui.duplicate_window");ctx->Yield(5);IM_CHECK_EQ(graphs(),before+3);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+3);
+        const auto resolver=Application::Get().GetRuntimeServices().keymapResolver.lock();IM_CHECK(resolver && resolver->GetConflicts().empty());
+        // A copied graph alone keeps plotting the same columns (Origin Duplicate).
+        for(const auto& [id,o]:p.objects())if(id!=f->graph && std::holds_alternative<pl::Graph>(o->data))
+            for(auto layer:p.children(id))for(auto curve:p.children(layer))IM_CHECK_EQ(std::get<pl::Plot>(p.object(curve).data).worksheet,f->sheet);
+        ObjectCapture(ctx,"kbvs2-window-duplicates.png");
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+4","window.group.4");ctx->Yield(2); // groups keep Ctrl+1..9 (Re-import is Ctrl+Alt+4)
+        for(int i=0;i<3;++i){IM_CHECK(doc.undo->Undo());ctx->Yield(2);}
+        IM_CHECK_EQ(graphs(),before);
+    });
+    // LAP-47 (owner 12-15): Folder Contents Ctrl/Shift multi-select, then Ctrl+C / Ctrl+V / Ctrl+D and the context menu.
+    add("LAP-47_ExplorerItemsCopyPasteDuplicate",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto root=p.root();const auto depth=doc.undo->GetUndoDepth();
+        const auto a=doc.Create(root,8,"Notes A"),b=doc.Create(root,8,"Notes B");
+        WorkspaceTestAccess::Browse(*f->panel,root);ctx->Yield(6);
+        const auto count=[&]{return pl::folderContents(p,root).size();};const auto start=count();
+        const auto first="##item:"+std::to_string(a),second="##item:"+std::to_string(b);
+        ctx->ItemClick(Item(ctx,first.c_str()));ctx->KeyDown(ImGuiMod_Ctrl);ctx->ItemClick(Item(ctx,second.c_str()));ctx->KeyUp(ImGuiMod_Ctrl);ctx->Yield(2);
+        IM_CHECK_EQ(WorkspaceTestAccess::ContentsSelection(*f->panel).size(),2u);
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+C","plotlab.ui.copy");ctx->Yield(3);
+        IM_CHECK_EQ(WorkspaceTestAccess::WindowClipboard(*f->panel).size(),2u);
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+V","plotlab.ui.paste");ctx->Yield(4);
+        IM_CHECK_EQ(count(),start+2);IM_CHECK_EQ(WorkspaceTestAccess::ContentsSelection(*f->panel).size(),2u); // the copies are selected
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+D","plotlab.ui.add_columns");ctx->Yield(4);IM_CHECK_EQ(count(),start+4);
+        ctx->ItemClick(Item(ctx,first.c_str()));ctx->Yield(2);
+        ctx->ItemClick(Item(ctx,first.c_str()),ImGuiMouseButton_Right);ctx->Yield(2);
+        ObjectCapture(ctx,"LAP-47-context-menu.png");
+        ctx->ItemClick(Item(ctx,"Duplicate"));ctx->Yield(4);IM_CHECK_EQ(count(),start+5);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+5);
+        for(int i=0;i<3;++i){IM_CHECK(doc.undo->Undo());ctx->Yield(2);}
+        IM_CHECK_EQ(count(),start);
+    });
+    // kbvs2 item 4 (owner 12-15): Ctrl+Z in a focused text field undoes the field text, never the document.
+    add("KBVS2-02_CtrlZInTextFieldUndoesFieldText",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;
+        const auto note=doc.Create(p.root(),8,"Field undo");const auto depth=doc.undo->GetUndoDepth();
+        WorkspaceTestAccess::Browse(*f->panel,p.root());ctx->Yield(6);
+        const auto row="##item:"+std::to_string(note);
+        ctx->ItemClick(Item(ctx,row.c_str()),ImGuiMouseButton_Right);ctx->Yield(2);ctx->ItemClick(Item(ctx,"Rename"));ctx->Yield(3);
+        ctx->ItemInput(Item(ctx,"###Name"));ctx->KeyCharsReplace("Typed text");ctx->Yield(2);
+        IM_CHECK_EQ(WorkspaceTestAccess::RenameText(*f->panel),"Typed text");IM_CHECK(ImGui::GetIO().WantTextInput);
+        GuiTests::PressChord(ctx,Application::Get(),"Ctrl+Z",true);ctx->Yield(2);   // Core key path: no document undo from a text field
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);IM_CHECK(p.objects().contains(note));
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Z);ctx->Yield(2);                         // ImGui field: undo (part of) the typing
+        IM_CHECK_NE(WorkspaceTestAccess::RenameText(*f->panel),"Typed text");IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth);
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Y);ctx->Yield(2);
+        IM_CHECK_EQ(WorkspaceTestAccess::RenameText(*f->panel),"Typed text");
+        ObjectCapture(ctx,"kbvs2-field-undo.png");
+        ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(3);IM_CHECK(!ImGui::GetIO().WantTextInput);
+        GuiTests::PressChord(ctx,Application::Get(),"Ctrl+Z",false);ctx->Yield(3);  // focus left the field: document undo again
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth-1);IM_CHECK(!p.objects().contains(note));
+    });
+    // kbvs2 item 5: F5 runs the Python script like Ctrl+Enter.
+    add("KBVS2-03_F5RunsScript",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;doc.TrustPython();
+        WorkspaceTestAccess::Script(*f->panel,"print('kbvs2')\n");ctx->Yield(4);
+        auto* window=UiWindow("Python Script");IM_CHECK(window!=nullptr);if(!window)return;
+        ctx->WindowFocus(window->ID);ctx->Yield(2);
+        const std::string before=WorkspaceTestAccess::PythonOutput(*f->panel);  // earlier tests in the shared fixture may have run Python
+        ctx->KeyPress(ImGuiKey_F5);
+        for(int i=0;i<600 && WorkspaceTestAccess::PythonOutput(*f->panel)==before;++i)ctx->Yield();
+        IM_CHECK_NE(std::string(WorkspaceTestAccess::PythonOutput(*f->panel)),before);
+        IM_CHECK(std::string(WorkspaceTestAccess::PythonOutput(*f->panel)).find("kbvs2")!=std::string::npos);
+        ObjectCapture(ctx,"kbvs2-f5-script.png");
+    });
+    // LAP-25 (owner 12-14): Plot Details gets Origin's Subset tab and the Line tab's Compound Style; Panel and Centroid are not built.
+    add("LAP-25_PlotDetailsSubsetAndCompoundStyle",true,[f](ImGuiTestContext* ctx) {
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);
+        const auto column=doc.AddColumn(f->sheet);std::vector<double> values;for(int i=0;i<12;++i)values.push_back(std::sin(i*.6)+i*.2);doc.SetValues(column,values);
+        doc.PlotColumns(f->sheet,{column},plot::SeriesKind::LineScatter,f->graph);ctx->Yield(4);const auto curve=p.children(layer).back();
+        FocusGraph(ctx,*f);ctx->Yield(3);
+        ctx->MenuClick("//##MainMenuBar/Graph/Plot Details...");ctx->Yield(3);
+        auto& editor=f->session->plotEditors[layer];editor.selected={std::to_string(curve)};editor.detailsNode=curve;editor.detailsLevel=2;editor.detailsSection=0;ctx->Yield(4);
+        ctx->ItemClick(Item(ctx,"Line"));ctx->Yield(3);
+        Choose(ctx,Item(ctx,"###Compound Style"),"Double");ctx->Yield(10);
+        IM_CHECK(p.series(curve).style.compound==plot::CompoundLine::Double);
+        ctx->ItemClick(Item(ctx,"Subset"));ctx->Yield(3);
+        Choose(ctx,Item(ctx,"###Enable Subset"),"By Size");ctx->Yield(10);IM_CHECK(p.series(curve).style.subset.mode==plot::SubsetMode::BySize);
+        Choose(ctx,Item(ctx,"###Increment"),"Between Subset");ctx->Yield(10);IM_CHECK(p.series(curve).style.subset.increment==plot::SubsetIncrement::Between);
+        IM_CHECK(p.series(curve).style.subset.connectWithin);
+        ObjectCapture(ctx,"LAP-25-subset-tab.png");
+        const auto depth=doc.undo->GetUndoDepth();IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(p.series(curve).style.subset.increment==plot::SubsetIncrement::None);
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth-1);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
     add("OWN-25_SeriesPopupOpensFullPlotDetailsEditor",true,[f](ImGuiTestContext* ctx) {
         FocusGraph(ctx,*f);ctx->Yield(3);

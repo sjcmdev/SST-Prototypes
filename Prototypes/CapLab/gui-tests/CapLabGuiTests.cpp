@@ -327,6 +327,13 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         auto layout=panel->GetState();layout.visible=false;panel->ApplyState(layout);Capture(ctx,"IMP-45-plmrg1-project");
         IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
+    // kbvs2 (owner 12-15): Ctrl+R, Ctrl+T runs the analysis; Re-import moved to Ctrl+Alt+4 so Ctrl+4 stays window group 4.
+    add("KBVS2-CAP_RunAnalysisChordAndGroupKeys",[state](ImGuiTestContext* ctx){
+        state->Start(Operation::New);Wait(ctx,[&]{return state->activeJob==0;});
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+R, Ctrl+T","caplab.analyze");Wait(ctx,[&]{return state->activeJob==0;});
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+4","window.group.4");
+        const auto resolver=Application::Get().GetRuntimeServices().keymapResolver.lock();IM_CHECK(resolver && resolver->GetConflicts().empty());
+    });
     add("IMP-43",[state,panel](ImGuiTestContext* ctx){
         state->Start(Operation::New);
         const Path source{std::filesystem::path(SST_PROTOTYPE_PYTHON_ROOT).parent_path()/"tests/fixtures/cf_100K_7.dat"};
@@ -335,7 +342,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->ItemClick("**/Confirm import");ctx->Yield(5);
         const auto id=state->Document().project.measurements.front().id;
         state->Document().selectedMeasurement=id;state->sourceMeasurement=0;
-        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+4","caplab.reimport");ctx->Yield(4);Wait(ctx,[&]{return state->activeJob==0 && state->sourceDraft.has_value();});
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+Alt+4","caplab.reimport");ctx->Yield(4);Wait(ctx,[&]{return state->activeJob==0 && state->sourceDraft.has_value();});
         IM_CHECK(panel->IsVisible());IM_CHECK(state->sourceDiff.changes.unchanged);ctx->Yield(4);
         auto* window=ImGui::FindWindowByName(panel->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)return;
         ctx->SetRef(window->ID);ctx->WindowFocus(window->ID);
@@ -343,7 +350,7 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->KeyPress(ImGuiKey_F5);ctx->Yield(4);Wait(ctx,[&]{return state->activeJob==0 && state->sourceDraft.has_value();});
         Capture(ctx,"IMP-43-shortcuts");
         ctx->KeyPress(ImGuiKey_Escape);ctx->Yield(4);IM_CHECK(!state->sourceDraft);IM_CHECK(!panel->IsVisible());
-        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+4","caplab.reimport");ctx->Yield(4);Wait(ctx,[&]{return state->activeJob==0 && state->sourceDraft.has_value();});
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+Alt+4","caplab.reimport");ctx->Yield(4);Wait(ctx,[&]{return state->activeJob==0 && state->sourceDraft.has_value();});
         ctx->Yield(4);window=ImGui::FindWindowByName(panel->ImGuiName().c_str());IM_CHECK(window!=nullptr);if(!window)return;
         ctx->WindowFocus(window->ID);ctx->KeyPress(ImGuiMod_Ctrl|ImGuiKey_Enter);ctx->Yield(5);
         IM_CHECK(!state->sourceDraft);IM_CHECK_EQ(state->Document().revision,revision);IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);

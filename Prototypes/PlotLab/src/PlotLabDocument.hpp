@@ -188,6 +188,8 @@ namespace SST::Prototypes::PlotLab
         void RemoveLayer(pl::Id layer);
         void DeleteObjects(const std::vector<pl::Id>&);
         void MoveObjects(const std::vector<pl::Id>&, pl::Id folder);
+        // kbvs2 Duplicate / Paste of windows and folders (one undo step per target folder). folder 0 = each item's own folder.
+        std::vector<pl::Id> DuplicateObjects(const std::vector<pl::Id>&, pl::Id folder = 0);
         pl::Id SaveTagView(pl::SavedTagView);
         void RemoveTagView(pl::Id);
         void EnterSubproject(pl::Id);

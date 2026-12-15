@@ -84,14 +84,14 @@ namespace SST::Prototypes::PlotLab
         std::vector<MenuCommand> commands = {
             {"new", "New Project", "File", "Ctrl+N"}, {"open", "Open...", "File", "Ctrl+O"},
             {"save", "Save", "File", "Ctrl+S"}, {"save_as", "Save As...", "File", "Ctrl+Shift+S"},
-            {"copy_page", "Copy Page", "File"}, {"import", "Import...", "File"}, {"reimport", "Re-import...", "File", "Ctrl+4"}, {"save_analysis_template", "Save Analysis Template...", "File"}, {"export", "Export...", "File"},
+            {"copy_page", "Copy Page", "File"}, {"import", "Import...", "File"}, {"reimport", "Re-import...", "File", "Ctrl+Alt+4"}, {"save_analysis_template", "Save Analysis Template...", "File"}, {"export", "Export...", "File"},
             {"export_data", "Export worksheet data...", "File"}, {"image_map", "Import calibrated image...", "File"},
             {"undo", "Undo", "Edit", "Ctrl+Z"}, {"redo", "Redo", "Edit", "Ctrl+Y"},
             {"copy_format", "Copy Format", "Edit", "Ctrl+Shift+C"}, {"paste_format", "Paste Format (all)", "Edit", "Ctrl+Shift+V"},
             {"cut", "Cut", "Edit", "Ctrl+X"}, {"copy", "Copy", "Edit", "Ctrl+C"}, {"paste", "Paste", "Edit", "Ctrl+V"}, {"paste_special", "Paste Special...", "Column"}, {"clear", "Delete", "Edit", "Delete"},
             {"explorer", "Project Explorer", "View"}, {"folder_contents", "Folder Contents", "View"}, {"object_manager", "Object Manager", "View"}, {"plot_toolbar", "2D Graphs Toolbar", "View"}, {"tools_toolbar", "Tools", "View"},
             {"python_console", "Python Console", "View"}, {"python_script", "Python Script", "View"}, {"python_history", "History as Python", "View"},
-            {"add_layer", "Right-Y (linked X)", "Graph/New Layer (Axes)"}, {"add_layer_top_x", "Top-X (linked Y)", "Graph/New Layer (Axes)"},
+            {"duplicate_window", "Duplicate Window", "Edit", "Ctrl+Backslash, Ctrl+D"}, {"add_layer", "Right-Y (linked X)", "Graph/New Layer (Axes)"}, {"add_layer_top_x", "Top-X (linked Y)", "Graph/New Layer (Axes)"},
             {"add_layer_top_x_right_y", "Top-X Right-Y", "Graph/New Layer (Axes)"}, {"add_layer_offset_left_y", "Offset Left-Y (linked X)", "Graph/New Layer (Axes)"},
             {"add_layer_offset_right_y", "Offset Right-Y (linked X)", "Graph/New Layer (Axes)"}, {"add_layer_bottom_x_right_y", "Bottom-X Right-Y", "Graph/New Layer (Axes)"},
             {"toggle_top_axis", "Show/Hide Top Axis", "Graph"}, {"toggle_right_axis", "Show/Hide Right Axis", "Graph"}, {"map", "Heatmap / 3D gallery...", "Plot"}, {"templates", "Graph templates / batch...", "Graph"},
@@ -106,7 +106,7 @@ namespace SST::Prototypes::PlotLab
             {"set_none", "None", "Column/Set As..."}, {"set_x", "X", "Column/Set As..."}, {"set_y", "Y", "Column/Set As..."}, {"set_z", "Z", "Column/Set As..."},
             {"set_yerr", "yErr", "Column/Set As..."}, {"set_xerr", "xErr", "Column/Set As..."}, {"set_label", "Label", "Column/Set As..."}, {"set_disregard", "Disregard", "Column/Set As..."},
             {"values", "Set Column Values...", "Column", "Ctrl+Q"}, {"properties", "Properties...", "Column", "F4"},
-            {"add_columns", "Add New Columns", "Column", "Ctrl+D"}, {"add_rows", "Add New Rows", "Worksheet", "Ctrl+Alt+D"}, {"mask", "Mask", "Column"}, {"unmask", "Unmask", "Column"},
+            {"add_columns", "Add New Column", "Column", "Ctrl+D"}, {"add_columns_dialog", "Add New Columns...", "Column", "Ctrl+Alt+D"}, {"add_rows", "Add New Rows", "Worksheet"}, {"mask", "Mask", "Column"}, {"unmask", "Unmask", "Column"},
             {"sort_column", "Sort...", "Column"}, {"fit_column_width", "Fit Column Width", "Column"}, {"fill_sequence", "Row Numbers", "Column/Fill"}, {"fill_random", "Uniform Random", "Column/Fill"},
             {"add_sheet", "Add Sheet", "Worksheet"}, {"sort_sheet", "Sort Worksheet...", "Worksheet"}, {"statistics", "Statistics...", "Worksheet"},
             {"contents", "Layer Contents...", "Graph"}, {"details", "Plot Details...", "Graph", "F2"}, {"axes", "Axes...", "Graph"},
@@ -412,6 +412,10 @@ namespace SST::Prototypes::PlotLab
                 if (meta && ImGui::MenuItem(meta->name.c_str(), meta->description.c_str(), false, ActionEnabled(item.action)))
                     Attempt([&] { const auto result = state->document->commands->Execute(meta->id); if (!result) throw std::runtime_error(result.Error().technicalDetails); });
             }
+            ImGui::Separator(); // LAP-47
+            if (ImGui::MenuItem("Copy", "Ctrl+C", false, id != p.root())) Attempt([&] { CopyWindows({id}); });
+            if (ImGui::MenuItem("Paste", "Ctrl+V", false, !windowClipboard.empty())) Attempt([&] { PasteWindows(id); });
+            if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, id != p.root())) Attempt([&] { DuplicateWindows({id}); });
             ImGui::EndPopup();
         }
         if (open)
@@ -514,7 +518,7 @@ namespace SST::Prototypes::PlotLab
         ProcessCommands();
         SyncProject();
         PrepareLayout();
-        contentsFocused=false;
+        contentsFocused=explorerFocused=false;
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImGui::GetStyleColorVec4(ImGuiCol_TableHeaderBg));
         windows.BeginFrame();
@@ -545,9 +549,11 @@ namespace SST::Prototypes::PlotLab
             ImGui::BeginChild("FolderTree",{0,0},ImGuiChildFlags_Borders);
             Tree(pl::enteredFolder(p));
             ImGui::EndChild();
+            explorerFocused=ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput;
             if (ImGui::BeginPopupContextWindow("Explorer actions", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
                 for (const auto& item : menuCommands) if (std::string_view(item.category) == "Project" && std::string_view(item.action).starts_with("new_"))
                     if (ImGui::MenuItem(item.name, item.shortcut)) Attempt([&] { RunAction(item.action); });
+                if (ImGui::MenuItem("Paste", "Ctrl+V", false, !windowClipboard.empty())) Attempt([&] { PasteWindows(Exists(p,contentsFolder,0)?contentsFolder:pl::enteredFolder(p)); });
                 ImGui::EndPopup();
             }
         }, false, explorerDock, layoutRebuilt);
@@ -647,11 +653,12 @@ namespace SST::Prototypes::PlotLab
             if (keymap && !keymapRegistered && *item.shortcut && std::string_view(item.shortcut) != "F2" && std::string_view(item.category) != "Project") {
                 const auto chord = ParseKeyChord(item.shortcut);
                 const auto bindings = keymap->GetAllBindings();
-                const bool reimport=std::string_view(item.action)=="reimport";
+                // Re-import and Duplicate (Origin chord, also Core window.duplicate) sit on the Project layer above the Core defaults.
+                const bool reimport=std::string_view(item.action)=="reimport" || std::string_view(item.action)=="duplicate_window";
                 if (chord && (reimport || std::none_of(bindings.begin(), bindings.end(), [&](const auto& b) { return b.chord == *chord; }))) {
                     const std::string_view action=item.action;   // file and history commands also fire from a text field
                     const auto result = keymap->RegisterBinding({id.value, *chord, id,{},reimport?KeymapLayer::Project:KeymapLayer::Global,true,
-                        action=="save" || action=="save_as" || action=="undo" || action=="redo"});
+                        action=="save" || action=="save_as"}); // kbvs2: Ctrl+Z/Y in a text field undo the field text
                     if (!result) throw std::runtime_error(result.Error().technicalDetails);
                 }
             }
@@ -671,7 +678,10 @@ namespace SST::Prototypes::PlotLab
     }
     bool WorkspacePanel::ActionEnabled(const std::string& action) const {
         const auto& p = *state->document->project;
-        if(contentsFocused && (action=="cut" || action=="copy" || action=="paste"))return false;
+        const bool itemAction=action=="copy" || action=="paste" || action=="add_columns" || action=="duplicate_window";
+        if((contentsFocused || explorerFocused) && (itemAction || action=="cut")) // LAP-47: explorer items win when the list has focus
+            return action=="paste"?!windowClipboard.empty():action!="cut" && !ItemSelection().empty();
+        if(action=="duplicate_window")return ActiveWindow()!=0;
         if(contentsFocused && action=="clear")return !contentsSelection.empty();
         if(action.starts_with("set_"))return !p.selectedColumns().empty();
         if(action=="reader" || action=="add_range" || action=="gadget_fit")return Exists(p,state->selected,4);
@@ -682,11 +692,10 @@ namespace SST::Prototypes::PlotLab
             // LAP-38 / LAP-46: Delete also removes the curve or the axis selected on the graph.
             if(editor!=state->plotEditors.end() && (editor->second.shapeSelected || editor->second.selectedAxis || !editor->second.graphSelection.empty()))return true;
         }
-        if(!contentsFocused && Exists(p,state->selected,4) && (action=="copy" || action=="paste" || action=="add_columns")) { // OWN1210-44: graph objects
-            if(action=="paste")return shapeClipboard.has_value();
-            const auto editor=state->plotEditors.find(pl::activeLayer(p,state->selected));
-            return editor!=state->plotEditors.end() && editor->second.shapeSelected.has_value();
-        }
+        // OWN1210-44: graph objects first; with no object selected the graph window itself is copied / duplicated (kbvs2).
+        if(Exists(p,state->selected,4) && itemAction)return action!="paste" || shapeClipboard.has_value() || !windowClipboard.empty();
+        if(Exists(p,state->selected,8) && itemAction)return action!="paste" || !windowClipboard.empty();
+        if(action=="paste" && !CurrentSheet())return !windowClipboard.empty();
         if(action=="enter_subproject")return Exists(p,state->selected,0);
         if(action=="leave_subproject")return pl::enteredFolder(p)!=p.root();
         for(const auto& type:plot::PlotTypeCommands)if(action==type.action)return PlotTypeDisabledReason(type.kind)==nullptr;
@@ -1034,10 +1043,25 @@ namespace SST::Prototypes::PlotLab
                 editor.graphSelection.clear();editor.selectedPoint.reset();editor.pending.push_back(std::move(edit));return;
             }
         }
+        // kbvs2: the most specific selection wins - explorer items, graph object, cells, then the window itself.
+        if((contentsFocused || explorerFocused) && (action=="copy" || action=="paste" || action=="add_columns" || action=="duplicate_window")) {
+            if(action=="copy")CopyWindows(ItemSelection());
+            else if(action=="paste")PasteWindows(Exists(p,contentsFolder,0)?contentsFolder:pl::enteredFolder(p));
+            else DuplicateWindows(ItemSelection());
+            return;
+        }
+        if(action=="duplicate_window"){DuplicateWindows({ActiveWindow()});return;}
+        if(const auto window=ActiveWindow();window && !graph && !sheet && (action=="copy" || action=="paste" || action=="add_columns")) { // a note
+            if(action=="copy")CopyWindows({window});else if(action=="paste")PasteWindows(p.object(window).parent);else DuplicateWindows({window});
+            return;
+        }
+        if(!graph && !sheet && action=="paste"){PasteWindows(Exists(p,state->selected,0)?state->selected:pl::enteredFolder(p));return;}
         if(graph && (action=="copy" || action=="paste" || action=="add_columns")) { // OWN1210-44: Ctrl+C / Ctrl+V / Ctrl+D of graph objects
             const auto layer=pl::activeLayer(p,graph);auto& editor=state->plotEditors[layer];const auto& source=std::get<pl::Layer>(p.object(layer).data);
             const bool selected=editor.shapeSelected && *editor.shapeSelected<source.spec.annotations.size();
-            if(action=="copy"){if(selected)shapeClipboard=source.spec.annotations[*editor.shapeSelected];return;}
+            if(action=="copy"){if(selected){shapeClipboard=source.spec.annotations[*editor.shapeSelected];windowClipboard.clear();}else CopyWindows({graph});return;}
+            if(action=="add_columns" && !selected){DuplicateWindows({graph});return;}
+            if(action=="paste" && !shapeClipboard){PasteWindows(p.object(graph).parent);return;}
             auto note=action=="paste"?shapeClipboard:selected?std::optional{source.spec.annotations[*editor.shapeSelected]}:std::nullopt;
             if(!note)return;
             // A copy lands a little down-right of the original (3 % of the frame). ponytail: linear step in data units, so on log axes it is uneven.
@@ -1144,8 +1168,13 @@ namespace SST::Prototypes::PlotLab
             auto& editor=state->plotEditors[pl::activeLayer(p,graph)];
             if(action=="copy_format")plot::CopyPlotFormat(editor);else plot::PastePlotFormat(editor);
         }
-        else if (action == "copy") CopySelection(sheet);
-        else if (action == "paste") PasteSelection(sheet, ImGui::GetClipboardText());
+        else if (action == "copy") { // kbvs2: no cells selected = copy the workbook window
+            if(sheetViews[sheet].columns.empty())CopyWindows({p.object(sheet).parent});else {CopySelection(sheet);windowClipboard.clear();}
+        }
+        else if (action == "paste") {
+            if(sheetViews[sheet].columns.empty() && !windowClipboard.empty())PasteWindows(p.object(p.object(sheet).parent).parent);
+            else PasteSelection(sheet, ImGui::GetClipboardText());
+        }
         else if (action == "paste_special") BeginPasteSpecial();
         else if (action == "clear") {
             const auto& selection = sheetViews[sheet];
@@ -1158,7 +1187,8 @@ namespace SST::Prototypes::PlotLab
         } else if (action == "values" || action == "properties") {
             auto& selected = sheetViews[sheet]; if (!Exists(p, selected.column, 3)) throw std::invalid_argument("Select a column first.");
             EditColumn(selected.column); valuesDialog = action == "values";
-        } else if (action == "add_columns" || action == "add_rows") BeginInsert(sheet,action=="add_rows");
+        } else if (action == "add_columns") AddColumnNow(sheet); // kbvs2 (Origin): Ctrl+D adds one column at the end, no dialog
+        else if (action == "add_columns_dialog" || action == "add_rows") BeginInsert(sheet,action=="add_rows");
         else if (action == "mask" || action == "unmask") MaskSelection(sheet, action == "mask");
         else if (action == "fill_sequence" || action == "fill_random") FillSelection(sheet, action == "fill_random");
         else if (action == "fit_column_width") { const auto& selected = p.selectedColumns(); FitColumnWidths(sheet, {selected.begin(), selected.end()}); }
@@ -1956,7 +1986,7 @@ namespace SST::Prototypes::PlotLab
         if (keyboard && keymapRegistered && ImGui::GetIO().KeyShift && ImGui::IsKeyPressed(ImGuiKey_F10) && Exists(p, v.column, 3)) { contextColumn = v.column; ImGui::OpenPopup("Column menu"); }
         if (focused && !state->activate) state->selected = id;
         if (keyboard && !keymapRegistered) {
-            if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D)) BeginInsert(id,ImGui::GetIO().KeyAlt);
+            if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D)) Attempt([&]{if(ImGui::GetIO().KeyAlt)BeginInsert(id,false);else AddColumnNow(id);});
             if ((ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Q)) || ImGui::IsKeyPressed(ImGuiKey_F4)) {
                 if (Exists(p, v.column, 3)) { EditColumn(v.column); valuesDialog = !ImGui::IsKeyPressed(ImGuiKey_F4); }
             }
@@ -1978,7 +2008,7 @@ namespace SST::Prototypes::PlotLab
         button(ICON_FA_FLASK "##analysis", "Fit model / scientific analysis", [&] { RunAction("analysis"); });
         button(ICON_FA_BORDER_ALL "##map", "Heatmap / contour / surface / 3D scatter / 3D line", [&] { RunAction("map"); });
         button(ICON_FA_FILE_EXPORT "##data", "Export worksheet CSV / TSV / DAT", [&] { RunAction("export_data"); });
-        button(ICON_FA_TABLE_COLUMNS, "Add New Columns (Ctrl+D)", [&] { BeginInsert(id,false); });
+        button(ICON_FA_TABLE_COLUMNS, "Add New Column (Ctrl+D); Add New Columns... is Ctrl+Alt+D", [&] { AddColumnNow(id); });
         button(ICON_FA_CALCULATOR, "Set Column Values (Ctrl+Q)", [&] { if (!v.column) throw std::invalid_argument("Select a column first"); EditColumn(v.column); valuesDialog = true; });
         button(".0+##decimals", "Increase decimal places (display only)", [&] { ChangeDecimals(id,1); });
         button(".0-##decimals", "Decrease decimal places (display only)", [&] { ChangeDecimals(id,-1); });
@@ -2996,6 +3026,44 @@ namespace SST::Prototypes::PlotLab
     void WorkspacePanel::BeginInsert(pl::Id sheet,bool rows) {
         insertSheet=sheet;insertRows=rows;insertCount=1;insertAfter=true;
     }
+    // kbvs2 / LAP-47: explorer items are the Folder Contents selection, else the folder selected in the tree.
+    std::vector<pl::Id> WorkspacePanel::ItemSelection() const {
+        const auto& p=*state->document->project;
+        if(!contentsSelection.empty())return {contentsSelection.begin(),contentsSelection.end()};
+        if(explorerFocused && Exists(p,state->selected,0) && state->selected!=p.root())return {state->selected};
+        return {};
+    }
+    // Window level = the active book, graph or note (a sheet stands for its book).
+    pl::Id WorkspacePanel::ActiveWindow() const {
+        const auto& p=*state->document->project;
+        if(Exists(p,state->selected,1) || Exists(p,state->selected,4) || Exists(p,state->selected,8))return state->selected;
+        if(const auto sheet=CurrentSheet())return p.object(sheet).parent;
+        return 0;
+    }
+    void WorkspacePanel::CopyWindows(std::vector<pl::Id> ids) {
+        if(ids.empty())throw std::invalid_argument("Select a window or Project Explorer item first.");
+        windowClipboard=std::move(ids);shapeClipboard.reset();
+        state->status="Copied "+std::to_string(windowClipboard.size())+(windowClipboard.size()==1?" item":" items")+"; Ctrl+V pastes a copy.";
+    }
+    void WorkspacePanel::ShowCreated(const std::vector<pl::Id>& created) {
+        const auto& p=*state->document->project;
+        state->status="Created "+std::to_string(created.size())+(created.size()==1?" copy.":" copies.");
+        // Explorer lists and their context menus select the copies; a window-level duplicate opens the new window.
+        if(contentsFocused || explorerFocused || ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId)) {contentsSelection={created.begin(),created.end()};if(!created.empty())state->selected=created.back();return;}
+        for(auto id:created)if(!Exists(p,id,0))state->Show(id);
+    }
+    void WorkspacePanel::PasteWindows(pl::Id folder) {
+        if(windowClipboard.empty())throw std::invalid_argument("Copy a window or Project Explorer item first (Ctrl+C).");
+        ShowCreated(state->document->DuplicateObjects(windowClipboard,folder));
+    }
+    void WorkspacePanel::DuplicateWindows(const std::vector<pl::Id>& ids) {
+        if(ids.empty())throw std::invalid_argument("Select a window or Project Explorer item first.");
+        ShowCreated(state->document->DuplicateObjects(ids));
+    }
+    void WorkspacePanel::AddColumnNow(pl::Id sheet) {
+        if(!sheet)throw std::invalid_argument("Activate a worksheet first.");
+        state->document->WorksheetCommand(pl::WorksheetInsert{sheet,1,false,0});
+    }
     void WorkspacePanel::Dialogs()
     {
         SyncProject();
@@ -3028,7 +3096,7 @@ namespace SST::Prototypes::PlotLab
         }
         if (helpDialog) ImGui::OpenPopup("PlotLab Help");
         if (ImGui::BeginPopupModal("PlotLab Help", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::TextUnformatted("PlotLab - Semiconductor Studio\nCreate a workbook from the Project Explorer context menu.\nSelect columns, then choose Plot > Line / Scatter / Line + Symbol / Column.\nCtrl+Q: Set Column Values; F4: Properties; Ctrl+D: Add New Columns.\nF2: Plot Details; Ctrl+R: Rescale; double-click an axis to edit it.\nCtrl+click a numeric control for exact entry.");
+            ImGui::TextUnformatted("PlotLab - Semiconductor Studio\nCreate a workbook from the Project Explorer context menu.\nSelect columns, then choose Plot > Line / Scatter / Line + Symbol / Column.\nCtrl+Q: Set Column Values; F4: Properties; Ctrl+D: Add New Column; Ctrl+Alt+D: Add New Columns...\nF2: Plot Details; Ctrl+R: Rescale; double-click an axis to edit it.\nCtrl+click a numeric control for exact entry.");
             if (ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) { helpDialog = false; ImGui::CloseCurrentPopup(); }
             ImGui::EndPopup();
         }
