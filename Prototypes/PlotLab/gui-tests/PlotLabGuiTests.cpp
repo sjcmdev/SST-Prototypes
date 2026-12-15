@@ -257,6 +257,36 @@ void ReaderCapture(ImGuiTestContext* ctx,Fixture& f,pl::Id first,pl::Id second,c
     const auto a=background(first),b=background(second);
     for(int channel=0;channel<3;++channel)IM_CHECK_LE(std::abs(int((a>>(channel*8))&255)-int((b>>(channel*8))&255)),2);
 }
+// lapfix1 (owner's 12-15 laptop test): one graph, Layer1 with two curves (Y and C636), Layer2 = Right-Y overlay with linked X holding an
+// exp() curve (C637). Layer2 is active, as after Graph > New Layer (Axes).
+struct TwoLayers {pl::Id first=0,second=0,expCurve=0;};
+TwoLayers OwnerTwoLayers(ImGuiTestContext* ctx,Fixture& f) {
+    auto& doc=*f.session->document;auto& p=*doc.project;TwoLayers t;t.first=pl::activeLayer(p,f.graph);
+    const auto column=[&](std::vector<double> values) {
+        doc.WorksheetCommand(pl::WorksheetInsert{f.sheet,1,false,p.children(f.sheet).back()});
+        const auto id=p.children(f.sheet).back();doc.SetValues(id,std::move(values));return id;
+    };
+    const auto c636=column({1,3,2,5});doc.AddSeries(f.graph,f.sheet,f.columns[0],c636);
+    const auto c637=column({std::exp(1.),std::exp(2.),std::exp(3.),std::exp(4.)});
+    t.second=doc.AddLayer(f.graph,"Layer2");t.expCurve=doc.AddSeries(f.graph,f.sheet,f.columns[0],c637);
+    FocusGraph(ctx,f);ctx->Yield(8);return t;
+}
+void ActivateLayer(ImGuiTestContext* ctx,Fixture& f,pl::Id layer) {
+    auto& doc=*f.session->document;auto& p=*doc.project;auto l=std::get<pl::Layer>(p.object(layer).data);l.active=true;
+    doc.Execute(pl::editLayer(p,layer,std::move(l)));ctx->Yield(3);
+}
+// Mouse press, move in steps, release: one drag gesture as the owner makes it.
+void Drag(ImGuiTestContext* ctx,ImVec2 from,ImVec2 to,ImGuiMouseButton button=0) {
+    ctx->MouseMoveToPos(from);ctx->Yield(2);ctx->MouseDown(button);
+    ctx->MouseMoveToPos({(from.x+to.x)*.5f,(from.y+to.y)*.5f});ctx->Yield(2);ctx->MouseMoveToPos(to);ctx->Yield(2);ctx->MouseUp(button);ctx->Yield(4);
+}
+// The n-th item with this debug label in a window (tree lists repeat "Right" once per layer).
+ImGuiID NthItem(ImGuiTestContext* ctx,const char* window,const char* label,int n) {
+    auto* host=UiWindow(window);if(!host)return 0;
+    ImGuiTestItemList items;ctx->GatherItems(&items,host->ID,-1);int seen=0;
+    for(const auto& item:items)if(std::string_view(item.DebugLabel)==label && seen++==n)return item.ID;
+    return 0;
+}
 ImGuiID ObjectItem(pl::Id layer,pl::Id curve,const char* label,const char* group=nullptr) {
     auto* window=UiWindow("Object Manager");if(!window)return 0;
     auto key=ImHashStr("##object-tree",0,window->ID);key=ImHashStr("##graph-node",0,key);
@@ -3454,9 +3484,9 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         FocusGraph(ctx,*f);ctx->Yield(4);auto& editor=f->session->plotEditors[layer];
         const auto& spec=[&]()->const plot::PlotSpec&{return std::get<pl::Layer>(p.object(layer).data).spec;};
         ctx->MouseMoveToPos(ReaderPixel(*f,layer,1.5,5));ctx->MouseClick();ctx->Yield(3); // the graph takes keyboard focus on a click, as the owner selects an axis
-        const float before=spec().x.labels.fontSizePt;editor.selectedAxis=plot::AxisSide::Bottom;
+        const float before=spec().x.labels.fontSizePt,title=spec().x.title.fontSizePt;editor.selectedAxis=plot::AxisSide::Bottom;editor.selectedAxisTitle=false;
         ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_Period);ctx->Yield(4);
-        IM_CHECK_GT(spec().x.labels.fontSizePt,before);IM_CHECK_GT(spec().x.title.fontSizePt,0.f);
+        IM_CHECK_GT(spec().x.labels.fontSizePt,before);IM_CHECK_EQ(spec().x.title.fontSizePt,title); // LAP-37: tick labels only
         ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_Comma);ctx->Yield(4);
         IM_CHECK(doc.undo->Undo());IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK_EQ(spec().x.labels.fontSizePt,before);editor.selectedAxis.reset();
     });
@@ -4042,6 +4072,207 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto sheet=doc.project->children(book).front();IM_CHECK_EQ(std::get<pl::Worksheet>(doc.project->object(sheet).data).rows.size(),4u);
         ctx->CaptureReset();ImStrncpy(ctx->CaptureArgs->InOutputFile,"BATCH-01-dialog.png",IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));IM_CHECK(ctx->CaptureScreenshot());
         IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);std::filesystem::remove_all(folder);
+    });
+
+    add("LAP-44_TwoLayerObjectsSelectMoveEditDelete",true,[f](ImGuiTestContext* ctx) {
+        const auto t=OwnerTwoLayers(ctx,*f);auto& doc=*f->session->document;auto& p=*doc.project;
+        const auto notes=[&](pl::Id l)->const std::vector<plot::Annotation>&{return std::get<pl::Layer>(p.object(l).data).spec.annotations;};
+        // The owner points arrows at curves: the head of each arrow ends ON a data point of its layer's curve.
+        struct Drawn {pl::Id layer;ImVec2 start,end;};std::vector<Drawn> drawn;
+        for(const auto& [layer,y]:{std::pair{t.first,6.},std::pair{t.second,std::exp(3.)}}) {
+            ActivateLayer(ctx,*f,layer);WorkspaceTestAccess::Run(*f->panel,"tool_arrow");ctx->Yield(3);
+            const auto end=ReaderPixel(*f,layer,3,y);const ImVec2 start{end.x-120,end.y+70};
+            Drag(ctx,start,end);
+            IM_CHECK_EQ(notes(layer).size(),1u);if(notes(layer).empty())return;
+            IM_CHECK(notes(layer).front().kind==plot::Annotation::Kind::Arrow);drawn.push_back({layer,start,end});
+            doc.EndReader();ctx->Yield(3);
+        }
+        auto& first=f->session->plotEditors[t.first];auto& second=f->session->plotEditors[t.second];
+        first.shapeSelected.reset();second.shapeSelected.reset();ActivateLayer(ctx,*f,t.second);ctx->MouseMoveToPos({20,20});ctx->Yield(3);
+        ObjectCapture(ctx,"LAP-44-two-layers-arrows.png");
+        // Layer1's arrow under the Layer2 overlay, clicked 3 px from its head where it touches Layer1's curve: the arrow wins and Layer1 becomes active.
+        const auto along=[](const Drawn& d,float k){return ImVec2{d.end.x+(d.start.x-d.end.x)*k,d.end.y+(d.start.y-d.end.y)*k};};
+        ctx->MouseMoveToPos(along(drawn[0],.025f));ctx->Yield(3);ctx->MouseClick(0);ctx->Yield(4);
+        IM_CHECK(first.shapeSelected.has_value());IM_CHECK(!second.shapeSelected.has_value());IM_CHECK_EQ(pl::activeLayer(p,f->graph),t.first);
+        ObjectCapture(ctx,"LAP-44-layer1-arrow-selected.png");
+        // Drag the body: one undoable move of Layer1's arrow; Layer2's arrow stays.
+        const auto before=notes(t.first).front();const auto other=notes(t.second).front();const auto depth=doc.undo->GetUndoDepth();
+        Drag(ctx,along(drawn[0],.5f),{along(drawn[0],.5f).x+40,along(drawn[0],.5f).y-30});
+        IM_CHECK(notes(t.first).front().x!=before.x);IM_CHECK(notes(t.second).front()==other);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        // Double click opens its properties (one undoable edit per property).
+        const ImVec2 middle{along(drawn[0],.5f).x+40,along(drawn[0],.5f).y-30};
+        ctx->MouseMoveToPos(middle);ctx->Yield(2);ctx->MouseDoubleClick(0);ctx->Yield(4);
+        const auto propertiesOpen=[&] {for(auto* w:GImGui->Windows)if(w->Active && (w->Flags&ImGuiWindowFlags_Popup))return true;return false;};
+        IM_CHECK(propertiesOpen());ObjectCapture(ctx,"LAP-44-layer1-arrow-properties.png");
+        ctx->ItemInputValue(Item(ctx,"###Width (pt)"),3.f);ctx->Yield(3);IM_CHECK_LT(std::abs(notes(t.first).front().widthPt-3.f),1e-4f);
+        ctx->KeyPress(ImGuiKey_Escape);ctx->PopupCloseAll();ctx->Yield(3);
+        // Layer2's arrow head lies on the exp() curve: clicking it selects that arrow (not the curve), moves the selection to Layer2 ...
+        ctx->MouseMoveToPos(along(drawn[1],.025f));ctx->Yield(3);ctx->MouseClick(0);ctx->Yield(4);
+        IM_CHECK(second.shapeSelected.has_value());IM_CHECK(!first.shapeSelected.has_value());IM_CHECK_EQ(pl::activeLayer(p,f->graph),t.second);
+        IM_CHECK(second.graphSelection.empty());
+        // ... and Delete removes it; Undo brings it back.
+        FocusGraph(ctx,*f);GuiTests::ExecuteShortcut(ctx,Application::Get(),"Delete","plotlab.ui.clear");ctx->Yield(4);
+        IM_CHECK(notes(t.second).empty());IM_CHECK_EQ(notes(t.first).size(),1u);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK_EQ(notes(t.second).size(),1u);
+        ObjectCapture(ctx,"LAP-44-after.png");IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
+    });
+    add("LAP-38_DeleteRemovesSelectedCurveFromItsLayer",true,[f](ImGuiTestContext* ctx) {
+        const auto t=OwnerTwoLayers(ctx,*f);auto& doc=*f->session->document;auto& p=*doc.project;
+        const auto curves=p.children(t.first).size();const auto curve=p.children(t.first).front();
+        // Layer2 (overlay) is active and on top; the click on Layer1's first curve selects it and activates Layer1, as in Origin.
+        ctx->MouseMoveToPos(ReaderPixel(*f,t.first,2.5,5));ctx->Yield(3);ctx->MouseClick(0);ctx->Yield(4);
+        auto& editor=f->session->plotEditors[t.first];
+        IM_CHECK_EQ(pl::activeLayer(p,f->graph),t.first);IM_CHECK_EQ(editor.graphSelection,std::to_string(curve));
+        ObjectCapture(ctx,"LAP-38-curve-selected.png");
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Delete","plotlab.ui.clear");ctx->Yield(4);
+        IM_CHECK_EQ(p.children(t.first).size(),curves-1);IM_CHECK(!p.objects().contains(curve));
+        IM_CHECK_EQ(p.children(t.second).size(),1u);             // the other layer keeps its curve
+        ObjectCapture(ctx,"LAP-38-after-delete.png");
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK_EQ(p.children(t.first).size(),curves);
+    });
+    add("LAP-46_DeleteHidesSelectedAxisAndRemovesAxesOnlyLayer",true,[f](ImGuiTestContext* ctx) {
+        const auto t=OwnerTwoLayers(ctx,*f);auto& doc=*f->session->document;auto& p=*doc.project;
+        const auto spec=[&](pl::Id l)->const plot::PlotSpec&{return std::get<pl::Layer>(p.object(l).data).spec;};
+        auto& editor=f->session->plotEditors[t.second];IM_CHECK(editor.dataRect.has_value());if(!editor.dataRect)return;
+        const auto r=*editor.dataRect;
+        IM_CHECK(spec(t.second).right.has_value() && spec(t.second).right->visible);
+        // Click Layer2's right axis (its tick labels), Delete: the axis disappears (undoable).
+        ctx->MouseMoveToPos({r[2]+12,(r[1]+r[3])*.5f});ctx->Yield(3);ctx->MouseClick(0);ctx->Yield(4);
+        IM_CHECK(editor.selectedAxis==plot::AxisSide::Right);ObjectCapture(ctx,"LAP-46-axis-selected.png");
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Delete","plotlab.ui.clear");ctx->Yield(4);
+        IM_CHECK(!spec(t.second).right || !spec(t.second).right->visible);
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(spec(t.second).right && spec(t.second).right->visible);
+        // An extra numeric axis from Graph > New Layer (Axes) is a layer without curves: Delete on its axis removes that layer.
+        const auto layers=p.children(f->graph).size();WorkspaceTestAccess::Run(*f->panel,"add_layer_offset_right_y");ctx->Yield(5);
+        IM_CHECK_EQ(p.children(f->graph).size(),layers+1);const auto extra=pl::activeLayer(p,f->graph);IM_CHECK(p.children(extra).empty());
+        ObjectCapture(ctx,"LAP-46-extra-axis.png");
+        f->session->plotEditors[extra].selectedAxis=plot::AxisSide::Right;   // ponytail: set like the click above; the offset axis position varies
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Delete","plotlab.ui.clear");ctx->Yield(4);
+        IM_CHECK_EQ(p.children(f->graph).size(),layers);IM_CHECK(!p.objects().contains(extra));
+        ObjectCapture(ctx,"LAP-46-after.png");
+    });
+    add("LAP-40_ShareAxisStyleUntickAndLabelsPerAxis",true,[f](ImGuiTestContext* ctx) {
+        const auto t=OwnerTwoLayers(ctx,*f);auto& doc=*f->session->document;auto& p=*doc.project;(void)doc;
+        const auto spec=[&](pl::Id l)->const plot::PlotSpec&{return std::get<pl::Layer>(p.object(l).data).spec;};
+        ActivateLayer(ctx,*f,t.first);auto& editor=f->session->plotEditors[t.first];
+        editor.axisDialog=plot::AxisSide::Bottom;editor.axisSection=0;ctx->Yield(4);
+        const auto share=[&]{const auto id=Item(ctx,"###Share axis style for all axes");IM_CHECK_NE(id,0u);ctx->ItemClick(id);ctx->Yield(4);};
+        share();IM_CHECK(spec(t.first).x.shareStyle && spec(t.first).y.shareStyle);
+        ObjectCapture(ctx,"LAP-40-shared.png");
+        share();IM_CHECK(!spec(t.first).x.shareStyle && !spec(t.first).y.shareStyle);   // unticks for every axis of the layer
+        ObjectCapture(ctx,"LAP-40-unshared.png");
+        // LAP-41: Show tick labels off on the bottom axis leaves the left axis labels on.
+        editor.axisSection=2;editor.axisScrollTo=-2;ctx->Yield(3);   // -2 = select the tab, as the context menu does
+        const auto labels=Item(ctx,"###Show tick labels");IM_CHECK_NE(labels,0u);ctx->ItemClick(labels);ctx->Yield(4);
+        IM_CHECK(!spec(t.first).x.labelsVisible);IM_CHECK(spec(t.first).y.labelsVisible);
+        ObjectCapture(ctx,"LAP-41-bottom-labels-off.png");
+        ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);
+    });
+    add("LAP-43_AxisEditorFollowsTreeLayerSelection",true,[f](ImGuiTestContext* ctx) {
+        const auto t=OwnerTwoLayers(ctx,*f);auto& doc=*f->session->document;auto& p=*doc.project;(void)doc;
+        const auto spec=[&](pl::Id l)->const plot::PlotSpec&{return std::get<pl::Layer>(p.object(l).data).spec;};
+        ActivateLayer(ctx,*f,t.first);auto& editor=f->session->plotEditors[t.first];
+        editor.axisDialog=plot::AxisSide::Bottom;editor.axisSection=0;ctx->Yield(4);
+        // Tree: Layer1 > Bottom/Left/Top/Right, Layer2 > ... The second "Right" row is Layer2 > Right.
+        const auto right=NthItem(ctx,"Axis editor","      Right",1);IM_CHECK_NE(right,0u);ctx->ItemClick(right);ctx->Yield(6);
+        IM_CHECK_EQ(editor.axisLayer,t.second);IM_CHECK(editor.axisDialog==plot::AxisSide::Right);
+        // The Show boxes are Layer2's: Right on, Bottom/Left off and marked as drawn by Layer1.
+        IM_CHECK(UiText(ctx).find("Shown by Layer1")!=std::string::npos);ObjectCapture(ctx,"LAP-43-layer2-right.png");
+        const auto layer1=spec(t.first);
+        const auto bottom=Item(ctx,"###Show Bottom axis");IM_CHECK_NE(bottom,0u);ctx->ItemClick(bottom);ctx->Yield(4);
+        IM_CHECK(spec(t.second).x.visible);IM_CHECK(spec(t.first).x==layer1.x);      // the click edits Layer2, never Layer1
+        const auto showRight=Item(ctx,"###Show Right axis");IM_CHECK_NE(showRight,0u);ctx->ItemClick(showRight);ctx->Yield(4);
+        IM_CHECK(spec(t.second).right && !spec(t.second).right->visible);
+        ObjectCapture(ctx,"LAP-43-after.png");
+        ctx->ItemClick(Item(ctx,"Cancel"));ctx->Yield(3);
+        IM_CHECK(spec(t.second).right && spec(t.second).right->visible);IM_CHECK(!spec(t.second).x.visible);   // Cancel restores Layer2
+    });
+    add("LAP-39_PointerDragDoesNotMoveCurveAndRescaleReachesOverlay",true,[f](ImGuiTestContext* ctx) {
+        const auto t=OwnerTwoLayers(ctx,*f);auto& doc=*f->session->document;(void)doc;
+        auto& view=f->session->views[t.second];IM_CHECK(view.viewport.has_value());if(!view.viewport)return;
+        const auto before=*view.viewport;
+        // Pointer: a left drag on the exp() curve does not slide it (no pan of the overlay's Y axis).
+        const auto a=ReaderPixel(*f,t.second,2.5,std::exp(2.5));Drag(ctx,a,{a.x,a.y-80});
+        IM_CHECK_LT(std::abs(view.viewport->minY-before.minY),1e-9);IM_CHECK_LT(std::abs(view.viewport->maxY-before.maxY),1e-9);
+        ObjectCapture(ctx,"LAP-39-after-left-drag.png");
+        // The middle button still pans; then Ctrl+R with Layer1 active brings Layer2's curve back too.
+        Drag(ctx,a,{a.x,a.y-150},ImGuiMouseButton_Middle);ctx->Yield(30);
+        IM_CHECK_GT(std::abs(view.viewport->minY-before.minY),1e-6);
+        ActivateLayer(ctx,*f,t.first);FocusGraph(ctx,*f);
+        GuiTests::ExecuteShortcut(ctx,Application::Get(),"Ctrl+R","plotlab.ui.rescale");ctx->Yield(6);
+        IM_CHECK_LE(view.viewport->minY,std::exp(1.)+1e-9);IM_CHECK_GE(view.viewport->maxY,std::exp(4.)-1e-9);
+        ObjectCapture(ctx,"LAP-39-after-rescale.png");
+    });
+    add("LAP-42_ShareRangesLinkChosenAxisVisibly",true,[f](ImGuiTestContext* ctx) {
+        const auto t=OwnerTwoLayers(ctx,*f);auto& doc=*f->session->document;auto& p=*doc.project;
+        const auto chart=[&](pl::Id layer)->ImPlotPlot*{const auto& s=f->session->plotEditors.at(layer).surface;return s?GImPlot->Plots.GetByKey(s->inputId):nullptr;};
+        IM_CHECK(chart(t.first)!=nullptr && chart(t.second)!=nullptr);if(!chart(t.first) || !chart(t.second))return;
+        const auto y1=chart(t.first)->Axes[ImAxis_Y1].Range;const auto y2=chart(t.second)->Axes[ImAxis_Y1].Range;
+        IM_CHECK_GT(std::abs(y1.Max-y2.Max),1.);                                     // exp() needs its own Y range
+        FocusGraph(ctx,*f);IM_CHECK(doc.commands->Execute(CommandID{"plotlab.ui.layers"}));ctx->Yield(3);
+        Choose(ctx,Item(ctx,"###Share Y range"),(p.object(t.first).name+"###layer"+std::to_string(t.first)).c_str());ctx->Yield(6);
+        IM_CHECK_EQ(std::get<pl::Layer>(p.object(t.second).data).sharedY,t.first);
+        const auto linked=chart(t.second)->Axes[ImAxis_Y1].Range;
+        IM_CHECK_LT(std::abs(linked.Min-chart(t.first)->Axes[ImAxis_Y1].Range.Min),1e-6);IM_CHECK_LT(std::abs(linked.Max-chart(t.first)->Axes[ImAxis_Y1].Range.Max),1e-6);
+        ObjectCapture(ctx,"LAP-42-shared-y.png");
+        Choose(ctx,Item(ctx,"###Share Y range"),"Independent");ctx->Yield(6);
+        IM_CHECK_EQ(std::get<pl::Layer>(p.object(t.second).data).sharedY,0u);
+        ctx->PopupCloseAll();ctx->Yield(3);ObjectCapture(ctx,"LAP-42-independent.png");
+    });
+    add("LAP-36_TextToolTextResizesByShortcutAndHandle",true,[f](ImGuiTestContext* ctx) {
+        const auto t=OwnerTwoLayers(ctx,*f);auto& doc=*f->session->document;auto& p=*doc.project;(void)doc;
+        const auto notes=[&]()->const std::vector<plot::Annotation>&{return std::get<pl::Layer>(p.object(t.second).data).spec.annotations;};
+        auto& editor=f->session->plotEditors[t.second];IM_CHECK(editor.dataRect.has_value());if(!editor.dataRect)return;
+        const auto r=*editor.dataRect;
+        WorkspaceTestAccess::Run(*f->panel,"tool_text");ctx->Yield(3);
+        ctx->MouseMoveToPos({r[0]+(r[2]-r[0])*.3f,r[1]+(r[3]-r[1])*.3f});ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(4);
+        ctx->KeyCharsReplace("$\\alpha$ text");ctx->KeyPress(ImGuiKey_Enter);ctx->Yield(5);
+        IM_CHECK_EQ(notes().size(),1u);if(notes().empty())return;
+        doc.EndReader();ctx->Yield(3);
+        const auto box=[&]()->std::optional<std::array<float,4>>{for(const auto& c:editor.inlineTargets)if(c.annotation && !c.fresh && c.index==0)return c.rect;return std::nullopt;};
+        IM_CHECK(box().has_value());if(!box())return;
+        ctx->MouseMoveToPos({((*box())[0]+(*box())[2])*.5f,((*box())[1]+(*box())[3])*.5f});ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(3);
+        IM_CHECK(editor.shapeSelected==std::optional<std::size_t>{0});
+        const auto font=[&]{return notes().front().fontSizePt;};const float start=font();
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_Period);ctx->Yield(4);
+        IM_CHECK_GT(font(),start);const float stepped=font();
+        ObjectCapture(ctx,"LAP-36-after-shortcut.png");
+        // Bottom-right handle dragged down: the text grows with the box.
+        const auto b=*box();Drag(ctx,{b[2],b[3]},{b[2]+20,b[3]+(b[3]-b[1])});
+        IM_CHECK_GT(font(),stepped*1.5f);
+        ObjectCapture(ctx,"LAP-36-after-handle.png");
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_Comma);ctx->Yield(4);IM_CHECK_LT(font(),stepped*2.5f);
+    });
+    add("LAP-37_FitLayerPageAndAxisTitleOrLabelsFont",true,[f](ImGuiTestContext* ctx) {
+        const auto t=OwnerTwoLayers(ctx,*f);auto& doc=*f->session->document;auto& p=*doc.project;
+        const auto frame=[&](pl::Id l){return std::get<pl::Layer>(p.object(l).data).frame;};
+        for(auto layer:{t.first,t.second}){auto l=std::get<pl::Layer>(p.object(layer).data);l.frame={.1,.2,.5,.6};doc.Execute(pl::editLayer(p,layer,std::move(l)));}
+        ActivateLayer(ctx,*f,t.first);FocusGraph(ctx,*f);ctx->Yield(4);ObjectCapture(ctx,"LAP-37-small-layers.png");
+        const auto width=std::get<pl::Graph>(p.object(f->graph).data).widthMm;
+        ctx->MenuClick("//##MainMenuBar/Graph/Fit Page to Layers");ctx->Yield(5);
+        IM_CHECK_LT(std::abs(std::get<pl::Graph>(p.object(f->graph).data).widthMm-width*.5),1e-6);
+        for(auto layer:{t.first,t.second}){const auto g=frame(layer);IM_CHECK_LT(std::abs(g[0]),1e-9);IM_CHECK_LT(std::abs(g[2]-1),1e-9);IM_CHECK_LT(std::abs(g[3]-1),1e-9);}
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK_LT(std::abs(frame(t.first)[2]-.5),1e-9);
+        ctx->MenuClick("//##MainMenuBar/Graph/Fit Layer to Page");ctx->Yield(5);
+        IM_CHECK(frame(t.first)==(std::array<double,4>{0,0,1,1}));IM_CHECK_LT(std::abs(frame(t.second)[2]-.5),1e-9);
+        ObjectCapture(ctx,"LAP-37-fit-layer-to-page.png");
+        // Ctrl+Shift+> on the selected axis TITLE grows only the title; on the tick labels only the labels.
+        auto& editor=f->session->plotEditors[t.first];ctx->Yield(4);
+        const plot::InlineTextTarget* title=nullptr;for(const auto& c:editor.inlineTargets)if(!c.annotation && c.side==plot::AxisSide::Bottom)title=&c;
+        IM_CHECK(title!=nullptr);if(!title)return;
+        const auto spec=[&]()->const plot::PlotSpec&{return std::get<pl::Layer>(p.object(t.first).data).spec;};
+        const float labels=spec().x.labels.fontSizePt,titleSize=spec().x.title.fontSizePt;
+        ctx->MouseMoveToPos({(title->rect[0]+title->rect[2])*.5f,(title->rect[1]+title->rect[3])*.5f});ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(3);
+        IM_CHECK(editor.selectedAxis==plot::AxisSide::Bottom);IM_CHECK(editor.selectedAxisTitle);
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_Period);ctx->Yield(4);
+        IM_CHECK_GT(spec().x.title.fontSizePt,titleSize);IM_CHECK_EQ(spec().x.labels.fontSizePt,labels);
+        ObjectCapture(ctx,"LAP-37-title-selected.png");
+        const auto r=*editor.dataRect;ctx->MouseMoveToPos({(r[0]+r[2])*.5f,r[3]+6});ctx->Yield(2);ctx->MouseClick(0);ctx->Yield(3);
+        IM_CHECK(editor.selectedAxis==plot::AxisSide::Bottom);IM_CHECK(!editor.selectedAxisTitle);
+        const float grown=spec().x.title.fontSizePt;
+        ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_Period);ctx->Yield(4);
+        IM_CHECK_GT(spec().x.labels.fontSizePt,labels);IM_CHECK_EQ(spec().x.title.fontSizePt,grown);
+        ObjectCapture(ctx,"LAP-37-labels-selected.png");
     });
 
 }

@@ -770,6 +770,9 @@ namespace SST::Prototypes::PlotLab
 
     void Document::EndReader() {
         for(auto& [id,view]:graphViews){view.reader.enabled=false;view.reader.tool=plot::PlotTool::Pointer;}
+        // LAP-44: the ended tool no longer pins its layer. The next tool went to the layer of the previous one (Arrow drawn on Layer1
+        // after Layer2 was made active); ReaderLayer now falls back to a layer that still shows reader points, else the active layer.
+        readerSourceLayer=0;
     }
     void Document::SetTool(pl::Id layer,plot::PlotTool tool) {
         const auto& source=std::get<pl::Layer>(project->object(layer).data);
