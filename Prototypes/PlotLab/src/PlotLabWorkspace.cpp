@@ -110,6 +110,7 @@ namespace SST::Prototypes::PlotLab
             {"sort_column", "Sort...", "Column"}, {"fit_column_width", "Fit Column Width", "Column"}, {"fill_sequence", "Row Numbers", "Column/Fill"}, {"fill_random", "Uniform Random", "Column/Fill"},
             {"add_sheet", "Add Sheet", "Worksheet"}, {"sort_sheet", "Sort Worksheet...", "Worksheet"}, {"statistics", "Statistics...", "Worksheet"},
             {"contents", "Layer Contents...", "Graph"}, {"details", "Plot Details...", "Graph", "F2"}, {"axes", "Axes...", "Graph"},
+            {"fit_layer_to_page", "Fit Layer to Page", "Graph"}, {"fit_page_to_layer", "Fit Page to Layers", "Graph"},
             {"legend", "Legend...", "Graph"}, {"rescale", "Rescale", "Graph", "Ctrl+R"},
             {"tool_zoom", "Zoom In (rectangle)", "Graph"}, {"zoom_out", "Zoom Out", "Graph", "Ctrl+Minus"}, {"tool_pan", "Pan (Scroll)", "Graph"}, {"tool_screen", "Screen Reader", "Graph"},
             {"tool_text", "Text Tool", "Graph"}, {"tool_line", "Line Tool", "Graph"}, {"tool_arrow", "Arrow Tool", "Graph"}, {"tool_rect", "Rectangle Tool", "Graph"}, {"tool_select", "Regional Data Selector", "Graph"},
@@ -181,6 +182,17 @@ namespace SST::Prototypes::PlotLab
             const double width=std::min(.4,double(data[2])*.9),height=std::min(.4,double(data[3])*.9);
             const auto& f=parent.frame;
             return {f[0]+f[2]*(data[0]+data[2]-width-.02),f[1]+f[3]*(data[1]+data[3]-height-.02),f[2]*width,f[3]*height};
+        }
+        // LAP-39: Ctrl+R rescales the active layer with the layers linked to it (an overlay sharing its X, or the layer it shares from):
+        // a curve moved to the overlay was out of reach of Rescale while the base layer stayed active.
+        // ponytail: one Rescale undo step per layer; one step for the family if the owner wants it.
+        void RescaleLinked(Session& state,const pl::Project& p,pl::Id graph) {
+            const auto active=pl::activeLayer(p,graph);const auto& base=std::get<pl::Layer>(p.object(active).data);
+            for(auto layer:p.children(graph)) {
+                const auto& l=std::get<pl::Layer>(p.object(layer).data);
+                if(layer!=active && l.sharedX!=active && l.sharedY!=active && layer!=base.sharedX && layer!=base.sharedY)continue;
+                plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Rescale;state.plotEditors[layer].pending.push_back(std::move(edit));
+            }
         }
     } // namespace
     bool Session::Save(bool saveAs)
@@ -667,7 +679,8 @@ namespace SST::Prototypes::PlotLab
         if(action.starts_with("tool_") || action=="zoom_out")return Exists(p,state->selected,4);
         if(action=="clear" && !contentsFocused && Exists(p,state->selected,4)) {
             const auto editor=state->plotEditors.find(pl::activeLayer(p,state->selected));
-            if(editor!=state->plotEditors.end() && editor->second.shapeSelected)return true;
+            // LAP-38 / LAP-46: Delete also removes the curve or the axis selected on the graph.
+            if(editor!=state->plotEditors.end() && (editor->second.shapeSelected || editor->second.selectedAxis || !editor->second.graphSelection.empty()))return true;
         }
         if(!contentsFocused && Exists(p,state->selected,4) && (action=="copy" || action=="paste" || action=="add_columns")) { // OWN1210-44: graph objects
             if(action=="paste")return shapeClipboard.has_value();
@@ -677,7 +690,7 @@ namespace SST::Prototypes::PlotLab
         if(action=="enter_subproject")return Exists(p,state->selected,0);
         if(action=="leave_subproject")return pl::enteredFolder(p)!=p.root();
         for(const auto& type:plot::PlotTypeCommands)if(action==type.action)return PlotTypeDisabledReason(type.kind)==nullptr;
-        if(action.starts_with("add_layer") || action.starts_with("toggle_") || action=="add_inset" || action=="merge_graph")return Exists(p,state->selected,4) && !std::get<pl::Graph>(p.object(state->selected).data).layoutLocked;
+        if(action.starts_with("add_layer") || action.starts_with("toggle_") || action=="add_inset" || action=="merge_graph" || action=="fit_layer_to_page" || action=="fit_page_to_layer")return Exists(p,state->selected,4) && !std::get<pl::Graph>(p.object(state->selected).data).layoutLocked;
         if (action == "undo") return state->document->undo->GetUndoDepth() > 0;
         if (action == "redo") return state->document->undo->GetRedoDepth() > 0;
         if (action == "analysis" || action == "global_fit" || action == "extrapolate" || action == "multi_peak") return CurrentSheet()!=0 || (Exists(p,state->selected,4) && !p.children(pl::activeLayer(p,state->selected)).empty());
@@ -1005,6 +1018,21 @@ namespace SST::Prototypes::PlotLab
         if(action=="clear" && graph) { // OWN-14: Delete removes the selected graphic object of the active layer.
             const auto layer=pl::activeLayer(p,graph);auto& editor=state->plotEditors[layer];
             if(editor.shapeSelected){plot::RemoveSelectedShape(std::get<pl::Layer>(p.object(layer).data).spec,editor);return;}
+            // LAP-46 (Origin): Delete on a selected axis hides it; an axes-only layer (New Layer (Axes), no curves) is removed with it.
+            if(editor.selectedAxis) {
+                const auto side=*editor.selectedAxis;editor.selectedAxis.reset();
+                if(p.children(layer).empty() && p.children(graph).size()>1){doc.RemoveLayer(layer);return;}
+                const auto& spec=std::get<pl::Layer>(p.object(layer).data).spec;
+                const auto& axis=side==plot::AxisSide::Bottom?std::optional{spec.x}:side==plot::AxisSide::Left?std::optional{spec.y}:side==plot::AxisSide::Top?spec.top:spec.right;
+                if(!axis)return;
+                plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Axis;edit.side=side;edit.axes={{layer,side}};edit.axis=*axis;edit.axis->visible=false;
+                editor.pending.push_back(std::move(edit));return;
+            }
+            // LAP-38 (Origin): Delete removes the curve selected on the graph from its layer (undoable, the worksheet data stays).
+            if(!editor.graphSelection.empty()) {
+                plot::PlotEdit edit;edit.kind=plot::PlotEditKind::Remove;edit.sourceLayer=layer;edit.series={editor.graphSelection};
+                editor.graphSelection.clear();editor.selectedPoint.reset();editor.pending.push_back(std::move(edit));return;
+            }
         }
         if(graph && (action=="copy" || action=="paste" || action=="add_columns")) { // OWN1210-44: Ctrl+C / Ctrl+V / Ctrl+D of graph objects
             const auto layer=pl::activeLayer(p,graph);auto& editor=state->plotEditors[layer];const auto& source=std::get<pl::Layer>(p.object(layer).data);
@@ -1064,6 +1092,17 @@ namespace SST::Prototypes::PlotLab
         else if(action=="toggle_top_axis" || action=="toggle_right_axis")doc.ToggleOppositeAxis(pl::activeLayer(p,graph),action=="toggle_top_axis");
         else if(action=="add_inset") {pl::Layer inset;inset.active=true;inset.frame=InsetFrame(p,graph);inset.spec.autoFit=plot::AutoFit::Once;doc.Execute(pl::createLayer(p,graph,doc.NextName(5,"Inset",graph),std::move(inset)));}
         else if(action=="merge_graph")mergePopupGraph=graph;
+        else if(action=="fit_layer_to_page") { // LAP-37 (Origin Graph menu): the active layer takes the whole page
+            const auto layer=pl::activeLayer(p,graph);auto l=std::get<pl::Layer>(p.object(layer).data);l.frame={0,0,1,1};doc.Execute(pl::editLayer(p,layer,std::move(l)));
+        }
+        else if(action=="fit_page_to_layer") { // LAP-37: the page shrinks to the bounding box of its layers; the layers keep their size in mm
+            double x0=1,y0=1,x1=0,y1=0;
+            for(auto layer:p.children(graph)){const auto& f=std::get<pl::Layer>(p.object(layer).data).frame;x0=std::min(x0,f[0]);y0=std::min(y0,f[1]);x1=std::max(x1,f[0]+f[2]);y1=std::max(y1,f[1]+f[3]);}
+            if(x1<=x0 || y1<=y0)return;
+            std::vector<pl::Object> changes;auto page=p.object(graph);auto& g=std::get<pl::Graph>(page.data);g.widthMm*=x1-x0;g.heightMm*=y1-y0;changes.push_back(std::move(page));
+            for(auto layer:p.children(graph)){auto object=p.object(layer);auto& f=std::get<pl::Layer>(object.data).frame;f={(f[0]-x0)/(x1-x0),(f[1]-y0)/(y1-y0),f[2]/(x1-x0),f[3]/(y1-y0)};changes.push_back(std::move(object));}
+            doc.Execute(p.change("Fit page to layers",std::move(changes)));
+        }
         else if(action=="copy_page") { OpenGraphExport(WorkspaceExportSource(state,graph),true); }
         else if (action == "new") state->File(FileAction::New);
         else if (action == "open") state->File(FileAction::Open, path);
@@ -1142,7 +1181,7 @@ namespace SST::Prototypes::PlotLab
             else if (action == "axes") editor.axisDialog = plot::AxisSide::Bottom;
             else if (action == "legend") editor.legendDialog = true;
             else if (action == "export") { exportGraph = graph; const auto& g = std::get<pl::Graph>(p.object(graph).data); width = g.widthMm; height = g.heightMm; }
-            else if (action == "rescale") { plot::PlotEdit edit; edit.kind = plot::PlotEditKind::Rescale; editor.pending.push_back(std::move(edit)); }
+            else if (action == "rescale") RescaleLinked(*state,p,graph);
         }
     }
     void WorkspacePanel::Activate(pl::Id id) {
@@ -2381,7 +2420,7 @@ namespace SST::Prototypes::PlotLab
             else details();
         }
         const auto toolbarAction=RenderPlotToolbar(!plotsInLayer.empty(),ImGui::GetFrameHeightWithSpacing()*float(p.children(id).size()+1));
-        if (toolbarAction=="rescale") { plot::PlotEdit edit; edit.kind = plot::PlotEditKind::Rescale; editor.pending.push_back(std::move(edit)); }
+        if (toolbarAction=="rescale") RescaleLinked(*state,p,id);
         if (toolbarAction=="contents") BeginGraphDialog(id);
         if (toolbarAction=="details") details();
         if(toolbarAction=="grid_settings"){editor.axisDialog=plot::AxisSide::Bottom;editor.axisSection=4;editor.axisScrollTo=-2;}
@@ -2552,10 +2591,15 @@ namespace SST::Prototypes::PlotLab
                 if(!dropLayer)dropLayer=pl::activeLayer(p,id);
             }
             std::set<pl::Id> hoveredLayers;
+            // LAP-44: overlay layers share one frame and the topmost plot took every click, so objects of a lower layer (or the armed
+            // drawing tool of a lower active layer) never got it. The layer whose object was under the mouse last frame, is being dragged,
+            // or whose tool is armed owns the click; the other layers' plots stand back for it.
+            pl::Id objectLayer=0;
+            for(auto layer:layers){const auto& e=state->plotEditors[layer];if(e.shapeHovered || e.shapeDragging || e.annotationDragging || e.toolStart || e.inlineEdit || e.tool!=plot::PlotTool::Pointer)objectLayer=layer;}
             for(auto layer:layers) {
                 auto& editor=state->plotEditors[layer];
                 editor.legendCanvas=std::array<float,4>{origin.x,origin.y,origin.x+size.x,origin.y+size.y};
-                editor.blockPlotInput=captureInput || legendTarget;editor.legendHitEnabled=!legendTarget || legendTarget==layer;
+                editor.blockPlotInput=captureInput || legendTarget || (objectLayer && objectLayer!=layer);editor.legendHitEnabled=!legendTarget || legendTarget==layer;
                 auto f=std::get<pl::Layer>(p.object(layer).data).frame;
                 if(editor.frameGesture.active)std::copy(editor.frameGesture.preview.begin(),editor.frameGesture.preview.end(),f.begin());
                 ImGui::SetCursorScreenPos({origin.x+static_cast<float>(f[0])*size.x,origin.y+static_cast<float>(1-f[1]-f[3])*size.y});
@@ -2571,6 +2615,20 @@ namespace SST::Prototypes::PlotLab
                     
                 }ImGui::EndChild();ImGui::PopStyleVar();ImGui::PopID();
             }
+            // LAP-44: a click on a curve belongs to that curve's layer, also under an overlay. Each layer resolved the click to its own
+            // curves (curveHit); the active layer keeps a hit of its own, else the topmost layer with a hit gets the click and becomes
+            // active. The overlay plot on top had already taken the mouse (active ID), which hid every lower layer's curves.
+            if(ImGui::IsMouseClicked(0)) {
+                pl::Id curveLayer=0;const auto active=pl::activeLayer(p,id);
+                for(auto layer:layers)if(state->plotEditors[layer].curveHit && (!curveLayer || curveLayer!=active))curveLayer=layer;
+                if(curveLayer) {
+                    for(auto layer:layers)if(layer!=curveLayer) {
+                        auto& e=state->plotEditors[layer];e.curveHit.reset();
+                        if(e.surface && ImGui::GetActiveID()==e.surface->inputId)ImGui::ClearActiveID();
+                    }
+                    if(curveLayer!=active)Attempt([&]{plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;const auto result=ExecutePlotEdit(*doc.commands,doc.project,curveLayer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
+                }
+            }
             ImGui::SetCursorScreenPos(origin);
             if(ImGui::BeginChild("##graph-object-overlay",size,ImGuiChildFlags_None,ImGuiWindowFlags_NoInputs|ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoSavedSettings)) {
                 for(auto layer:layers) {
@@ -2585,6 +2643,13 @@ namespace SST::Prototypes::PlotLab
                 }
             }
             ImGui::EndChild();
+            // LAP-44: a click on a drawn object makes its layer the active one (Origin) and is the only object selection of the graph,
+            // so Delete, F2, Ctrl+C and the properties act on that object.
+            if(ImGui::IsMouseClicked(0))for(auto layer:layers)if(const auto& e=state->plotEditors[layer];e.shapeDragging || (e.shapeSelected && e.shapeHovered)) {
+                for(auto other:layers)if(other!=layer)state->plotEditors[other].shapeSelected.reset();
+                if(pl::activeLayer(p,id)!=layer)Attempt([&]{plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;const auto result=ExecutePlotEdit(*doc.commands,doc.project,layer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
+                break;
+            }
             for(auto layer:layers)ApplyPlotEdits(id,layer);
             for(auto layer:layers) {
                 auto& editor=state->plotEditors[layer];
@@ -2829,6 +2894,7 @@ namespace SST::Prototypes::PlotLab
             publication.metrics.paperRectPx=editor.legendCanvas;
             editor.uiFontSize = ImGui::GetStyle().FontSizeBase;
             editor.keyboardShortcuts = !keymapRegistered;
+            editor.leftDragPans = false; // LAP-39: Origin Pointer; the Pan tool or the middle button pans
             BindGraphExport(editor,WorkspaceExportSource(state,id));
             const auto& graphFont=std::get<pl::Graph>(p.object(id).data);
             const float graphFontPx=publication.metrics.ToPixels(float(graphFont.fontSizePt));
