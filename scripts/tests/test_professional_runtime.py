@@ -167,3 +167,14 @@ def test_build_generator_rejects_untrusted_revision(tmp_path,monkeypatch):
     monkeypatch.setenv('SST_SOURCE_REVISION','path or secret\n')
     with pytest.raises(ValueError,match='SST_SOURCE_REVISION'):
         module.generate(tmp_path/'BuildInfo.generated.hpp')
+
+def test_build_generator_reads_head_without_git(tmp_path):
+    spec=importlib.util.spec_from_file_location('build_info',ROOT/'scripts/generate_build_info.py')
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    common=tmp_path/'main/.git';(common/'refs/heads').mkdir(parents=True);(common/'refs/heads/a').write_text('0123456789abcdef\n')
+    (common/'packed-refs').write_text('# pack\nfedcba9876543210 refs/heads/b\n')
+    tree=common/'worktrees/w';tree.mkdir(parents=True);(tree/'commondir').write_text('../..\n');(tree/'HEAD').write_text('ref: refs/heads/a\n')
+    repo=tmp_path/'wt';repo.mkdir();(repo/'.git').write_text(f'gitdir: {tree}\n')
+    assert module.git_head(repo)=='0123456789ab'
+    (tree/'HEAD').write_text('ref: refs/heads/b\n');assert module.git_head(repo)=='fedcba987654'
+    assert module.git_head(tmp_path/'missing') is None

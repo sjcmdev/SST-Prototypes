@@ -468,6 +468,8 @@ namespace SST
 					Name(LegacyKey::LogFilePath),
 					config.log.filePath.Empty() ? RuntimeDefaults::LogFilePath : config.log.filePath.Utf8())));
 			config.log.traceEvents = ReadValue(root, {traceEventsKey}, traceEventsKey, config.log.traceEvents);
+			logPath[1] = Name(LogKey::RecordActions);
+			config.log.recordActions = ReadValue(root, logPath, Name(LogKey::RecordActions), config.log.recordActions);
 
 			Path2 windowPath = {windowSection, xKey};
 			config.window.x = ReadValue(root, windowPath, Name(LegacyKey::WindowX), config.window.x);
@@ -919,6 +921,7 @@ namespace SST
 			out << YAML::Key << levelKey << YAML::Value << LogLevelToString(config.log.level);
 			out << YAML::Key << toFileKey << YAML::Value << config.log.toFile;
 			out << YAML::Key << filePathKey << YAML::Value << config.log.filePath.Utf8();
+			out << YAML::Key << Name(LogKey::RecordActions) << YAML::Value << config.log.recordActions;
 			out << YAML::EndMap;
 			out << YAML::Key << traceEventsKey << YAML::Value << config.log.traceEvents;
 
@@ -1043,6 +1046,7 @@ namespace SST
 			out << YAML::Key << levelKey << YAML::Value << LogLevelToString(config.log.level);
 			out << YAML::Key << toFileKey << YAML::Value << config.log.toFile;
 			out << YAML::Key << filePathKey << YAML::Value << config.log.filePath.Utf8();
+			out << YAML::Key << Name(LogKey::RecordActions) << YAML::Value << config.log.recordActions;
 			out << YAML::EndMap;
 			out << YAML::Key << traceEventsKey << YAML::Value << config.log.traceEvents;
 
@@ -1283,6 +1287,7 @@ namespace SST
 			out << YAML::Key << "level" << YAML::Value << ToString(config.log.level);
 			out << YAML::Key << "to_file" << YAML::Value << config.log.toFile;
 			out << YAML::Key << "file_path" << YAML::Value << config.log.filePath.Utf8();
+			out << YAML::Key << "record_actions" << YAML::Value << config.log.recordActions;
 			out << YAML::EndMap;
 			out << YAML::Key << TraceEventsKey << YAML::Value << config.log.traceEvents;
 
@@ -1364,6 +1369,7 @@ namespace SST
 			out << YAML::Key << "level" << YAML::Value << ToString(config.log.level);
 			out << YAML::Key << "to_file" << YAML::Value << config.log.toFile;
 			out << YAML::Key << "file_path" << YAML::Value << config.log.filePath.Utf8();
+			out << YAML::Key << "record_actions" << YAML::Value << config.log.recordActions;
 			out << YAML::EndMap;
 			out << YAML::Key << TraceEventsKey << YAML::Value << config.log.traceEvents;
 

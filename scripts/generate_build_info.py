@@ -32,12 +32,34 @@ def digest(roots):
                 result.update(hashlib.file_digest(source,'sha256').digest())
     return result.hexdigest()
 
+def git_head(repo):
+    """HEAD commit of a checkout or worktree read from .git files (no git process); None when unreadable."""
+    try:
+        git = repo/'.git'
+        if git.is_file(): git = Path(git.read_text().split('gitdir:',1)[1].strip())
+        common = (git/(git/'commondir').read_text().strip()).resolve() if (git/'commondir').is_file() else git
+        head = (git/'HEAD').read_text().strip()
+        if not head.startswith('ref:'): return head[:12]
+        ref = head[4:].strip()
+        for base in (git, common):
+            if (base/ref).is_file(): return (base/ref).read_text().strip()[:12]
+        for line in (common/'packed-refs').read_text().splitlines():
+            if line.endswith(' '+ref): return line[:12]
+    except (OSError, IndexError):
+        pass
+    return None
+
+def local_revision():
+    # cmdtrace1: owner remarks are pinned to a build. HEAD at generate time; uncommitted edits show in Source SHA256.
+    heads = [('proto', git_head(ROOT)), ('lib', git_head(ROOT.parent/'SST-Libraries'))]
+    return '+'.join(f'{name}.{sha}' for name, sha in heads if sha) or 'unknown'
+
 def generate(output):
     version = tomllib.loads((ROOT/'pyproject.toml').read_text())['project']['version']
     if not re.fullmatch(SEMVER, version):
         raise ValueError('pyproject.toml project.version must be SemVer')
     numeric_version=windows_version(version)
-    revision = os.environ.get('SST_SOURCE_REVISION', 'unknown')
+    revision = os.environ.get('SST_SOURCE_REVISION') or local_revision()
     if not re.fullmatch(r'[A-Za-z0-9._+-]{1,128}', revision):
         raise ValueError('SST_SOURCE_REVISION must be a source ID without whitespace')
     date = datetime.datetime.fromtimestamp(int(os.environ['SOURCE_DATE_EPOCH']), datetime.timezone.utc) if 'SOURCE_DATE_EPOCH' in os.environ else datetime.datetime.now(datetime.timezone.utc)

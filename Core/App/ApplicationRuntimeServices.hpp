@@ -5,6 +5,7 @@
 
 namespace SST
 {
+	class ActionTrace;
 	class CommandRegistry;
 	class ContextManager;
 	class EventBus;
@@ -24,6 +25,7 @@ namespace SST
 		WeakRef<KeymapResolver> keymapResolver;
 		WeakRef<ContextManager> contextManager;
 		WeakRef<Notifier> notifier;
+		WeakRef<ActionTrace> actionTrace; // cmdtrace1: apps add context providers (active graph/layer)
 		const ApplicationConfig *config = nullptr;
 		Path configDirectory;
 		ApplicationPaths paths;

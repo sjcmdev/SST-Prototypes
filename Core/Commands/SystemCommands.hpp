@@ -2,6 +2,7 @@
 
 #include "Core/Commands/Command.hpp"
 #include "Core/Utils/Memory.hpp"
+#include "Core/Utils/Path.hpp"
 
 namespace SST
 {
@@ -61,5 +62,17 @@ namespace SST
 
 	private:
 		Ref<EventBus> m_EventBus;
+	};
+
+	// cmdtrace1: Help > Open actions log folder; opens the folder of actions-<app>-<date>.log in the file manager.
+	class OpenFolderCommand final : public ICommand
+	{
+	public:
+		explicit OpenFolderCommand(Path folder) : m_Folder(std::move(folder)) {}
+		Result<void> Execute(CommandContext &context) override;
+		std::string Description() const override { return "Open folder"; }
+
+	private:
+		Path m_Folder;
 	};
 } // namespace SST

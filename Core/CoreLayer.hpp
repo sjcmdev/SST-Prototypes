@@ -12,6 +12,8 @@
 #include "Core/JobSystem/JobSystem.hpp"
 #include "Core/JobSystem/JobSystemConfig.hpp"
 #include "Core/ProgressTrackingSystem/ProgressTracker.hpp"
+#include "Core/Diagnostics/ActionTrace.hpp"
+#include "App/Events/ApplicationConfigEvents.hpp"
 
 namespace SST
 {
@@ -54,6 +56,7 @@ namespace SST
 		[[nodiscard]] WeakRef<ContextManager> GetContextManagerHandle() const;
 		[[nodiscard]] WeakRef<CommandRegistry> GetCommandRegistryHandle() const;
 		[[nodiscard]] WeakRef<UndoStack> GetUndoStackHandle() const;
+		[[nodiscard]] WeakRef<ActionTrace> GetActionTraceHandle() const;
 
 	private:
 		void applyJobConfig(const JobsConfig &jobsConfig);
@@ -65,6 +68,7 @@ namespace SST
 		void onJobRetryRequested(const JobRetryRequested &event);
 		void onJobHistoryRemoveRequested(const JobHistoryRemoveRequested &event);
 		void onBindingsLoaded(const AppEvents::Keymap::BindingsLoaded &event);
+		void onConfigApplied(const AppEvents::Config::Applied &event);
 		bool onKeyPressed(KeyPressedEvent &event);
 		void registerSystemCommands();
 		[[nodiscard]] Unique<ICommand> createUndoCommand(CommandContext &context);
@@ -87,6 +91,7 @@ namespace SST
 		Ref<KeymapResolver> m_KeymapResolver;
 		Ref<ContextManager> m_ContextManager;
 		Ref<class KeyInputProcessor> m_KeyInputProcessor;
+		Ref<ActionTrace> m_ActionTrace;
 		std::uint32_t m_KeySequenceFocus = 0;   // root window that started a pending key sequence
 	};
 } // namespace SST

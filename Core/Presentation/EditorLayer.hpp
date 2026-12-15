@@ -13,6 +13,7 @@
 #include "Presentation/Panels/PanelRegistry.hpp"
 #include "Presentation/Panels/WindowWorkspace.hpp"
 #include "Presentation/Panels/SettingsPanel.hpp"
+#include "Presentation/ActionTraceUi.hpp"
 
 namespace SST
 {
@@ -138,6 +139,7 @@ namespace SST
 		PanelId m_SettingsPanelId = 0;
 		bool m_PanelsInitialized = false;
 		bool m_ShowAbout = false;
+		ActionTraceUi m_ActionTraceUi;
 		bool m_ShowDiagnostics = false;
 		bool m_RecoveryChecked = false;
 		std::vector<Path> m_InterruptedSessions;

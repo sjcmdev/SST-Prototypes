@@ -30,6 +30,7 @@ namespace SST
 		std::string name;
 		CommandExecutionState state = CommandExecutionState::Started;
 		std::optional<StructuredError> error;
+		std::string source; // CommandContext::GetSource(): menu, shortcut chord, panel, Python
 	};
 
 	using CommandFactory = std::function<Unique<ICommand>(CommandContext &)>;

@@ -158,12 +158,13 @@ namespace SST
 		}
 
 		const RegisteredCommand &registration = it->second;
-		notifyObservers(CommandExecutionEvent{id, registration.meta.name, CommandExecutionState::Started, std::nullopt});
+		const std::string source = context.GetSource(); // commands may move the context away
+		notifyObservers(CommandExecutionEvent{id, registration.meta.name, CommandExecutionState::Started, std::nullopt, source});
 
 		auto capabilityResult = CanExecute(id);
 		if (!capabilityResult)
 		{
-			notifyObservers(CommandExecutionEvent{id, registration.meta.name, CommandExecutionState::Rejected, capabilityResult.Error()});
+			notifyObservers(CommandExecutionEvent{id, registration.meta.name, CommandExecutionState::Rejected, capabilityResult.Error(), source});
 			return capabilityResult.Error();
 		}
 
@@ -179,14 +180,14 @@ namespace SST
 				"Command execution failed.",
 				"Factory returned null for command '" + id.value + "'.",
 				"Command factories must return a valid ICommand instance.");
-			notifyObservers(CommandExecutionEvent{id, registration.meta.name, CommandExecutionState::Failed, error});
+			notifyObservers(CommandExecutionEvent{id, registration.meta.name, CommandExecutionState::Failed, error, source});
 			return error;
 		}
 
 		Result<void> executionResult = command->Execute(context);
 		if (!executionResult)
 		{
-			notifyObservers(CommandExecutionEvent{id, registration.meta.name, CommandExecutionState::Failed, executionResult.Error()});
+			notifyObservers(CommandExecutionEvent{id, registration.meta.name, CommandExecutionState::Failed, executionResult.Error(), source});
 			return executionResult.Error();
 		}
 
@@ -197,7 +198,7 @@ namespace SST
 				outcome.pushedToUndoStack = undoStack->PushExecuted(std::move(command));
 		}
 
-		notifyObservers(CommandExecutionEvent{id, registration.meta.name, CommandExecutionState::Succeeded, std::nullopt});
+		notifyObservers(CommandExecutionEvent{id, registration.meta.name, CommandExecutionState::Succeeded, std::nullopt, source});
 		return outcome;
         }
         catch (const std::exception& exception)
@@ -205,7 +206,7 @@ namespace SST
             auto error = MakeCommandError("command.execute.exception", "Could not complete " + registration.meta.name + ".",
                 "Command '" + id.value + "': " + exception.what(), "Check the command inputs and retry.", ErrorCategory::Internal);
             DS_LOG_ERROR("{}: {}", error.code, error.technicalDetails);
-            notifyObservers({id, registration.meta.name, CommandExecutionState::Failed, error});
+            notifyObservers({id, registration.meta.name, CommandExecutionState::Failed, error, source});
             return error;
         }
         catch (...)
@@ -213,7 +214,7 @@ namespace SST
             auto error = MakeCommandError("command.execute.exception", "Could not complete " + registration.meta.name + ".",
                 "Unknown exception in command '" + id.value + "'.", "Check the application log and retry.", ErrorCategory::Internal);
             DS_LOG_ERROR("{}: {}", error.code, error.technicalDetails);
-            notifyObservers({id, registration.meta.name, CommandExecutionState::Failed, error});
+            notifyObservers({id, registration.meta.name, CommandExecutionState::Failed, error, source});
             return error;
         }
 	}
