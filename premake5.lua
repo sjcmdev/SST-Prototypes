@@ -270,6 +270,8 @@ project "Core"
         "Core/Presentation/EditorUiState.hpp",
         "Core/Presentation/EditorLayer.hpp",
         "Core/Presentation/EditorLayer.cpp",
+        "Core/Presentation/ActionTraceUi.hpp",
+        "Core/Presentation/ActionTraceUi.cpp",
         "Core/Presentation/ProjectRecoveryLayer.hpp",
         "Core/Presentation/ProjectRecoveryLayer.cpp",
         "Core/Presentation/ImGuiLayer.hpp",

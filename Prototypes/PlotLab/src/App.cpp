@@ -5,6 +5,8 @@
 #include "Core/Commands/SystemCommandEvents.hpp"
 #include "Core/App/ApplicationInternals.hpp"
 #include "Core/Diagnostics/LocalDiagnostics.hpp"
+#include "Core/Diagnostics/ActionTrace.hpp"
+#include <sst/plotlab/PlotEditing.hpp>
 #include "Core/IO/IOLayer.hpp"
 #include "Core/Input/KeymapResolver.hpp"
 #include "Core/Presentation/EditorLayer.hpp"
@@ -76,6 +78,24 @@ namespace SST
             return plot::Color{rgb[0]/255.f,rgb[1]/255.f,rgb[2]/255.f,1};
         };
 
+        // cmdtrace1: every action-trace line carries the active graph, its active layer (LAP-44) and the selection.
+        if (const auto trace = runtime.actionTrace.lock())
+            (void)trace->AddContextProvider([weak = WeakRef<Session>(state)]() -> std::string {
+                const auto session = weak.lock();
+                if (!session || !session->document || !session->document->project) return {};
+                const auto& p = *session->document->project;
+                const auto graph = session->selected;
+                if (!p.objects().contains(graph) || !std::holds_alternative<pl::Graph>(p.object(graph).data)) return {};
+                const auto layers = p.children(graph);
+                const auto active = pl::activeLayer(p, graph);
+                const auto index = std::find(layers.begin(), layers.end(), active) - layers.begin();
+                std::string text = "graph=\"" + p.object(graph).name + "\" layer=" + std::to_string(index + 1) + "/" + std::to_string(layers.size());
+                if (const auto editor = session->plotEditors.find(active); editor != session->plotEditors.end()) {
+                    for (std::size_t i = 0; i < editor->second.selected.size(); ++i) text += (i ? "," : " sel=") + editor->second.selected[i];
+                    if (editor->second.selectedAxis) text += std::string(" axis=") + std::array{"bottom", "left", "top", "right"}[static_cast<int>(*editor->second.selectedAxis)];
+                }
+                return text;
+            });
         doc->windows = application.GetEditorLayer().GetWindows();
         state->examplesRoot = runtime.paths.installRoot.Native().parent_path() / "examples";
         state->selected = doc->project->root();

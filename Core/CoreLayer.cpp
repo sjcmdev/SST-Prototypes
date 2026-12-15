@@ -18,6 +18,8 @@
 #include "Core/Commands/SystemCommands.hpp"
 #include "Core/Notifications/NotificationEvents.hpp"
 #include "Core/Utils/Input.hpp"
+#include "Core/Diagnostics/LocalDiagnostics.hpp"
+#include "Core/Platform/ProcessRunner.hpp"
 #include <imgui.h>
 #include <imgui_internal.h>
 
@@ -105,6 +107,15 @@ namespace SST
             if (event.error && event.error->displayPolicy == DisplayPolicy::Notification)
                 if (auto target = bus.lock()) target->Queue(NotificationRequestedEvent{ToNotification(*event.error)});
         });
+		{
+			// cmdtrace1: user action trace next to the application logs; Application enables it from config.log.recordActions.
+			const auto executable = Platform::CurrentExecutablePath();
+			m_ActionTrace = CreateRef<ActionTrace>(ActionTrace::Options{
+				DiagnosticsDirectory() / "logs", executable ? executable->Native().stem().string() : std::string("app")});
+			(void)m_CommandRegistry->AddObserver([trace = WeakRef<ActionTrace>(m_ActionTrace)](const CommandExecutionEvent &event) {
+				if (auto target = trace.lock()) target->OnCommand(event);
+			});
+		}
 		m_CommandService = CreateRef<CommandService>(m_CommandRegistry, CreateWeakRef(m_UndoStack));
 		m_KeymapResolver = CreateRef<KeymapResolver>();
 		m_ContextManager = CreateRef<ContextManager>();
@@ -122,6 +133,7 @@ namespace SST
 		AddSubscription(subscribeCoreLayer<JobRetryRequested>(*m_EventBus, *this, &CoreLayer::onJobRetryRequested));
 		AddSubscription(subscribeCoreLayer<JobHistoryRemoveRequested>(*m_EventBus, *this, &CoreLayer::onJobHistoryRemoveRequested));
 		AddSubscription(subscribeCoreLayer<AppEvents::Keymap::BindingsLoaded>(*m_EventBus, *this, &CoreLayer::onBindingsLoaded));
+		AddSubscription(subscribeCoreLayer<AppEvents::Config::Applied>(*m_EventBus, *this, &CoreLayer::onConfigApplied));
 
 		m_SystemsInitialized = true;
 		DS_LOG_INFO(
@@ -145,6 +157,7 @@ namespace SST
 		m_CommandService.reset();
 		m_CommandRegistry.reset();
 		m_UndoStack.reset();
+		m_ActionTrace.reset();
 		DS_LOG_INFO("Shutdown: JobSystem");
 		m_JobSystem.reset();
 		ClearSubscriptions();
@@ -234,6 +247,16 @@ namespace SST
 		if (m_CommandRegistry == nullptr)
 			return {};
 		return CreateWeakRef(m_CommandRegistry);
+	}
+
+	WeakRef<ActionTrace> CoreLayer::GetActionTraceHandle() const
+	{
+		return m_ActionTrace ? CreateWeakRef(m_ActionTrace) : WeakRef<ActionTrace>{};
+	}
+
+	void CoreLayer::onConfigApplied(const AppEvents::Config::Applied &event)
+	{
+		if (m_ActionTrace) m_ActionTrace->SetEnabled(event.config.log.recordActions);
 	}
 
 	WeakRef<UndoStack> CoreLayer::GetUndoStackHandle() const
@@ -475,6 +498,19 @@ namespace SST
 				{},
 				CommandFlags::None},
 			std::bind_front(&CoreLayer::createSaveProjectCommand, this));
+
+		registerCommand(
+			CommandMeta{
+				CommandID{"help.open_actions_log_folder"},
+				"Open actions log folder",
+				"Help",
+				"Open the folder with actions-<app>-<date>.log (user action trace for test remarks).",
+				{},
+				CommandFlags::None},
+			[trace = WeakRef<ActionTrace>(m_ActionTrace)](CommandContext &) -> Unique<ICommand> {
+				const auto target = trace.lock();
+				return CreateUnique<OpenFolderCommand>(target ? target->Directory() : DiagnosticsDirectory() / "logs");
+			});
 
 		registerBinding({
 			"system.undo",

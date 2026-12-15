@@ -153,6 +153,7 @@ namespace SST
 			FilePath,
 			Level,
 			ToFile,
+			RecordActions,
 		};
 
 		enum class UiKey
@@ -335,6 +336,7 @@ namespace SST
 			{LogKey::FilePath, "file_path"},
 			{LogKey::Level, "level"},
 			{LogKey::ToFile, "to_file"},
+			{LogKey::RecordActions, "record_actions"},
 		};
 
 		inline const std::unordered_map<UiKey, const char *> UiKeyNames = {

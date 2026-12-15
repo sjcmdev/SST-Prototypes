@@ -76,6 +76,7 @@ namespace SST
 		bool toFile = true;
 		Path filePath;
 		bool traceEvents = false;
+		bool recordActions = true; // cmdtrace1: actions-<app>-<date>.log for owner tests
 	};
 
 	struct EventQueueConfig

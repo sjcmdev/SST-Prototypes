@@ -714,6 +714,7 @@ namespace SST
 		m_RuntimeServices.undoStack = coreLayer->GetUndoStackHandle();
 		m_RuntimeServices.keymapResolver = coreLayer->GetKeymapResolverHandle();
 		m_RuntimeServices.contextManager = coreLayer->GetContextManagerHandle();
+		m_RuntimeServices.actionTrace = coreLayer->GetActionTraceHandle();
 		m_RuntimeServices.notifier = CreateWeakRef(m_Notifier);
 		m_RuntimeServices.config = &m_Config;
 		m_RuntimeServices.configDirectory = m_Config.paths.userConfigDirectory;
@@ -774,6 +775,8 @@ namespace SST
 			systemInitialized = coreLayer->InitializeSystems(m_EventBus, m_Config.jobs);
 			timer.Finish(systemInitialized);
 		}
+		if (const auto trace = coreLayer->GetActionTraceHandle().lock())
+			trace->SetEnabled(m_Config.log.recordActions);
 		if (!systemInitialized)
 		{
 			DS_LOG_ERROR("Init: Core runtime services failed");

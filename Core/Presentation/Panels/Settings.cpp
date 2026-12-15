@@ -793,6 +793,15 @@ namespace SST
 
 			ImGui::TableNextRow();
 			ImGui::TableSetColumnIndex(0);
+			ImGui::TextUnformatted("Record user actions");
+			ImGui::TableSetColumnIndex(1);
+			if (ImGui::Checkbox("##RecordActions", &m_DraftConfig.log.recordActions))
+				m_DraftDirty = true;
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip("Write commands, control edits, focus and mouse actions to actions-<app>-<date>.log (Help > Open actions log folder).");
+
+			ImGui::TableNextRow();
+			ImGui::TableSetColumnIndex(0);
 			ImGui::TextUnformatted("Log file path");
 			ImGui::TableSetColumnIndex(1);
 			ImGui::PushItemWidth(-1.0f);

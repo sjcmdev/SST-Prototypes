@@ -2,6 +2,8 @@
 #include "Core/Testing/GuiTestFileDialogs.hpp"
 #include "Core/Platform/ProcessRunner.hpp"
 #include "Core/Diagnostics/LocalDiagnostics.hpp"
+#include "Core/Diagnostics/ActionTrace.hpp"
+#include <filesystem>
 #include "Core/App/Application.hpp"
 #include "Core/Presentation/EditorLayer.hpp"
 #include "PlotLabWorkspace.hpp"
@@ -2786,6 +2788,29 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         const auto& after=std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows;IM_CHECK_EQ(after.size(),rows.size()+2);IM_CHECK_EQ(after[4],rows[2]);IM_CHECK_EQ(Values(*f)[4],6.);
         IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(std::get<pl::Worksheet>(doc.project->object(f->sheet).data).rows==rows);
         ctx->MenuClick("//##MainMenuBar/Column/Add New Columns");ctx->Yield(3);
+    });
+    // cmdtrace1: owner remarks are replayed from actions-<app>-<date>.log; LAP-44 needs the active layer on every line.
+    add("CMDTRACE-01_AxisCheckboxAndLayerSelectionLogged",true,[f](ImGuiTestContext* ctx) {
+        const auto trace=Application::Get().GetRuntimeServices().actionTrace.lock();IM_CHECK(trace!=nullptr);if(!trace)return;
+        trace->SetEnabled(true);trace->Write("test","CMDTRACE-01");
+        const auto file=trace->CurrentFile().Native();const auto start=std::filesystem::file_size(file);
+        auto& doc=*f->session->document;FocusGraph(ctx,*f);ctx->Yield(3);
+        ctx->ItemClick(Item(ctx,"##add-layer"));ctx->Yield(4);IM_CHECK_EQ(doc.project->children(f->graph).size(),2u);
+        const auto layer=pl::activeLayer(*doc.project,f->graph);auto& editor=f->session->plotEditors[layer];
+        ctx->ItemClick(Item(ctx,ICON_FA_BORDER_ALL),ImGuiMouseButton_Right);ctx->Yield(3);IM_CHECK(editor.axisDialog.has_value());
+        ctx->ItemClick(Item(ctx,"##show"));ctx->Yield(3);ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(3);
+        const auto key="###Graph: "+std::to_string(doc.project->id())+":"+std::to_string(f->graph);
+        for(auto* window:GImGui->Windows)if(window->Active && std::string_view(window->Name).ends_with(key))ctx->SetRef(window->ID);
+        const auto first=Item(ctx,"1");IM_CHECK_NE(first,0u);ctx->ItemClick(first);ctx->Yield(4);ctx->SetRef("");
+        IM_CHECK_EQ(pl::activeLayer(*doc.project,f->graph),doc.project->children(f->graph).front());trace->Write("test","after layer 1");
+        std::ifstream in(file,std::ios::binary);in.seekg(static_cast<std::streamoff>(start));
+        const std::string text{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
+        ctx->LogInfo("%s",text.c_str());
+        const auto grid=text.find("\tedit\tMajor grid show\t");IM_CHECK_NE(grid,std::string::npos);
+        if(grid!=std::string::npos)IM_CHECK_NE(text.find("layer=2/2",grid),std::string::npos);
+        const auto select=text.find("\tselect-layer\t");IM_CHECK_NE(select,std::string::npos);
+        IM_CHECK_NE(text.find("\tclick\t"),std::string::npos);IM_CHECK_NE(text.find("\tfocus\t"),std::string::npos);
+        IM_CHECK_NE(text.find("\ttest\tafter layer 1\t"),std::string::npos);if(select!=std::string::npos)IM_CHECK_NE(text.find("layer=1/2",select),std::string::npos);
     });
     add("PL_47",true,[f](ImGuiTestContext* ctx) {
         auto& doc=*f->session->document;FocusGraph(ctx,*f);ctx->Yield(3);const auto layer=pl::activeLayer(*doc.project,f->graph);auto& editor=f->session->plotEditors[layer];

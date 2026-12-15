@@ -236,6 +236,7 @@ namespace SST
 	void EditorLayer::OnImGuiRender()
 	{
 		initializePanelsIfNeeded();
+		m_ActionTraceUi.Install(Application::Get().GetRuntimeServices().actionTrace);
 		m_Windows->InstallSettingsHandler();
 		m_Windows->RenderDockZones();
 		renderMenuBar();
@@ -384,6 +385,15 @@ namespace SST
             ImGui::EndMenu();
         }
         for (auto& entry : m_MenuRenderers) if (entry.id == "help" && entry.renderer) entry.renderer(services);
+        // cmdtrace1: appended to the app's Help menu (ImGui merges menus with the same label).
+        if(ImGui::BeginMenu("Help")) {
+            if(ImGui::MenuItem("Open actions log folder")) if(auto commands=m_CommandRegistry.lock()) {
+                CommandContext context; context.SetSource("menu Help");
+                if(const auto result=commands->Execute(CommandID{"help.open_actions_log_folder"},std::move(context)); !result) DS_LOG_WARN("Open actions log folder failed: {}",result.Error().technicalDetails);
+            }
+            if(ImGui::IsItemHovered()) ImGui::SetTooltip("User action trace (actions-<app>-<date>.log): attach it to test remarks.");
+            ImGui::EndMenu();
+        }
         const float menuBottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
         ImGui::EndMainMenuBar();
         for(auto& entry : m_MenuRenderers) if(entry.dialogs) entry.dialogs(services);
