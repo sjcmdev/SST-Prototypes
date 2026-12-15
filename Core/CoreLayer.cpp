@@ -483,7 +483,7 @@ namespace SST
 			{},
 			KeymapLayer::Global,
 			true,
-			true});
+			false}); // kbvs2: a focused text field keeps Ctrl+Z/Y for its own text (owner 12-15)
 
 		registerBinding({
 			"system.redo",
@@ -492,7 +492,7 @@ namespace SST
 			{},
 			KeymapLayer::Global,
 			true,
-			true});
+			false}); // kbvs2: a focused text field keeps Ctrl+Z/Y for its own text (owner 12-15)
 
 		registerBinding({
 			"system.command_palette",

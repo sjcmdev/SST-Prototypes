@@ -517,6 +517,16 @@ namespace SST::Prototypes::PlotLab
         for(auto id:objects){const auto ids=RemovalIds(id);deletion.insert(ids.begin(),ids.end());}
         Execute(project->change("Delete objects and confirmed dependents",{},{deletion.begin(),deletion.end()}));
     }
+    std::vector<pl::Id> Document::DuplicateObjects(const std::vector<pl::Id>& ids,pl::Id folder) {
+        std::map<pl::Id,std::vector<pl::Id>> targets;
+        for(auto id:ids) {
+            if(!project->objects().contains(id))throw std::invalid_argument("The copied item no longer exists");
+            targets[folder?folder:project->object(id).parent].push_back(id);
+        }
+        std::vector<pl::Id> created;
+        for(const auto& [target,sources]:targets)Execute(pl::duplicateObjects(*project,sources,target,&created));
+        return created;
+    }
     void Document::MoveObjects(const std::vector<pl::Id>& ids,pl::Id folder) {
         if(!std::holds_alternative<pl::Folder>(project->object(folder).data))throw std::invalid_argument("folder.move: destination must be a folder");
         std::set<pl::Id> selected(ids.begin(),ids.end());std::vector<pl::Object> updates;

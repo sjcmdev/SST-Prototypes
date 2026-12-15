@@ -385,11 +385,13 @@ TEST_F(WorksheetUi, ShortcutsOpenSeparateDialogsEscapeAndAddColumns) {
     auto* properties = ImGui::FindWindowByName("Column Properties"); ASSERT_NE(properties, nullptr);
     EXPECT_GE(properties->Size.x, 560);
     Key(ImGuiKey_Escape, false, false, true);
-    Key(ImGuiKey_D, true, false, true);
-    EXPECT_EQ(doc->project->children(sheet).size(), 3);
-    ASSERT_NE(ImGui::FindWindowByName("Add columns"),nullptr);
-    Key(ImGuiKey_Enter,false,false,true);
+    Key(ImGuiKey_D, true, false, true);  // kbvs2 (Origin): Ctrl+D adds one column, no dialog
     EXPECT_EQ(doc->project->children(sheet).size(), 4);
+    EXPECT_EQ(ImGui::FindWindowByName("Add columns"),nullptr);
+    auto& io = ImGui::GetIO(); io.AddKeyEvent(ImGuiMod_Alt, true); Key(ImGuiKey_D, true, false, true); io.AddKeyEvent(ImGuiMod_Alt, false); Frame(true);
+    ASSERT_NE(ImGui::FindWindowByName("Add columns"),nullptr);  // Ctrl+Alt+D: Add New Columns... dialog
+    Key(ImGuiKey_Enter,false,false,true);
+    EXPECT_EQ(doc->project->children(sheet).size(), 5);
 }
 TEST_F(WorksheetUi, TypedSetValuesAndMaskPreserveSourceAndExcludeAnalysis) {
     WorkspaceTestAccess::SelectCell(panel, sheet, columns[0], rows[1]);
@@ -590,7 +592,7 @@ TEST_F(WorksheetUi, GraphNamesAndLayerContentsUseRealDesignatedXAndMaskedStylePe
 TEST_F(WorksheetUi, CommandMenusHaveShortcutsAndExecuteTypedEditsWithUndo) {
     auto keys = CreateRef<KeymapResolver>(); panel.RegisterCommands(keys);
     EXPECT_TRUE(keys->GetConflicts().empty());
-    for (const auto& [id, category, shortcut] : {std::tuple{"values","Column","Ctrl+Q"}, {"properties","Column","F4"}, {"add_columns","Column","Ctrl+D"}, {"add_rows","Worksheet","Ctrl+Alt+D"}, {"rescale","Graph","Ctrl+R"}, {"details","Graph","F2"}, {"save","File","Ctrl+S"}, {"copy","Edit","Ctrl+C"}}) {
+    for (const auto& [id, category, shortcut] : {std::tuple{"values","Column","Ctrl+Q"}, {"properties","Column","F4"}, {"add_columns","Column","Ctrl+D"}, {"add_columns_dialog","Column","Ctrl+Alt+D"}, {"add_rows","Worksheet",""}, {"reimport","File","Ctrl+Alt+4"}, {"rescale","Graph","Ctrl+R"}, {"details","Graph","F2"}, {"save","File","Ctrl+S"}, {"copy","Edit","Ctrl+C"}}) {
         auto meta = registry->GetMeta(CommandID{"plotlab.ui." + std::string(id)}); ASSERT_TRUE(meta);
         EXPECT_EQ(meta->category, category); EXPECT_EQ(meta->description, shortcut);
     }

@@ -27,7 +27,7 @@ namespace SST
 		ContextExpr when;
 		KeymapLayer layer = KeymapLayer::Global;
 		bool enabled = true;
-		// Fires while a text field has keyboard focus (Save, Close, Undo ...). Chords without Ctrl/Alt never do.
+		// Fires while a text field has keyboard focus (Save, Close ...). Chords without Ctrl/Alt never do; Ctrl+Z/Y stay the field's (kbvs2).
 		bool allowInText = false;
 	};
 

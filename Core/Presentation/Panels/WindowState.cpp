@@ -240,6 +240,7 @@ namespace SST
                 std::tuple{"window.duplicate.right","Duplicate plot right","Ctrl+K, Ctrl+Right",WindowAction::DuplicateDirection,DockZone::Main,1},
                 std::tuple{"window.duplicate.up","Duplicate plot up","Ctrl+K, Ctrl+Up",WindowAction::DuplicateDirection,DockZone::Main,2},
                 std::tuple{"window.duplicate.down","Duplicate plot down","Ctrl+K, Ctrl+Down",WindowAction::DuplicateDirection,DockZone::Main,3},
+                std::tuple{"window.duplicate","Duplicate window","Ctrl+Backslash, Ctrl+D",WindowAction::Duplicate,DockZone::Main,-1}, // kbvs2: Origin 2025b chord
                 std::tuple{"window.close","Close window","Ctrl+W, Ctrl+W",WindowAction::Close,DockZone::Main,-1},
                 std::tuple{"window.float","Float window","Ctrl+M, Ctrl+E",WindowAction::Float,DockZone::Float,-1},
                 std::tuple{"window.enlarge","Enlarge window","Ctrl+K, Ctrl+Shift+Up",WindowAction::Enlarge,DockZone::Main,-1},

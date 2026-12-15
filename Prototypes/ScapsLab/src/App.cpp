@@ -2,6 +2,8 @@
 #include "Core/App/Application.hpp"
 #include "Core/Platform/NativeFileDialog.hpp"
 #include "Core/IO/TextFileIO.hpp"
+#include "Core/Input/KeymapResolver.hpp"
+#include "Core/Input/KeyBinding.hpp"
 #include <GLFW/glfw3.h>
 #include "Core/Presentation/EditorLayer.hpp"
 #include "Panel.hpp"
@@ -12,6 +14,14 @@
 namespace {std::string startupFile;}
 namespace SST {
 namespace {
+// kbvs2 (owner 12-15): Ctrl+R, Ctrl+T runs the simulation (Calculate I-V); the request waits until the workflow is idle.
+class RunSimulationCommand final : public ICommand {
+    ScapsLab::Workflow *w;
+public:
+    explicit RunSimulationCommand(ScapsLab::Workflow *w):w(w) {}
+    Result<void> Execute(CommandContext &) override {w->fileAction="run";return {};}
+    std::string Description() const override {return "ScapsLab run simulation";}
+};
 class DefaultLayout final : public Layer {
     std::vector<Ref<ScapsLab::Panel>> panels;
     bool done=false, focus=false, force;
@@ -91,6 +101,7 @@ public:
         if(!w.fileAction.empty() && !w.Busy()) {
             const auto action=std::exchange(w.fileAction,std::string{});
             if(action=="save" || action=="save_as") (void)Save(action=="save_as");
+            else if(action=="run") (void)w.Dispatch({{"operation","run"}});
             else if(action=="open") {try {if(const auto file=OpenFileDialog({"ScapsLab / device","scapslab,yaml,yml"})) w.openRequest=file->Utf8();}catch(const std::exception &e){w.status=e.what();}}
         }
         if(!w.openRequest.empty() && !w.Busy()) {opening=std::exchange(w.openRequest,std::string{});closing=false;if(w.dirty)requested=true;else Proceed();}
@@ -153,6 +164,12 @@ void SetupApplication(Application &app) {
     }
     auto &editor=app.GetEditorLayer();
     w->windows=editor.GetWindows();
+    if(auto registry=app.GetRuntimeServices().commandRegistry.lock()) {
+        if(!registry->Register({CommandID{"scapslab.run"},"Run simulation (Calculate I-V)","ScapsLab"},[w](CommandContext&){return CreateUnique<RunSimulationCommand>(w);}))
+            throw std::runtime_error("Cannot register ScapsLab run command.");
+        if(auto keymap=app.GetRuntimeServices().keymapResolver.lock(); keymap && !keymap->RegisterBinding({"scapslab.run",*ParseKeyChord("Ctrl+R, Ctrl+T"),CommandID{"scapslab.run"},{},KeymapLayer::Project,true}))
+            throw std::runtime_error("Cannot register ScapsLab run shortcut.");
+    }
     std::vector<std::filesystem::path> examples;if(std::filesystem::exists(ExamplesDirectory())) for(const auto &entry:std::filesystem::directory_iterator(ExamplesDirectory())) if(entry.path().extension()==".scapslab") examples.push_back(entry.path());std::sort(examples.begin(),examples.end());
     const bool galleryMenu=std::getenv("SCAPSLAB_GALLERY_MENU")!=nullptr;
     editor.RegisterMenuRenderer("scapslab.file",[w,examples,galleryMenu](EditorServices &) {
@@ -162,6 +179,7 @@ void SetupApplication(Application &app) {
             if(ImGui::MenuItem("Open...","Ctrl+O")) w->fileAction="open";
             if(ImGui::MenuItem("Save","Ctrl+S")) w->fileAction="save";
             if(ImGui::MenuItem("Save As...")) w->fileAction="save_as";
+            if(ImGui::MenuItem("Run simulation (Calculate I-V)","Ctrl+R, Ctrl+T")) w->fileAction="run";
             if(ImGui::BeginMenu("Recent files")) {for(const auto &path:w->recent) if(ImGui::MenuItem(path.get<std::string>().c_str())) w->openRequest=path;ImGui::EndMenu();}
             if(galleryMenu && ImGui::GetFrameCount()>5) ImGui::OpenPopup("Examples");
             if(ImGui::BeginMenu("Examples")) {for(const auto &path:examples) if(ImGui::MenuItem(path.stem().string().c_str())) w->openRequest=path.string();ImGui::EndMenu();}

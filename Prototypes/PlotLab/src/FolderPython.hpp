@@ -28,6 +28,7 @@ inline void BindFolders(nanobind::module_& module,nanobind::class_<Document>& se
         .def("folder_create",[](Document& d,pl::Id folder,std::string name){return d.Create(folder?folder:d.project->root(),0,std::move(name));},"folder_id"_a=0,"name"_a="Folder")
         .def("object_rename",&Document::Rename,"id"_a,"name"_a)
         .def("objects_move",&Document::MoveObjects,"ids"_a,"folder_id"_a)
+        .def("objects_duplicate",&Document::DuplicateObjects,"ids"_a,"folder_id"_a=0)
         .def("objects_delete",&Document::DeleteObjects,"ids"_a)
         .def("saved_tag_views",[](Document& d){return pl::savedTagViews(*d.project);})
         .def("save_tag_view",&Document::SaveTagView,"view"_a)

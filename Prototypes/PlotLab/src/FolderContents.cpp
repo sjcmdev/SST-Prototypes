@@ -56,6 +56,10 @@ void WorkspacePanel::ContentsMenu() {
     if(ImGui::MenuItem("Open", "Enter",false,any)) {
         const auto ids=contentsSelection;for(auto id:ids)Attempt([&]{OpenContentsItem(id);});
     }
+    // LAP-47: same actions as Ctrl+C / Ctrl+V / Ctrl+D while the list has focus.
+    if(ImGui::MenuItem("Copy", "Ctrl+C",false,any))Attempt([&]{CopyWindows({contentsSelection.begin(),contentsSelection.end()});});
+    if(ImGui::MenuItem("Paste", "Ctrl+V",false,!windowClipboard.empty()))Attempt([&]{PasteWindows(contentsFolder?contentsFolder:pl::enteredFolder(*state->document->project));});
+    if(ImGui::MenuItem("Duplicate", "Ctrl+D",false,any))Attempt([&]{DuplicateWindows({contentsSelection.begin(),contentsSelection.end()});});
     if(ImGui::MenuItem("Rename", "F2",false,contentsSelection.size()==1))RunAction("rename");
     if(ImGui::MenuItem("Move to folder...",nullptr,false,any)){moveFolder=contentsFolder;moveDialog=true;}
     if(ImGui::MenuItem("Delete...", "Delete",false,any)){remove=*contentsSelection.begin();removeColumns={contentsSelection.begin(),contentsSelection.end()};}

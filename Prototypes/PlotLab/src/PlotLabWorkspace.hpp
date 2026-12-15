@@ -114,6 +114,8 @@ namespace SST::Prototypes::PlotLab
         struct ViewGesture { std::optional<sst::ui::plot::Bounds> stable, before; double last = 0; bool active = false; };
         std::map<pl::Id,ViewGesture> viewGestures;
         std::optional<plot::Annotation> shapeClipboard; // OWN1210-44: Ctrl+C of a graph object (text, line, arrow, box); Ctrl+V pastes into any graph.
+        std::vector<pl::Id> windowClipboard; // kbvs2: Ctrl+C with nothing finer selected copies the window (or explorer items); Ctrl+V pastes copies.
+        bool explorerFocused = false;
         void Dialogs();
         void ResetLayout() { SetVisible(true); layoutReady = false; resetLayoutRequested = true; }
         void RegisterCommands(Ref<KeymapResolver> keymap = {});
@@ -150,6 +152,13 @@ namespace SST::Prototypes::PlotLab
         void OpenContentsItem(pl::Id);
         void SelectContentsItem(pl::Id, bool extend, bool toggle);
         void ContentsMenu();
+        // kbvs2 / LAP-47: copy, paste and duplicate of windows and explorer items (Origin Duplicate = Ctrl+D / Ctrl+\, Ctrl+D).
+        std::vector<pl::Id> ItemSelection() const;
+        pl::Id ActiveWindow() const;
+        void CopyWindows(std::vector<pl::Id>);
+        void PasteWindows(pl::Id folder);
+        void DuplicateWindows(const std::vector<pl::Id>&);
+        void ShowCreated(const std::vector<pl::Id>&);
         void AcceptFolderDrop(pl::Id);
         void FolderDialogs();
         void ObjectManager();
@@ -272,6 +281,7 @@ namespace SST::Prototypes::PlotLab
         bool insertRows = false, insertAfter = true;
         int insertCount = 1;
         void BeginInsert(pl::Id, bool);
+        void AddColumnNow(pl::Id);
         void SelectColumn(pl::Id, pl::Id, bool extend, bool toggle);
         void SelectCell(pl::Id, pl::Id, pl::Id, bool extend);
         void ColumnMenu(pl::Id);

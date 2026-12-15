@@ -185,7 +185,7 @@ void WorkspacePanel::PythonWindows(bool hosted) {
                 pythonRun=doc.SubmitPython(std::move(request));
             };
             ImGui::BeginDisabled(pythonRun || !doc.PythonTrusted());
-            if(ImGui::Button("Run") || (!(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled) && sst::ui::widgets::DialogAcceptShortcut()))Attempt([&]{run(false);});ImGui::SameLine();if(ImGui::Button("Run selection"))Attempt([&]{run(true);});ImGui::EndDisabled();
+            if(ImGui::Button("Run") || (!(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled) && sst::ui::widgets::RunScriptShortcut()))Attempt([&]{run(false);});ImGui::SameLine();if(ImGui::Button("Run selection"))Attempt([&]{run(true);});ImGui::EndDisabled();
             if(!doc.PythonTrusted() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("Trust this project in Project Explorer to enable Python.");
             ImGui::SameLine();if(ImGui::Button("Stop") && pythonRun)doc.CancelPython(pythonRun);
             ImGui::SameLine();if(ImGui::Button("Save in project"))Attempt([&]{doc.SaveScript(scriptName,scriptSource,scriptId);doc.scriptDrafts.erase(scriptId);});
@@ -199,7 +199,7 @@ void WorkspacePanel::PythonWindows(bool hosted) {
         render("Python Console",consoleWindow,[&] {
             CodeEditor("Python",consoleSource,consoleCode,sheet,160);
             ImGui::BeginDisabled(pythonRun || !doc.PythonTrusted());
-            if(ImGui::Button("Run") || (!(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled) && sst::ui::widgets::DialogAcceptShortcut()))Attempt([&]{PythonRequest request;request.action=PythonAction::Console;request.source=consoleSource;request.worksheet=sheet;pythonRun=doc.SubmitPython(std::move(request));});
+            if(ImGui::Button("Run") || (!(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled) && sst::ui::widgets::RunScriptShortcut()))Attempt([&]{PythonRequest request;request.action=PythonAction::Console;request.source=consoleSource;request.worksheet=sheet;pythonRun=doc.SubmitPython(std::move(request));});
             ImGui::EndDisabled();ImGui::SameLine();if(ImGui::Button("Stop") && pythonRun)doc.CancelPython(pythonRun);
             ImGui::TextWrapped("%s",pythonOutput.c_str());
         });
