@@ -1,13 +1,13 @@
 #pragma once
 
 #include <cstddef>
+#include <memory>
 #include <string>
-
-#include <sst/ui/Widgets/LabelledControls.hpp>
 
 #include "Core/Utils/Memory.hpp"
 
 struct ImGuiContext;
+namespace sst::ui::widgets { struct ItemTrace; }
 
 namespace SST
 {
@@ -19,7 +19,7 @@ namespace SST
 	class ActionTraceUi
 	{
 	public:
-		ActionTraceUi() = default;
+		ActionTraceUi(); // out of line: ItemTrace stays out of this header (Smoke and other EditorLayer users lack UI-Library includes)
 		ActionTraceUi(const ActionTraceUi &) = delete;
 		ActionTraceUi &operator=(const ActionTraceUi &) = delete;
 		~ActionTraceUi();
@@ -32,7 +32,7 @@ namespace SST
 		void onEndFrame();
 
 		WeakRef<ActionTrace> m_Trace;
-		sst::ui::widgets::ItemTrace m_Items;
+		std::unique_ptr<sst::ui::widgets::ItemTrace> m_Items;
 		ImGuiContext *m_Context = nullptr;
 		unsigned m_SinkHook = 0, m_FrameHook = 0;
 		std::size_t m_Provider = 0;
