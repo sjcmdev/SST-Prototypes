@@ -12,6 +12,7 @@
 #include <sst/plotlab/GraphSnapshot.hpp>
 #include <sst/plotlab/AnalysisPublication.hpp>
 #include <sst/ui/Theme/ScientificPlotPreset.hpp>
+#include <sst/ui/Plot/SceneGeometry.hpp>
 #include <limits>
 #include <span>
 #include <implot.h>
@@ -4378,6 +4379,129 @@ void Register(ImGuiTestEngine* engine,Application& app) {
         ctx->KeyPress(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_Period);ctx->Yield(4);
         IM_CHECK_GT(spec().x.labels.fontSizePt,labels);IM_CHECK_EQ(spec().x.title.fontSizePt,grown);
         ObjectCapture(ctx,"LAP-37-labels-selected.png");
+    });
+    // LAP-33 (owner 12-15): the legend mini toolbar stays inside the graph window, off the data area when there is room, and wraps
+    // into more rows in a narrow window instead of running past its right edge.
+    add("LAP-33_LegendToolbarInsideWindowAndOffPlot",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);ctx->Yield(3);
+        auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph);auto& editor=f->session->plotEditors[layer];
+        const auto key="###Graph: "+std::to_string(doc.project->id())+":"+std::to_string(f->graph);
+        const auto graphWindow=[&]{ImGuiWindow* window=nullptr;for(auto* candidate:GImGui->Windows)if(candidate->Active && std::string_view(candidate->Name).ends_with(key))window=candidate;return window;};
+        const auto check=[&](const char* shot,bool narrow) {
+            ctx->Yield(6);IM_CHECK(editor.legendRect.has_value() && editor.legendCanvas.has_value() && editor.dataRect.has_value());
+            if(!editor.legendRect || !editor.legendCanvas || !editor.dataRect)return;
+            const auto r=*editor.legendRect;ctx->MouseMoveToPos({r[0]+2,r[1]+2});ctx->MouseClick();ctx->Yield(6);IM_CHECK(editor.legendSelected);
+            auto* toolbar=UiWindow("Legend toolbar###");IM_CHECK(toolbar!=nullptr);if(!toolbar)return;
+            const auto page=*editor.legendCanvas;const auto data=*editor.dataRect;
+            IM_CHECK_GE(toolbar->Pos.x,page[0]-.5f);IM_CHECK_LE(toolbar->Pos.x+toolbar->Size.x,page[2]+.5f);   // inside the graph window
+            IM_CHECK_GE(toolbar->Pos.y,page[1]-.5f);IM_CHECK_LE(toolbar->Pos.y+toolbar->Size.y,page[3]+.5f);
+            auto* graph=graphWindow();IM_CHECK(graph!=nullptr);                                               // drawn over the graph window
+            if(graph)IM_CHECK_GT(ImGui::FindWindowDisplayIndex(toolbar),ImGui::FindWindowDisplayIndex(graph->RootWindowDockTree));
+            const float row=ImGui::GetFrameHeight()+8;
+            if(narrow)IM_CHECK_GT(toolbar->Size.y,row+4);                                                    // wrapped into rows
+            else IM_CHECK(toolbar->Pos.y+toolbar->Size.y<=data[1]+.5f || toolbar->Pos.y>=data[3]-.5f);      // one row, off the data area
+            ObjectCapture(ctx,shot);
+            ctx->ItemClick(ImHashStr("X##close-legend-toolbar",0,toolbar->ID));ctx->Yield(3);IM_CHECK(!editor.legendSelected);
+        };
+        check("LAP-33-wide.png",false);
+        // Narrow window: undock the graph and make it 430 px wide (the toolbar is ~600 px in one row).
+        auto* window=graphWindow();IM_CHECK(window!=nullptr);if(!window)return;
+        const std::string name=window->Name;ctx->UndockWindow(name.c_str());ctx->Yield(3);
+        ctx->WindowMove(name.c_str(),{360,80});ctx->WindowResize(name.c_str(),{430,560});ctx->Yield(8);
+        check("LAP-33-narrow.png",true);
+        DockDocuments(ctx,*f);
+    });
+    // LAP-35 (owner 12-15): the default legend follows the theme: entry text in the page ink (white on the dark theme, black on the
+    // light one) and a frame of good contrast; export uses the same rule (golden dark_page_arrhenius).
+    add("LAP-35_LegendFollowsThemeDarkAndLight",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);ctx->Yield(3);
+        auto& doc=*f->session->document;const auto layer=pl::activeLayer(*doc.project,f->graph);auto& editor=f->session->plotEditors[layer];
+        editor.selected.clear();editor.graphSelection.clear();editor.legendSelected=false;ctx->MouseMoveToPos({4,4});
+        const auto check=[&](const char* shot,bool dark) {
+            ImGuiCaptureImageBuf captured;ctx->Yield(6);IM_CHECK(editor.legendRect.has_value());if(!editor.legendRect)return;
+            ctx->CaptureReset();ctx->CaptureArgs->InOutputImageBuf=&captured;ImStrncpy(ctx->CaptureArgs->InOutputFile,shot,IM_ARRAYSIZE(ctx->CaptureArgs->InOutputFile));
+            const bool ok=ctx->CaptureScreenshot();ctx->CaptureArgs->InOutputImageBuf=nullptr;IM_CHECK(ok);IM_CHECK(captured.SaveFile(shot));if(!ok)return;
+            const auto pixel=[&](int x,int y){const auto c=captured.Data[std::clamp(y,0,captured.Height-1)*captured.Width+std::clamp(x,0,captured.Width-1)];
+                return std::array<int,3>{int(c&255),int((c>>8)&255),int((c>>16)&255)};};
+            const auto r=*editor.legendRect;int ink=0;
+            for(int y=int(r[1])+3;y<int(r[3])-3;++y)for(int x=int(r[0])+3;x<int(r[2])-3;++x) {   // inside the frame
+                const auto c=pixel(x,y);if(dark?std::min({c[0],c[1],c[2]})>120:std::max({c[0],c[1],c[2]})<120)++ink;
+            }
+            IM_CHECK_GT(ink,4);                                    // entry text in the page ink (old dark-theme legend: 0, black text)
+            int frame=dark?0:255;const int y=int((r[1]+r[3])*.5f);
+            for(int x=int(r[0])-1;x<=int(r[0])+2;++x){const auto c=pixel(x,y);const int l=(c[0]+c[1]+c[2])/3;frame=dark?std::max(frame,l):std::min(frame,l);}
+            if(dark)IM_CHECK_GE(frame,120);else IM_CHECK_LE(frame,110);   // frame: light grey on dark, dark grey on light
+        };
+        check("LAP-35-dark.png",true);
+        const auto style=ImGui::GetStyle();ImGui::StyleColorsLight();ctx->Yield(3);
+        check("LAP-35-light.png",false);
+        ImGui::GetStyle()=style;ctx->Yield(2);
+    });
+    // LAP-45 (owner 12-15, Origin Object Properties > Dimensions): a rectangle shows centre, width, height and rotation; every change
+    // is live and undoable; a rotated box is drawn, hit and resized rotated (handles turn with it, the opposite corner stays).
+    add("LAP-45_RectangleDimensionsAndRotation",true,[f](ImGuiTestContext* ctx) {
+        FocusGraph(ctx,*f);ctx->Yield(3);
+        auto& doc=*f->session->document;auto& p=*doc.project;const auto layer=pl::activeLayer(p,f->graph);auto& editor=f->session->plotEditors[layer];
+        const auto notes=[&]()->const std::vector<plot::Annotation>&{return std::get<pl::Layer>(p.object(layer).data).spec.annotations;};
+        IM_CHECK(editor.dataRect.has_value());if(!editor.dataRect)return;
+        const auto r=*editor.dataRect;
+        WorkspaceTestAccess::Run(*f->panel,"tool_rect");ctx->Yield(3);
+        Drag(ctx,{r[0]+(r[2]-r[0])*.30f,r[1]+(r[3]-r[1])*.30f},{r[0]+(r[2]-r[0])*.62f,r[1]+(r[3]-r[1])*.62f});
+        IM_CHECK_EQ(notes().size(),1u);if(notes().empty())return;doc.EndReader();ctx->Yield(3);
+        IM_CHECK(notes().front().kind==plot::Annotation::Kind::Rectangle);
+        editor.shapeSelected=0;editor.shapePropertiesRequest=true;ctx->Yield(4);
+        for(const char* label:{"###Centre X","###Centre Y","###Width","###Height","###Rotation"})IM_CHECK_NE(Item(ctx,label),0u);
+        ObjectCapture(ctx,"LAP-45-dimensions.png");
+        const auto start=notes().front();const double cx=(start.x+start.x2)*.5,cy=(start.y+start.y2)*.5,width=std::abs(start.x2-start.x);
+        const auto depth=doc.undo->GetUndoDepth();
+        ctx->ItemInputValue(Item(ctx,"###Width"),float(width*1.5));ctx->Yield(3);
+        IM_CHECK_LT(std::abs(std::abs(notes().front().x2-notes().front().x)-width*1.5),width*1e-4);              // width applied ...
+        IM_CHECK_LT(std::abs((notes().front().x+notes().front().x2)*.5-cx),width*1e-4);                          // ... about the centre
+        IM_CHECK_LT(std::abs((notes().front().y+notes().front().y2)*.5-cy),width*1e-4);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+1);
+        ctx->ItemInputValue(Item(ctx,"###Rotation"),30.f);ctx->Yield(3);
+        IM_CHECK_LT(std::abs(notes().front().rotationDeg-30.f),1e-4f);IM_CHECK_EQ(doc.undo->GetUndoDepth(),depth+2);    // one undo step each
+        IM_CHECK(doc.undo->Undo());ctx->Yield(2);IM_CHECK_EQ(notes().front().rotationDeg,0.f);IM_CHECK(doc.undo->Redo());ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Escape);ctx->PopupCloseAll();ctx->Yield(3);
+        // The turned corner (x2,y) lies outside the unturned box: a click there selects the rectangle (rotated hit test).
+        const auto corners=[&]{const auto& n=notes().front();const auto a=ReaderPixel(*f,layer,n.x,n.y),b=ReaderPixel(*f,layer,n.x2,n.y2);
+            const auto q=SST::PlotGeometry::RectangleCorners(a.x,a.y,b.x,b.y,n.rotationDeg);
+            return std::array<ImVec2,4>{ImVec2(float(q[0][0]),float(q[0][1])),ImVec2(float(q[1][0]),float(q[1][1])),ImVec2(float(q[2][0]),float(q[2][1])),ImVec2(float(q[3][0]),float(q[3][1]))};};
+        editor.shapeSelected.reset();ctx->MouseMoveToPos({r[0]+6,r[3]-6});ctx->Yield(2);
+        auto q=corners();ctx->MouseMoveToPos(q[1]);ctx->Yield(3);ctx->MouseClick(0);ctx->Yield(4);
+        IM_CHECK(editor.shapeSelected==std::optional<std::size_t>{0});
+        ObjectCapture(ctx,"LAP-45-rotated-selected.png");
+        // Drag the (x2,y2) handle outwards along the diagonal: the box grows, the opposite corner (x,y) stays put, rotation stays.
+        q=corners();const ImVec2 from=q[2],to{q[2].x+(q[2].x-q[0].x)*.25f,q[2].y+(q[2].y-q[0].y)*.25f};
+        const auto before=doc.undo->GetUndoDepth();Drag(ctx,from,to);
+        const auto after=corners();
+        IM_CHECK_EQ(doc.undo->GetUndoDepth(),before+1);IM_CHECK_LT(std::abs(notes().front().rotationDeg-30.f),1e-4f);
+        IM_CHECK_LT(std::hypot(after[0].x-q[0].x,after[0].y-q[0].y),2.f);IM_CHECK_LT(std::hypot(after[2].x-to.x,after[2].y-to.y),2.f);
+        ObjectCapture(ctx,"LAP-45-rotated-resized.png");
+    });
+    // LAP-48 (owner 12-15, Origin): a right click on a curve offers Group / Ungroup; Group opens Plot Details on that curve's Group tab.
+    add("LAP-48_CurveRightClickGroupOpensGroupTab",true,[f](ImGuiTestContext* ctx) {
+        const auto t=OwnerTwoLayers(ctx,*f);auto& doc=*f->session->document;auto& p=*doc.project;
+        const auto group=[&](pl::Id curve){return std::get<pl::Plot>(p.object(curve).data).group;};
+        const auto curves=p.children(t.first);IM_CHECK_EQ(curves.size(),2u);if(curves.size()!=2)return;
+        auto& editor=f->session->plotEditors[t.first];
+        const auto rightClick=[&]{ctx->MouseMoveToPos(ReaderPixel(*f,t.first,2.5,5));ctx->Yield(3);ctx->MouseClick(1);ctx->Yield(4);};
+        // Layer2 (overlay) is active and on top; the right click on Layer1's first curve selects it and activates Layer1.
+        rightClick();
+        IM_CHECK_EQ(editor.contextCurve,std::to_string(curves.front()));IM_CHECK_EQ(pl::activeLayer(p,f->graph),t.first);
+        IM_CHECK_NE(Item(ctx,"Group"),0u);ObjectCapture(ctx,"LAP-48-curve-menu.png");
+        ctx->ItemClick(Item(ctx,"Group"));ctx->Yield(6);
+        IM_CHECK(!group(curves[0]).empty());IM_CHECK_EQ(group(curves[0]),group(curves[1]));               // every curve of the layer
+        IM_CHECK(group(t.expCurve).empty());                                                               // the other layer stays
+        IM_CHECK(editor.details);IM_CHECK_EQ(editor.detailsNode,curves.front());
+        IM_CHECK(UiText(ctx).find("Group: "+group(curves[0]))!=std::string::npos);                        // the Group tab is shown
+        ObjectCapture(ctx,"LAP-48-group-tab.png");
+        ctx->ItemClick(Item(ctx,"OK"));ctx->Yield(4);IM_CHECK(!editor.details);IM_CHECK(!group(curves[0]).empty());
+        // Right click again: Ungroup (and Edit Group...) for the grouped curve; Undo brings the group back.
+        rightClick();IM_CHECK_NE(Item(ctx,"Edit Group..."),0u);
+        ctx->ItemClick(Item(ctx,"Ungroup"));ctx->Yield(4);
+        IM_CHECK(group(curves[0]).empty() && group(curves[1]).empty());
+        IM_CHECK(doc.undo->Undo());ctx->Yield(3);IM_CHECK(!group(curves[0]).empty());
+        IM_CHECK_EQ(GImGui->DebugDrawIdConflictsCount,0);
     });
 
 }

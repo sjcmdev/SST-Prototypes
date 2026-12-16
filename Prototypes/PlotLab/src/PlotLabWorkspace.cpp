@@ -2659,6 +2659,18 @@ namespace SST::Prototypes::PlotLab
                     if(curveLayer!=active)Attempt([&]{plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;const auto result=ExecutePlotEdit(*doc.commands,doc.project,curveLayer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
                 }
             }
+            // LAP-48: a right click on a curve selects it (keeping a selection it belongs to) and makes its layer active, like a left click;
+            // the Graph actions menu then offers Group / Ungroup for it. One layer keeps the curve (the active one, else the topmost).
+            if(ImGui::IsMouseClicked(1)) {
+                pl::Id curveLayer=0;const auto active=pl::activeLayer(p,id);
+                for(auto layer:layers)if(!state->plotEditors[layer].contextCurve.empty() && (!curveLayer || curveLayer!=active))curveLayer=layer;
+                for(auto layer:layers)if(layer!=curveLayer)state->plotEditors[layer].contextCurve.clear();
+                if(curveLayer) {
+                    auto& e=state->plotEditors[curveLayer];
+                    if(std::find(e.selected.begin(),e.selected.end(),e.contextCurve)==e.selected.end())e.Select(e.contextCurve,false);
+                    if(curveLayer!=active)Attempt([&]{plot::PlotEdit edit;edit.kind=plot::PlotEditKind::SelectLayer;const auto result=ExecutePlotEdit(*doc.commands,doc.project,curveLayer,edit);if(!result)throw std::runtime_error(result.Error().technicalDetails);});
+                }
+            }
             ImGui::SetCursorScreenPos(origin);
             if(ImGui::BeginChild("##graph-object-overlay",size,ImGuiChildFlags_None,ImGuiWindowFlags_NoInputs|ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoSavedSettings)) {
                 for(auto layer:layers) {
@@ -2836,7 +2848,8 @@ namespace SST::Prototypes::PlotLab
             const float bottom=std::min(pageH*.35f,em*4.f),top=std::min(pageH*.3f,em*(spec.top && spec.top->labelsVisible?2.5f:1.2f));
             spec.manualFrame=std::array<float,4>{left/pageW,bottom/pageH,1-(left+right)/pageW,1-(bottom+top)/pageH};
         }
-            if(editor.details)editor.context=pl::describePlotDetails(p,layer);else editor.context.graph=0;
+            // LAP-48: a right click refreshes the layer/curve/group metadata too, for the Group / Ungroup items of the context menus.
+            if(editor.details || ImGui::IsMouseClicked(1))editor.context=pl::describePlotDetails(p,layer);else editor.context.graph=0;
             const auto& page=std::get<pl::Graph>(p.object(id).data);
             editor.context.page={page.widthMm,page.heightMm,page.background};
             editor.undo=[history=doc.undo] {(void)history->Undo();};
@@ -2961,6 +2974,11 @@ namespace SST::Prototypes::PlotLab
             ImGui::PopFont();
             if (auto* rendered = ImPlot::GetPlot("##graph"); rendered && rendered->PlotRect.Contains(ImGui::GetMousePos()) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseReleased(1) && !ImGui::IsMouseDragPastThreshold(1) && !plot::IsPlotLegendHovered(editor)) ImGui::OpenPopup("Graph actions");
             if (ImGui::BeginPopup("Graph actions")) {
+                // LAP-48 (Origin): Group / Ungroup of the right-clicked curve, else of this layer; Group opens Plot Details on the Group tab.
+                pl::Id groupLayer=layer;std::uint64_t groupCurve=0;
+                for(auto other:p.children(id))if(const auto found=state->plotEditors.find(other);found!=state->plotEditors.end() && !found->second.contextCurve.empty())
+                    try{groupCurve=std::stoull(found->second.contextCurve);groupLayer=other;}catch(const std::logic_error&){}
+                plot::RenderCurveGroupMenu(state->plotEditors[groupLayer],groupLayer,groupCurve);ImGui::Separator();
                 editor.contextAxis.reset();plot::RenderGridMenu(spec,editor);
                 plot::RenderAnnotationMenu(spec,editor);
                 // Owner 12-10 #40: quick analysis as gadgets (ROI + live result); X range stays a separate tool below.
