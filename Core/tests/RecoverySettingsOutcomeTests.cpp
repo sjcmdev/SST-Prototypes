@@ -237,6 +237,35 @@ TEST(CoreRecovery, PromptWaitsForAnotherModalWithoutLosingRecovery) {
     jobs->Shutdown();ImGui::DestroyContext(gui);
 }
 
+TEST(CoreRecovery, AutosaveToTheProjectFileLeavesNothingToRecover) {
+    const auto session=std::to_string(GetCurrentProcessId());
+    const auto on=scratch("autosave-on")/session, off=scratch("autosave-off")/session;
+    std::filesystem::remove_all(on.Native());std::filesystem::remove_all(off.Native());
+    const auto checkpoint=[](bool& dirty) {
+        return [&dirty](ProjectRecoveryPlan& plan) {
+            if(!dirty) return;
+            plan.Save(1,1,Path{},".txt",[]{return std::function<void(const Path&)>([](const Path& path){save(path,"unsaved");});});
+        };
+    };
+    auto bus=CreateRef<EventBus>();auto jobs=CreateRef<JobSystem>(bus,1);
+    int saves=0;
+    { // A project with a file of its own is written there, so no copy is left for the prompt.
+        bool dirty=true;
+        ProjectRecoveryLayer layer(on,jobs,checkpoint(dirty),[](const RecoveryCandidate&){},
+            [&]{ if(!dirty) return false; dirty=false; ++saves; return true; });
+        layer.OnDetach();
+    }
+    { // Without the callback (an untitled project) the recovery copy is still the only safety net.
+        bool dirty=true;
+        ProjectRecoveryLayer layer(off,jobs,checkpoint(dirty),[](const RecoveryCandidate&){});
+        layer.OnDetach();
+    }
+    jobs->Shutdown();
+    EXPECT_EQ(saves,1);
+    EXPECT_TRUE(ProjectRecovery::Candidates(on).empty());
+    EXPECT_EQ(ProjectRecovery::Candidates(off).size(),1u);
+}
+
 TEST(CoreRecovery, LongCheckpointErrorHasUsableBoundsBelowMainMenu) {
     auto* gui=ImGui::CreateContext();
     auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1280,720};io.DeltaTime=1.f/60;

@@ -194,6 +194,15 @@ namespace SST
                 if(doc->Dirty()) throw std::runtime_error("Save the current project before restoring another copy.");
                 doc->Open(candidate.snapshot.Native()); doc->path.clear(); doc->recovered=true; state->RefreshWindows();
                 state->status="Recovered a project copy. Use Save As after checking it.";
+            },
+            [doc,state]{
+                // A saved project writes itself back every checkpoint, so nothing waits for the
+                // recovery prompt. An untitled or recovered copy has no file to write and keeps
+                // recovery copies instead; a smoke run never touches the file it was given.
+                if(smokeTest || doc->recovered || doc->path.empty() || !doc->Dirty() || state->openJob || state->exporting) return false;
+                if(!state->Save()) return false;
+                state->status="Autosaved.";
+                return true;
             }));
     }
 } // namespace SST

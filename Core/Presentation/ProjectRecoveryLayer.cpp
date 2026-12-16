@@ -27,8 +27,8 @@ struct RecoveryJob final : IJob {
     }
 };
 }
-ProjectRecoveryLayer::ProjectRecoveryLayer(Path root,Ref<JobSystem> jobs,Checkpoint checkpoint,Restore restore)
-    : Layer("Project recovery"), recovery(root), checkpoint(std::move(checkpoint)),restore(std::move(restore)),candidates(ProjectRecovery::Candidates(root)),jobs(std::move(jobs)) {}
+ProjectRecoveryLayer::ProjectRecoveryLayer(Path root,Ref<JobSystem> jobs,Checkpoint checkpoint,Restore restore,Autosave autosave)
+    : Layer("Project recovery"), recovery(root), checkpoint(std::move(checkpoint)),restore(std::move(restore)),autosave(std::move(autosave)),candidates(ProjectRecovery::Candidates(root)),jobs(std::move(jobs)) {}
 bool ProjectRecoveryLayer::finish(bool wait) {
     while(active) {
         const auto snapshot=jobs->GetJob(active);
@@ -45,15 +45,26 @@ bool ProjectRecoveryLayer::finish(bool wait) {
 }
 bool ProjectRecoveryLayer::save(bool wait) {
     if(active && !finish(wait))return false;
+    // A project with a file of its own is written there, so the next session opens it without the
+    // recovery prompt. The checkpoint below then finds it clean and End() drops its stale copies.
+    std::string autosaveError;
+    if(autosave) {
+        try { (void)autosave(); }
+        catch(const std::exception& e) { autosaveError="Could not save the project to its own file: "+std::string(e.what())+". A recovery copy is kept; save the project manually."; DS_LOG_ERROR("{}",autosaveError); }
+    }
+    bool ok=false;
     try {
         ProjectRecoveryPlan plan(recovery);checkpoint(plan);
         pending=CreateRef<RecoveryJob>(recovery,std::move(plan.writes));active=jobs->Submit(pending);
         if(!active) {
             if(!wait)throw std::runtime_error("The job system is shutting down.");
-            JobContext context({}, {}, {}, {}, []{return false;});pending->Execute(context);pending.reset();return true;
+            JobContext context({}, {}, {}, {}, []{return false;});pending->Execute(context);pending.reset();ok=true;
         }
-        return !wait || finish(true);
+        else ok=!wait || finish(true);
     } catch(const std::exception& e) { error="Autosave failed: "+std::string(e.what())+". Check the settings directory and free disk space, then save your project manually."; DS_LOG_ERROR("{}",error);return false; }
+    // finish() clears error on a good checkpoint, so a failed file save is reported after it.
+    if(!autosaveError.empty())error=autosaveError;
+    return ok;
 }
 void ProjectRecoveryLayer::OnUpdate(float seconds) { if(active)(void)finish(false);elapsed+=seconds;if(elapsed>=30 && !active){elapsed=0;(void)save();} }
 void ProjectRecoveryLayer::OnDetach() { (void)save(true); }
