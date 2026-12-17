@@ -112,3 +112,26 @@ automatyczne fit-plot-to-window-size; coś takiego już kiedyś było.
 widać zakładkę Group z Increment/Subgroup/Order oraz nachodzące na siebie
 przyciski na dole (Workbook/Undo/Redo/OK/Cancel vs „...default"). Nie wiadomo,
 która z tych rzeczy jest uwagą.
+
+---
+
+# Doprecyzowanie po pytaniach (17.12)
+
+- **LAP-64** — klik przechodzi pod popup **sporadycznie**, nie zawsze i bez
+  znanego powtarzalnego scenariusza. Dane nie zostały nadpisane w teście.
+  Właściciel prosi o weryfikację w kodzie, nie przez klikanie.
+- **LAP-52** — zaznaczanie w Folder Contents **działa**: Ctrl+klik dwóch
+  elementów, Delete wylicza oba. Zepsute jest wyłącznie podświetlenie
+  zaznaczenia. Poprzednia wersja uwagi („multi-select nie działa") nieaktualna.
+- **LAP-60** — ikonka drag-drop zniknęła **całkowicie**, niezależnie od typu
+  zaznaczenia.
+- **LAP-54** — przy ponownym sprawdzeniu slidery w Rectangle **już nie skaczą**.
+  Objaw niestabilny; obniżyć priorytet, ale nie zamykać.
+- **LAP-55** — fit-plot-to-window **nie istnieje** w UI; nazwy, pod którymi
+  właściciel tego szukał, to `fit-layer-to-page` i `fit-page-to-layer`. To ta
+  sama luka, co w LAP-37. Do zrobienia razem.
+- **LAP-61** — rozmiary etykiet i tytułów osi: **jak domyślne w Origin**.
+- **LAP-63** — kolor zaznaczenia: **ten pomarańcz**, który jest już używany w
+  worksheet.
+- **LAP-57** — domyślny styl legendy: **lewy ze zrzutu**, ramka + przezroczyste
+  tło.
