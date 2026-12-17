@@ -135,3 +135,24 @@ która z tych rzeczy jest uwagą.
   worksheet.
 - **LAP-57** — domyślny styl legendy: **lewy ze zrzutu**, ramka + przezroczyste
   tło.
+
+## LAP-64 — co pokazuje kod
+
+`UI-Library/src/PlotEditor.cpp`, `RenderTextObjectEditor` (~w. 1703): okno
+właściwości powstaje przez zwykłe `ImGui::Begin(WindowName(title), &open)` —
+**bez modala**. Nie ma `BeginPopupModal`, nie ma blokady wejścia, nigdzie w
+PlotLab, Core ani UI-Library nie ma odczytu `io.WantCaptureMouse` poza vendorem
+ImGuiColorTextEdit.
+
+Wniosek: przejście kliknięcia pod spód nie jest przypadkowe — okno jest
+bezmodalne, więc każde kliknięcie poza jego prostokątem trafia tam, gdzie jest
+kursor. Wrażenie „czasami" bierze się stąd, że zależy to od tego, co akurat leży
+pod oknem i gdzie jest zadokowany worksheet.
+
+Osobny przypadek: `##shape-properties` (w. 2628) to `OpenPopup`/`BeginPopup`,
+czyli popup zamykany kliknięciem na zewnątrz — tam kliknięcie bywa zjadane przez
+zamknięcie, bywa nie.
+
+**Decyzja projektowa dla właściciela**: dialogi właściwości mają być modalne
+(blokują aplikację do zamknięcia) czy bezmodalne jak w Origin (można klikać w
+arkusz przy otwartym oknie)? Fix wygląda inaczej w każdym wariancie.
