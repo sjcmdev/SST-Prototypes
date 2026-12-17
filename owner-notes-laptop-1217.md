@@ -47,3 +47,68 @@ Dwa wymagania:
 Wszystkie trzy dopisane do PL-79 („Edytory osi w stylu Origin i edytor legendy")
 w arkuszu testów. PL-79 był FAIL w poprzedniej rundzie (LAP-37/40/41/43/46) —
 retest na tym buildzie jeszcze nie zrobiony.
+
+---
+
+# Runda 2 — LAP-52..67
+
+## Explorer i okna dialogowe
+
+**LAP-52** (PL-17) — multi-select w Folder Contents nadal chyba nie działa, a
+podświetlenie zaznaczonych elementów jest nieczytelne. Osobno od samego
+zaznaczania: ma być jasne i widoczne, co jest zaznaczone.
+
+**LAP-53** (PL-18) — okno `Confirm deletion`
+(`assets/1217/lap53-confirm-deletion.png`): domyślny przycisk ma być od razu
+zaznaczony, strzałki mają przełączać między przyciskami, Enter zatwierdzać.
+
+**LAP-64** — klik przechodzi pod popup. Gdy otwarty jest popup (Legend
+properties, Axes properties) i kursor wyjedzie nad worksheet, kliknięcia trafiają
+do worksheetu zamiast do popupu. Popup nie trzyma wejścia.
+
+**LAP-67** — wszędzie, gdzie to ma sens, ma działać zaznaczanie Ctrl/Shift.
+
+## Arkusz
+
+**LAP-59** — REGRESJA: po Ctrl+D aplikacja nie pyta, ile kolumn dodać.
+
+**LAP-60** (PL-66) — zniknęła ikonka drag-drop wykresu z paska zaznaczenia
+(`assets/1217/lap60-brak-ikony-drag-drop.png`).
+
+**LAP-63** — domyślny kolor zaznaczenia ma być głównym kolorem aplikacji,
+tak jak już jest w worksheet.
+
+## Wykres — obiekty
+
+**LAP-54** (PL-75) — panel `Rectangle` (`assets/1217/lap54-rectangle-slider.png`):
+slidery skaczą, przy małym ruchu wartość leci zdecydowanie za szybko.
+
+**LAP-56** (PL-75) — REGRESJA/niezałatane: Ctrl+Shift+</> na tekście nadal nie
+zmienia rozmiaru. lapfix1 deklarował LAP-36 jako naprawione.
+
+**LAP-66** (PL-75) — brak curved-arrow, curved-line i rounded-rectangle.
+
+## Wykres — wygląd i osie
+
+**LAP-55** (PL-70) — Ctrl+kółko ma przybliżać i oddalać wykres. Do tego skrót na
+automatyczne fit-plot-to-window-size; coś takiego już kiedyś było.
+
+**LAP-57** — styl legendy: ten z lewej na `assets/1217/lap57-legend-style.png`
+(ramka, przezroczyste tło) podoba się właścicielowi i ma być domyślny.
+
+**LAP-61** — domyślnie axis labels i titles mają być większe
+(`assets/1217/lap61-rozmiar-opisow-osi.png`).
+
+**LAP-58** — pionowe zakładki panelu Colours/Curves wyglądają źle i są ucięte
+(`assets/1217/lap58-tabs-zle.png`); mają wyglądać jak wzorzec
+`assets/1217/lap58-tabs-wzorzec.png` (Item / Tool / View / Animation).
+
+## Plot Details
+
+**LAP-62** (PL-77) — potrzebny edytor grup wykresów wzorowany na Origin.
+
+**LAP-65** (PL-77) — „dalej w Plot Details jest coś takiego"
+(`assets/1217/lap65-plot-details-group.png`). DO DOPRECYZOWANIA: na zrzucie
+widać zakładkę Group z Increment/Subgroup/Order oraz nachodzące na siebie
+przyciski na dole (Workbook/Undo/Redo/OK/Cancel vs „...default"). Nie wiadomo,
+która z tych rzeczy jest uwagą.
