@@ -156,3 +156,15 @@ zamknięcie, bywa nie.
 **Decyzja projektowa dla właściciela**: dialogi właściwości mają być modalne
 (blokują aplikację do zamknięcia) czy bezmodalne jak w Origin (można klikać w
 arkusz przy otwartym oknie)? Fix wygląda inaczej w każdym wariancie.
+
+## Rozstrzygnięcia właściciela (ankieta 17.12)
+
+- **LAP-64 → dialogi zostają BEZMODALNE, jak w Origin.** Klik poza oknem ma
+  trafiać pod spód — to zachowanie zamierzone, nie błąd. Do zrobienia zamiast
+  modala: wyraźniejsze pokazanie, które okno jest aktywne. Zgłoszenie LAP-64
+  zamyka się jako „nie błąd", zostaje zadanie o podświetlenie aktywnego okna.
+- **LAP-49 → jedna legenda krzywych wspólna dla wszystkich warstw i osi**,
+  zamiast osobnej legendy na warstwę. NIE chodzi o scalanie osi w jedną skalę.
+- **LAP-65 → Live preview wychodzi poza okno Plot Details.** Podgląd rysuje się
+  poza granicami okna dialogu. To jest ta uwaga, nie zakładka Group ani
+  przyciski na dole.
